@@ -162,6 +162,9 @@ public struct Turn<M: TurnMachine>: ~Copyable {
     @inlinable mutating func makeRequest(
         _ effect: M.Effect, for key: M.Key, hold: M.Key?, untilRetire: Bool, deadline: Duration?
     ) -> RequestID? {
+        #if DEBUG
+        if core.rt.flowDeciding { flowDecidingTrap("filing a request") }
+        #endif
         guard core.rt.live[key] != nil else { return nil }
         assert(!core.rt.ended, "TurnCore: a key is live after endAll")
         core.rt.nextRequest &+= 1
@@ -197,6 +200,9 @@ public struct Turn<M: TurnMachine>: ~Copyable {
     /// Untracked work: nothing owns it and nothing cancels it. Its result comes back as a
     /// control input.
     @inlinable public mutating func run(_ effect: M.Effect) {
+        #if DEBUG
+        if core.rt.flowDeciding { flowDecidingTrap("starting untracked work") }
+        #endif
         core.rt.effects.append(PendingEffect(effect: effect, request: nil, deadline: nil))
         // Counted from this step, not from the launch: a read between the two sees it.
         core.rt.untrackedEffects &+= 1
@@ -215,6 +221,9 @@ public struct Turn<M: TurnMachine>: ~Copyable {
     /// False: the core has ended, and the input was not queued.
     @inlinable @discardableResult
     public mutating func queue(_ input: M.Input, behind key: M.Key) -> Bool {
+        #if DEBUG
+        if core.rt.flowDeciding { flowDecidingTrap("queueing an input") }
+        #endif
         if core.rt.ended {
             core.rt.ignoredAfterEnd += 1
             return false
@@ -230,6 +239,9 @@ public struct Turn<M: TurnMachine>: ~Copyable {
     /// on its way. Does nothing when `key` isn't live. The machine puts the instant into `input`
     /// if it schedules the next fire from it (skip ahead: `max(instant + period, now)`).
     @inlinable public mutating func timer(at instant: TurnInstant, for key: M.Key, _ input: M.Input) {
+        #if DEBUG
+        if core.rt.flowDeciding { flowDecidingTrap("arming a timer") }
+        #endif
         guard core.rt.live[key] != nil else { return }
         if let old = core.rt.timers[key] {
             core.rt.keyTimers.cancel(old.ticket)
@@ -259,6 +271,9 @@ public struct Turn<M: TurnMachine>: ~Copyable {
         of key: M.Key,
         _ trigger: FollowUpTrigger<M.Effect>
     ) -> FollowUpArming {
+        #if DEBUG
+        if core.rt.flowDeciding { flowDecidingTrap("arming a follow-up") }
+        #endif
         if core.rt.ended {
             core.rt.ignoredAfterEnd += 1
             return .refused

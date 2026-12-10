@@ -650,6 +650,7 @@ public final class TurnCore<M: TurnMachine> {
         borrows = 0
         #if DEBUG
         stepCase = nil
+        if rt.flowDeciding { flowDecidingTrap("leaving the step") }
         #endif
     }
 

@@ -8,7 +8,7 @@
 /// `run`, which takes no `Turn`: nothing can be requested, armed, queued or answered between
 /// the two.
 package struct FlowDecision<M: FlowHost>: Sendable {
-    private let decide: @Sendable (inout M, any FlowValue) -> Result<any FlowValue, any Error>
+    private let decide: @Sendable (inout M, any FlowValue, () -> Void) -> Result<any FlowValue, any Error>
     /// The type the two stages take (nil: an erased decision, which takes any value). A
     /// `.prepare` link's input is its request's result, which the engine checks against this
     /// before `run`.
@@ -19,10 +19,13 @@ package struct FlowDecision<M: FlowHost>: Sendable {
         apply: @escaping @Sendable (inout M, any FlowValue, any FlowValue) -> any FlowValue
     ) {
         input = nil
-        decide = { host, input in
+        decide = { host, input, between in
             switch validate(host, input) {
-            case .accept(let plan): .success(apply(&host, input, plan))
-            case .refuse(let error): .failure(error)
+            case .accept(let plan):
+                between()
+                return .success(apply(&host, input, plan))
+            case .refuse(let error):
+                return .failure(error)
             }
         }
     }
@@ -40,18 +43,24 @@ package struct FlowDecision<M: FlowHost>: Sendable {
         apply: @escaping @Sendable (inout M, Input, Plan) -> Output
     ) {
         self.input = FlowTypeCheck(Input.self)
-        decide = { host, erased in
+        decide = { host, erased, between in
             guard let input = erased as? Input else { preconditionFailure(mismatch(erased)) }
             switch validate(host, input) {
-            case .accept(let plan): return .success(apply(&host, input, plan))
+            case .accept(let plan):
+                between()
+                return .success(apply(&host, input, plan))
             case .refuse(let error): return .failure(error)
             }
         }
     }
 
     /// Validates `input` against `host` and, when accepted, applies the plan at once. Returns
-    /// the value `apply` returned, or `validate`'s refusal.
-    package func run(_ host: inout M, _ input: any FlowValue) -> Result<any FlowValue, any Error> {
-        decide(&host, input)
+    /// the value `apply` returned, or `validate`'s refusal. `between` runs after an accepting
+    /// `validate` and before `apply`: the engine's debug hook for the deciding tripwire's cases
+    /// (#1239), which pin the boundary itself.
+    package func run(
+        _ host: inout M, _ input: any FlowValue, between: () -> Void = {}
+    ) -> Result<any FlowValue, any Error> {
+        decide(&host, input, between)
     }
 }

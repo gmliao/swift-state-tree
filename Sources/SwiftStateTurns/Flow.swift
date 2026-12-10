@@ -595,6 +595,12 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     /// `supersedeWalk`: the walk skips an instance whose `.inputTurn` result is appended (Q-5b-2's
     /// option B), so its caller waits and its hold stays until check 3 at its input turn.
     package static let supersedeSkipsInputTurn = FlowMutations(rawValue: 1 << 36)
+    /// The foundation rule's tripwire (#1239): the engine leaves `deciding` set after a link's
+    /// two closures, so the step's end traps.
+    package static let decidingLeftSet = FlowMutations(rawValue: 1 << 37)
+    /// The foundation rule's tripwire (#1239): the engine sets `deciding` only after the
+    /// decision ran, so nothing between `validate` and `apply` is held.
+    package static let decidingSetAfterDecision = FlowMutations(rawValue: 1 << 38)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
@@ -1295,7 +1301,7 @@ extension FlowHost {
             }
             switch runsIn {
             case .completion:
-                if let refusal = decide(&record, seam.instance, value, decision, supersedes: nil, acquires: nil, &staging) {
+                if let refusal = decide(&record, seam.instance, value, decision, supersedes: nil, acquires: nil, &staging, &turn) {
                     exit(record, seam.instance, .failure(refusal), &staging, &turn)
                 } else {
                     record.link += 1
@@ -1348,7 +1354,7 @@ extension FlowHost {
         if let kind = seamExit(record, id, .inputTurn, failure: nil, readsCancel: !delivered, &turn) {
             exit(record, id, kind, &staging, &turn)
         } else if case .prepare(_, _, _, _, _, let decision) = definition.links[record.link] {
-            if let refusal = decide(&record, id, record.value, decision, supersedes: nil, acquires: nil, &staging) {
+            if let refusal = decide(&record, id, record.value, decision, supersedes: nil, acquires: nil, &staging, &turn) {
                 exit(record, id, .failure(refusal), &staging, &turn)
             } else {
                 record.link += 1
@@ -1672,15 +1678,17 @@ extension FlowHost {
     }
 
     /// The one dispatcher for both validated link forms (should 1): the link's `FlowDecision`,
-    /// whose `validate` and `apply` run back to back (D32). It takes no `Turn`, so nothing can
-    /// be filed, armed, queued or answered between the two. Returns the refusal, which the
-    /// caller routes to the exit; nil: applied.
+    /// whose `validate` and `apply` run back to back (D32). The closures get no `Turn`, so they
+    /// can't file, arm, queue or answer; the engine's own code around them is held by the
+    /// `deciding` tripwire (§3.4, #1239), set on the core for the two closures. Returns the
+    /// refusal, which the caller routes to the exit; nil: applied.
     mutating func decide(
         _ record: inout FlowRecord<Self>, _ id: FlowInstanceID, _ input: any FlowValue,
         _ decision: FlowDecision<Self>,
         supersedes: ((any FlowValue) -> FlowScope)?, acquires: String?,
-        _ staging: inout FlowStaging<Self>
+        _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>
     ) -> (any Error)? {
+        FlowTripwire.userCode("a link's validate")
         // The first claim wins: a link whose instance already has a scope claims nothing. A
         // `.validate` link runs once, and the builder refuses a flow with two claiming links
         // (`flowClaimsError`, D46), so only a hand-built definition with two reaches this a
@@ -1692,7 +1700,18 @@ extension FlowHost {
             record.scope = claim
             staging.claims.append((claim, id))
         }
-        switch decision.run(&self, input) {
+        #if DEBUG
+        if !mutant(.decidingSetAfterDecision) { turn.core.rt.flowDeciding = true }
+        let probe = turn.core.rt.flowDecidingProbe
+        turn.core.rt.flowDecidingProbe = nil
+        // The test hook (#1239): an act made between an accepting `validate` and its `apply`.
+        let decided = decision.run(&self, input) { probe?(&turn) }
+        if mutant(.decidingSetAfterDecision) { turn.core.rt.flowDeciding = true }
+        if !mutant(.decidingLeftSet) { turn.core.rt.flowDeciding = false }
+        #else
+        let decided = decision.run(&self, input)
+        #endif
+        switch decided {
         case .success(let value):
             record.value = value
             if let claim, !mutant(.claimBeforeDecision) {
@@ -1716,11 +1735,12 @@ extension FlowHost {
         while record.link < definition.links.count {
             switch definition.links[record.link] {
             case .apply(_, let apply):
+                FlowTripwire.userCode("an apply link's body")
                 record.value = apply(&self, record.value)
                 record.link += 1
                 wake = .first
             case .validate(_, let supersedes, let acquires, let decision):
-                if let refusal = decide(&record, id, record.value, decision, supersedes: supersedes, acquires: acquires, &staging) {
+                if let refusal = decide(&record, id, record.value, decision, supersedes: supersedes, acquires: acquires, &staging, &turn) {
                     exit(record, id, .failure(refusal), &staging, &turn)
                     return
                 }
@@ -1734,6 +1754,7 @@ extension FlowHost {
                 }
                 let woke = wake
                 wake = .first
+                FlowTripwire.userCode("a gate's body")
                 switch body(self, record.value, woke) {
                 case .open(let value):
                     record.value = value
@@ -1773,6 +1794,7 @@ extension FlowHost {
                 stageTimer(&record, id, delay, &staging, &turn)
                 return
             case .prepare(_, let deadline, _, let prepare, _, _):
+                FlowTripwire.userCode("a link's prepare")
                 stageRequest(&record, id, prepare(self, record.value), deadline, &staging, &turn)
                 return
             }
@@ -1829,6 +1851,7 @@ extension FlowHost {
             case .framework(let error): answer = .failed(error)
             case .drain, .superseded, .cancelled, .failure:
                 let definition = Self.flowDefinitions(turn.behavior)[record.definition]
+                FlowTripwire.userCode("an exit body")
                 switch kind {
                 case .drain: answer = definition.onDrain(self, record.link)
                 case .superseded: answer = definition.onSuperseded(self, record.link)
@@ -1899,15 +1922,21 @@ extension FlowHost {
         if recorded == nil, !mutant(.supersedeAfterCheck) { endSupersededByClaims(&staging, &turn) }
         // Rule off (rev 0.3.3): a release commits without a check.
         let checks = !staging.isRelease || rule(.settleClearsEvents)
-        if let failure = recorded ?? (checks ? flowFinalCheck(turn.behavior) : nil) {
-            settle(&staging, failure, &turn)
-        } else {
-            // D27: the commit runs no injected code. It files its waits without their diagnostic
-            // and reads no clock (part 1 took the sample); the witness counts a commit that did.
-            let sampled = turn.core.hasSampledClock
-            if mutant(.supersedeAfterCheck) { endSupersededByClaims(&staging, &turn) }
-            commit(&staging, &turn)
-            if !sampled, turn.core.hasSampledClock { flows.commitClockReads += 1 }
+        let failure = recorded ?? (checks ? flowFinalCheck(turn.behavior) : nil)
+        // Part 3, from the check to the end of the commit or the settlement: user code traps
+        // (D27's tripwire, #1239).
+        FlowTripwire.committing {
+            if let failure {
+                settle(&staging, failure, &turn)
+            } else {
+                // D27: the commit runs no injected code. It files its waits without their
+                // diagnostic and reads no clock (part 1 took the sample); the witness counts a
+                // commit that did.
+                let sampled = turn.core.hasSampledClock
+                if mutant(.supersedeAfterCheck) { endSupersededByClaims(&staging, &turn) }
+                commit(&staging, &turn)
+                if !sampled, turn.core.hasSampledClock { flows.commitClockReads += 1 }
+            }
         }
         // The waits this step filed, reported once the commit is done.
         let reports = flows.waitsToReport
