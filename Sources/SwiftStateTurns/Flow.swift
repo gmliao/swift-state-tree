@@ -713,9 +713,14 @@ package struct FlowTable<M: FlowHost>: Sendable {
     package var retiredBy: [String] = []
     /// Each wait's limit as filed with the core ("f1 until 5s", "f1 budget 5s", "f1 none").
     package var waitLimits: [String] = []
+    /// Lines not kept because their history was full (#1201): each of the four string
+    /// witnesses stops at `witnessCap` entries, as the seam witness does, so a debug server's
+    /// tables don't grow with every finished instance.
+    package var witnessDropped = 0
     /// Input turns that found no instance (Q-5b-2 = A): a result appended for an instance the
     /// supersede walk ended before its turn is dropped there, with no reply and no hold.
     package var unmatchedInputTurns = 0
+    package static var witnessCap: Int { 256 }
     /// The seam witness (plan §6): one entry per run of the seam checks, written by `seamExit`
     /// and nowhere else, for the interleaving driver to learn a flow's seams from. A test
     /// drains it (`takeSeamWitness`); undrained it stops at `seamWitnessCap` entries and counts
@@ -733,6 +738,19 @@ package struct FlowTable<M: FlowHost>: Sendable {
             seamWitness.append(passage)
         } else {
             seamWitnessDropped += 1
+        }
+    }
+
+    /// Appends `line` to the string witness `kind`, or counts it once that history is full.
+    mutating func noteWitness(_ kind: FlowWitness, _ line: String) {
+        func keep(_ history: inout [String]) {
+            if history.count < Self.witnessCap { history.append(line) } else { witnessDropped += 1 }
+        }
+        switch kind {
+        case .exitLog: keep(&exitLog)
+        case .acquiresReleased: keep(&acquiresReleased)
+        case .retiredBy: keep(&retiredBy)
+        case .waitLimits: keep(&waitLimits)
         }
     }
 
@@ -992,12 +1010,7 @@ extension FlowHost {
     /// formats it.
     @inline(__always) mutating func witness(_ kind: FlowWitness, _ text: @autoclosure () -> String) {
         #if DEBUG
-        switch kind {
-        case .exitLog: flows.exitLog.append(text())
-        case .acquiresReleased: flows.acquiresReleased.append(text())
-        case .retiredBy: flows.retiredBy.append(text())
-        case .waitLimits: flows.waitLimits.append(text())
-        }
+        flows.noteWitness(kind, text())
         #endif
     }
 
@@ -2077,7 +2090,7 @@ extension FlowHost {
         for (request, _) in staging.consumedRequests { flows.inFlight.removeValue(forKey: request) }
         for (sequence, _) in staging.consumedInputTurns { flows.inputTurns.removeValue(forKey: sequence) }
         #if DEBUG
-        flows.exitLog.append(contentsOf: staging.exitLog)
+        for line in staging.exitLog { flows.noteWitness(.exitLog, line) }
         #endif
         // The waits part 1 picked, taken by their registrations alone (D47): the walk's are
         // every instance's own, a wake's the ones on its key (the others are parked again
@@ -2332,6 +2345,7 @@ extension FlowTable: PlainData where M.BarrierKey: PlainData {
             PlainDataCheck.field(table.waitLimits)
             PlainDataCheck.field(table.seamWitness)
             PlainDataCheck.field(table.seamWitnessDropped)
+            PlainDataCheck.field(table.witnessDropped)
             PlainDataCheck.field(table.unmatchedInputTurns)
             #endif
             PlainDataCheck.field(table.mismatches)
