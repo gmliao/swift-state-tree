@@ -542,6 +542,8 @@ actor LiveLandTurns: TurnActor {
         let counter = abandonmentCounter
         let result: KeeperInput?
         switch effect {
+        case let .flow(seam, call):
+            result = .flowStep(.result(seam, await flowRun(seam, call, behavior: keeperBehavior)))
         case let .join(request, stage, caller):
             switch request {
             case let .runCanJoinResolvers(resolverContext, landContext):
