@@ -6,7 +6,7 @@ Status: the target. Rule 1 is `handler-principles.md` rule 6, read across machin
 
 ## 1. One turn from each machine's decision to its effects and its reply
 
-Inside one machine, from the decision to its effects and its reply is one turn (`handler-principles.md`, rule 6). Across machines, each machine's commit follows that rule on its own. The gap between two machines' commits is not a wait after a commit point. It is a saga step, and any compensation runs before the later machine commits (rule 6 here).
+Inside one machine, from the decision to its effects and its reply is one turn (`handler-principles.md`, rule 6). Across machines, each machine's commit follows that rule on its own. The gap between two machines' commits is not a wait after a commit point. It is a saga step, and any compensation runs before the later machine commits.
 
 - A machine that needs another machine's decision files a request before its own commit point, and commits in the step that receives the answer.
 - The answering machine replies in its own commit's step. It never parks the answer for a later turn.
@@ -16,7 +16,7 @@ Inside one machine, from the decision to its effects and its reply is one turn (
 
 **Prior art.** Phoenix's channel `join/3` (one call decides and answers); Akka Persistence's `persist` (no command between the decision and its handler); sagas (Garcia-Molina and Salem, 1987) for the step between two commits.
 
-**Enforced by.** P9's `FlowNoWaits` (a gate after `commits:` can't take a barrier wait); `FlowDefinition.buildRefusal` (a host-replied definition has no link after its commit); the keeper's `callOut` check while a flow frame is lent; `FlowLinkCallOutLintTests`. A review checks each machine's reply boundary.
+**Enforced by.** P9's `FlowNoWaits` (a gate after `commits:` can't take a barrier wait). With #1260: `FlowDefinition.buildRefusal` (a host-replied definition has no link after its commit), the keeper's `callOut` check while a flow frame is lent (debug builds), and `FlowLinkCallOutLintTests`. A review checks each machine's reply boundary.
 
 ## 2. External waits only before validate, as requests
 
@@ -26,7 +26,7 @@ A wait on anything outside the machine is a request filed before validate. Its r
 
 **Prior art.** Elm's `Cmd`/`Msg` and Erlang's `gen_server` call/reply: the effect goes out, and its result is a new message.
 
-**Enforced by.** The turn-rule lints (`TurnRulesLintTests`, `ModelHoldsLintTests`) for state written outside turns. A review checks that each wait is a request and names its owner.
+**Enforced by.** The types, in part: a link's `validate` and `apply` are synchronous and take no `Turn` (`FlowDecision`), so nothing can be awaited or requested between them. `TurnRulesLintTests`' machine-file rule (no task, `nonisolated(unsafe)` or `@unchecked Sendable` in a machine's file) keeps a step from starting a wait of its own. That a wait comes before validate as a request, and who owns what it holds, is a review check.
 
 ## 3. Every async result carries a generation, compared before any mutation
 
@@ -60,7 +60,7 @@ A lock, a lane or a slot is handed on in one place that every release path runs 
 
 **Prior art.** The lost-wakeup problem: the signal belongs on the unlock path (`pthread_mutex_unlock` paired with `pthread_cond_signal`). Hoare-style handoff to the oldest waiter (FIFO), not Mesa-style wake-all, keeps the oldest from starving.
 
-**Enforced by.** The epilogue's debug trap (B3-1); the engine's lost-wait witness (`FlowTable.lostWaits`). A case per exit kind (done, refusal, deadline, cancel, teardown) checks that the next waiter runs with no other input.
+**Enforced by.** The engine's lost-wait witness (`FlowTable.lostWaits`). With B3-1: the epilogue's debug trap. A case per exit kind (done, refusal, deadline, cancel, teardown) checks that the next waiter runs with no other input.
 
 ## 6. Each cleanup has one owner
 
@@ -84,7 +84,7 @@ A flow names the point after which it has succeeded and can't be undone, and the
 
 ## The ownership table
 
-A plan for a flow across machines fills in one row per point the flow decides, waits on, releases or cleans up. A review checks each row, and a row with an empty cell is a finding.
+A plan for a flow across machines fills in one row per point the flow decides, waits on, releases or cleans up. A review checks each row. Every cell is filled: a column that doesn't apply to a row says `none — <reason>` (a lane's handoff has no success point of its own), as a Probes line does. An empty cell is a finding.
 
 | column | what it says | rule |
 |---|---|---|
@@ -105,11 +105,11 @@ The "main's behavior" column comes from #1248's rounds 6–8: a behavior the pla
 
 | rule | checked by a tool today | candidate |
 |---|---|---|
-| 1 | `FlowNoWaits` (compile); `buildRefusal` (add and begin); the lent-frame `callOut` check; `FlowLinkCallOutLintTests` | a lint row for `.flush(` in a link body |
-| 2 | `TurnRulesLintTests`, `ModelHoldsLintTests` | — |
+| 1 | `FlowNoWaits` (compile); with #1260: `buildRefusal` (add and begin), the lent-frame `callOut` check (debug builds), `FlowLinkCallOutLintTests` | a lint row for `.flush(` in a link body |
+| 2 | `FlowDecision`'s synchronous stages (the types); `TurnRulesLintTests`' machine-file rule | — |
 | 3 | `ifCurrent`'s non-async closure | a lint for an async result handler that writes before a generation compare |
 | 4 | — | a harness helper that delivers two hops in reverse order |
-| 5 | `FlowTable.lostWaits`; the drain epilogue's debug trap (B3-1) | — |
+| 5 | `FlowTable.lostWaits` | the drain epilogue's debug trap (B3-1) |
 | 6 | — | a harness counter for effect applications per entry generation |
 | 7 | — | — |
 
