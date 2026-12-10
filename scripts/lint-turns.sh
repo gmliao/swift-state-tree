@@ -176,7 +176,7 @@ Sources/SwiftStateTreeTransport/LandRouter.swift 5 existing at #1253
 Sources/SwiftStateTreeTransport/OutboundWriter.swift 3 existing at #1253
 Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift 4 existing at #1253
 Sources/SwiftStateTreeTransport/TransportAdapter+Profiling.swift 2 existing at #1253
-Sources/SwiftStateTreeTransport/TransportAdapter.swift 17 existing at #1253, and the disconnect chain (B3-1b) runs its queued hold in a task that grants the box, as the membership chain does, so the hold point sees the begin submitted first (no state is mutated after its await)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift 16 existing at #1253
 Sources/SwiftStateTreeTransport/WebSocketTransport.swift 6 existing at #1253
 Sources/SwiftStateTurns/TurnActor.swift 9 existing at #1253
 Sources/SwiftStateTurnsTesting/TurnDriver.swift 1 existing at #1253

@@ -117,8 +117,8 @@ package final class AdapterFlowBehavior: Sendable {
         repairStart = set.add(Self.repair(followUpDelay: followUpDelay, holds: holds))
         lagSyncStart = set.add(Self.lagSync(holds: holds))
         let items = membershipItems
-        membershipItemStart = set.add(Self.membershipItem(items: items))
-        disconnectStart = set.add(Self.disconnect(items: items, keeper: keeper))
+        membershipItemStart = set.add(Self.membershipItem(items: items, holds: holds))
+        disconnectStart = set.add(Self.disconnect(keeper: keeper, holds: holds))
         definitions = set.definitions
     }
 
@@ -175,8 +175,8 @@ extension AdapterFlowBehavior {
     ///   key, and the gate re-checks both (a release that leaves one missing re-parks).
     /// - `run`, the commit, then `body`: the worker grants the actor's body its turn and returns
     ///   when it ended, so both lanes stay held across the body.
-    static func membershipItem(items: MembershipItems) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
-        laneLinks(AdapterMachine.flow(AdapterFlows.membership, call: MembershipItem.self))
+    static func membershipItem(items: MembershipItems, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
+        laneLinks(AdapterMachine.flow(AdapterFlows.membership, call: MembershipItem.self), holds: holds)
             .validate("run", yields: UInt64.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { model, gated, _ in
                 model.membershipRunning.insert(gated.value.id)
                 return gated.value.id
@@ -206,13 +206,12 @@ extension AdapterFlowBehavior {
     /// moves the state into the model and the clear becomes the result link's apply. An ended
     /// flow's worker acts on nothing: its clear doesn't run (the core's end; the teardown
     /// doesn't end disconnects).
-    static func disconnect(items: MembershipItems, keeper: any AdapterKeeperPort) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
-        laneLinks(AdapterMachine.flow(AdapterFlows.disconnect, call: MembershipItem.self))
+    static func disconnect(keeper: any AdapterKeeperPort, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
+        laneLinks(AdapterMachine.flow(AdapterFlows.disconnect, call: MembershipItem.self), holds: holds)
             .prepare("detach", resolving: LeavePlan.self, yields: LeavePlan.self) { _, gated in gated.value } run: { item, worker in
                 let none = LeavePlan(sessionID: item.session, clientID: item.clientID ?? ClientID(""), playerID: nil,
                                      memberEntry: nil, attemptInFlight: false, droppedPlayerEvents: 0)
-                // The queued hold (`.membershipQueued`), passed when the item took its place.
-                guard await items.waitQueued(item.id), let clientID = item.clientID else { return none }
+                guard let clientID = item.clientID else { return none }
                 return await worker.act { access in
                     access.disconnectDetach(sessionID: item.session, clientID: clientID, generation: item.generation)
                 } ?? none
@@ -231,9 +230,12 @@ extension AdapterFlowBehavior {
             .end()
     }
 
-    /// The lane links every membership item starts with: `lane`, `membership` and `wait`.
+    /// The lane links every membership item starts with: `lane` and `membership` (back to back in
+    /// the begin's step, so both places are taken there), `queued` (the test hold
+    /// `.membershipQueued`, after the places are taken and before the gate) and `wait`.
     private static func laneLinks(
-        _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>>
+        _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>>,
+        holds: AdapterHoldBox
     ) -> Flow<AdapterMachine, FlowCaller, MembershipItem, Gated<MembershipItem>, FlowCallerWaits<AdapterMachine>> {
         flow
             .validate("lane", yields: MembershipItem.self, acquires: MembershipHolds.session) { model, item -> FlowVerdict<Bool> in
@@ -249,6 +251,10 @@ extension AdapterFlowBehavior {
                 model.takeOrQueueLandLane(item, free: free)
                 return item
             }
+            .prepare("queued", resolving: MembershipItem.self, yields: MembershipItem.self) { _, item in item } run: { item, _ in
+                await holds.at(.membershipQueued)
+                return item
+            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, item, _ in item }
             .gate("wait", yields: MembershipItem.self, maxRuns: 64) { model, item, _ in
                 model.ownsLanes(item) ? .open(item) : .wait(.lane(item.id))
             }

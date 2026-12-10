@@ -1430,19 +1430,11 @@ package actor TransportAdapter: TransportDelegate {
     func _onDisconnectImpl(sessionID: SessionID, clientID: ClientID, generation: UInt64? = nil) async {
         nextMembershipItemID += 1
         let id = nextMembershipItemID
-        let items = flowBehavior.membershipItems
-        let box = items.register(id)
         var item = MembershipItem(id: id, session: sessionID, joinStart: false, joinEnd: false,
                                   epoch: core.read { $0.membershipEpoch })
         item.disconnect = true
         item.clientID = clientID
         item.generation = generation
-        // The queued hold, after the place is taken (the begin below is submitted before this
-        // task runs): the chain's first worker waits for it, as the queue's item did.
-        Task {
-            await self.holds.at(.membershipQueued)
-            box.grant()
-        }
         do {
             _ = try await sendAndWait(.disconnect(item), cancellation: .ignoresCancel)
         } catch {
@@ -1451,8 +1443,6 @@ package actor TransportAdapter: TransportDelegate {
                 "error": .string(String(describing: error))
             ])
         }
-        box.refuse()
-        items.remove(id)
     }
 
     /// What a session's end removes that is the session's own, before any keeper call: its
@@ -4040,7 +4030,7 @@ package actor TransportAdapter: TransportDelegate {
         let epoch = core.read { $0.membershipEpoch }
         let item = MembershipItem(id: id, session: session, joinStart: kind == .joinStart, joinEnd: kind == .joinEnd, epoch: epoch)
         let body: Task<T, Error> = Task {
-            await self.holds.at(.membershipQueued)
+            // The queued hold (`.membershipQueued`) is the flow's `queued` link.
             guard await box.waitForTurn() else { throw MembershipItemRefused.ended }
             // An early check of the fencing token (G1): a teardown between the grant and here
             // (the item owns its lanes, so the teardown's walk left it) ended the epoch the join

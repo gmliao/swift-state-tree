@@ -326,14 +326,6 @@ package final class MembershipItems: Sendable {
         _ = boxes.withLock { $0.removeValue(forKey: id) }
     }
 
-    /// A chain's first worker (B3-1b): returns once the item's queued hold passed
-    /// (`.membershipQueued`, which the actor runs after the item took its place); false when
-    /// the item has no box or its flow ended first.
-    func waitQueued(_ id: UInt64) async -> Bool {
-        guard let box = boxes.withLock({ $0[id] }) else { return false }
-        return await box.waitForTurn()
-    }
-
     /// The worker of item `id`'s last link: grants the body its turn and returns once it ended.
     /// False when the item has no box (its caller is gone).
     func run(_ id: UInt64) async -> Bool {
