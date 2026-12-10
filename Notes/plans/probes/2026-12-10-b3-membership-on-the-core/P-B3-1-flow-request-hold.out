@@ -1,0 +1,28 @@
+# commit b4acf677fd75500a4af4bae7eea6d3a5c11c7227 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+## Turn.request: the holding and the plain form
+151:    public mutating func request(_ effect: M.Effect, for key: M.Key, holding: Hold<M.Key>) -> RequestID? {
+152:        makeRequest(effect, for: key, hold: holding.key, untilRetire: holding.untilRetire, deadline: holding.deadline)
+158:    public mutating func request(_ effect: M.Effect, for key: M.Key, deadline: Duration? = nil) -> RequestID? {
+159:        makeRequest(effect, for: key, hold: nil, untilRetire: false, deadline: deadline)
+## the flow engine files its link requests with
+2043:        guard let filed = turn.request(Self.flowEffect(seam, request), for: Self.flowKey(id), deadline: deadline) else { return false }
+## a normal input parks only behind a key the runtime holds or has parked inputs on
+300:        if let queue = parked[key], !queue.isEmpty, !releasable.contains(key) {
+357:            guard var queue = parked[key] else { continue }
+368:            parked[key] = queue.isEmpty ? nil : queue
+378:            guard var queue = parked[key] else { continue }
+382:            parked[key] = queue.isEmpty ? nil : queue
+415:    @inlinable func isBlocked(_ key: M.Key) -> Bool {
+417:        if held[key] != nil { return true }
+418:        if let queue = parked[key] { return !queue.isEmpty }
+430:            if held[key] == nil, let queue = parked[key], !queue.isEmpty { return key }
+437:        guard let item = parked[key]?.pop() else { return nil }
+439:        if parked[key]?.isEmpty == true { parked.removeValue(forKey: key) }
+429:            if let hold, core.rt.isBlocked(hold) {
+430:                if core.rt.parkedCount >= core.queueLimit {
+## acquires: host bookkeeping, released by the host (no turn key)
+309:    /// link supersedes nobody (#1182). `acquires`: a name its apply acquires, provisional until the step commits.
+883:    mutating func flowReleaseAcquired(_ hold: String, of instance: FlowInstanceID)
+## Hold's two forms
+132:    case untilRequestCloses(Key, deadline: Duration)
+135:    case untilWorkerReturns(Key, deadline: Duration)

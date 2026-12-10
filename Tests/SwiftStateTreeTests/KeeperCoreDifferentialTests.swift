@@ -5958,6 +5958,16 @@ struct KeeperFacadeJoinLeaveTests {
 
     @Test("A leave whose caller is cancelled while OnLeave's resolver is held: the core applies OnLeave and returns, and so does a live keeper on the core under a resolver deadline (plan §15; no production caller is cancelled)")
     func cancelledLeaveCallerCoreApplies() async throws {
+        // The whole case under its own long deadline, set here, not the 5 s default
+        // (`RESOLVER_TIMEOUT_MS`): its resolvers are held behind gates, and on a loaded runner the
+        // default fired before the gate opened (#1254). The deadline is its subject, so it isn't
+        // turned off.
+        try await ResolverDeadline.$overrideForTesting.withValue(.seconds(60)) {
+            try await cancelledLeaveCallerCoreAppliesUnderADeadline()
+        }
+    }
+
+    private func cancelledLeaveCallerCoreAppliesUnderADeadline() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: true), "facade-leave-cancel")
         _ = await coreJoin(pair, "p1", "c1")
         let coreGate = WatermarkGate()

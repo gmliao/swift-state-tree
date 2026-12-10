@@ -36,10 +36,10 @@
 1 Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift
 2 Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift
 3 Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift
-84 Sources/SwiftStateTreeTransport/TransportAdapter.swift
+87 Sources/SwiftStateTreeTransport/TransportAdapter.swift
 13 Sources/SwiftStateTreeTransport/WebSocketTransport.swift
 8 Sources/SwiftStateTurns/Barrier.swift
 1 Sources/SwiftStateTurns/TurnActor.swift
-11 Sources/SwiftStateTurns/TurnCore.swift
+12 Sources/SwiftStateTurns/TurnCore.swift
 4 Sources/SwiftStateTurns/TurnMailbox.swift
 12 Sources/SwiftStateTurns/TurnTestHooks.swift
