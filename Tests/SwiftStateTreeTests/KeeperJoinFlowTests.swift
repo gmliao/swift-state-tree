@@ -98,6 +98,35 @@ struct JoinFlowHeldLeaveResolver: ContextResolver {
     }
 }
 
+/// Review's a2: an action whose resolver waits on `JoinFlowGates.gate(gate)`, so its job is in
+/// flight when a takeover's L1 cancels the entry's jobs.
+@Payload
+struct JoinFlowHeldAction: ActionPayload {
+    typealias Response = JoinFlowActionAck
+    let gate: String
+}
+
+@Payload
+struct JoinFlowActionAck: ResponsePayload {
+    let done: Bool
+}
+
+@PlainData
+struct JoinFlowActionOutput: ResolverOutput {
+    let done: Bool
+}
+
+@PlainData
+struct JoinFlowActionResolver: Resolver {
+    typealias Dependencies = NoServices
+    typealias Output = JoinFlowActionOutput
+    let gate: String
+    func resolve(_ deps: NoServices) async throws -> JoinFlowActionOutput {
+        await JoinFlowGates.gate(gate).arrive()
+        return JoinFlowActionOutput(done: true)
+    }
+}
+
 /// What a land under test declares.
 struct JoinFlowLandShape: Sendable {
     var maxPlayers: Int?
@@ -151,6 +180,12 @@ private func makeJoinFlowDefinition(_ shape: JoinFlowLandShape) -> LandDefinitio
                 OnJoin { state, ctx in
                     state.log.append("join:\(ctx.playerID.rawValue):\(ctx.clientID.rawValue)")
                 }
+            }
+            HandleAction(JoinFlowHeldAction.self).prepare { _, action, _ in JoinFlowActionResolver(gate: action.gate) } validate: { _, _, _, _ in
+                Verdict { true }
+            } apply: { state, _, _, _, _ in
+                state.log.append("action")
+                return JoinFlowActionAck(done: true)
             }
             if shape.heldLeave {
                 OnLeave(resolvers: JoinFlowHeldLeaveResolver.self) { state, _, ctx in
@@ -411,6 +446,34 @@ struct KeeperJoinFlowTests {
             #expect(await keeper.testPort.heldJoinPlaces().isEmpty, "a place outlived the refused join")
             #expect(await keeper.joinFlowRowCountForCase() == 0)
         }
+    }
+
+    /// Review's a2: a takeover's L1 runs in the begin step's intake link, where `callOut` traps
+    /// (rule 6). Nothing L1 reaches calls out: `leaveBegin` → `cancelActionJobs` →
+    /// `cancelActionJob` (`validateDelivery`, `fillActionSlot`'s inline resume, the job task's
+    /// cancel) and `scheduleDestroyIfNeeded` (staged only). This case runs the takeover with the
+    /// old session's action job in flight, so the cancel path runs inside the link.
+    @Test("A takeover whose old session has an action job in flight cancels it in the intake link without a trap (Review's a2)", arguments: paths)
+    func takeoverCancelsAnActionJobWithoutATrap(_ path: KeeperJoinPath) async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(path)
+        let gateName = "\(landID):action"
+        let gate = JoinFlowGates.gate(gateName)
+        defer { gate.open() }
+        #expect(await join(keeper, "p1", client: "a") == .allowed("p1"))
+        let action = Task {
+            try await keeper.handleActionEnvelope(
+                ActionEnvelope(typeIdentifier: String(describing: JoinFlowHeldAction.self), payload: AnyCodable(JoinFlowHeldAction(gate: gateName))),
+                playerID: PlayerID("p1"), clientID: ClientID("a"), sessionID: SessionID("a")
+            )
+        }
+        #expect(await gate.waitForArrivals(1), "the action's resolver is held")
+        #expect(await join(keeper, "p1", client: "b") == .allowed("p1"))
+        let actionFailed: Bool
+        do { _ = try await action.value; actionFailed = false } catch { actionFailed = true }
+        #expect(actionFailed, "the old session's action was answered as if its entry were still there")
+        gate.open()
+        #expect(await keeper.currentState().log == ["join:p1:a", "leave:p1:a", "join:p1:b"])
+        #expect(await keeper.playerCount() == 1)
     }
 
     /// Review's G3 question on #1278 (rev 0.5.19, case 7f): a join that requests X and that
