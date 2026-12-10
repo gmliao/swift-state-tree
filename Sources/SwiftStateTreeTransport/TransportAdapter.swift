@@ -1111,7 +1111,7 @@ package actor TransportAdapter: TransportDelegate {
         // The keeper core's limits (`LandTurnCoreLimits`). The lag timer and the lag decisions read
         // the core's clock (B2-D4, B2-D6), so a test passes its clock here.
         self.coreClock = clock
-        let flowBehavior = AdapterFlowBehavior(followUpDelay: Self.syncFailedPlanFollowUpDelay)
+        let flowBehavior = AdapterFlowBehavior(followUpDelay: Self.syncFailedPlanFollowUpDelay, keeper: keeper)
         self.flowBehavior = flowBehavior
         self.core = TurnCore(
             machine: AdapterMachine(), behavior: flowBehavior, queueLimit: LandTurnCoreLimits.queueLimit,
@@ -1423,13 +1423,22 @@ package actor TransportAdapter: TransportDelegate {
         }
     }
 
+    /// A disconnect: its leave chain on the adapter's core (B3-1b, `AdapterFlows.disconnect`),
+    /// begun in this segment, so its place on the session's lane and `.membership` is taken
+    /// here. Returns when the chain ended: the keeper's leave returned and the player's state
+    /// was cleared, or the chain ended first (the core's end).
     func _onDisconnectImpl(sessionID: SessionID, clientID: ClientID, generation: UInt64? = nil) async {
+        nextMembershipItemID += 1
+        let id = nextMembershipItemID
+        var item = MembershipItem(id: id, session: sessionID, joinStart: false, joinEnd: false,
+                                  epoch: core.read { $0.membershipEpoch })
+        item.disconnect = true
+        item.clientID = clientID
+        item.generation = generation
         do {
-            try await enqueueMembership(session: sessionID) {
-                await self.handleDisconnectQueued(sessionID: sessionID, clientID: clientID, generation: generation)
-            }
+            _ = try await sendAndWait(.disconnect(item), cancellation: .ignoresCancel)
         } catch {
-            logger.error("❌ Membership queue failed during disconnect", metadata: [
+            logger.error("❌ The disconnect's leave chain failed", metadata: [
                 "sessionID": .string(sessionID.rawValue),
                 "error": .string(String(describing: error))
             ])
@@ -1478,10 +1487,15 @@ package actor TransportAdapter: TransportDelegate {
         return true
     }
 
-    private func handleDisconnectQueued(sessionID: SessionID, clientID: ClientID, generation: UInt64? = nil) async {
+    /// A disconnect's first part (B3-1b): the checks and the session's own state, one segment,
+    /// run by the leave chain's `detach` link through a fenced act. Returns the keeper leave to
+    /// make, or a plan with no player when the session wasn't joined or the disconnect is an
+    /// older connection's.
+    func disconnectDetach(sessionID: SessionID, clientID: ClientID, generation: UInt64?) -> LeavePlan {
+        let none = LeavePlan(sessionID: sessionID, clientID: clientID, playerID: nil, memberEntry: nil, attemptInFlight: false, droppedPlayerEvents: 0)
         // A later connection under the ID took over: this disconnect is an older one's, and
         // changes nothing (#911). In the segment that acts.
-        if let generation, let current = connectionGenerations[sessionID], current != generation { return }
+        if let generation, let current = connectionGenerations[sessionID], current != generation { return none }
         // The same for a connection that never registered (nothing in `connectionGenerations`
         // to compare with) while a later connection's join under the ID is in flight: the
         // record has that join's generation.
@@ -1490,7 +1504,7 @@ package actor TransportAdapter: TransportDelegate {
         // on; an older one's still changes nothing (the transport's generations only grow).
         if let generation, connectionGenerations[sessionID] == nil,
            let record = joinAttempts[sessionID], let attemptGeneration = record.connectionGeneration,
-           record.isLive ? generation != attemptGeneration : generation < attemptGeneration { return }
+           record.isLive ? generation != attemptGeneration : generation < attemptGeneration { return none }
         profilerCounters?.incrementDisconnects()
         // A join of the session still in flight (#1097, I1), by the record's state, never by
         // membership. The record stops being live in either state: from here it doesn't count
@@ -1507,80 +1521,96 @@ package actor TransportAdapter: TransportDelegate {
             if record.state == .started { record.handle?.cancel() }
         }
         // The entry the session is a member under, read before the membership goes. With a
-        // join in flight the leave below names it by its generation: the public leave carries
-        // none, and would remove an entry the join inserted under the same client and session.
+        // join in flight the leave names it by its generation: the public leave carries none,
+        // and would remove an entry the join inserted under the same client and session.
         let memberEntry: Epoch?
         if case .entry(let generation)? = membershipCoordinator.admittedTicket(for: sessionID) { memberEntry = generation } else { memberEntry = nil }
         endSessionOwnState(sessionID)
-        let joinedPlayerID = membershipCoordinator.playerID(for: sessionID)
-
-        // If player had joined, handle leave
-        if let playerID = joinedPlayerID {
-            if logger.logLevel <= .debug {
-                logger.debug("Player \(playerID.rawValue) disconnecting: session=\(sessionID.rawValue), clientID=\(clientID.rawValue)")
-            }
-
-            // Invalidating the membership bumps the player's version, so its queued `.player`
-            // events are dropped for every session of the player, a remaining one included.
-            let droppedPlayerEvents = pendingEventManager.currentPlayerEventCount(for: playerID) { player, version in
-                membershipCoordinator.isPlayerCurrent(player, expected: version)
-            }
-            membershipCoordinator.invalidateMembership(sessionID: sessionID, playerID: playerID)
-            membershipCoordinator.unregisterSession(sessionID: sessionID)
-
-            // Now call keeper.leave(), which triggers the leave's sync
-            do {
-                if attemptInFlight {
-                    // No generation: the binding was made by `registerSession`, which makes
-                    // no keeper entry. An entry a host put in the keeper for that player by a
-                    // join on the keeper directly isn't left here: the public leave names
-                    // entries by client and session, and could remove the one the join in
-                    // flight inserted under the same IDs. The host that made it leaves it.
-                    if let memberEntry { try await keeper.leaveEntry(playerID: playerID, generation: memberEntry) }
-                } else {
-                    try await keeper.leave(playerID: playerID, clientID: clientID, sessionID: sessionID)
-                }
-                if logger.logLevel <= .debug {
-                    logger.debug("Successfully called keeper.leave() for player \(playerID.rawValue)")
-                }
-            } catch LandInputRejection.landClosed {
-                // The land started closing during the leave's resolvers, and its drain dropped
-                // the OnLeave (#1167): expected during a shutdown, not a handler failure.
-                logger.info("OnLeave dropped: the land closed during the leave", metadata: [
-                    "sessionID": .string(sessionID.rawValue),
-                    "playerID": .string(playerID.rawValue),
-                ])
-            } catch {
-                // Log error but don't block disconnection flow
-                logger.error("❌ OnLeave handler failed", metadata: [
-                    "sessionID": .string(sessionID.rawValue),
-                    "playerID": .string(playerID.rawValue),
-                    "error": .string(String(describing: error))
-                ])
-            }
-
-            // The per-player state below (sync cache and firstSync mark, initial-sync marker,
-            // player slot) belongs to the player, not to this session. Checked after the
-            // `keeper.leave` await, in the same synchronous segment as the clearing: another
-            // session of the player (a re-join admitted meanwhile, or one still in its initial
-            // sync) keeps using it, so only the player's last session clears it.
-            if clearPlayerStateIfLastSession(playerID) {
-                logger.info("Client disconnected: session=\(sessionID.rawValue), player=\(playerID.rawValue)")
-            } else {
-                let otherSessions = membershipCoordinator.sessionIDs(for: playerID)
-                // Not reached since #531: a newer session of the player supersedes the older one
-                // at its registration, so the older one has left the membership and its
-                // disconnect runs no leave. Kept for several sessions per player (#539).
-                logger.info("Client disconnected; player still has another session, its state is kept", metadata: [
-                    "sessionID": .string(sessionID.rawValue),
-                    "playerID": .string(playerID.rawValue),
-                    "otherSessions": .stringConvertible(otherSessions.count),
-                    "droppedPlayerEvents": .stringConvertible(droppedPlayerEvents)
-                ])
-            }
-        } else {
+        guard let playerID = membershipCoordinator.playerID(for: sessionID) else {
             membershipCoordinator.unregisterSession(sessionID: sessionID)
             logger.info("Client disconnected (was not joined): session=\(sessionID.rawValue)")
+            return none
+        }
+        if logger.logLevel <= .debug {
+            logger.debug("Player \(playerID.rawValue) disconnecting: session=\(sessionID.rawValue), clientID=\(clientID.rawValue)")
+        }
+        // Invalidating the membership bumps the player's version, so its queued `.player`
+        // events are dropped for every session of the player, a remaining one included.
+        let droppedPlayerEvents = pendingEventManager.currentPlayerEventCount(for: playerID) { player, version in
+            membershipCoordinator.isPlayerCurrent(player, expected: version)
+        }
+        membershipCoordinator.invalidateMembership(sessionID: sessionID, playerID: playerID)
+        membershipCoordinator.unregisterSession(sessionID: sessionID)
+        return LeavePlan(sessionID: sessionID, clientID: clientID, playerID: playerID, memberEntry: memberEntry,
+                         attemptInFlight: attemptInFlight, droppedPlayerEvents: droppedPlayerEvents)
+    }
+
+    /// The keeper's leave of a disconnect's plan, which triggers the leave's sync. Awaited by the
+    /// leave chain's `keeperLeave` worker, through the keeper port the flows' behavior holds.
+    /// A failure of OnLeave is logged and the disconnect goes on.
+    static func keeperLeave(_ plan: LeavePlan, keeper: any AdapterKeeperPort) async -> (any Error)? {
+        guard let playerID = plan.playerID else { return nil }
+        do {
+            if plan.attemptInFlight {
+                // No generation: the binding was made by `registerSession`, which makes no
+                // keeper entry. An entry a host put in the keeper for that player by a join on
+                // the keeper directly isn't left here: the public leave names entries by client
+                // and session, and could remove the one the join in flight inserted under the
+                // same IDs. The host that made it leaves it.
+                if let memberEntry = plan.memberEntry { try await keeper.leaveEntry(playerID: playerID, generation: memberEntry) }
+            } else {
+                try await keeper.leave(playerID: playerID, clientID: plan.clientID, sessionID: plan.sessionID)
+            }
+            return nil
+        } catch {
+            return error
+        }
+    }
+
+    /// A disconnect's last part, after the keeper's leave (B3-1b): the leave's failure logged,
+    /// then the player's state cleared when this was its last session (G6: re-read here, in
+    /// the segment that clears). Run by `keeperLeave`'s worker through a fenced act.
+    func disconnectClear(_ plan: LeavePlan, leaveFailure: (any Error)?) {
+        guard let playerID = plan.playerID else { return }
+        let sessionID = plan.sessionID
+        switch leaveFailure {
+        case nil:
+            if logger.logLevel <= .debug {
+                logger.debug("Successfully called keeper.leave() for player \(playerID.rawValue)")
+            }
+        case LandInputRejection.landClosed?:
+            // The land started closing during the leave's resolvers, and its drain dropped
+            // the OnLeave (#1167): expected during a shutdown, not a handler failure.
+            logger.info("OnLeave dropped: the land closed during the leave", metadata: [
+                "sessionID": .string(sessionID.rawValue),
+                "playerID": .string(playerID.rawValue),
+            ])
+        case let error?:
+            // Log error but don't block disconnection flow
+            logger.error("❌ OnLeave handler failed", metadata: [
+                "sessionID": .string(sessionID.rawValue),
+                "playerID": .string(playerID.rawValue),
+                "error": .string(String(describing: error))
+            ])
+        }
+        // The per-player state (sync cache and firstSync mark, initial-sync marker, player
+        // slot) belongs to the player, not to this session. Checked after the keeper's leave,
+        // in the synchronous segment of the clearing: another session of the player (a re-join
+        // admitted meanwhile, or one still in its initial sync) keeps using it, so only the
+        // player's last session clears it.
+        if clearPlayerStateIfLastSession(playerID) {
+            logger.info("Client disconnected: session=\(sessionID.rawValue), player=\(playerID.rawValue)")
+        } else {
+            let otherSessions = membershipCoordinator.sessionIDs(for: playerID)
+            // Not reached since #531: a newer session of the player supersedes the older one
+            // at its registration, so the older one has left the membership and its
+            // disconnect runs no leave. Kept for several sessions per player (#539).
+            logger.info("Client disconnected; player still has another session, its state is kept", metadata: [
+                "sessionID": .string(sessionID.rawValue),
+                "playerID": .string(playerID.rawValue),
+                "otherSessions": .stringConvertible(otherSessions.count),
+                "droppedPlayerEvents": .stringConvertible(plan.droppedPlayerEvents)
+            ])
         }
     }
 
@@ -4000,7 +4030,7 @@ package actor TransportAdapter: TransportDelegate {
         let epoch = core.read { $0.membershipEpoch }
         let item = MembershipItem(id: id, session: session, joinStart: kind == .joinStart, joinEnd: kind == .joinEnd, epoch: epoch)
         let body: Task<T, Error> = Task {
-            await self.holds.at(.membershipQueued)
+            // The queued hold (`.membershipQueued`) is the flow's `queued` link.
             guard await box.waitForTurn() else { throw MembershipItemRefused.ended }
             // An early check of the fencing token (G1): a teardown between the grant and here
             // (the item owns its lanes, so the teardown's walk left it) ended the epoch the join
