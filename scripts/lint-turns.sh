@@ -100,11 +100,15 @@
 #                facade in another file.
 #
 #   task         a ratchet on unstructured tasks in the library (#1253): under Sources/, the count of
-#                `Task {`, `Task<…> {` and `Task.detached {` (arguments allowed before the brace) per
-#                file may not rise above its row in TASK_COUNTS (`path count reason`, so a new one
-#                in a listed file, or in an unlisted file, fails). A count that fell only prints
-#                a hint to lower the row. Tests/, Examples/ and Benchmarks/ are not counted.
-#                Script only: no TurnRulesLint twin, and no lint-allow marker.
+#                `Task`, `Swift.Task`, `Task.detached` and `Task.immediate` starts per file may not
+#                rise above its row in TASK_COUNTS (`path count reason`, so a new one in a listed
+#                file, or in an unlisted file, fails). A start is one of those, optional generics
+#                (`Task<Void, Never>`), then call arguments (one level of nested parentheses) and
+#                the trailing closure's brace, or `operation:` among the arguments, or the brace
+#                itself; a file is read as one text, so a call split over lines counts. A count
+#                that fell only prints a hint to lower the row. Tests/, Examples/ and
+#                Benchmarks/ are not counted. Script only: no TurnRulesLint twin, and no
+#                lint-allow marker.
 #
 # Every finding the script prints is followed by two indented lines, `  why: ...` and
 # `  instead: ...` (the `hint_for` table below), added after the check; the finding's own
@@ -137,6 +141,12 @@ Sources/SwiftStateTree/Runtime/KeeperOwner.swift 1 the synchronous keeper entrie
 # counts and where each is for. A count may only fall; lower its row in the change that removes a
 # task. A new task in the library goes through the helpers in Sources/SwiftStateTree/Support
 # instead (see the `task` hint).
+#
+# Known limits (a start the reader can't tell from other code, or can't see): a task made through
+# a typealias or a local alias of `Task`, `Task.init {`, and arguments nested deeper than one
+# level of parentheses aren't seen; and a function that returns `Task<…>` and opens its body on
+# that line (`-> Task<Void, Never> {`) is counted as a start, as it has been since the rule began,
+# so its file's row includes it. The tests (SwiftSyntax) don't read this list.
 TASK_COUNTS='
 Sources/SwiftStateTree/Resolver/ResolverExecutor.swift 4 existing at #1253
 Sources/SwiftStateTree/Runtime/KeeperOwner.swift 5 existing at #1253
@@ -506,14 +516,26 @@ task_ratchet() {  # corpus hints-file
   # shellcheck disable=SC2016 # awk program, not shell
   run_awk task-count awk -F'\t' '
     $1 !~ /^Sources\// { next }
+    # A file is read as one text (its code lines joined by a space), so a call split over several
+    # lines counts. A site is `Task`, `Swift.Task`, `Task.detached` or `Task.immediate`, then
+    # optional generics, then call arguments (one level of nested parentheses) and the opening
+    # brace of the trailing closure, or `operation:` among the arguments, or the brace itself.
     {
       code = $0; sub(/^[^\t]*\t[^\t]*\t[^\t]*\t/, "", code)
-      while (match(code, /(^|[^A-Za-z0-9_.])Task(\.detached)?[ \t]*(\([^)]*\))?[ \t]*(<[^<>]*>)?[ \t]*\{/)) {
-        count[$1]++
-        code = substr(code, RSTART + RLENGTH)
-      }
+      text[$1] = text[$1] " " code
     }
-    END { for (p in count) print p " " count[p] }' "$corpus" > "$hints.counts" || return 1
+    END {
+      site = "(^|[^A-Za-z0-9_.])(Swift[.])?Task([.]detached|[.]immediate)?[ \t]*(<[^<>]*>)?[ \t]*"
+      site = site "(([(]([^()]|[(][^()]*[)])*[)][ \t]*[{])|([(]([^()]*,)?[ \t]*operation:)|[{])"
+      for (p in text) {
+        t = text[p]
+        while (match(t, site)) {
+          count[p]++
+          t = substr(t, RSTART + RLENGTH)
+        }
+      }
+      for (p in count) print p " " count[p]
+    }' "$corpus" > "$hints.counts" || return 1
   # shellcheck disable=SC2016 # awk program, not shell
   LINT_COUNTS="$(cat "$hints.counts")" LINT_LISTED="$listed" LINT_HINTS_FILE="$hints" run_awk task-list awk '
     BEGIN {
@@ -1504,7 +1526,68 @@ SplitTable.swift:3: [table-key] the key type SplitKey keys 2 GenerationTable dec
   out="$(lint "$dir" 2>&1)" && { echo "self-test: a lowered facade count passed"; return 1; }
   grep -q -F "lower FACADE_EXCEPTIONS" <<<"$out" || { echo "self-test: no 'lower FACADE_EXCEPTIONS' in:"; echo "$out"; return 1; }
   task_ratchet_test || return 1
+  task_spellings_test || return 1
   echo "lint-turns: self-test passed"
+}
+
+# Each spelling of a task start counts as one site in an unlisted file, and the names and calls
+# that only look like one count for nothing. Every miss is listed before the test fails.
+task_spellings_test() {
+  local dir out LINT_TASK_COUNTS='' name text missed=''
+  local ALLOW_MARKERS='' ISOLATED_BOUNDARIES='' FACADE_EXCEPTIONS=''
+  dir="$(mktemp -d)"
+  # shellcheck disable=SC2064 # expand now: the path is local
+  trap "rm -rf '$dir'" RETURN
+  mkdir -p "$dir/Sources/App" "$dir/Sources/SwiftStateTurns"
+  cat > "$dir/Sources/SwiftStateTurns/TurnCore.swift" <<'EOF'
+public final class TurnCore<M: TurnMachine> {
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline var machine: M
+    @usableFromInline let clock: any TurnClock
+}
+EOF
+  local counted=(
+    'plain|func f() { Task { await work() } }'
+    'trailing closure with a capture list|func f() { Task { [weak self] in await work() } }'
+    'arguments|func f() { Task(priority: .high) { await work() } }'
+    'generics|func f() { Task<Void, Never> { await work() } }'
+    'generics before arguments|func f() { Task<Void, Never>(priority: .low) { await work() } }'
+    'nested parentheses in the arguments|func f() { Task(priority: p(x)) { await work() } }'
+    'detached|func f() { Task.detached(priority: .low) { await work() } }'
+    'operation: as the argument|func f() { Task(operation: { await work() }) }'
+    'priority and operation:|func f() { Task(priority: .low, operation: { await work() }) }'
+    'immediate|func f() { Task.immediate { await work() } }'
+    'module-qualified|func f() { Swift.Task { await work() } }'
+    'arguments over several lines|func f() {\n    Task(\n        priority: .low\n    ) {\n        await work()\n    }\n}'
+    'brace on a later line|func f() {\n    Task(priority: .low)\n    {\n        await work()\n    }\n}'
+  )
+  local entry
+  for entry in "${counted[@]}"; do
+    name="${entry%%|*}"; text="${entry#*|}"
+    printf '%b\n' "$text" > "$dir/Sources/App/S.swift"
+    out="$(lint "$dir" 2>&1)" || true
+    grep -q -F "S.swift: [task] 1 Task" <<<"$out" || missed="$missed
+  not counted: $name"
+  done
+  # Names and calls that start no task.
+  printf '%s\n' \
+    'func f(_ g: inout TaskGroup<Void>) { g.addTask { } }' \
+    'final class FooTask { func run() { FooTask { } } }' \
+    'func g() async { try? await Task.sleep(nanoseconds: 1); _ = Task.isCancelled }' \
+    'func h() { withTaskGroup(of: Int.self) { _ in } }' \
+    'var stored: Task<Void, Never>? = nil' \
+    '// Task { in a comment }' \
+    'let text = "Task(priority: .low) { in a string }"' > "$dir/Sources/App/S.swift"
+  out="$(lint "$dir" 2>&1)" || true
+  if grep -q -F "[task]" <<<"$out"; then
+    missed="$missed
+  counted by mistake: names and calls that start no task"
+  fi
+  if [ -n "$missed" ]; then
+    echo "self-test: the task ratchet misses these spellings:$missed"; return 1
+  fi
 }
 
 # The Task ratchet: a file under Sources/ whose count of `Task {` and `Task.detached {` rises
