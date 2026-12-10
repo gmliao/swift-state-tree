@@ -258,10 +258,21 @@ extension FlowFenceHost where Access == Never {
 /// cancel leaves it, and those end through their own seam reads.
 package final class FlowStaleNote: @unchecked Sendable {
     private let lock = NSLock()
-    private var error: FlowError?
+    private var completion: FlowStaleCompletion?
     init() {}
-    var value: FlowError? { lock.withLock { error } }
-    func set(_ error: FlowError) { lock.withLock { if self.error == nil { self.error = error } } }
+    var value: FlowStaleCompletion? { lock.withLock { completion } }
+    func set(_ error: FlowError) {
+        guard case .generationEnded(let began, let current) = error else { return }
+        lock.withLock { if completion == nil { completion = FlowStaleCompletion(began: began, current: current) } }
+    }
+}
+
+/// The completion `flowRun` makes for a worker whose act was refused for a moved generation
+/// (#1266). The engine's own type, which a host can't construct: a `FlowError.generationEnded`
+/// a worker rethrows (another flow's) is an ordinary failure and reaches `onFailure`.
+struct FlowStaleCompletion: Error {
+    let began: UInt64
+    let current: UInt64?
 }
 
 /// A worker's handle on its host's fence: the act, and nothing else of the actor. It holds the
@@ -1508,10 +1519,11 @@ extension FlowHost {
             finishStep(&staging, &turn)
             return FlowEntryResult(handoffs: staging.handoffs)
         }
-        // #1266: the worker's act was refused for a moved generation (`flowRun`): the framework's
+        // #1266: the worker's act was refused for a moved generation (`flowRun`'s
+        // `FlowStaleCompletion`, which only the engine makes): the framework's
         // answer at any link, before the definition's order, so no exit body sees it.
-        if case .failure(let error) = result, let stale = error as? FlowError, case .generationEnded = stale {
-            exit(record, seam.instance, .framework(stale), &staging, &turn)
+        if case .failure(let error) = result, let stale = error as? FlowStaleCompletion {
+            exit(record, seam.instance, .framework(FlowError.generationEnded(began: stale.began, current: stale.current)), &staging, &turn)
             finishStep(&staging, &turn)
             return FlowEntryResult(handoffs: staging.handoffs)
         }
@@ -2820,13 +2832,6 @@ extension TurnActor where M: FlowHost {
             core.staleActsRefused += 1
             return false
         }
-        if let stale {
-            // The worker's completion carries it (`flowRun`): its result's step ends the instance
-            // with the framework's answer, past the commit too, and an accepted act's doesn't.
-            note?.set(stale)
-            core.staleActsRefused += 1
-            return false
-        }
         // The act makes the request's effect, so it reads the caller's cancel too (§4.2 check
         // 4, #1181): nothing acts for a cancelled caller. Its request stays open, and the
         // result's seam ends the flow; that seam isn't what answers the caller (a `.cancelsCall`
@@ -2836,6 +2841,14 @@ extension TurnActor where M: FlowHost {
             return false
         }
         guard mirrorOnly || (core.rt.open[request] != nil && core.rt.live[M.flowKey(seam.instance)] == seam.generation) else {
+            core.staleActsRefused += 1
+            return false
+        }
+        if let stale {
+            // The worker's completion carries it (`flowRun`): its result's step ends the instance
+            // with the framework's answer, past the commit too, and an accepted act's doesn't.
+            // Noted only for a live request: a closed one's completion is late anyway.
+            note?.set(stale)
             core.staleActsRefused += 1
             return false
         }

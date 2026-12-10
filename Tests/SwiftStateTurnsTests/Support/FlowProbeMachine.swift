@@ -21,6 +21,13 @@ struct ProbeRequest: FlowValue {
     /// another type than the link resolves, which only a host's input can carry (the engine's
     /// `FlowError.mismatch` guard).
     var hostAnswers: Bool = false
+    /// With `acts`: a second act after the return hold (#1266: a later stale act after a write).
+    var actsTwice: Bool = false
+    /// The host's `perform` drops `flowRun`'s result and returns no input (#1266, #1207's path).
+    var hostDropsResult: Bool = false
+    /// The worker throws a `FlowError.generationEnded` of its own (another flow's), with no
+    /// refused act (#1266: an ordinary failure).
+    var rethrowsGenerationEnded: Bool = false
 }
 
 

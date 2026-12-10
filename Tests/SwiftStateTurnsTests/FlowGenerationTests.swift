@@ -87,9 +87,12 @@ private let refuse: FlowLink<FlowProbeMachine> = .validate("refuse", supersedes:
     apply: { _, value, _ in value }))
 
 /// A worker's request whose act the case holds at "at g<value>".
-private func work(acts: Bool, returnsNil: ProbeNilResult = .never) -> FlowLink<FlowProbeMachine> {
+private func work(acts: Bool, returnsNil: ProbeNilResult = .never, actsTwice: Bool = false, hostDropsResult: Bool = false,
+                  rethrowsEnded: Bool = false) -> FlowLink<FlowProbeMachine> {
     .prepare("work", deadline: nil, runsIn: .completion,
-             prepare: { _, value in ProbeRequest(gate: "g\(value)", value: int(value), acts: acts, returnsNil: returnsNil) },
+             prepare: { _, value in ProbeRequest(gate: "g\(value)", value: int(value), acts: acts, returnsNil: returnsNil,
+                                                 actsTwice: actsTwice, hostDropsResult: hostDropsResult,
+                                                 rethrowsGenerationEnded: rethrowsEnded) },
              run: probeRun, decision: FlowDecision(validate: { _, value in .accept(value) },
                                                    apply: { model, value, _ in model.committed.append(int(value)); return value }))
 }
@@ -353,8 +356,8 @@ struct FlowGenerationTests {
         await actor.send(.end)
     }
 
-    @Test("A stale post-commit act whose worker then returns no value still ends with the generation's error, and no exit body runs")
-    func nilAfterStalePostCommitActEndsWithGenerationError() async throws {
+    @Test("A stale post-commit act whose worker then throws still ends with the generation's error (flowRun replaces the throw), and no exit body runs")
+    func throwAfterStalePostCommitActEndsWithGenerationError() async throws {
         let failed = Count()
         let cancelled = Count()
         let actor = FlowProbeActor([definition([intake(), insert(), work(acts: true, returnsNil: .afterARefusedAct)], commitLink: 1,
@@ -388,6 +391,53 @@ struct FlowGenerationTests {
         #expect(await answer(task) == "cancelled")
         #expect(cancelled.count == 1, "the cancel's refusal took the framework's answer")
         #expect(failed.count == 0)
+        await actor.send(.end)
+    }
+
+    @Test("A worker that rethrows another flow's generationEnded, with no refused act, fails through onFailure")
+    func rethrownGenerationEndedReachesOnFailure() async throws {
+        let failed = Count()
+        let actor = FlowProbeActor([definition([intake(), work(acts: false, rethrowsEnded: true)], commitLink: 1, failed: failed)])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at g7"))
+        actor.fixture.open("g7")
+        #expect(await answer(task) == ended(9, 10))
+        #expect(failed.count == 1, "a worker's own generationEnded was taken as the engine's stale completion")
+        await actor.send(.end)
+    }
+
+    @Test("A post-commit worker's first act writes, the generation moves, its second act is refused: the instance ends with the generation's error")
+    func postCommitFirstWriteThenStaleActEndsTheInstance() async throws {
+        let failed = Count()
+        let fixture = Fixture()
+        let actor = FlowProbeActor([definition([intake(), insert(), work(acts: true, actsTwice: true), insert("after")], commitLink: 1,
+                                               failed: failed)],
+                                   fixture: fixture, holdReturn: { _ in await fixture.wait("return") })
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at g7"))
+        actor.fixture.open("g7")
+        try #require(await actor.fixture.reach("acted 1"))
+        await moveEpoch(actor, sweeps: false)
+        actor.fixture.open("return")
+        try #require(await actor.fixture.reach("acted 2"))
+        #expect(await actor.acts == [true, false])
+        #expect(await answer(task) == ended(0, 1))
+        #expect(await actor.committed == [7], "the link after the stale act ran")
+        #expect(failed.count == 0)
+        await actor.send(.end)
+    }
+
+    @Test("A host whose perform drops flowRun's result after a stale act loses the name: noResult through onFailure (#1207's path)")
+    func droppedResultAfterStaleActEndsWithNoResult() async throws {
+        let failed = Count()
+        let actor = FlowProbeActor([definition([intake(), insert(), work(acts: true, hostDropsResult: true)], commitLink: 1, failed: failed)])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at g7"))
+        await moveEpoch(actor, sweeps: false)
+        actor.fixture.open("g7")
+        try #require(await actor.fixture.reach("acted 1"))
+        #expect(await answer(task) == "\(FlowError.noResult(link: 2))")
+        #expect(failed.count == 1)
         await actor.send(.end)
     }
 }

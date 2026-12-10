@@ -466,7 +466,10 @@ package struct FlowEnding<M: FlowHost, Origin, Call: FlowValue, Reply: FlowValue
     ///
     /// A worker's act refused for a moved generation makes its completion that error
     /// (`flowRun`), which ends the instance at its result's step, past the commit too; an act
-    /// that ran reports its result as usual. A host whose `perform` drops `flowRun`'s result
+    /// that ran reports its result as usual. A worker that acts more than once: a later act
+    /// refused as stale ends the instance even after an earlier act of the same worker wrote.
+    /// Those writes belong to the old generation, and the step that moved it owns them (its
+    /// teardown undoes or keeps them); the flow doesn't report them. A host whose `perform` drops `flowRun`'s result
     /// (returns no input) loses that name: the nil ends the instance with `noResult` through
     /// `onFailure`, as #1207's path does.
     package func generation(_ source: @escaping @Sendable (M, Call) -> UInt64?) -> Self {

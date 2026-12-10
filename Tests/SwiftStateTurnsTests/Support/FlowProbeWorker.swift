@@ -37,9 +37,14 @@ let probeRun: FlowRun<FlowProbeMachine> = { ask, worker in
         #endif
         fixture.open("acted \(kit.acts.append(current))")
         await kit.returnHolds.at(.afterAct)
+        if request.actsTwice {
+            let again = await worker.act { fixture.open("second act body \(seam.instance)") }
+            fixture.open("acted \(kit.acts.append(again))")
+        }
         if request.returnsNil == .afterAct { throw ProbeNoResult() }
         if !current, request.returnsNil == .afterARefusedAct { throw ProbeNoResult() }
     }
+    if request.rethrowsGenerationEnded { throw FlowError.generationEnded(began: 9, current: 10) }
     if request.fails { throw ProbeFailure(value: request.value) }
     return request.value
 }
