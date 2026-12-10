@@ -2396,6 +2396,8 @@ extension KeeperModel {
         _ item: KeeperPendingFlowInputTurnItem, _ frame: inout KeeperFlowFrame, _ turn: inout Turn<KeeperModel>
     ) -> KeeperFlowInputDisposition {
         let result = flowInputTurn(item.engineSequence, &frame, &turn)
+        // The tickless drain's loop takes what this entry appended, or the next tick does.
+        flowInputTurnAppended = false
         return flows.stepSettled ? .settled : .committed(handoffs: result.handoffs)
     }
 
@@ -2403,8 +2405,8 @@ extension KeeperModel {
     /// drain (a tick land's next tick takes them). The engine appended them from its commit,
     /// where a forward has no frame (`flowAppendInputTurn`).
     mutating func flowKickInputTurns(_ behavior: KeeperBehavior, _ turn: inout Turn<KeeperModel>) {
-        guard !flowPendingInputTurns.isEmpty else { return }
-        flowPendingInputTurns = []
+        guard flowInputTurnAppended else { return }
+        flowInputTurnAppended = false
         guard behavior.isTickless else { return }
         if scheduleInputDrain() { turn.queue(.inputDrainDue, behind: .land) }
     }

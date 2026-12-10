@@ -6662,6 +6662,12 @@ extension KeeperModel {
     /// others, in order (`applyPendingItem` records before the handler runs), and listed as
     /// rejected (`KeeperAppliedInputs.rejected`, record format 3.5), so replay runs it again and checks
     /// it is refused the same way. Lifecycle inputs can't fail: OnJoin and OnLeave don't throw.
+    ///
+    /// A flow item (#954 5b-2a) runs through `flowInputTurn`, in this batch's frame; its commit's
+    /// answers go out through `sendFlowReply` at the batch's end. A driver that holds a `Turn`
+    /// passes `turn.reply`; one without passes `noFlowReply`. A new driver needs its own case in
+    /// `KeeperFlowFrameTests` reading `flowCallersWaiting`: nothing else shows that its closure
+    /// delivers the reply.
     mutating func applyInputs(
         _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,

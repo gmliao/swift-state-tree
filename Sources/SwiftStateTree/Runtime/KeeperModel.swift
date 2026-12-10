@@ -22,8 +22,11 @@ struct KeeperModel: FlowHost {
     var players: [PlayerID: KeeperPlayerEntry] = [:]
     /// The flow engine's table (#954): the keeper's flow instances, their requests and waits.
     var flows: FlowTable<KeeperModel> = FlowTable<KeeperModel>()
-    /// The `.inputTurn` results appended and not yet taken by their turn (#954, MF-4).
-    var flowPendingInputTurns: [UInt64] = []
+    /// A flow entry appended an `.inputTurn` result (#954 5b-2a): a marker only, which the entry's
+    /// driver reads and clears to schedule a tickless drain (`flowKickInputTurns`). The items
+    /// themselves wait in `pendingItems`. An entry inside a batch clears it at once
+    /// (`flowInputTurnInBatch`): the drain's loop or the next tick takes what it appended.
+    var flowInputTurnAppended: Bool = false
     /// The flow engine has a frame lent (`withFlowFrame`): a link body is running, and `callOut`
     /// traps (#954 plan §7.5, rule 6).
     var flowFrameLent: Bool = false

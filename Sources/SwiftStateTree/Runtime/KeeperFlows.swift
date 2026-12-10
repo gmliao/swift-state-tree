@@ -25,6 +25,12 @@ enum KeeperFlowTestCommand: Sendable {
     case releaseAll
 }
 
+/// A keeper flow's answer (#954): its value at `.done`, as the caller's `KeeperReply`. A
+/// `KeeperReply` isn't plain data, so a flow carries a plain value that names it.
+protocol KeeperFlowAnswer: FlowValue {
+    var keeperReply: KeeperReply { get }
+}
+
 /// What a flow item's input turn did inside `applyInputs` (#954 plan §7.5, 5b-2a): read by the
 /// driver's closure from the engine's report.
 enum KeeperFlowInputDisposition {
@@ -73,14 +79,12 @@ extension KeeperModel {
     static func flowResumeInput(_ instance: FlowInstanceID) -> KeeperInput { .flowStep(.resume(instance)) }
     static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> KeeperInput { .flowStep(.timer(instance, at: at)) }
     static func flowEffect(_ seam: FlowSeam, _ call: FlowCall) -> KeeperEffect { .flow(seam, call) }
-    /// A keeper flow's answer is a `KeeperReply` (the join's `.join(...)`), carried as its value.
+    /// A keeper flow's answer is a `KeeperFlowAnswer` value, which names its `KeeperReply`.
     static func flowReply(_ value: any FlowValue) -> KeeperReply {
-        // A test flow's answer (`KeeperFlowFrameTests`): no production flow answers an `Int`.
-        if let count = value as? Int { return .count(count) }
-        guard let reply = value as? KeeperReply else {
-            preconditionFailure("#954: a keeper flow answers a KeeperReply, got \(type(of: value))")
+        guard let answer = value as? any KeeperFlowAnswer else {
+            preconditionFailure("#954: a keeper flow answers a KeeperFlowAnswer, got \(type(of: value))")
         }
-        return reply
+        return answer.keeperReply
     }
 
     /// The land's shared drain flag, which the drain's start sets (the keeper's `isDraining`).
@@ -113,7 +117,7 @@ extension KeeperModel {
         pendingItems.append(.flowInputTurn(KeeperPendingFlowInputTurnItem(
             sequence: sequence.take(), engineSequence: engineSequence, resolvedAtTick: lastCommittedTickId
         )))
-        flowPendingInputTurns.append(engineSequence)
+        flowInputTurnAppended = true
     }
 
     /// A flow item's answer: the handoff's exit as the caller's reply.
@@ -137,7 +141,7 @@ extension KeeperModel {
 
     /// The flow items still waiting in `pendingItems`, taken out (MF-4: the end drops them).
     mutating func flowTakePendingInputTurns() -> [UInt64] {
-        flowPendingInputTurns = []
+        flowInputTurnAppended = false
         var taken: [UInt64] = []
         pendingItems.removeAll { item in
             guard case let .flowInputTurn(flowItem) = item else { return false }

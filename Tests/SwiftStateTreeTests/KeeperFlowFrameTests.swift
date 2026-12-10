@@ -55,6 +55,14 @@ private final class FlowFrameLog: @unchecked Sendable {
 
 private enum FlowFrameTestError: Error, Equatable { case ended }
 
+/// The input-turn flows' answer: a plain value naming its `KeeperReply` (no production flow
+/// answers this type).
+@PlainData
+private struct FlowFrameTestAnswer: KeeperFlowAnswer {
+    let count: Int
+    var keeperReply: KeeperReply { .count(count) }
+}
+
 /// A key no production step releases: no player has this ID.
 private let parkKey = KeeperBarrierKey.leaveEnd(PlayerID("keeper-flow-frame-test"), generation: Epoch(rawValue: 0))
 /// The side's value the result entry writes and the timer entry reads.
@@ -141,7 +149,7 @@ private func makeDefinitions(_ log: FlowFrameLog) -> [FlowDefinition<KeeperModel
             apply: { m, frame, value, _ in
                 log.note("input turn, lent \(m.flowFrameLent)")
                 frame.outputs.stage { log.note("staged by the input turn") }
-                return value
+                return FlowFrameTestAnswer(count: value as! Int)
             }
         )
     )
@@ -250,6 +258,8 @@ struct KeeperFlowFrameTests {
         // answers it: one answer, an error.
         let call = Task { try await keeper.testPort.calledFlow(definition: 4, value: 5) }
         await log.waitFor("input turn posted the failure")
+        // The end walk answers the caller once the land's teardown ends the core.
+        await keeper.waitForDrainTaskForTesting()
         let waiting = await keeper.testPort.flowCallersWaiting()
         #expect(waiting == 0, "the land's end didn't answer the settled flow's caller")
         #expect(log.all == ["input turn posted the failure"], "the settled step's staging ran")

@@ -81,12 +81,12 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
     }
 
     /// #954 5b-2a: settles the core (no request in flight, no follow-up such as a tickless
-    /// drain due), then returns how many callers still wait for their reply. A flow item's
+    /// drain due, no untracked effect out), then returns how many callers still wait for their reply. A flow item's
     /// handoff that no driver answered leaves its caller counted here, read without awaiting
     /// the caller.
     func flowCallersWaiting() async -> Int {
         guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a live keeper runs its flows on its core") }
-        _ = await core.waitForQuiescence([.requests, .followUps])
+        _ = await core.waitForQuiescence([.requests, .followUps, .effects])
         return await Self.callersWaiting(core)
     }
 
