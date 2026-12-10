@@ -1,0 +1,13 @@
+# commit 022e9d461f7bc9f089ab9cf62859eab6f1664342 · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# Mac mini, under load (another session's Codex build, load ~30): timings vary; swiftc -swift-version 6 -O -parse-as-library P-frame-inout.swift: built with no diagnostics
+# swiftc -swift-version 6 -O -parse-as-library -emit-sil P-frame-inout.swift, the engine's bodies (copy_value, copy_addr, strong_retain, retain_value, release_value, strong_release, alloc_ref, alloc_stack, alloc_box, destroy_addr counted):
+# SIL stepBaseline [no frame, closure called]: 0
+# SIL specialized step<KeeperHost> [KeeperFlowFrame, closure called]: 0 (twice: keeperBody and the generic closure)
+# SIL specialized step<KeeperHost> [KeeperFlowFrame, closure inlined]: 0 (the side write is a begin_access [modify] [dynamic] on TurnSide.writes, no retain)
+# SIL specialized step<NoFrameHost> [FlowNoFrame, closure inlined]: 0 (the frame is never touched: an add and a return)
+frame built by copy: the body's append copied the outputs buffer: true
+frame built by take: the body's append copied the outputs buffer: false
+written back: copy [0, 1], take [0, 1]; side writes 1 1
+round 1 ns/step: no frame 1.076, FlowNoFrame 1.053; side write captured, no frame 4.132, through the keeper frame inout 3.359
+round 2 ns/step: no frame 2.490, FlowNoFrame 1.171; side write captured, no frame 10.581, through the keeper frame inout 13.424
+round 3 ns/step: no frame 0.763, FlowNoFrame 3.394; side write captured, no frame 16.282, through the keeper frame inout 18.240
