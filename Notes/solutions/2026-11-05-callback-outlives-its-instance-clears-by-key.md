@@ -22,6 +22,7 @@ related:
   - "#137"
   - "#146"
   - "#531"
+  - "#1247"
 ---
 
 # A callback that outlives its instance clears state by key alone
@@ -51,3 +52,14 @@ The key (a player ID, a session ID that can be reused on reconnect) names a slot
 - Never remove or overwrite keyed state by key alone from a callback that can outlive its instance (`CLAUDE.md` § Reentrancy). Carry a ticket, or check that the instance is still the current one in the same segment as the act.
 - A delayed close is a callback that can outlive its instance: pass the connection generation captured when the close was decided, never the session ID alone.
 - Test: start instance 1, hold its callback, start instance 2 on the same key, release the callback, and assert instance 2's state is intact.
+
+## Recurrence: a refusal's tombstone (#1247)
+
+A tombstone is keyed state too. `registerSession`'s refusals (a reserved ID, a stale
+registration) inserted the session ID into `endedSessions`, then closed the connection with
+the registration's generation. The close was fenced; the tombstone wasn't. A refusal decided
+for an older connection left the close dropped by the transport and the live connection under
+the same ID marked ended, so its outbound frames were dropped. Both refusals now mark the
+session only when the generation isn't another connection's (`isAnotherConnection`, the rule
+the disconnect and `sendFinalFrameAndClose` apply). When an act is fenced by generation, check
+every write in the same decision, not only the one that goes to the transport.
