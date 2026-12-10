@@ -311,6 +311,17 @@ def probe_set_errors(root, paths, check_commit=True):
     for stem in dict.fromkeys(stems):
         out = stem + ".out"
         sources = [stem + e for e in SOURCE_EXTS if (pathlib.Path(root) / (stem + e)).is_file()]
+        for source in (source for source in sources if source.endswith(".swift")):
+            with open(pathlib.Path(root) / source, encoding="utf-8", errors="replace") as handle:
+                if re.match(r"^// probe: swiftc(?:[ \t]|, output varies$|$)", handle.readline().rstrip("\n")):
+                    for number, line in enumerate(handle, 2):
+                        imported = re.match(
+                            r"^\s*(?:(?:@\w+(?:\([^)]*\))?|public|package|internal|fileprivate|private)\s+)*"
+                            r"import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?`?([\w]+)",
+                            line,
+                        )
+                        if imported and imported[1] not in {"Foundation", "Synchronization", "Dispatch", "Darwin", "Glibc"}:
+                            errors.append(f"{source}:{number}: standalone swiftc probe cannot import {imported[1]}")
         if (pathlib.Path(root) / out).is_file():
             errors += out_errors(root, out, check_commit)
             if not sources:
@@ -711,6 +722,10 @@ def self_test():
          probe_plan(entry, {**valid, pf + ".out": "# commit {BASE} \u00b7 Apple Swift version 6.4.3\n"}), [plan]),
         ("an `.out` whose body is blank lines fails", {plan: base_plan},
          probe_plan(entry, {**valid, pf + ".out": "# commit {BASE} \u00b7 Apple Swift version 6.4.3\n\n  \n"}), [plan]),
+        ("a standalone swiftc probe may import Foundation", {plan: base_plan},
+         probe_plan(entry, {**valid, pf + ".swift": "// probe: swiftc\nimport Foundation\n"}), []),
+        ("a standalone swiftc probe cannot import SwiftStateTree", {plan: base_plan},
+         probe_plan(entry, {**valid, pf + ".swift": "// probe: swiftc -typecheck\nimport SwiftStateTree\n"}), [plan]),
         # #1146: a probe can be a Python or a shell script too.
         ("a `.py` source with its `.out` passes", {plan: base_plan},
          probe_plan(f"P2: {pf}.py, {pf}.out.\n", {pf + ".py": "print('ok')\n", pf + ".out": out_ok}), []),

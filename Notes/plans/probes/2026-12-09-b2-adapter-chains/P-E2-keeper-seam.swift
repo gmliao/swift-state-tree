@@ -1,4 +1,4 @@
-// probe: swiftc
+// probe: swiftc -swift-version 5 -O -parse-as-library, output varies
 // P-E2 (B2 plan rev 0.2, §4.2): a non-generic adapter holds its keeper as `any AdapterKeeperPort` (an Actor protocol),
 // shares the keeper's executor, calls assumeIsolated through the existential, and prices the call.
 import Foundation

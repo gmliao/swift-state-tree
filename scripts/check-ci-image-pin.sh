@@ -298,6 +298,18 @@ def self_test():
         ok = (not errors) if want is None else any(want in e for e in errors)
         print(f"{'ok  ' if ok else 'FAIL'} self-test: {name}" + ("" if ok else f": {errors}"))
         failed += not ok
+    # A separate workflow with a short-form container, like Plan index, shares the same pin.
+    with tempfile.TemporaryDirectory() as tmp:
+        d = pathlib.Path(tmp)
+        (d / "build-and-test.yml").write_text(GOOD, encoding="utf-8")
+        (d / "plan-index.yml").write_text(
+            f"jobs:\n  plan-probes-rerun:\n    container: swift:6.2.4-noble@sha256:{other}\n",
+            encoding="utf-8",
+        )
+        errors = check(d)
+    ok = any("more than one" in e and "plan-index.yml:3" in e for e in errors)
+    print(f"{'ok  ' if ok else 'FAIL'} self-test: Plan index uses a different digest")
+    failed += not ok
     # A *.yaml file is read too.
     with tempfile.TemporaryDirectory() as tmp:
         d = pathlib.Path(tmp)

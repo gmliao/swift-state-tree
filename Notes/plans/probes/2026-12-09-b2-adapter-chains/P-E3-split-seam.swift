@@ -1,4 +1,4 @@
-// probe: swiftc
+// probe: swiftc -swift-version 5 -O -parse-as-library, output varies
 // P-E3 (B2 plan rev 0.2, §4.2): E2's keeper seam split in two, a base endpoint protocol (no
 // associatedtype) and a refining local-only one; the adapter holds one `any Refined`. Compared
 // with E2's single protocol: an await of a base requirement, an await of a refined one, and
