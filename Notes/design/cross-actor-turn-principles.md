@@ -16,7 +16,7 @@ Inside one machine, from the decision to its effects and its reply is one turn (
 
 **Prior art.** Phoenix's channel `join/3` (one call decides and answers); Akka Persistence's `persist` (no command between the decision and its handler); sagas (Garcia-Molina and Salem, 1987) for the step between two commits.
 
-**Enforced by.** P9's `FlowNoWaits` (a gate after `commits:` can't take a barrier wait). With #1260: `FlowDefinition.buildRefusal` (a host-replied definition has no link after its commit), the keeper's `callOut` check while a flow frame is lent (debug builds), and `FlowLinkCallOutLintTests`. A review checks each machine's reply boundary.
+**Enforced by.** P9's `FlowNoWaits` (a gate after `commits:` can't take a barrier wait). With #1260: `FlowDefinition.buildRefusal` (a host-replied definition has no link after its commit), the keeper's `callOut` check while a flow frame is lent (release builds too), and `FlowLinkCallOutLintTests`. A review checks each machine's reply boundary.
 
 ## 2. External waits only before validate, as requests
 
@@ -105,7 +105,7 @@ The "main's behavior" column comes from #1248's rounds 6–8: a behavior the pla
 
 | rule | checked by a tool today | candidate |
 |---|---|---|
-| 1 | `FlowNoWaits` (compile); with #1260: `buildRefusal` (add and begin), the lent-frame `callOut` check (debug builds), `FlowLinkCallOutLintTests` | a lint row for `.flush(` in a link body |
+| 1 | `FlowNoWaits` (compile); with #1260: `buildRefusal` (add and begin), the lent-frame `callOut` check (release builds too), `FlowLinkCallOutLintTests` (`callOut` and `flush` in a link body) | — |
 | 2 | `FlowDecision`'s synchronous stages (the types); `TurnRulesLintTests`' machine-file rule | — |
 | 3 | `ifCurrent`'s non-async closure | a lint for an async result handler that writes before a generation compare |
 | 4 | — | a harness helper that delivers two hops in reverse order |
