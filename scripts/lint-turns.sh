@@ -132,7 +132,7 @@ set -euo pipefail
 ISOLATED_BOUNDARIES='
 Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift 7 the keeper calls the adapter inside its turn (the settle phase, and the in-step admission and the in-step retirement of a turn core included), on their shared executor
 Sources/SwiftStateTreeTransport/TransportAdapter.swift 6 the adapter submits sync streams into its keeper, a flow worker act (B2-1) asks its keeper for a sync ticket and a sync turn, and a nested entry into its core is refused through its keeper, on their shared executor
-Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift 3 the adapter flow access (D64, B2-1) calls the adapter inside a worker act, which runs on the adapter, and the nested-entry probe (tests, debug) calls it from a step
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift 5 the adapter flow access (D64, B2-1) calls the adapter inside a worker act, which runs on the adapter (B3-1b adds the detach and the clear of the leave chain, the interim fenced acts on the adapter state until B3-1c), and the nested-entry probe (tests, debug) calls it from a step
 Tests/SwiftStateTurnsTests/Support/FlowProbeActor.swift 1 the probe flow access (D64) reads the actor model inside a worker act, which runs on the actor
 Sources/SwiftStateTree/Runtime/KeeperOwner.swift 1 the synchronous keeper entries forward to its core on the executor they share (4d-5)
 '
@@ -176,7 +176,7 @@ Sources/SwiftStateTreeTransport/LandRouter.swift 5 existing at #1253
 Sources/SwiftStateTreeTransport/OutboundWriter.swift 3 existing at #1253
 Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift 4 existing at #1253
 Sources/SwiftStateTreeTransport/TransportAdapter+Profiling.swift 2 existing at #1253
-Sources/SwiftStateTreeTransport/TransportAdapter.swift 16 existing at #1253
+Sources/SwiftStateTreeTransport/TransportAdapter.swift 17 existing at #1253, and the disconnect chain (B3-1b) runs its queued hold in a task that grants the box, as the membership chain does, so the hold point sees the begin submitted first (no state is mutated after its await)
 Sources/SwiftStateTreeTransport/WebSocketTransport.swift 6 existing at #1253
 Sources/SwiftStateTurns/TurnActor.swift 9 existing at #1253
 Sources/SwiftStateTurnsTesting/TurnDriver.swift 1 existing at #1253

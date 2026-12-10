@@ -15,6 +15,9 @@ package enum AdapterFlows {
     package static let lagSync = "lagSync"
     /// A membership item on its session's lane and the land-wide `.membership` lane (B3-1).
     package static let membership = "membership"
+    /// A disconnect's leave chain (B3-1b): its lanes, `detach`, then `keeperLeave`, the commit
+    /// and the last link.
+    package static let disconnect = "disconnect"
 }
 
 /// A sync ticket is a flow's value: the repair carries it across its delay.
@@ -36,6 +39,17 @@ package struct AdapterAccess {
     /// One sync-only turn on the keeper under `ticket` (`AdapterKeeperPort.syncTurnNow`).
     package func syncTurnNow(reason: SyncTurnReason, ticket: SyncTurnTicket) -> InTurnSyncResult {
         adapter.assumeIsolated { $0.keeperSyncTurnNow(reason: reason, ticket: ticket) }
+    }
+
+    /// A disconnect's first part, on the adapter's state (`disconnectDetach`, B3-1b's interim:
+    /// the state stays on the actor until B3-1c, reached only through fenced acts).
+    package func disconnectDetach(sessionID: SessionID, clientID: ClientID, generation: UInt64?) -> LeavePlan {
+        adapter.assumeIsolated { $0.disconnectDetach(sessionID: sessionID, clientID: clientID, generation: generation) }
+    }
+
+    /// A disconnect's clear after the keeper's leave (`disconnectClear`, G6's re-read).
+    package func disconnectClear(_ plan: LeavePlan, leaveFailure: (any Error)?) {
+        adapter.assumeIsolated { $0.disconnectClear(plan, leaveFailure: leaveFailure) }
     }
 }
 
@@ -80,6 +94,7 @@ package final class AdapterFlowBehavior: Sendable {
     let repairStart: FlowStart<AdapterMachine, FlowTrigger, Bool>
     let lagSyncStart: FlowStart<AdapterMachine, FlowTrigger, UInt64>
     let membershipItemStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
+    let disconnectStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let holds = AdapterHoldBox()
     /// The membership items' boxes, which their flows' last worker reaches.
     let membershipItems = MembershipItems()
@@ -96,13 +111,14 @@ package final class AdapterFlowBehavior: Sendable {
     }
     #endif
 
-    init(followUpDelay: Duration) {
+    init(followUpDelay: Duration, keeper: any AdapterKeeperPort) {
         let holds = holds
         var set = FlowSet<AdapterMachine>()
         repairStart = set.add(Self.repair(followUpDelay: followUpDelay, holds: holds))
         lagSyncStart = set.add(Self.lagSync(holds: holds))
         let items = membershipItems
         membershipItemStart = set.add(Self.membershipItem(items: items))
+        disconnectStart = set.add(Self.disconnect(items: items, keeper: keeper))
         definitions = set.definitions
     }
 
@@ -160,7 +176,66 @@ extension AdapterFlowBehavior {
     /// - `run`, the commit, then `body`: the worker grants the actor's body its turn and returns
     ///   when it ended, so both lanes stay held across the body.
     static func membershipItem(items: MembershipItems) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
-        AdapterMachine.flow(AdapterFlows.membership, call: MembershipItem.self)
+        laneLinks(AdapterMachine.flow(AdapterFlows.membership, call: MembershipItem.self))
+            .validate("run", yields: UInt64.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { model, gated, _ in
+                model.membershipRunning.insert(gated.value.id)
+                return gated.value.id
+            }
+            .prepare("body", resolving: Bool.self, yields: Bool.self) { _, id in id } run: { id, _ in
+                await items.run(id)
+            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, ran, _ in ran }
+            .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
+            .unsuperseded()
+            // Its callers ignore cancellation (`enqueueMembership`).
+            .onCancelled { _, _ in .refused(MembershipItemRefused.ended) }
+            .onFailure { _, _, error in .failed(error) }
+            .acquires(MembershipHolds.session, MembershipHolds.land)
+            .end()
+    }
+
+    /// A disconnect's leave chain (B3-1b, plan §3.1.2 "Leave"): its session's lane and
+    /// `.membership` (held across OnLeave, as main's queue was), then
+    /// - `detach`: a fenced act runs the disconnect's synchronous first part on the adapter's
+    ///   state and returns the keeper leave to make;
+    /// - `keeperLeave`, the commit and the last link: its worker awaits the keeper's leave
+    ///   through the keeper port, then clears the player's state in one fenced act that re-reads
+    ///   membership (G6).
+    ///
+    /// The interim exception to the reentrancy rule (Review on B3-1b): `keeperLeave`'s worker
+    /// resumes after an await and acts on actor state, fenced by the flow's seam, until B3-1c
+    /// moves the state into the model and the clear becomes the result link's apply. An ended
+    /// flow's worker acts on nothing: its clear doesn't run (the core's end; the teardown
+    /// doesn't end disconnects).
+    static func disconnect(items: MembershipItems, keeper: any AdapterKeeperPort) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
+        laneLinks(AdapterMachine.flow(AdapterFlows.disconnect, call: MembershipItem.self))
+            .prepare("detach", resolving: LeavePlan.self, yields: LeavePlan.self) { _, gated in gated.value } run: { item, worker in
+                let none = LeavePlan(sessionID: item.session, clientID: item.clientID ?? ClientID(""), playerID: nil,
+                                     memberEntry: nil, attemptInFlight: false, droppedPlayerEvents: 0)
+                // The queued hold (`.membershipQueued`), passed when the item took its place.
+                guard await items.waitQueued(item.id), let clientID = item.clientID else { return none }
+                return await worker.act { access in
+                    access.disconnectDetach(sessionID: item.session, clientID: clientID, generation: item.generation)
+                } ?? none
+            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, plan, _ in plan }
+            .prepare("keeperLeave", resolving: Bool.self, yields: Bool.self, commits: .cancelContract) { _, plan in plan } run: { plan, worker in
+                guard plan.playerID != nil else { return false }
+                let failure = await TransportAdapter.keeperLeave(plan, keeper: keeper)
+                return await worker.act { access in access.disconnectClear(plan, leaveFailure: failure) } != nil
+            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, cleared, _ in cleared }
+            .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
+            .unsuperseded()
+            // Its caller ignores cancellation (`_onDisconnectImpl`).
+            .onCancelled { _, _ in .refused(MembershipItemRefused.ended) }
+            .onFailure { _, _, error in .failed(error) }
+            .acquires(MembershipHolds.session, MembershipHolds.land)
+            .end()
+    }
+
+    /// The lane links every membership item starts with: `lane`, `membership` and `wait`.
+    private static func laneLinks(
+        _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>>
+    ) -> Flow<AdapterMachine, FlowCaller, MembershipItem, Gated<MembershipItem>, FlowCallerWaits<AdapterMachine>> {
+        flow
             .validate("lane", yields: MembershipItem.self, acquires: MembershipHolds.session) { model, item -> FlowVerdict<Bool> in
                 if item.joinStart, item.epoch != model.membershipEpoch { return .refuse(MembershipItemRefused.epochEnded) }
                 return .accept(model.sessionLaneIsFree(item.session))
@@ -177,20 +252,6 @@ extension AdapterFlowBehavior {
             .gate("wait", yields: MembershipItem.self, maxRuns: 64) { model, item, _ in
                 model.ownsLanes(item) ? .open(item) : .wait(.lane(item.id))
             }
-            .validate("run", yields: UInt64.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { model, gated, _ in
-                model.membershipRunning.insert(gated.value.id)
-                return gated.value.id
-            }
-            .prepare("body", resolving: Bool.self, yields: Bool.self) { _, id in id } run: { id, _ in
-                await items.run(id)
-            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, ran, _ in ran }
-            .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
-            .unsuperseded()
-            // Its callers ignore cancellation (`enqueueMembership`).
-            .onCancelled { _, _ in .refused(MembershipItemRefused.ended) }
-            .onFailure { _, _, error in .failed(error) }
-            .acquires(MembershipHolds.session, MembershipHolds.land)
-            .end()
     }
 }
 

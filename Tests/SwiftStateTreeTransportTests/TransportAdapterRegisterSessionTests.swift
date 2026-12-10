@@ -845,3 +845,87 @@ struct B3LanePlacesTests {
         #expect(adapterHolds.arrivalCount(at: .registrationAfterKeeperRead) == 1, "the registration ran \(adapterHolds.arrivalCount(at: .registrationAfterKeeperRead)) times")
     }
 }
+
+/// B3-1b (#546, plan `Notes/plans/2026-12-10-b3-membership-on-the-core.md` §3.1.2 "Leave"): a
+/// disconnect is a leave chain on the adapter's core: its session's lane and `.membership`,
+/// `detach` (a fenced act on the adapter's state), then `keeperLeave`, whose worker awaits the
+/// keeper's leave and clears the player's state in one fenced act that re-reads membership.
+@Suite("#546 B3-1b: the disconnect's leave chain", .timeLimit(.minutes(1)))
+struct AdapterLeaveChainTests {
+    let player = PlayerID("p1")
+    let s1 = SessionID("s1"), c1 = ClientID("c1")
+    let s2 = SessionID("s2"), c2 = ClientID("c2")
+
+    /// Review's case for the interim exception: the teardown doesn't end a disconnect's chain,
+    /// so `keeperLeave`'s worker isn't retired by it. Its clear runs after the keeper's leave and
+    /// clears the player's state, as the queue's item did on main.
+    @Test("A teardown during the keeper's leave doesn't retire the leave chain: its clear still clears the player")
+    func teardownDuringKeeperLeaveStillClears() async throws {
+        let f = await RegisterSessionFixture()
+        try await f.libraryJoin(s1, c1, as: player)
+        #expect(await f.adapter.getPlayerSlot(for: player) != nil)
+        let leaveGate = TestGate()
+        await f.keeper.installHolds(HoldRegistry.at(.leave) { await leaveGate.arrive() })
+        let disconnect = Task { await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
+        #expect(await leaveGate.waitForArrivals(1))
+        await f.adapter.endSessionTicketsForTeardown()
+        leaveGate.open()
+        await disconnect.value
+        #expect(await f.keeper.currentState().leaves == 1, "OnLeave ran once")
+        #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
+        #expect(await f.adapter.getPlayerSlot(for: player) == nil, "the chain's clear released the player's slot")
+    }
+
+    /// Plan §3.0.1, B3-1 case 6 (two chains on one player): a join of the player on s2 while
+    /// s1's keeper leave is in flight. On the interim's `.membership` lane the join's start waits
+    /// for the disconnect's chain, which holds it across OnLeave; the leave's clear re-reads
+    /// membership (G6), so the player's state ends as the join's.
+    @Test("A join of the player on s2 while s1's keeper leave is in flight ends with s2 joined and the player's state kept")
+    func joinDuringKeeperLeaveOfSamePlayer() async throws {
+        let f = await RegisterSessionFixture()
+        try await f.libraryJoin(s1, c1, as: player)
+        let leaveGate = TestGate()
+        await f.keeper.installHolds(HoldRegistry.at(.leave) { await leaveGate.arrive() })
+        let disconnect = Task { await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
+        #expect(await leaveGate.waitForArrivals(1))
+        let queued = await f.queuedSignal()
+        let join = Task { try await f.libraryJoin(s2, c2, as: player) }
+        #expect(await queued.waitForArrivals(1))
+        leaveGate.open()
+        await disconnect.value
+        try await join.value
+        #expect(await f.keeper.currentState().joins == 2)
+        #expect(await f.keeper.currentState().leaves == 1)
+        #expect(await f.entrySessionID(of: player) == s2)
+        #expect(await f.adapter.membershipSessionIDs(for: player) == [s2])
+        #expect(await f.adapter.getPlayerSlot(for: player) != nil, "the leave's clear kept the rejoined player's slot")
+    }
+
+    /// The lanes' order for disconnects (plan §3.1.1): a second disconnect of the same session
+    /// waits on its session's lane behind the first; another session's disconnect waits on
+    /// `.membership`. Both run after the held one, and the session's second finds nothing to
+    /// leave (one OnLeave per joined session).
+    @Test("Disconnects queue behind a held one, on the session's lane and on .membership, and each session leaves once")
+    func disconnectsQueueBehindAHeldOne() async throws {
+        let f = await RegisterSessionFixture()
+        try await f.libraryJoin(s1, c1, as: player)
+        try await f.libraryJoin(s2, c2, as: PlayerID("p2"))
+        let leaveGate = TestGate()
+        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.leave, arrival: 1) { await leaveGate.arrive() }.hook)
+        let first = Task { await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
+        #expect(await leaveGate.waitForArrivals(1))
+        let queued = await f.queuedSignal()
+        let again = Task { await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
+        let other = Task { await f.adapter.onDisconnect(sessionID: s2, clientID: c2) }
+        #expect(await queued.waitForArrivals(2))
+        // Neither queued disconnect ran: s2 is still a member.
+        #expect(await f.adapter.membershipSessionIDs(for: PlayerID("p2")) == [s2])
+        leaveGate.open()
+        await first.value
+        await again.value
+        await other.value
+        #expect(await f.keeper.currentState().leaves == 2, "each joined session left once")
+        #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
+        #expect(await f.adapter.membershipSessionIDs(for: PlayerID("p2")).isEmpty)
+    }
+}

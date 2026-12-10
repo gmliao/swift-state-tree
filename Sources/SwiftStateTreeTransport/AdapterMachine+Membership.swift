@@ -34,6 +34,12 @@ package struct MembershipItem: FlowValue, Equatable {
     package var joinEnd: Bool
     /// The membership epoch it was begun under.
     package var epoch: UInt64
+    /// A disconnect (B3-1b): the leave chain, for the client and connection generation below.
+    package var disconnect: Bool = false
+    /// A disconnect's client.
+    package var clientID: ClientID? = nil
+    /// A disconnect's connection generation; nil acts by ID.
+    package var generation: UInt64? = nil
 
     package init(id: UInt64, session: SessionID, joinStart: Bool, joinEnd: Bool, epoch: UInt64) {
         self.id = id
@@ -41,6 +47,31 @@ package struct MembershipItem: FlowValue, Equatable {
         self.joinStart = joinStart
         self.joinEnd = joinEnd
         self.epoch = epoch
+    }
+}
+
+/// A disconnect's keeper leave, decided by its `detach` link (`TransportAdapter.disconnectDetach`).
+@PlainData
+package struct LeavePlan: FlowValue, Equatable {
+    package var sessionID: SessionID
+    package var clientID: ClientID
+    /// The player to leave; nil: nothing to leave (not joined, or an older connection's).
+    package var playerID: PlayerID?
+    /// The entry the session was a member under, for a join in flight's `leaveEntry`.
+    package var memberEntry: Epoch?
+    /// A join of the session was in flight: the leave names the entry by its generation.
+    package var attemptInFlight: Bool
+    /// The player's queued `.player` events the membership's invalidation dropped (logged).
+    package var droppedPlayerEvents: Int
+
+    package init(sessionID: SessionID, clientID: ClientID, playerID: PlayerID?, memberEntry: Epoch?,
+                 attemptInFlight: Bool, droppedPlayerEvents: Int) {
+        self.sessionID = sessionID
+        self.clientID = clientID
+        self.playerID = playerID
+        self.memberEntry = memberEntry
+        self.attemptInFlight = attemptInFlight
+        self.droppedPlayerEvents = droppedPlayerEvents
     }
 }
 
@@ -79,7 +110,11 @@ extension AdapterMachine {
         guard let caller = turn.input else { return }
         let instance = FlowInstanceID(raw: flows.nextInstance + 1)
         membershipInstances[instance] = item
-        flowBegin(turn.behavior.membershipItemStart, caller: caller, value: item, &turn)
+        if item.disconnect {
+            flowBegin(turn.behavior.disconnectStart, caller: caller, value: item, &turn)
+        } else {
+            flowBegin(turn.behavior.membershipItemStart, caller: caller, value: item, &turn)
+        }
         assert(flows.nextInstance == instance.raw, "AdapterMachine: flowBegin assigned another instance ID than the predicted one")
     }
 
@@ -289,6 +324,14 @@ package final class MembershipItems: Sendable {
 
     func remove(_ id: UInt64) {
         _ = boxes.withLock { $0.removeValue(forKey: id) }
+    }
+
+    /// A chain's first worker (B3-1b): returns once the item's queued hold passed
+    /// (`.membershipQueued`, which the actor runs after the item took its place); false when
+    /// the item has no box or its flow ended first.
+    func waitQueued(_ id: UInt64) async -> Bool {
+        guard let box = boxes.withLock({ $0[id] }) else { return false }
+        return await box.waitForTurn()
     }
 
     /// The worker of item `id`'s last link: grants the body its turn and returns once it ended.
