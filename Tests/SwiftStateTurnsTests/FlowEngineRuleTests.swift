@@ -85,6 +85,15 @@ private func syncCommitFlow() -> FlowDefinition<FlowProbeMachine> {
     definition([intake(), takeover(), insert], commitLink: 2)
 }
 
+/// #1278 (plan rev 0.5.19, G2's core part): the join's gate before its commit, declared to
+/// re-enter the input turn. `waits`: it waits once on "leave" before it opens.
+private func reenteringCommitFlow(waits: Bool = true) -> FlowDefinition<FlowProbeMachine> {
+    let gate: FlowLink<FlowProbeMachine> = .gate("takeover", maxRuns: 2, reentersInputTurn: true) { _, value, wake in
+        waits && wake.isFirst ? .wait("leave", timeout: nil) : .open(value)
+    }
+    return definition([intake(), gate, insert], commitLink: 2)
+}
+
 /// A handler (an action with a resolver) as a one-link chain: today's action order (MF-5).
 private func handler(runsIn: FlowRunsIn, fails: Bool, deadline: Duration? = nil) -> FlowDefinition<FlowProbeMachine> {
     definition([join(runsIn: runsIn, deadline: deadline, fails: fails)], commitLink: 0, kind: .handler)
@@ -771,6 +780,67 @@ struct FlowEngineRuleTests {
     }
 
     // MARK: MF-4: a pending .inputTurn flow when its input drops
+
+    // MARK: A gate that re-enters the input turn (#1278, plan rev 0.5.19)
+
+    @Test("A re-entering gate that opens in its first run advances in place: the commit runs in the begin's step, with no input turn")
+    func reenteringGateOpensInPlace() async {
+        let actor = FlowProbeActor([reenteringCommitFlow(waits: false)])
+        #expect(await answer(call(actor, 7)) == "success 7")
+        #expect(await actor.committed == [7])
+        #expect(await actor.read { $0.pendingLand.count } == 0, "an input turn was appended")
+        #expect(await actor.flows.records.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("A re-entering gate that opens after its wait appends the commit's input turn; the commit runs in that turn")
+    func reenteringGateOpensIntoAnInputTurn() async {
+        let actor = FlowProbeActor([reenteringCommitFlow()])
+        let task = call(actor, 7)
+        guard await actor.fixture.reach("barrier wait #1") else { return }
+        await actor.send(.release("leave"))
+        #expect(await actor.waitForQuiescence())
+        #expect(await actor.committed == [], "the release's step committed")
+        #expect(await actor.read { $0.pendingLand.count } == 1, "no input turn appended for the commit")
+        await actor.send(.tick)
+        #expect(await answer(task) == "success 7")
+        #expect(await actor.committed == [7])
+        #expect(await actor.flows.records.isEmpty)
+        #expect(await actor.flows.inputTurns.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("A re-entering gate's appended turn, dropped by a drain, is answered landClosed in the drop step; nothing commits")
+    func reenteringGateDroppedTurnAnswersLandClosed() async {
+        let actor = FlowProbeActor([reenteringCommitFlow()])
+        let task = call(actor, 7)
+        guard await actor.fixture.reach("barrier wait #1") else { return }
+        await actor.send(.release("leave"))
+        #expect(await actor.waitForQuiescence())
+        #expect(await actor.read { $0.pendingLand.count } == 1, "no input turn appended for the commit")
+        await actor.send(.drain)
+        #expect(await answer(task) == "\(FlowError.landClosed)", "the drop step didn't answer")
+        #expect(await actor.flows.records.isEmpty)
+        #expect(await actor.reservations == 0, "the drop step didn't release the hold")
+        #expect(await actor.committed == [])
+        await actor.send(.end)
+    }
+
+    @Test("A re-entering gate's appended turn runs the commit's seam checks: a cancel after the release ends it there")
+    func reenteringGateTurnReadsTheCancel() async throws {
+        let actor = FlowProbeActor([reenteringCommitFlow()])
+        let task = call(actor, 7)
+        guard await actor.fixture.reach("barrier wait #1") else { return }
+        let id = try #require(await caller(of: 7, actor))
+        await actor.send(.release("leave"))
+        #expect(await actor.waitForQuiescence())
+        actor.board.cancel(id)
+        await actor.send(.tick)
+        #expect(await answer(task) == "cancelled")
+        #expect(await actor.committed == [])
+        #expect(await actor.reservations == 0)
+        await actor.send(.end)
+    }
 
     @Test("MF-4: a drain before endAll: the drop step answers landClosed and releases the hold, the sequence and the fence, before the end")
     func dropStepOwnsTheInputTurn() async {

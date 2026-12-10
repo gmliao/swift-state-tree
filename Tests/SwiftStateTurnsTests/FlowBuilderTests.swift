@@ -325,7 +325,7 @@ struct FlowBuilderTests {
         } else {
             Issue.record("link 0 isn't a validate link")
         }
-        if case .gate(let name, let maxRuns, _, _, _) = flow.links[1] {
+        if case .gate(let name, let maxRuns, _, _, _, _) = flow.links[1] {
             #expect(name == "takeover")
             #expect(maxRuns == 2)
         } else {

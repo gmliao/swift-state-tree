@@ -324,13 +324,15 @@ extension Flow {
     /// A gate: its body reads and returns `.open`, `.wait` or `.after`; it runs again after each
     /// wait or timer, up to `maxRuns` times, and is told why (`wake`). The next link gets the
     /// opened value and whether the gate waited.
+    /// `reentersInputTurn`: opened after a wait, the next link runs in an input turn of its own
+    /// (`FlowLink.gate`).
     package func gate<Next: FlowValue>(
-        _ label: String, yields: Next.Type, maxRuns: Int = 8,
+        _ label: String, yields: Next.Type, maxRuns: Int = 8, reentersInputTurn: Bool = false,
         _ body: @escaping @Sendable (M, borrowing M.Frame, Carried, FlowWake<Never>) -> FlowGate<M, Never, Never, Next, Waits>
     ) -> Then<Gated<Next>> {
         // `FlowTypeCheck(Never.self)` accepts no value, so the engine ends an instance whose
         // gate gets a result before this closure could run.
-        .init(parts: parts.adding(label, gateLink(label, maxRuns, FlowTypeCheck(Never.self), nil, body) { _ in
+        .init(parts: parts.adding(label, gateLink(label, maxRuns, reentersInputTurn, FlowTypeCheck(Never.self), nil, body) { _ in
             preconditionFailure("a gate that declares no `resolving:` files no request")
         }, commits: false))
     }
@@ -344,7 +346,7 @@ extension Flow {
         _ body: @escaping @Sendable (M, borrowing M.Frame, Carried, FlowWake<Resolved>) -> FlowGate<M, Ask, Resolved, Next, Waits>
     ) -> Then<Gated<Next>> {
         let mismatch = parts.mismatch(label, Resolved.self)
-        return .init(parts: parts.adding(label, gateLink(label, maxRuns, FlowTypeCheck(Resolved.self), eraseRun(label, run), body) { flowCast($0, mismatch) }, commits: false))
+        return .init(parts: parts.adding(label, gateLink(label, maxRuns, false, FlowTypeCheck(Resolved.self), eraseRun(label, run), body) { flowCast($0, mismatch) }, commits: false))
     }
 
     /// A typed `run`, erased for the engine: the ask is the link's own (`prepare`'s or the
@@ -357,12 +359,12 @@ extension Flow {
     }
 
     func gateLink<Ask: Sendable, Resolved: Sendable, Next: FlowValue>(
-        _ label: String, _ maxRuns: Int, _ resolves: FlowTypeCheck, _ run: FlowRun<M>?,
+        _ label: String, _ maxRuns: Int, _ reentersInputTurn: Bool, _ resolves: FlowTypeCheck, _ run: FlowRun<M>?,
         _ body: @escaping @Sendable (M, borrowing M.Frame, Carried, FlowWake<Resolved>) -> FlowGate<M, Ask, Resolved, Next, Waits>,
         _ resolved: @escaping @Sendable (any FlowValue) -> Resolved
     ) -> FlowLink<M> {
         let mismatch = parts.mismatch(label, Carried.self)
-        return .gate(label, maxRuns: maxRuns, resolves: resolves, run: run) { host, frame, erased, wake in
+        return .gate(label, maxRuns: maxRuns, reentersInputTurn: reentersInputTurn, resolves: resolves, run: run) { host, frame, erased, wake in
             let typed: FlowWake<Resolved> = switch wake {
             case .first: .first
             case .released: .released
@@ -783,10 +785,10 @@ extension Flow where M.Frame == FlowNoFrame {
     }
 
     package func gate<Next: FlowValue>(
-        _ label: String, yields: Next.Type, maxRuns: Int = 8,
+        _ label: String, yields: Next.Type, maxRuns: Int = 8, reentersInputTurn: Bool = false,
         _ body: @escaping @Sendable (M, Carried, FlowWake<Never>) -> FlowGate<M, Never, Never, Next, Waits>
     ) -> Then<Gated<Next>> {
-        gate(label, yields: yields, maxRuns: maxRuns) { host, _, carried, wake in body(host, carried, wake) }
+        gate(label, yields: yields, maxRuns: maxRuns, reentersInputTurn: reentersInputTurn) { host, _, carried, wake in body(host, carried, wake) }
     }
 
     package func gate<Ask: FlowValue, Resolved: FlowValue, Next: FlowValue>(
