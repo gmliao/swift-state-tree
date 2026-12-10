@@ -86,8 +86,12 @@ struct PassGatedResolver: Resolver {
 struct PassInitResolver: Resolver {
     typealias Dependencies = NoServices
     typealias Output = PassResolverOutput
+    /// The key of a `PassGates` gate the resolver waits on, or 0 (never a `freshKey()`) for none.
+    /// A test that needs a join to arrive while the initialization is pending holds it here.
+    let gateKey: Int
 
     func resolve(_ deps: NoServices) async throws -> PassResolverOutput {
+        if gateKey != 0 { await PassGates.gate(gateKey).enterAndWait() }
         return PassResolverOutput(key: 7)
     }
 }
@@ -97,7 +101,7 @@ private func appendEntry(_ entry: String, to state: inout PassOrderState, ctx: L
     ctx.emitEvent(PassLogged(entry: entry, length: state.log.count), to: .all)
 }
 
-private func makePassDefinition(initializeWithResolver: Bool = false) -> LandDefinition<PassOrderState> {
+private func makePassDefinition(initializeWithResolver: Bool = false, initGateKey: Int = 0) -> LandDefinition<PassOrderState> {
     guard initializeWithResolver else {
         return Land("pass-order", using: PassOrderState.self) {
         ClientEvents { Register(PassNoteEvent.self) }
@@ -131,7 +135,7 @@ private func makePassDefinition(initializeWithResolver: Bool = false) -> LandDef
         }
         }
     }
-    let onInitialize: ResolvingNode<LifetimeDirective<PassOrderState>, NoServices> = OnInitialize().prepare { _, _ in PassInitResolver() } apply: {
+    let onInitialize: ResolvingNode<LifetimeDirective<PassOrderState>, NoServices> = OnInitialize().prepare { _, _ in PassInitResolver(gateKey: initGateKey) } apply: {
         state, _, ctx in
         appendEntry("init", to: &state, ctx: ctx)
     }
@@ -209,8 +213,8 @@ private let p3 = PlayerID("p3"), c3 = ClientID("c3"), s3 = SessionID("s3")
 
 /// `withPort`: a transport that runs the sync phase in turn, or none (a portless live keeper,
 /// which runs the same turns and delivers nothing).
-private func makePassKeeper(withPort: Bool, initializeWithResolver: Bool = false) async throws -> LandKeeper<PassOrderState> {
-    let definition = makePassDefinition(initializeWithResolver: initializeWithResolver)
+private func makePassKeeper(withPort: Bool, initializeWithResolver: Bool = false, initGateKey: Int = 0) async throws -> LandKeeper<PassOrderState> {
+    let definition = makePassDefinition(initializeWithResolver: initializeWithResolver, initGateKey: initGateKey)
     // One land ID per keeper: parallel tests must not share a recorder spool.
     let landID = "pass-order:\(UUID().uuidString)"
     let keeper = LandKeeper<PassOrderState>(
@@ -493,8 +497,20 @@ struct TicklessReplayPassTests {
 
     @Test("OnInitialize with resolvers, a join and actions replay exactly; OnInitialize is outside the passes", arguments: [false, true])
     func initializeWithResolverStaysOutsidePasses(withPort: Bool) async throws {
-        let keeper = try await makePassKeeper(withPort: withPort, initializeWithResolver: true)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        // The join is submitted while the initialization's resolver is held, so it queues behind
+        // an initialization that is still pending; the resolver is released only after the join
+        // is parked on it (`waitForInitializationWaitersForTesting`).
+        let gateKey = PassGates.freshKey()
+        let keeper = try await makePassKeeper(withPort: withPort, initializeWithResolver: true, initGateKey: gateKey)
+        let join = keeper.makeJoin(
+            session: PlayerSession(playerID: p1.rawValue, isVerified: true),
+            clientID: c1, sessionID: s1, services: LandServices(), admitThroughTransport: false
+        )
+        guard await PassGates.gate(gateKey).waitUntilEntered() else { return }
+        let parked = try await withinDeadline("the join waits on the initialization") { await keeper.waitForInitializationWaitersForTesting(1) }
+        #expect(parked == true)
+        PassGates.gate(gateKey).release()
+        _ = try await join.outcome()
         _ = try await keeper.handleActionEnvelope(plainAction("a"), playerID: p1, clientID: c1, sessionID: s1)
         _ = try await keeper.handleActionEnvelope(plainAction("b"), playerID: p1, clientID: c1, sessionID: s1)
         #expect(await keeper.currentState().log == ["init", "join:p1", "a", "b"])
