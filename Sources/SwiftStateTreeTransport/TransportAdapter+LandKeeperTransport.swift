@@ -139,3 +139,6 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
         await transport.releaseDelegate(ifIdenticalTo: self)
     }
 }
+
+/// Row c (#1269): the keeper installs this adapter's entry notice sink when it binds the adapter.
+extension TransportAdapter: KeeperEntryNoticeSinkOwner {}

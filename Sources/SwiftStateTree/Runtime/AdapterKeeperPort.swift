@@ -12,6 +12,19 @@ import Foundation
 /// (`settleTurnErased`, `currentStateLocatedErased`): the typed methods keep their names for
 /// their callers, and a requirement under the same name would either not be witnessed by the
 /// typed method or make untyped calls ambiguous.
+/// `AdapterKeeperPort.entryRead(for:)`: a player's entry (as `entrySession(for:)`) and the last
+/// entry generation issued in the land, read together.
+package struct KeeperEntryRead: Sendable {
+    package var entry: (clientID: ClientID?, sessionID: SessionID?, generation: Epoch)?
+    /// Every entry generation issued so far is at most this (0 before the first).
+    package var lastIssued: Epoch
+
+    package init(entry: (clientID: ClientID?, sessionID: SessionID?, generation: Epoch)?, lastIssued: Epoch) {
+        self.entry = entry
+        self.lastIssued = lastIssued
+    }
+}
+
 package protocol AdapterKeeperPort: LandKeeperProtocol {
     // MARK: The executor
 
@@ -51,6 +64,15 @@ package protocol AdapterKeeperPort: LandKeeperProtocol {
     func leave(playerID: PlayerID, clientID: ClientID, sessionID: SessionID?) async throws
     func leaveEntry(playerID: PlayerID, generation: Epoch) async throws
     func entrySession(for playerID: PlayerID) -> (clientID: ClientID?, sessionID: SessionID?, generation: Epoch)?
+    /// The player's entry and the last entry generation the keeper issued, from one read (#546
+    /// row c): with no entry, a binding is refused if the adapter knows an entry above it.
+    func entryRead(for playerID: PlayerID) -> KeeperEntryRead
+    /// Installs the adapter's entry notice sink at its init (#546 row c), only into an empty
+    /// slot: the keeper posts every entry insert, removal and clear to it. False when the keeper
+    /// has another adapter's sink: this one stays unbound until a binding change (`setTransport`
+    /// with this adapter, or its first request's bind) installs it, and the sink it replaces is
+    /// then no longer current, so that adapter's registrations refuse (`.entryReplaced`).
+    nonisolated func installEntryNoticeSink(_ sink: KeeperEntryNoticeSink) -> Bool
 
     // MARK: Inputs and the freeze
 

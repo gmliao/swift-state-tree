@@ -993,6 +993,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             logger: resolvedLogger,
             reevaluationRecorder: reevaluationRecorder,
             reentrySentinel: KeeperReentrySentinel(),
+            entryNotices: KeeperEntryNoticeSlot(),
             flowDefinitions: flowDefinitions
         )
 
@@ -1267,6 +1268,33 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             return entry.map { (clientID: $0.clientID, sessionID: $0.sessionID, generation: $0.generation) }
         }
         return model.players[playerID].map { (clientID: $0.clientID, sessionID: $0.lastSessionID, generation: $0.generation) }
+    }
+
+    /// `AdapterKeeperPort.installEntryNoticeSink`: an adapter's init installs its sink only into
+    /// an empty slot (Review on #1269: building an adapter never disables the bound one). False:
+    /// the sink stays unbound until a binding change binds its adapter.
+    package nonisolated func installEntryNoticeSink(_ sink: KeeperEntryNoticeSink) -> Bool {
+        behavior.entryNotices.installIfEmpty(sink)
+    }
+
+    /// How many binding changes replaced another adapter's entry notice sink.
+    package nonisolated var entryNoticeSinkReplacements: Int { behavior.entryNotices.replacements }
+
+    /// The player's entry, as `entrySession(for:)`, and the last entry generation issued in the
+    /// land, from one synchronous read (#546 row c: an absent entry binds only while the adapter
+    /// knows no entry of the player above it).
+    package func entryRead(for playerID: PlayerID) -> KeeperEntryRead {
+        if let liveTurns {
+            let read = forwardSync(to: liveTurns) { $0.entryRead(for: playerID) }
+            return KeeperEntryRead(
+                entry: read.entry.map { (clientID: $0.clientID, sessionID: $0.sessionID, generation: $0.generation) },
+                lastIssued: read.lastIssued
+            )
+        }
+        return KeeperEntryRead(
+            entry: model.players[playerID].map { (clientID: $0.clientID, sessionID: $0.lastSessionID, generation: $0.generation) },
+            lastIssued: model.entryGenerations.lastIssued
+        )
     }
 
     /// Returns the current number of players in the land.
@@ -2664,6 +2692,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         withTurn { m, side, _ in
             side.sharedDrainFlag.set(cause: cause)
             m.players.removeAll()
+            m.noteEntriesCleared(behavior)
             side.playerServices.removeAll()
             m.rejoinReservations.removeAll()
         }
@@ -5163,6 +5192,8 @@ extension KeeperModel {
         let outgoingServices = side.currentPlayerServices(of: playerID, entry: session) ?? LandServices()
         players.removeValue(forKey: playerID)
         side.removePlayerServices(of: playerID, generation: session.generation)
+        // Row c's notice, in the step of the removal (#546): posted to the adapter's sink.
+        behavior.entryNotices.post(.removed(playerID, session.generation))
         // Its pending actions can't be delivered any more (the ticket names this entry).
         cancelActionJobs(behavior, &side, &outputs, ofEntryGeneration: session.generation)
 
@@ -5373,6 +5404,24 @@ extension KeeperModel {
 
     /// J3: the insert, after the kick if there was one, the reservation's end, and the OnJoin
     /// request. Without an OnJoin input the admission follows (J3a).
+    /// Row c (#1269): a binding change installs the bound adapter's entry notice sink, if the
+    /// port owns one (`KeeperEntryNoticeSinkOwner`); the sink it replaces is no longer current.
+    func bindEntryNoticeSink(_ behavior: KeeperBehavior, of port: any LandKeeperTransport) {
+        guard behavior.config.mode == .live, let owner = port as? any KeeperEntryNoticeSinkOwner else { return }
+        if behavior.entryNotices.bind(owner.entryNoticeSink) { // lint-allow: bare-port: a package requirement whose one conformer (TransportAdapter) answers a stored reference; no host code runs
+            behavior.logger.debug("Entry notice sink replaced by the bound adapter's: the earlier adapter's registrations refuse (.entryReplaced)", metadata: [
+                "replacements": .stringConvertible(behavior.entryNotices.replacements),
+            ])
+        }
+    }
+
+    /// Row c's land-wide notice (#546): every entry was cleared in this step (the land's shutdown
+    /// or failure). A live keeper only; a re-evaluation keeper has no adapter.
+    func noteEntriesCleared(_ behavior: KeeperBehavior) {
+        guard behavior.config.mode == .live else { return }
+        behavior.entryNotices.post(.cleared)
+    }
+
     mutating func joinInsert(
         _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,
@@ -5410,6 +5459,8 @@ extension KeeperModel {
         playerSession.generation = entryGeneration
         players[playerID] = playerSession
         side.playerServices[playerID] = (generation: entryGeneration, services: decided.call.services)
+        // Row c's notice, in the step of the insert (#546): posted to the adapter's sink.
+        behavior.entryNotices.post(.inserted(playerID, entryGeneration))
         // The join's commit point, marked once, in the segment of the insert (#1097, I1): a
         // cancel that is answered without this mark voided the join before its own insert. (A
         // takeover voided while it waited for the old entry's leave has applied its kick: that
@@ -5556,6 +5607,7 @@ extension KeeperModel {
         if players[capture.playerID]?.generation == capture.entryGeneration {
             players.removeValue(forKey: capture.playerID)
             side.removePlayerServices(of: capture.playerID, generation: capture.entryGeneration)
+            behavior.entryNotices.post(.removed(capture.playerID, capture.entryGeneration))
             scheduleDestroyIfNeeded(behavior, &side, &outputs)
         }
         // Actions submitted for this entry during the resolvers can't be delivered, as after a
@@ -5749,6 +5801,7 @@ extension KeeperModel {
         releaseHeldInputsForDrain(behavior, &side)
         side.resumeShutdownTurnWaiters()
         players.removeAll()
+        noteEntriesCleared(behavior)
         side.playerServices.removeAll()
         rejoinReservations.removeAll()
         endAllLeavesInFlight(&side)
@@ -5963,7 +6016,7 @@ extension KeeperModel {
     }
 
     /// `bindSyncRequester` on the model a turn body holds.
-    mutating func bindSyncRequester(_ side: KeeperTurnSide, _ port: any LandKeeperTransport) -> Bool {
+    mutating func bindSyncRequester(_ behavior: KeeperBehavior, _ side: KeeperTurnSide, _ port: any LandKeeperTransport) -> Bool {
         let identity = ObjectIdentifier(port as AnyObject)
         if let transport = side.attachedTransport {
             return ObjectIdentifier(transport as AnyObject) == identity
@@ -5974,6 +6027,8 @@ extension KeeperModel {
         }
         side.sharedBoundRequester.object = port as AnyObject
         syncBinding.rebind()
+        // Row c (#1269): the bound requester's entry notice sink is the keeper's from now on.
+        bindEntryNoticeSink(behavior, of: port)
         return true
     }
 
@@ -6647,7 +6702,12 @@ extension KeeperModel {
             // The leaves in flight stay open until the drain flag is set (`completeShutdownTurn`
             // in a live turn; `shutdownIfIdle` on the turnless paths): a join resumed before it
             // would find the land not yet draining and insert after the shutdown turn (#943).
-            if behavior.config.mode == .live { players.removeAll(); side.playerServices.removeAll(); rejoinReservations.removeAll() }
+            if behavior.config.mode == .live {
+                players.removeAll()
+                noteEntriesCleared(behavior)
+                side.playerServices.removeAll()
+                rejoinReservations.removeAll()
+            }
 
         case let .lifecycle(lifecycleItem):
             applyLifecycleItem(behavior, &side, lifecycleItem, executingTickId: executingTickId, into: &applied)
@@ -7750,7 +7810,7 @@ extension KeeperModel {
         guard runsInTurn, let settlePort = port as? any LandKeeperSettlePort, isSyncPort(side, port) else {
             return .refused(.notCurrent)
         }
-        _ = bindSyncRequester(side, port)
+        _ = bindSyncRequester(behavior, side, port)
         side.probe?("turn-begin")
         inTurnSyncTurnKind = .syncOnly
         defer { inTurnSyncTurnKind = .tick }

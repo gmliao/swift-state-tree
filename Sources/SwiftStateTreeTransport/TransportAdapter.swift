@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import SwiftStateTree
 import SwiftStateTreeMessagePack
 import Logging
@@ -83,6 +84,9 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// A registration (#531), before it records the session's connection generation (and, with
     /// a `WebSocketTransport`, before that transport's await).
     case registrationGeneration
+    /// A registration's chain, after the transport's answer and before its bind (#546 B3-1, row
+    /// e): a takeover here raises row c's marks, so the bind refuses and undoes the mapping.
+    case registrationTransportAnswered
 }
 
 /// How the realtime adapter maps sessions to a player (#531). Both join paths read it: the
@@ -118,6 +122,14 @@ package actor TransportAdapter: TransportDelegate {
     /// until B2, so nothing steps it yet. It runs on the keeper's executor (`unownedExecutor`), and
     /// its limits are the keeper core's (`LiveLandTurns`).
     package let core: TurnCore<AdapterMachine>
+    /// The core's mailbox, for the keeper's entry notices (#546 row c, `post`).
+    package nonisolated let mailbox: TurnMailbox<AdapterMachine.Mail>?
+    /// The keeper's entry notices' sink (#546 row c; Review on #1269), held by the machine's
+    /// behavior (its core recovers it from an overflow when it takes its mailbox). Installed at
+    /// init into an empty keeper slot, and on each binding change to this adapter; it posts to
+    /// the core's mailbox. A registration's bind needs the ticket it took before its keeper read
+    /// to be still current (`KeeperEntryNoticeSink`).
+    package nonisolated var entryNoticeSink: KeeperEntryNoticeSink { flowBehavior.entryNoticeSink }
     /// The core's clock (`init(clock:)`), which the lag decisions read (B2-D6): the machine's lag
     /// steps read it as `turn.now`, and the plan's classification here.
     private let coreClock: any TurnClock
@@ -1111,12 +1123,16 @@ package actor TransportAdapter: TransportDelegate {
         // The keeper core's limits (`LandTurnCoreLimits`). The lag timer and the lag decisions read
         // the core's clock (B2-D4, B2-D6), so a test passes its clock here.
         self.coreClock = clock
-        let flowBehavior = AdapterFlowBehavior(followUpDelay: Self.syncFailedPlanFollowUpDelay, keeper: keeper)
+        let flowBehavior = AdapterFlowBehavior(followUpDelay: Self.syncFailedPlanFollowUpDelay, keeper: keeper, transport: transport)
         self.flowBehavior = flowBehavior
         self.core = TurnCore(
             machine: AdapterMachine(), behavior: flowBehavior, queueLimit: LandTurnCoreLimits.queueLimit,
-            maxReleasesPerBatch: LandTurnCoreLimits.maxReleasesPerBatch, clock: clock
+            maxReleasesPerBatch: LandTurnCoreLimits.maxReleasesPerBatch, clock: clock,
+            // The keeper's entry notices (row c): a refused post would lose a mark, so the box
+            // holds as many as the core's queue.
+            mailboxCapacity: LandTurnCoreLimits.queueLimit
         )
+        self.mailbox = core.mailbox
         self.authenticatesPlayers = authenticatesPlayers
         self.transport = transport
         // A capability, read once: a custom transport's getter is user code, which the sync
@@ -1353,6 +1369,33 @@ package actor TransportAdapter: TransportDelegate {
                 "landID": .string(landID),
                 "joinsThroughRouter": .string(joinsThroughRouter ? "yes" : "no"),
                 "syncStrategy": .string(envConfig.syncStrategy.rawValue),
+            ])
+        }
+        // Row c's notices reach this core from the keeper's steps, attached or not. Weak: the
+        // keeper's slot outlives no adapter it would keep alive.
+        let noticeLogger = logger
+        entryNoticeSink.setDeliver({ [weak self] notice in
+            guard let self else { return false }
+            switch notice {
+            case .inserted(let player, let generation): return self.post(.entryInserted(player, generation))
+            case .removed(let player, let generation): return self.post(.entryRemoved(player, generation))
+            case .cleared: return self.post(.entriesCleared)
+            }
+        }, report: { event in
+            switch event {
+            case .overflowed:
+                noticeLogger?.warning("A keeper entry notice was refused (the adapter core's mailbox is full): registrations refuse until the core takes its mailbox", metadata: [
+                    "landID": .string(landID),
+                ])
+            case .recovered:
+                noticeLogger?.warning("Entry notices recovered after an overflow: registrations that read the keeper before it refuse; fresh ones bind", metadata: [
+                    "landID": .string(landID),
+                ])
+            }
+        })
+        if !keeper.installEntryNoticeSink(entryNoticeSink) {
+            self.logger.info("The keeper has another adapter's entry notice sink: this adapter's registrations refuse until the keeper binds it", metadata: [
+                "landID": .string(landID),
             ])
         }
     }
@@ -1641,7 +1684,7 @@ package actor TransportAdapter: TransportDelegate {
         playerID: PlayerID,
         authInfo: AuthenticatedInfo?,
         acceptedConnectionGeneration: UInt64?
-    ) async {
+    ) async -> SessionRegistrationOutcome {
         // No member under the framework's own IDs (#1062): refused as a stale registration is,
         // and the session closed, before any ticket is issued.
         if let message = Self.reservedSystemIDRejection(playerID: playerID.rawValue, sessionID: sessionID, clientID: clientID) {
@@ -1657,7 +1700,7 @@ package actor TransportAdapter: TransportDelegate {
                 endedSessions.insert(sessionID)
             }
             closeSessionDetached(sessionID, generation: acceptedConnectionGeneration)
-            return
+            return .refused(.reservedID)
         }
         // The item's ticket, taken when it is enqueued: every later step receives it, and none
         // issues one after an `await` (#531). A teardown, which runs outside the queue, or a
@@ -1674,23 +1717,212 @@ package actor TransportAdapter: TransportDelegate {
             ticket = sessionTickets.issue(SessionLifeKey(sessionID))
             registrationTicketHolders[sessionID] = RegistrationTicketHolders(ticket: ticket, holders: 1)
         }
+        // The registration's chain on the adapter's core (#546 B3-1, `AdapterFlows.register`),
+        // begun in this segment, so its places on the session's lane and `.membership` are taken
+        // here. What isn't a flow value (the auth info, the ticket) waits here, by the item's ID.
+        nextMembershipItemID += 1
+        let id = nextMembershipItemID
+        pendingRegistrations[id] = PendingRegistration(clientID: clientID, authInfo: authInfo, ticket: ticket)
+        var item = MembershipItem(id: id, session: sessionID, joinStart: false, joinEnd: false,
+                                  epoch: core.read { $0.membershipEpoch })
+        item.register = true
+        item.playerID = playerID
+        item.clientID = clientID
+        item.generation = acceptedConnectionGeneration
         do {
-            try await enqueueMembership(session: sessionID) {
-                await self.registerSessionCheckingKeeper(
-                    sessionID: sessionID,
-                    clientID: clientID,
-                    playerID: playerID,
-                    authInfo: authInfo,
-                    acceptedConnectionGeneration: acceptedConnectionGeneration,
-                    ticket: ticket
-                )
-            }
+            _ = try await sendAndWait(.register(item), cancellation: .ignoresCancel)
         } catch {
-            logger.error("❌ Membership queue failed during registerSession", metadata: [
+            logger.error("❌ The registration's chain failed", metadata: [
                 "sessionID": .string(sessionID.rawValue),
                 "error": .string(String(describing: error))
             ])
         }
+        // Every exit of the chain, ran or not: the holder is done. A chain that never reached
+        // its check or its bind (its flow ended) answers `.ended`.
+        let outcome = pendingRegistrations.removeValue(forKey: id)?.outcome ?? .refused(.ended)
+        releaseRegistrationTicket(sessionID, ticket)
+        return outcome
+    }
+
+    /// A registration's chain's data that isn't a flow value, by its item's ID.
+    struct PendingRegistration {
+        let clientID: ClientID
+        let authInfo: AuthenticatedInfo?
+        let ticket: SessionTicket
+        /// What the chain decided, set by its check or its bind.
+        var outcome: SessionRegistrationOutcome = .refused(.ended)
+    }
+
+    private var pendingRegistrations: [UInt64: PendingRegistration] = [:]
+
+    /// Row c's fence (#546): a read of `entry` (nil: none, when the last issue was `lastIssued`)
+    /// still binds by the core's marks. A query: it takes the core's mailbox first, so every
+    /// keeper notice posted before this call is counted. A refused query (the core's end) refuses.
+    func entryReadBinds(_ playerID: PlayerID, entry: Epoch?, lastIssued: Epoch, noticeTicket: UInt64?) -> Bool {
+        guard case .applied(let binds) = query(.entryReadBinds(playerID, entry: entry, lastIssued: lastIssued)) else { return false }
+        // After the query, which took the mailbox (and so may have recovered an overflow, a new
+        // generation): the sink must still be current under the ticket taken before the read.
+        // Not current: a notice may have been lost, or the keeper binds another adapter.
+        return binds && entryNoticeSink.isCurrent(noticeTicket)
+    }
+
+    /// A registration's checks after the keeper's read, in the chain's `read` link (a fenced act;
+    /// #546 B3-1). Writes nothing for the binding: a refusal closes the session and counts, as
+    /// before. Proceeds only with the ticket current, no join of the session in flight, an entry
+    /// that doesn't name another session, and row c's marks passing.
+    func registerCheck(_ item: MembershipItem, read: KeeperEntryRead, noticeTicket: UInt64?) -> RegisterPlan {
+        let sessionID = item.session
+        let playerID = item.playerID ?? PlayerID("")
+        let clientID = item.clientID ?? ClientID("")
+        let acceptedConnectionGeneration = item.generation
+        var plan = RegisterPlan(itemID: item.id, sessionID: sessionID, playerID: playerID, proceeds: false,
+                                entryGeneration: read.entry?.generation, lastIssued: read.lastIssued,
+                                acceptedGeneration: acceptedConnectionGeneration)
+        plan.noticeTicket = noticeTicket
+        // A teardown, or the session's disconnect, ended the ticket: the land (or the session) is
+        // gone, and the registration neither refuses nor registers. A registration ahead of this
+        // one that rebound the session renewed the ticket instead of ending it: this one goes on
+        // under the renewed ticket, so the later registration wins, as the lanes order them.
+        guard let pending = pendingRegistrations[item.id], sessionTickets.resolve(pending.ticket) != nil else {
+            logger.info("Registration dropped: its ticket ended before it ran (a teardown, or the session's disconnect)", metadata: [
+                "sessionID": .string(sessionID.rawValue),
+                "playerID": .string(playerID.rawValue),
+            ])
+            pendingRegistrations[item.id]?.outcome = .refused(.ended)
+            return plan
+        }
+        // The session has a join between its start and its end (#1097, I1): refused, dropped and
+        // counted. The session isn't closed and gets no tombstone: the join in flight answers
+        // for it.
+        if joinAttempts[sessionID] != nil {
+            staleRegistrationRefusals += 1
+            logger.warning("Registration refused: the session has a join in flight", metadata: [
+                "playerID": .string(playerID.rawValue),
+                "sessionID": .string(sessionID.rawValue),
+                "refusedTotal": .stringConvertible(staleRegistrationRefusals),
+            ])
+            pendingRegistrations[item.id]?.outcome = .refused(.joinInFlight)
+            return plan
+        }
+        // Row c's marks first (Review on #1269): the read and this check are separate segments,
+        // so a keeper takeover can land between them. A stale read refuses as `.entryReplaced`
+        // and closes nothing; only a current read that names another session closes it.
+        guard noteRegistrationMarks(playerID, sessionID, entry: read.entry?.generation, lastIssued: read.lastIssued, noticeTicket: noticeTicket) else {
+            pendingRegistrations[item.id]?.outcome = .refused(.entryReplaced)
+            return plan
+        }
+        if let entry = read.entry {
+            // The keeper's sender check, `rejectSenderIfSuperseded`: a recorded client or
+            // session that differs is another join's.
+            let otherClient = entry.clientID.map { $0 != clientID } ?? false
+            let otherSession = entry.sessionID.map { $0 != sessionID } ?? false
+            if otherClient || otherSession {
+                staleRegistrationRefusals += 1
+                logger.warning("Registration refused: the keeper's entry for the player names another session", metadata: [
+                    "playerID": .string(playerID.rawValue),
+                    "sessionID": .string(sessionID.rawValue),
+                    "clientID": .string(clientID.rawValue),
+                    "entrySessionID": .string(entry.sessionID?.rawValue ?? "-"),
+                    "refusedTotal": .stringConvertible(staleRegistrationRefusals),
+                ])
+                // Only for the connection the registration was made for (#1247 review).
+                if !isAnotherConnection(sessionID, generation: acceptedConnectionGeneration) {
+                    endedSessions.insert(sessionID)
+                }
+                // Without a generation (a caller that passed none), the close is by ID.
+                closeSessionDetached(sessionID, generation: acceptedConnectionGeneration)
+                pendingRegistrations[item.id]?.outcome = .refused(.entryNamesAnotherSession)
+                return plan
+            }
+        }
+        plan.proceeds = true
+        return plan
+    }
+
+    /// Row c's fence for a registration, counted and logged when it refuses. A refused
+    /// registration isn't closed: the entry it read is gone, and the session may be the newer
+    /// entry's (a keeper rejoin), which a later registration binds.
+    private func noteRegistrationMarks(_ playerID: PlayerID, _ sessionID: SessionID, entry: Epoch?, lastIssued: Epoch, noticeTicket: UInt64?) -> Bool {
+        guard entryReadBinds(playerID, entry: entry, lastIssued: lastIssued, noticeTicket: noticeTicket) else {
+            staleRegistrationRefusals += 1
+            let marks = core.read { $0.entryMarks[playerID] } ?? EntryMarks()
+            logger.warning("Registration refused: the entry it read was retired or replaced since", metadata: [
+                "playerID": .string(playerID.rawValue),
+                "sessionID": .string(sessionID.rawValue),
+                "readEntry": .string(entry.map { "\($0.rawValue)" } ?? "none@\(lastIssued.rawValue)"),
+                "currentAt": .stringConvertible(marks.currentAt.rawValue),
+                "retiredThrough": .stringConvertible(marks.retiredThrough.rawValue),
+                "refusedTotal": .stringConvertible(staleRegistrationRefusals),
+            ])
+            return false
+        }
+        return true
+    }
+
+    /// A registration's bind, in the chain's last link after the transport's answer (a fenced
+    /// act; #546 B3-1, rows c and e, Review's option B): every adapter write of the binding is
+    /// here, in this segment, after the ticket and row c's marks are checked again. Returns
+    /// whether the transport's mapping must be undone (it mapped, and the adapter refused).
+    func registerBind(_ plan: RegisterPlan) -> Bool {
+        let sessionID = plan.sessionID
+        let playerID = plan.playerID
+        let mapped = plan.mappedGeneration != nil
+        guard let pending = pendingRegistrations[plan.itemID], var ticket = sessionTickets.resolve(pending.ticket) else {
+            // A teardown or the session's disconnect during the transport's await.
+            pendingRegistrations[plan.itemID]?.outcome = .refused(.ended)
+            return mapped
+        }
+        // Row e: the transport refused the connection the registration was accepted for (it
+        // ended, or the ID connected again). A registration with no accepted generation that the
+        // transport doesn't know (a session the transport never connected) binds without a
+        // mapping, as on main.
+        if plan.transportAsked && plan.acceptedByTransport == nil && plan.acceptedGeneration != nil {
+            staleRegistrationRefusals += 1
+            logger.warning("Registration refused: its connection isn't the session's live one", metadata: [
+                "playerID": .string(playerID.rawValue),
+                "sessionID": .string(sessionID.rawValue),
+                "acceptedGeneration": .string(plan.acceptedGeneration.map { "\($0)" } ?? "-"),
+                "refusedTotal": .stringConvertible(staleRegistrationRefusals),
+            ])
+            pendingRegistrations[plan.itemID]?.outcome = .refused(.connectionNotLive)
+            return false
+        }
+        guard noteRegistrationMarks(playerID, sessionID, entry: plan.entryGeneration, lastIssued: plan.lastIssued, noticeTicket: plan.noticeTicket) else {
+            pendingRegistrations[plan.itemID]?.outcome = .refused(.entryReplaced)
+            return mapped
+        }
+        // A join attempt whose connection was closed outside the lanes (#1097, I1).
+        if joinAttempts[sessionID]?.closed == true {
+            pendingRegistrations[plan.itemID]?.outcome = .refused(.ended)
+            return mapped
+        }
+        // Rebinding the session to another player starts a new generation: work captured for
+        // the previous player's binding (an initial sync reading the state) must not act on it.
+        if let previous = membershipCoordinator.playerID(for: sessionID), previous != playerID {
+            guard let renewed = sessionTickets.renew(ticket) else {
+                pendingRegistrations[plan.itemID]?.outcome = .refused(.ended)
+                return mapped
+            }
+            ticket = renewed
+            _ = lagQuery("endSyncLag", .lagEnd(sessionID))
+        }
+        applySessionPerPlayerPolicy(to: playerID, keeping: sessionID)
+        // The session's input is bound to the entry the read found (#1055); with none, it is
+        // unfenced (`registerPlayer` never downgrades a fenced binding of the same player).
+        _ = membershipCoordinator.registerPlayer(
+            sessionID: sessionID,
+            playerID: playerID,
+            authInfo: pending.authInfo,
+            ticket: plan.entryGeneration.map { .entry($0) } ?? .unfenced
+        )
+        membershipCoordinator.registerClient(sessionID: sessionID, clientID: pending.clientID)
+        endedSessions.remove(sessionID)
+        if let generation = plan.acceptedGeneration ?? plan.acceptedByTransport {
+            connectionGenerations[sessionID] = generation
+        }
+        logger.info("Session registered via Router: session=\(sessionID.rawValue), player=\(playerID.rawValue)")
+        pendingRegistrations[plan.itemID]?.outcome = .registered
+        return false
     }
 
     /// Registrations refused because the keeper's entry for the player named another session
@@ -1721,87 +1953,6 @@ package actor TransportAdapter: TransportDelegate {
         if membershipCoordinator.playerID(for: sessionID) == nil {
             sessionTickets.end(ticket)
         }
-    }
-
-    private func registerSessionCheckingKeeper(
-        sessionID: SessionID,
-        clientID: ClientID,
-        playerID: PlayerID,
-        authInfo: AuthenticatedInfo?,
-        acceptedConnectionGeneration: UInt64?,
-        ticket queuedTicket: SessionTicket
-    ) async {
-        // In the segment that returns, whatever the outcome.
-        defer { releaseRegistrationTicket(sessionID, queuedTicket) }
-        // Checked after the keeper read: a teardown outside this queue can end the ticket
-        // during the await. Then the land is gone, and the registration neither refuses nor
-        // registers. A registration ahead of this one that rebound the session renewed the
-        // ticket instead of ending it: this one goes on under the renewed ticket, so the later
-        // registration wins, as the queue orders them.
-        let entry = await keeper.entrySession(for: playerID)
-        await holds.at(.registrationAfterKeeperRead)
-        guard let ticket = sessionTickets.resolve(queuedTicket) else {
-            logger.info("Registration dropped: its ticket ended before it ran (a teardown, or the session's disconnect)", metadata: [
-                "sessionID": .string(sessionID.rawValue),
-                "playerID": .string(playerID.rawValue),
-            ])
-            return
-        }
-        // The session has a join between its start and its end (#1097, I1). The queue isn't
-        // held across that join any more, so this registration could run between the keeper's
-        // admission and the join's end and rebind the session to another player; the join,
-        // whose entry is in the keeper and whose OnJoin ran, would then be answered as stale.
-        // Refused: dropped and counted. The session isn't closed and gets no tombstone: the
-        // join in flight answers for it. Here, after the holder's `defer` and the ticket's
-        // resolve, so the holders balance and a registration a teardown ended isn't counted.
-        // One queued before the join's start item ran before it, as it always did.
-        if joinAttempts[sessionID] != nil {
-            staleRegistrationRefusals += 1
-            logger.warning("Registration refused: the session has a join in flight", metadata: [
-                "playerID": .string(playerID.rawValue),
-                "sessionID": .string(sessionID.rawValue),
-                "refusedTotal": .stringConvertible(staleRegistrationRefusals),
-            ])
-            return
-        }
-        if let entry {
-            // The keeper's sender check, `rejectSenderIfSuperseded`: a recorded client or
-            // session that differs is another join's.
-            let otherClient = entry.clientID.map { $0 != clientID } ?? false
-            let otherSession = entry.sessionID.map { $0 != sessionID } ?? false
-            if otherClient || otherSession {
-                staleRegistrationRefusals += 1
-                logger.warning("Registration refused: the keeper's entry for the player names another session", metadata: [
-                    "playerID": .string(playerID.rawValue),
-                    "sessionID": .string(sessionID.rawValue),
-                    "clientID": .string(clientID.rawValue),
-                    "entrySessionID": .string(entry.sessionID?.rawValue ?? "-"),
-                    "refusedTotal": .stringConvertible(staleRegistrationRefusals),
-                ])
-                // Only for the connection the registration was made for (#1247 review).
-                if !isAnotherConnection(sessionID, generation: acceptedConnectionGeneration) {
-                    endedSessions.insert(sessionID)
-                }
-                // A ticket this registration's enqueue issued is ended by its last holder (the
-                // `defer`), not here: a registration of the session queued with it still holds it.
-                // Without a generation (a caller that passed none), the close is by ID.
-                closeSessionDetached(sessionID, generation: acceptedConnectionGeneration)
-                return
-            }
-        }
-        // The session's input is bound to the entry the read found (#1055); with none, it is
-        // unfenced, today's rule (`registerPlayer` never downgrades a fenced binding of the
-        // same player). The read and the bind are one segment on the actor path: the hold
-        // between them is a no-op in production, and the keeper shares this executor.
-        _ = await _registerSessionImpl(
-            sessionID: sessionID,
-            clientID: clientID,
-            playerID: playerID,
-            authInfo: authInfo,
-            acceptedConnectionGeneration: acceptedConnectionGeneration,
-            senderTicket: entry.map { .entry($0.generation) } ?? .unfenced,
-            ticket: ticket
-        )
     }
 
     /// Closes `sessionID` from a detached task, only while its connection is the one with
