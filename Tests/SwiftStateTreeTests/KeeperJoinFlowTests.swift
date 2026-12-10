@@ -98,6 +98,16 @@ struct JoinFlowLandShape: Sendable {
     var heldResolver = false
     /// CanJoin's resolver held per client (`JoinFlowClientHeldResolver`).
     var clientHeldResolver = false
+    /// OnFinalize records the log it sees (`JoinFlowFinalizeSeen`, case 5).
+    var recordsFinalize = false
+}
+
+/// The log each land's OnFinalize saw, by land ID (case 5).
+enum JoinFlowFinalizeSeen {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var seen: [String: [String]] = [:]
+    static func note(_ landID: String, _ log: [String]) { lock.withLock { seen[landID] = log } }
+    static func log(_ landID: String) -> [String]? { lock.withLock { seen[landID] } }
 }
 
 private func makeJoinFlowDefinition(_ shape: JoinFlowLandShape) -> LandDefinition<JoinFlowState> {
@@ -132,6 +142,13 @@ private func makeJoinFlowDefinition(_ shape: JoinFlowLandShape) -> LandDefinitio
                 state.log.append("leave:\(ctx.playerID.rawValue):\(ctx.clientID.rawValue)")
             }
         }
+        if shape.recordsFinalize {
+            Lifetime {
+                OnFinalize { state, ctx in
+                    JoinFlowFinalizeSeen.note(ctx.landID, state.log)
+                }
+            }
+        }
     }
 }
 
@@ -163,12 +180,21 @@ private func makeJoinFlowKeeper(_ path: KeeperJoinPath, _ shape: JoinFlowLandSha
 private final class JoinFlowReentryTransport: LandKeeperTransport, @unchecked Sendable {
     private let lock = NSLock()
     private weak var reentryKeeper: LandKeeper<JoinFlowState>?
+    private weak var failingKeeper: LandKeeper<JoinFlowState>?
+    /// What the admission answers.
+    var admission: JoinAdmission = .admitted
     func armAdmissionReentry(_ keeper: LandKeeper<JoinFlowState>) { lock.withLock { reentryKeeper = keeper } }
+    /// The next admission notes a transport failure on `keeper` (its mailbox, no re-entry) after
+    /// it admits (case 3).
+    func armFailureAfterAdmission(_ keeper: LandKeeper<JoinFlowState>) { lock.withLock { failingKeeper = keeper } }
     func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission {
         if let keeper = lock.withLock({ () -> LandKeeper<JoinFlowState>? in defer { reentryKeeper = nil }; return reentryKeeper }) {
             keeper.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: the admission's re-entry the sentinel refuses
         }
-        return InStepJoinAdmission(.admitted)
+        if let keeper = lock.withLock({ () -> LandKeeper<JoinFlowState>? in defer { failingKeeper = nil }; return failingKeeper }) {
+            keeper.notePendingFailure(LandFailure(kind: .syncPlan, detail: "join-flow case 3", position: LandFailurePosition(stage: .syncPhase)))
+        }
+        return InStepJoinAdmission(admission)
     }
     func closeOutputs(for failure: LandFailure) {}
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
@@ -331,6 +357,59 @@ struct KeeperJoinFlowTests {
         #expect(description.contains("landFailed") && !description.contains("landShuttingDown"), "J2: \(description)")
         #expect(await keeper.playerCount() == 0)
         #expect(await keeper.currentState().log == [])
+        #expect(await keeper.joinFlowRowCountForCase() == 0)
+    }
+
+    /// Case 3 (plan §7.5, amended on #1278 by Review's ruling): on a tickless land, the
+    /// admission notes a transport failure after it answers. `.flow` refuses the join at the
+    /// mailbox re-read after the admission (#161), so OnJoin doesn't run there, and answers main's
+    /// `landClosed` (#162 (6)). A differential, as #161 chose it: `.drive` runs OnJoin, and with
+    /// `.admittedCompletesInTurn` answers admitted before the land fails.
+    @Test("3: a tickless join whose admission notes a failure: landClosed on .flow; OnJoin and the in-turn success differ from .drive (#161)", arguments: [JoinAdmission.admitted, .admittedCompletesInTurn, .notAdmitted])
+    func ticklessJoinReportFailureAfterAdmission(_ admission: JoinAdmission) async throws {
+        var seen: [KeeperJoinPath: String] = [:]
+        for path in Self.paths {
+            let (keeper, _) = makeJoinFlowKeeper(path)
+            let port = JoinFlowReentryTransport()
+            port.admission = admission
+            await keeper.setTransport(port)
+            port.armFailureAfterAdmission(keeper)
+            var outcome: String
+            do {
+                let answer = try await keeper.joinReportingAdmission(
+                    session: PlayerSession(playerID: "p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"),
+                    services: LandServices(), admitThroughTransport: true
+                )
+                outcome = "returned admitted \(answer.admitted)"
+            } catch { outcome = "threw \(error)" }
+            #expect(await keeper.waitForFailureForTesting(), "\(path): the land failed")
+            seen[path] = "\(outcome); OnJoin \(await keeper.currentState().log)"
+            #expect(await keeper.joinFlowRowCountForCase() == 0)
+        }
+        #expect(seen[.flow] == "threw landClosed; OnJoin []", "\(seen)")
+        let main = admission == .admittedCompletesInTurn ? "returned admitted true" : "threw landClosed"
+        #expect(seen[.drive] == "\(main); OnJoin [\"join:p1:c1\"]", "\(seen)")
+    }
+
+    /// Case 5 (plan §7.5): a re-entering admission on both paths. The join is refused, OnJoin
+    /// doesn't run, and the finalizer sees no OnJoin write.
+    @Test("5: a re-entering admission: OnJoin doesn't run, and the finalizer sees no OnJoin write, on both paths", arguments: paths)
+    func refusedAdmissionFinalizerSeesOnJoinState(_ path: KeeperJoinPath) async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(recordsFinalize: true))
+        let port = JoinFlowReentryTransport()
+        await keeper.setTransport(port)
+        port.armAdmissionReentry(keeper)
+        var outcome = "returned"
+        do {
+            _ = try await keeper.joinReportingAdmission(
+                session: PlayerSession(playerID: "p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"),
+                services: LandServices(), admitThroughTransport: true
+            )
+        } catch { outcome = String(describing: error) }
+        #expect(outcome.contains("landShuttingDown"), "\(outcome)")
+        #expect(await keeper.waitForFailureForTesting(), "the land failed")
+        await keeper.forceShutdown()
+        #expect(JoinFlowFinalizeSeen.log(landID) == [], "the finalizer saw \(String(describing: JoinFlowFinalizeSeen.log(landID)))")
         #expect(await keeper.joinFlowRowCountForCase() == 0)
     }
 

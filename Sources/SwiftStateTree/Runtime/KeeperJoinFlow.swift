@@ -527,8 +527,9 @@ enum KeeperReportedCall<Answer> {
 enum KeeperJoinDrainEnd {
     /// The handoff to answer: a committed join with its admission, or the refusal as it came.
     case answer(FlowHandoff)
-    /// The admission or OnJoin found the land failing: the caller gets `landShuttingDown`, and the
-    /// batch ends at this item with the land's failure applied after its prefix.
+    /// The admission or OnJoin found the land failing: the caller gets `landShuttingDown` (a
+    /// mailbox failure on a tickless land: `landClosed`, as main), and the batch ends at this
+    /// item with the land's failure applied after its prefix.
     case refused(FlowHandoff)
 }
 
@@ -554,7 +555,14 @@ extension KeeperModel {
         guard case let .done(value) = handoff.reply, case let .committed(committed, _)? = value as? KeeperJoinFlowAnswer else {
             return .answer(handoff)
         }
-        let refused = FlowHandoff(caller: handoff.caller, reply: .refused(JoinError.landShuttingDown))
+        // The refusal's answer is main's for its cause (Review's ruling on #1278 case 3,
+        // reconciling #161 and #162 (6)). A re-entry ends the land in the join's own step:
+        // `landShuttingDown`, as main's. A failure found in the mailbox: a tickless join answers
+        // at the batch's end, so it gets main's `landClosed` (#162 (6)); a tick land's gets
+        // `landShuttingDown`.
+        let reentered = FlowHandoff(caller: handoff.caller, reply: .refused(JoinError.landShuttingDown))
+        let mailboxRefusal: any Error = behavior.isTickless ? LandInputRejection.landClosed : JoinError.landShuttingDown
+        let refused = FlowHandoff(caller: handoff.caller, reply: .refused(mailboxRefusal))
         let call = committed.call
         // OnJoin's input is the join's own input turn: it takes the flow item's sequence, which
         // the item took when its result was appended, so the join uses one number, as on main.
@@ -569,13 +577,13 @@ extension KeeperModel {
                 port.admitJoiningSessionInStep(playerID: committed.player, clientID: call.clientID, sessionID: call.sessionID, joinSequence: joinSequence, entryGeneration: committed.entryGeneration, recordsSyncStream: recordsSyncStream)
             }) {
             case .reentered:
-                return .refused(refused)
+                return .refused(reentered)
             case let .answered(answer):
                 if !answer.syncStreamDrafts.isEmpty {
                     // The drafts' factories report too (fact 3); 5b-2b-2 stages the clear marker.
                     let before = behavior.reentrySentinel.reentryViolations
                     recordSyncStream(behavior, side, answer.syncStreamDrafts)
-                    if behavior.reentrySentinel.reentryViolations != before { return .refused(refused) }
+                    if behavior.reentrySentinel.reentryViolations != before { return .refused(reentered) }
                 }
                 admission = answer.admission
             }

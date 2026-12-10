@@ -210,6 +210,7 @@ Tests/SwiftStateTreeTests/SyncTableDiffTests.swift 2 classes in state for the re
 Tests/SwiftStateTreeTests/SyncTableFallbackFieldsTests.swift 1 a class in state for the reference-type fallback of the sync tables (SyncTables.swift), which stays in every build
 Tests/SwiftStateTreeTests/SyncWrapperInPlaceTests.swift 1 a shared box that tells a copy of a synced value from an in-place change (the probe is a class holder on purpose)
 Tests/SwiftStateTreeTests/SyncValueSemanticsTests.swift 9 classes in state for the runtime walk (#464), which keeps guarding hand-written witnesses
+Tests/SwiftStateTreeTests/KeeperJoinFlowTests.swift 1 a join admission re-enters its keeper, which the sentinel refuses, for the refused drain and the finalizer case of the join flow (#954 5b-2b-1, cases 2 and 5)
 '
 
 RULES='plain-data|let-core|machine-file|isolated'
