@@ -1,8 +1,9 @@
-# commit a2dc8935bd7370752f5cd63618bfce45ee0cde34 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# commit 5205417e44bcdf3b34ffdfb685846ea05e780f2e · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
 # P17: arm64 macOS (dev Mac), debug build of the engine. Run: bash Notes/plans/probes/2026-12-05-chain-api/P17-act-access.sh from the repository root.
 act-capture-list-downcast.swift rc=1 passing closure as a 'sending' parameter risks causing data races between code in the current isolation context and concurrent execution of the closure [#RegionIsolation::SendingClosureRisksDataRace]
 act-compiles.swift rc=0 (no error)
 act-mutex.swift rc=1 'inout sending' parameter '$0' is accessible to code in the current isolation context at end of function [#RegionIsolation]
+act-plain-on-never-host.swift rc=0 (no error)
 act-reaches-actor.swift rc=1 'host' is inaccessible due to 'private' protection level
 act-returns-access.swift rc=1 conformance of 'SnippetAccess' to 'Sendable' is unavailable
 act-sendable-closure.swift rc=1 capture of 'held' with non-Sendable type 'SnippetAccess' in a '@Sendable' closure [#SendableClosureCaptures]
