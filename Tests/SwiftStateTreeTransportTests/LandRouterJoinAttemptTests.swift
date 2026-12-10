@@ -10,6 +10,7 @@ import Testing
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 import SwiftStateTreeTestSupport
+import SwiftStateTurns
 
 @StateNodeBuilder
 struct JoinAttemptState: StateNodeProtocol {
@@ -18,6 +19,51 @@ struct JoinAttemptState: StateNodeProtocol {
     /// OnLeave runs: a kick of a player's session by its newer join runs one.
     @Sync(.broadcast)
     var leaves: Int = 0
+}
+
+/// A CanJoin resolver held per session: `AttemptResolverGates.gate(<session>)` (case 7a).
+enum AttemptResolverGates {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var gates: [String: TestGate] = [:]
+    nonisolated(unsafe) private static var entries: [String] = []
+
+    static func log(_ entry: String) { lock.withLock { entries.append(entry) } }
+    /// The resolvers' arrivals and releases, in order, for the given sessions.
+    static func order(of sessions: [SessionID]) -> [String] {
+        let names = Set(sessions.map(\.rawValue))
+        return lock.withLock { entries.filter { names.contains(String($0.split(separator: ":", maxSplits: 1)[1])) } }
+    }
+
+    static func gate(_ session: SessionID) -> TestGate {
+        lock.withLock {
+            if let gate = gates[session.rawValue] { return gate }
+            let gate = TestGate()
+            gates[session.rawValue] = gate
+            return gate
+        }
+    }
+}
+
+@PlainData
+struct AttemptResolverOutput: ResolverOutput {
+    let seen: String
+}
+
+struct AttemptHeldResolver: ContextResolver {
+    typealias Output = AttemptResolverOutput
+    static func resolve(ctx: ResolverContext) async throws -> AttemptResolverOutput {
+        AttemptResolverGates.log("arrive:\(ctx.sessionID.rawValue)")
+        await AttemptResolverGates.gate(ctx.sessionID).arrive()
+        AttemptResolverGates.log("release:\(ctx.sessionID.rawValue)")
+        return AttemptResolverOutput(seen: ctx.playerID.rawValue)
+    }
+}
+
+/// A mapped player (#234): "alias-<p>" joins as <p>; "deny" is refused.
+private func attemptDecision(_ requested: String) -> JoinDecision {
+    if requested == "deny" { return .deny(reason: "denied") }
+    let prefix = "alias-"
+    return .allow(playerID: PlayerID(requested.hasPrefix(prefix) ? String(requested.dropFirst(prefix.count)) : requested))
 }
 
 /// Records each frame sent and the close.
@@ -152,16 +198,17 @@ private struct AttemptHarness {
     var adapter: TransportAdapter { container.transportAdapter }
     var keeper: LandKeeper<JoinAttemptState> { container.keeper }
 
-    static func make() async throws -> AttemptHarness {
+    /// `heldResolver`: CanJoin runs `AttemptHeldResolver`, held per session.
+    static func make(heldResolver: Bool = false) async throws -> AttemptHarness {
         let definition = Land("join-attempt", using: JoinAttemptState.self) {
             AccessControl { UnverifiedTakeover() }  // these tests take over by name, without a token (#1097 step 6)
             Rules {
-                CanJoin { _, session, _ in
-                    if session.playerID == "deny" { return .deny(reason: "denied") }
-                    // A mapped player (#234): "alias-<p>" joins as <p>.
-                    let requested = session.playerID
-                    let prefix = "alias-"
-                    return .allow(playerID: PlayerID(requested.hasPrefix(prefix) ? String(requested.dropFirst(prefix.count)) : requested))
+                if heldResolver {
+                    CanJoin(resolvers: AttemptHeldResolver.self) { _, session, _, _ in
+                        attemptDecision(session.playerID)
+                    }
+                } else {
+                    CanJoin { _, session, _ in attemptDecision(session.playerID) }
                 }
                 OnJoin { state, ctx in
                     state.players.append(ctx.playerID.rawValue)
@@ -602,6 +649,55 @@ struct LandRouterJoinAttemptTests {
         #expect(await h.router.getBoundLandID(for: r.first) == nil)
         #expect(await h.players == ["p1"])
         #expect(await h.keeper.playerCount() == 1)
+    }
+
+    /// Case 7a of #954 (plan §7.5) through the router, where both attempts carry the router's
+    /// attempt number: an older A (alias → P) and a newer B (requests P).
+    /// - `KEEPER_JOIN_PATH=flow`: B starts while A's resolvers run; A then resolves P and the
+    ///   keeper's pending names refuse it (check 3). A is never inserted; B joins P.
+    /// - `.drive` (main): B's start item waits for A's place in the keeper's order, which A takes
+    ///   at its decision, after its resolvers: B can't be in flight while A resolves, so the
+    ///   plan's 7a timing doesn't arise on main. A is inserted as P, and B then takes P over.
+    @Test("7a through the router: a newer attempt naming P, against an older one mapped to P that resolves (#954)")
+    func olderMappedAttemptWhileNewerResolves() async throws {
+        let h = try await AttemptHarness.make(heldResolver: true)
+        let a = SessionID("s-7a-older"), b = SessionID("s-7a-newer")
+        let gateA = AttemptResolverGates.gate(a), gateB = AttemptResolverGates.gate(b)
+        defer { gateA.open(); gateB.open() }
+        let aConnection = await h.connect(a), bConnection = await h.connect(b)
+        let aJoin = try h.startJoin(a, requestID: "join-7a-older", player: "alias-P")
+        #expect(await gateA.waitForArrivals(1), "A is held in its resolvers")
+        let bJoin = try h.startJoin(b, requestID: "join-7a-newer", player: "P")
+        let flow = KeeperJoinPath.current == .flow
+        if flow {
+            #expect(await gateB.waitForArrivals(1), "B started and is held in its resolvers")
+            let bRecord = await h.adapter.joinAttempts[b]
+            let aAttempt = await h.adapter.joinAttempts[a]?.attempt
+            #expect(bRecord?.isLive == true && bRecord?.names(PlayerID("P")) == true, "B's live record names P before A resolves")
+            #expect((bRecord?.attempt ?? 0) > (aAttempt ?? .max), "B's attempt is the newer one")
+            gateA.open()
+            await aJoin.value
+            #expect(await aConnection.waitForErrorCodes([ErrorCode.joinDenied.rawValue]), "A is refused")
+            gateB.open()
+        } else {
+            gateA.open()
+            await aJoin.value
+            #expect(await gateB.waitForArrivals(1), "B's resolvers run after A's")
+            gateB.open()
+        }
+        await bJoin.value
+        #expect(await bConnection.waitForJoinResponse())
+        #expect(await h.adapter.isJoined(sessionID: b))
+        #expect(await h.adapter.isJoined(sessionID: a) == false)
+        #expect(await h.players == ["P"])
+        let order = AttemptResolverGates.order(of: [a, b])
+        if flow {
+            #expect(order == ["arrive:s-7a-older", "arrive:s-7a-newer", "release:s-7a-older", "release:s-7a-newer"], "\(order)")
+            #expect(await h.leaves == 0, "A was never inserted, so no takeover leave ran")
+        } else {
+            #expect(order == ["arrive:s-7a-older", "release:s-7a-older", "arrive:s-7a-newer", "release:s-7a-newer"], "\(order)")
+            #expect(await h.leaves == 1, "A was inserted as P, and B took P over")
+        }
     }
 
     @Test("A mapped player: a newer attempt for an alias supersedes the player's older session (#234)")

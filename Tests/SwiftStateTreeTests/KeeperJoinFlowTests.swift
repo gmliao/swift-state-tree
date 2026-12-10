@@ -281,10 +281,11 @@ struct KeeperJoinFlowTests {
     }
 
     /// Case 7a (plan §7.5, rev 0.5.18): an older A resolves P while a newer B that names P is
-    /// still in its CanJoin resolvers. `.flow` refuses A stale (check 3, the pending names). The
-    /// plan says main refuses it too; observed on `.drive`: A is inserted, and B then takes P
-    /// over (an open question to Review on #1278; this pins what each path does today).
-    @Test("7a: an older join mapped to P while a newer join naming P resolves: .flow refuses it; .drive inserts it and the newer takes over (open)", arguments: paths)
+    /// still in its CanJoin resolvers: `.flow` refuses A stale (check 3, the pending names).
+    /// `.flow` only here. Main's half requires router attempts: main refuses A in the adapter
+    /// (`staleJoinAttempt`, only for a record that carries the router's attempt number), and
+    /// until B3-2 the keeper fixture has none. Main's half is pinned through the router fixture.
+    @Test("7a: an older join mapped to P while a newer join naming P resolves is refused (.flow; main's half needs router attempts)", arguments: [KeeperJoinPath.flow])
     func olderResolvesWhileNewerNamingPInFlight(_ path: KeeperJoinPath) async throws {
         let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(canJoin: "mapX", clientHeldResolver: true))
         let gateA = JoinFlowGates.gate("\(landID):hA"), gateB = JoinFlowGates.gate("\(landID):hB")
@@ -301,10 +302,7 @@ struct KeeperJoinFlowTests {
         #expect(await b.value == .allowed("P"))
         #expect(await keeper.playerCount() == 1)
         let log = await keeper.currentState().log
-        switch path {
-        case .flow: #expect(log == ["join:P:hB"], "A was inserted as P while B, newer, named it: \(log)")
-        case .drive: #expect(log == ["join:P:hA", "leave:P:hA", "join:P:hB"], "\(log)")
-        }
+        #expect(log == ["join:P:hB"], "A was inserted as P while B, newer, named it: \(log)")
         #expect(await keeper.joinFlowRowCountForCase() == 0)
     }
 
