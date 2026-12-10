@@ -115,13 +115,16 @@ private actor NewestWinsTransport: Transport {
         if predicate(self) { return true }
         let id = nextWaiterID
         nextWaiterID += 1
-        return await withCheckedContinuation { continuation in
-            waiters.append(Waiter(id: id, predicate: predicate, continuation: continuation))
-            Task { [weak self] in
-                guard (try? await Task.sleep(for: testHangBound)) != nil else { return }
-                await self?.expireWaiter(id)
-            }
+        // The hang guard: cancelled once the wait resolves, so a successful wait leaves no sleeper.
+        let timer = Task { [weak self] in
+            guard (try? await Task.sleep(for: testHangBound)) != nil else { return }
+            await self?.expireWaiter(id)
         }
+        let result = await withCheckedContinuation { continuation in
+            waiters.append(Waiter(id: id, predicate: predicate, continuation: continuation))
+        }
+        timer.cancel()
+        return result
     }
 
     private func expireWaiter(_ id: Int) {
