@@ -143,7 +143,9 @@ private final class MessagePackValueBoxEncoder: Encoder {
 /// parent's box (`JSONFuture.RefObject`/`RefArray`, `__JSONReferencingEncoder`). A parent
 /// container may be released before its child writes (`container = container.nestedContainer(...)`
 /// in a loop, or a helper that returns a nested container); a weak reference dropped those writes
-/// without an error (#1044). Children hold parents, never the reverse, so no cycle forms.
+/// without an error (#1044). No cycle forms: a storage holds only its children's storage
+/// (`nested`, #1046), never a closure or a container, and only a child container's write-back
+/// closure holds its parent's storage.
 private final class MessagePackObjectStorage {
     var map: [MessagePackValue: MessagePackValue] = [:]
     /// The storage of the container nested on each key whose slot it still writes. A second
