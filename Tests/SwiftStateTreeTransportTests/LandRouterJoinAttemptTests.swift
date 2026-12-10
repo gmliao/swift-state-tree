@@ -397,6 +397,7 @@ struct LandRouterJoinAttemptTests {
         gate.open()
         await oldJoin.value
         #expect(await h.adapter.isJoined(sessionID: new), "the newer connection is not superseded")
+        await h.transport.awaitPendingClose(for: new) { _ = await newConnection.waitUntilClosed() }
         #expect(!(await newConnection.closed))
         #expect(await h.router.getBoundLandID(for: new) == h.container.landID)
         #expect(await h.players == ["p1"])
@@ -493,6 +494,7 @@ struct LandRouterJoinAttemptTests {
         #expect(await h.players == ["p1"])
         #expect(await h.keeper.playerCount() == 1)
         #expect(await h.router.getBoundLandID(for: session) == h.container.landID)
+        await h.transport.awaitPendingClose(for: session) { _ = await reused.waitUntilClosed() }
         #expect(await !reused.closed)
         await h.keeper.forceShutdown()
     }
@@ -549,6 +551,7 @@ struct LandRouterJoinAttemptTests {
         #expect(await h.adapter.staleJoinAttemptsRefused == 1, "the old attempt isn't admitted")
         #expect(await h.adapter.isJoined(sessionID: new), "the newer session is not superseded")
         #expect(await h.adapter.supersededSessionCount == 0)
+        await h.transport.awaitPendingClose(for: new) { _ = await newConnection.waitUntilClosed() }
         #expect(!(await newConnection.closed))
         #expect(await h.players == ["p1"])
         #expect(await h.keeper.playerCount() == 1)
@@ -574,6 +577,7 @@ struct LandRouterJoinAttemptTests {
         await firstJoin.value
         #expect(await h.adapter.staleJoinAttemptsRefused == 1)
         #expect(await h.adapter.isJoined(sessionID: second), "newest wins: the older attempt doesn't supersede it")
+        await h.transport.awaitPendingClose(for: second) { _ = await secondConnection.waitUntilClosed() }
         #expect(!(await secondConnection.closed))
         #expect(await attemptPoll { await firstConnection.errorCodes == [ErrorCode.joinDenied.rawValue] })
         #expect(await h.router.getBoundLandID(for: first) == nil)
@@ -589,6 +593,7 @@ struct LandRouterJoinAttemptTests {
         #expect(await h.adapter.staleJoinAttemptsRefused == 1)
         #expect(await h.adapter.isJoined(sessionID: r.second), "newest wins: the older attempt doesn't supersede it")
         #expect(await h.adapter.supersededSessionCount == 0)
+        await h.transport.awaitPendingClose(for: r.second) { _ = await r.secondConnection.waitUntilClosed() }
         #expect(!(await r.secondConnection.closed))
         #expect(await h.leaves == 0, "the keeper didn't kick the newer session")
         #expect(await r.firstConnection.waitForErrorCodes([ErrorCode.joinDenied.rawValue]))
@@ -613,6 +618,7 @@ struct LandRouterJoinAttemptTests {
         #expect(await h.adapter.isJoined(sessionID: newer))
         #expect(await h.adapter.staleJoinAttemptsRefused == 0)
         #expect(await h.adapter.isJoined(sessionID: older) == false, "the older session is superseded")
+        await h.transport.awaitPendingClose(for: newer) { _ = await newerConnection.waitUntilClosed() }
         #expect(!(await newerConnection.closed))
         #expect(await h.players == ["p1"])
         #expect(await h.keeper.playerCount() == 1)

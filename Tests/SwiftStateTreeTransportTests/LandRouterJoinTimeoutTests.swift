@@ -28,7 +28,22 @@ private actor TimeoutConnection: WebSocketConnection {
     private(set) var closed = false
 
     func send(_ data: Data, kind: WebSocketFrameKind) async throws { frames.append(data) }
-    func close() async throws { closed = true }
+    func close() async throws {
+        closed = true
+        await closeSignal.arrive()
+    }
+
+    /// Arrives once per close; open, so a close never waits on it (`waitUntilClosed`).
+    private let closeSignal: TestGate = {
+        let gate = TestGate()
+        gate.open()
+        return gate
+    }()
+
+    /// Whether the connection was closed, within the gate's hang bound.
+    func waitUntilClosed() async -> Bool {
+        await closeSignal.waitForArrivals(1)
+    }
 
     var errors: [ErrorPayload] {
         frames.compactMap { try? JSONDecoder().decode(TransportMessage.self, from: $0) }
@@ -289,6 +304,7 @@ struct LandRouterJoinTimeoutTests {
         #expect(await h.adapter.staleJoinAttemptsRefused == 1, "refused before the keeper's join")
         // 5. P keeps its live session.
         #expect(await h.adapter.isJoined(sessionID: a))
+        await h.transport.awaitPendingClose(for: a) { _ = await live.waitUntilClosed() }
         #expect(!(await live.closed), "the live session isn't kicked")
         #expect(await h.players == ["p1"])
         #expect(!(await h.adapter.isJoined(sessionID: r)))
@@ -363,6 +379,7 @@ struct LandRouterJoinTimeoutTests {
         #expect(await h.adapter.staleJoinAttemptsRefused == 1, "refused before the keeper's join")
         // 5. P keeps its live session.
         #expect(await h.adapter.isJoined(sessionID: a))
+        await h.transport.awaitPendingClose(for: a) { _ = await live.waitUntilClosed() }
         #expect(!(await live.closed), "the live session isn't kicked")
         #expect(await h.players == ["p1"])
         #expect(!(await h.adapter.isJoined(sessionID: r)))
@@ -407,6 +424,7 @@ struct LandRouterJoinTimeoutTests {
         await join.value
         #expect(await h.adapter.staleJoinAttemptsRefused == 1, "refused before the keeper's join")
         #expect(await h.adapter.isJoined(sessionID: a))
+        await h.transport.awaitPendingClose(for: a) { _ = await live.waitUntilClosed() }
         #expect(!(await live.closed), "the live session isn't kicked")
         #expect(await h.players == ["p1"])
     }
@@ -433,6 +451,7 @@ struct LandRouterJoinTimeoutTests {
         await join.value
         #expect(await timeoutPoll { await connection.joinResponses == 1 }, "the join completes")
         #expect(await connection.errors.isEmpty)
+        await h.transport.awaitPendingClose(for: session) { _ = await connection.waitUntilClosed() }
         #expect(!(await connection.closed))
         #expect(await h.players == ["p1"])
         #expect(h.metrics.snapshot.values.allSatisfy { $0 == 0 })
@@ -465,6 +484,7 @@ struct LandRouterJoinTimeoutTests {
         timer.open()
         #expect(await timeoutPoll { await h.router.joinBudgetChecksForTesting == 1 })
         #expect(await h.router.getBoundLandID(for: session) == h.container.landID, "still bound")
+        await h.transport.awaitPendingClose(for: session) { _ = await connection.waitUntilClosed() }
         #expect(!(await connection.closed))
         #expect(h.metrics.snapshot.values.allSatisfy { $0 == 0 })
 

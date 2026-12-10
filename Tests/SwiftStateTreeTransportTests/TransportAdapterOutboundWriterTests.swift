@@ -54,9 +54,24 @@ private func writerLand(_ id: String) -> LandDefinition<WriterTestState> {
 
 private actor WriterConnection: WebSocketConnection {
     private var frames: [Data] = []
-    func send(_ data: Data, kind: WebSocketFrameKind) async throws { frames.append(data) }
+    func send(_ data: Data, kind: WebSocketFrameKind) async throws {
+        frames.append(data)
+        let ready = frameWaiters.filter { data.range(of: Data($0.text.utf8)) != nil }
+        frameWaiters.removeAll { waiter in ready.contains { $0.text == waiter.text } }
+        for waiter in ready { waiter.continuation.resume() }
+    }
     func close() async throws {}
     func recorded() -> [Data] { frames }
+
+    private var frameWaiters: [(text: String, continuation: CheckedContinuation<Void, Never>)] = []
+
+    /// Resumes once a frame containing `text` has arrived. Event-driven: no polling, no sleep.
+    func frameArrival(containing text: String) async {
+        if frames.contains(where: { $0.range(of: Data(text.utf8)) != nil }) { return }
+        await withCheckedContinuation { continuation in
+            frameWaiters.append((text, continuation))
+        }
+    }
 }
 
 private func contains(_ frame: Data, _ text: String) -> Bool {
@@ -197,10 +212,18 @@ struct TransportAdapterOutboundWriterTests {
             envelope, playerID: PlayerID("wr-gen-player"), clientID: client, sessionID: session
         )
         await adapter.syncNow()
-        try await Task.sleep(for: .milliseconds(100))
 
-        let leaked = await fresh.recorded()
-        #expect(leaked.isEmpty, "the new connection must not get the old connection's frames; got \(leaked.count)")
+        // The adapter's writer hands frames to the transport asynchronously. Wait until it is idle,
+        // then send a marker straight through the transport: the session's queue is FIFO, so every
+        // frame the adapter handed over before the marker has reached `fresh` when the marker has.
+        await adapter.waitForOutboundIdleForTesting()
+        let boundary = "wr-boundary-marker"
+        await transport.send(Data(boundary.utf8), to: .session(session))
+        await fresh.frameArrival(containing: boundary)
+
+        let received = await fresh.recorded()
+        #expect(received.count == 1, "only the boundary marker may reach the new connection; got \(received.count) frames")
+        #expect(received.allSatisfy { contains($0, boundary) }, "the new connection must not get the old connection's frames")
     }
 
     @Test("after a disconnect, late frames for the session are dropped, also without a generation; a rejoin sends again")
