@@ -159,6 +159,9 @@ private func joinFlowDecision(_ shape: JoinFlowLandShape, _ session: PlayerSessi
     case "mapX"?:
         // Requested names starting with "x" map to P; the rest join as themselves.
         .allow(playerID: PlayerID(session.playerID.hasPrefix("x") ? "P" : session.playerID))
+    case "mapDevice"?:
+        // A session on device "m" maps to P, whatever it requested; the rest join as themselves.
+        .allow(playerID: PlayerID(session.deviceID == "m" ? "P" : session.playerID))
     case let mapped?: .allow(playerID: PlayerID(mapped))
     }
 }
@@ -219,10 +222,10 @@ private enum JoinFlowOutcome: Equatable {
     case other(String)
 }
 
-private func join(_ keeper: LandKeeper<JoinFlowState>, _ player: String, client: String) async -> JoinFlowOutcome {
+private func join(_ keeper: LandKeeper<JoinFlowState>, _ player: String, client: String, device: String? = nil) async -> JoinFlowOutcome {
     do {
         let decision = try await keeper.join(
-            session: PlayerSession(playerID: player, isVerified: true),
+            session: PlayerSession(playerID: player, deviceID: device, isVerified: true),
             clientID: ClientID(client),
             sessionID: SessionID(client),
             services: LandServices()
@@ -297,6 +300,27 @@ struct KeeperJoinFlowTests {
         #expect(await keeper.playerCount() == 1)
         #expect(await keeper.currentState().log == ["join:p1:a", "leave:p1:a", "join:p1:b"])
         #expect(await keeper.joinFlowRowCountForCase() == 0)
+    }
+
+    /// Review's G3 question on #1278 (rev 0.5.19, case 7f): a join that requests X and that
+    /// CanJoin maps to P, while X and P each have a live entry from another session. Main kicks
+    /// only the resolved player's holder (`joinKickCheck` after `joinDecide`): P's holder leaves
+    /// once, X's holder is kept.
+    @Test("A join mapped from X to P takes over P's holder only and keeps X's holder (rev 0.5.19, case 7f)", arguments: paths)
+    func mappedJoinTakesOverResolvedPlayerOnly(_ path: KeeperJoinPath) async throws {
+        let (keeper, _) = makeJoinFlowKeeper(path, JoinFlowLandShape(canJoin: "mapDevice"))
+        #expect(await join(keeper, "x1", client: "a") == .allowed("x1"))
+        #expect(await join(keeper, "P", client: "b") == .allowed("P"))
+        let mapped = await join(keeper, "x1", client: "m", device: "m")
+        let log = await keeper.currentState().log
+        let count = await keeper.playerCount()
+        let mainOutcome = mapped == .allowed("P") && log == ["join:x1:a", "join:P:b", "leave:P:b", "join:P:m"] && count == 2
+        // Open on `.flow` (G3, rev 0.5.19): the intake takes over the requested X before CanJoin,
+        // so X's holder leaves, and the commit then refuses `alreadyJoined` for P (G2). Moving
+        // the intake's takeover is a design question against §3.1's "takeover first".
+        withKnownIssue("G3: .flow's intake takes over the requested player before CanJoin maps the join", isIntermittent: false) {
+            #expect(mainOutcome, "mapped \(mapped), log \(log), players \(count)")
+        } when: { path == .flow }
     }
 
     /// Review's c1: a join cancelled while its resolvers run ends with CancellationError, inserts

@@ -805,6 +805,10 @@ extension KeeperModel {
             updateDebugMirror(store.debugMirror, syncsInTurn: store.withSide { $0.syncsInTurn(behavior) })
             return
         }
+        // Every step that got past the refusal ends in its epilogue, whatever way its case exits
+        // (#1278: a `.join` case that returned early skipped `endOfStep`, so a land failed in that
+        // step never started its teardown). A `defer`, so no early return can skip it.
+        defer { stepEpilogue(behavior, store, &turn, since: stepBaseline, route: input.routeName) }
         switch input {
         case let .tickDue(fold, foldStart, epoch):
             // A tick from a loop the drain or a restart replaced: no step, no work (M5).
@@ -1236,7 +1240,6 @@ extension KeeperModel {
             // `KeeperInputRoutes.deferred` names where each of these is routed.
             preconditionFailure("K2-1: \(input.routeName) is routed in \(KeeperInputRoutes.deferred[input.route] ?? "an unnamed PR")")
         }
-        stepEpilogue(behavior, store, &turn, since: stepBaseline, route: input.routeName)
     }
 
     /// A step's tail (#953 W7, §2.1): `endOfStep`, the stepped-input hook, then the debug
