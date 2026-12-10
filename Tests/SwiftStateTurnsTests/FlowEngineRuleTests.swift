@@ -842,6 +842,15 @@ struct FlowEngineRuleTests {
         await actor.send(.end)
     }
 
+    @Test("A re-entering gate before the commit keeps the resolve link before it in the commit's step; a plain gate ends that step")
+    func reenteringGateKeepsTheCommitStep() {
+        let reentering: FlowLink<FlowProbeMachine> = .gate("takeover", maxRuns: 2, reentersInputTurn: true) { _, value, _ in .open(value) }
+        let plain: FlowLink<FlowProbeMachine> = .gate("takeover", maxRuns: 2) { _, value, _ in .open(value) }
+        // intake (0), resolve (1, a prepare), the gate (2), the commit (3).
+        #expect(definition([intake(), join(runsIn: .inputTurn), reentering, insert], commitLink: 3).commitStepStart == 1)
+        #expect(definition([intake(), join(runsIn: .inputTurn), plain, insert], commitLink: 3).commitStepStart == 3)
+    }
+
     @Test("MF-4: a drain before endAll: the drop step answers landClosed and releases the hold, the sequence and the fence, before the end")
     func dropStepOwnsTheInputTurn() async {
         let actor = FlowProbeActor([joinFlow(runsIn: .inputTurn, gate: false, scope: "p1")])

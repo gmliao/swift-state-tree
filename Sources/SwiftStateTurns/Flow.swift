@@ -559,6 +559,12 @@ extension FlowDefinition {
             case .prepare:
                 // Its decision runs in the result's entry, which goes on into the commit.
                 start -= 1
+            case .gate(_, _, let reentersInputTurn, _, _, _) where reentersInputTurn:
+                // A gate that re-enters the input turn is in the commit's step either way:
+                // opened in place, in the entry of the link before it; opened after a wait, in
+                // the turn it appends, which starts at the gate (#1278).
+                start -= 1
+                continue
             case .gate, .after:
                 break
             }
