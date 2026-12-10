@@ -272,6 +272,9 @@ extension Turn {
         if TurnCore<M>.usesMailbox, core.mailReplay != nil {
             fatalError("TurnCore: a replaying core doesn't take barrier waits")
         }
+        #if DEBUG
+        if core.rt.flowDeciding { flowDecidingTrap("registering a barrier wait") }
+        #endif
         if core.rt.ended { return .refused(payload, .ended) }
         // A settled caller first: it has no waiter, or its answer is fixed (`Settling`), so it
         // can't wait, whatever it left staged.

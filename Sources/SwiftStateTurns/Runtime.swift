@@ -208,6 +208,16 @@ struct Runtime<M: TurnMachine> {
     /// unless a reader watches some. A removal takes its serial out, so the set holds only
     /// watched registrations still in the table.
     @usableFromInline var watchedBarriers: Set<BarrierSerial> = []
+    /// The foundation rule's tripwire (#954 §3.4, #1239): set by the flow engine while a link's
+    /// `validate` and `apply` run, debug builds only. Filing a request, arming a timer,
+    /// registering a barrier wait, queueing an input or leaving the step while it is set traps
+    /// (`flowDecidingTrap`).
+    #if DEBUG
+    @usableFromInline var flowDeciding = false
+    /// A test's act for the engine to make between a link's `validate` and `apply` (#1239): taken
+    /// once, by the next decision.
+    @usableFromInline var flowDecidingProbe: ((inout Turn<M>) -> Void)?
+    #endif
     /// The watched registrations removed since the journal's reader last took it, each with its
     /// payload (#1157: the flow engine's debug check for a wait lost outside it watches the
     /// waits it files and reads what changed, instead of walking its table). A registration

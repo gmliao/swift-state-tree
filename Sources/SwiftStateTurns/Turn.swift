@@ -162,6 +162,9 @@ public struct Turn<M: TurnMachine>: ~Copyable {
     @inlinable mutating func makeRequest(
         _ effect: M.Effect, for key: M.Key, hold: M.Key?, untilRetire: Bool, deadline: Duration?
     ) -> RequestID? {
+        #if DEBUG
+        if core.rt.flowDeciding { flowDecidingTrap("filing a request") }
+        #endif
         guard core.rt.live[key] != nil else { return nil }
         assert(!core.rt.ended, "TurnCore: a key is live after endAll")
         core.rt.nextRequest &+= 1
@@ -215,6 +218,9 @@ public struct Turn<M: TurnMachine>: ~Copyable {
     /// False: the core has ended, and the input was not queued.
     @inlinable @discardableResult
     public mutating func queue(_ input: M.Input, behind key: M.Key) -> Bool {
+        #if DEBUG
+        if core.rt.flowDeciding { flowDecidingTrap("queueing an input") }
+        #endif
         if core.rt.ended {
             core.rt.ignoredAfterEnd += 1
             return false
@@ -230,6 +236,9 @@ public struct Turn<M: TurnMachine>: ~Copyable {
     /// on its way. Does nothing when `key` isn't live. The machine puts the instant into `input`
     /// if it schedules the next fire from it (skip ahead: `max(instant + period, now)`).
     @inlinable public mutating func timer(at instant: TurnInstant, for key: M.Key, _ input: M.Input) {
+        #if DEBUG
+        if core.rt.flowDeciding { flowDecidingTrap("arming a timer") }
+        #endif
         guard core.rt.live[key] != nil else { return }
         if let old = core.rt.timers[key] {
             core.rt.keyTimers.cancel(old.ticket)
