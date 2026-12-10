@@ -1,8 +1,8 @@
-# commit f8fc9f3a9ffca8da0b606a3abca28b6f1f90fae2 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
-# Development Mac; swiftc -O -parse-as-library P-E2-keeper-seam.swift: built with no diagnostics; the generic arm is specialized (same module), the best case for it
+# commit 0cb3ec1e4843de505f952860c6cc9a8e2e69e09f · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# Mac mini, idle; swiftc -swift-version 6 -O -parse-as-library P-E2-keeper-seam.swift: built with no diagnostics; the generic arm is specialized (same module), the best case for it
 E2 assumeIsolated via any: 1
 E2 keeper turn -> adapter (same executor, sync): 2
 E2 erased state: S1
-E2 round 1 ns/call: await any 28.19, await generic 15.67, assumeIsolated any 106.23, assumeIsolated generic 56.07
-E2 round 2 ns/call: await any 28.95, await generic 15.58, assumeIsolated any 108.40, assumeIsolated generic 56.08
-E2 round 3 ns/call: await any 27.70, await generic 15.47, assumeIsolated any 105.11, assumeIsolated generic 56.00
+E2 round 1 ns/call: await any 13.24, await generic 11.99, assumeIsolated any 72.23, assumeIsolated generic 39.00
+E2 round 2 ns/call: await any 13.64, await generic 11.94, assumeIsolated any 71.79, assumeIsolated generic 38.33
+E2 round 3 ns/call: await any 14.42, await generic 12.80, assumeIsolated any 73.79, assumeIsolated generic 39.46
