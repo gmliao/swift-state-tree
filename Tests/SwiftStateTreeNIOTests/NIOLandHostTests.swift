@@ -9,6 +9,7 @@ import NIOCore
 import NIOPosix
 import Testing
 import SwiftStateTree
+import SwiftStateTreeTestSupport
 import SwiftStateTreeTransport
 @testable import SwiftStateTreeNIO
 
@@ -249,9 +250,7 @@ struct NIOLandHostTests {
         try await channel.close()
         try await group.shutdownGracefully()
 
-        try await Task.sleep(nanoseconds: 100_000_000)
-        let cancelled = await tracker.cancelled
-        #expect(cancelled, "Middleware task should be cancelled when startup fails")
+        #expect(await tracker.waitUntilCancelled(), "Middleware task should be cancelled when startup fails")
     }
 
     @Test("NIOLandHost calls middleware onShutdown when server.start() throws")
@@ -297,18 +296,28 @@ struct NIOLandHostTests {
         try await channel.close()
         try await group.shutdownGracefully()
 
-        try await Task.sleep(nanoseconds: 100_000_000)
-        let onShutdownCalled = await onShutdownTracker.wasCalled
-        #expect(onShutdownCalled, "Middleware onShutdown should be called when startup fails")
+        #expect(await onShutdownTracker.waitUntilCalled(), "Middleware onShutdown should be called when startup fails")
     }
 }
 
 // MARK: - Test Middleware for Cancellation
 
-private actor CancellationTracker: Sendable {
-    var cancelled = false
-    func markCancelled() {
-        cancelled = true
+/// Reports the cancellation of the task `TrackingMiddleware.onStart` returned. The gate is open,
+/// so `markCancelled` only counts an arrival; the test awaits it instead of sleeping.
+private final class CancellationTracker: @unchecked Sendable {
+    private let gate: TestGate = {
+        let gate = TestGate()
+        gate.open()
+        return gate
+    }()
+
+    func markCancelled() async {
+        await gate.arrive()
+    }
+
+    /// `false` after the shared hang bound, when the task is never cancelled.
+    func waitUntilCancelled() async -> Bool {
+        await gate.waitForArrivals(1)
     }
 }
 
@@ -320,9 +329,8 @@ private final class TrackingMiddleware: HostMiddleware, @unchecked Sendable {
 
     func onStart(context: HostContext) async throws -> Task<Void, Never>? {
         let t = Task {
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 50_000_000)
-            }
+            // Parked until the task is cancelled: the sleep throws at once then. No polling.
+            try? await Task.sleep(for: freezeWithoutDeadline)
             await tracker.markCancelled()
         }
         return t
@@ -333,10 +341,21 @@ private final class TrackingMiddleware: HostMiddleware, @unchecked Sendable {
 
 // MARK: - Test Middleware for OnShutdown Verification
 
-private actor OnShutdownTracker: Sendable {
-    var wasCalled = false
-    func markCalled() {
-        wasCalled = true
+/// Reports that `onShutdown` ran. The gate is open, so `markCalled` only counts an arrival.
+private final class OnShutdownTracker: @unchecked Sendable {
+    private let gate: TestGate = {
+        let gate = TestGate()
+        gate.open()
+        return gate
+    }()
+
+    func markCalled() async {
+        await gate.arrive()
+    }
+
+    /// `false` after the shared hang bound, when `onShutdown` never runs.
+    func waitUntilCalled() async -> Bool {
+        await gate.waitForArrivals(1)
     }
 }
 
