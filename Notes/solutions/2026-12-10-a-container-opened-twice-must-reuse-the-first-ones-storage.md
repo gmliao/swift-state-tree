@@ -18,6 +18,7 @@ tags:
 related:
   - "#1046"
   - "#1044"
+  - "#1243"
 ---
 
 # A container opened twice on one key or encoder must reuse the first one's storage, or the last writer wins silently
@@ -40,3 +41,21 @@ The encoder and each keyed container's storage remember the storage they handed 
   4. two `superEncoder(forKey:)` calls on one key, where the result depends on when the encoders are freed;
   5. a nested container on a key that already holds a scalar.
 - Test the repeated-container cases against `JSONEncoder`, as #1044's entry says for the released-parent cases.
+
+## Follow-up: what reuse doesn't cover (#1243)
+
+Reusing the first container's storage left three gaps against `JSONEncoder` (probed on Swift
+6.4.3, one process per case):
+
+- **A stale child.** A nested container whose slot was replaced after it opened (by a scalar,
+  an encoded value or a `superEncoder`) still wrote through to the parent. `JSONEncoder`'s
+  writes go to an object no longer in the tree. The child's write-back now checks that its
+  storage is still the key's entry (`===`) and is dropped otherwise.
+- **A value already at the key.** A nested container opened on a key that holds an encoded
+  map or array of the same shape continues it, as `JSONEncoder` reuses the object there.
+- **A single value, then a container.** An encoder whose single-value container wrote a map
+  continues it in a keyed container opened afterwards (an array, in an unkeyed one).
+
+Where `JSONEncoder` traps (a container of the other shape on a key, or on an encoder that
+wrote a scalar), there is no result to match. The rule is chosen and pinned instead: continue
+a value of the container's own shape, and replace any other.
