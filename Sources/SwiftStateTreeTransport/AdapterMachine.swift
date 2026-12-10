@@ -111,10 +111,13 @@ package struct AdapterMachine: FlowHost {
     }
 
     /// The keeper's notices (#546, plan §3.0 row c), posted in the keeper's step that inserted or
-    /// removed a player's entry (`LandKeeperTransport.noteEntryInserted` / `noteEntryRemoved`).
+    /// removed a player's entry, or cleared them all (`KeeperEntryNoticeSink`, which the adapter
+    /// installs on its keeper).
     package enum Mail: Sendable {
         case entryInserted(PlayerID, Epoch)
         case entryRemoved(PlayerID, Epoch)
+        /// Every entry was cleared (the land's end); every generation issued is at most `through`.
+        case entriesCleared(through: Epoch)
     }
 
     package enum Answer: Sendable {
@@ -201,6 +204,9 @@ package struct AdapterMachine: FlowHost {
     /// Row c's two marks per player (#546), raised only by the keeper's notices (`Mail`). Kept for
     /// the land's life: a stale read must stay refusable after the player's state is cleared.
     package var entryMarks: [PlayerID: EntryMarks] = [:]
+    /// Row c's land-wide floor: every entry through it was cleared (`entriesCleared`). Each
+    /// player's `retiredThrough` counts as at least this.
+    package var entryFloor: Epoch = Epoch(rawValue: 0)
     /// The optional detail on recorded sync outputs: the environment's unless the host sets its
     /// own. Each plan reads it once and its commit records with the plan's copy (B2-D8).
     package var syncStreamDetail: SyncStreamRecordingDetail = .fromEnvironment()
@@ -359,7 +365,7 @@ package struct AdapterMachine: FlowHost {
         case .waiterCountForTesting(let key):
             return .count(turn.waiterCount(on: key))
         case .entryReadBinds(let player, let entry, let lastIssued):
-            return .applied((entryMarks[player] ?? EntryMarks()).binds(entry: entry, lastIssued: lastIssued))
+            return .applied((entryMarks[player] ?? EntryMarks()).binds(entry: entry, lastIssued: lastIssued, floor: entryFloor))
         case .lagTick(let epoch, _) where epoch != lagTimerEpoch:
             return .stopped
         case .lagTimerAfterPass(let epoch, let goesOn, let at):
@@ -379,6 +385,8 @@ package struct AdapterMachine: FlowHost {
             entryMarks[player, default: EntryMarks()].currentAt = max(entryMarks[player]?.currentAt ?? Epoch(rawValue: 0), generation)
         case .entryRemoved(let player, let generation):
             entryMarks[player, default: EntryMarks()].retiredThrough = max(entryMarks[player]?.retiredThrough ?? Epoch(rawValue: 0), generation)
+        case .entriesCleared(let through):
+            entryFloor = max(entryFloor, through)
         }
     }
 

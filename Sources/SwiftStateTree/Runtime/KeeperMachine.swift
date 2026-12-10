@@ -1042,6 +1042,7 @@ extension KeeperModel {
             step(behavior, store) { m, side, _ in
                 side.sharedDrainFlag.set(cause: cause)
                 m.players.removeAll()
+                m.noteEntriesCleared(behavior)
                 side.playerServices.removeAll()
                 m.rejoinReservations.removeAll()
             }
@@ -2570,6 +2571,7 @@ extension KeeperModel {
         guard drainPhase == .notStarted, !draining, initializationFailure == nil, behavior.config.mode == .live else {
             step(behavior, store) { m, side, _ in
                 m.players.removeAll()
+                m.noteEntriesCleared(behavior)
                 side.playerServices.removeAll()
                 m.rejoinReservations.removeAll()
                 m.dropPendingInputs(behavior, &side, reason: "forceShutdown")
@@ -2653,6 +2655,7 @@ extension KeeperModel {
     mutating func tearDownAfterFailedInitialization(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
         step(behavior, store) { m, side, _ in
             m.players.removeAll()
+            m.noteEntriesCleared(behavior)
             side.playerServices.removeAll()
             m.rejoinReservations.removeAll()
             m.dropPendingInputs(behavior, &side, reason: "initialization failed")

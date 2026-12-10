@@ -25,7 +25,7 @@ private struct LateRegistrationFixture {
     let keeper: LandKeeper<LateRegistrationState>
     let adapter: TransportAdapter
 
-    init() async {
+    init(attach: Bool = true) async {
         let definition = Land("late-registration", using: LateRegistrationState.self) {
             AccessControl { UnverifiedTakeover() }
             Rules {
@@ -36,7 +36,14 @@ private struct LateRegistrationFixture {
         keeper = LandKeeper(definition: definition, initialState: LateRegistrationState(), autoStartLoops: false)
         adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "late-registration")
         await transport.setDelegate(adapter)
-        await keeper.setTransport(adapter)
+        if attach { await keeper.setTransport(adapter) }
+    }
+
+    /// Holds the adapter's registration after its keeper read; returns the gate.
+    func holdAfterRead() async -> TestGate {
+        let gate = TestGate()
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationAfterKeeperRead, arrival: 1) { await gate.arrive() }.hook)
+        return gate
     }
 
     func connect(_ session: SessionID) async {
@@ -224,5 +231,133 @@ struct AdapterLateRegistrationTests {
         #expect(await transport.playerSessionsForTesting(player).isEmpty, "the transport mapped the player to the ID's new connection")
         #expect(await adapter.membershipSessionIDs(for: player).isEmpty, "the adapter bound the ID's new connection to the player")
         #expect(await adapter.connectionGenerations[session] != 1)
+    }
+}
+
+extension TransportAdapter {
+    /// Tests: posts junk entry notices through the sink, inside the adapter's isolation (so its
+    /// core can't step the mailbox meanwhile), until one is refused. Returns how many went in.
+    fileprivate func fillEntryNoticesUntilRefused(limit: Int) -> Int {
+        var posted = 0
+        while !entryNoticeSink.hasFailed, posted < limit {
+            entryNoticeSink.post(.removed(PlayerID("junk-\(posted)"), Epoch(rawValue: 1)))
+            posted += 1
+        }
+        return posted
+    }
+}
+
+/// Review on #1269 (MF2 to MF4): the notice carrier is a sink the adapter installs on its
+/// keeper, independent of the attach; a land's clear posts a floor; the fence fails closed.
+@Suite("#546 B3-1 row c: the keeper's entry notice sink", .timeLimit(.minutes(1)))
+struct AdapterEntryNoticeSinkTests {
+    let player = PlayerID("p1")
+    let s1 = SessionID("s1"), c1 = ClientID("c1")
+
+    /// MF2: a repeat registration of a bound session, refused after the transport's answer,
+    /// undoes only a mapping it inserted: the earlier, committed one stays.
+    @Test("A refused repeat registration keeps the committed transport mapping")
+    func refusedReregistrationPreservesCommittedTransportMapping() async throws {
+        let f = await LateRegistrationFixture()
+        await f.connect(s1)
+        try await f.keeperJoin(s1, c1, as: player)
+        #expect(await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1) == .registered)
+        #expect(await f.transport.playerSessionsForTesting(player) == [s1])
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationTransportAnswered, arrival: 1) { await gate.arrive() }.hook)
+        let again = Task {
+            await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1)
+        }
+        #expect(await gate.waitForArrivals(1))
+        // The player's entry moves on (a keeper leave): the repeat's bind refuses.
+        try await f.keeper.leave(playerID: player, clientID: c1, sessionID: s1)
+        gate.open()
+        #expect(await again.value == .refused(.entryReplaced))
+        #expect(await f.transport.playerSessionsForTesting(player) == [s1], "the refused repeat removed the committed mapping")
+    }
+
+    /// MF3: the keeper isn't attached to this adapter (its first requester), yet the keeper's
+    /// removal reaches the adapter's fence: the sink is installed at the adapter's init.
+    @Test("A registration on an adapter the keeper isn't attached to still sees the keeper's retirement")
+    func firstRequesterRegistrationSeesKeeperRetirement() async throws {
+        let f = await LateRegistrationFixture(attach: false)
+        await f.connect(s1)
+        try await f.keeperJoin(s1, c1, as: player)
+        let gate = await f.holdAfterRead()
+        defer { gate.open() }
+        let registration = Task {
+            await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1)
+        }
+        #expect(await gate.waitForArrivals(1))
+        try await f.keeper.leave(playerID: player, clientID: c1, sessionID: s1)
+        gate.open()
+        #expect(await registration.value == .refused(.entryReplaced))
+        #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
+    }
+
+    /// MF3: the land's end clears every entry before the adapter hears of the destroy. The
+    /// keeper's live drain step (`markDrainingForTesting`, the same clear as the shutdown turn's:
+    /// `players` cleared, drain flag set) runs between the registration's read and its bind, and
+    /// no destroy notification follows, so the bind still has its ticket; the clear's floor
+    /// refuses it. (A real `forceShutdown` doesn't reach its drain while the registration's chain
+    /// holds its lanes, and `.shutdownTurnApplied` is the legacy path's hold, so neither can
+    /// stand between the clear and `onLandDestroyed` here.)
+    @Test("A land's clear before its destroy notification refuses a registration's bind")
+    func shutdownClearBeforeDestroyNotificationRefusesRegistration() async throws {
+        let f = await LateRegistrationFixture()
+        await f.connect(s1)
+        try await f.keeperJoin(s1, c1, as: player)
+        let gate = await f.holdAfterRead()
+        defer { gate.open() }
+        let registration = Task {
+            await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1)
+        }
+        #expect(await gate.waitForArrivals(1))
+        await f.keeper.markDrainingForTesting(cause: .forceShutdown)
+        gate.open()
+        #expect(await registration.value == .refused(.entryReplaced))
+        #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
+        #expect(await f.transport.playerSessionsForTesting(player).isEmpty)
+    }
+
+    /// MF3: a keeper has one live sink. A keeper rebound to a new adapter (a supported attach,
+    /// `TransportAdapterRequestedSyncTurnTests`) gives the new adapter the slot; the replaced
+    /// adapter no longer hears the keeper's notices, so its fence fails closed and it binds
+    /// nothing it can't fence. The new adapter binds.
+    @Test("A second adapter on the keeper takes the notices; the first one fences closed")
+    func secondAdapterFenceFailsClosed() async throws {
+        let f = await LateRegistrationFixture()
+        #expect(!f.adapter.entryNoticeSink.hasFailed)
+        let second = TransportAdapter(keeper: f.keeper, transport: WebSocketTransport(), landID: "late-registration")
+        #expect(!second.entryNoticeSink.hasFailed)
+        #expect(f.adapter.entryNoticeSink.hasFailed, "the replaced adapter still fences open")
+        #expect(f.keeper.entryNoticeSinkReplacements == 1)
+        try await f.keeperJoin(s1, c1, as: player)
+        await f.adapter.onConnect(sessionID: s1, clientID: c1)
+        #expect(await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil) == .refused(.entryReplaced))
+        #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
+        await second.onConnect(sessionID: s1, clientID: c1)
+        #expect(await second.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil) == .registered)
+    }
+
+    /// MF4: a notice the full mailbox refused may have been the retirement of the entry a
+    /// registration read. The sink fails closed, and the bind refuses from then on.
+    @Test("A refused notice fails the fence closed: a full mailbox can't revive a retired entry")
+    func mailboxOverflowCannotReviveRetiredEntry() async throws {
+        let f = await LateRegistrationFixture()
+        await f.connect(s1)
+        try await f.keeperJoin(s1, c1, as: player)
+        let gate = await f.holdAfterRead()
+        defer { gate.open() }
+        let registration = Task {
+            await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1)
+        }
+        #expect(await gate.waitForArrivals(1))
+        let posted = await f.adapter.fillEntryNoticesUntilRefused(limit: 1 << 16)
+        #expect(f.adapter.entryNoticeSink.hasFailed, "no notice was refused after \(posted)")
+        gate.open()
+        #expect(await registration.value == .refused(.entryReplaced))
+        #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
     }
 }

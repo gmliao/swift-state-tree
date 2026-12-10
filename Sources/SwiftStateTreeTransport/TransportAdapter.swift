@@ -124,9 +124,12 @@ package actor TransportAdapter: TransportDelegate {
     package let core: TurnCore<AdapterMachine>
     /// The core's mailbox, for the keeper's entry notices (#546 row c, `post`).
     package nonisolated let mailbox: TurnMailbox<AdapterMachine.Mail>?
-    /// Keeper entry notices the mailbox refused (full): each is a lost row c mark. The box holds
-    /// as many as the core's queue, so a refusal means the adapter's core stopped stepping.
-    package nonisolated let entryNoticesRefused = Mutex(0)
+    /// The keeper's entry notices' sink (#546 row c; Review on #1269), installed on the keeper at
+    /// init: it posts to the core's mailbox. It fails closed (`hasFailed`) when a notice was
+    /// refused (a full mailbox) or a later adapter for the same keeper replaced it, and row c's
+    /// fence then refuses every binding: a second adapter built for the same keeper disables
+    /// this one's registrations (they refuse with `.entryReplaced`).
+    package nonisolated let entryNoticeSink = KeeperEntryNoticeSink()
     /// The core's clock (`init(clock:)`), which the lag decisions read (B2-D6): the machine's lag
     /// steps read it as `turn.now`, and the plan's classification here.
     private let coreClock: any TurnClock
@@ -1368,6 +1371,22 @@ package actor TransportAdapter: TransportDelegate {
                 "syncStrategy": .string(envConfig.syncStrategy.rawValue),
             ])
         }
+        // Row c's notices reach this core from the keeper's steps, attached or not. Weak: the
+        // keeper's slot outlives no adapter it would keep alive.
+        entryNoticeSink.setDeliver { [weak self] notice in
+            guard let self else { return false }
+            switch notice {
+            case .inserted(let player, let generation): return self.post(.entryInserted(player, generation))
+            case .removed(let player, let generation): return self.post(.entryRemoved(player, generation))
+            case .cleared(let through): return self.post(.entriesCleared(through: through))
+            }
+        }
+        if !keeper.installEntryNoticeSink(entryNoticeSink) {
+            entryNoticeSink.failClosed()
+            self.logger.warning("The keeper has another adapter's entry notice sink: this adapter's registrations fence closed", metadata: [
+                "landID": .string(landID),
+            ])
+        }
     }
 
     // MARK: - Encoding Configuration
@@ -1729,6 +1748,8 @@ package actor TransportAdapter: TransportDelegate {
     /// still binds by the core's marks. A query: it takes the core's mailbox first, so every
     /// keeper notice posted before this call is counted. A refused query (the core's end) refuses.
     func entryReadBinds(_ playerID: PlayerID, entry: Epoch?, lastIssued: Epoch) -> Bool {
+        // A notice may have been lost (a full mailbox, no sink on the keeper): refuse.
+        guard !entryNoticeSink.hasFailed else { return false }
         guard case .applied(let binds) = query(.entryReadBinds(playerID, entry: entry, lastIssued: lastIssued)) else { return false }
         return binds
     }
@@ -1770,6 +1791,13 @@ package actor TransportAdapter: TransportDelegate {
             pendingRegistrations[item.id]?.outcome = .refused(.joinInFlight)
             return plan
         }
+        // Row c's marks first (Review on #1269): the read and this check are separate segments,
+        // so a keeper takeover can land between them. A stale read refuses as `.entryReplaced`
+        // and closes nothing; only a current read that names another session closes it.
+        guard noteRegistrationMarks(playerID, sessionID, entry: read.entry?.generation, lastIssued: read.lastIssued) else {
+            pendingRegistrations[item.id]?.outcome = .refused(.entryReplaced)
+            return plan
+        }
         if let entry = read.entry {
             // The keeper's sender check, `rejectSenderIfSuperseded`: a recorded client or
             // session that differs is another join's.
@@ -1793,10 +1821,6 @@ package actor TransportAdapter: TransportDelegate {
                 pendingRegistrations[item.id]?.outcome = .refused(.entryNamesAnotherSession)
                 return plan
             }
-        }
-        guard noteRegistrationMarks(playerID, sessionID, entry: read.entry?.generation, lastIssued: read.lastIssued) else {
-            pendingRegistrations[item.id]?.outcome = .refused(.entryReplaced)
-            return plan
         }
         plan.proceeds = true
         return plan
@@ -1839,7 +1863,7 @@ package actor TransportAdapter: TransportDelegate {
         // ended, or the ID connected again). A registration with no accepted generation that the
         // transport doesn't know (a session the transport never connected) binds without a
         // mapping, as on main.
-        if plan.transportAsked && !mapped && plan.acceptedGeneration != nil {
+        if plan.transportAsked && plan.acceptedByTransport == nil && plan.acceptedGeneration != nil {
             staleRegistrationRefusals += 1
             logger.warning("Registration refused: its connection isn't the session's live one", metadata: [
                 "playerID": .string(playerID.rawValue),
@@ -1880,7 +1904,7 @@ package actor TransportAdapter: TransportDelegate {
         )
         membershipCoordinator.registerClient(sessionID: sessionID, clientID: pending.clientID)
         endedSessions.remove(sessionID)
-        if let generation = plan.acceptedGeneration ?? plan.mappedGeneration {
+        if let generation = plan.acceptedGeneration ?? plan.acceptedByTransport {
             connectionGenerations[sessionID] = generation
         }
         logger.info("Session registered via Router: session=\(sessionID.rawValue), player=\(playerID.rawValue)")

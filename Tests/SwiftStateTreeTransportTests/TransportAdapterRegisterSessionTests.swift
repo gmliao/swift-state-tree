@@ -228,6 +228,32 @@ struct TransportAdapterRegisterSessionTests {
         #expect(await f.keeper.currentState().bumps == 1)
     }
 
+    /// Review on #1269 (MF1): the read named another session (S1), then a keeper takeover made the
+    /// registering session (S2) the player's entry before the check. The marks are checked
+    /// before the mismatch: the stale read refuses as `.entryReplaced` and closes nothing, so the
+    /// keeper's new owner keeps its connection.
+    @Test("A stale read naming another session refuses without closing the keeper's new owner")
+    func staleMismatchedReadDoesNotCloseNewKeeperOwner() async throws {
+        let f = await RegisterSessionFixture()
+        try await f.keeperJoin(s1, c1, as: player)
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationAfterKeeperRead, arrival: 1) { await gate.arrive() }.hook)
+        let registration = Task { () -> SessionRegistrationOutcome in
+            await f.adapter.onConnect(sessionID: s2, clientID: c2)
+            return await f.adapter.registerSession(sessionID: s2, clientID: c2, playerID: player, authInfo: nil)
+        }
+        #expect(await gate.waitForArrivals(1))
+        // The read named S1; the host's keeper join of S2 takes the player over now.
+        try await f.keeperJoin(s2, c2, as: player)
+        gate.open()
+        #expect(await registration.value == .refused(.entryReplaced))
+        #expect(await f.entrySessionID(of: player) == s2)
+        await f.adapter.waitForDetachedClosesForTesting()
+        #expect(!(await f.transport.closed.contains(s2)), "the keeper's new owner was closed")
+        #expect(await f.adapter.isConnected(sessionID: s2))
+    }
+
     /// Row c (#546 B3-1): main bound S2 here, a transient mismatch the newer registration ended
     /// (S2 superseded and closed). Now the keeper's takeover retires S2's entry, which raises
     /// row c's mark, and S2's bind is refused: no transient binding. S2 isn't closed: the entry

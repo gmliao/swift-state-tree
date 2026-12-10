@@ -72,8 +72,12 @@ package struct RegisterPlan: FlowValue, Equatable {
     package var lastIssued: Epoch
     /// The connection generation the registration was accepted for; nil: the live one.
     package var acceptedGeneration: UInt64?
-    /// The transport's answer (row e): the connection generation it mapped the player under;
-    /// nil when it refused or wasn't asked.
+    /// The transport's answer (row e): the live connection's generation when it accepted the
+    /// registration's connection; nil when it refused or wasn't asked.
+    package var acceptedByTransport: UInt64?
+    /// The generation this registration's own mapping was inserted under: set only when the
+    /// transport inserted it (it wasn't mapped already), so an undo never removes an earlier,
+    /// committed mapping (Review on #1269).
     package var mappedGeneration: UInt64?
     /// Whether the transport was asked (a `WebSocketTransport`).
     package var transportAsked: Bool
@@ -87,6 +91,7 @@ package struct RegisterPlan: FlowValue, Equatable {
         self.entryGeneration = entryGeneration
         self.lastIssued = lastIssued
         self.acceptedGeneration = acceptedGeneration
+        self.acceptedByTransport = nil
         self.mappedGeneration = nil
         self.transportAsked = false
     }
@@ -128,10 +133,12 @@ package struct EntryMarks: Equatable {
 
     /// A read of entry `m` binds only if `m > retiredThrough && m >= currentAt`; a read that
     /// found none, when the last issue was `h`, only if no entry of the player above `h` was
-    /// inserted or removed since (`currentAt <= h && retiredThrough <= h`).
-    package func binds(entry: Epoch?, lastIssued: Epoch) -> Bool {
-        if let m = entry { return m > retiredThrough && m >= currentAt }
-        return currentAt <= lastIssued && retiredThrough <= lastIssued
+    /// inserted or removed since (`currentAt <= h && retiredThrough <= h`). `retiredThrough`
+    /// counts as at least the land-wide `floor` (the land's clear).
+    package func binds(entry: Epoch?, lastIssued: Epoch, floor: Epoch = Epoch(rawValue: 0)) -> Bool {
+        let retired = max(retiredThrough, floor)
+        if let m = entry { return m > retired && m >= currentAt }
+        return currentAt <= lastIssued && retired <= lastIssued
     }
 }
 

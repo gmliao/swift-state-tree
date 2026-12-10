@@ -67,6 +67,12 @@ package protocol AdapterKeeperPort: LandKeeperProtocol {
     /// The player's entry and the last entry generation the keeper issued, from one read (#546
     /// row c): with no entry, a binding is refused if the adapter knows an entry above it.
     func entryRead(for playerID: PlayerID) -> KeeperEntryRead
+    /// Installs the adapter's entry notice sink (#546 row c): the keeper posts every entry insert,
+    /// removal and clear to it from then on, whatever transport is attached. One live sink per
+    /// keeper: a later install takes the slot and the replaced sink fails closed. So a second
+    /// adapter built for the same keeper disables the first adapter's registrations (they refuse
+    /// with `.entryReplaced`). False when refused (the caller's sink then fails closed).
+    nonisolated func installEntryNoticeSink(_ sink: KeeperEntryNoticeSink) -> Bool
 
     // MARK: Inputs and the freeze
 

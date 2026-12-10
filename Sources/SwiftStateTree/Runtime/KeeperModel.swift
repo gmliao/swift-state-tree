@@ -316,6 +316,10 @@ struct KeeperBehavior: Sendable {
     /// keeper's executor only, written by the refusing entries and `withTurn`'s depth count, and
     /// read by a body only to end the land through its own model.
     let reentrySentinel: KeeperReentrySentinel
+    /// Where the keeper's entry notices go (#546 row c): the slot an adapter installs its sink in
+    /// (`installEntryNoticeSink`). A further stated exception to the advice above: a set-once,
+    /// lock-guarded reference, posted to in the steps that insert, remove or clear entries.
+    let entryNotices: KeeperEntryNoticeSlot
     /// A core-driven keeper's turn side (#700 K2-1, `KeeperSideStore`), the second stated
     /// exception to the advice above. Nil on the keeper, which borrows its own stored side.
     var sideStore: KeeperSideStore? = nil

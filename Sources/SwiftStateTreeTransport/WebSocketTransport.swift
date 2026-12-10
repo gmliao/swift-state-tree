@@ -584,19 +584,27 @@ public actor WebSocketTransport: Transport {
     /// §3.0 row e): when the ID's live connection is another one (the accepted connection ended
     /// and the ID connected again), nothing is written and the answer is nil. The comparison and
     /// the write are one segment of this actor. With nil, the live connection is mapped.
-    public func registerSession(_ sessionID: SessionID, for playerID: PlayerID, connectionGeneration: UInt64?) -> UInt64? {
+    package func registerSession(_ sessionID: SessionID, for playerID: PlayerID, connectionGeneration: UInt64?) -> UInt64? {
+        mapSession(sessionID, for: playerID, connectionGeneration: connectionGeneration)?.generation
+    }
+
+    /// `registerSession(_:for:connectionGeneration:)`, also answering whether this call inserted
+    /// the mapping (false: the player was mapped to the session already). Only an inserting call
+    /// may undo it (`unregisterSession`), so a refused repeat registration never removes an
+    /// earlier, committed mapping (#546, Review on #1269).
+    package func mapSession(_ sessionID: SessionID, for playerID: PlayerID, connectionGeneration: UInt64?) -> (generation: UInt64, inserted: Bool)? {
         guard let queue = sessionQueues[sessionID] else { return nil }
         if let connectionGeneration, queue.generation != connectionGeneration { return nil }
-        playerSessions[playerID, default: []].insert(sessionID)
+        let inserted = playerSessions[playerID, default: []].insert(sessionID).inserted
         lastMissingPlayerLogAt.removeValue(forKey: playerID)
-        return queue.generation
+        return (queue.generation, inserted)
     }
 
     /// Removes `playerID`'s mapping to `sessionID` only while the ID's live connection is the one
     /// of `connectionGeneration` (#546, plan §3.0 row e): a registration that mapped the player
     /// and was then refused by the adapter undoes its own mapping, never a newer connection's.
     /// The comparison and the removal are one segment of this actor.
-    public func unregisterSession(_ sessionID: SessionID, for playerID: PlayerID, connectionGeneration: UInt64) {
+    package func unregisterSession(_ sessionID: SessionID, for playerID: PlayerID, connectionGeneration: UInt64) {
         guard sessionQueues[sessionID]?.generation == connectionGeneration else { return }
         playerSessions[playerID]?.remove(sessionID)
         if playerSessions[playerID]?.isEmpty == true {

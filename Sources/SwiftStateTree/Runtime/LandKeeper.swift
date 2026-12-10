@@ -993,6 +993,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             logger: resolvedLogger,
             reevaluationRecorder: reevaluationRecorder,
             reentrySentinel: KeeperReentrySentinel(),
+            entryNotices: KeeperEntryNoticeSlot(),
             flowDefinitions: flowDefinitions
         )
 
@@ -1272,6 +1273,21 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// The player's entry, as `entrySession(for:)`, and the last entry generation issued in the
     /// land, from one synchronous read (#546 row c: an absent entry binds only while the adapter
     /// knows no entry of the player above it).
+    /// `AdapterKeeperPort.installEntryNoticeSink`: the keeper's one sink, in its behavior's slot.
+    /// A replaced live sink is logged: building an adapter changed another's behavior.
+    package nonisolated func installEntryNoticeSink(_ sink: KeeperEntryNoticeSink) -> Bool {
+        if behavior.entryNotices.install(sink) {
+            behavior.logger.debug("Entry notice sink replaced: the earlier adapter's registrations now refuse (.entryReplaced)", metadata: [
+                "replacements": .stringConvertible(behavior.entryNotices.replacements),
+            ])
+        }
+        return true
+    }
+
+    /// How many entry notice sink installs replaced a live one (each disabled an earlier
+    /// adapter's registrations).
+    package nonisolated var entryNoticeSinkReplacements: Int { behavior.entryNotices.replacements }
+
     package func entryRead(for playerID: PlayerID) -> KeeperEntryRead {
         if let liveTurns {
             let read = forwardSync(to: liveTurns) { $0.entryRead(for: playerID) }
@@ -2681,6 +2697,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         withTurn { m, side, _ in
             side.sharedDrainFlag.set(cause: cause)
             m.players.removeAll()
+            m.noteEntriesCleared(behavior)
             side.playerServices.removeAll()
             m.rejoinReservations.removeAll()
         }
@@ -5180,8 +5197,8 @@ extension KeeperModel {
         let outgoingServices = side.currentPlayerServices(of: playerID, entry: session) ?? LandServices()
         players.removeValue(forKey: playerID)
         side.removePlayerServices(of: playerID, generation: session.generation)
-        // Row c's notice, in the step of the removal (#546): posted, not a call into the port.
-        side.attachedTransport?.noteEntryRemoved(playerID: playerID, entryGeneration: session.generation) // lint-allow: bare-port: a nonisolated mailbox post (#546 row c); it can't re-enter the keeper
+        // Row c's notice, in the step of the removal (#546): posted to the adapter's sink.
+        behavior.entryNotices.post(.removed(playerID, session.generation))
         // Its pending actions can't be delivered any more (the ticket names this entry).
         cancelActionJobs(behavior, &side, &outputs, ofEntryGeneration: session.generation)
 
@@ -5392,6 +5409,13 @@ extension KeeperModel {
 
     /// J3: the insert, after the kick if there was one, the reservation's end, and the OnJoin
     /// request. Without an OnJoin input the admission follows (J3a).
+    /// Row c's land-wide notice (#546): every entry was cleared in this step (the land's shutdown
+    /// or failure). A live keeper only; a re-evaluation keeper has no adapter.
+    func noteEntriesCleared(_ behavior: KeeperBehavior) {
+        guard behavior.config.mode == .live else { return }
+        behavior.entryNotices.post(.cleared(through: entryGenerations.lastIssued))
+    }
+
     mutating func joinInsert(
         _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,
@@ -5429,8 +5453,8 @@ extension KeeperModel {
         playerSession.generation = entryGeneration
         players[playerID] = playerSession
         side.playerServices[playerID] = (generation: entryGeneration, services: decided.call.services)
-        // Row c's notice, in the step of the insert (#546): posted, not a call into the port.
-        side.attachedTransport?.noteEntryInserted(playerID: playerID, entryGeneration: entryGeneration) // lint-allow: bare-port: a nonisolated mailbox post (#546 row c); it can't re-enter the keeper
+        // Row c's notice, in the step of the insert (#546): posted to the adapter's sink.
+        behavior.entryNotices.post(.inserted(playerID, entryGeneration))
         // The join's commit point, marked once, in the segment of the insert (#1097, I1): a
         // cancel that is answered without this mark voided the join before its own insert. (A
         // takeover voided while it waited for the old entry's leave has applied its kick: that
@@ -5577,7 +5601,7 @@ extension KeeperModel {
         if players[capture.playerID]?.generation == capture.entryGeneration {
             players.removeValue(forKey: capture.playerID)
             side.removePlayerServices(of: capture.playerID, generation: capture.entryGeneration)
-            side.attachedTransport?.noteEntryRemoved(playerID: capture.playerID, entryGeneration: capture.entryGeneration) // lint-allow: bare-port: a nonisolated mailbox post (#546 row c); it can't re-enter the keeper
+            behavior.entryNotices.post(.removed(capture.playerID, capture.entryGeneration))
             scheduleDestroyIfNeeded(behavior, &side, &outputs)
         }
         // Actions submitted for this entry during the resolvers can't be delivered, as after a
@@ -5771,6 +5795,7 @@ extension KeeperModel {
         releaseHeldInputsForDrain(behavior, &side)
         side.resumeShutdownTurnWaiters()
         players.removeAll()
+        noteEntriesCleared(behavior)
         side.playerServices.removeAll()
         rejoinReservations.removeAll()
         endAllLeavesInFlight(&side)
@@ -6669,7 +6694,12 @@ extension KeeperModel {
             // The leaves in flight stay open until the drain flag is set (`completeShutdownTurn`
             // in a live turn; `shutdownIfIdle` on the turnless paths): a join resumed before it
             // would find the land not yet draining and insert after the shutdown turn (#943).
-            if behavior.config.mode == .live { players.removeAll(); side.playerServices.removeAll(); rejoinReservations.removeAll() }
+            if behavior.config.mode == .live {
+                players.removeAll()
+                noteEntriesCleared(behavior)
+                side.playerServices.removeAll()
+                rejoinReservations.removeAll()
+            }
 
         case let .lifecycle(lifecycleItem):
             applyLifecycleItem(behavior, &side, lifecycleItem, executingTickId: executingTickId, into: &applied)

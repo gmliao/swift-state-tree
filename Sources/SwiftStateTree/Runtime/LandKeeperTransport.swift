@@ -169,17 +169,6 @@ public protocol LandKeeperTransport: Sendable {
     /// membership queue, which holds for the whole keeper join) or synchronously inside it.
     func refusesResolvedJoin(playerID: PlayerID, sessionID: SessionID) -> Bool
 
-    /// A notice: the keeper inserted `playerID`'s entry of `entryGeneration` (any join, the
-    /// transport's or a host's), in the step that inserted it (#546, plan row c). Nonisolated
-    /// and synchronous: an implementation posts it to its own mailbox and reads none of the
-    /// keeper's state; it must not call the keeper or enter its own isolation.
-    nonisolated func noteEntryInserted(playerID: PlayerID, entryGeneration: Epoch)
-
-    /// A notice: the keeper removed `playerID`'s entry of `entryGeneration` (a leave, a
-    /// takeover's kick, a rolled-back join), in the step that removed it (#546, plan row c). The
-    /// rules of `noteEntryInserted` hold.
-    nonisolated func noteEntryRemoved(playerID: PlayerID, entryGeneration: Epoch)
-
     /// The join inputs (OnJoin) a keeper turn just applied, in order, each with whether its
     /// handler threw. Called by the keeper inside the turn that applied them (input, tick or
     /// drain turn), after the inputs and before the turn's output step, only when
@@ -422,12 +411,6 @@ extension LandKeeperTransport {
 
     /// No join is refused.
     public func refusesResolvedJoin(playerID: PlayerID, sessionID: SessionID) -> Bool { false }
-
-    /// Default: the notice is ignored.
-    public nonisolated func noteEntryInserted(playerID: PlayerID, entryGeneration: Epoch) {}
-
-    /// Default: the notice is ignored.
-    public nonisolated func noteEntryRemoved(playerID: PlayerID, entryGeneration: Epoch) {}
 
     /// Default: nothing is retired in the step.
     public func retireSessionInStep(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, joiningSessionID: SessionID, recordsSyncStream: Bool) -> InStepSessionRetirement { InStepSessionRetirement() }

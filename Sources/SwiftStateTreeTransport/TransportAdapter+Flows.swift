@@ -282,9 +282,12 @@ extension AdapterFlowBehavior {
                 guard let webSocketTransport = transport as? WebSocketTransport else { return plan }
                 var answered = plan
                 answered.transportAsked = true
-                answered.mappedGeneration = await webSocketTransport.registerSession(
+                let mapping = await webSocketTransport.mapSession(
                     plan.sessionID, for: plan.playerID, connectionGeneration: plan.acceptedGeneration
                 )
+                answered.acceptedByTransport = mapping?.generation
+                // Only a mapping this call inserted is the chain's to undo.
+                answered.mappedGeneration = mapping.flatMap { $0.inserted ? $0.generation : nil }
                 await holds.at(.registrationTransportAnswered)
                 return answered
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, plan, _ in plan }
