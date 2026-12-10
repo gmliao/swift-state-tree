@@ -132,13 +132,6 @@ private actor AttemptConnection: WebSocketConnection {
     }
 }
 
-/// Polls router and adapter bookkeeping that no event reports (an end of a leave on the keeper,
-/// the adapter's cleanup after a stale attempt); bounded by `testHangBound`.
-private func attemptPoll(_ condition: () async -> Bool) async -> Bool {
-    // wall-clock: the keeper's leave and the adapter's cleanup of a stale attempt run on queues of their own and report no event; a poll bounded by the hang bound, which a passing run leaves at once
-    await pollUntil(condition)
-}
-
 /// A router, its transport and one land.
 private struct AttemptHarness {
     let transport: WebSocketTransport
@@ -422,7 +415,8 @@ struct LandRouterJoinAttemptTests {
         await join.value
         #expect(await h.adapter.staleJoinAttemptsRefused == 1, "refused in the membership queue's order")
         #expect(await h.keeper.playerCount() == 0, "no ghost player: refused before the keeper's join")
-        #expect(await attemptPoll {
+        // wall-clock: the adapter's cleanup of the refused attempt runs on its membership queue after `join` returned and reports no event
+        #expect(await pollUntil {
             let joined = await h.adapter.isJoined(sessionID: session)
             let joining = await h.adapter.isJoining(session)
             return !joined && !joining
@@ -445,8 +439,11 @@ struct LandRouterJoinAttemptTests {
         await join.value
         #expect(!(await h.router.hasHandshakePhase(session)), "the stale attempt re-adds no phase entry")
         #expect(await h.router.getBoundLandID(for: session) == nil)
-        #expect(await attemptPoll { await h.keeper.playerCount() == 0 })
-        #expect(await attemptPoll {
+        // The disconnect's forward reaches the adapter, whose disconnect awaits the keeper's leave.
+        await h.router.waitForDisconnectForwardsForTesting()
+        #expect(await h.keeper.playerCount() == 0)
+        // wall-clock: the adapter's cleanup after the stale attempt's undo runs on its membership queue and reports no event
+        #expect(await pollUntil {
             let joined = await h.adapter.isJoined(sessionID: session)
             let joining = await h.adapter.isJoining(session)
             return !joined && !joining
