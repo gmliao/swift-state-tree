@@ -1,0 +1,16 @@
+# commit 3ef7d850b3d3466c24b37c1b6bd67c1fe6f467c2 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# Development Mac, debug. Branch probe/1291-lane-deadline; swift test --skip-build --filter Probe1291LaneDeadline (3 tests passed). The core keeps one sleep, its earliest deadline: P3's first park (t0+7) is behind X's t0+5, so no sleep until t0+7 is armed; the re-park's sleep is.
+PROBE P1 owner: land owner=Optional(3) queue=[]
+PROBE P2 queued: parked core sleeps=0
+PROBE P2 after 60s: land queue=1 (the second disconnect still queued)
+PROBE P1 parked: sleep armed until start+5s=true land owner=Optional(3) queue=[4] s3=Optional(SwiftStateTreeTransport.MembershipLane(owner: Optional(4), queue: []))
+PROBE P1 timed out: outcome=refused(SwiftStateTreeTransport.SessionRegistrationRefusal.ended) error=deadline(link: 3) pending=0
+PROBE P1 after: land owner=Optional(3) queue=[] s3=nil
+PROBE P1 owner released: allFree=true
+PROBE P1 fresh registration: registered
+PROBE P2 released: leaves=2
+PROBE P3 R first park: sleep armed until t0+7=false
+PROBE P3 X: refused(SwiftStateTreeTransport.SessionRegistrationRefusal.ended)
+PROBE P3 R re-park: sleep armed until t0+10 (5+5, a fresh budget)=true s3 owner=Optional(5) land queue=[5]
+PROBE P3 R at t0+7: timedOut
+PROBE P3 R at t0+10: refused(SwiftStateTreeTransport.SessionRegistrationRefusal.ended)

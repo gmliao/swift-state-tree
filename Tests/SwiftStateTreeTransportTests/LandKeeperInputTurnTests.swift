@@ -186,12 +186,13 @@ private actor InputTurnTransport: Transport {
     }
 }
 
-/// Holds a task created inside a probe, for the test to await.
-private final class InputTurnTaskBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var task: Task<Void, Never>?
-    func set(_ task: Task<Void, Never>) { lock.withLock { self.task = task } }
-    func value() async { await lock.withLock { task }?.value }
+/// Blocks the calling thread until `condition` holds or `timeout` passes (inside a probe).
+private func blockUntil(timeout: Duration = .milliseconds(500), _ condition: () -> Bool) {
+    let deadline = ContinuousClock.now + timeout
+    // wall-clock: a keeper probe blocks its own thread; the late intake is logged only after the turn (#1304), so no event exists to wait on yet
+    while !condition() && ContinuousClock.now < deadline {
+        usleep(100)
+    }
 }
 
 /// An ordered, thread-safe log.
@@ -422,30 +423,35 @@ struct LandKeeperInputTurnTests {
     func arrivalDuringTurnGoesToNextTurn() async throws {
         let f = try await InputTurnFixture.make()
         let spawned = InputTurnSwitch()
-        let queued = DispatchSemaphore(value: 0)
-        let lateTask = InputTurnTaskBox()
+        let started = InputTurnSwitch()
+        let late = InputTurnSwitch()
         let log = f.log
         await f.keeper.setInTurnProbeForTesting { label in
             log.append(label)
-            if label == "action-queued" { queued.signal() }
             guard label == "turn-begin", !spawned.isOn else { return }
             spawned.set(true)
-            lateTask.set(Task { _ = try? await f.add(99) })
-            // The task enqueues its job while this turn runs: the keeper reports the intake
-            // ("action-queued"), which releases this turn.
-            _ = queued.wait(timeout: .now() + .seconds(10))
+            Task {
+                started.set(true)
+                _ = try? await f.add(99)
+                late.set(true)
+            }
+            // The task enqueues its job while this turn runs.
+            blockUntil { started.isOn }
+            usleep(5_000)
         }
         let before = f.log.snapshot.count
         try await f.add(1)
-        await lateTask.value()
         // The drain logs its end after it resumed the waiters: wait for an end after the last batch.
-        let drainEnded = await log.wait { all in
-            let entries = all.dropFirst(before)
+        func drainEnded() -> Bool {
+            let entries = f.log.snapshot.dropFirst(before)
             guard let end = entries.lastIndex(of: "input-drain-end") else { return false }
             return !entries[end...].contains { $0.hasPrefix("input-batch-") }
         }
-        #expect(drainEnded, "the drain ended after the late batch")
-        #expect(spawned.isOn)
+        for _ in 0..<400 where !(late.isOn && drainEnded()) {
+            // wall-clock: the late intake has no off-keeper event to wait on (#1304); bounded by 400 rounds
+            try await safeTaskSleep(for: .milliseconds(5))
+        }
+        #expect(started.isOn && late.isOn)
         let entries = Array(f.log.snapshot.dropFirst(before))
         let sizes = entries.compactMap { $0.hasPrefix("input-batch-") ? Int($0.dropFirst("input-batch-".count)) : nil }
         #expect(sizes == [1, 1], "the late input ran in its own, later turn: \(entries)")
