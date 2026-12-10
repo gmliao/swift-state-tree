@@ -161,6 +161,14 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline var unspecializedStepReported = false
+    /// Segments `runSegment` entered, counted only when assertions are on (a debug build, or a
+    /// release build with `-assert-config Debug`, as the inlinable check's detector leg builds
+    /// it); an optimized build folds the count away. Benches and tests read it to show that
+    /// their entries ran segments, not answers alone (Review on #1246).
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline package var segmentsEnteredForTesting = 0
     /// Sends and calls made while a step or a batch was running, each with the scope-end clock
     /// at its arrival.
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED

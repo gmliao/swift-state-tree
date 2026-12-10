@@ -1,0 +1,18 @@
+# commit 1e60b8f31f582031bf137925c8fdb80c1de3eb35 · Swift version 6.4.3 (swift:6.4.3-noble, Linux x86_64, cloud3; the version and the results below as Main relayed them, job 1236-pb33-specialized, not the raw log)
+v1:
+build-rel=0
+kind=adapter steps=2000
+run-rel=0
+symbol grep (--simplified): nothing for the adapter and nothing for the keeper control
+  (read-only look at the symbols: one `T TurnCore.step(_:caller:)` plus two `t specialized TurnCore.step(_:caller:)`; the same shape for TurnActor.runSegment())
+build-det=0
+kind=adapter steps=2000
+run-det=0
+canary: the detector is compiled in and reported SwiftStateTurns.TurnsUnspecializedCanary<Swift.Int> once
+canary-det=0
+v2 (full demangling, job 1236-pb33-symbols; build-rel=0, demangle=0), the raw specializations of step/runSegment, as Main relayed them:
+generic specialization <SwiftStateTreeTransport.AdapterMachine> of SwiftStateTurns.TurnCore.step(_: A.Input, caller: SwiftStateTurns.InputID?) -> ()
+generic specialization <SwiftStateTree.KeeperModel> of SwiftStateTurns.TurnCore.step(...)
+generic specialization <SwiftStateTreeTransport.TransportAdapter> of (extension in SwiftStateTurns):SwiftStateTurns.TurnActor.runSegment() -> ()
+generic specialization <SwiftStateTree.LiveLandTurns> of (extension in SwiftStateTurns):SwiftStateTurns.TurnActor.runSegment() -> ()
+(the job's per-type sections matched `^@@SwiftStateTurns\.` after the sed, which misses the `@@(extension in SwiftStateTurns):` runSegment line, so they printed only the step line; a bug of the job's grep, not of the script's `missing_in`, whose REQUIRED list names the extension form)

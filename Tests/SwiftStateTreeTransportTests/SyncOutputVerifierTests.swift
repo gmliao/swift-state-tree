@@ -875,6 +875,39 @@ struct SyncOutputVerifierTests {
         #expect(sync.verdict == .passed, "\(sync.summary)")
     }
 
+    #if DEBUG
+    // The hook is DEBUG-only (`setSyncStreamDetailBeforeNextCommitForTesting`).
+    @Test("A commit records the sync stream with its plan's detail, not one set on the machine after the plan (#546 B2-D8)")
+    func commitRecordsWithThePlansDetail() async throws {
+        let f = await VerifierFixture.make(encoding: .messagepack)
+        await f.adapter.setSyncStreamDetail([])
+        try await f.join(1)
+        await f.tick()
+        func outputs() async throws -> [[String: [StatePatch]]?] {
+            try await f.stream().compactMap { entry in
+                if case .output(let o) = entry, o.perPlayerHash != nil { return o.patches } else { return nil }
+            }
+        }
+        // Each window is one tick, and its snapshot must hold exactly one new output: a window
+        // with none or two would let a positional check read another tick's output (Review on
+        // #1246).
+        let before = try await outputs()
+        // The next phase plans with no detail; the machine's detail changes before its commit.
+        await f.adapter.setSyncStreamDetailBeforeNextCommitForTesting([.patches])
+        try await f.set(1, "a")
+        await f.tick()
+        let first = try await outputs()
+        try await f.set(1, "b")
+        await f.tick()
+        let second = try await outputs()
+        try #require(first.count == before.count + 1, "the hooked tick recorded \(first.count - before.count) outputs")
+        try #require(second.count == first.count + 1, "the next tick recorded \(second.count - first.count) outputs")
+        // With `.patches` an output records its patches (here the broadcast scope's); without, none.
+        #expect(first[before.count] == nil, "the commit recorded with the machine's detail, not its plan's")
+        #expect(second[first.count] != nil, "the next plan didn't read the detail set on the machine")
+    }
+    #endif
+
     @Test("Recorded patch lists with non-finite values still save, and still match")
     func nonFinitePatchesSave() async throws {
         let f = await VerifierFixture.make(encoding: .messagepack)

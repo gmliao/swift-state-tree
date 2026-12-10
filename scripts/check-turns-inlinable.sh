@@ -23,6 +23,11 @@
 # `-Xswiftc -assert-config -Xswiftc Debug` runs `ProbeApp detector`, which fails unless the detector
 # is compiled in, G reports (the canary) and E and C don't.
 #
+# The transport adapter's core (#546 B2-3): KeeperStepBench's `adapter` mode steps it, and its step
+# path must be specialized on `TransportAdapter` / `AdapterMachine` (the symbol leg; the detector
+# can't show it, the adapter being non-generic) and run with the detector fatal (the detector leg,
+# which guards against the adapter becoming generic again).
+#
 # Usage: scripts/check-turns-inlinable.sh [scratch path]   (default .build)
 # Needs the build slot (it builds both benches, then both again in the control).
 set -euo pipefail
@@ -299,6 +304,13 @@ if [ -n "$keeper_missing" ]; then
   exit 1
 fi
 echo "check-turns-inlinable: keeper: the step path is specialized on LiveLandTurns and KeeperModel"
+adapter_missing="$(missing_in "$keeper_binary" 'SwiftStateTreeTransport\.(TransportAdapter|AdapterMachine)' "$KEEPER_REQUIRED")" || exit 1
+if [ -n "$adapter_missing" ]; then
+  echo "check-turns-inlinable: FAILED: the transport adapter's step path isn't specialized on TransportAdapter/AdapterMachine for:"
+  awk '{ print "  " $0 }' <<<"$adapter_missing"
+  exit 1
+fi
+echo "check-turns-inlinable: adapter: the step path is specialized on TransportAdapter/AdapterMachine"
 keeper_fatal_binary="$(build_bench "$root" "$scratch/keeper-step-fatal" KeeperStepBench -Xswiftc -assert-config -Xswiftc Debug)"
 for kind in plain resolved; do
   if ! keeper_out="$("$keeper_fatal_binary" "$kind" 2000 2>&1)"; then
@@ -310,6 +322,17 @@ for kind in plain resolved; do
     || { echo "check-turns-inlinable: FAILED: KeeperStepBench $kind printed no result: $keeper_out"; exit 1; }
 done
 echo "check-turns-inlinable: keeper: KeeperStepBench ran plain and resolved with the detector fatal, no report"
+if ! adapter_out="$("$keeper_fatal_binary" adapter 2000 2>&1)"; then
+  echo "check-turns-inlinable: FAILED: KeeperStepBench adapter stopped in the detector's build:"
+  printf '%s\n' "$adapter_out" | tail -20
+  exit 1
+fi
+# Each step is a send (the lag timer's start or stop) that runs a segment of its own, and the
+# detector's build (assertions on) counts the segments the core entered: they must equal the
+# steps (Review on #1246: round 0's queries and round 1's clean steps entered none).
+grep -q "^kind=adapter steps=2000 segments=2000$" <<<"$adapter_out" \
+  || { echo "check-turns-inlinable: FAILED: KeeperStepBench adapter didn't step the adapter's core 2000 times: $adapter_out"; exit 1; }
+echo "check-turns-inlinable: adapter: KeeperStepBench ran the adapter's core with the detector fatal, no report"
 # The canary (TurnsUnspecializedCanary, a generic actor from SwiftStateTurns): it must report in
 # the detector's build, and the same mode must fail in the plain release build, where the
 # detector is compiled out. Without the second leg a canary that never checks would pass.
