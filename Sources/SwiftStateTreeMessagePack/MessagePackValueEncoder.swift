@@ -2,10 +2,35 @@ import Foundation
 import SwiftStateTree
 
 public struct MessagePackValueEncoder {
+    /// The encode in progress's refusals (#1252): set by `encode(_:)`, shared by every container
+    /// of that encode.
+    fileprivate var refusals: MessagePackEncodeRefusals?
+
     public init() {}
-    
+
+    /// Encodes `value`. A container opened where a value of another shape was already written (a
+    /// keyed container on an array, a scalar or nil, an unkeyed one on a map, either on what the
+    /// encoder's other container or its single value wrote) is refused: JSONEncoder traps there,
+    /// and replacing the value would drop what the caller wrote. A container method can't throw,
+    /// so the refusal is recorded and thrown here, when the encode ends; the first one wins, as
+    /// `CanonicalMessagePack`'s `deferredError` (#1252).
     public func encode<T: Encodable>(_ value: T) throws -> MessagePackValue {
-        try box(value)
+        var encoder = self
+        let refusals = MessagePackEncodeRefusals()
+        encoder.refusals = refusals
+        let result = try encoder.box(value)
+        if let error = refusals.first { throw error }
+        return result
+    }
+
+    /// Records a container opened on a value of another shape (`found`) at `codingPath`.
+    fileprivate func refuse(_ opened: String, on found: MessagePackValue, at codingPath: [CodingKey]) {
+        guard let refusals, refusals.first == nil else { return }
+        let context = EncodingError.Context(
+            codingPath: codingPath,
+            debugDescription: "MessagePackValueEncoder: a \(opened) container was opened where a value of another shape was already written (\(found)); refused instead of replacing it (#1252)"
+        )
+        refusals.first = EncodingError.invalidValue(found, context)
     }
 
     fileprivate func box<T: Encodable>(_ value: T) throws -> MessagePackValue {
@@ -91,6 +116,11 @@ public struct MessagePackValueEncoder {
     }
 }
 
+/// The first refusal of one encode (#1252).
+private final class MessagePackEncodeRefusals {
+    var first: EncodingError?
+}
+
 private final class MessagePackValueBoxEncoder: Encoder {
     let encoder: MessagePackValueEncoder
     var codingPath: [CodingKey]
@@ -118,7 +148,13 @@ private final class MessagePackValueBoxEncoder: Encoder {
             storage = keyedStorage
         } else {
             storage = MessagePackObjectStorage()
-            if case .map(let written)? = singleValue { storage.map = written }
+            if case .map(let written)? = singleValue {
+                storage.map = written
+            } else if let written = singleValue {
+                encoder.refuse("keyed", on: written, at: codingPath)
+            } else if let unkeyedStorage {
+                encoder.refuse("keyed", on: .array(unkeyedStorage.values), at: codingPath)
+            }
             keyedStorage = storage
         }
         let container = MessagePackKeyedEncodingContainer<Key>(
@@ -136,7 +172,13 @@ private final class MessagePackValueBoxEncoder: Encoder {
             storage = unkeyedStorage
         } else {
             storage = MessagePackArrayStorage()
-            if case .array(let written)? = singleValue { storage.values = written }
+            if case .array(let written)? = singleValue {
+                storage.values = written
+            } else if let written = singleValue {
+                encoder.refuse("unkeyed", on: written, at: codingPath)
+            } else if let keyedStorage {
+                encoder.refuse("unkeyed", on: .map(keyedStorage.map), at: codingPath)
+            }
             unkeyedStorage = storage
         }
         return MessagePackUnkeyedEncodingContainer(
@@ -286,9 +328,16 @@ private struct MessagePackKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingC
         } else {
             nestedStorage = MessagePackObjectStorage()
             // A map already at the key (an encoded struct or dictionary, a finished
-            // superEncoder) is continued, as JSONEncoder reuses the object there; any other
-            // value is replaced (#1243).
-            if case .map(let existing)? = storage.map[.string(keyString)] { nestedStorage.map = existing }
+            // superEncoder) is continued, as JSONEncoder reuses the object there (#1243). Any
+            // other value is refused (#1252): JSONEncoder traps, and the encode throws at its end.
+            switch storage.map[.string(keyString)] {
+            case .map(let existing)?: nestedStorage.map = existing
+            case let other?: encoder.refuse("keyed", on: other, at: codingPath + [key])
+            case nil:
+                if case .array(let open)? = storage.nested[keyString] {
+                    encoder.refuse("keyed", on: .array(open.values), at: codingPath + [key])
+                }
+            }
             storage.nested[keyString] = .object(nestedStorage)
         }
         let parentSetValue = setValue
@@ -314,9 +363,16 @@ private struct MessagePackKeyedEncodingContainer<Key: CodingKey>: KeyedEncodingC
             nestedStorage = existing
         } else {
             nestedStorage = MessagePackArrayStorage()
-            // An array already at the key is continued; any other value is replaced (#1243).
-            // JSONEncoder traps here instead (a precondition): this is the same rule as for a map.
-            if case .array(let existing)? = storage.map[.string(keyString)] { nestedStorage.values = existing }
+            // An array already at the key is continued (#1243; JSONEncoder traps even then). Any
+            // other value is refused (#1252), as for a map.
+            switch storage.map[.string(keyString)] {
+            case .array(let existing)?: nestedStorage.values = existing
+            case let other?: encoder.refuse("unkeyed", on: other, at: codingPath + [key])
+            case nil:
+                if case .object(let open)? = storage.nested[keyString] {
+                    encoder.refuse("unkeyed", on: .map(open.map), at: codingPath + [key])
+                }
+            }
             storage.nested[keyString] = .array(nestedStorage)
         }
         let parentSetValue = setValue
