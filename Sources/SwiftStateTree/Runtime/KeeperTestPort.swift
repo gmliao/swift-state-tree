@@ -81,6 +81,29 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
         core.core.read { $0.joinAttemptMarks }
     }
 
+    /// #1278 F-b: the join's answer the keeper gives for `error`, a framework answer at the
+    /// labelled link (nil: no place) in `phase`; nil when the keeper passes `error` through.
+    func joinLandEndAnswer(failed: Bool, at label: String?, _ phase: FlowPlace.Phase) -> (any Error)? {
+        guard let table = keeper.liveTurns?.keeperBehavior.joinLandEndAnswers else {
+            preconditionFailure("KeeperTestPort: a .flow keeper builds the join's land-end table")
+        }
+        let place = label.map { FlowPlace(link: table.links[$0]!, phase: phase) }
+        return table.answer(failed ? FlowError.landFailed("test", at: place) : FlowError.landClosed(at: place))
+    }
+
+    #if DEBUG
+    /// The flow engine's exit log (#1278 F-b, case 2): one line per ended instance, `"<id>
+    /// <exit>"`, where `drain` means its `onDrain` body ran. Debug builds only, as the witness.
+    func flowExitLog() async -> [String] {
+        guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a live keeper runs its flows on its core") }
+        return await Self.flowExitLog(core)
+    }
+
+    private static func flowExitLog(_ core: isolated LiveLandTurns) -> [String] {
+        core.core.read { $0.flows.exitLog }
+    }
+    #endif
+
     /// G2 (#1278): the players whose place a join still holds (`rejoinReservations`), read
     /// between steps; a land with no join or kick in flight holds none.
     func heldJoinPlaces() async -> [PlayerID] {

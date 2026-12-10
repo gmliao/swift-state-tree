@@ -335,7 +335,7 @@ struct FlowEngineRuleTests {
         #expect(record?.awaitingEnd == true)
         #expect(await actor.pendingWork(.requests) == 0)
         await actor.send(.end)
-        #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
+        #expect(await answer(task) == "\(FlowError.landFailed("gate closed", at: FlowPlace(link: 1, phase: .running)))")
         #expect(await actor.reservations == 0)
     }
 
@@ -352,7 +352,7 @@ struct FlowEngineRuleTests {
         #expect(validates.count == 0, "validate ran after the land failed")
         #expect(await actor.committed == [], "apply ran after the land failed")
         await actor.send(.end)
-        #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
+        #expect(await answer(task) == "\(FlowError.landFailed("gate closed", at: FlowPlace(link: 1, phase: .running)))")
         #expect(await actor.reservations == 0)
     }
 
@@ -370,7 +370,7 @@ struct FlowEngineRuleTests {
         #expect(validates.count == 0, "validate ran after the land failed")
         #expect(await actor.committed == [], "apply ran after the land failed")
         await actor.send(.end)
-        #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
+        #expect(await answer(task) == "\(FlowError.landFailed("gate closed", at: FlowPlace(link: 1, phase: .running)))")
         #expect(await actor.reservations == 0)
     }
 
@@ -387,7 +387,7 @@ struct FlowEngineRuleTests {
         #expect(await actor.acts == [false], "the worker acted on a failed land")
         #expect(!actor.fixture.isOpen("act body f1"), "the act's body ran on a failed land")
         await actor.send(.end)
-        #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
+        #expect(await answer(task) == "\(FlowError.landFailed("gate closed", at: FlowPlace(link: 1, phase: .running)))")
         #expect(await actor.reservations == 0)
     }
 
@@ -408,7 +408,7 @@ struct FlowEngineRuleTests {
         let record = await actor.flows.records[id]
         #expect(record?.awaitingEnd == true, "the step committed its exit: the live check alone decided")
         await actor.send(.end)
-        #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
+        #expect(await answer(task) == "\(FlowError.landFailed("gate closed", at: FlowPlace(link: 1, phase: .running)))")
         #expect(await actor.reservations == 0)
     }
 
@@ -427,8 +427,8 @@ struct FlowEngineRuleTests {
         #expect(await actor.flows.settlements == settlementsBefore + 1, "the step committed with a failure recorded")
         #expect(await actor.barrierWaiters == 1, "the newer instance's wait was filed on a failed land")
         await actor.send(.end)
-        #expect(await answer(older) == "\(FlowError.landFailed("gate closed"))")
-        #expect(await answer(newer) == "\(FlowError.landFailed("gate closed"))")
+        #expect(await answer(older) == "\(FlowError.landFailed("gate closed", at: FlowPlace(link: 1, phase: .wait)))")
+        #expect(await answer(newer) == "\(FlowError.landFailed("gate closed", at: FlowPlace(link: 1, phase: .wait)))")
     }
 
     @Test("Fail-stop: a caller's wake after the failure was recorded takes no step and releases nothing, even when the check reads clear again")
@@ -448,7 +448,7 @@ struct FlowEngineRuleTests {
         #expect(await actor.flows.records[id]?.waitKey == "leave")
         #expect(gateRuns.count == 1)
         await actor.send(.end)
-        #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
+        #expect(await answer(task) == "\(FlowError.landFailed("gate closed", at: FlowPlace(link: 1, phase: .wait)))")
         #expect(await actor.reservations == 0)
     }
 
@@ -459,7 +459,7 @@ struct FlowEngineRuleTests {
         let actor = FlowProbeActor([flow.flowDefinition])
         await actor.send(.end)
         let late = Task { try await actor.sendAndWait(.beginControl(definition: 0, value: 9), cancellation: .ignoresCancel) }
-        #expect(await answer(late) == "\(FlowError.landClosed)", "a link ran on the ended land")
+        #expect(await answer(late) == "\(FlowError.landClosed(at: FlowPlace(link: 0, phase: .running)))", "a link ran on the ended land")
         // No link ran: the intake's apply took no reservation, and nothing committed.
         #expect(await actor.reservations == 0, "the intake's apply ran on the ended land")
         #expect(await actor.committed == [], "a link wrote the model on the ended land")
@@ -628,7 +628,7 @@ struct FlowEngineRuleTests {
         guard await actor.fixture.reach("barrier wait #1") else { return }
         actor.board.fail("gate closed")
         await actor.send(.end)
-        #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
+        #expect(await answer(task) == "\(FlowError.landFailed("gate closed", at: FlowPlace(link: 1, phase: .wait)))")
         let flows = await actor.flows
         #expect(flows.waitEndedForAFlow == 0, "a flow wait ended .ended")
         #expect(flows.records.isEmpty)
@@ -648,7 +648,7 @@ struct FlowEngineRuleTests {
         #expect(before.inFlight.isEmpty, "a consumed request is still in flight")
         #expect(before.records.values.allSatisfy { $0.awaitingEnd && $0.inFlight == nil })
         await actor.send(.end)
-        #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
+        #expect(await answer(task) == "\(FlowError.landFailed("gate closed", at: FlowPlace(link: 1, phase: .running)))")
         let flows = await actor.flows
         #expect(flows.isEmpty, "\(flows.records.keys) \(flows.retiring) \(flows.inFlight)")
         #expect(await actor.reservations == 0)
@@ -659,7 +659,7 @@ struct FlowEngineRuleTests {
         let actor = FlowProbeActor([joinFlow(gate: false)])
         actor.board.fail("gate closed")
         let task = call(actor, 7)
-        #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
+        #expect(await answer(task) == "\(FlowError.landFailed("gate closed", at: FlowPlace(link: 1, phase: .running)))")
         #expect(await actor.flows.inFlight.isEmpty)
         #expect(await actor.pendingWork(.requests) == 0)
         #expect(await actor.reservations == 0, "the provisional hold was released")
@@ -682,7 +682,7 @@ struct FlowEngineRuleTests {
         #expect(!actor.fixture.isOpen("at n7"))
         if actor.fixture.isOpen("at n7") { actor.fixture.open("n7") }
         await actor.send(.end)
-        #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
+        #expect(await answer(task) == "\(FlowError.landFailed("gate closed", at: FlowPlace(link: 1, phase: .running)))")
     }
 
     @Test("MF-3: a release after the land failed releases nothing and runs no gate; a stray resume runs none either")
@@ -703,7 +703,7 @@ struct FlowEngineRuleTests {
         #expect(gateRuns.count == 1, "the gate ran again after the land failed")
         #expect(await actor.pendingWork(.requests) == 0)
         await actor.send(.end)
-        #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
+        #expect(await answer(task) == "\(FlowError.landFailed("gate closed", at: FlowPlace(link: 1, phase: .wait)))")
         #expect(await actor.reservations == 0)
     }
 
@@ -726,7 +726,7 @@ struct FlowEngineRuleTests {
         #expect(record?.waitKey == "leave", "the release took the wait after the land failed")
         #expect(gateRuns.count == 1, "the gate ran again after the land failed")
         await actor.send(.end)
-        #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
+        #expect(await answer(task) == "\(FlowError.landFailed("gate closed", at: FlowPlace(link: 1, phase: .wait)))")
         #expect(await actor.reservations == 0)
     }
 
@@ -744,7 +744,7 @@ struct FlowEngineRuleTests {
         #expect(record?.awaitingEnd == true)
         #expect(await actor.barrierWaiters == 0)
         await actor.send(.end)
-        #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
+        #expect(await answer(task) == "\(FlowError.landFailed("gate closed", at: FlowPlace(link: 1, phase: .running)))")
         #expect(await actor.flows.isEmpty)
     }
 
@@ -758,7 +758,7 @@ struct FlowEngineRuleTests {
         #expect(await quiesces(actor), "a request never finished")
         #expect(await actor.barrierWaiters == 0, "a wait was filed in a step that didn't commit")
         await actor.send(.end)
-        #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
+        #expect(await answer(task) == "\(FlowError.landFailed("gate closed", at: FlowPlace(link: 1, phase: .running)))")
     }
 
     @Test("MF-3: an input turn whose step fails its check takes the input turn off the record before the end")
@@ -776,7 +776,7 @@ struct FlowEngineRuleTests {
         #expect(flows.records[id]?.inputTurn == nil)
         #expect(flows.records[id]?.awaitingEnd == true)
         await actor.send(.end)
-        #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
+        #expect(await answer(task) == "\(FlowError.landFailed("gate closed", at: FlowPlace(link: 1, phase: .running)))")
     }
 
     // MARK: MF-4: a pending .inputTurn flow when its input drops
@@ -819,7 +819,7 @@ struct FlowEngineRuleTests {
         #expect(await actor.waitForQuiescence())
         #expect(await actor.read { $0.pendingLand.count } == 1, "no input turn appended for the commit")
         await actor.send(.drain)
-        #expect(await answer(task) == "\(FlowError.landClosed)", "the drop step didn't answer")
+        #expect(await answer(task) == "\(FlowError.landClosed(at: FlowPlace(link: 1, phase: .pendingInputTurn)))", "the drop step didn't answer")
         #expect(await actor.flows.records.isEmpty)
         #expect(await actor.reservations == 0, "the drop step didn't release the hold")
         #expect(await actor.committed == [])
@@ -860,7 +860,7 @@ struct FlowEngineRuleTests {
         #expect(await quiesces(actor), "a request never finished")
         #expect(await actor.read { $0.pendingLand.count } == 1, "the result was appended as the land's input")
         await actor.send(.drain)
-        #expect(await answer(task) == "\(FlowError.landClosed)", "the drop step didn't answer")
+        #expect(await answer(task) == "\(FlowError.landClosed(at: FlowPlace(link: 1, phase: .pendingInputTurn)))", "the drop step didn't answer")
         let flows = await actor.flows
         #expect(flows.records.isEmpty, "the drop step left the instance")
         #expect(flows.inputTurns.isEmpty, "the sequence is still bound")
@@ -883,7 +883,7 @@ struct FlowEngineRuleTests {
         actor.fixture.open("g7")
         #expect(await quiesces(actor), "a request never finished")
         #expect(actor.post(.end))
-        #expect(await answer(task) == "\(FlowError.landClosed)")
+        #expect(await answer(task) == "\(FlowError.landClosed(at: FlowPlace(link: 1, phase: .pendingInputTurn)))")
         #expect(await actor.read { $0.pendingLand }.isEmpty, "the mail's end left the input with the land")
         let flows = await actor.flows
         #expect(flows.isEmpty && flows.inputTurns.isEmpty)
@@ -899,7 +899,7 @@ struct FlowEngineRuleTests {
         #expect(await quiesces(actor), "a request never finished")
         actor.board.fail("gate closed")
         await actor.send(.drain)
-        #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
+        #expect(await answer(task) == "\(FlowError.landFailed("gate closed", at: FlowPlace(link: 1, phase: .pendingInputTurn)))")
         #expect(await actor.flows.records.isEmpty)
         #expect(await actor.reservations == 0)
         await actor.send(.end)
@@ -1265,7 +1265,7 @@ extension FlowEngineRuleTests {
         await actor.send(.drain)
         await actor.send(.end)
         let late = Task { try await actor.sendAndWait(.beginControl(definition: 0, value: 9), cancellation: .ignoresCancel) }
-        #expect(await answer(late) == "\(FlowError.landClosed)")
+        #expect(await answer(late) == "\(FlowError.landClosed(at: FlowPlace(link: 0, phase: .running)))")
     }
 
     @Test("#1208: a begin's value or origin mismatch answers before an opted-in drain refusal", arguments: [true, false])
@@ -1373,7 +1373,7 @@ extension FlowEngineRuleTests {
         #expect(actor.board.callerFlagReads == readsBeforeAct)
         try #require(await actor.fixture.reach("result #1"))
         await actor.send(.end)
-        #expect(await answer(task) == "\(FlowError.landFailed("fail stop"))")
+        #expect(await answer(task) == "\(FlowError.landFailed("fail stop", at: FlowPlace(link: 1, phase: .running)))")
     }
 
     @Test("#1205: on a flow host with no barrier key, a cancel before its hop is read at the begin")
@@ -1678,7 +1678,7 @@ extension FlowEngineRuleTests {
             #expect(await actor.turnStats.pendingWaiters == 1)
             #expect(await actor.reservations == 1)
             await actor.send(.end)
-            #expect(outcome(await task.result) == "\(FlowError.landFailed("failed before act"))")
+            #expect(outcome(await task.result) == "\(FlowError.landFailed("failed before act", at: FlowPlace(link: 1, phase: .running)))")
         } else {
             let expected = reason == "handler" ? "\(FlowError.noResult(link: 1))" : "\(ProbeRefusal.superseded)"
             #expect(await answer(task) == expected)
@@ -1980,7 +1980,7 @@ extension FlowEngineRuleTests {
         #expect(counts.definitions == 0)
         #expect(await actor.flows.records.values.first?.awaitingEnd == true)
         await actor.send(.end)
-        #expect(await answer(caller) == "\(FlowError.landFailed("review failure"))")
+        #expect(await answer(caller) == "\(FlowError.landFailed("review failure", at: FlowPlace(link: 1, phase: .running)))")
     }
 
     // Debug builds only: it waits for the "resume with cancel flag" event, which only a debug build opens.
@@ -2470,7 +2470,7 @@ extension FlowEngineRuleTests {
         #expect(await actor.flows.records[id] != nil, "flowEnd ended an instance after the land failed")
         #expect(await actor.barrierWaiters == 1, "flowEnd took a wait after the land failed")
         await actor.send(.end)
-        #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
+        #expect(await answer(task) == "\(FlowError.landFailed("gate closed", at: FlowPlace(link: 1, phase: .wait)))")
     }
 
     @Test("B2's flowEnd(where:) after the end: a no-op that runs no host code, not even the definitions")

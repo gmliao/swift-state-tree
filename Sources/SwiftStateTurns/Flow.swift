@@ -42,6 +42,32 @@ package struct FlowSeam: Hashable, Sendable {
     package let filing: UInt64
 }
 
+/// Where an instance was when the framework answered it (#1278 F-b, Review's (2)): its link,
+/// and what it was waiting for there. A link index alone isn't a place: a `.prepare(runsIn:
+/// .inputTurn)` link is first at its worker, then at its pending input turn, and a host can
+/// answer the two differently.
+package struct FlowPlace: Equatable, Sendable, CustomStringConvertible {
+    package enum Phase: Equatable, Sendable {
+        /// Running in a step: no wait, request or input turn outstanding.
+        case running
+        /// Its request's worker is in flight.
+        case worker
+        /// Parked on a barrier wait.
+        case wait
+        /// Waiting for an `.after` link's timer.
+        case timer
+        /// Its `.inputTurn` result was appended and its turn hasn't run.
+        case pendingInputTurn
+    }
+    package let link: Int
+    package let phase: Phase
+    package init(link: Int, phase: Phase) {
+        self.link = link
+        self.phase = phase
+    }
+    package var description: String { "\(link).\(phase)" }
+}
+
 /// The engine's own failures.
 package enum FlowError: Error, Equatable, Sendable {
     case deadline(link: Int)
@@ -53,9 +79,12 @@ package enum FlowError: Error, Equatable, Sendable {
     case noResult(link: Int)
     case gateBound(link: Int)
     /// A `runsIn: .inputTurn` link's input was dropped before its turn (the land closing).
-    case landClosed
-    /// The land failed its final check: the framework's answer, no exit body (§4.8).
-    case landFailed(String)
+    /// `at`: where the instance was, so a host can answer its caller by place (#1278 F-b); nil
+    /// when the instance had no record (ended at its begin).
+    case landClosed(at: FlowPlace?)
+    /// The land failed its final check: the framework's answer, no exit body (§4.8). `at` as
+    /// for `landClosed`.
+    case landFailed(String, at: FlowPlace?)
     /// A value the host filled isn't the type its seam declares: the value a flow began with
     /// (link 0), or a request's result. The framework's answer, no exit body: the host paired a
     /// flow with another flow's value, and none of the flow's own code can read it.
@@ -376,6 +405,16 @@ package enum FlowLink<M: FlowHost>: Sendable {
               body: @Sendable (M, borrowing M.Frame, any FlowValue, FlowGateWake) -> FlowGateStep<M>)
     /// A delay: the next link gets the same value in the timer's step, after the seam checks.
     case after(String, delay: Duration)
+
+    /// The link's label, as the definition declared it: a host resolves a link index it reads
+    /// in a framework answer (`FlowError.landFailed(_:at:)`) by label, once (#1278 F-b).
+    package var label: String {
+        switch self {
+        case let .apply(label, _), let .validate(label, _, _, _), let .prepare(label, _, _, _, _, _),
+             let .gate(label, _, _, _, _, _), let .after(label, _):
+            label
+        }
+    }
 
     /// The worker side of the link's requests: a `.prepare` link's `run`, a gate's (nil when
     /// the gate files none); nil for the other links.
@@ -832,6 +871,16 @@ package struct FlowRecord<M: FlowHost>: Sendable {
     package var acquired: [String] = []
     /// A failed final check consumed this instance's only event: the land's end ends it.
     package var awaitingEnd = false
+    /// Where the instance is (`FlowPlace`), read from what it waits for (#1278 F-b).
+    package var place: FlowPlace {
+        let phase: FlowPlace.Phase =
+            if inputTurn != nil { .pendingInputTurn }
+            else if inFlight != nil { .worker }
+            else if waitKey != nil { .wait }
+            else if timerAt != nil { .timer }
+            else { .running }
+        return FlowPlace(link: link, phase: phase)
+    }
 }
 
 /// The engine's table, held by the host machine as plain data.
@@ -1304,7 +1353,8 @@ extension FlowHost {
     /// none (#1266).
     package func flowIsLive(_ instance: FlowInstanceID) -> Bool { flows.records[instance] != nil }
 
-    var landFailedExit: FlowExitKind { .framework(FlowError.landFailed(flows.landFailure ?? "")) }
+    /// The failed land's framework answer; `exit` stamps the record's link into it.
+    var landFailedExit: FlowExitKind { .framework(FlowError.landFailed(flows.landFailure ?? "", at: nil)) }
 
     /// Records the land's failure once: a later check that reads another reason doesn't replace
     /// the first.
@@ -1337,7 +1387,7 @@ extension FlowHost {
         // An ended core (a control input steps after `endAll`): no link runs, so no user code
         // sees the ended land and no model write is made; the framework answers `landClosed`.
         if turn.core.rt.ended, !mutant(.beginRunsAfterEnd) {
-            exit(record, id, .framework(FlowError.landClosed), &staging, &turn)
+            exit(record, id, .framework(FlowError.landClosed(at: record.place)), &staging, &turn)
             finishStep(&staging, &turn)
             return FlowEntryResult(handoffs: staging.handoffs, begun: id)
         }
@@ -1571,7 +1621,7 @@ extension FlowHost {
         // D48: the event is consumed first; a recorded failure then ends the step before the
         // host's definitions are read.
         if halted(resume: false) {
-            exit(record, seam.instance, landFailedExit, &staging, &turn)
+            exit(record, seam.instance, landFailedExit, &staging, &turn, at: FlowPlace(link: record.link, phase: .worker))
             finishStep(&staging, &turn)
             return FlowEntryResult(handoffs: staging.handoffs)
         }
@@ -1648,7 +1698,7 @@ extension FlowHost {
         staging.consumedInputTurns.append((sequence, id))
         record.inputTurn = nil
         if halted(resume: false) {
-            exit(record, id, landFailedExit, &staging, &turn)
+            exit(record, id, landFailedExit, &staging, &turn, at: FlowPlace(link: record.link, phase: .pendingInputTurn))
             finishStep(&staging, &turn)
             return FlowEntryResult(handoffs: staging.handoffs)
         }
@@ -1684,7 +1734,7 @@ extension FlowHost {
         var staging = FlowStaging<Self>()
         staging.consumedInputTurns.append((sequence, id))
         staging.droppedInputTurns.append(id)
-        exit(record, id, .framework(FlowError.landClosed), &staging, &turn)
+        exit(record, id, .framework(FlowError.landClosed(at: record.place)), &staging, &turn)
         if mutant(.dropCleanupWithoutReply), let caller = record.caller {
             staging.replies.removeAll { $0.0 == caller }
         }
@@ -1851,7 +1901,7 @@ extension FlowHost {
             if let own = ownWait(record, &turn) { staging.takes.append(own) }
             if record.inputTurn != nil {
                 // Rev 0.3.3: the walk answers a dropped `.inputTurn` input's caller.
-                exit(record, id, .framework(FlowError.landClosed), &staging, &turn)
+                exit(record, id, .framework(FlowError.landClosed(at: record.place)), &staging, &turn)
             } else {
                 exit(record, id, .drain, &staging, &turn)
             }
@@ -2201,8 +2251,10 @@ extension FlowHost {
     }
 
     /// An instance ends: its exit's answer, its holds, its fence and its key (§4.6).
+    /// `place`: where the instance was, when the caller consumed its event before the exit
+    /// (the record no longer shows it); nil reads it from the record.
     mutating func exit(_ record: FlowRecord<Self>, _ id: FlowInstanceID, _ kind: FlowExitKind,
-                       _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
+                       _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>, at place: FlowPlace? = nil) {
         if staging.hasRemoved(id) {
             flows.endedTwice += 1
             return
@@ -2218,10 +2270,13 @@ extension FlowHost {
         }
         let answer: FlowExit<any FlowValue>
         if let failure = flows.landFailure {
-            answer = .failed(FlowError.landFailed(failure))
+            answer = .failed(FlowError.landFailed(failure, at: place ?? record.place))
         } else {
             switch kind {
             case .done: answer = .done(record.value)
+            case .framework(FlowError.landFailed(let failure, nil)):
+                // `landFailedExit` is built before the record is at hand: the place goes in here.
+                answer = .failed(FlowError.landFailed(failure, at: place ?? record.place))
             case .framework(let error): answer = .failed(error)
             case .drain, .superseded, .cancelled, .failure:
                 let definition = Self.flowDefinitions(turn.behavior)[record.definition]
@@ -2457,7 +2512,7 @@ extension FlowHost {
         if let scope = record.scope, flows.latest[scope] == id { flows.latest.removeValue(forKey: scope) }
         flows.records.removeValue(forKey: id)
         witness(.exitLog, "\(id) framework(landClosed)")
-        if let caller = record.caller { staging.replies.append((caller, .failure(FlowError.landClosed))) }
+        if let caller = record.caller { staging.replies.append((caller, .failure(FlowError.landClosed(at: record.place)))) }
     }
 
     /// Files a gate's wait with `limit`, through the core's path that reports nothing (D27: the
@@ -2681,7 +2736,13 @@ extension FlowHost {
         for id in endsHere {
             let record = flows.records.removeValue(forKey: id)
             let caller = record?.caller ?? staging.writes[id]?.caller ?? staging.removed.first(where: { $0.0 == id })?.1.caller
-            if let caller { turn.reply(to: caller, .failure(FlowError.landFailed(failure))) }
+            // A dropped input turn was at it; a begun instance is where its write left it.
+            let place: FlowPlace? = if staging.droppedInputTurns.contains(id), let link = (record ?? staging.writes[id])?.link {
+                FlowPlace(link: link, phase: .pendingInputTurn)
+            } else {
+                (record ?? staging.writes[id])?.place
+            }
+            if let caller { turn.reply(to: caller, .failure(FlowError.landFailed(failure, at: place))) }
             witness(.exitLog, "\(id) framework(landFailed)")
             for hold in record?.acquired ?? [] {
                 if let record { flowReleaseAcquired(hold, of: id, call: record.call) }
@@ -2698,7 +2759,7 @@ extension FlowHost {
         for id in flows.records.keys.sorted() {
             guard let record = flows.records.removeValue(forKey: id) else { continue }
             witness(.exitLog, "\(id) framework(landFailed)")
-            if let caller = record.caller { turn.reply(to: caller, .failure(FlowError.landFailed(failure))) }
+            if let caller = record.caller { turn.reply(to: caller, .failure(FlowError.landFailed(failure, at: record.place))) }
             for hold in record.acquired {
                 flowReleaseAcquired(hold, of: id, call: record.call)
                 witness(.acquiresReleased, "\(id) \(hold)")

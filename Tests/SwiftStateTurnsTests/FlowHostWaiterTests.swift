@@ -136,7 +136,7 @@ struct FlowHostWaiterTests {
         case .flowRelease: expected = "success 7"
         case .wake: expected = "cancelled"
         case .flowEnd: expected = "\(TurnError.closed)"
-        case .flowEndSettled: expected = "\(FlowError.landFailed("land failed"))"
+        case .flowEndSettled: expected = "\(FlowError.landFailed("land failed", at: FlowPlace(link: 0, phase: .wait)))"
         // The core's plain end: the driver ends the flow's wait `.ended`, through the hook.
         case .coreEnd: expected = "\(TurnError.closed)"
         }
@@ -359,11 +359,11 @@ struct FlowHostWaiterTests {
         actor.flags.fail("land failed")
         let second = Task { try await actor.sendAndWait(.begin, cancellation: .ignoresCancel) }
         // The second begin's step settles, and answers its own caller with the land's failure.
-        #expect(await raceHangBound(second).map(outcome) == "\(FlowError.landFailed("land failed"))")
+        #expect(await raceHangBound(second).map(outcome) == "\(FlowError.landFailed("land failed", at: FlowPlace(link: 0, phase: .wait)))")
         #expect(await actor.lostWaits == 1, "the lost wait is found in the step that settles, in part 1")
         // Another step that settles: the instance is marked, so it isn't found a second time.
         let third = Task { try await actor.sendAndWait(.begin, cancellation: .ignoresCancel) }
-        #expect(await raceHangBound(third).map(outcome) == "\(FlowError.landFailed("land failed"))")
+        #expect(await raceHangBound(third).map(outcome) == "\(FlowError.landFailed("land failed", at: nil))")
         #expect(await actor.lostWaits == 1, "the same lost wait was counted again")
         #expect(await actor.flowsOnRecord == 1, "the first flow waits for the land's end")
         // The exit log is the commit's: the `waitLost` exit the settled step dropped left no
@@ -373,7 +373,7 @@ struct FlowHostWaiterTests {
         #expect(settled == ["f2 framework(landFailed)", "f3 framework(landFailed)"])
 
         await actor.send(.flowEnd)
-        #expect(await raceHangBound(flow).map(outcome) == "\(FlowError.landFailed("land failed"))")
+        #expect(await raceHangBound(flow).map(outcome) == "\(FlowError.landFailed("land failed", at: FlowPlace(link: 0, phase: .running)))")
         #expect(await actor.lostWaits == 1)
         #expect(await actor.flowsOnRecord == 0)
         // The end answers the first flow, with one line.

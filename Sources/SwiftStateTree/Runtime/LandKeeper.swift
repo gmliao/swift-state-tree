@@ -1059,6 +1059,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 // bodies capture this copy.
                 coreBehavior.joinFlowIndex = coreBehavior.flowDefinitions.count
                 coreBehavior.flowDefinitions.append(KeeperModel.joinFlowDefinition(coreBehavior))
+                coreBehavior.joinLandEndAnswers = KeeperJoinLandEndAnswers(coreBehavior.flowDefinitions[coreBehavior.joinFlowIndex!], isTickless: coreBehavior.isTickless)
             }
             // A join's input turn takes a record number only when it will be OnJoin's (#954
             // 5b-2b, case 12): a land without OnJoin records nothing for a join, as on `.drive`.

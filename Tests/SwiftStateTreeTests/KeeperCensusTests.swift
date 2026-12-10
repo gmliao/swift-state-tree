@@ -138,6 +138,7 @@ enum KeeperCensus {
             // #954 5b-2b: the join path switch and the join flow's index.
             "behavior.joinPath": .behavior,
             "behavior.joinFlowIndex": .behavior,
+            "behavior.joinLandEndAnswers": .behavior,
             "behavior.reentrySentinel.bodyDepth": .outside(.reentrySentinel),
             "behavior.reentrySentinel.closingGateForReentry": .outside(.reentrySentinel),
             "behavior.reentrySentinel.lateReentriesApplied": .outside(.reentrySentinel),

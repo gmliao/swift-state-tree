@@ -345,6 +345,8 @@ struct KeeperBehavior: Sendable {
     var joinPath: KeeperJoinPath = .drive
     /// The join flow's index in `flowDefinitions`, on a `.flow` keeper.
     var joinFlowIndex: Int?
+    /// The join's answers when the land's end ended its flow at a link (#1278 F-b).
+    var joinLandEndAnswers: KeeperJoinLandEndAnswers?
 }
 
 /// What the behavior's fixed fields decide (#700 K1b-5 move, step 1): the reads a turn body made

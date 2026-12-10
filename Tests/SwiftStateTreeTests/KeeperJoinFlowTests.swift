@@ -576,8 +576,12 @@ struct KeeperJoinFlowTests {
         #expect(first.contains("landShuttingDown"), "J1: \(first)")
         gateB.open()
         let second = await parked.value
-        guard case let .other(description) = second else { Issue.record("J2: \(second)"); return }
-        #expect(description.contains("landFailed") && !description.contains("landShuttingDown"), "J2: \(description)")
+        // J2 is told what main tells a join whose resolvers run when the land fails (F-b, J4).
+        #expect(second == .other(String(describing: JoinError.landShuttingDown)), "J2: \(second)")
+        // The land's failure ended it, not its `onDrain` body (MF3): no exit is a drain.
+        let exits = await keeper.testPort.flowExitLog()
+        #expect(!exits.contains { $0.hasSuffix(" drain") }, "an onDrain body ran: \(exits)")
+        #expect(exits.contains { $0.hasSuffix(" framework(landFailed)") }, "\(exits)")
         #expect(await keeper.playerCount() == 0)
         #expect(await keeper.currentState().log == [])
         #expect(await keeper.joinFlowRowCountForCase() == 0)
@@ -935,7 +939,7 @@ extension KeeperJoinFlowTests {
         guard case .settled = await land.settle() else { Issue.record("not settled after the begin"); return }
         #expect(await land.keeper.pendingItemsForTesting().count == 1)
         await land.keeper.forceShutdown()
-        await #expect(throws: FlowError.landClosed) { _ = try await land.reply(of: pending) }
+        await #expect(throws: LandInputRejection.landClosed) { _ = try await land.reply(of: pending) }
         #expect(await land.keeper.pendingItemsForTesting().isEmpty)
     }
 }
@@ -958,4 +962,42 @@ private func valueWithinHangBound<T: Sendable>(_ task: Task<T, Never>) async -> 
     }
     guard await ended.waitFor("ended") else { return nil }
     return await task.value
+}
+
+/// #1278 F-b (Review's (2)): the keeper's land-end table, one row per place, each against the
+/// answer main gives a join there. A link index alone isn't the place: the resolve link is
+/// first at its worker (main: J4, `landShuttingDown`), then at its pending input turn (main's
+/// pending-input drop, `LandInputRejection.landClosed`, or by cause on a failed tick land).
+extension KeeperJoinFlowTests {
+    @Test("F-b: the join's land-end answers by place (link and phase), tick and tickless", arguments: [false, true])
+    func landEndAnswersByPlace(tick: Bool) async throws {
+        let keeper = KeeperJoinPath.$forNewKeepers.withValue(.flow) {
+            LandKeeper<JoinFlowState>(
+                definition: tick ? makeNoOnJoinTickDefinition() : makeJoinFlowDefinition(JoinFlowLandShape()),
+                initialState: JoinFlowState(), autoStartLoops: false, landID: "join-flow-fb:\(UUID().uuidString)"
+            )
+        }
+        let port = keeper.testPort
+        func answer(_ failed: Bool, _ label: String?, _ phase: FlowPlace.Phase) -> String {
+            port.joinLandEndAnswer(failed: failed, at: label, phase).map { "\(type(of: $0)).\($0)" } ?? "passed through"
+        }
+        let shuttingDown = "JoinError.landShuttingDown"
+        // Resolvers in flight (J4; `drainStartClearsWhileOnJoinIsHeld`), either cause.
+        #expect(answer(true, "resolve", .worker) == shuttingDown)
+        #expect(answer(false, "resolve", .worker) == shuttingDown)
+        // A takeover wait (W5 #943, J2c's kick), and the other links.
+        for label in ["intake", "takeover", "resolvedTakeover"] {
+            #expect(answer(true, label, .wait) == shuttingDown, "\(label)")
+        }
+        // No place: a begin on a land that already ended (`ensureInitialized`).
+        #expect(answer(true, nil, .running) == shuttingDown)
+        #expect(answer(false, nil, .running) == shuttingDown)
+        // The pending input turn: dropped as the land closes (main's `dropPendingInputs`,
+        // LandKeeper.swift:5858-5866; case 12) on any land; on a failed land by cause (case 3):
+        // tickless `landClosed` (MF-4's dropped input), tick `landShuttingDown`.
+        for label in ["resolve", "commit"] {
+            #expect(answer(false, label, .pendingInputTurn) == "LandInputRejection.landClosed", "\(label)")
+            #expect(answer(true, label, .pendingInputTurn) == (tick ? shuttingDown : "LandInputRejection.landClosed"), "\(label)")
+        }
+    }
 }

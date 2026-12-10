@@ -9,6 +9,7 @@
 // checks them.
 
 import Foundation
+import SwiftStateTurns
 
 /// The owner of a land's state behind the `LandKeeper` facade (K2 plan §3). `.live` holds the
 /// turn core. The replay owner (`.replay`, which keeps today's bodies until #612) is added with
@@ -194,6 +195,10 @@ extension LiveLandTurns {
             // stepped can get it, and its step counted it already.
             await noteJoinNotTakenForHarness()
             throw error
+        } catch let error as FlowError {
+            // The join flow's framework answer at the land's end (#1278 F-b): main's answer at
+            // the link the instance was at.
+            throw keeperBehavior.joinLandEndAnswers?.answer(error) ?? error
         }
         guard case let .join(result) = reply else {
             preconditionFailure("LiveLandTurns: .join answers .join")

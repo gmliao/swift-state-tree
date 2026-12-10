@@ -218,7 +218,7 @@ struct FlowPartThreeTests {
         try #require(counts.checks == (settles ? 1 : 3))
         try #require(await actor.unanswered == 0)
         #expect(await raceHangBound(call).map(outcome) ==
-                (settles ? "\(FlowError.landFailed("first failure"))" : "\(TurnError.closed)"))
+                (settles ? "\(FlowError.landFailed("first failure", at: FlowPlace(link: 0, phase: .wait)))" : "\(TurnError.closed)"))
         // The walk took the wait itself: none was left for the driver to end through the hook.
         #expect(await actor.registrations == 0)
         #expect(await actor.strays == 0)
@@ -323,7 +323,7 @@ struct FlowPartThreeTests {
         try #require(await actor.waitingForEnd)
         await actor.end()
         try #require(await actor.unanswered == 0)
-        #expect(await raceHangBound(call).map(outcome) == "\(FlowError.landFailed("first failure"))")
+        #expect(await raceHangBound(call).map(outcome) == "\(FlowError.landFailed("first failure", at: FlowPlace(link: 0, phase: .running)))")
     }
 
     /// The hook's other arm: the caller's cancellation withdraws its wait after the failure
@@ -395,7 +395,7 @@ struct FlowPartThreeTests {
         #expect(counts.checks == 0)
         await actor.end()
         try #require(await actor.unanswered == 0)
-        #expect(await raceHangBound(call).map(outcome) == "\(FlowError.landFailed("first failure"))")
+        #expect(await raceHangBound(call).map(outcome) == "\(FlowError.landFailed("first failure", at: FlowPlace(link: 0, phase: .wait)))")
     }
 
     // Use a real open request, its worker's delivered input, or its deadline. Each event must
@@ -455,7 +455,7 @@ struct FlowPartThreeTests {
             }
             try #require(await actor.fixture.reach("typed call stepped"))
             try #require(await actor.unanswered == 0)
-            #expect(await raceHangBound(call).map(outcome) == "\(FlowError.landFailed("first failure"))")
+            #expect(await raceHangBound(call).map(outcome) == "\(FlowError.landFailed("first failure", at: nil))")
         } else {
             await actor.send(.measured { host, turn in host.flowBegin(turn.behavior.triggerStart, value: 7, &turn) })
         }
@@ -585,7 +585,7 @@ struct FlowPartThreeTests {
         #expect(await actor.recordCount == 1)
         await actor.end()
         try #require(await actor.unanswered == 0)
-        #expect(await raceHangBound(call).map(outcome) == "\(FlowError.landFailed("first failure"))")
+        #expect(await raceHangBound(call).map(outcome) == "\(FlowError.landFailed("first failure", at: FlowPlace(link: 0, phase: .wait)))")
     }
 
     /// The other way a host loses a flow's wait (`FlowHost`'s second rule): its hook doesn't
@@ -815,7 +815,7 @@ struct FlowPartThreeTests {
         #expect(await actor.lost == 0)
         await actor.end()
         try #require(await actor.unanswered == 0)
-        #expect(await raceHangBound(call).map(outcome) == "\(FlowError.landFailed("first failure"))")
+        #expect(await raceHangBound(call).map(outcome) == "\(FlowError.landFailed("first failure", at: FlowPlace(link: 0, phase: .running)))")
     }
 
     /// A reply to a flow's caller from outside the engine claims its wait: the hook leaves the

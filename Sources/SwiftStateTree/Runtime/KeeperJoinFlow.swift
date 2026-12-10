@@ -260,6 +260,56 @@ extension KeeperModel {
     }
 }
 
+/// #1278 F-b (Review's (ii), then (2)): the join's answer when the land's end ended its
+/// instance, as main answers a join at the same place. The engine's framework answer carries
+/// the place (`FlowPlace`: the link, and what the instance waited for there); the keeper
+/// resolves the link indices from the definition's labels once, and a moved or renamed link
+/// fails the build of this table.
+struct KeeperJoinLandEndAnswers: Sendable {
+    /// The links whose `.inputTurn` result waits in the land's pending inputs.
+    private let inputTurnLinks: Set<Int>
+    private let isTickless: Bool
+    /// The labelled links' indices, for the table's tests.
+    let links: [String: Int]
+
+    init(_ definition: FlowDefinition<KeeperModel>, isTickless: Bool) {
+        func index(_ label: String) -> Int {
+            guard let i = definition.links.firstIndex(where: { $0.label == label }) else {
+                preconditionFailure("#1278 F-b: the join flow has no link \(label)")
+            }
+            return i
+        }
+        // Every link this table names a place in, checked once.
+        links = Dictionary(uniqueKeysWithValues: ["intake", "takeover", "resolve", "resolvedTakeover", "commit"].map { ($0, index($0)) })
+        inputTurnLinks = [index("resolve"), index("commit")]
+        self.isTickless = isTickless
+    }
+
+    /// Main's answer for `error`, or nil when it isn't the land's end.
+    func answer(_ error: FlowError) -> (any Error)? {
+        let place: FlowPlace?
+        let failed: Bool
+        switch error {
+        case let .landFailed(_, at): place = at; failed = true
+        case let .landClosed(at): place = at; failed = false
+        default: return nil
+        }
+        if let place, place.phase == .pendingInputTurn, inputTurnLinks.contains(place.link) {
+            // The join's input waits in the pending inputs when the land ends. Dropped as the
+            // land closes, main fails the waiter `LandInputRejection.landClosed` on any land
+            // (`dropPendingInputs`, LandKeeper.swift:5858-5866; case 12's ruling). On a failed
+            // land the answer is by cause (case 3's ruling on #1278): tickless `landClosed`,
+            // tick `landShuttingDown`.
+            if !failed || isTickless { return LandInputRejection.landClosed }
+            return JoinError.landShuttingDown
+        }
+        // Everywhere else main tells the join the land shuts down: a takeover wait (J2c's
+        // kick, W5 #943), resolvers in flight (J4, `drainStartClearsWhileOnJoinIsHeld`),
+        // intake, and a begin on a land that already ended (`ensureInitialized`).
+        return JoinError.landShuttingDown
+    }
+}
+
 /// A refusal a link raises that the flow answers as a value (`onFailure` maps it).
 enum KeeperJoinFlowRefusal: Error, Sendable {
     case denied(reason: String?)
