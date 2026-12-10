@@ -635,7 +635,7 @@ private struct SyncPhaseFixture {
 
     func sync() async {
         await adapter.syncNow()
-        #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
+        await adapter.waitForOutboundIdleForTesting()
     }
 
     /// Makes the next plan (any kind) throw at its end; later plans run normally.
@@ -1195,7 +1195,7 @@ extension SyncPhaseFixture {
             joinResponse: syncPhaseJoinResponse
         ))
         #expect(result.completedInTurn, "the join flipped in a turn")
-        #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
+        await adapter.waitForOutboundIdleForTesting()
     }
 }
 

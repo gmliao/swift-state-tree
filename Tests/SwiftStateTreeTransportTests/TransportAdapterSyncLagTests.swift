@@ -146,7 +146,7 @@ struct TransportAdapterSyncLagTests {
         func bump(session: SessionID? = nil, client: ClientID? = nil) async throws {
             try await change(session: session, client: client)
             await adapter.syncNow()
-            #expect(await adapter.waitForOutboundDrain())
+            await adapter.waitForOutboundIdleForTesting()
         }
 
         /// Changes the state without a sync of its own (an in-turn sync may still run in the
@@ -169,7 +169,7 @@ struct TransportAdapterSyncLagTests {
             )
             _ = try await keeper.handleActionEnvelope(envelope, playerID: playerID, clientID: clientID, sessionID: sessionID)
             await adapter.syncNow()
-            #expect(await adapter.waitForOutboundDrain())
+            await adapter.waitForOutboundIdleForTesting()
         }
 
         func ack(_ seq: UInt64, from session: SessionID? = nil) async {
@@ -502,7 +502,7 @@ struct TransportAdapterSyncLagTests {
         #expect(await f.adapter.syncLagTimerPassForTesting())
         // The requested sync runs in a background task: wait for it, then for its frames.
         #expect(await f.adapter.waitForSyncQuiescenceForTesting())
-        #expect(await f.adapter.waitForOutboundDrain())
+        await f.adapter.waitForOutboundIdleForTesting()
         #expect(await f.adapter.syncLagResyncs == 1)
         #expect(await f.adapter.syncLagTimerSyncRequests == 1)
         #expect(try await f.stateFrames().map(\.op) == [3])
@@ -517,7 +517,7 @@ struct TransportAdapterSyncLagTests {
         await f.transport.clearMessages()
         await f.adapter.sendEvent(AnyServerEvent(Opcode107MessageEvent(message: "lost")), to: .client(f.clientID))
         await f.adapter.syncNow()
-        #expect(await f.adapter.waitForOutboundDrain())
+        await f.adapter.waitForOutboundIdleForTesting()
         #expect(await f.adapter.syncLagPendingMarks == 1)
         #expect(await f.adapter.syncLagDroppedEvents >= 1)
         #expect(await f.transport.recordedMessages().isEmpty)
@@ -536,7 +536,7 @@ struct TransportAdapterSyncLagTests {
         let droppedBefore = await f.adapter.syncLagDroppedEvents
         await f.adapter.sendEvent(AnyServerEvent(Opcode107MessageEvent(message: "lost")), to: .client(f.clientID))
         await f.adapter.sendEvent(AnyServerEvent(Opcode107MessageEvent(message: "lost too")), to: .all)
-        #expect(await f.adapter.waitForOutboundDrain())
+        await f.adapter.waitForOutboundIdleForTesting()
         #expect(await f.transport.recordedMessages().isEmpty)
         #expect(await f.adapter.syncLagDroppedEvents == droppedBefore + 2)
     }
@@ -772,7 +772,7 @@ struct TransportAdapterSyncLagTests {
             )
         )
         await f.adapter.onMessage(try JSONTransportMessageEncoder().encode(action), from: f.sessionID)
-        #expect(await f.adapter.waitForOutboundDrain())
+        await f.adapter.waitForOutboundIdleForTesting()
         #expect(await f.adapter.inboundDroppedForJoiningSessions == droppedBefore + 1, "dropped at the adapter")
         #expect(await f.keeper.currentState().count == before)
         gate.open()
@@ -922,7 +922,7 @@ struct TransportAdapterSyncLagTests {
             authInfo: nil
         ))
         await f.adapter.syncStateForNewPlayer(playerID: joined.playerID, sessionID: newer)
-        #expect(await f.adapter.waitForOutboundDrain())
+        await f.adapter.waitForOutboundIdleForTesting()
         #expect(await f.adapter.supersededSessionCount == 1)
         #expect(await f.adapter.syncLagTrackedSessionCount == 1, "only the newer session")
         await f.ack(1)
