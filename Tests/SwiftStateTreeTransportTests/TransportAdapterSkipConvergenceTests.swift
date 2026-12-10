@@ -115,12 +115,15 @@ private func runSkipConvergence(holdWriter: Bool, useSnapshotForSync: Bool) asyn
             // meets it in flight.
             transport.release()
             let first = players[0].session
-            // wall-clock: BlockingTransport (another batch's shared helper) has no frame hook; hang-bounded poll (testHangBound)
-            let delivered = await pollUntil {
-                transport.frames(for: first).contains { $0.range(of: Data("set-in-round-3".utf8)) != nil }
-            }
-            #expect(delivered, "the deferred cycle delivered round 3's banner")
-            await adapter.waitForOutboundIdleForTesting()
+            // The deferred cycle is the keeper's requested sync work behind the writer-drain retry;
+            // writer idle alone can return before it has enqueued. Quiescence waits for that work
+            // and then the writer's drain, and `BlockingTransport` records a frame when its send
+            // starts, so the read below needs no poll.
+            #expect(await adapter.waitForSyncQuiescenceForTesting(timeout: testHangBound), "the deferred cycle did not settle")
+            #expect(
+                transport.frames(for: first).contains { $0.range(of: Data("set-in-round-3".utf8)) != nil },
+                "the deferred cycle delivered round 3's banner"
+            )
         }
         await adapter.syncNow()
         // Outside the held window every cycle's frames leave the writer before the next cycle,
