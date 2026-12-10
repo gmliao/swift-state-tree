@@ -11,7 +11,7 @@ public struct Turn<M: TurnMachine>: ~Copyable {
     /// What the core stamped on this step's input when it admitted it
     /// (`TurnMachine.admissionStamp`, #1266); nil for a step with no admitted input (a mail, a
     /// follow-up, a stale result, an abandonment) and for a machine that stamps none.
-    @usableFromInline package let admission: AdmissionStamp?
+    @usableFromInline package var admission: AdmissionStamp?
 
     @inlinable init(core: TurnCore<M>, input: InputID?, admission: AdmissionStamp? = nil) {
         self.core = core

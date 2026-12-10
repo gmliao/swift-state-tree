@@ -1205,6 +1205,9 @@ extension FlowHost {
         let definitions = Self.flowDefinitions(behavior)
         guard definitions.indices.contains(target.definition),
               let source = definitions[target.definition].generation else { return nil }
+        // The begin's value check first: a value of another type gets no stamp, and its begin
+        // answers the mismatch (a typed source would trap on the cast).
+        if definitions[target.definition].call?.mismatch(target.value, link: 0) != nil { return nil }
         FlowTripwire.userCode("a flow's generation source")
         return source(self, target.value).map { AdmissionStamp(tag: target.definition, value: $0) }
     }
@@ -1334,7 +1337,11 @@ extension FlowHost {
         if let source = declared.generation {
             FlowTripwire.userCode("a flow's generation source")
             let now = source(self, value)
-            if let admitted = turn.admission, admitted.tag == definition, admitted.value != now {
+            // The input's own begin is the step's first begin of the stamped definition: it takes
+            // the stamp, once. A later begin of that definition in the same step reads `now`.
+            let admitted = turn.admission?.tag == definition ? turn.admission : nil
+            if admitted != nil { turn.admission = nil }
+            if let admitted, admitted.value != now {
                 exit(record, id, .framework(FlowError.generationEnded(began: admitted.value, current: now)), &staging, &turn)
                 finishStep(&staging, &turn)
                 return FlowEntryResult(handoffs: staging.handoffs, begun: id)

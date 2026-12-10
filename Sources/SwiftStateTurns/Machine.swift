@@ -64,6 +64,16 @@ public protocol TurnMachine: Sendable {
     /// segment) waits in the deferred queue unread and is stamped when the batch admits it; a
     /// mail and an input a step queues behind a key (`Turn.queue`) aren't admitted at all, so
     /// they carry no stamp, and a begin in their step reads the value then.
+    ///
+    /// Two orders that follow, both "admitted before the bump": a deferred send is stamped when
+    /// the batch admits it, and a mail posted after it still steps first (the mailbox before each
+    /// step), so a bump by that mail is seen as after the admission and ends the begin. A send
+    /// made inside a step is stamped at the batch's admission, then parks behind its key; a
+    /// later bump ends it when it steps.
+    ///
+    /// A flow host's stamp is the input's own begin's: the step's first begin of the stamped
+    /// definition takes it, once, and a later begin of that definition in the step reads the
+    /// source then.
     func admissionStamp(for input: Input, _ behavior: Behavior) -> AdmissionStamp?
     mutating func handle(_ input: Input, _ turn: inout Turn<Self>)
     /// A request closed without its completion. Default: nothing.

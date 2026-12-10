@@ -636,7 +636,9 @@ package struct FlowSet<M: FlowHost>: Sendable {
 /// share index, origin, call type and name, and also for a copy of the set that added its own
 /// flow at that index afterwards.
 package struct FlowStart<M: FlowHost, Origin, Call: FlowValue>: Sendable {
-    let index: Int
+    /// The definition's index: what a host's `flowBeginTarget(for:)` names for an input that
+    /// begins this flow (#1266).
+    package let index: Int
     let name: String
     let owner: FlowSetToken
 }
