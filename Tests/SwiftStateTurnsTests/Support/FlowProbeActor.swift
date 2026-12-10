@@ -204,6 +204,7 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
             }
             let result = await flowRun(seam, call, behavior: behavior)
             if case .failure(let error) = result, error is ProbeNoResult { return nil }
+            if let request = call.ask as? ProbeRequest, request.hostDropsResult { return nil }
             return .result(seam, result)
         case .block(let gate):
             fixture.open("at " + gate)

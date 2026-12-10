@@ -91,7 +91,7 @@ struct MailStepFlowMachine: FlowHost {
     func flowIsDraining(_: Behavior) -> Bool { false }
     func flowCallerFlag(_: InputID, _: Behavior) -> Bool { false }
     func flowFinalCheck(_: Behavior) -> String? { failsCheck ? "mail failure" : nil }
-    mutating func flowReleaseAcquired(_: String, of _: FlowInstanceID) {}
+    mutating func flowReleaseAcquired(_: String, of _: FlowInstanceID, call _: any FlowValue) {}
     mutating func flowAppendInputTurn(_: UInt64) {}
     mutating func flowTakePendingInputTurns() -> [UInt64] { [] }
 }

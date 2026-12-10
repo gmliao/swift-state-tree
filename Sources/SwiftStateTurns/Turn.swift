@@ -8,10 +8,15 @@ public struct Turn<M: TurnMachine>: ~Copyable {
     @usableFromInline unowned(unsafe) let core: TurnCore<M>
     /// The caller of this step's input, when it came through `sendAndWait`.
     public let input: InputID?
+    /// What the core stamped on this step's input when it admitted it
+    /// (`TurnMachine.admissionStamp`, #1266); nil for a step with no admitted input (a mail, a
+    /// follow-up, a stale result, an abandonment) and for a machine that stamps none.
+    @usableFromInline package var admission: AdmissionStamp?
 
-    @inlinable init(core: TurnCore<M>, input: InputID?) {
+    @inlinable init(core: TurnCore<M>, input: InputID?, admission: AdmissionStamp? = nil) {
         self.core = core
         self.input = input
+        self.admission = admission
     }
 
     /// The machine's behavior (`TurnMachine.Behavior`): its handlers and fixed configuration,

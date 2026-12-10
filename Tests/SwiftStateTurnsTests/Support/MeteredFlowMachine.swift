@@ -132,7 +132,7 @@ struct MeteredFlowMachine: FlowHost {
         HostCallMeter.current?.update { $0.checks += 1 }
         return failsCheck ? "first failure" : nil
     }
-    mutating func flowReleaseAcquired(_: String, of _: FlowInstanceID) {}
+    mutating func flowReleaseAcquired(_: String, of _: FlowInstanceID, call _: any FlowValue) {}
     mutating func flowAppendInputTurn(_ sequence: UInt64) { pending.append(sequence) }
     mutating func flowTakePendingInputTurns() -> [UInt64] {
         defer { pending.removeAll() }

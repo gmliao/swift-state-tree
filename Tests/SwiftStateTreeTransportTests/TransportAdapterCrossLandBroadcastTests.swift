@@ -28,9 +28,24 @@ struct CrossLandEvent: ServerEventPayload {
 
 private actor CrossLandConnection: WebSocketConnection {
     private var frames: [Data] = []
-    func send(_ data: Data, kind: WebSocketFrameKind) async throws { frames.append(data) }
+    func send(_ data: Data, kind: WebSocketFrameKind) async throws {
+        frames.append(data)
+        let ready = frameWaiters.filter { data.range(of: Data($0.text.utf8)) != nil }
+        frameWaiters.removeAll { waiter in ready.contains { $0.text == waiter.text } }
+        for waiter in ready { waiter.continuation.resume() }
+    }
     func close() async throws {}
     func recorded() -> [Data] { frames }
+
+    private var frameWaiters: [(text: String, continuation: CheckedContinuation<Void, Never>)] = []
+
+    /// Resumes once a frame containing `text` has arrived. Event-driven: no polling, no sleep.
+    func frameArrival(containing text: String) async {
+        if frames.contains(where: { $0.range(of: Data(text.utf8)) != nil }) { return }
+        await withCheckedContinuation { continuation in
+            frameWaiters.append((text, continuation))
+        }
+    }
 }
 
 private struct CrossLandRoom {
@@ -84,13 +99,22 @@ private func encodingNamed(_ name: String) -> TransportEncodingConfig {
     }
 }
 
-/// Waits until land A's session got `marker`, then a little longer for a leaked copy to land.
-private func settle(_ marker: String, at room: CrossLandRoom) async throws {
-    let deadline = ContinuousClock.now + .seconds(3)
-    while count(marker, in: await room.connection.recorded()) == 0, ContinuousClock.now < deadline {
-        try await Task.sleep(for: .milliseconds(5))
-    }
-    try await Task.sleep(for: .milliseconds(100))
+/// Returns once every frame the two adapters handed to the transport has reached its connection.
+///
+/// The adapters' writers pass frames to the transport asynchronously, so each adapter is awaited
+/// idle first. Then a boundary marker goes straight through the transport to each session. A
+/// session's queue is FIFO: when its marker has arrived, everything queued before it has too, so a
+/// frame that is not there by then is not coming.
+private func awaitBoundary(
+    _ roomA: CrossLandRoom, _ roomB: CrossLandRoom, transport: WebSocketTransport, tag: String
+) async {
+    await roomA.adapter.waitForOutboundIdleForTesting()
+    await roomB.adapter.waitForOutboundIdleForTesting()
+    let boundary = "cross-land-boundary-\(tag)"
+    await transport.send(Data(boundary.utf8), to: .session(roomA.session))
+    await transport.send(Data(boundary.utf8), to: .session(roomB.session))
+    await roomA.connection.frameArrival(containing: boundary)
+    await roomB.connection.frameArrival(containing: boundary)
 }
 
 @Suite("Server events stay inside their land on a shared transport", .timeLimit(.minutes(1)))
@@ -113,7 +137,7 @@ struct TransportAdapterCrossLandBroadcastTests {
         await roomA.adapter.syncNow()
         await roomB.adapter.syncNow()
 
-        try await settle(marker, at: roomA)
+        await awaitBoundary(roomA, roomB, transport: transport, tag: encodingName)
 
         let aFrames = await roomA.connection.recorded()
         let bFrames = await roomB.connection.recorded()
@@ -140,7 +164,7 @@ struct TransportAdapterCrossLandBroadcastTests {
         await roomA.adapter.sendEvent(AnyServerEvent(CrossLandEvent(message: marker)), to: .player(shared))
         await roomA.adapter.syncNow()
         await roomB.adapter.syncNow()
-        try await settle(marker, at: roomA)
+        await awaitBoundary(roomA, roomB, transport: transport, tag: encodingName)
 
         let aFrames = await roomA.connection.recorded()
         let bFrames = await roomB.connection.recorded()

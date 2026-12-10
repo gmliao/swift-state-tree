@@ -67,7 +67,7 @@ struct PlainActMachine: FlowHost {
     func flowIsDraining(_: Behavior) -> Bool { false }
     func flowFinalCheck(_: PlainActBehavior) -> String? { nil }
     func flowCallerFlag(_: InputID, _: PlainActBehavior) -> Bool { false }
-    mutating func flowReleaseAcquired(_: String, of _: FlowInstanceID) {}
+    mutating func flowReleaseAcquired(_: String, of _: FlowInstanceID, call _: any FlowValue) {}
     mutating func flowAppendInputTurn(_: UInt64) {}
     mutating func flowTakePendingInputTurns() -> [UInt64] { [] }
 }

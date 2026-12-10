@@ -21,6 +21,13 @@ struct ProbeRequest: FlowValue {
     /// another type than the link resolves, which only a host's input can carry (the engine's
     /// `FlowError.mismatch` guard).
     var hostAnswers: Bool = false
+    /// With `acts`: a second act after the return hold (#1266: a later stale act after a write).
+    var actsTwice: Bool = false
+    /// The host's `perform` drops `flowRun`'s result and returns no input (#1266, #1207's path).
+    var hostDropsResult: Bool = false
+    /// The worker throws a `FlowError.generationEnded` of its own (another flow's), with no
+    /// refused act (#1266: an ordinary failure).
+    var rethrowsGenerationEnded: Bool = false
 }
 
 
@@ -70,6 +77,15 @@ struct FlowProbeMachine: FlowHost {
     enum Input: Sendable {
         /// A normal call: begins `definition` with `value`, the call's caller as its caller.
         case begin(definition: Int, value: Int)
+        /// `begin` that parks behind `.land` while it is held (#1266: stamped at its admission).
+        case beginHeld(definition: Int, value: Int)
+        /// Holds `.land` with a `.block(gate)` request until the gate opens.
+        case holdLand(String)
+        /// Begins `definition` with `value`, then again with `value + 1` and no caller, in one step
+        /// (#1266: only the first begin takes the input's stamp).
+        case beginTwice(definition: Int, value: Int)
+        /// Begins `definition` with a value of any type (#1266: a wrong call type gets no stamp).
+        case beginAny(definition: Int, value: String)
         /// A begin as a control input: it still steps after `.end` (the core takes control inputs
         /// after `endAll`), so a test can begin a flow on an ended core.
         case beginControl(definition: Int, value: Int)
@@ -137,11 +153,15 @@ struct FlowProbeMachine: FlowHost {
     var pendingLand: [UInt64] = []
     /// The reservation a link's apply takes (`acquires: "reservation"`); every release lowers it.
     var reservations: Int = 0
+    /// The host's generation a fenced flow reads (#1266).
+    var epoch: UInt64 = 0
     /// What the commit links wrote (a join's insert).
     var committed: [Int] = []
     var log: [String] = []
     /// Whether each hold release ran in a step's part 3 (`FlowTripwire.isCommitting`, #1239).
     var releasesInPartThree: [Bool] = []
+    /// The begin value each release forward received (#1266), as text.
+    var releaseCalls: [String] = []
     /// Each abandonment the host stepped, and whether the flow engine took it ("flow") or left it
     /// to the host ("host").
     var abandonments: [String] = []
@@ -151,6 +171,7 @@ struct FlowProbeMachine: FlowHost {
     func inputPolicy(for input: Input) -> InputPolicy<ProbeKey> {
         switch input {
         case .begin, .call: return .normal(waitsFor: nil, belongsTo: nil)
+        case .beginHeld: return .normal(waitsFor: .land, belongsTo: nil)
         default: return .control
         }
     }
@@ -162,6 +183,17 @@ struct FlowProbeMachine: FlowHost {
             turn.behavior.board.event("begun")
         case .beginControl(let definition, let value):
             flowBegin(definition, caller: turn.input, value: value, &turn)
+        case .beginHeld(let definition, let value):
+            flowBegin(definition, caller: turn.input, value: value, &turn)
+            turn.behavior.board.event("begun held")
+        case .beginTwice(let definition, let value):
+            flowBegin(definition, caller: turn.input, value: value, &turn)
+            flowBegin(definition, caller: nil, value: value + 1, &turn)
+        case .beginAny(let definition, let value):
+            flowBegin(definition, caller: turn.input, value: value, &turn)
+        case .holdLand(let gate):
+            turn.start(.land)
+            turn.request(.block(gate), for: .land, holding: .untilRequestCloses(.land, deadline: .seconds(1000)))
         case .beginCancelled(let value):
             guard let caller = turn.input else { return }
             turn.behavior.board.cancel(caller)
@@ -263,6 +295,21 @@ struct FlowProbeMachine: FlowHost {
         }
     }
 
+    /// #1266: the begin inputs name their definition, so the core stamps them at admission.
+    func flowBeginTarget(for input: Input) -> (definition: Int, value: any FlowValue)? {
+        switch input {
+        case .begin(let definition, let value), .beginHeld(let definition, let value),
+             .beginControl(let definition, let value), .trigger(let definition, let value),
+             .beginTwice(let definition, let value):
+            (definition, value)
+        case .beginAny(let definition, let value): (definition, value)
+        case .beginCancelled(let value): (0, value)
+        case .call(let start, let value): (start.index, value)
+        case .fire(let start, let value): (start.index, value)
+        default: nil
+        }
+    }
+
     static func flowDefinitions(_ behavior: ProbeBehavior) -> [FlowDefinition<FlowProbeMachine>] {
         HostCallMeter.current?.update { $0.definitions += 1 }
         return behavior.definitions
@@ -281,8 +328,9 @@ struct FlowProbeMachine: FlowHost {
         return behavior.board.isCancelled(caller)
     }
     func flowFinalCheck(_ behavior: ProbeBehavior) -> String? { behavior.board.landFailure }
-    mutating func flowReleaseAcquired(_ hold: String, of instance: FlowInstanceID) {
+    mutating func flowReleaseAcquired(_ hold: String, of instance: FlowInstanceID, call: any FlowValue) {
         reservations -= 1
+        releaseCalls.append("\(instance) \(call)")
         log.append("release \(hold) \(instance)")
         releasesInPartThree.append(FlowTripwire.isCommitting)
     }
