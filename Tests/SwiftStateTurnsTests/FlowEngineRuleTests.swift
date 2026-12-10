@@ -2297,9 +2297,9 @@ extension FlowEngineRuleTests {
 
     /// "first" with its commit at `insert` (link 2): `join` (link 3) runs past the commit, its
     /// worker gated on "g<value>".
-    private func committedBeforeJoin() -> FlowDefinition<FlowProbeMachine> {
+    private func committedBeforeJoin(acts: Bool = false) -> FlowDefinition<FlowProbeMachine> {
         let e = ProbeExits()
-        return FlowDefinition(name: "first", links: [intake(), takeover(), insert, join()], commitLink: 2, kind: .flow,
+        return FlowDefinition(name: "first", links: [intake(), takeover(), insert, join(acts: acts)], commitLink: 2, kind: .flow,
                               onDrain: e.onDrain, onSuperseded: e.onSuperseded, onCancelled: e.onCancelled, onFailure: e.onFailure)
     }
 
@@ -2312,9 +2312,9 @@ extension FlowEngineRuleTests {
         return kept.ids
     }
 
-    @Test("#1295 C1: skippingCommitted keeps a pick past its commit (its acquire too), returns it, and it finishes")
+    @Test("#1295 C1: skippingCommitted keeps a pick past its commit (its acquire too), returns it, and its act still lands")
     func flowEndSkipsAPastCommitPick() async throws {
-        let actor = FlowProbeActor([committedBeforeJoin()])
+        let actor = FlowProbeActor([committedBeforeJoin(acts: true)])
         let first = call(actor, 1)
         try #require(await actor.fixture.reach("barrier wait #1"))
         await actor.send(.release("leave"))
@@ -2324,6 +2324,10 @@ extension FlowEngineRuleTests {
         #expect(await actor.reservations == 1, "the past-commit pick lost its acquire")
         #expect(await actor.flows.records[id] != nil, "the past-commit pick was ended")
         actor.fixture.open("g1")
+        // The kept worker isn't fenced: its act, after the end step, lands and its body runs.
+        try #require(await actor.fixture.reach("acted 1"))
+        #expect(await actor.acts == [true], "the kept pick's act was fenced after the end step")
+        #expect(actor.fixture.isOpen("act body f1"), "the kept pick's act answered true but ran no body")
         #expect(await answer(first) == "success 1")
         #expect(await actor.reservations == 0)
         await actor.send(.end)

@@ -199,8 +199,12 @@ package enum MembershipItemRefused: Error, Equatable {
     /// The teardown ended the item's epoch: at its begin (the admission's stamp), before its
     /// commit (the sweep), or between its commit and its body's act (the body's own compare).
     case epochEnded
-    /// The item's flow ended before its body started (the teardown's walk, the adapter's end).
+    /// The item's flow ended before its body started (the teardown's walk, the adapter's end,
+    /// a router join's expiry, #1295).
     case ended
+    /// #1295: a direct join start's `joinDeadline` passed while it waited for its lanes; its exit
+    /// left them, and it did nothing.
+    case deadlinePassed
 }
 
 extension AdapterMachine {
@@ -213,9 +217,10 @@ extension AdapterMachine {
         var item = intent
         nextMembershipItemID += 1
         item.id = nextMembershipItemID
-        // #1291: a registration's deadline becomes an absolute instant once, here; its gate
-        // waits until it at every park. One clock read, only for an item with a budget.
-        if item.register, let budget = item.waitBudgetNanoseconds {
+        // #1291, #1295: a registration's deadline, or a direct join start's `joinDeadline`,
+        // becomes an absolute instant once, here; its gate waits until it at every park. One
+        // clock read, only for an item with a budget (a router join's start has none).
+        if item.register || item.joinStart, let budget = item.waitBudgetNanoseconds {
             // Saturating (`TurnInstant + Duration`): a far-future deadline stays in the future.
             item.waitUntilNanoseconds = (turn.now + .nanoseconds(max(0, budget))).nanoseconds
         }
@@ -230,6 +235,17 @@ extension AdapterMachine {
     /// included), and its caller is refused. Only join starts are fenced (the flow's
     /// `.generation` reads nil for every other kind: the cleanup a teardown still needs,
     /// disconnects and join ends, goes on), and a start past its commit is its body's to refuse.
+    /// #1295: ends the join start whose item has `key`, if it is still before its commit. A
+    /// start past its commit (granted and resumed) is kept and counted: its body's `isEnded`
+    /// check refuses it before any keeper call.
+    mutating func endQueuedJoinStart(itemKey key: UInt64, _ turn: inout Turn<AdapterMachine>) {
+        let picked = Set(membershipInstances.filter { $0.value.joinStart && $0.value.key == key }.keys)
+        guard !picked.isEmpty else { return }
+        let kept = flowEnd(where: { id, _ in picked.contains(id) }, skippingCommitted: true, &turn)
+        joinStartEndsKeptAfterCommit += kept.count
+        joinStartsEndedByExpiry += picked.count - kept.count
+    }
+
     mutating func endMembershipEpoch(_ turn: inout Turn<AdapterMachine>) {
         membershipEpoch += 1
         flowEndStale(&turn)

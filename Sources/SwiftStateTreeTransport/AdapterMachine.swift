@@ -50,6 +50,11 @@ package struct AdapterMachine: FlowHost {
         /// The teardown's epoch end (G1): the epoch moves, and every join start that hasn't
         /// started its body ends.
         case membershipTeardown
+        /// A router join's budget expired with its start not yet started (#1295): the start whose
+        /// item has `itemKey` ends if it is still before its commit (it leaves its queues, and its
+        /// caller is refused); one past its commit is kept, and `startJoinQueued`'s `isEnded`
+        /// check refuses it.
+        case endQueuedJoinStart(itemKey: UInt64)
         /// Tests: answers once no flow is live (`.backgroundIdle`).
         case awaitIdle
         /// Tests: answers once no lag sync of `epoch` is live (`.lagSyncRetired`).
@@ -208,6 +213,10 @@ package struct AdapterMachine: FlowHost {
 
     /// The last membership item ID the machine assigned (#1266 intake).
     package var nextMembershipItemID: UInt64 = 0
+    /// #1295: join starts a budget's expiry ended before their commit, and those it found past
+    /// their commit and kept (their body's `isEnded` check refuses them).
+    package var joinStartsEndedByExpiry: Int = 0
+    package var joinStartEndsKeptAfterCommit: Int = 0
 
     /// #1266: a membership, disconnect or registration input names the definition it begins, so the core
     /// stamps it at admission. The same choice as `beginMembership`'s
@@ -276,6 +285,8 @@ package struct AdapterMachine: FlowHost {
             beginMembership(item, &turn)
         case .membershipTeardown:
             endMembershipEpoch(&turn)
+        case .endQueuedJoinStart(let key):
+            endQueuedJoinStart(itemKey: key, &turn)
         case .awaitIdle:
             park(on: .backgroundIdle, &turn)
         case .awaitLagSyncRetired(let epoch):

@@ -153,6 +153,13 @@ final class JoinAttemptEnd: @unchecked Sendable {
 
     func markEnded() { lock.withLock { ended = true } }
 
+    /// The registry key of the attempt's membership item (#1295), set once by `enqueueMembership`
+    /// in the segment that submits the item's begin: the budget's expiry ends that item, and no
+    /// other start queued under the same session ID.
+    private var itemKey: UInt64?
+    var membershipItemKey: UInt64? { lock.withLock { itemKey } }
+    func recordMembershipItemKey(_ key: UInt64) { lock.withLock { if itemKey == nil { itemKey = key } } }
+
     /// The admission was undone because its connection was closed by the server (a final frame,
     /// the land's failure, a lag close, the writer's ceiling) with no failure to report
     /// (#1097, I1): that close was the join's answer. The router reads it when the admission
