@@ -132,15 +132,11 @@ private actor AttemptConnection: WebSocketConnection {
     }
 }
 
+/// Polls router and adapter bookkeeping that no event reports (an end of a leave on the keeper,
+/// the adapter's cleanup after a stale attempt); bounded by `testHangBound`.
 private func attemptPoll(_ condition: () async -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .seconds(5)
-    while ContinuousClock.now < deadline {
-        if await condition() { return true }
-        try? await safeTaskSleep(for: .milliseconds(5))
-        // A cancelled task's sleep throws at once: stop, or the loop spins until its bound.
-        if Task.isCancelled { break }
-    }
-    return await condition()
+    // wall-clock: the keeper's leave and the adapter's cleanup of a stale attempt run on queues of their own and report no event; a poll bounded by the hang bound, which a passing run leaves at once
+    await pollUntil(condition)
 }
 
 /// A router, its transport and one land.
@@ -278,12 +274,12 @@ struct LandRouterJoinAttemptTests {
         #expect(await h.router.isJoining(session))
 
         await h.router.onMessage(try h.joinFrame("join-2", player: "p2"), from: session)
-        #expect(await attemptPoll { await connection.errorCodes == [ErrorCode.joinInProgress.rawValue] })
+        #expect(await connection.waitForErrorCodes([ErrorCode.joinInProgress.rawValue]))
 
         gate.open()
         await first.value
-        #expect(await attemptPoll { await connection.joinResponses == 1 })
-        #expect(await attemptPoll { await h.players == ["p1"] }, "one keeper join, the first's")
+        #expect(await connection.waitForJoinResponse())
+        #expect(await h.players == ["p1"], "one keeper join, the first's")
         #expect(await h.router.getBoundLandID(for: session) == h.container.landID)
     }
 
@@ -300,11 +296,11 @@ struct LandRouterJoinAttemptTests {
             requestID: "a-1", action: ActionEnvelope(typeIdentifier: "Anything", payload: AnyCodable([String: Int]()))
         ))
         await h.router.onMessage(action, from: session)
-        #expect(await attemptPoll { await connection.errorCodes == [ErrorCode.joinSessionNotConnected.rawValue] },
+        #expect(await connection.waitForErrorCodes([ErrorCode.joinSessionNotConnected.rawValue]),
                 "decoded as a handshake frame and answered in JSON, straight to the transport")
         gate.open()
         await join.value
-        #expect(await attemptPoll { await connection.joinResponses == 1 })
+        #expect(await connection.waitForJoinResponse())
     }
 
     @Test("A first join that fails ends only its own attempt; a later join succeeds")
@@ -318,13 +314,13 @@ struct LandRouterJoinAttemptTests {
         await h.router.onMessage(try h.joinFrame("join-2", player: "p2"), from: session)
         gate.open()
         await first.value
-        #expect(await attemptPoll { await connection.errorCodes == [ErrorCode.joinInProgress.rawValue, ErrorCode.joinDenied.rawValue] })
+        #expect(await connection.waitForErrorCodes([ErrorCode.joinInProgress.rawValue, ErrorCode.joinDenied.rawValue]))
         #expect(await h.router.getBoundLandID(for: session) == nil)
         #expect(!(await h.router.isJoining(session)))
 
         await h.router.onMessage(try h.joinFrame("join-3", player: "p3"), from: session)
-        #expect(await attemptPoll { await connection.joinResponses == 1 })
-        #expect(await attemptPoll { await h.players == ["p3"] })
+        #expect(await connection.waitForJoinResponse())
+        #expect(await h.players == ["p3"])
     }
 
     @Test("A disconnect during the land lookup: no binding, no phase, no player, nothing sent")
@@ -394,7 +390,8 @@ struct LandRouterJoinAttemptTests {
         let new = SessionID("s-new-before-admit")
         let newConnection = await h.connect(new)
         await h.router.onMessage(try h.joinFrame("join-new", player: "p1"), from: new)
-        #expect(await attemptPoll { await h.adapter.isJoined(sessionID: new) })
+        #expect(await newConnection.waitForJoinResponse())
+        #expect(await h.adapter.isJoined(sessionID: new))
 
         gate.open()
         await oldJoin.value
@@ -424,7 +421,7 @@ struct LandRouterJoinAttemptTests {
         admitGate.open()
         await join.value
         #expect(await h.adapter.staleJoinAttemptsRefused == 1, "refused in the membership queue's order")
-        #expect(await attemptPoll { await h.keeper.playerCount() == 0 }, "no ghost player")
+        #expect(await h.keeper.playerCount() == 0, "no ghost player: refused before the keeper's join")
         #expect(await attemptPoll {
             let joined = await h.adapter.isJoined(sessionID: session)
             let joining = await h.adapter.isJoining(session)
@@ -514,13 +511,13 @@ struct LandRouterJoinAttemptTests {
         let new = SessionID("s-new")
         let newConnection = await h.connect(new)
         await h.router.onMessage(try h.joinFrame("join-new", player: "p1"), from: new)
-        #expect(await attemptPoll { await newConnection.joinResponses == 1 })
+        #expect(await newConnection.waitForJoinResponse())
         #expect(await newConnection.errorCodes.isEmpty, "not JOIN_IN_PROGRESS")
 
         gate.open()
         await oldJoin.value
         #expect(await h.router.getBoundLandID(for: new) == h.container.landID, "the new binding survives")
-        #expect(await attemptPoll { await h.adapter.isJoined(sessionID: new) })
+        #expect(await h.adapter.isJoined(sessionID: new))
         #expect(await h.players == ["p1"])
         #expect(!(await h.router.hasHandshakePhase(old)))
         // In-turn, the router sends neither for the new join; the old attempt adds none.
@@ -546,7 +543,8 @@ struct LandRouterJoinAttemptTests {
         let new = SessionID("s-new-entry")
         let newConnection = await h.connect(new)
         await h.router.onMessage(try h.joinFrame("join-new", player: "p1"), from: new)
-        #expect(await attemptPoll { await h.adapter.isJoined(sessionID: new) })
+        #expect(await newConnection.waitForJoinResponse())
+        #expect(await h.adapter.isJoined(sessionID: new))
 
         admitGate.open()
         await oldJoin.value
@@ -573,7 +571,8 @@ struct LandRouterJoinAttemptTests {
         let second = SessionID("s-second-live")
         let secondConnection = await h.connect(second)
         await h.router.onMessage(try h.joinFrame("join-second", player: "p1"), from: second)
-        #expect(await attemptPoll { await h.adapter.isJoined(sessionID: second) })
+        #expect(await secondConnection.waitForJoinResponse())
+        #expect(await h.adapter.isJoined(sessionID: second))
 
         admitGate.open()
         await firstJoin.value
@@ -581,7 +580,7 @@ struct LandRouterJoinAttemptTests {
         #expect(await h.adapter.isJoined(sessionID: second), "newest wins: the older attempt doesn't supersede it")
         await h.transport.awaitPendingClose(for: second, adapter: h.adapter) { _ = await secondConnection.waitUntilClosed() }
         #expect(!(await secondConnection.closed))
-        #expect(await attemptPoll { await firstConnection.errorCodes == [ErrorCode.joinDenied.rawValue] })
+        #expect(await firstConnection.waitForErrorCodes([ErrorCode.joinDenied.rawValue]))
         #expect(await h.router.getBoundLandID(for: first) == nil)
         #expect(await h.keeper.playerCount() == 1)
     }
