@@ -120,7 +120,7 @@ struct MeteredFlowMachine: FlowHost {
     static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input { .resume(instance) }
     static func flowEffect(_ seam: FlowSeam, _: FlowCall) -> Effect { seam }
     static func flowReply(_ value: any FlowValue) -> Int { value as! Int }
-    func flowIsDraining() -> Bool {
+    func flowIsDraining(_: Behavior) -> Bool {
         HostCallMeter.current?.update { $0.drains += 1 }
         return false
     }

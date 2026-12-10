@@ -393,7 +393,7 @@ package struct FlowDefinition<M: FlowHost>: Sendable {
     /// which may be begun either way).
     package let hasCaller: Bool?
     /// Whether a begin on a draining land is refused before link 0, with `onDrain` (#1208, read
-    /// at `flowBegin` with `flowIsDraining()`, after a halted or ended land and the type and
+    /// at `flowBegin` with `flowIsDraining(_:)`, after a halted or ended land and the type and
     /// origin checks, and before a caller's cancel).
     /// - nil, the default: a flow begun with no caller is refused (a trigger, or a handler begun
     ///   with no caller: begun from a host's step that passes no intake check). The engine never
@@ -865,8 +865,10 @@ package protocol FlowHost: TurnMachine where BarrierPayload == FlowWait<HostWait
     /// `flowRun(_:_:behavior:)` and returns the result as the host's input for `flowResult`.
     static func flowEffect(_ seam: FlowSeam, _ call: FlowCall) -> Effect
     static func flowReply(_ value: any FlowValue) -> Reply
-    /// The drain predicate (seam check 2).
-    func flowIsDraining() -> Bool
+    /// The drain predicate (seam check 2). It takes the behavior, as `flowCallerFlag` and
+    /// `flowFinalCheck` do: a host's drain state may live outside its plain-data model (the
+    /// keeper's shared drain flag).
+    func flowIsDraining(_ behavior: Behavior) -> Bool
     /// An `.ignoresCancel` caller's set-once flag, written outside the core.
     func flowCallerFlag(_ caller: InputID, _ behavior: Behavior) -> Bool
     /// The final fail-stop check (§4.8, part 2): the land's failure, if it failed.
@@ -1088,7 +1090,7 @@ extension FlowHost {
         // cancel, in §4.2's order, after a halted or ended land (above). The drain is read for a
         // flow that refuses during one (#1208): by default a trigger, which no host intake
         // check saw; a caller's flow is the host's intake check's to refuse, as before.
-        if declared.refusesDuringDrain ?? (caller == nil), flowIsDraining(), !mutant(.beginIgnoresDrain) {
+        if declared.refusesDuringDrain ?? (caller == nil), flowIsDraining(turn.behavior), !mutant(.beginIgnoresDrain) {
             exit(record, id, .drain, &staging, &turn)
             finishStep(&staging, &turn)
             return
@@ -1240,7 +1242,7 @@ extension FlowHost {
         if rule(.deadlinesBeforeCheck), others.contains(where: { flows.records[$0]?.waitDeadline != nil }) { _ = turn.now }
         let kind: FlowExitKind
         if rule(.wakeThroughSeam), mutant(.wakeSkipsSuperseded) {
-            kind = flowIsDraining() ? .drain : .cancelled
+            kind = flowIsDraining(turn.behavior) ? .drain : .cancelled
         } else if rule(.wakeThroughSeam) {
             kind = seamExit(record, id, .wake, failure: nil, &turn) ?? .cancelled
         } else {
@@ -1628,7 +1630,7 @@ extension FlowHost {
 
     func seamChecks(_ record: FlowRecord<Self>, _ id: FlowInstanceID, failure: (any Error)?,
                     order: FlowResultOrder, readsCancel: Bool, _ turn: inout Turn<Self>) -> FlowExitKind? {
-        if flowIsDraining() { return .drain }
+        if flowIsDraining(turn.behavior) { return .drain }
         if let scope = record.scope, flows.latest[scope] != id { return .superseded }
         switch order {
         case .cancelFirst:
