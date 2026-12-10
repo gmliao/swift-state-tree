@@ -391,6 +391,35 @@ struct KeeperJoinFlowTests {
         #expect(seen[.drive] == "\(main); OnJoin [\"join:p1:c1\"]", "\(seen)")
     }
 
+    /// Case 4 (plan §7.5): a failure posted right after the batch end's mailbox read (the
+    /// `flow-reply` probe runs after `answerFlowHandoffs` reads it, before the send). The join
+    /// succeeds, answered once, and the failure is applied at the next boundary: the next join's
+    /// step ends the land, and that join isn't inserted. `.flow` only: `.drive` has no flow reply.
+    @Test("4: a failure posted after the batch end's mailbox read: the join succeeds once; the next step applies the failure (.flow)", arguments: [KeeperJoinPath.flow])
+    func postAfterBatchEndReadAppliesAtNextBoundary(_ path: KeeperJoinPath) async throws {
+        let (keeper, _) = makeJoinFlowKeeper(path)
+        let replies = NSLock()
+        nonisolated(unsafe) var replyCount = 0
+        await keeper.setInTurnProbeForTesting { [weak keeper] probe in
+            guard probe.hasPrefix("flow-reply ") else { return }
+            let first = replies.withLock { replyCount += 1; return replyCount == 1 }
+            if first {
+                keeper?.notePendingFailure(LandFailure(kind: .syncPlan, detail: "join-flow case 4", position: LandFailurePosition(stage: .syncPhase)))
+            }
+        }
+        #expect(await join(keeper, "p1", client: "c1") == .allowed("p1"))
+        #expect(replies.withLock { replyCount } == 1, "J1 is answered once")
+        #expect(await keeper.currentState().log == ["join:p1:c1"])
+        #expect(keeper.pendingFailureForTesting?.detail == "join-flow case 4", "the post is in the mailbox, not applied yet")
+        let second = await join(keeper, "p2", client: "c2")
+        #expect(second != .allowed("p2"), "the next step applies the failure first: \(second)")
+        // A transport that notes a failure also submits it (`notePendingFailure`'s contract); the
+        // submit's turn ends the land. J2's step settled on the noted failure without ending it.
+        if let noted = keeper.pendingFailureForTesting { await keeper.submitLandFailure(noted) }
+        #expect(await keeper.waitForFailureForTesting(), "the land failed; J2 \(second)")
+        #expect(await keeper.joinFlowRowCountForCase() == 0)
+    }
+
     /// Case 5 (plan §7.5): a re-entering admission on both paths. The join is refused, OnJoin
     /// doesn't run, and the finalizer sees no OnJoin write.
     @Test("5: a re-entering admission: OnJoin doesn't run, and the finalizer sees no OnJoin write, on both paths", arguments: paths)
