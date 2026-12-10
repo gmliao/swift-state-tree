@@ -53,6 +53,13 @@ struct KeeperModel: FlowHost {
     /// it. A join of the player meanwhile waits for it (J2b's `.awaitLeave`), so the join's
     /// resolvers start only after that OnLeave's write.
     var leavesInFlight: [PlayerID: Epoch] = [:]
+    /// The join flow's attempts in flight (#954 5b-2b), by the attempt number its begin took
+    /// (`joinAttemptNumbers`): each one's requested player and D55 reservation.
+    var joinAttempts: [UInt64: KeeperJoinAttempt] = [:]
+    var joinAttemptNumbers: UInt64 = 0
+    /// D55 (#1190): per player, the join flow's issued reservations and their high mark, which
+    /// outlives an ended attempt (the maintainer's refinement, plan §7.5 case 7c).
+    var joinIssues: GenerationTable<KeeperJoinPlayerKey> = GenerationTable<KeeperJoinPlayerKey>()
 
     // Queues, jobs and results.
     var pendingItems: [KeeperPendingItem] = []
@@ -326,6 +333,11 @@ struct KeeperBehavior: Sendable {
     /// shared drain flag and failure mailbox, and the flow callers' flags. A third stated
     /// exception to the behavior's advice, set with `sideStore`.
     var flowReads: KeeperFlowReads? = nil
+    /// Which path a live keeper's join takes (#954 5b): `.drive` until 5c, `.flow` when
+    /// `KEEPER_JOIN_PATH=flow` or a test asks for it.
+    var joinPath: KeeperJoinPath = .drive
+    /// The join flow's index in `flowDefinitions`, on a `.flow` keeper.
+    var joinFlowIndex: Int?
 }
 
 /// What the behavior's fixed fields decide (#700 K1b-5 move, step 1): the reads a turn body made

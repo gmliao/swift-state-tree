@@ -26,7 +26,7 @@ private let flowLinkLintRepositoryRoot = URL(fileURLWithPath: #filePath)
 
 enum FlowLinkCallOutLint {
     /// The calls a link body must not make (rule 6).
-    static let refused: Set<String> = ["callOut", "flush"]
+    static let refused: Set<String> = ["callOut", "callOutReporting", "flush"]
     static let linkFactories: Set<String> = ["FlowDecision", "apply", "validate", "prepare", "gate"]
     static let bodyLabels: Set<String> = ["validate", "apply", "prepare", "body"]
 

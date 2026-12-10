@@ -1053,6 +1053,13 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             var coreBehavior = behavior
             coreBehavior.sideStore = store
             coreBehavior.flowReads = KeeperFlowReads(drainFlag: drainFlag, transportFailure: pendingTransportFailure)
+            coreBehavior.joinPath = KeeperJoinPath.current
+            if coreBehavior.joinPath == .flow {
+                // Built from the behavior with its store and reads set (plan rev 0.5.8): the link
+                // bodies capture this copy.
+                coreBehavior.joinFlowIndex = coreBehavior.flowDefinitions.count
+                coreBehavior.flowDefinitions.append(KeeperModel.joinFlowDefinition(coreBehavior))
+            }
             let liveTurns = LiveLandTurns(owned: model, behavior: coreBehavior, store: store, executorHost: executorHost)
             coreReference.core = liveTurns
             self.liveTurns = liveTurns
@@ -6323,7 +6330,7 @@ extension KeeperModel {
     /// Applies a lifecycle input: recorded, then its handler. It can't fail: OnJoin and OnLeave
     /// don't throw (#586), and a replayed OnInitialize whose `validate` throws writes nothing and
     /// is noted for the initialize check (#593).
-    fileprivate mutating func applyLifecycleItem(_ behavior: KeeperBehavior, _ side: inout KeeperTurnSide, _ lifecycleItem: PendingLifecycleItem, executingTickId: Int64, into applied: inout KeeperAppliedInputs) {
+    mutating func applyLifecycleItem(_ behavior: KeeperBehavior, _ side: inout KeeperTurnSide, _ lifecycleItem: PendingLifecycleItem, executingTickId: Int64, into applied: inout KeeperAppliedInputs) {
         // A leave's input ends its window in the segment that applies or skips it (#1097 step 6,
         // §4.7.1): the joins waiting for it resume after this segment, so after its write. One
         // leave is in flight per player, so the open marker is this item's.
@@ -6697,6 +6704,8 @@ extension KeeperModel {
         var flowHandoffs: [FlowHandoff] = []
         // A flow item whose step settled ends the batch there (#954 plan §7.5, MF2).
         var flowSettled = false
+        // A join's drain found the land failing (#954 5b-2b): the batch ends at its item.
+        var joinDrainRefused = false
         for (index, item) in items.enumerated() {
             if case let .landFailure(failureItem) = item {
                 consumed = index + 1
@@ -6715,9 +6724,18 @@ extension KeeperModel {
                 switch disposition {
                 case .committed(let handoffs):
                     outputs.append(frame.outputs)
-                    flowHandoffs += handoffs
                     outcomes[item.sequence] = .success(.none)
-                    continue
+                    // The join's drain, per handoff, in this step (plan §7.5 item 4).
+                    for handoff in handoffs {
+                        switch joinFlowDrain(behavior, &side, handoff, executingTickId: executingTickId, applied: &applied, joinResults: &joinResults) {
+                        case let .answer(answered): flowHandoffs.append(answered)
+                        case let .refused(answered):
+                            flowHandoffs.append(answered)
+                            joinDrainRefused = true
+                        }
+                    }
+                    guard joinDrainRefused else { continue }
+                    consumed = index + 1
                 case .settled:
                     // The final check saw the land's failure, so the rest of the batch would be
                     // refused: it ends here, and the failure is applied after the loop.
@@ -6768,6 +6786,16 @@ extension KeeperModel {
         // a failure item or a shutdown, never both: each ends it.)
         if let appliedFailure {
             failLand(behavior, &side, &outputs, side.sharedTransportFailure.failure ?? appliedFailure, endsInputs: true, appliedInputs: !applied.appliedOrder.isEmpty)
+        } else if joinDrainRefused {
+            // The admission re-entered (the sentinel posted it) or the mailbox holds a failure:
+            // applied after the prefix, as the settle's (plan §7.5 item 5).
+            if side.failure == nil {
+                if let cause = side.sharedTransportFailure.failure {
+                    failLand(behavior, &side, &outputs, cause, endsInputs: true, appliedInputs: !applied.appliedOrder.isEmpty)
+                } else {
+                    _ = applyReentryFailure(behavior, &side, &outputs, endsInputs: true, appliedInputs: !applied.appliedOrder.isEmpty)
+                }
+            }
         } else if flowSettled {
             // The settle's cause is the land's first typed failure: the final check reads the
             // drain flag, then the mailbox, both set-once (the engine records a failure only

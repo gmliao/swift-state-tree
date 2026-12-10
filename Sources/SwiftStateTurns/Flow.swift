@@ -582,6 +582,13 @@ extension FlowDefinition {
 package struct FlowHandoff: Sendable {
     package let caller: InputID
     package let reply: FlowExit<any FlowValue>
+
+    /// A host that answers on the commit's behalf after its drain (the keeper's join, #954
+    /// 5b-2b) builds the handoff it sends.
+    package init(caller: InputID, reply: FlowExit<any FlowValue>) {
+        self.caller = caller
+        self.reply = reply
+    }
 }
 
 /// What a frame-taking entry returns to its host: the replies its commit handed over.

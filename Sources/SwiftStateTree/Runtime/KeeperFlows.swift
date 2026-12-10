@@ -106,10 +106,14 @@ extension KeeperModel {
         return (reads.drainFlag.failure ?? reads.transportFailure.failure).map { "\($0)" }
     }
 
-    /// No keeper flow holds anything yet: the join's reservation is released here once 5b's
-    /// flow takes one.
-    mutating func flowReleaseAcquired(_ hold: String, of instance: FlowInstanceID, call _: any FlowValue) {
-        preconditionFailure("#954: no keeper flow acquires a hold yet (\(hold), \(instance))")
+    /// The join flow's reservation (#954 5b-2b), released on every exit of its instance: the
+    /// attempt's record, its D55 reservation (withdrawn unless issued) and its place. Its row in
+    /// `KeeperFlowReads` goes at the step's end (`pruneJoinRows`), which has the behavior.
+    mutating func flowReleaseAcquired(_ hold: String, of instance: FlowInstanceID, call: any FlowValue) {
+        guard hold == "reservation", let call = call as? KeeperJoinFlowCall else {
+            preconditionFailure("#954: a keeper flow released \(hold) of \(instance) with a \(type(of: call)) call")
+        }
+        joinAttemptEnd(call.attempt)
     }
 
     /// The input turn takes a keeper sequence here and waits in `pendingItems` in the land's
@@ -196,5 +200,12 @@ final class KeeperFlowReads: @unchecked Sendable {
 
     func callerFlag(_ caller: InputID) -> Bool {
         lock.withLock { callerFlags[caller] }?() ?? false
+    }
+
+    /// The join flow's rows (#954 5b-2b): the calls' non-plain parts, by caller.
+    private var joinRows: [InputID: KeeperJoinCallRow] = [:]
+
+    func withJoinRows<T>(_ body: (inout [InputID: KeeperJoinCallRow]) -> T) -> T {
+        lock.withLock { body(&joinRows) }
     }
 }
