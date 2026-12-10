@@ -106,8 +106,9 @@ package struct RegisterPlan: FlowValue, Equatable {
     }
 }
 
-/// What a membership item's commit link hands its body: the rendezvous key and the epoch the
-/// item began under (equal to the model's at the commit, which the engine compared up to it).
+/// What a membership item's commit link hands its body: the rendezvous key and the model's epoch
+/// at the commit. For a join start it is the epoch the start began under (the engine compared it
+/// up to the commit); other kinds carry it unused.
 @PlainData
 package struct MembershipGrant: FlowValue, Equatable {
     package var key: UInt64?
@@ -270,7 +271,6 @@ extension AdapterMachine {
     mutating func releaseMembershipLane(_ hold: String, of item: MembershipItem) {
         switch hold {
         case MembershipHolds.session:
-            membershipRunning.remove(item.id)
             guard var lane = sessionLanes[item.session] else { return }
             if lane.owner == item.id {
                 lane.owner = nil

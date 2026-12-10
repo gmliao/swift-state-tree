@@ -219,12 +219,12 @@ extension AdapterFlowBehavior {
     ///   when it ended, so both lanes stay held across the body.
     static func membershipItem(items: MembershipItems, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
         laneLinks(AdapterMachine.flow(AdapterFlows.membership, call: MembershipItem.self), holds: holds)
-            // The commit hands the body the epoch the item began under: the engine compared it up
-            // to here, so it is the model's now. Past the commit the engine compares no more, so
-            // the body compares it itself in the segment of its act (`enqueueMembership`).
+            // The commit hands the body the model's epoch. For a join start (the one kind with a
+            // `.generation`) it is the epoch the start began under: the engine compared it up to
+            // here. Past the commit the engine compares no more, so the body compares it itself
+            // in the segment of its act (`enqueueMembership`). Other kinds carry it unused.
             .validate("run", yields: MembershipGrant.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { model, gated, _ in
-                model.membershipRunning.insert(gated.value.id)
-                return MembershipGrant(key: gated.value.key, epoch: model.membershipEpoch)
+                MembershipGrant(key: gated.value.key, epoch: model.membershipEpoch)
             }
             .prepare("body", resolving: Bool.self, yields: Bool.self) { _, grant in grant } run: { grant, _ in
                 await items.run(grant.key, epoch: grant.epoch)

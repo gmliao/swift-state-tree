@@ -799,7 +799,8 @@ struct B3LanePlacesTests {
         entryGate.open()
         let result = try await join.value
         #expect(result == nil, "the start ran after the teardown: \(String(describing: result))")
-        #expect(await f.keeper.currentState().joins == 0, "the keeper ran a join after the teardown")        // #1266 intake: past its commit, the start's own compare (the epoch its commit handed
+        #expect(await f.keeper.currentState().joins == 0, "the keeper ran a join after the teardown")
+        // #1266 intake: past its commit, the start's own compare (the epoch its commit handed
         // it) refuses it, counted once.
         #expect(await f.adapter.staleJoinAttemptsRefused == 1)
     }

@@ -191,8 +191,6 @@ package struct AdapterMachine: FlowHost {
     /// the instance to its item (the ID `flowBegin` assigns next, P-B3-3). Kept until the
     /// instance's record is gone and its worker is back.
     package var membershipInstances: [FlowInstanceID: MembershipItem] = [:]
-    /// The items whose body has started (their `run` link was reached): the teardown leaves them.
-    package var membershipRunning: Set<UInt64> = []
     /// The outbox of lanes an exit freed (`flowReleaseAcquired` gets no turn): drained in the
     /// epilogue of every hook that has a turn (plan §3.0 row a).
     package var freedSessionLanes: [SessionID] = []

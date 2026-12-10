@@ -956,9 +956,6 @@ package actor TransportAdapter: TransportDelegate {
     /// Tests only: makes an action's error reply fail to encode (#691).
     private var errorReplyEncodingFaultForTesting = false
 
-    /// The last membership item's ID (`enqueueMembership`): its ticket on the session lanes of
-    /// the adapter's core (B3-1), which replaced the land-wide membership queue.
-
     /// Manager for pending server events (targeted and broadcast).
     /// Encoded once when queued to avoid per-session re-encoding. Cleared after each sync.
     private var pendingEventManager = PendingEventManager()
@@ -2969,8 +2966,9 @@ package actor TransportAdapter: TransportDelegate {
         //    and the keeper's join up to its intake. It also starts the attempt's completion. A
         //    start the teardown ended before it ran answers no join (G1).
         let completion: Task<JoinResult?, any Error>?
-        // The fencing token (G1): the epoch the start is enqueued under, read in the segment
-        // that enqueues it, and compared in the body's first segment on the adapter.
+        // The fencing token (G1): the core stamps the start's epoch at its admission (the
+        // membership flow's `.generation`, #1266), and the commit hands it to the body as
+        // `grantedEpoch`, which the body compares in the segment of its act.
         do {
             completion = try await enqueueMembership(.joinStart, session: sessionID) { grantedEpoch in
                 await self.startJoinQueued(
