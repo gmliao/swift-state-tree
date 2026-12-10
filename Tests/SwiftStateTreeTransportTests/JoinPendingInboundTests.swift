@@ -180,14 +180,6 @@ private actor PendingConnection: WebSocketConnection {
     }
 }
 
-/// Polls `condition` for up to `testHangBound` (the shared `pollUntil`) and returns its final
-/// value. For the router's and the adapter's own state (a pending flag, a drain entry, a counter),
-/// which no event reports; the connection's frames and close are awaited with `wait(until:)`.
-private func pendingPoll(_ condition: () async -> Bool) async -> Bool {
-    // wall-clock: router/adapter bookkeeping with no event to await; hang-bounded poll (testHangBound)
-    await pollUntil(condition)
-}
-
 /// Thrown when a bounded wait passes `testHangBound`.
 private struct PendingWaitTimedOut: Error, CustomStringConvertible {
     let description: String
@@ -333,10 +325,12 @@ struct JoinPendingInboundTests {
         // the log is complete.
         #expect(await h.connection.wait { $0.messages.filter { $0.kind == .actionResponse }.count == 3 }, "the three actions are answered")
         #expect(await h.log == ["joined", "a", "b", "c"])
-        #expect(await pendingPoll { await !h.router.isJoinPending(h.session) })
+        // wall-clock: router/adapter bookkeeping with no event to await; hang-bounded poll (testHangBound)
+        #expect(await pollUntil { await !h.router.isJoinPending(h.session) })
         // The entry goes in the step after the last dispatch returns, which can follow the
         // state change the log shows.
-        #expect(await pendingPoll { await h.adapter.inboundAfterFlipCount(h.session) == nil }, "the drain entry is gone once empty")
+        // wall-clock: router/adapter bookkeeping with no event to await; hang-bounded poll (testHangBound)
+        #expect(await pollUntil { await h.adapter.inboundAfterFlipCount(h.session) == nil }, "the drain entry is gone once empty")
         // The full order on the wire: JoinResponse, then the firstSync, then the action responses.
         let frames = await h.connection.frames
         func firstIndex(_ match: (Data) -> Bool) -> Int? { frames.firstIndex(where: match) }
@@ -389,7 +383,8 @@ struct JoinPendingInboundTests {
         try await h.send("x")
         #expect(await h.log == ["joined", "x"])
         gate.open()
-        #expect(await pendingPoll { await !h.router.isJoinPending(h.session) })
+        // wall-clock: router/adapter bookkeeping with no event to await; hang-bounded poll (testHangBound)
+        #expect(await pollUntil { await !h.router.isJoinPending(h.session) })
     }
 
     @Test("A frame sent while its drain dispatches the first deferred one waits behind the rest")
@@ -445,7 +440,8 @@ struct JoinPendingInboundTests {
         // `keeper.leave`): wait for the router to finish the failure, then read directly.
         #expect(await handled.waitForArrivals(1), "the router finished the failed join")
         #expect(await h.container.keeper.playerCount() == 0, "the cleanup removed the keeper's player")
-        #expect(await pendingPoll { await !h.adapter.isJoining(h.session) })
+        // wall-clock: router/adapter bookkeeping with no event to await; hang-bounded poll (testHangBound)
+        #expect(await pollUntil { await !h.adapter.isJoining(h.session) })
         // A frame after the failure reaches nothing.
         try await h.send("after")
         #expect(await !h.log.contains("after"))
@@ -490,7 +486,8 @@ struct JoinPendingInboundTests {
         #expect(await h.connection.wait { $0.closed }, "the session is closed")
         #expect(await h.connection.errorCodes.contains(ErrorCode.inboundOverflow.rawValue))
         gate.open()
-        #expect(await pendingPoll { await !h.adapter.isJoined(sessionID: h.session) })
+        // wall-clock: router/adapter bookkeeping with no event to await; hang-bounded poll (testHangBound)
+        #expect(await pollUntil { await !h.adapter.isJoined(sessionID: h.session) })
         let log = await h.log
         #expect(!log.contains("d") && !log.contains("e"))
     }
@@ -501,14 +498,17 @@ struct JoinPendingInboundTests {
         try await h.joinPending()
         for tag in ["a", "b"] { try await h.send(tag) }
         await h.transport.handleDisconnection(sessionID: h.session)
-        #expect(await pendingPoll { await h.adapter.inTurnJoinFailures[.disconnected] == 1 })
-        #expect(await pendingPoll { await h.adapter.inboundDroppedForJoiningSessions == 2 })
+        // wall-clock: router/adapter bookkeeping with no event to await; hang-bounded poll (testHangBound)
+        #expect(await pollUntil { await h.adapter.inTurnJoinFailures[.disconnected] == 1 })
+        // wall-clock: router/adapter bookkeeping with no event to await; hang-bounded poll (testHangBound)
+        #expect(await pollUntil { await h.adapter.inboundDroppedForJoiningSessions == 2 })
         #expect(await !h.router.isJoinPending(h.session))
         #expect(await h.router.getBoundLandID(for: h.session) == nil)
         await h.flip()
-        // The player's removal is the disconnect's own `leave`; this path never reaches
-        // `.flipFailureHandled` and no other event orders the leave, so it stays a bounded poll.
-        #expect(await pendingPoll { await h.container.keeper.playerCount() == 0 })
+        // The player's removal is the disconnect's own `leave`, which the router's forward to the
+        // adapter (`onDisconnect`) submits; this path never reaches `.flipFailureHandled`.
+        await h.router.waitForDisconnectForwardsForTesting()
+        #expect(await h.container.keeper.playerCount() == 0)
         #expect(await h.log == ["joined"], "the deferred frames were never applied")
         #expect(await h.connection.errorCodes.isEmpty, "no response to a client that left")
     }
@@ -526,7 +526,8 @@ struct JoinPendingInboundTests {
         // baseline is taken once the session's send queue has stopped.
         let sendDrain = try #require(await h.transport.sendQueueDrainTaskForTesting(h.session))
         await h.transport.handleDisconnection(sessionID: h.session)
-        #expect(await pendingPoll { await !h.adapter.isJoined(sessionID: h.session) })
+        // wall-clock: router/adapter bookkeeping with no event to await; hang-bounded poll (testHangBound)
+        #expect(await pollUntil { await !h.adapter.isJoined(sessionID: h.session) })
         try await bounded("the send queue's drain") { await sendDrain.value }
         let framesAtDisconnect = await h.connection.frames.count
         // The disconnect drops what the drain still held; the popped "a" is counted on release.
@@ -538,13 +539,15 @@ struct JoinPendingInboundTests {
             await adapter.waitForInboundDrainForTesting(session)
         }
         #expect(await h.adapter.inboundDrainsRunningForTesting() == 0, "no record outlives the drain")
-        #expect(await pendingPoll { await h.adapter.inboundAfterFlipCount(h.session) == nil })
+        // wall-clock: router/adapter bookkeeping with no event to await; hang-bounded poll (testHangBound)
+        #expect(await pollUntil { await h.adapter.inboundAfterFlipCount(h.session) == nil })
         // "a" was popped before the disconnect; "b" and "c" were not applied.
         let log = await h.log
         #expect(!log.contains("b") && !log.contains("c"))
         // The popped "a" isn't applied for a session that left, and nothing is sent after it.
         #expect(log == ["joined"])
-        #expect(await pendingPoll { await h.adapter.inboundDroppedForJoiningSessions == 3 }, "the popped frame is counted too")
+        // wall-clock: router/adapter bookkeeping with no event to await; hang-bounded poll (testHangBound)
+        #expect(await pollUntil { await h.adapter.inboundDroppedForJoiningSessions == 3 }, "the popped frame is counted too")
         #expect(await h.connection.frames.count == framesAtDisconnect, "no reply after the session ended")
     }
 
@@ -902,7 +905,8 @@ struct JoinPendingInboundTests {
         #expect(await h.adapter.inboundAfterFlipCount(h.session) == nil, "teardown clears the drain")
         #expect(await h.adapter.inboundDroppedForJoiningSessions == 2)
         gate.open()
-        #expect(await pendingPoll { await h.adapter.inboundDroppedForJoiningSessions == 3 }, "the popped frame is dropped")
+        // wall-clock: router/adapter bookkeeping with no event to await; hang-bounded poll (testHangBound)
+        #expect(await pollUntil { await h.adapter.inboundDroppedForJoiningSessions == 3 }, "the popped frame is dropped")
         #expect(await h.log == ["joined"], "nothing is dispatched after the teardown")
     }
 }
