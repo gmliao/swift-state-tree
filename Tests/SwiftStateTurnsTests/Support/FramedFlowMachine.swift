@@ -1,4 +1,5 @@
-import SwiftStateTurns
+// `@testable`: the typed flow's start is rebuilt at its index in the host's list.
+@testable import SwiftStateTurns
 
 /// The framed host's frame (plan §7.5): what its links write besides the model.
 @PlainData
@@ -22,9 +23,15 @@ struct FramedFlowMachine: FlowHost {
     enum Input: Sendable {
         /// Begins flow 0 (a validate link), flow 1 (a prepare link), flow 2 (a resolve link then
         /// a commit link), flow 3 (flow 2 replying through the host) or flow 4 (flow 3 with a
-        /// link after its commit point) with `value`.
+        /// link after its commit point) with `value`. Flow 5 is a `.prepare` commit link replying
+        /// through the host (its handoff comes from the result's entry); flow 6 is a request then
+        /// a commit, replying through the host, whose `onFailure` maps a failure to `.done(0)`.
         case begin(Int, value: Int)
+        /// Begins the typed flow (`FramedBehavior.typedStart`) through the typed `flowBegin`.
+        case beginTyped(value: Int)
         case result(FlowSeam, Int)
+        /// The request's worker failed (a negative ask).
+        case resultFailed(FlowSeam)
         /// The final check fails from now on: the next step settles.
         case failChecks
         case end
@@ -47,29 +54,49 @@ struct FramedFlowMachine: FlowHost {
     /// The replies the engine handed to the host (`repliesThroughHost`), in order, as the host
     /// answered them: a value, or -1 for a refusal.
     var handedOff: [Int] = []
+    /// Handoffs whose caller the engine had already answered in the same step: an answer the
+    /// caller would get twice (Review r1 on #1260). Zero on a correct engine.
+    var doubleAnswers: Int = 0
 
     mutating func handle(_ input: Input, _ turn: inout Turn<Self>) {
         switch input {
         case .begin(let definition, let value):
             var result = FlowEntryResult()
             inFrame("begin") { m, frame in result = m.flowBegin(definition, caller: turn.input, value: value, &frame, &turn) }
-            // The host's drain (plan §7.5): it answers each handoff in the entry's own step.
-            for handoff in result.handoffs {
-                switch handoff.reply {
-                case .done(let value):
-                    handedOff.append(value as! Int)
-                    turn.reply(to: handoff.caller, .success(value as! Int))
-                case .refused(let error), .failed(let error):
-                    handedOff.append(-1)
-                    turn.reply(to: handoff.caller, .failure(error))
-                }
-            }
+            answer(result, &turn)
+        case .beginTyped(let value):
+            guard let caller = turn.input else { return }
+            var result = FlowEntryResult()
+            let start = turn.behavior.typedStart
+            inFrame("begin") { m, frame in result = m.flowBegin(start, caller: caller, value: value, &frame, &turn) }
+            answer(result, &turn)
         case .result(let seam, let value):
-            inFrame("result") { m, frame in m.flowResult(seam, .success(value), &frame, &turn) }
+            var result = FlowEntryResult()
+            inFrame("result") { m, frame in result = m.flowResult(seam, .success(value), &frame, &turn) }
+            answer(result, &turn)
+        case .resultFailed(let seam):
+            var result = FlowEntryResult()
+            inFrame("result") { m, frame in result = m.flowResult(seam, .failure(ProbeRefusal.superseded), &frame, &turn) }
+            answer(result, &turn)
         case .failChecks:
             checksFail = true
         case .end:
             flowEndAll(&turn)
+        }
+    }
+
+    /// The host's drain (plan §7.5): it answers each handoff in the entry's own step, once.
+    mutating func answer(_ result: FlowEntryResult, _ turn: inout Turn<Self>) {
+        for handoff in result.handoffs {
+            if turn.core.rt.replies.contains(where: { $0.0 == handoff.caller }) { doubleAnswers += 1 }
+            switch handoff.reply {
+            case .done(let value):
+                handedOff.append(value as! Int)
+                turn.reply(to: handoff.caller, .success(value as! Int))
+            case .refused(let error), .failed(let error):
+                handedOff.append(-1)
+                turn.reply(to: handoff.caller, .failure(error))
+            }
         }
     }
 
@@ -135,12 +162,13 @@ struct FramedFlowMachine: FlowHost {
                 }
             )
         )
-        func definition(_ links: [FlowLink<Self>], commitLink: Int = 0, repliesThroughHost: Bool = false) -> FlowDefinition<Self> {
+        func definition(_ links: [FlowLink<Self>], commitLink: Int = 0, repliesThroughHost: Bool = false,
+                        failureIsDone: Bool = false) -> FlowDefinition<Self> {
             FlowDefinition(name: "framed", links: links, commitLink: commitLink, repliesThroughHost: repliesThroughHost,
                 onDrain: { _, _ in .refused(ProbeRefusal.landShuttingDown) },
                 onSuperseded: { _, _ in .refused(ProbeRefusal.superseded) },
                 onCancelled: { _, _ in .failed(CancellationError()) },
-                onFailure: { _, _, error in .failed(error) })
+                onFailure: { _, _, error in failureIsDone ? .done(0) : .failed(error) })
         }
         return [
             definition([decide]),
@@ -148,7 +176,24 @@ struct FramedFlowMachine: FlowHost {
             definition([resolve, commit], commitLink: 1),
             definition([resolve, commit], commitLink: 1, repliesThroughHost: true),
             definition([resolve, commit, decide], commitLink: 1, repliesThroughHost: true),
+            definition([work], commitLink: 0, repliesThroughHost: true),
+            definition([work, commit], commitLink: 1, repliesThroughHost: true, failureIsDone: true),
         ]
+    }
+
+    /// A typed flow replying through the host (`repliesThroughHost()` in the builder).
+    static func typedHandoff() -> TypedFlow<Self, FlowCaller, Int> {
+        flow("typed", call: Int.self)
+            .apply("commit", yields: Int.self, commits: .cancelContract) { _, frame, value in
+                frame.log.append("typed \(value)")
+                return value
+            }
+            .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
+            .unsuperseded()
+            .onCancelled { _, _ in .failed(CancellationError()) }
+            .onFailure { _, _, error in .failed(error) }
+            .repliesThroughHost()
+            .end()
     }
 
     static func flowKey(_ instance: FlowInstanceID) -> Key { .flow(instance) }
@@ -165,5 +210,16 @@ struct FramedFlowMachine: FlowHost {
 }
 
 struct FramedBehavior: Sendable {
-    let definitions = FramedFlowMachine.makeDefinitions()
+    /// `makeDefinitions()`, then the typed flow, added through a `FlowSet` (`add` checks its
+    /// build refusal) and started at its index here.
+    let definitions: [FlowDefinition<FramedFlowMachine>]
+    let typedStart: FlowStart<FramedFlowMachine, FlowCaller, Int>
+
+    init() {
+        var set = FlowSet<FramedFlowMachine>()
+        let start = set.add(FramedFlowMachine.typedHandoff())
+        let raw = FramedFlowMachine.makeDefinitions()
+        definitions = raw + set.definitions
+        typedStart = FlowStart(index: raw.count, name: start.name, owner: start.owner)
+    }
 }

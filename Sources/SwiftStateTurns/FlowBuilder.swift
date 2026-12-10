@@ -84,6 +84,8 @@ struct FlowParts<M: FlowHost>: Sendable {
     var hasCaller: Bool?
     /// Whether a begin on a draining land is refused (#1208); nil: the engine's default.
     var refusesDuringDrain: Bool?
+    /// `repliesThroughHost()`: the commit's answers go to the host (plan §7.5).
+    var repliesThroughHost = false
     var labels: [String] = []
     var links: [FlowLink<M>] = []
     var commitLink: Int?
@@ -435,6 +437,16 @@ package struct FlowEnding<M: FlowHost, Origin, Call: FlowValue, Reply: FlowValue
         return next
     }
 
+    /// Declares that the flow's commit answers go to its host (plan §7.5, rule 6): the entry
+    /// returns them (`FlowEntryResult.handoffs`) and the host sends them after the calls the
+    /// commit needs. `FlowSet.add` refuses it on a host without a frame, on a flow without a
+    /// commit link, or with a link after the commit (`FlowDefinition.buildRefusal`).
+    package func repliesThroughHost() -> Self {
+        var next = self
+        next.parts.repliesThroughHost = true
+        return next
+    }
+
     /// Declares that the flow's begin runs during a drain: a begin on a draining land runs link 0
     /// instead of exiting with `onDrain` (#1208). Only the begin: a later seam of the flow still
     /// checks the drain (§4.2 check 2) and exits with `onDrain` there. For the framework's flows
@@ -544,6 +556,7 @@ extension FlowEnding where Drain == DrainExit, Superseded == SupersededExit, Can
         return TypedFlow(definition: FlowDefinition(
             name: parts.name, links: parts.links, call: parts.call, hasCaller: parts.hasCaller,
             refusesDuringDrain: parts.refusesDuringDrain, commitLink: parts.commitLink, acquires: parts.acquires,
+            repliesThroughHost: parts.repliesThroughHost,
             onDrain: onDrain, onSuperseded: onSuperseded, onCancelled: onCancelled, onFailure: onFailure))
     }
 }
@@ -601,21 +614,25 @@ package func flowStartError(index: Int, name: String, definitions: [(name: Strin
 }
 
 extension FlowHost {
-    /// Begins a caller's flow for `caller` with `value`, in the host's frame.
+    /// Begins a caller's flow for `caller` with `value`, in the host's frame. Returns the
+    /// commit answers a `repliesThroughHost` flow hands to the host (plan §7.5).
+    @discardableResult
     package mutating func flowBegin<Call>(
         _ start: FlowStart<Self, FlowCaller, Call>, caller: InputID, value: Call, _ frame: inout Frame, _ turn: inout Turn<Self>
-    ) {
+    ) -> FlowEntryResult {
         // D48: a recorded failure reads no definition; the begin below answers the failure.
         if !halted(resume: false) { checkStart(start.index, start.name, start.owner, turn.behavior) }
-        flowBegin(start.index, caller: caller, value: value, &frame, &turn)
+        return flowBegin(start.index, caller: caller, value: value, &frame, &turn)
     }
 
-    /// Begins a trigger's flow with `value`, in the host's frame: nobody is answered.
+    /// Begins a trigger's flow with `value`, in the host's frame: nobody is answered, so
+    /// nothing is handed off; the result is the entry's, for one shape with the caller's.
+    @discardableResult
     package mutating func flowBegin<Call>(
         _ start: FlowStart<Self, FlowTrigger, Call>, value: Call, _ frame: inout Frame, _ turn: inout Turn<Self>
-    ) {
+    ) -> FlowEntryResult {
         if !halted(resume: false) { checkStart(start.index, start.name, start.owner, turn.behavior) }
-        flowBegin(start.index, caller: nil, value: value, &frame, &turn)
+        return flowBegin(start.index, caller: nil, value: value, &frame, &turn)
     }
 
     /// A start from another set is the host's own wiring, not a value a worker sent: it stops

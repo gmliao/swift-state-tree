@@ -124,6 +124,90 @@ struct FlowHostFrameTests {
         #expect(definition.buildRefusal?.contains("no frame") == true)
     }
 
+    // MARK: - Review r1 on #1260
+
+    @Test("a commit through a wake entry hands its reply to the host, answered once")
+    func wakeEntryCommitHandsTheReplyOver() async throws {
+        let actor = FramedFlowActor()
+        let task = Task { try await actor.sendAndWait(.begin(5, value: 3), cancellation: .ignoresCancel) }
+        try #require(await actor.fixture.reach("framed request"))
+        actor.fixture.open("framed result")
+        // The ask was 3 * 100 + the empty log's count; the result's entry ran the commit.
+        #expect(try await task.value == 300)
+        #expect(await actor.handedOff == [300])
+        #expect(await actor.doubleAnswers == 0)
+        await actor.send(.end)
+    }
+
+    @Test("a worker's failure before the commit is answered directly, even when onFailure maps it to done")
+    func preCommitWorkerFailureRepliesDirectly() async throws {
+        let actor = FramedFlowActor()
+        // A negative ask fails the worker.
+        let task = Task { try await actor.sendAndWait(.begin(6, value: -1), cancellation: .ignoresCancel) }
+        try #require(await actor.fixture.reach("framed request"))
+        actor.fixture.open("framed result")
+        // `onFailure`'s `.done(0)`, sent by the engine: nothing reached the host.
+        #expect(try await task.value == 0)
+        #expect(await actor.handedOff.isEmpty)
+        #expect(await actor.doubleAnswers == 0)
+        await actor.send(.end)
+    }
+
+    @Test("a failed final check drops a staged handoff; the caller is answered once, by the end")
+    func settledStepDropsTheHandoff() async throws {
+        let actor = FramedFlowActor()
+        let task = Task { try await actor.sendAndWait(.begin(5, value: 3), cancellation: .ignoresCancel) }
+        try #require(await actor.fixture.reach("framed request"))
+        // The result's entry runs the commit, then its final check fails: the step settles.
+        await actor.send(.failChecks)
+        actor.fixture.open("framed result")
+        // The request closes when its result steps.
+        #expect(await actor.waitForQuiescence(.requests))
+        #expect(await actor.settledEntries == ["result"])
+        #expect(await actor.handedOff.isEmpty)
+        await actor.send(.end)
+        await #expect(throws: (any Error).self) { _ = try await task.value }
+        #expect(await actor.handedOff.isEmpty)
+        #expect(await actor.doubleAnswers == 0)
+    }
+
+    @Test("the typed begin returns the handoff, and the builder's repliesThroughHost survives end and add")
+    func typedBeginHandsTheReplyOver() async throws {
+        let behavior = FramedBehavior()
+        #expect(FramedFlowMachine.typedHandoff().definition.repliesThroughHost)
+        #expect(behavior.definitions[behavior.typedStart.index].repliesThroughHost)
+        let actor = FramedFlowActor()
+        #expect(try await actor.sendAndWait(.beginTyped(value: 4), cancellation: .ignoresCancel) == 4)
+        #expect(await actor.handedOff == [4])
+        #expect(await actor.frame.log == ["typed 4"])
+        await actor.send(.end)
+    }
+
+    @Test("a builder chain that replies through its host with a link after its commit is refused")
+    func typedLinkAfterTheCommitIsRefused() {
+        let definition = FramedFlowMachine.flow("typed-after", call: Int.self)
+            .apply("commit", yields: Int.self, commits: .cancelContract) { _, _, value in value }
+            .apply("after", yields: Int.self) { _, _, value in value }
+            .onDrain { _, _ in .refused(ProbeRefusal.landShuttingDown) }
+            .unsuperseded()
+            .onCancelled { _, _ in .failed(CancellationError()) }
+            .onFailure { _, _, error in .failed(error) }
+            .repliesThroughHost()
+            .end().definition
+        #expect(definition.buildRefusal?.contains("follows its commit point") == true)
+    }
+
+    @Test("a commit link out of range is a build refusal, not a trap")
+    func commitLinkOutOfRangeIsRefused() {
+        let definition = FlowDefinition<FramedFlowMachine>(
+            name: "out-of-range", links: [], commitLink: 3, repliesThroughHost: true,
+            onDrain: { _, _ in .failed(CancellationError()) },
+            onSuperseded: { _, _ in .failed(CancellationError()) },
+            onCancelled: { _, _ in .failed(CancellationError()) },
+            onFailure: { _, _, error in .failed(error) })
+        #expect(definition.buildRefusal?.contains("isn't one of its 0 links") == true)
+    }
+
     @Test("the harness runs a framed host's link in the frame its caller passes, and returns it")
     func harnessRunsAFramedLink() throws {
         let definitions = FramedFlowMachine.makeDefinitions()

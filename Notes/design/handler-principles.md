@@ -88,10 +88,11 @@ External uncertainty is settled before validate: by resolvers, or by a link's re
 **Prior art.** Phoenix's channel `join/3` answers inside the callback, so a join is accepted or refused in one call. Akka Persistence's `persist` stashes new commands between the decision and its handler, so no command sees the half-applied state. Nakama's and Colyseus's matchmaking and room joins each carry window machinery (reservations with timeouts, seat states) once the reservation and the seat are two steps.
 
 **Where it's enforced.**
-- P9's `FlowNoWaits`: a link after `commits: .cancelContract` can't park.
+- P9's `FlowNoWaits`, for a flow written in the chain spelling: a gate after the link that `commits:` can't take a barrier wait (the wait's key type is `Never`). A hand-built `FlowLink` list isn't checked by it.
 - A definition that replies through its host (`repliesThroughHost`) with a link after its commit is refused when it's added and when it's begun (`FlowDefinition.buildRefusal`).
-- The keeper's `callOut` traps while the engine has a flow frame lent.
-- `FlowLinkCallOutLintTests` finds a `callOut` in a link body.
+- Only the commit step's answers (the flow's `.done`, and a decision's refusal in the entry that runs the commit) are handed to the host; every other exit is answered by the engine.
+- The keeper's `callOut` traps while the engine has a flow frame lent, in a release build too.
+- `FlowLinkCallOutLintTests` finds a `callOut` or a `flush` in a link body.
 
 Each message names this rule.
 

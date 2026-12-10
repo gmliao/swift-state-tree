@@ -336,6 +336,10 @@ enum KeeperInput: Sendable {
     /// whose body takes from the model's own counter while it is lent, so the lease counts the
     /// take (K2-3, replacing the actor-path case). A `.control` input.
     case takeSequenceWhileLentForTesting
+    /// Tests only (#954 F, Review r0 on #1260): a test flow's begin, through `withFlowFrame` as
+    /// the wake entries are, or a release of every flow wait. No production keeper declares a
+    /// flow until the join's (5b-2). A `.control` input.
+    case flowForTesting(KeeperFlowTestCommand)
     /// Tests (and the adapter's `waitForBackgroundSyncsForTesting`): a test-only wait
     /// (`KeeperTestWait`, #953 W4), answered once its condition holds, at once when it already
     /// does or the core ended. A barrier wait, so a cancelled caller is withdrawn. A `.control`
@@ -376,6 +380,8 @@ enum KeeperInputRoutes {
         .markDrainingForTesting,
         // K2-3: the sequence lease's take-while-lent test.
         .takeSequenceWhileLentForTesting,
+        // #954 F: a test flow's begin and release.
+        .flowForTesting,
     ]
     /// Empty since K2-2 commit 1b: every input is routed.
     static let deferred: [KeeperInputRoute: String] = [:]
@@ -409,7 +415,7 @@ extension KeeperQuery {
 /// Each `KeeperInput` case by name: `route` is exhaustive, so a new case needs a route here, and
 /// the census checks that every route is routed or deferred.
 enum KeeperInputRoute: String, CaseIterable, Sendable {
-    case action, clientEvent, join, leave, flowStep, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitTest, countLeaveEndWaiters, markDrainingForTesting, takeSequenceWhileLentForTesting
+    case action, clientEvent, join, leave, flowStep, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, joinStepped, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitTest, countLeaveEndWaiters, markDrainingForTesting, takeSequenceWhileLentForTesting, flowForTesting
 }
 
 extension KeeperInput {
@@ -461,6 +467,7 @@ extension KeeperInput {
         case .countLeaveEndWaiters: .countLeaveEndWaiters
         case .markDrainingForTesting: .markDrainingForTesting
         case .takeSequenceWhileLentForTesting: .takeSequenceWhileLentForTesting
+        case .flowForTesting: .flowForTesting
         }
     }
 
@@ -780,7 +787,7 @@ extension KeeperModel {
     /// depends on the input alone, as `TurnMachine.inputPolicy` requires.
     func inputPolicy(for input: KeeperInput) -> InputPolicy<KeeperKey> {
         switch input {
-        case .flowStep, .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .failLandForTesting, .awaitActionResult, .awaitTest, .countLeaveEndWaiters, .markDrainingForTesting, .takeSequenceWhileLentForTesting: .control
+        case .flowStep, .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .failLandForTesting, .awaitActionResult, .awaitTest, .countLeaveEndWaiters, .markDrainingForTesting, .takeSequenceWhileLentForTesting, .flowForTesting: .control
         default: .normal(waitsFor: nil, belongsTo: nil)
         }
     }
@@ -1041,6 +1048,19 @@ extension KeeperModel {
         case .takeSequenceWhileLentForTesting:
             step(behavior, store) { m, side, _ in m.takeSequenceWhileLentForTesting(behavior, side) }
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
+        case let .flowForTesting(command):
+            switch command {
+            case let .begin(definition, value):
+                withFlowFrame(behavior, store) { m, frame in m.flowBegin(definition, caller: nil, value: value, &frame, &turn) }
+                if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
+            case let .beginCalled(definition, value):
+                // The flow answers the caller when it ends.
+                let caller = turn.input
+                withFlowFrame(behavior, store) { m, frame in m.flowBegin(definition, caller: caller, value: value, &frame, &turn) }
+            case .releaseAll:
+                flowRelease(where: { _ in true }, &turn)
+                if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
+            }
         case .endCoreForTesting:
             endCore(behavior, store, &turn)
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }

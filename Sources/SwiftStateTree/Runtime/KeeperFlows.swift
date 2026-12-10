@@ -15,6 +15,16 @@ enum KeeperFlowStep: Sendable {
     case result(FlowSeam, Result<any FlowValue, any Error>)
 }
 
+/// Tests only (#954 F): `KeeperInput.flowForTesting`'s command.
+enum KeeperFlowTestCommand: Sendable {
+    /// Begins the definition at `definition` with `value` and no caller, in a flow frame.
+    case begin(definition: Int, value: any FlowValue)
+    /// Begins it with the input's caller, which the flow answers (a gate's wait parks a caller).
+    case beginCalled(definition: Int, value: any FlowValue)
+    /// Releases every flow wait (`flowRelease`), so each parked instance resumes.
+    case releaseAll
+}
+
 /// The keeper's actor is its flows' fence host (#1227): workers act through the engine's fenced
 /// acts. No keeper flow's worker gets an access yet (`Access` is `Never`).
 extension LiveLandTurns: FlowFenceHost {}

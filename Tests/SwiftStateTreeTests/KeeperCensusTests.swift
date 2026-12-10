@@ -553,8 +553,8 @@ struct KeeperCensusTests {
         // #953: five routes left and one came, 48 → 44. `.freezeTimedOut` left with the freeze's
         // timer, now the barrier's (W7); the four test waits (`.awaitRequestedSyncWork`,
         // `.awaitInFlightWork`, `.awaitWaitCount`, `.awaitInputDrainIdle`) became `.awaitTest` (W4).
-        // #954 step 5b: `.flowStep` came, 44 → 45.
-        #expect(routed.count == 45 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
+        // #954 step 5b: `.flowStep` came, 44 → 45. #954 F: the test-only `.flowForTesting`, 45 → 46.
+        #expect(routed.count == 46 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
         #expect(KeeperInputRoutes.deferred.values.allSatisfy { !$0.isEmpty })
         let queries = KeeperQueryRoutes.routed, deferredQueries = Set(KeeperQueryRoutes.deferred.keys)
         #expect(queries.isDisjoint(with: deferredQueries))

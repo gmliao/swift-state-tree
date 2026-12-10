@@ -7,11 +7,14 @@
 // rule finds the same mistake on every path, by syntax: a `callOut` named inside a closure that is
 // a flow link's body.
 //
-// A link body is a closure passed to `FlowDecision(validate:apply:)`, or to a link factory
-// (`.apply`, `.validate`, `.prepare`, `.gate`) under one of the body labels (`validate`, `apply`,
-// `prepare`, `run`, `body`), or as such a call's trailing closure. Limits: a call made through a
-// helper the body calls isn't followed (the run-time trap covers it), and a closure stored in a
-// local first and passed by name isn't recognized as a body.
+// A link body is a closure passed to `FlowDecision(validate:apply:)` (also spelled
+// `FlowDecision<M>(…)`), or to a link factory (`.apply`, `.validate`, `.prepare`, `.gate`): an
+// unlabeled closure argument, one under a body label (`validate`, `apply`, `prepare`, `body`),
+// the trailing closure, or a further labeled trailing closure (`{ … } apply: { … }`). The refused
+// calls are `callOut` and `flush`: flushing a copy of the frame's outputs inside a body runs its
+// effects before the commit, the same window (Review r1 on #1260). Limits: a call made through a
+// helper the body calls isn't followed (the run-time trap covers `callOut`), and a closure
+// stored in a local first and passed by name isn't recognized as a body.
 
 import Foundation
 import SwiftParser
@@ -23,9 +26,9 @@ private let flowLinkLintRepositoryRoot = URL(fileURLWithPath: #filePath)
 
 enum FlowLinkCallOutLint {
     /// The calls a link body must not make (rule 6).
-    static let refused: Set<String> = ["callOut"]
+    static let refused: Set<String> = ["callOut", "flush"]
     static let linkFactories: Set<String> = ["FlowDecision", "apply", "validate", "prepare", "gate"]
-    static let bodyLabels: Set<String> = ["validate", "apply", "prepare", "run", "body"]
+    static let bodyLabels: Set<String> = ["validate", "apply", "prepare", "body"]
 
     static func message(_ path: String, _ line: Int, _ name: String) -> String {
         "\(path):\(line): `\(name)` in a flow link body: rule 6 (handler-principles.md), no link body makes an effectful port call; the host makes the call after the entry, in the same step"
@@ -55,8 +58,11 @@ enum FlowLinkCallOutLint {
         }
 
         private static func calleeName(_ call: FunctionCallExprSyntax) -> String? {
-            if let name = call.calledExpression.as(DeclReferenceExprSyntax.self) { return name.baseName.text }
-            if let member = call.calledExpression.as(MemberAccessExprSyntax.self) { return member.declName.baseName.text }
+            var called = call.calledExpression
+            // `FlowDecision<M>(…)`: the name under the generic arguments.
+            if let specialized = called.as(GenericSpecializationExprSyntax.self) { called = specialized.expression }
+            if let name = called.as(DeclReferenceExprSyntax.self) { return name.baseName.text }
+            if let member = called.as(MemberAccessExprSyntax.self) { return member.declName.baseName.text }
             return nil
         }
 
@@ -67,12 +73,14 @@ enum FlowLinkCallOutLint {
                 }
                 if FlowLinkCallOutLint.linkFactories.contains(name) {
                     for argument in node.arguments {
-                        if let label = argument.label?.text, FlowLinkCallOutLint.bodyLabels.contains(label),
-                           let closure = argument.expression.as(ClosureExprSyntax.self) {
-                            bodies.insert(closure.id)
-                        }
+                        guard let closure = argument.expression.as(ClosureExprSyntax.self) else { continue }
+                        if let label = argument.label?.text, !FlowLinkCallOutLint.bodyLabels.contains(label) { continue }
+                        bodies.insert(closure.id)
                     }
                     if let trailing = node.trailingClosure { bodies.insert(trailing.id) }
+                    for extra in node.additionalTrailingClosures where FlowLinkCallOutLint.bodyLabels.contains(extra.label.text) {
+                        bodies.insert(extra.closure.id)
+                    }
                 }
             }
             return .visitChildren
@@ -95,6 +103,11 @@ struct FlowLinkCallOutLintTests {
         "let d = FlowDecision(validate: { m, frame, value in .accept(value) }, apply: { m, frame, value, plan in _ = m.callOut(b, &frame.side, &frame.outputs) { _, _ in 1 }; return value })",
         "let l: FlowLink<M> = .validate(\"x\", supersedes: nil, acquires: nil, decision: FlowDecision(validate: { m, _, v in _ = m.callOut(b, &s, &o) { _, _ in 1 }; return .accept(v) }, apply: { _, _, v, _ in v }))",
         "let l: FlowLink<M> = .gate(\"g\", maxRuns: 1, resolves: nil, timeout: nil) { m, value, wake in _ = m.callOut(b, &s, &o) { _, _ in 1 }; return .open(value) }",
+        // Review r1 on #1260: the spellings the first version missed.
+        "let f = flow.validate(\"intake\") { m, call in .accept(call) } apply: { m, call, plan in _ = m.callOut(b, &s, &o) { _, _ in 1 }; return call }",
+        "let d = FlowDecision<M>(validate: { m, _, v in _ = m.callOut(b, &s, &o) { _, _ in 1 }; return .accept(v) }, apply: { _, _, v, _ in v })",
+        "let l: FlowLink<M> = .gate(\"g\", 1, { m, frame, value, wake in _ = m.callOut(b, &s, &o) { _, _ in 1 }; return .open(value) })",
+        "let l: FlowLink<M> = .apply(\"a\") { _, frame, v in var copy = frame.outputs; side.flush(&copy); return v }",
     ])
     func findsCallOutInALinkBody(_ source: String) {
         let findings = FlowLinkCallOutLint.check([("Sources/X.swift", source)])

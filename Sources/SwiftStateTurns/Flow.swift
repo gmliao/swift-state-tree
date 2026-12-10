@@ -489,11 +489,43 @@ extension FlowDefinition {
     /// Why this definition can't be built, or nil (plan §7.5, rev 0.5.17): a definition that
     /// replies through its host may have no link after its commit point, since a later link could
     /// reach `.done` in a step that no host drain follows.
+    /// The first link whose decision runs in the commit's entry (plan §7.5, rev 0.5.18): the
+    /// commit link, the `.validate` and `.apply` links right before it, and a `.prepare` link
+    /// before those, whose decision runs in the result's entry and goes on to the commit. Nil
+    /// without a commit link.
+    package var commitStepStart: Int? {
+        guard let commitLink, links.indices.contains(commitLink) else { return nil }
+        var start = commitLink
+        // A `.prepare` or gate commit link: its decision runs in a later entry than the links
+        // before it.
+        switch links[commitLink] {
+        case .validate, .apply: break
+        case .prepare, .gate, .after: return start
+        }
+        while start > 0 {
+            switch links[start - 1] {
+            case .validate, .apply:
+                start -= 1
+                continue
+            case .prepare:
+                // Its decision runs in the result's entry, which goes on into the commit.
+                start -= 1
+            case .gate, .after:
+                break
+            }
+            break
+        }
+        return start
+    }
+
     package var buildRefusal: String? {
         guard repliesThroughHost else { return nil }
         // A frameless host's entries discard what they return, so its handoffs would be lost.
         guard M.Frame.self != FlowNoFrame.self else { return "\(name): replies through its host, but the host has no frame (handler-principles rule 6)" }
         guard let commitLink else { return "\(name): replies through its host but names no commit link (handler-principles rule 6)" }
+        guard links.indices.contains(commitLink) else {
+            return "\(name): replies through its host, but its commit link \(commitLink) isn't one of its \(links.count) links (handler-principles rule 6)"
+        }
         guard commitLink == links.count - 1 else {
             return "\(name): replies through its host, but link \(commitLink + 1) follows its commit point (handler-principles rule 6: nothing runs after the commit)"
         }
@@ -979,6 +1011,9 @@ package struct FlowStaging<M: FlowHost> {
     /// Set by the five frame-taking entries, which return `handoffs`. Any other entry's exits
     /// reply as before, so no handoff is staged where nothing would return it.
     var returnsHandoffs = false
+    /// The instances whose decision refused in the commit's step (`refuse`): the refusals
+    /// `exit` may hand off.
+    var commitStepRefusals: Set<FlowInstanceID> = []
     var begun: [FlowInstanceID] = []
     var writes: [FlowInstanceID: FlowRecord<M>] = [:]
     /// The instances this step ended, in order, each with its record: written by `remove`
@@ -1077,16 +1112,6 @@ enum FlowExitKind {
     case done
     /// The framework's own answer: no exit body runs.
     case framework(any Error)
-
-    /// The commit link's own answers, which a `repliesThroughHost` definition hands to its host:
-    /// its `.done` and its refusal. The framework's, the drain's, a supersede's and a cancel's
-    /// answers are sent as before (plan §7.5, rev 0.5.17).
-    var isCommitAnswer: Bool {
-        switch self {
-        case .done, .failure: true
-        case .drain, .superseded, .cancelled, .framework: false
-        }
-    }
 
     var label: String {
         switch self {
@@ -1419,7 +1444,7 @@ extension FlowHost {
             switch runsIn {
             case .completion:
                 if let refusal = decide(&record, seam.instance, value, decision, supersedes: nil, acquires: nil, &frame, &staging, &turn) {
-                    exit(record, seam.instance, .failure(refusal), &staging, &turn)
+                    refuse(record, seam.instance, refusal, &staging, &turn)
                 } else {
                     record.link += 1
                     advance(&record, seam.instance, &frame, &staging, &turn)
@@ -1476,7 +1501,7 @@ extension FlowHost {
             exit(record, id, kind, &staging, &turn)
         } else if case .prepare(_, _, _, _, _, let decision) = definition.links[record.link] {
             if let refusal = decide(&record, id, record.value, decision, supersedes: nil, acquires: nil, &frame, &staging, &turn) {
-                exit(record, id, .failure(refusal), &staging, &turn)
+                refuse(record, id, refusal, &staging, &turn)
             } else {
                 record.link += 1
                 advance(&record, id, &frame, &staging, &turn)
@@ -1863,7 +1888,7 @@ extension FlowHost {
                 wake = .first
             case .validate(_, let supersedes, let acquires, let decision):
                 if let refusal = decide(&record, id, record.value, decision, supersedes: supersedes, acquires: acquires, &frame, &staging, &turn) {
-                    exit(record, id, .failure(refusal), &staging, &turn)
+                    refuse(record, id, refusal, &staging, &turn)
                     return
                 }
                 record.link += 1
@@ -1955,6 +1980,16 @@ extension FlowHost {
         staging.writes[id] = record
     }
 
+    /// A link's decision refused: the instance exits with `onFailure`. A refusal in the commit's
+    /// step (at `commitStepStart` or later) is one a `repliesThroughHost` flow hands to its host.
+    mutating func refuse(_ record: FlowRecord<Self>, _ id: FlowInstanceID, _ refusal: any Error,
+                         _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
+        if let start = Self.flowDefinitions(turn.behavior)[record.definition].commitStepStart, record.link >= start {
+            staging.commitStepRefusals.insert(id)
+        }
+        exit(record, id, .failure(refusal), &staging, &turn)
+    }
+
     /// An instance ends: its exit's answer, its holds, its fence and its key (§4.6).
     mutating func exit(_ record: FlowRecord<Self>, _ id: FlowInstanceID, _ kind: FlowExitKind,
                        _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
@@ -1987,7 +2022,16 @@ extension FlowHost {
         // Staged: the line is the commit's, so an exit that a settlement drops leaves none.
         staging.exitLog.append("\(id) \(flows.landFailure == nil ? kind.label : "framework(landFailed)")")
         #endif
-        if let caller = record.caller, staging.returnsHandoffs, flows.landFailure == nil, kind.isCommitAnswer,
+        // Only the commit step's answers go to the host (Review r1 on #1260): the flow's `.done`,
+        // and a decision's refusal in the entry that runs the commit (`commitStepStart`). A
+        // worker's failure, a gate's bound and every other exit are sent as before, whatever
+        // `onFailure` maps them to.
+        let commitStepAnswer: Bool = switch kind {
+        case .done: true
+        case .failure: staging.commitStepRefusals.contains(id)
+        case .drain, .superseded, .cancelled, .framework: false
+        }
+        if let caller = record.caller, staging.returnsHandoffs, flows.landFailure == nil, commitStepAnswer,
            Self.flowDefinitions(turn.behavior)[record.definition].repliesThroughHost {
             // The host answers it after its drain, in this step (plan §7.5).
             staging.handoffs.append(FlowHandoff(caller: caller, reply: answer))
