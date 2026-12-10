@@ -1,0 +1,42 @@
+---
+title: "A container opened twice on one key or encoder must reuse the first one's storage, or the last writer wins silently"
+module: SwiftStateTreeMessagePack
+date: 2026-12-10
+problem_type: bug_class
+component: messagepack-value-encoder
+symptoms:
+  - "A hand-written encode(to:) loses some fields of a sub-object on MessagePack and not on JSON"
+  - "A subclass that calls super.encode(to: encoder) loses the superclass's fields on MessagePack"
+root_cause: each_container_got_fresh_storage_so_a_second_container_on_the_same_slot_replaced_the_first
+resolution_type: code_fix
+severity: medium
+tags:
+  - messagepack
+  - codable
+  - encoder
+  - silent-data-loss
+related:
+  - "#1046"
+  - "#1044"
+---
+
+# A container opened twice on one key or encoder must reuse the first one's storage, or the last writer wins silently
+
+## Problem
+
+`MessagePackValueEncoder` gave every container fresh storage. A container wrote its whole storage into the slot above it on each write. When an `encode(to:)` opened two containers on the same slot, each write replaced the other's map, and the slot kept only the last writer's fields, with no error (#1046). Two containers share a slot in two ways: two `nestedContainer(keyedBy:forKey:)` (or `nestedUnkeyedContainer(forKey:)`) calls on one key, and two `container(keyedBy:)` (or `unkeyedContainer()`) calls on one encoder. The second way is the common one: a subclass's `encode(to:)` that calls `super.encode(to: encoder)` and then opens its own container.
+
+## Fix
+
+The encoder and each keyed container's storage remember the storage they handed out, so a second container on the same slot reuses it, and both containers write into one map or array. A scalar, an encoded value or a `superEncoder` written on the key replaces the slot and drops what was remembered.
+
+## Prevention
+
+- In a hand-written `Encoder`, a container is a view of a slot, not an owner of a value. Opening a second view on a slot must reach the same storage.
+- Don't infer Foundation's behavior from its source: probe it in the pinned toolchain, one process per case, because some mismatches trap. On Swift 6.4.3, `JSONEncoder` merges cases 1–3, does not merge case 4, and traps on case 5:
+  1. two nested keyed containers on one key;
+  2. two nested unkeyed containers on one key;
+  3. two containers on one encoder;
+  4. two `superEncoder(forKey:)` calls on one key, where the result depends on when the encoders are freed;
+  5. a nested container on a key that already holds a scalar.
+- Test the repeated-container cases against `JSONEncoder`, as #1044's entry says for the released-parent cases.
