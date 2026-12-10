@@ -151,6 +151,10 @@ struct DirtyIdentityRun {
     func leave(_ n: Int) async {
         await adapter.onDisconnect(sessionID: SessionID("s\(n)"), clientID: ClientID("c\(n)"))
         await keeper.waitForInFlightWorkForTesting()
+        // A tickless leave turn runs its own broadcast-only sync phase: its frames must leave the
+        // writer before the next `sync()`, or that sync is deferred by back-pressure and its
+        // retry can land in a later step, splitting the frames differently (#1163).
+        await adapter.waitForOutboundIdleForTesting()
     }
 
     func step(
@@ -171,7 +175,10 @@ struct DirtyIdentityRun {
     }
 
     func sync() async {
-        await adapter.syncNow()
+        // A deferred sync would send its frames from a writer-drain retry at a later point, so
+        // the runs would no longer be comparable frame for frame (#1163).
+        let outcome = await adapter.syncNowReportingOutcome()
+        #expect(outcome != .deferredBackPressure, "sync deferred by back-pressure: the writer still held an earlier phase's frames (#1163)")
         #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
     }
 
