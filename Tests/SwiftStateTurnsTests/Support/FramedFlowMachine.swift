@@ -1,0 +1,124 @@
+import SwiftStateTurns
+
+/// The framed host's frame (plan §7.5): what its links write besides the model.
+@PlainData
+struct FramedFrame: Sendable, Equatable {
+    var log: [String] = []
+}
+
+/// A request of the framed host's `.prepare` link: its seam and its ask.
+struct FramedCall: Sendable {
+    let seam: FlowSeam
+    let ask: Int
+}
+
+/// A flow host with a frame (#954 plan §7.5): its links' closures get the frame, `borrowing`
+/// before the decision and `inout` in `apply`. The host keeps the frame out of the engine's
+/// reach (`hostFrame`, copied out around each entry, as the keeper moves its side), and after a
+/// settled entry it truncates the frame's log to the mark it took before the entry.
+@PlainData
+@TurnMachine
+struct FramedFlowMachine: FlowHost {
+    enum Input: Sendable {
+        /// Begins flow 0 (a validate link) or flow 1 (a prepare link) with `value`.
+        case begin(Int, value: Int)
+        case result(FlowSeam, Int)
+        /// The final check fails from now on: the next step settles.
+        case failChecks
+        case end
+    }
+
+    typealias Behavior = FramedBehavior
+    typealias Key = ProbeKey
+    typealias Effect = FramedCall
+    typealias Output = Never
+    typealias Reply = Int
+    typealias BarrierKey = Never
+    typealias BarrierPayload = FlowWait<Never>
+    typealias Frame = FramedFrame
+
+    var flows: FlowTable<FramedFlowMachine> = FlowTable()
+    var hostFrame = FramedFrame()
+    var checksFail = false
+    /// The entries whose step settled, as the host read them (`flows.stepSettled`).
+    var settledEntries: [String] = []
+
+    mutating func handle(_ input: Input, _ turn: inout Turn<Self>) {
+        switch input {
+        case .begin(let definition, let value):
+            inFrame("begin") { m, frame in m.flowBegin(definition, caller: turn.input, value: value, &frame, &turn) }
+        case .result(let seam, let value):
+            inFrame("result") { m, frame in m.flowResult(seam, .success(value), &frame, &turn) }
+        case .failChecks:
+            checksFail = true
+        case .end:
+            flowEndAll(&turn)
+        }
+    }
+
+    /// Runs one engine entry in the host's frame: moved out of the model for the entry, and
+    /// truncated to the entry's mark when the entry settled.
+    mutating func inFrame(_ name: String, _ entry: (inout Self, inout FramedFrame) -> Void) {
+        var frame = hostFrame
+        hostFrame = FramedFrame()
+        let mark = frame.log.count
+        entry(&self, &frame)
+        if flows.stepSettled {
+            frame.log.removeSubrange(mark...)
+            settledEntries.append(name)
+        }
+        hostFrame = frame
+    }
+
+    static func flowDefinitions(_ behavior: FramedBehavior) -> [FlowDefinition<Self>] { behavior.definitions }
+
+    static func makeDefinitions() -> [FlowDefinition<Self>] {
+        // The decision reads the frame (`borrowing`) and `apply` writes it (`inout`).
+        let decide: FlowLink<Self> = .validate(
+            "decide", supersedes: nil, acquires: nil,
+            decision: FlowDecision(
+                validate: { _, frame, _ in .accept(frame.log.count) },
+                apply: { _, frame, value, plan in
+                    frame.log.append("applied \(value as! Int) after \(plan as! Int)")
+                    return value
+                }
+            )
+        )
+        // `prepare` reads the frame; the decision on the result writes it.
+        let work: FlowLink<Self> = .prepare(
+            "work", deadline: nil, runsIn: .completion,
+            prepare: { _, frame, value in (value as! Int) * 100 + frame.log.count },
+            run: { ask, _ in ask },
+            decision: FlowDecision(
+                validate: { _, _, value in .accept(value) },
+                apply: { _, frame, value, _ in
+                    frame.log.append("resolved \(value as! Int)")
+                    return value
+                }
+            )
+        )
+        return [decide, work].map { link in
+            FlowDefinition(name: "framed", links: [link], commitLink: 0,
+                onDrain: { _, _ in .refused(ProbeRefusal.landShuttingDown) },
+                onSuperseded: { _, _ in .refused(ProbeRefusal.superseded) },
+                onCancelled: { _, _ in .failed(CancellationError()) },
+                onFailure: { _, _, error in .failed(error) })
+        }
+    }
+
+    static func flowKey(_ instance: FlowInstanceID) -> Key { .flow(instance) }
+    static func flowResumeInput(_: FlowInstanceID) -> Input { .end }
+    static func flowTimerInput(_: FlowInstanceID, at _: TurnInstant) -> Input { .end }
+    static func flowEffect(_ seam: FlowSeam, _ call: FlowCall) -> FramedCall { FramedCall(seam: seam, ask: call.ask as! Int) }
+    static func flowReply(_ value: any FlowValue) -> Int { value as! Int }
+    func flowIsDraining(_: Behavior) -> Bool { false }
+    func flowCallerFlag(_: InputID, _: FramedBehavior) -> Bool { false }
+    func flowFinalCheck(_: FramedBehavior) -> String? { checksFail ? "the framed host's check failed" : nil }
+    mutating func flowReleaseAcquired(_: String, of _: FlowInstanceID) {}
+    mutating func flowAppendInputTurn(_: UInt64) {}
+    mutating func flowTakePendingInputTurns() -> [UInt64] { [] }
+}
+
+struct FramedBehavior: Sendable {
+    let definitions = FramedFlowMachine.makeDefinitions()
+}

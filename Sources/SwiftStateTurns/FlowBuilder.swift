@@ -222,7 +222,7 @@ extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M> {
     package func wait(
         _ label: String, key: @escaping @Sendable (M, Carried) -> M.BarrierKey, timeout: Duration? = nil
     ) -> Then<Gated<Carried>> {
-        gate(label, yields: Carried.self, maxRuns: 2) { model, carried, wake in
+        gate(label, yields: Carried.self, maxRuns: 2) { model, _, carried, wake in
             switch wake {
             case .first: return .wait(key(model, carried), timeout: timeout)
             case .released: return .open(carried)
@@ -236,7 +236,7 @@ extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M> {
     /// The commit link, as an `.apply`.
     package func apply<Next: FlowValue>(
         _ label: String, yields: Next.Type, commits: FlowCommit,
-        _ apply: @escaping @Sendable (inout M, Carried) -> Next
+        _ apply: @escaping @Sendable (inout M, inout M.Frame, Carried) -> Next
     ) -> Flow<M, Origin, Call, Next, FlowNoWaits> {
         .init(parts: parts.adding(label, applyLink(label, apply), commits: true))
     }
@@ -245,8 +245,8 @@ extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M> {
     package func validate<Plan: Sendable, Next: FlowValue>(
         _ label: String, yields: Next.Type, commits: FlowCommit,
         supersedes: (@Sendable (Carried) -> FlowScope)? = nil, acquires: String? = nil,
-        _ validate: @escaping @Sendable (M, Carried) -> FlowVerdict<Plan>,
-        apply: @escaping @Sendable (inout M, Carried, Plan) -> Next
+        _ validate: @escaping @Sendable (M, borrowing M.Frame, Carried) -> FlowVerdict<Plan>,
+        apply: @escaping @Sendable (inout M, inout M.Frame, Carried, Plan) -> Next
     ) -> Flow<M, Origin, Call, Next, FlowNoWaits> {
         .init(parts: parts.adding(label, validateLink(label, supersedes, acquires, validate, apply), commits: true).claiming(supersedes != nil, acquiring: acquires))
     }
@@ -255,10 +255,10 @@ extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M> {
     package func prepare<Ask: FlowValue, Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
         _ label: String, resolving: Resolved.Type, yields: Next.Type, commits: FlowCommit,
         deadline: Duration? = nil, runsIn: FlowRunsIn = .completion,
-        _ prepare: @escaping @Sendable (M, Carried) -> Ask,
+        _ prepare: @escaping @Sendable (M, borrowing M.Frame, Carried) -> Ask,
         run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
-        validate: @escaping @Sendable (M, Resolved) -> FlowVerdict<Plan>,
-        apply: @escaping @Sendable (inout M, Resolved, Plan) -> Next
+        validate: @escaping @Sendable (M, borrowing M.Frame, Resolved) -> FlowVerdict<Plan>,
+        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> Next
     ) -> Flow<M, Origin, Call, Next, FlowNoWaits> {
         .init(parts: parts.adding(label, prepareLink(label, deadline, runsIn, prepare, run, validate, apply), commits: true))
     }
@@ -271,7 +271,7 @@ extension Flow {
     /// A link that only writes: its `apply` runs in the step that delivered its input.
     package func apply<Next: FlowValue>(
         _ label: String, yields: Next.Type,
-        _ apply: @escaping @Sendable (inout M, Carried) -> Next
+        _ apply: @escaping @Sendable (inout M, inout M.Frame, Carried) -> Next
     ) -> Then<Next> {
         .init(parts: parts.adding(label, applyLink(label, apply), commits: false))
     }
@@ -283,8 +283,8 @@ extension Flow {
     package func validate<Plan: Sendable, Next: FlowValue>(
         _ label: String, yields: Next.Type,
         supersedes: (@Sendable (Carried) -> FlowScope)? = nil, acquires: String? = nil,
-        _ validate: @escaping @Sendable (M, Carried) -> FlowVerdict<Plan>,
-        apply: @escaping @Sendable (inout M, Carried, Plan) -> Next
+        _ validate: @escaping @Sendable (M, borrowing M.Frame, Carried) -> FlowVerdict<Plan>,
+        apply: @escaping @Sendable (inout M, inout M.Frame, Carried, Plan) -> Next
     ) -> Then<Next> {
         .init(parts: parts.adding(label, validateLink(label, supersedes, acquires, validate, apply), commits: false).claiming(supersedes != nil, acquiring: acquires))
     }
@@ -296,10 +296,10 @@ extension Flow {
     package func prepare<Ask: FlowValue, Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
         _ label: String, resolving: Resolved.Type, yields: Next.Type,
         deadline: Duration? = nil, runsIn: FlowRunsIn = .completion,
-        _ prepare: @escaping @Sendable (M, Carried) -> Ask,
+        _ prepare: @escaping @Sendable (M, borrowing M.Frame, Carried) -> Ask,
         run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
-        validate: @escaping @Sendable (M, Resolved) -> FlowVerdict<Plan>,
-        apply: @escaping @Sendable (inout M, Resolved, Plan) -> Next
+        validate: @escaping @Sendable (M, borrowing M.Frame, Resolved) -> FlowVerdict<Plan>,
+        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> Next
     ) -> Then<Next> {
         .init(parts: parts.adding(label, prepareLink(label, deadline, runsIn, prepare, run, validate, apply), commits: false))
     }
@@ -309,7 +309,7 @@ extension Flow {
     /// opened value and whether the gate waited.
     package func gate<Next: FlowValue>(
         _ label: String, yields: Next.Type, maxRuns: Int = 8,
-        _ body: @escaping @Sendable (M, Carried, FlowWake<Never>) -> FlowGate<M, Never, Never, Next, Waits>
+        _ body: @escaping @Sendable (M, borrowing M.Frame, Carried, FlowWake<Never>) -> FlowGate<M, Never, Never, Next, Waits>
     ) -> Then<Gated<Next>> {
         // `FlowTypeCheck(Never.self)` accepts no value, so the engine ends an instance whose
         // gate gets a result before this closure could run.
@@ -324,7 +324,7 @@ extension Flow {
     package func gate<Ask: FlowValue, Resolved: FlowValue, Next: FlowValue>(
         _ label: String, resolving: Resolved.Type, yields: Next.Type, maxRuns: Int = 8,
         run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
-        _ body: @escaping @Sendable (M, Carried, FlowWake<Resolved>) -> FlowGate<M, Ask, Resolved, Next, Waits>
+        _ body: @escaping @Sendable (M, borrowing M.Frame, Carried, FlowWake<Resolved>) -> FlowGate<M, Ask, Resolved, Next, Waits>
     ) -> Then<Gated<Next>> {
         let mismatch = parts.mismatch(label, Resolved.self)
         return .init(parts: parts.adding(label, gateLink(label, maxRuns, FlowTypeCheck(Resolved.self), eraseRun(label, run), body) { flowCast($0, mismatch) }, commits: false))
@@ -341,18 +341,18 @@ extension Flow {
 
     func gateLink<Ask: Sendable, Resolved: Sendable, Next: FlowValue>(
         _ label: String, _ maxRuns: Int, _ resolves: FlowTypeCheck, _ run: FlowRun<M>?,
-        _ body: @escaping @Sendable (M, Carried, FlowWake<Resolved>) -> FlowGate<M, Ask, Resolved, Next, Waits>,
+        _ body: @escaping @Sendable (M, borrowing M.Frame, Carried, FlowWake<Resolved>) -> FlowGate<M, Ask, Resolved, Next, Waits>,
         _ resolved: @escaping @Sendable (any FlowValue) -> Resolved
     ) -> FlowLink<M> {
         let mismatch = parts.mismatch(label, Carried.self)
-        return .gate(label, maxRuns: maxRuns, resolves: resolves, run: run) { host, erased, wake in
+        return .gate(label, maxRuns: maxRuns, resolves: resolves, run: run) { host, frame, erased, wake in
             let typed: FlowWake<Resolved> = switch wake {
             case .first: .first
             case .released: .released
             case .result(let value): .result(resolved(value))
             case .timer: .timer
             }
-            switch body(host, flowCast(erased, mismatch), typed).step {
+            switch body(host, frame, flowCast(erased, mismatch), typed).step {
             case .open(let next):
                 return .open(Gated(value: next, waited: !wake.isFirst))
             case .wait(let key, let timeout):
@@ -374,15 +374,15 @@ extension Flow {
         .init(parts: parts.adding(label, .after(label, delay: delay), commits: false))
     }
 
-    func applyLink<Next: FlowValue>(_ label: String, _ apply: @escaping @Sendable (inout M, Carried) -> Next) -> FlowLink<M> {
+    func applyLink<Next: FlowValue>(_ label: String, _ apply: @escaping @Sendable (inout M, inout M.Frame, Carried) -> Next) -> FlowLink<M> {
         let mismatch = parts.mismatch(label, Carried.self)
-        return .apply(label) { host, erased in apply(&host, flowCast(erased, mismatch)) }
+        return .apply(label) { host, frame, erased in apply(&host, &frame, flowCast(erased, mismatch)) }
     }
 
     func validateLink<Plan: Sendable, Next: FlowValue>(
         _ label: String, _ supersedes: (@Sendable (Carried) -> FlowScope)?, _ acquires: String?,
-        _ validate: @escaping @Sendable (M, Carried) -> FlowVerdict<Plan>,
-        _ apply: @escaping @Sendable (inout M, Carried, Plan) -> Next
+        _ validate: @escaping @Sendable (M, borrowing M.Frame, Carried) -> FlowVerdict<Plan>,
+        _ apply: @escaping @Sendable (inout M, inout M.Frame, Carried, Plan) -> Next
     ) -> FlowLink<M> {
         let mismatch = parts.mismatch(label, Carried.self)
         var scope: (@Sendable (any FlowValue) -> FlowScope)?
@@ -393,14 +393,14 @@ extension Flow {
 
     func prepareLink<Ask: FlowValue, Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
         _ label: String, _ deadline: Duration?, _ runsIn: FlowRunsIn,
-        _ prepare: @escaping @Sendable (M, Carried) -> Ask,
+        _ prepare: @escaping @Sendable (M, borrowing M.Frame, Carried) -> Ask,
         _ run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
-        _ validate: @escaping @Sendable (M, Resolved) -> FlowVerdict<Plan>,
-        _ apply: @escaping @Sendable (inout M, Resolved, Plan) -> Next
+        _ validate: @escaping @Sendable (M, borrowing M.Frame, Resolved) -> FlowVerdict<Plan>,
+        _ apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> Next
     ) -> FlowLink<M> {
         let mismatch = parts.mismatch(label, Carried.self)
         return .prepare(label, deadline: deadline, runsIn: runsIn,
-                        prepare: { host, erased in prepare(host, flowCast(erased, mismatch)) },
+                        prepare: { host, frame, erased in prepare(host, frame, flowCast(erased, mismatch)) },
                         run: eraseRun(label, run),
                         decision: FlowDecision(input: Resolved.self, mismatch: parts.mismatch(label, Resolved.self), validate: validate, apply: apply))
     }
@@ -598,17 +598,21 @@ package func flowStartError(index: Int, name: String, definitions: [(name: Strin
 }
 
 extension FlowHost {
-    /// Begins a caller's flow for `caller` with `value`.
-    package mutating func flowBegin<Call>(_ start: FlowStart<Self, FlowCaller, Call>, caller: InputID, value: Call, _ turn: inout Turn<Self>) {
+    /// Begins a caller's flow for `caller` with `value`, in the host's frame.
+    package mutating func flowBegin<Call>(
+        _ start: FlowStart<Self, FlowCaller, Call>, caller: InputID, value: Call, _ frame: inout Frame, _ turn: inout Turn<Self>
+    ) {
         // D48: a recorded failure reads no definition; the begin below answers the failure.
         if !halted(resume: false) { checkStart(start.index, start.name, start.owner, turn.behavior) }
-        flowBegin(start.index, caller: caller, value: value, &turn)
+        flowBegin(start.index, caller: caller, value: value, &frame, &turn)
     }
 
-    /// Begins a trigger's flow with `value`: nobody is answered.
-    package mutating func flowBegin<Call>(_ start: FlowStart<Self, FlowTrigger, Call>, value: Call, _ turn: inout Turn<Self>) {
+    /// Begins a trigger's flow with `value`, in the host's frame: nobody is answered.
+    package mutating func flowBegin<Call>(
+        _ start: FlowStart<Self, FlowTrigger, Call>, value: Call, _ frame: inout Frame, _ turn: inout Turn<Self>
+    ) {
         if !halted(resume: false) { checkStart(start.index, start.name, start.owner, turn.behavior) }
-        flowBegin(start.index, caller: nil, value: value, &turn)
+        flowBegin(start.index, caller: nil, value: value, &frame, &turn)
     }
 
     /// A start from another set is the host's own wiring, not a value a worker sent: it stops
@@ -620,5 +624,115 @@ extension FlowHost {
         // The list is built only for the message.
         let listed = definitions.map { (name: $0.name, sameAdd: $0.owner === owner) }
         fatalError(flowStartError(index: index, name: name, definitions: listed) ?? "flow \(name): its start doesn't fit the host's flows")
+    }
+}
+
+/// A frameless host's typed begins (plan §7.5).
+extension FlowHost where Frame == FlowNoFrame {
+    /// Begins a caller's flow for `caller` with `value`.
+    package mutating func flowBegin<Call>(_ start: FlowStart<Self, FlowCaller, Call>, caller: InputID, value: Call, _ turn: inout Turn<Self>) {
+        var frame = FlowNoFrame()
+        flowBegin(start, caller: caller, value: value, &frame, &turn)
+    }
+
+    /// Begins a trigger's flow with `value`: nobody is answered.
+    package mutating func flowBegin<Call>(_ start: FlowStart<Self, FlowTrigger, Call>, value: Call, _ turn: inout Turn<Self>) {
+        var frame = FlowNoFrame()
+        flowBegin(start, value: value, &frame, &turn)
+    }
+}
+
+/// A frameless host's commit links (plan §7.5): the closures take the model alone.
+extension Flow where Origin == FlowCaller, Waits == FlowCallerWaits<M>, M.Frame == FlowNoFrame {
+    package func apply<Next: FlowValue>(
+        _ label: String, yields: Next.Type, commits: FlowCommit,
+        _ apply: @escaping @Sendable (inout M, Carried) -> Next
+    ) -> Flow<M, Origin, Call, Next, FlowNoWaits> {
+        self.apply(label, yields: yields, commits: commits) { host, _, carried in apply(&host, carried) }
+    }
+
+    package func validate<Plan: Sendable, Next: FlowValue>(
+        _ label: String, yields: Next.Type, commits: FlowCommit,
+        supersedes: (@Sendable (Carried) -> FlowScope)? = nil, acquires: String? = nil,
+        _ validate: @escaping @Sendable (M, Carried) -> FlowVerdict<Plan>,
+        apply: @escaping @Sendable (inout M, Carried, Plan) -> Next
+    ) -> Flow<M, Origin, Call, Next, FlowNoWaits> {
+        self.validate(
+            label, yields: yields, commits: commits, supersedes: supersedes, acquires: acquires,
+            { host, _, carried in validate(host, carried) },
+            apply: { host, _, carried, plan in apply(&host, carried, plan) }
+        )
+    }
+
+    package func prepare<Ask: FlowValue, Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
+        _ label: String, resolving: Resolved.Type, yields: Next.Type, commits: FlowCommit,
+        deadline: Duration? = nil, runsIn: FlowRunsIn = .completion,
+        _ prepare: @escaping @Sendable (M, Carried) -> Ask,
+        run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
+        validate: @escaping @Sendable (M, Resolved) -> FlowVerdict<Plan>,
+        apply: @escaping @Sendable (inout M, Resolved, Plan) -> Next
+    ) -> Flow<M, Origin, Call, Next, FlowNoWaits> {
+        self.prepare(
+            label, resolving: resolving, yields: yields, commits: commits, deadline: deadline, runsIn: runsIn,
+            { host, _, carried in prepare(host, carried) }, run: run,
+            validate: { host, _, resolved in validate(host, resolved) },
+            apply: { host, _, resolved, plan in apply(&host, resolved, plan) }
+        )
+    }
+}
+
+/// A frameless host's links (plan §7.5): the closures take the model alone.
+extension Flow where M.Frame == FlowNoFrame {
+    package func apply<Next: FlowValue>(
+        _ label: String, yields: Next.Type,
+        _ apply: @escaping @Sendable (inout M, Carried) -> Next
+    ) -> Then<Next> {
+        self.apply(label, yields: yields) { host, _, carried in apply(&host, carried) }
+    }
+
+    package func validate<Plan: Sendable, Next: FlowValue>(
+        _ label: String, yields: Next.Type,
+        supersedes: (@Sendable (Carried) -> FlowScope)? = nil, acquires: String? = nil,
+        _ validate: @escaping @Sendable (M, Carried) -> FlowVerdict<Plan>,
+        apply: @escaping @Sendable (inout M, Carried, Plan) -> Next
+    ) -> Then<Next> {
+        self.validate(
+            label, yields: yields, supersedes: supersedes, acquires: acquires,
+            { host, _, carried in validate(host, carried) },
+            apply: { host, _, carried, plan in apply(&host, carried, plan) }
+        )
+    }
+
+    package func prepare<Ask: FlowValue, Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
+        _ label: String, resolving: Resolved.Type, yields: Next.Type,
+        deadline: Duration? = nil, runsIn: FlowRunsIn = .completion,
+        _ prepare: @escaping @Sendable (M, Carried) -> Ask,
+        run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
+        validate: @escaping @Sendable (M, Resolved) -> FlowVerdict<Plan>,
+        apply: @escaping @Sendable (inout M, Resolved, Plan) -> Next
+    ) -> Then<Next> {
+        self.prepare(
+            label, resolving: resolving, yields: yields, deadline: deadline, runsIn: runsIn,
+            { host, _, carried in prepare(host, carried) }, run: run,
+            validate: { host, _, resolved in validate(host, resolved) },
+            apply: { host, _, resolved, plan in apply(&host, resolved, plan) }
+        )
+    }
+
+    package func gate<Next: FlowValue>(
+        _ label: String, yields: Next.Type, maxRuns: Int = 8,
+        _ body: @escaping @Sendable (M, Carried, FlowWake<Never>) -> FlowGate<M, Never, Never, Next, Waits>
+    ) -> Then<Gated<Next>> {
+        gate(label, yields: yields, maxRuns: maxRuns) { host, _, carried, wake in body(host, carried, wake) }
+    }
+
+    package func gate<Ask: FlowValue, Resolved: FlowValue, Next: FlowValue>(
+        _ label: String, resolving: Resolved.Type, yields: Next.Type, maxRuns: Int = 8,
+        run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
+        _ body: @escaping @Sendable (M, Carried, FlowWake<Resolved>) -> FlowGate<M, Ask, Resolved, Next, Waits>
+    ) -> Then<Gated<Next>> {
+        gate(label, resolving: resolving, yields: yields, maxRuns: maxRuns, run: run) { host, _, carried, wake in
+            body(host, carried, wake)
+        }
     }
 }
