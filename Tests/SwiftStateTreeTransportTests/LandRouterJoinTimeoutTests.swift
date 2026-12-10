@@ -118,6 +118,8 @@ private struct TimeoutHarness {
         await transport.recordMissingSessionDropsBySessionForTesting()
         let landID = LandID(landType: "join-timeout", instanceId: "one")
         let container = try await manager.getOrCreateLand(landID: landID, definition: definition, initialState: JoinTimeoutState(), metadata: [:])
+        // The close checks wait for the adapter's detached closes (`awaitPendingClose`).
+        await container.transportAdapter.trackDetachedClosesForTesting()
         let harness = TimeoutHarness(transport: transport, router: router, manager: manager, container: container)
         await router.setJoinTimeoutMetricsForTesting(harness.metrics)
         await router.setJoinTimeoutForTesting(budget)
@@ -304,7 +306,7 @@ struct LandRouterJoinTimeoutTests {
         #expect(await h.adapter.staleJoinAttemptsRefused == 1, "refused before the keeper's join")
         // 5. P keeps its live session.
         #expect(await h.adapter.isJoined(sessionID: a))
-        await h.transport.awaitPendingClose(for: a) { _ = await live.waitUntilClosed() }
+        await h.transport.awaitPendingClose(for: a, adapter: h.adapter) { _ = await live.waitUntilClosed() }
         #expect(!(await live.closed), "the live session isn't kicked")
         #expect(await h.players == ["p1"])
         #expect(!(await h.adapter.isJoined(sessionID: r)))
@@ -379,7 +381,7 @@ struct LandRouterJoinTimeoutTests {
         #expect(await h.adapter.staleJoinAttemptsRefused == 1, "refused before the keeper's join")
         // 5. P keeps its live session.
         #expect(await h.adapter.isJoined(sessionID: a))
-        await h.transport.awaitPendingClose(for: a) { _ = await live.waitUntilClosed() }
+        await h.transport.awaitPendingClose(for: a, adapter: h.adapter) { _ = await live.waitUntilClosed() }
         #expect(!(await live.closed), "the live session isn't kicked")
         #expect(await h.players == ["p1"])
         #expect(!(await h.adapter.isJoined(sessionID: r)))
@@ -424,7 +426,7 @@ struct LandRouterJoinTimeoutTests {
         await join.value
         #expect(await h.adapter.staleJoinAttemptsRefused == 1, "refused before the keeper's join")
         #expect(await h.adapter.isJoined(sessionID: a))
-        await h.transport.awaitPendingClose(for: a) { _ = await live.waitUntilClosed() }
+        await h.transport.awaitPendingClose(for: a, adapter: h.adapter) { _ = await live.waitUntilClosed() }
         #expect(!(await live.closed), "the live session isn't kicked")
         #expect(await h.players == ["p1"])
     }
@@ -451,7 +453,7 @@ struct LandRouterJoinTimeoutTests {
         await join.value
         #expect(await timeoutPoll { await connection.joinResponses == 1 }, "the join completes")
         #expect(await connection.errors.isEmpty)
-        await h.transport.awaitPendingClose(for: session) { _ = await connection.waitUntilClosed() }
+        await h.transport.awaitPendingClose(for: session, adapter: h.adapter) { _ = await connection.waitUntilClosed() }
         #expect(!(await connection.closed))
         #expect(await h.players == ["p1"])
         #expect(h.metrics.snapshot.values.allSatisfy { $0 == 0 })
@@ -484,7 +486,7 @@ struct LandRouterJoinTimeoutTests {
         timer.open()
         #expect(await timeoutPoll { await h.router.joinBudgetChecksForTesting == 1 })
         #expect(await h.router.getBoundLandID(for: session) == h.container.landID, "still bound")
-        await h.transport.awaitPendingClose(for: session) { _ = await connection.waitUntilClosed() }
+        await h.transport.awaitPendingClose(for: session, adapter: h.adapter) { _ = await connection.waitUntilClosed() }
         #expect(!(await connection.closed))
         #expect(h.metrics.snapshot.values.allSatisfy { $0 == 0 })
 
