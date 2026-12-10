@@ -19,7 +19,8 @@ extension TransportAdapter: TurnActor {
             switch output {
             case .lagViewNeeded(let epoch): runSyncLagTimerPass(epoch: epoch)
             #if DEBUG
-            case .nestedEntryProbe: noteNestedEntryProbe()
+            case .nestedEntryProbe:
+                if nestedEntryProbeInRead { core.read { _ in noteNestedEntryProbe() } } else { noteNestedEntryProbe() }
             #endif
             }
         }

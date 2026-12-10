@@ -83,7 +83,7 @@ package struct AdapterMachine: FlowHost {
         case lagTick(epoch: UInt64, ended: Set<SessionID>)
         /// After a timer pass of `epoch`: the timer, still of that epoch and running, re-arms one
         /// interval from now when `goesOn`, and lapses otherwise (a later tracking starts it).
-        case lagTimerAfterPass(epoch: UInt64, goesOn: Bool)
+        case lagTimerAfterPass(epoch: UInt64, goesOn: Bool, at: TurnInstant)
         /// Tests: how many callers wait on `key` (`Turn.waiterCount(on:)`).
         case waiterCountForTesting(BarrierKey)
     }
@@ -157,7 +157,9 @@ package struct AdapterMachine: FlowHost {
         case .repair:
             flowBegin(turn.behavior.repairStart, value: true, &turn)
         case .lagSync(let epoch):
-            if !lagSyncLive(epoch: epoch) {
+            // A request of an older epoch (stopped or restarted since it was queued) begins
+            // nothing, as the tick and the after-pass ignore one (Review on #1236).
+            if epoch == lagTimerEpoch, !lagSyncLive(epoch: epoch) {
                 flowBegin(turn.behavior.lagSyncStart, value: epoch, &turn)
                 lagSyncEpochs[FlowInstanceID(raw: flows.nextInstance)] = epoch
                 pruneLagSyncEpochs()
@@ -208,10 +210,12 @@ package struct AdapterMachine: FlowHost {
     }
 
     /// After a timer pass (`.lagTimerAfterPass`): re-arms or lapses the timer of `epoch`.
-    private mutating func afterLagPass(epoch: UInt64, goesOn: Bool, _ turn: inout Turn<AdapterMachine>) {
+    /// `endedAt` is the pass's end, sampled after it ran: the next wake is one interval after it
+    /// (fixed delay), not after the wake's segment sample.
+    private mutating func afterLagPass(epoch: UInt64, goesOn: Bool, endedAt: TurnInstant, _ turn: inout Turn<AdapterMachine>) {
         guard epoch == lagTimerEpoch, let interval = lagTimerInterval else { return }
         if goesOn {
-            turn.timer(at: turn.now + interval, for: .lagTimer, .lagWake)
+            turn.timer(at: endedAt + interval, for: .lagTimer, .lagWake)
         } else {
             turn.end(.lagTimer)
             lagTimerInterval = nil
@@ -280,14 +284,14 @@ package struct AdapterMachine: FlowHost {
             return .count(turn.waiterCount(on: key))
         case .lagTick(let epoch, _) where epoch != lagTimerEpoch:
             return .stopped
-        case .lagTimerAfterPass(let epoch, let goesOn):
-            afterLagPass(epoch: epoch, goesOn: goesOn, &turn)
+        case .lagTimerAfterPass(let epoch, let goesOn, let at):
+            afterLagPass(epoch: epoch, goesOn: goesOn, endedAt: at, &turn)
             return .done
         default:
             break
         }
         // The lag steps read the core's clock (B2-D6), so a recorded query replays with its step's.
-        return answerLag(query, now: turn.now)
+        return answerLag(query, &turn)
     }
 
     package mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<AdapterMachine>) {

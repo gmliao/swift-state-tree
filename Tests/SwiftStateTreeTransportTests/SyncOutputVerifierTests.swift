@@ -664,6 +664,9 @@ struct SyncOutputVerifierTests {
     func resyncReplays(encoding: InTurnEncoding) async throws {
         let clock = SyncLagManualClock()
         let f = await VerifierFixture.make(encoding: encoding, syncSequence: true, coreClock: clock)
+        // The lag timer sleeps on this clock: out of the way, so only the test's own syncs plan
+        // (an advance past 3 s would wake a 250 ms timer, whose pass races the acks).
+        await f.adapter.setSyncLagTimerIntervalForTesting(.seconds(3600))
         try await f.join(1)
         try await f.join(2)
         // Both read everything so far.

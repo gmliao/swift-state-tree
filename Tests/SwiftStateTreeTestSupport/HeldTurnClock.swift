@@ -13,24 +13,48 @@ import SwiftStateTurns
 package final class HeldTurnClock: TurnClock, @unchecked Sendable {
     private let lock = NSLock()
     private var current = TurnInstant(nanoseconds: 1_000_000_000)
-    private var sleepers: [(instant: TurnInstant, resume: CheckedContinuation<Void, Never>)] = []
+    /// Each parked sleep, under its own id, so a cancellation wakes only its own sleep (the shape
+    /// of `CoreDiffClock`, #1105): the core cancels its sleeper when an earlier deadline replaces
+    /// it and at its end, and a cancelled sleep must not stay registered.
+    private var sleepers: [(id: UInt64, instant: TurnInstant, resume: CheckedContinuation<Void, Never>)] = []
+    private var nextSleeperID: UInt64 = 0
+    /// The ids of sleeps cancelled before they parked: they return at once.
+    private var cancelledBeforeParking: Set<UInt64> = []
     private let sleeps = EventLog()
 
     package init() {}
 
     package var now: TurnInstant { lock.withLock { current } }
 
+    /// The sleeps parked now (tests of the clock itself).
+    package var parkedSleeps: Int { lock.withLock { sleepers.count } }
+
     package func sleep(until instant: TurnInstant) async {
         sleeps.append("\(instant.nanoseconds)")
-        // A cancelled sleep may return at once (`TurnClock`); the core then sleeps again.
-        guard !Task.isCancelled else { return }
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let ready: Bool = lock.withLock {
-                if current >= instant { return true }
-                sleepers.append((instant, continuation))
-                return false
+        let id: UInt64 = lock.withLock {
+            defer { nextSleeperID += 1 }
+            return nextSleeperID
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let ready: Bool = lock.withLock {
+                    if current >= instant || cancelledBeforeParking.remove(id) != nil { return true }
+                    sleepers.append((id, instant, continuation))
+                    return false
+                }
+                if ready { continuation.resume() }
             }
-            if ready { continuation.resume() }
+        } onCancel: {
+            // Wakes this sleep only; the others keep their instants. A cancellation that runs
+            // before the sleep parks marks it, and the sleep returns as it parks.
+            let woken: CheckedContinuation<Void, Never>? = lock.withLock {
+                guard let index = sleepers.firstIndex(where: { $0.id == id }) else {
+                    cancelledBeforeParking.insert(id)
+                    return nil
+                }
+                return sleepers.remove(at: index).resume
+            }
+            woken?.resume()
         }
     }
 
@@ -45,9 +69,21 @@ package final class HeldTurnClock: TurnClock, @unchecked Sendable {
         woken.forEach { $0.resume() }
     }
 
-    /// Moves `now` on by `seconds` (to the millisecond) and wakes the sleeps it reached.
+    /// Moves `now` on by `seconds` (to the millisecond) and wakes the sleeps it reached. The read
+    /// and the write are one step under the lock.
     package func advance(_ seconds: Double) {
-        advance(to: now + .milliseconds(Int64(seconds * 1000)))
+        let woken: [CheckedContinuation<Void, Never>] = lock.withLock {
+            current = current + .milliseconds(Int64(seconds * 1000))
+            let due = sleepers.filter { $0.instant <= current }
+            sleepers.removeAll { $0.instant <= current }
+            return due.map(\.resume)
+        }
+        woken.forEach { $0.resume() }
+    }
+
+    /// Whether a sleep until `instant` began, so far.
+    package func slept(until instant: TurnInstant) -> Bool {
+        sleeps.events.contains("\(instant.nanoseconds)")
     }
 
     /// Returns `true` once a sleep until `instant` began; `false` when `deadline` passed first.

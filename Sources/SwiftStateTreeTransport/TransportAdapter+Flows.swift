@@ -138,6 +138,8 @@ extension TransportAdapter: FlowFenceHost {
         case step
         /// Inside the core's segment (`flush`).
         case segment
+        /// Inside a `read` opened in the core's segment (`flush`): a send queues there.
+        case readInSegment
     }
 
     /// Tests: makes an entry of `kind` into the core from inside the core's work at `probe`, and
@@ -156,6 +158,10 @@ extension TransportAdapter: FlowFenceHost {
             defer { flowBehavior.setNestedEntryProbe(nil) }
             send(.nestedEntryProbe(emits: false))
         case .segment:
+            send(.nestedEntryProbe(emits: true))
+        case .readInSegment:
+            nestedEntryProbeInRead = true
+            defer { nestedEntryProbeInRead = false }
             send(.nestedEntryProbe(emits: true))
         }
         return nestedEntryProbeRefused ?? false

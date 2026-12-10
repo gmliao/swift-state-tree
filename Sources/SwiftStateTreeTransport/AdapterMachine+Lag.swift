@@ -4,9 +4,10 @@ import SwiftStateTurns
 // B2-1 (#546 §4.1, Notes/plans/2026-12-09-b2-adapter-chains.md): the sync-lag state (#332) is the
 // adapter machine's. The actor asks with queries (`AdapterMachine.Query`) and reads with
 // `TurnCore.read`, each behind its nested-entry guard (`TransportAdapter.refusesNestedCoreEntry`).
-// The lag clock's instant comes in with each query, so the machine reads no clock of its own and
-// a recorded query replays with the instant it had. The lag timer's loop stays on the actor
-// until B2-2 moves it onto the core's timer.
+// B2-2 runs the lag timer on the core (`.lagTimer`) and the lag steps on the core's clock: a step
+// that stamps reads `turn.now`, which a recorded query replays; the commit stamps with the
+// instant its plan's classification read (`SyncLagCommit.at`), and the timer re-arms one
+// interval after the instant its pass ended (`.lagTimerAfterPass`).
 
 /// The lag counters (diagnostics and tests): what the commits and the closes applied.
 @PlainData
@@ -29,6 +30,8 @@ package struct SyncLagCounts: Sendable, Equatable {
 package struct SyncLagCommit: Sendable {
     /// The plan's sync sequence number.
     package var seq: UInt64
+    /// The core clock's instant the plan's classification decided at (one sample for both).
+    package var at: TurnInstant
     /// Sessions that got a state frame from this plan.
     package var received: Set<SessionID>
     /// The plan's resyncs: true for the lagging session (counted), false for another session of
@@ -75,17 +78,18 @@ package struct SyncLagClose: Sendable, Equatable {
 
 extension AdapterMachine {
     /// The lag queries (`answer`).
-    mutating func answerLag(_ query: Query, now: TurnInstant) -> Answer {
+    /// Only the steps that stamp read `turn.now` (a clock read the segment's diagnostics count).
+    mutating func answerLag(_ query: Query, _ turn: inout Turn<AdapterMachine>) -> Answer {
         switch query {
         case .lagPolicy(let policy):
             lagPolicy = policy
             return .done
         case .lagStart(let sessionID, let seq):
-            lag[sessionID] = SyncLagSession(firstSyncSeq: seq, committedAt: now)
+            lag[sessionID] = SyncLagSession(firstSyncSeq: seq, committedAt: turn.now)
             return .done
         case .lagAck(let sessionID, let seq):
             guard lag[sessionID] != nil else { return .applied(false) }
-            lag[sessionID]?.ack(seq, at: now)
+            lag[sessionID]?.ack(seq, at: turn.now)
             return .applied(true)
         case .lagEnd(let sessionID):
             lag.removeValue(forKey: sessionID)
@@ -95,7 +99,7 @@ extension AdapterMachine {
             return .done
         case .lagClose(let sessionID, let code):
             guard let phase = lag[sessionID]?.phase, phase != .closing else { return .applied(false) }
-            lag[sessionID]?.apply(.close(code), at: now)
+            lag[sessionID]?.apply(.close(code), at: turn.now)
             if code == SessionClose.Code.slowConsumer {
                 lagCounts.slowConsumerCloses += 1
             } else {
@@ -103,9 +107,9 @@ extension AdapterMachine {
             }
             return .applied(true)
         case .lagCommit(let commit):
-            return .committed(applyLagCommit(commit, at: now))
+            return .committed(applyLagCommit(commit, at: commit.at))
         case .lagTick(_, let ended):
-            return .tick(lagTick(at: now, ended: ended))
+            return .tick(lagTick(at: turn.now, ended: ended))
         case .waiterCountForTesting, .lagTimerAfterPass:
             preconditionFailure("answerLag: \(query) is answered by answer(_:_:)")
         }

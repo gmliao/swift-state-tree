@@ -261,6 +261,63 @@ struct TransportAdapterSyncLagTests {
     }
 
     #if DEBUG
+    // The hook is DEBUG-only (`onLagPassEndedForTesting`).
+    @Test("The lag timer re-arms one interval after its pass ended, not after its wake: a long pass doesn't run the next back to back (Review on #1236)")
+    func lagTimerRearmsAfterThePassEnds() async throws {
+        let interval = Duration.seconds(1)
+        let f = try await makeFixture(timerInterval: interval)
+        _ = try #require(try await f.stateFrames().first)
+        let clock = f.clock
+        // The first pass takes 3 s: the clock moves while it runs.
+        let passes = EventLog()
+        await f.adapter.onLagPassEndedForTesting {
+            guard !passes.events.contains("slow") else { return }
+            passes.append("slow")
+            clock.advance(3)
+        }
+        // Past the ack timeout: the wake due on the way runs one pass, which closes. The wake's
+        // segment reads 10.5 s; the pass ends 3 s later.
+        let woke = clock.now + .milliseconds(10_500)
+        clock.advance(10.5)
+        let passEnded = woke + .seconds(3)
+        #expect(await f.clock.waitForSleep(until: passEnded + interval), "the timer didn't re-arm one interval after the pass ended")
+        // Fixed rate from the wake would have armed (in the past) one interval after it, and run
+        // a second pass at once.
+        #expect(!f.clock.slept(until: woke + interval), "the timer re-armed one interval after its wake")
+        #expect(await f.adapter.syncLagUnresponsiveCloses == 1)
+        await f.adapter.onLagPassEndedForTesting(nil)
+        await f.adapter.stopSyncLagTimer()
+    }
+
+    @Test("A pass with no session tracked lets the timer lapse, and the next tracking starts it again (Review on #1236)")
+    func lapsedTimerStartsAgainOnTracking() async throws {
+        let interval = Duration.seconds(1)
+        let f = try await makeFixture(timerInterval: interval)
+        let armedAt = f.clock.now
+        _ = try #require(try await f.stateFrames().first)
+        #expect(await f.clock.waitForSleep(until: armedAt + interval))
+        // The only tracked session leaves: its lag state ends, but the timer still runs.
+        await f.adapter.onDisconnect(sessionID: f.sessionID, clientID: f.clientID)
+        #expect(await f.adapter.syncLagTimerRunningForTesting)
+        let passes = EventLog()
+        await f.adapter.onLagPassEndedForTesting { passes.append("pass") }
+        // No session tracked: the wake's pass is empty, and the timer lapses.
+        f.clock.advance(1)
+        #expect(await passes.waitFor("pass"))
+        #expect(await !f.adapter.syncLagTimerRunningForTesting, "the timer didn't lapse")
+        // A new session's tracking starts it again, one interval from now.
+        let rearmAt = f.clock.now + interval
+        let second = SessionID("sess-lag-2"), secondClient = ClientID("cli-lag-2")
+        await f.adapter.onConnect(sessionID: second, clientID: secondClient)
+        try await simulateRouterJoin(
+            adapter: f.adapter, keeper: f.keeper, sessionID: second, clientID: secondClient, playerID: PlayerID("player-lag-2")
+        )
+        #expect(await f.adapter.syncLagTimerRunningForTesting, "the next tracking didn't start the timer")
+        #expect(await f.clock.waitForSleep(until: rearmAt), "the restarted timer wasn't armed")
+        await f.adapter.onLagPassEndedForTesting(nil)
+        await f.adapter.stopSyncLagTimer()
+    }
+
     // The hook is DEBUG-only (`lagWakeAfterStopForTesting`).
     @Test("A lag wake answered after its timer stopped runs no pass: nothing closes, and the stopped timer stays stopped (Review on #1231)")
     func staleWakeAfterStopRunsNoPass() async throws {

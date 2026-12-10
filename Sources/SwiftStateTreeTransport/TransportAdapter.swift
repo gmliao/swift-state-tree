@@ -4045,6 +4045,10 @@ package actor TransportAdapter: TransportDelegate {
     var nestedEntryProbeRefused: Bool?
     /// Tests: the kind of entry the nested-entry probe makes.
     var nestedEntryProbeKind: CoreEntryKind = .query
+    /// Tests: whether `flush` makes the nested-entry probe's entry inside a read it opens.
+    var nestedEntryProbeInRead = false
+    /// Tests: runs between a lag timer pass and its after-pass (a test moves the clock there).
+    private var lagPassEndedHook: (@Sendable () -> Void)?
     #endif
 
     /// The keeper's sync ticket for this adapter, in the adapter's segment (they share an
@@ -4129,6 +4133,7 @@ package actor TransportAdapter: TransportDelegate {
         }) ?? nil else { return recipients }
         let (syncLag, syncLagPolicy) = lagged
         let now = coreClock.now
+        plan.syncLag.at = now
         var kept: [SyncPhaseRecipient] = []
         kept.reserveCapacity(recipients.count)
         var resyncPlayers = Set<PlayerID>()
@@ -4338,7 +4343,12 @@ package actor TransportAdapter: TransportDelegate {
     @discardableResult
     func runSyncLagTimerPass(epoch: UInt64) -> Bool {
         guard let goesOn = syncLagTimerPass(epoch: epoch) else { return false }
-        _ = lagQuery("syncLagTimerPass", .lagTimerAfterPass(epoch: epoch, goesOn: goesOn))
+        #if DEBUG
+        lagPassEndedHook?()
+        #endif
+        // The pass's end, sampled now: the next wake is one interval after it (fixed delay, as
+        // the actor's loop slept after each pass), not after the wake (Review on #1236).
+        _ = lagQuery("syncLagTimerPass", .lagTimerAfterPass(epoch: epoch, goesOn: goesOn, at: coreClock.now))
         return goesOn
     }
 
@@ -4385,6 +4395,11 @@ package actor TransportAdapter: TransportDelegate {
     }
 
     #if DEBUG
+    /// Tests: `hook` runs after each lag timer pass, before its after-pass samples the pass's end.
+    package func onLagPassEndedForTesting(_ hook: (@Sendable () -> Void)?) {
+        lagPassEndedHook = hook
+    }
+
     /// Tests: the running timer's wake, answered after a stop (and with `restart`, a new start)
     /// stepped first, as a `.lagViewNeeded` flushed later in the stop's segment would be
     /// (Review on #1231). Returns whether that stale pass said the timer goes on.
@@ -4440,7 +4455,7 @@ package actor TransportAdapter: TransportDelegate {
             resyncEligible.insert(sessionID)
         }
         let commit = SyncLagCommit(
-            seq: seq, received: received, resyncs: planned.resyncs,
+            seq: seq, at: planned.at ?? coreClock.now, received: received, resyncs: planned.resyncs,
             resyncEligible: resyncEligible, trackable: trackable, firstSyncSession: planned.firstSyncSession,
             canTrack: !outboundWriter.isFinished, causedKeyScopeReset: planned.causedKeyScopeReset,
             keyScopeResetBytes: planned.keyScopeResetBytes, markPending: planned.markPending

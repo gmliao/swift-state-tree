@@ -18,11 +18,11 @@ struct AdapterNestedEntryTests {
     typealias Kind = TransportAdapter.CoreEntryKind
 
     /// The cells the core stops the process on (plan rev 0.4 §3.3, P-B22-1): a query from a
-    /// step or a read, a read from a step, a send from a read made outside a segment. Every
-    /// other cell queues or steps.
+    /// step or a read (either), a read from a step, a send from a read made outside a segment. A
+    /// send from a read opened inside a segment queues. Every other cell queues or steps.
     static func stops(_ place: Place, _ kind: Kind) -> Bool {
         switch (kind, place) {
-        case (.query, .step), (.query, .read), (.read, .step), (.send, .read): return true
+        case (.query, .step), (.query, .read), (.query, .readInSegment), (.read, .step), (.send, .read): return true
         default: return false
         }
     }
@@ -120,18 +120,36 @@ struct AdapterEndedLagSyncWaitTests {
         await land.adapter.waitForOutboundIdleForTesting()
         let gate = TestGate()
         await land.adapter.installHolds(HoldRegistry.at(.syncLagTimerSync) { await gate.arrive() })
-        await land.adapter.beginBackgroundSyncForTesting(lagEpoch: 7)
+        // The current epoch: a request of an older one begins nothing (`staleEpochBeginsNothing`).
+        let epoch = await land.adapter.syncLagTimerEpochForTesting
+        await land.adapter.beginBackgroundSyncForTesting(lagEpoch: epoch)
         #expect(await gate.waitForArrivals(1), "the lag sync never reached its hold")
         // A named end (`.endLagSyncs`): the record goes, the worker is still out.
         await land.adapter.stopSyncLagTimer()
         #expect(await land.adapter.hasLiveBackgroundSyncs, "the ended worker no longer counts as background work")
-        #expect(await land.adapter.lagSyncLive(epoch: 7), "the ended worker's epoch no longer counts")
+        #expect(await land.adapter.lagSyncLive(epoch: epoch), "the ended worker's epoch no longer counts")
 
         gate.open()
-        await land.adapter.waitForSyncLagTimerSyncsForTesting(epoch: 7)
-        #expect(await land.adapter.lagSyncLive(epoch: 7) == false)
+        await land.adapter.waitForSyncLagTimerSyncsForTesting(epoch: epoch)
+        #expect(await land.adapter.lagSyncLive(epoch: epoch) == false)
         await land.adapter.waitForBackgroundSyncsForTesting()
         #expect(await land.adapter.hasLiveBackgroundSyncs == false)
+        await land.adapter.installHolds(nil)
+    }
+
+    @Test("a lag sync request of an epoch the timer left (a stop queued ahead of it) begins no flow (Review on #1236)")
+    func staleEpochBeginsNothing() async throws {
+        let land = try await UntypedPayloadLand.make(makeClosedGateLand(), encoding: .messagepack)
+        await land.adapter.waitForOutboundIdleForTesting()
+        let gate = TestGate()
+        gate.open()
+        await land.adapter.installHolds(HoldRegistry.at(.syncLagTimerSync) { await gate.arrive() })
+        let old = await land.adapter.syncLagTimerEpochForTesting
+        await land.adapter.stopSyncLagTimer()
+        await land.adapter.beginBackgroundSyncForTesting(lagEpoch: old)
+        #expect(await land.adapter.hasLiveBackgroundSyncs == false, "a stale epoch's request began a flow")
+        #expect(await land.adapter.lagSyncLive(epoch: old) == false)
+        await land.adapter.waitForBackgroundSyncsForTesting()
         await land.adapter.installHolds(nil)
     }
 }
