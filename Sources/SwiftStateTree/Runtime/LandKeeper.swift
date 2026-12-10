@@ -1396,7 +1396,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// `settleTurn(via:fence:)` with the state erased, for `AdapterKeeperPort`.
     package func settleTurnErased(via port: any LandKeeperTransport, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome {
-        coreSettleTurn(via: port, fence: fence)
+        FlowTripwire.userCode("LandKeeper.settleTurnErased")
+        return coreSettleTurn(via: port, fence: fence)
     }
 
     private func coreSettleTurn(via port: any LandKeeperTransport, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome {
@@ -2776,6 +2777,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         reason: SyncTurnReason,
         ticket: SyncTurnTicket? = nil
     ) -> InTurnSyncResult {
+        FlowTripwire.userCode("LandKeeper.syncTurnNow")
         // The core path (4d-5 step 3a): the facade twin answers.
         if let liveTurns { return forwardSync(to: liveTurns) { $0.syncTurnNow(via: port, reason: reason, ticket: ticket) } }
         // A request made while a turn body runs (a callback during a port call) would nest a

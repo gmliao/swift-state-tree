@@ -1102,10 +1102,16 @@ package actor TransportAdapter: TransportDelegate {
         _ = transportSendQueue
         self.landID = landID
         let adapterScope = "TransportAdapter"
-        self.logger = logger.map { $0.withScope(adapterScope) } ?? createColoredLogger(
+        let adapterLogger = logger.map { $0.withScope(adapterScope) } ?? createColoredLogger(
             loggerIdentifier: "com.swiftstatetree.transport",
             scope: adapterScope
         )
+        #if DEBUG
+        // D27's log check: a line this logger emits in a commit's part 3 traps.
+        self.logger = CommitTripwireLogHandler.wrapping(adapterLogger)
+        #else
+        self.logger = adapterLogger
+        #endif
 
         let unmappedPathLogger = self.logger
         let unmappedLandID = landID
@@ -4046,6 +4052,8 @@ package actor TransportAdapter: TransportDelegate {
     var nestedEntryProbeKind: CoreEntryKind = .query
     /// Tests: whether `flush` makes the nested-entry probe's entry inside a read it opens.
     var nestedEntryProbeInRead = false
+    /// Tests: what the next sync commit does in its part 3 (`SyncCommitPart3Probe`).
+    private var syncCommitPart3Probe: SyncCommitPart3Probe?
     /// Tests: a detail the next sync phase sets between its plan and its commit (B2-D8).
     private var syncStreamDetailBeforeCommit: SyncStreamRecordingDetail?
     /// Tests: runs between a lag timer pass and its after-pass (a test moves the clock there).
@@ -4396,6 +4404,26 @@ package actor TransportAdapter: TransportDelegate {
     }
 
     #if DEBUG
+    /// Tests: the next sync commit runs `probe` in its part 3, once.
+    package func setSyncCommitPart3ProbeForTesting(_ probe: SyncCommitPart3Probe) {
+        syncCommitPart3Probe = probe
+    }
+
+    private func runSyncCommitPart3Probe() {
+        guard let probe = syncCommitPart3Probe else { return }
+        syncCommitPart3Probe = nil
+        switch probe {
+        case .observe(let see):
+            see(FlowTripwire.isCommitting)
+        case .log:
+            logger.info("a log line from a sync commit's part 3 (test)")
+        case .keeperSyncTurn:
+            // The flow worker's path into the keeper (`keeperSyncTurnNow`); the ticket doesn't
+            // matter, the entry traps before it reads it.
+            if let ticket = keeperSyncTurnTicket() { _ = keeperSyncTurnNow(reason: .syncNow, ticket: ticket) }
+        }
+    }
+
     /// Tests: the next sync phase sets `detail` on the machine between its plan and its commit,
     /// so the plan's copy and the machine's differ in that commit (B2-D8).
     package func setSyncStreamDetailBeforeNextCommitForTesting(_ detail: SyncStreamRecordingDetail) {
@@ -4880,11 +4908,13 @@ package actor TransportAdapter: TransportDelegate {
     func noteEventsDroppedForJoiningSessions(_ count: Int) {
         guard count > 0 else { return }
         eventsDroppedForJoiningSessions += count
-        let now = ContinuousClock.now
-        if let last = lastJoiningEventDropLog, now - last < .seconds(10) { return }
-        lastJoiningEventDropLog = now
         let logger = self.logger, total = eventsDroppedForJoiningSessions
-        logAfterCommit {
+        // The rate limit's clock is read when the line is emitted, after the commit: part 3
+        // reads no clock (#954 §4.8).
+        logAfterCommit { [self] in
+            let now = ContinuousClock.now
+            if let last = lastJoiningEventDropLog, now - last < .seconds(10) { return }
+            lastJoiningEventDropLog = now
             if logger.logLevel <= .debug {
                 logger.debug("Targeted events to a joining session were not delivered", metadata: [
                     "dropped": .stringConvertible(count),
@@ -5094,6 +5124,17 @@ package actor TransportAdapter: TransportDelegate {
             keyScopeResetPending = true
             throw failure
         }
+        // Part 3 (#954 §4.8, D27): framework code only, under the engine's commit flag. A log
+        // line emitted or a keeper behavior entry made from here traps in debug builds.
+        FlowTripwire.committing { commitSyncPhaseAfterCheck(plan, isSyncCycle: isSyncCycle) }
+    }
+
+    /// The sync commit's part 3, after its final check (`commitSyncPhase`): the flips, the
+    /// stream's record, the lag, the frames. Runs no user code (#954 §4.8, D27).
+    private func commitSyncPhaseAfterCheck(_ plan: SyncPhasePlan, isSyncCycle: Bool) {
+        #if DEBUG
+        runSyncCommitPart3Probe()
+        #endif
         // Counted from here: a commit the gate stopped above isn't one.
         syncPhaseCommits &+= 1
         #if DEBUG
