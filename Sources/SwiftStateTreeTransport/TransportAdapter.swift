@@ -215,6 +215,8 @@ package actor TransportAdapter: TransportDelegate {
     var outboundCeilingDisconnects = 0
     /// The no-op-`closeSession` warning was logged (once per adapter).
     var warnedNoCloseSession = false
+    /// `transport.supportsCloseSession`, read at init.
+    let transportSupportsCloseSession: Bool
     /// Sync phases skipped before they plan (see `SyncSkipCounts`).
     var syncSkips = SyncSkipCounts()
     /// `landID` for the outbound extension's logs.
@@ -876,6 +878,11 @@ package actor TransportAdapter: TransportDelegate {
     /// The log lines of the sync commit in progress, emitted when it ends (`logAfterCommit`);
     /// nil outside a commit.
     private var commitLogs: [() -> Void]?
+    /// Whether the sync commit in progress is in its part 3 (`commitSyncPhaseAfterCheck`), in
+    /// every build: a lag timer start asked for there waits for its end (`lagTimerStartAfterCommit`).
+    private var syncCommitInPart3 = false
+    /// A lag timer start part 3 asked for, run when the commit ends.
+    private var lagTimerStartAfterCommit = false
     /// `setJoinFlipHeldForTesting`.
     private var joinFlipHeldForTesting = false
     /// Thrown by a joiner's firstSync plan (`planFirstSync`) when set (tests only).
@@ -1099,6 +1106,9 @@ package actor TransportAdapter: TransportDelegate {
         )
         self.authenticatesPlayers = authenticatesPlayers
         self.transport = transport
+        // A capability, read once: a custom transport's getter is user code, which the sync
+        // commit's part 3 doesn't run (Review on #1246).
+        self.transportSupportsCloseSession = transport.supportsCloseSession
         _ = transportSendQueue
         self.landID = landID
         let adapterScope = "TransportAdapter"
@@ -4225,6 +4235,10 @@ package actor TransportAdapter: TransportDelegate {
     /// which ends an older epoch's lag sync, so its worker acts on nothing.
     private func startSyncLagTimerIfNeeded() {
         guard let policy = syncLagPolicy, !policy.decisionsOff else { return }
+        if syncCommitInPart3 {
+            lagTimerStartAfterCommit = true
+            return
+        }
         coreSend("startSyncLagTimer", .lagTimerStart(interval: syncLagTimerInterval))
     }
 
@@ -5131,13 +5145,43 @@ package actor TransportAdapter: TransportDelegate {
         syncEngine.applyStaged(plan.staged)
         broadcastTables?.apply(plan.stagedTables)
         perPlayerTables?.apply(plan.stagedPerPlayerTables)
+        // The stream's digest is completed here, before the check: its consumed events' read
+        // and the test's digest fault (`syncOutputDigestFaultForTesting`, a closure) don't run
+        // in part 3 (Review on #1246).
+        var plan = plan
+        if var digest = plan.digest, syncOutputRead != nil {
+            if useStateUpdateWithEvents {
+                let consumed = pendingEventManager.consumedEventDigests(
+                    targeted: plan.consumedEvents.targeted,
+                    broadcast: plan.consumedEvents.broadcast
+                )
+                digest.eventsThroughSequence = consumed.events.map(\.sequence).max()
+                if consumed.complete {
+                    digest.events = consumed.events
+                } else {
+                    // Unverifiable, never a hash over a partial set.
+                    digest.encodeDropScopes.insert(SyncOutputDigestInput.eventsScope)
+                }
+            }
+            syncOutputDigestFaultForTesting?(&digest)
+            plan.digest = digest
+        }
         if let failure = outputGate.failure {
             keyScopeResetPending = true
             throw failure
         }
         // Part 3 (#954 §4.8, D27): framework code only, under the engine's commit flag. A log
-        // line emitted or a keeper behavior entry made from here traps in debug builds.
+        // line emitted or a keeper behavior entry made from here traps in debug builds. A lag
+        // timer start part 3 asks for (a lapsed timer, a first tracked session) runs after it:
+        // the start ends the older epoch's lag syncs, whose `onDrain` is an exit body (Review on
+        // #1246).
+        syncCommitInPart3 = true
         FlowTripwire.committing { commitSyncPhaseAfterCheck(plan, isSyncCycle: isSyncCycle) }
+        syncCommitInPart3 = false
+        if lagTimerStartAfterCommit {
+            lagTimerStartAfterCommit = false
+            startSyncLagTimerIfNeeded()
+        }
     }
 
     /// The sync commit's part 3, after its final check (`commitSyncPhase`): the flips, the
@@ -5158,21 +5202,7 @@ package actor TransportAdapter: TransportDelegate {
             noteJoinCommitForTesting(sessionID, flipped: false)
         }
         #endif
-        if var digest = plan.digest, let read = syncOutputRead {
-            if useStateUpdateWithEvents {
-                let consumed = pendingEventManager.consumedEventDigests(
-                    targeted: plan.consumedEvents.targeted,
-                    broadcast: plan.consumedEvents.broadcast
-                )
-                digest.eventsThroughSequence = consumed.events.map(\.sequence).max()
-                if consumed.complete {
-                    digest.events = consumed.events
-                } else {
-                    // Unverifiable, never a hash over a partial set.
-                    digest.encodeDropScopes.insert(SyncOutputDigestInput.eventsScope)
-                }
-            }
-            syncOutputDigestFaultForTesting?(&digest)
+        if let digest = plan.digest, let read = syncOutputRead {
             recordSyncStream(
                 digest,
                 broadcastCommitted: plan.staged.broadcast != nil || plan.stagedTables.holdsBroadcastDiff,

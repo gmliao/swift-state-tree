@@ -75,7 +75,7 @@ extension TransportAdapter {
             ])
         }
         let transport = self.transport
-        if !transport.supportsCloseSession, !warnedNoCloseSession {
+        if !transportSupportsCloseSession, !warnedNoCloseSession {
             warnedNoCloseSession = true
             let transportType = String(describing: type(of: transport))
             logAfterCommit {

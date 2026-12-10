@@ -57,6 +57,19 @@ package final class AdapterHoldBox: @unchecked Sendable {
         let holds = lock.withLock { self.holds }
         await holds.at(point)
     }
+
+    #if DEBUG
+    /// Tests: for each lag sync's `onDrain` (an exit body), whether it ran inside a commit's
+    /// part 3 (`FlowTripwire.isCommitting`); none may (#954 §4.8, Review on #1246).
+    private var lagSyncDrains: [Bool] = []
+
+    func noteLagSyncDrain() {
+        let committing = FlowTripwire.isCommitting
+        lock.withLock { lagSyncDrains.append(committing) }
+    }
+
+    var lagSyncDrainsCommitting: [Bool] { lock.withLock { lagSyncDrains } }
+    #endif
 }
 
 /// The adapter machine's behavior: its flows and what their workers read.
@@ -116,7 +129,12 @@ package final class AdapterFlowBehavior: Sendable {
                 guard let ticket else { return false }
                 return await worker.act { access in _ = access.syncTurnNow(reason: .lagTimer, ticket: ticket) } != nil
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, ran, _ in ran }
-            .onDrain { _, _ in .done(false) }
+            .onDrain { _, _ in
+                #if DEBUG
+                holds.noteLagSyncDrain()
+                #endif
+                return .done(false)
+            }
             .unsuperseded()
             .uncancellable()
             .onFailure { _, _, error in .failed(error) }
