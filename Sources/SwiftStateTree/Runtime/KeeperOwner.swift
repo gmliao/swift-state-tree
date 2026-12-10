@@ -55,6 +55,15 @@ extension LiveLandTurns {
         return true
     }
 
+    /// `LandKeeper.refuseNestedQuery(through:)`: refused whether or not a step runs (the adapter
+    /// decided it), as `refusesDuringStep` refuses: counted, the sentinel's failure set, the gate
+    /// closed. Returns the failure for the keeper's mailbox.
+    func refuseNestedQuery(through entry: String) -> LandFailure {
+        let reported = sentinel.noteRefusal(through: entry)
+        sentinel.closeGate(store.attachedGate.port ?? store.boundRequester.port ?? sentinel.twinGateForTesting, for: reported)
+        return reported
+    }
+
     /// `LandKeeper.setTransport(_:)`: the `.setTransport` input, which steps now when no step
     /// or batch runs.
     func setTransport(_ transport: (any LandKeeperTransport)?) {

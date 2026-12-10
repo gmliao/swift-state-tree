@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import SwiftStateTree
 import SwiftStateTurns
 
@@ -64,6 +65,18 @@ package final class AdapterFlowBehavior: Sendable {
     let repairStart: FlowStart<AdapterMachine, FlowTrigger, Bool>
     let lagSyncStart: FlowStart<AdapterMachine, FlowTrigger, UInt64>
     let holds = AdapterHoldBox()
+    #if DEBUG
+    /// Tests: what a `.nestedEntryProbe` step runs (`TransportAdapter.nestedEntryProbeForTesting`).
+    private let nestedEntryProbe = Mutex<(@Sendable () -> Void)?>(nil)
+
+    func setNestedEntryProbe(_ probe: (@Sendable () -> Void)?) {
+        nestedEntryProbe.withLock { $0 = probe }
+    }
+
+    func runNestedEntryProbe() {
+        nestedEntryProbe.withLock { $0 }?()
+    }
+    #endif
 
     init(followUpDelay: Duration) {
         let holds = holds
@@ -115,5 +128,42 @@ extension TransportAdapter: FlowFenceHost {
     package func withAccess<T: Sendable>(_ body: (borrowing AdapterAccess) -> T) -> T {
         body(AdapterAccess(self))
     }
+
+    #if DEBUG
+    /// Where the nested-entry probe calls into the adapter's core from.
+    package enum NestedEntryProbe: Sendable, CaseIterable {
+        /// Inside a `read` of the core.
+        case read
+        /// Inside a step (`handle`).
+        case step
+        /// Inside the core's segment (`flush`).
+        case segment
+    }
+
+    /// Tests: makes a lag query from inside the core's work at `probe`, and returns whether
+    /// `refusesNestedCoreEntry` refused it.
+    package func nestedEntryProbeForTesting(_ probe: NestedEntryProbe) -> Bool {
+        nestedEntryProbeRefused = nil
+        switch probe {
+        case .read:
+            return core.read { _ in lagQuery("nestedEntryProbe", .lagEndAll) == nil }
+        case .step:
+            flowBehavior.setNestedEntryProbe { [weak self] in
+                // The probe step calls the adapter on its executor, as a nested entry would.
+                self?.assumeIsolated { $0.noteNestedEntryProbe() }
+            }
+            defer { flowBehavior.setNestedEntryProbe(nil) }
+            send(.nestedEntryProbe(emits: false))
+        case .segment:
+            send(.nestedEntryProbe(emits: true))
+        }
+        return nestedEntryProbeRefused ?? false
+    }
+
+    /// The probe's query, from a step or `flush`.
+    func noteNestedEntryProbe() {
+        nestedEntryProbeRefused = lagQuery("nestedEntryProbe", .lagEndAll) == nil
+    }
+    #endif
 
 }

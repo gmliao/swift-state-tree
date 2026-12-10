@@ -1,3 +1,4 @@
+import SwiftStateTree
 import SwiftStateTurns
 
 /// `TransportAdapter`'s turn machine (#546; plans `Notes/plans/2026-12-05-adapter-b1-b2-on-the-turn-core.md`
@@ -31,13 +32,50 @@ package struct AdapterMachine: FlowHost {
         case awaitIdle
         /// Tests: answers once no lag sync of `epoch` is live (`.lagSyncRetired`).
         case awaitLagSyncRetired(epoch: UInt64)
+        #if DEBUG
+        /// Tests: the nested-entry probe (`TransportAdapter.nestedEntryProbeForTesting`). Its step
+        /// runs the behavior's probe; with `emits`, it emits `.nestedEntryProbe` for `flush`.
+        case nestedEntryProbe(emits: Bool)
+        #endif
     }
 
     package enum Effect: Sendable {
         case flow(FlowSeam, FlowCall)
     }
 
-    package enum Output {}
+    package enum Output {
+        #if DEBUG
+        /// Tests: `flush` runs the nested-entry probe inside the core's segment.
+        case nestedEntryProbe
+        #endif
+    }
+
+    /// The actor's synchronous questions: the lag state's writes (`AdapterMachine+Lag.swift`).
+    package enum Query: Sendable {
+        /// The host's thresholds.
+        case lagPolicy(SyncLagPolicy)
+        /// A session's firstSync committed: its tracking starts.
+        case lagStart(SessionID, seq: UInt64, at: TurnInstant)
+        /// A sync ack; `.applied(false)` when the session has no lag state.
+        case lagAck(SessionID, seq: UInt64, at: TurnInstant)
+        /// The session's lag state ends (a disconnect, a supersede, a re-registration).
+        case lagEnd(SessionID)
+        /// Every session's lag state ends (teardown).
+        case lagEndAll
+        /// A terminal lag close; `.applied(false)` when the session has none or is closing.
+        case lagClose(SessionID, code: UInt16, at: TurnInstant)
+        /// The commit's lag step.
+        case lagCommit(SyncLagCommit)
+        /// A timer pass's decisions; `ended` are the sessions it skips.
+        case lagTick(at: TurnInstant, ended: Set<SessionID>)
+    }
+
+    package enum Answer: Sendable {
+        case done
+        case applied(Bool)
+        case committed(SyncLagCommitted)
+        case tick(SyncLagTick)
+    }
 
     @TurnKey
     package enum Key: Hashable, Sendable {
@@ -66,6 +104,12 @@ package struct AdapterMachine: FlowHost {
     package typealias FlowAccess = AdapterAccess
 
     package var flows: FlowTable<AdapterMachine> = FlowTable()
+    /// Each tracked session's lag state (#332).
+    package var lag: [SessionID: SyncLagSession] = [:]
+    /// The lag thresholds: the environment's unless the host sets its own.
+    package var lagPolicy: SyncLagPolicy = .fromEnvironment()
+    /// What the lag steps applied.
+    package var lagCounts: SyncLagCounts = SyncLagCounts()
 
     package init() {}
 
@@ -94,6 +138,15 @@ package struct AdapterMachine: FlowHost {
             park(on: .backgroundIdle, &turn)
         case .awaitLagSyncRetired(let epoch):
             park(on: .lagSyncRetired(epoch), &turn)
+        #if DEBUG
+        case .nestedEntryProbe(let emits):
+            if emits {
+                turn.start(.land)
+                turn.emit(.nestedEntryProbe, for: .land)
+            } else {
+                turn.behavior.runNestedEntryProbe()
+            }
+        #endif
         }
         releaseSettledWaits(&turn)
     }
@@ -142,6 +195,10 @@ package struct AdapterMachine: FlowHost {
         for wait in settled where wait.payload.host != nil {
             turn.reply(to: wait.caller, .success(true))
         }
+    }
+
+    package mutating func answer(_ query: Query, _ turn: inout Turn<AdapterMachine>) -> Answer {
+        answerLag(query)
     }
 
     package mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<AdapterMachine>) {

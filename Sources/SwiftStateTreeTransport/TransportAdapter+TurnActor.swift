@@ -16,7 +16,11 @@ extension TransportAdapter: TurnActor {
 
     package func flush(_ outputs: consuming [AdapterMachine.Output]) {
         for output in outputs {
-            switch output {}
+            switch output {
+            #if DEBUG
+            case .nestedEntryProbe: noteNestedEntryProbe()
+            #endif
+            }
         }
     }
 
