@@ -3945,26 +3945,26 @@ package actor TransportAdapter: TransportDelegate {
 
     /// What a membership item is, for its lanes.
     enum MembershipItemKind: Equatable {
-        /// A join's start (`startJoinQueued`): its session's lane, then `.membership`.
+        /// A join's start (`startJoinQueued`).
         case joinStart
-        /// A join's end (`finishJoinQueued`): its session's lane only (#1190).
+        /// A join's end (`finishJoinQueued`): its `.membership` place follows #1190's rule.
         case joinEnd
-        /// Anything else (a disconnect, a registration, a flip timeout): its session's lane,
-        /// then `.membership`.
+        /// Anything else: a disconnect, a registration, a flip timeout.
         case other
     }
 
     /// Runs `operation` as a membership item of `session` (B3-1, plan §3.1.1), after the items
     /// of the session queued ahead of it.
     ///
-    /// Each item is a flow on the adapter's core that holds the session's lane across the body,
-    /// first in first out. Every item but a join's end also takes the land-wide `.membership`
-    /// lane after its session's and holds it across its body, the span the land-wide queue held
-    /// it on main: a join's start until the keeper's join has its place in the keeper's order
-    /// (#234's start order), a disconnect across OnLeave, a registration across its body. So
-    /// these items keep main's order among themselves. A join's end takes its session's lane
-    /// only, so it passes other sessions' items, as #1190's rule let it pass their starts (it
-    /// now passes their disconnects and registrations too). Later slices drop items from
+    /// Each item is a flow on the adapter's core. At its begin, in this segment, it takes its
+    /// place on its session's lane and on the land-wide `.membership` lane (in that order), and
+    /// it holds both across its body: a join's start until the keeper's join has its place in the
+    /// keeper's order, a disconnect across OnLeave, a registration across its body.
+    /// `.membership`'s queue is main's membership queue exactly: first in first out, except that
+    /// a join's end goes ahead of other sessions' starts queued after the last item it may not
+    /// pass (#1190, the maintainer's decision on #1190): an end never passes a disconnect, a
+    /// registration, another end or a start of its own session, and never runs beside a running
+    /// item. So the order is main's, #234's start order included. Later slices drop items from
     /// `.membership`: registrations with row c's register chain, joins at B3-2.
     ///
     /// The place is taken in this segment (the begin is submitted before the first suspension);
@@ -3981,10 +3981,18 @@ package actor TransportAdapter: TransportDelegate {
         let items = flowBehavior.membershipItems
         let box = items.register(id)
         let epoch = core.read { $0.membershipEpoch }
-        let item = MembershipItem(id: id, session: session, joinStart: kind == .joinStart, landWide: kind != .joinEnd, epoch: epoch)
+        let item = MembershipItem(id: id, session: session, joinStart: kind == .joinStart, joinEnd: kind == .joinEnd, epoch: epoch)
         let body: Task<T, Error> = Task {
             await self.holds.at(.membershipQueued)
             guard await box.waitForTurn() else { throw MembershipItemRefused.ended }
+            // The fencing token (G1, Review on #1262): a teardown between the grant and here
+            // (the item owns its lanes, so the teardown's walk left it) ended the epoch the join
+            // start was enqueued under. Checked in the segment that resumed with the grant,
+            // before the body's first act, so a start never begins a keeper join after it.
+            if item.joinStart, core.read({ $0.membershipEpoch }) != epoch {
+                box.finish()
+                throw MembershipItemRefused.epochEnded
+            }
             do {
                 let value = try await operation()
                 box.finish()

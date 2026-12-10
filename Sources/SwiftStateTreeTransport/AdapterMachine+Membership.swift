@@ -11,13 +11,14 @@ import SwiftStateTurns
 //
 // The interim (until B3-2's join chain): an item's body is still the adapter's actor code. Its
 // flow's last link files a request whose worker grants the body its turn and waits for it to
-// end (`MembershipItems`), so the lanes order the bodies as the queue did. Every item but a
-// join's end also takes the land-wide `.membership` lane after its session's (fixed order:
-// session, then `.membership`), held for the span main's queue held it (a join start until the
-// keeper's join has its place in the keeper's order, a disconnect across OnLeave, a
-// registration across its body): main's queue exactly, #234's start order included. A join's
-// end takes its session's lane only (#1190). Later slices drop items from `.membership`
-// (registrations with row c's register chain, joins at B3-2).
+// end (`MembershipItems`), so the lanes order the bodies as the queue did. Every item takes
+// both its place on its session's lane and its place on the land-wide `.membership` lane at its
+// begin, in one step (fixed order: session, then `.membership`; a ticket lock's places are
+// taken at enqueue), and holds both across its body. `.membership`'s queue is main's membership
+// queue exactly: first in first out, except that a join's end goes ahead of other sessions'
+// starts queued after the last item it may not pass (#1190's rule). So the order is main's,
+// #234's start order included. Later slices drop items from `.membership` (registrations with
+// row c's register chain, joins at B3-2).
 
 /// One membership item: what its lane flow carries.
 @PlainData
@@ -28,17 +29,17 @@ package struct MembershipItem: FlowValue, Equatable {
     package var session: SessionID
     /// A join's start: the teardown ends it until it runs, and an older epoch's is refused.
     package var joinStart: Bool
-    /// It takes the land-wide `.membership` lane after its session's: every item but a join's
-    /// end (B3-1's interim).
-    package var landWide: Bool
+    /// A join's end: its `.membership` place follows #1190's rule (ahead of other sessions'
+    /// queued starts).
+    package var joinEnd: Bool
     /// The membership epoch it was begun under.
     package var epoch: UInt64
 
-    package init(id: UInt64, session: SessionID, joinStart: Bool, landWide: Bool, epoch: UInt64) {
+    package init(id: UInt64, session: SessionID, joinStart: Bool, joinEnd: Bool, epoch: UInt64) {
         self.id = id
         self.session = session
         self.joinStart = joinStart
-        self.landWide = landWide
+        self.joinEnd = joinEnd
         self.epoch = epoch
     }
 }
@@ -78,11 +79,7 @@ extension AdapterMachine {
         guard let caller = turn.input else { return }
         let instance = FlowInstanceID(raw: flows.nextInstance + 1)
         membershipInstances[instance] = item
-        if item.landWide {
-            flowBegin(turn.behavior.landWideItemStart, caller: caller, value: item, &turn)
-        } else {
-            flowBegin(turn.behavior.sessionItemStart, caller: caller, value: item, &turn)
-        }
+        flowBegin(turn.behavior.membershipItemStart, caller: caller, value: item, &turn)
         assert(flows.nextInstance == instance.raw, "AdapterMachine: flowBegin assigned another instance ID than the predicted one")
     }
 
@@ -115,12 +112,33 @@ extension AdapterMachine {
         sessionLanes[item.session] = lane
     }
 
-    /// `.membership`'s link: take it when `free`, or queue for it. Only the owner of the item's
-    /// session lane gets here.
+    /// `.membership`'s link, in the begin's step right after the session lane's: take it when
+    /// `free`, or take a place in its queue. Main's queue order: at the end, except that a join's
+    /// end goes ahead of the other sessions' starts queued after the last item it may not pass
+    /// (#1190; an end never passes a disconnect, a registration, another end, or a start of its
+    /// own session). Only an item with its place on its session lane gets here.
     mutating func takeOrQueueLandLane(_ item: MembershipItem, free: Bool) {
-        assert(sessionLanes[item.session]?.owner == item.id,
-               "AdapterMachine: .membership taken by an instance that doesn't own its session lane")
-        if free { landLane.owner = item.id } else { landLane.queue.append(item.id) }
+        assert(sessionLanes[item.session].map { $0.owner == item.id || $0.queue.contains(item.id) } == true,
+               "AdapterMachine: .membership taken by an instance without its place on its session lane")
+        if free {
+            landLane.owner = item.id
+            return
+        }
+        guard item.joinEnd else {
+            landLane.queue.append(item.id)
+            return
+        }
+        let queued = Dictionary(membershipInstances.values.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let place = landLane.queue.lastIndex { id in
+            guard let other = queued[id] else { return true }
+            return !(other.joinStart && other.session != item.session)
+        }.map { $0 + 1 } ?? 0
+        landLane.queue.insert(item.id, at: place)
+    }
+
+    /// Whether `item` owns both its lanes: its body may run.
+    func ownsLanes(_ item: MembershipItem) -> Bool {
+        sessionLanes[item.session]?.owner == item.id && landLane.owner == item.id
     }
 
     /// The engine's forward at an exit (no turn): an owner frees its lane into the outbox, a
@@ -171,7 +189,8 @@ extension AdapterMachine {
                 guard landLane.owner == nil, !landLane.queue.isEmpty else { continue }
                 let next = landLane.queue.removeFirst()
                 landLane.owner = next
-                flowRelease(where: { $0 == .landLane(next) }, &turn)
+                // The waiter parks on one key for both lanes; its gate re-checks both.
+                flowRelease(where: { $0 == .lane(next) }, &turn)
             }
         }
         pruneMembershipInstances()

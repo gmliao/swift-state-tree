@@ -670,7 +670,7 @@ struct B3JoinStartsOrderTests {
         // before its queued arrival, so it waits on `.membership` behind the held first.
         #expect(await queued.waitForArrivals(2))
         // Items are numbered in enqueue order: the second start is item 2, parked on its own key.
-        #expect(await f.adapter.waiterCountForTesting(.landLane(2)) == 1, "the second start didn't wait for the first's place in the keeper's order")
+        #expect(await f.adapter.waiterCountForTesting(.lane(2)) == 1, "the second start didn't wait for the first's place in the keeper's order")
         joinGate.open()
         _ = try? await first.value
         #expect(try await second.value != nil, "the later start joined")
@@ -679,5 +679,146 @@ struct B3JoinStartsOrderTests {
         #expect(await f.entrySessionID(of: player) == s2, "the keeper's entry is the later start's")
         #expect(await f.adapter.isJoined(sessionID: s2))
         #expect(await f.adapter.isJoined(sessionID: s1) == false, "the earlier start was superseded")
+    }
+}
+
+/// #1262's review round (Review 6278187004, astra high): the lanes' places and the fencing token.
+@Suite("#546 B3-1: lane places and the teardown's fencing token", .timeLimit(.minutes(1)))
+struct B3LanePlacesTests {
+    let player = PlayerID("p1")
+    let s1 = SessionID("s1"), c1 = ClientID("c1")
+    let s2 = SessionID("s2"), c2 = ClientID("c2")
+    let s3 = SessionID("s3"), c3 = ClientID("c3")
+
+    /// MF1: an uncontended join start owns its lanes at once, so the teardown's walk leaves it;
+    /// held between the grant and its body (at `.membershipQueued`), it must not start a keeper
+    /// join after the teardown. The epoch captured at the enqueue is its fencing token.
+    @Test("A join start granted its lanes but held before its body doesn't start a keeper join after the teardown")
+    func grantedStartHeldBeforeBodyStartsNothingAfterTeardown() async throws {
+        let f = await RegisterSessionFixture()
+        let queuedGate = TestGate()
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued, arrival: 1) { await queuedGate.arrive() }.hook)
+        await f.adapter.onConnect(sessionID: s1, clientID: c1)
+        let join = Task {
+            try await f.adapter.performJoin(
+                playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+                clientID: c1, sessionID: s1, authInfo: nil
+            )
+        }
+        #expect(await queuedGate.waitForArrivals(1))
+        await f.adapter.endSessionTicketsForTeardown()
+        queuedGate.open()
+        let result = try await join.value
+        #expect(result == nil, "the start ran after the teardown: \(String(describing: result))")
+        #expect(await f.keeper.currentState().joins == 0, "the keeper ran a join after the teardown")
+    }
+
+    /// MF2: a registration's `.membership` place is taken at its enqueue, not when its session's
+    /// lane frees. A's registration, queued behind A's held join end, keeps its place ahead of
+    /// B's later registration of the same player, so B registers last and wins (newest wins), as
+    /// on main.
+    @Test("A registration behind its session's busy lane keeps its .membership place ahead of a later registration of the player")
+    func registrationKeepsItsPlaceBehindABusySession() async throws {
+        let f = await RegisterSessionFixture()
+        let endGate = TestGate(), queued = TestGate()
+        queued.open()
+        // A's join end holds at its registration, inside the end item; every queued item counts.
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.registrationGeneration, arrival: 1) { await endGate.arrive() }
+            .on(.membershipQueued) { await queued.arrive() }
+            .hook)
+        await f.adapter.onConnect(sessionID: s1, clientID: c1)
+        let join = Task {
+            try await f.adapter.performJoin(
+                playerSession: PlayerSession(playerID: "pa", deviceID: "dev", metadata: [:]),
+                clientID: c1, sessionID: s1, authInfo: nil
+            )
+        }
+        #expect(await endGate.waitForArrivals(1))
+        let other = PlayerID("p-registered")
+        let first = Task { await f.register(s1, c1, as: other) }
+        // Items: 1 A's start, 2 A's end, 3 A's registration, 4 B's. Each one's lane links ran in
+        // its begin's step, before its queued arrival: it waits, with its place taken.
+        #expect(await queued.waitForArrivals(3))
+        #expect(await f.adapter.waiterCountForTesting(.lane(3)) == 1)
+        let second = Task { await f.register(s2, c2, as: other) }
+        #expect(await queued.waitForArrivals(4))
+        #expect(await f.adapter.waiterCountForTesting(.lane(4)) == 1)
+        endGate.open()
+        _ = try? await join.value
+        await first.value
+        await second.value
+        #expect(await f.adapter.membershipSessionIDs(for: other) == [s2], "the later registration (B) must win, as on main")
+    }
+
+    /// MF3: a join's end never runs beside a running item. With s1's start held before its
+    /// keeper intake (owning `.membership`), s2's end waits: it may pass only queued starts of
+    /// other sessions, never a running one (#1190).
+    @Test("A join's end waits behind another session's running start, as on main")
+    func joinEndWaitsBehindARunningStart() async throws {
+        let f = await RegisterSessionFixture()
+        let outcomeGate = TestGate(), joinGate = TestGate(), queued = TestGate()
+        queued.open()
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.keeperJoinOutcome, arrival: 1) { await outcomeGate.arrive() }
+            .on(.membershipQueued) { await queued.arrive() }
+            .hook)
+        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 2) { await joinGate.arrive() }.hook)
+        await f.adapter.onConnect(sessionID: s2, clientID: c2)
+        await f.adapter.onConnect(sessionID: s1, clientID: c1)
+        // Item 1: s2's start; its keeper join answers, held before its end is enqueued.
+        let second = Task {
+            try await f.adapter.performJoin(
+                playerSession: PlayerSession(playerID: "p2", deviceID: "dev", metadata: [:]),
+                clientID: c2, sessionID: s2, authInfo: nil
+            )
+        }
+        #expect(await outcomeGate.waitForArrivals(1))
+        // Item 2: s1's start, held at the keeper's facade, before its intake: it owns `.membership`.
+        let first = Task {
+            try await f.adapter.performJoin(
+                playerSession: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]),
+                clientID: c1, sessionID: s1, authInfo: nil
+            )
+        }
+        #expect(await joinGate.waitForArrivals(1))
+        // Item 3: s2's end, enqueued now; it must wait behind the running start.
+        outcomeGate.open()
+        #expect(await queued.waitForArrivals(3))
+        #expect(await f.adapter.waiterCountForTesting(.lane(3)) == 1, "s2's end ran beside s1's running start")
+        joinGate.open()
+        #expect(try await first.value != nil)
+        #expect(try await second.value != nil)
+    }
+
+    /// Review's should: a handoff with a surviving waiter. The owner (s1's disconnect, held at
+    /// the keeper's leave), a queued join start the teardown withdraws, and a queued registration
+    /// behind both: the registration gets the lane and runs exactly once.
+    @Test("A withdrawn start between a held owner and a queued registration: the registration runs exactly once")
+    func handoffSkipsTheWithdrawnStart() async throws {
+        let f = await RegisterSessionFixture()
+        try await f.libraryJoin(s1, c1, as: player)
+        let leaveGate = TestGate()
+        await f.keeper.installHolds(HoldRegistry.at(.leave) { await leaveGate.arrive() })
+        let disconnect = Task { await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
+        #expect(await leaveGate.waitForArrivals(1))
+        let adapterHolds = HoldRegistry<TransportAdapterHoldPoint>()
+        let queued = await f.queuedSignal(on: adapterHolds)
+        await f.adapter.onConnect(sessionID: s2, clientID: c2)
+        let join = Task {
+            try await f.adapter.performJoin(
+                playerSession: PlayerSession(playerID: "p2", deviceID: "dev", metadata: [:]),
+                clientID: c2, sessionID: s2, authInfo: nil
+            )
+        }
+        #expect(await queued.waitForArrivals(1))
+        let registration = Task { await f.register(s3, c3, as: PlayerID("p3")) }
+        #expect(await queued.waitForArrivals(2))
+        await f.adapter.endSessionTicketsForTeardown()
+        leaveGate.open()
+        await disconnect.value
+        #expect(try await join.value == nil, "the withdrawn start ran")
+        await registration.value
+        #expect(adapterHolds.arrivalCount(at: .registrationAfterKeeperRead) == 1, "the registration ran \(adapterHolds.arrivalCount(at: .registrationAfterKeeperRead)) times")
     }
 }

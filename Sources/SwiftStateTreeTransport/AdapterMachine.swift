@@ -127,12 +127,10 @@ package struct AdapterMachine: FlowHost {
         case backgroundIdle
         /// No lag sync of the epoch is live.
         case lagSyncRetired(UInt64)
-        /// A membership item queued on its session's lane, parked until the lane is handed to it
-        /// (by item ID, unique across sessions): each waiter parks on its own key, so a handoff
-        /// wakes exactly one.
+        /// A membership item waiting for its lanes (its session's and `.membership`), parked until
+        /// one is handed to it (by item ID, unique across sessions): each waiter parks on its own
+        /// key, so a handoff wakes exactly one, and its gate re-checks that it owns both.
         case lane(UInt64)
-        /// A membership item queued on the land-wide `.membership` lane, by item ID.
-        case landLane(UInt64)
     }
 
     /// A wait's answer: `true` once its condition holds.
@@ -305,7 +303,7 @@ package struct AdapterMachine: FlowHost {
         case .backgroundIdle: idle
         case .lagSyncRetired(let epoch): !liveEpochs.contains(epoch)
         // A lane's waiter is released only by its handoff (`drainLanes`).
-        case .lane, .landLane: false
+        case .lane: false
         }
     }
 
