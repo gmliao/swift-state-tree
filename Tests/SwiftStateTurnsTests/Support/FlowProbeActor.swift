@@ -108,7 +108,7 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
             "resultOrderPerKind": .resultOrderPerKind, "scopeAtAct": .scopeAtAct,
             "deliveryEndsCancel": .deliveryEndsCancel, "waitKeepsItsOutcome": .waitKeepsItsOutcome,
             "settleClearsEvents": .settleClearsEvents, "failStop": .failStop,
-            "deadlinesBeforeCheck": .deadlinesBeforeCheck,
+            "deadlinesBeforeCheck": .deadlinesBeforeCheck, "supersedeWalk": .supersedeWalk,
         ]
         var rules = FlowRules.all
         for name in EnvHelpers.getEnvString(key: "FLOW_PROBE_RULES_OFF", defaultValue: "").split(separator: ",") {
@@ -141,6 +141,8 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
             "refusedActRunsBody": .refusedActRunsBody, "flowEndIgnoresMatch": .flowEndIgnoresMatch,
             "flowEndSkipsOwnWait": .flowEndSkipsOwnWait, "flowEndIgnoresFailure": .flowEndIgnoresFailure,
             "flowEndRunsAfterEnd": .flowEndRunsAfterEnd,
+            "supersedeAfterCheck": .supersedeAfterCheck, "supersedeEndsInPartOne": .supersedeEndsInPartOne,
+            "supersedeSkipsInputTurn": .supersedeSkipsInputTurn,
         ]
         var mutations: FlowMutations = []
         for name in EnvHelpers.getEnvString(key: "FLOW_PROBE_MUTANT", defaultValue: "").split(separator: ",") {
