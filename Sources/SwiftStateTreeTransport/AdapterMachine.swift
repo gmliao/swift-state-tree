@@ -41,6 +41,9 @@ package struct AdapterMachine: FlowHost {
         /// Begins a membership item's lane flow (`AdapterFlows.membership`, B3-1): its caller is
         /// answered once the item's body ran, or refused if it never got its lanes.
         case membership(MembershipItem)
+        /// Begins a disconnect's leave chain (`AdapterFlows.disconnect`, B3-1b): its caller is
+        /// answered once the keeper's leave returned and the player's state was cleared.
+        case disconnect(MembershipItem)
         /// The teardown's epoch end (G1): the epoch moves, and every join start that hasn't
         /// started its body ends.
         case membershipTeardown
@@ -189,7 +192,7 @@ package struct AdapterMachine: FlowHost {
 
     package func inputPolicy(for input: Input) -> InputPolicy<Key> {
         switch input {
-        case .awaitIdle, .awaitLagSyncRetired, .membership: .normal(waitsFor: nil, belongsTo: nil)
+        case .awaitIdle, .awaitLagSyncRetired, .membership, .disconnect: .normal(waitsFor: nil, belongsTo: nil)
         default: .control
         }
     }
@@ -232,7 +235,7 @@ package struct AdapterMachine: FlowHost {
             flowResume(id, &turn)
         case .timer(let id, let at):
             flowTimer(id, at: at, &turn)
-        case .membership(let item):
+        case .membership(let item), .disconnect(let item):
             beginMembership(item, &turn)
         case .membershipTeardown:
             endMembershipEpoch(&turn)

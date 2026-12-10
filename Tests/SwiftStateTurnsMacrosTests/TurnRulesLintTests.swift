@@ -124,7 +124,7 @@ enum TurnRulesLint {
     static let isolatedBoundaries: [Listed] = [
         Listed(path: "Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift", count: 7, reason: "the keeper calls the adapter inside its turn (the settle phase and the in-step admission and the in-step retirement of a turn core included), on their shared executor"),
         Listed(path: "Sources/SwiftStateTreeTransport/TransportAdapter.swift", count: 6, reason: "the adapter submits sync streams into its keeper, a flow worker act (B2-1) asks its keeper for a sync ticket and a sync turn, and a nested entry into its core is refused through its keeper, on their shared executor"),
-        Listed(path: "Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift", count: 3, reason: "the adapter flow access (D64, B2-1) calls the adapter inside a worker act, which runs on the adapter, and the nested-entry probe (tests, debug) calls it from a step"),
+        Listed(path: "Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift", count: 5, reason: "the adapter flow access (D64, B2-1) calls the adapter inside a worker act, which runs on the adapter (B3-1b adds the detach and the clear of the leave chain, the interim fenced acts on the adapter state until B3-1c), and the nested-entry probe (tests, debug) calls it from a step"),
         Listed(path: "Tests/SwiftStateTurnsTests/Support/FlowProbeActor.swift", count: 1, reason: "the probe flow access (D64) reads the actor model inside a worker act, which runs on the actor"),
         Listed(path: "Sources/SwiftStateTree/Runtime/KeeperOwner.swift", count: 1, reason: "the synchronous keeper entries forward to its core on the executor they share (4d-5)"),
     ]
