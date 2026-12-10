@@ -23,8 +23,9 @@ import SwiftStateTurns
 /// One membership item: what its lane flow carries.
 @PlainData
 package struct MembershipItem: FlowValue, Equatable {
-    /// The item's ID, its ticket on the lanes it queues on.
-    package var id: UInt64
+    /// The item's ID, its ticket on the lanes it queues on: the machine assigns it at the begin
+    /// (#1266 intake), so a sender leaves it 0.
+    package var id: UInt64 = 0
     /// The session whose lane orders it.
     package var session: SessionID
     /// A join's start: the teardown ends it until it runs, and an older epoch's is refused.
@@ -32,8 +33,11 @@ package struct MembershipItem: FlowValue, Equatable {
     /// A join's end: its `.membership` place follows #1190's rule (ahead of other sessions'
     /// queued starts).
     package var joinEnd: Bool
-    /// The membership epoch it was begun under.
-    package var epoch: UInt64
+    /// The sender's rendezvous: a membership item's body in `MembershipItems`
+    /// (`enqueueMembership`), a registration's pending data on the actor
+    /// (`pendingRegistrations`); nil for a disconnect. A rendezvous only: nothing compares it as
+    /// a fence.
+    package var key: UInt64? = nil
     /// A disconnect (B3-1b): the leave chain, for the client and connection generation below.
     package var disconnect: Bool = false
     /// A disconnect's client.
@@ -41,17 +45,17 @@ package struct MembershipItem: FlowValue, Equatable {
     /// A disconnect's connection generation; nil acts by ID. A registration's accepted one.
     package var generation: UInt64? = nil
     /// A registration (#546 B3-1): the register chain, for `playerID`, `clientID` and
-    /// `generation`. Its auth info and ticket stay on the actor, by the item's ID.
+    /// `generation`. Its auth info and ticket stay on the actor, by the item's `key`.
     package var register: Bool = false
     /// A registration's player.
     package var playerID: PlayerID? = nil
 
-    package init(id: UInt64, session: SessionID, joinStart: Bool, joinEnd: Bool, epoch: UInt64) {
-        self.id = id
+    /// The sender's intent only (#1266): the machine stamps the ID, and the core's admission
+    /// stamps a join start's epoch (the membership flow's `.generation`).
+    package init(session: SessionID, joinStart: Bool, joinEnd: Bool) {
         self.session = session
         self.joinStart = joinStart
         self.joinEnd = joinEnd
-        self.epoch = epoch
     }
 }
 
@@ -59,8 +63,9 @@ package struct MembershipItem: FlowValue, Equatable {
 /// `read` link (`TransportAdapter.registerCheck`) and carried to its bind.
 @PlainData
 package struct RegisterPlan: FlowValue, Equatable {
-    /// The membership item's ID: the actor's pending registration.
-    package var itemID: UInt64
+    /// The registration's key on the actor (`pendingRegistrations`), from its item's `key`; 0
+    /// when the item carried none, which names no pending registration.
+    package var key: UInt64
     package var sessionID: SessionID
     package var playerID: PlayerID
     /// Whether the registration goes on to the transport and the bind; false: it ended at the
@@ -85,9 +90,9 @@ package struct RegisterPlan: FlowValue, Equatable {
     /// the bind needs it still current.
     package var noticeTicket: UInt64?
 
-    package init(itemID: UInt64, sessionID: SessionID, playerID: PlayerID, proceeds: Bool, entryGeneration: Epoch?,
+    package init(key: UInt64, sessionID: SessionID, playerID: PlayerID, proceeds: Bool, entryGeneration: Epoch?,
                  lastIssued: Epoch, acceptedGeneration: UInt64?) {
-        self.itemID = itemID
+        self.key = key
         self.sessionID = sessionID
         self.playerID = playerID
         self.proceeds = proceeds
@@ -99,6 +104,14 @@ package struct RegisterPlan: FlowValue, Equatable {
         self.transportAsked = false
         self.noticeTicket = nil
     }
+}
+
+/// What a membership item's commit link hands its body: the rendezvous key and the epoch the
+/// item began under (equal to the model's at the commit, which the engine compared up to it).
+@PlainData
+package struct MembershipGrant: FlowValue, Equatable {
+    package var key: UInt64?
+    package var epoch: UInt64
 }
 
 /// A disconnect's keeper leave, decided by its `detach` link (`TransportAdapter.disconnectDetach`).
@@ -176,7 +189,8 @@ package enum MembershipHolds {
 
 /// Why a membership item didn't run.
 package enum MembershipItemRefused: Error, Equatable {
-    /// The teardown ended the item's epoch before its first link.
+    /// The teardown ended the item's epoch: at its begin (the admission's stamp), before its
+    /// commit (the sweep), or between its commit and its body's act (the body's own compare).
     case epochEnded
     /// The item's flow ended before its body started (the teardown's walk, the adapter's end).
     case ended
@@ -186,27 +200,26 @@ extension AdapterMachine {
     /// Begins `item`'s lane flow for the input's caller, and binds the instance the begin returns
     /// to the item while it lives (#1266: the forward reads the item from the begin's value, so it
     /// needs no binding).
-    mutating func beginMembership(_ item: MembershipItem, _ turn: inout Turn<AdapterMachine>) {
+    mutating func beginMembership(_ intent: MembershipItem, _ turn: inout Turn<AdapterMachine>) {
         guard let caller = turn.input else { return }
-        let start = item.disconnect ? turn.behavior.disconnectStart
-            : item.register ? turn.behavior.registerStart : turn.behavior.membershipItemStart
+        // The machine stamps the item's lane ticket (#1266 intake): no sender mints it.
+        var item = intent
+        nextMembershipItemID += 1
+        item.id = nextMembershipItemID
+        let start = turn.behavior.membershipStart(for: item)
         let begun = flowBegin(start, caller: caller, value: item, &turn).begun
         if let begun, flowIsLive(begun) { membershipInstances[begun] = item }
     }
 
-    /// The teardown (G1): the epoch moves, so a join start begun under the old one is refused at
-    /// its first link, and every join start whose body hasn't started ends: its exit frees what
-    /// it holds or leaves the queues it waits in (`.membership` included), and its caller is
-    /// refused. Items already running, and the other kinds (the cleanup a teardown still needs:
-    /// disconnects, join ends), go on.
+    /// The teardown (G1): the epoch moves, so a join start admitted under the old one ends at
+    /// its begin (the admission's stamp, #1266), and the sweep ends every join start before its
+    /// commit (`run`): it releases what it holds or leaves the queues it waits in (`.membership`
+    /// included), and its caller is refused. Only join starts are fenced (the flow's
+    /// `.generation` reads nil for every other kind: the cleanup a teardown still needs,
+    /// disconnects and join ends, goes on), and a start past its commit is its body's to refuse.
     mutating func endMembershipEpoch(_ turn: inout Turn<AdapterMachine>) {
         membershipEpoch += 1
-        let instances = membershipInstances
-        let running = membershipRunning
-        flowEnd(where: { id, _ in
-            guard let item = instances[id] else { return false }
-            return item.joinStart && !running.contains(item.id)
-        }, &turn)
+        flowEndStale(&turn)
     }
 
     /// Whether the session lane is free for an item to take at its first link.
@@ -322,41 +335,41 @@ extension AdapterMachine {
 
 /// A membership item's turn, between the actor's body and its lane flow's worker.
 package final class MembershipItemBox: Sendable {
-    private enum Turn { case waiting, granted, refused }
+    private enum Turn { case waiting, granted(UInt64), refused }
     private struct State {
         var turn: Turn = .waiting
-        var turnWaiter: CheckedContinuation<Bool, Never>?
+        var turnWaiter: CheckedContinuation<UInt64?, Never>?
         var finished = false
         var finishWaiter: CheckedContinuation<Void, Never>?
     }
     private let state = Mutex(State())
 
-    /// The worker: the item has its lanes, its body may run.
-    func grant() { resolve(granted: true) }
+    /// The worker: the item has its lanes, its body may run, under the epoch it began under.
+    func grant(epoch: UInt64) { resolve(.granted(epoch)) }
 
     /// The item's flow ended without granting it: its body doesn't run. No effect once granted.
-    func refuse() { resolve(granted: false) }
+    func refuse() { resolve(.refused) }
 
-    private func resolve(granted: Bool) {
-        let waiter: CheckedContinuation<Bool, Never>? = state.withLock {
-            guard $0.turn == .waiting else { return nil }
-            $0.turn = granted ? .granted : .refused
+    private func resolve(_ answer: Turn) {
+        let waiter: CheckedContinuation<UInt64?, Never>? = state.withLock {
+            guard case .waiting = $0.turn else { return nil }
+            $0.turn = answer
             defer { $0.turnWaiter = nil }
             return $0.turnWaiter
         }
-        waiter?.resume(returning: granted)
+        if case .granted(let epoch) = answer { waiter?.resume(returning: epoch) } else { waiter?.resume(returning: nil) }
     }
 
-    /// The body: whether it may run.
-    func waitForTurn() async -> Bool {
+    /// The body: the epoch its item began under when it may run, nil when it may not.
+    func waitForTurn() async -> UInt64? {
         await withCheckedContinuation { continuation in
-            let now: Bool? = state.withLock {
+            let now: UInt64?? = state.withLock {
                 switch $0.turn {
                 case .waiting:
                     $0.turnWaiter = continuation
                     return nil
-                case .granted: return true
-                case .refused: return false
+                case .granted(let epoch): return .some(epoch)
+                case .refused: return .some(nil)
                 }
             }
             if let now { continuation.resume(returning: now) }
@@ -386,26 +399,35 @@ package final class MembershipItemBox: Sendable {
     }
 }
 
-/// The live items' boxes, by item ID: the actor registers one before the begin; the worker of
-/// the item's last link finds it.
+/// The live items' boxes, by a key the registry mints (#1266 intake): the sender registers one
+/// before the begin and passes its key in the item; the worker of the item's last link finds it.
+/// The key is a rendezvous between an actor closure and its flow, never a fence: nothing compares
+/// it, and the lane tickets are the machine's item IDs.
 package final class MembershipItems: Sendable {
-    private let boxes = Mutex<[UInt64: MembershipItemBox]>([:])
+    private let state = Mutex<(next: UInt64, boxes: [UInt64: MembershipItemBox])>((0, [:]))
 
-    func register(_ id: UInt64) -> MembershipItemBox {
+    func register() -> (key: UInt64, box: MembershipItemBox) {
         let box = MembershipItemBox()
-        boxes.withLock { $0[id] = box }
-        return box
+        let key = state.withLock { state in
+            state.next += 1
+            state.boxes[state.next] = box
+            return state.next
+        }
+        return (key, box)
     }
 
-    func remove(_ id: UInt64) {
-        _ = boxes.withLock { $0.removeValue(forKey: id) }
+    func remove(_ key: UInt64) {
+        _ = state.withLock { $0.boxes.removeValue(forKey: key) }
     }
 
-    /// The worker of item `id`'s last link: grants the body its turn and returns once it ended.
-    /// False when the item has no box (its caller is gone).
-    func run(_ id: UInt64) async -> Bool {
-        guard let box = boxes.withLock({ $0[id] }) else { return false }
-        box.grant()
+    /// How many boxes are registered.
+    var count: Int { state.withLock { $0.boxes.count } }
+
+    /// The worker of the item's last link: grants the body its turn under `epoch` and returns
+    /// once it ended. False when the item has no box (its caller is gone).
+    func run(_ key: UInt64?, epoch: UInt64) async -> Bool {
+        guard let key, let box = state.withLock({ $0.boxes[key] }) else { return false }
+        box.grant(epoch: epoch)
         await box.waitForFinish()
         return true
     }

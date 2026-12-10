@@ -139,6 +139,29 @@ package final class AdapterFlowBehavior: Sendable {
         disconnectStart = set.add(Self.disconnect(keeper: keeper, holds: holds))
         registerStart = set.add(Self.register(keeper: keeper, transport: transport, holds: holds, notices: entryNoticeSink))
         definitions = set.definitions
+        precondition(membershipItemStart.index == Self.membershipItemIndex && disconnectStart.index == Self.disconnectIndex
+                     && registerStart.index == Self.registerIndex,
+                     "AdapterFlowBehavior: the membership starts' indices moved; update membershipStartIndex")
+    }
+
+    private static let membershipItemIndex = 2
+    private static let disconnectIndex = 3
+    private static let registerIndex = 4
+
+    /// The definition a membership input begins (#1266): the one choice the admission's stamp
+    /// (`AdapterMachine.flowBeginTarget`) and the begin (`membershipStart(for:)`) both make, so
+    /// the stamp's tag can't drift from the definition begun.
+    static func membershipStartIndex(for item: MembershipItem) -> Int {
+        item.disconnect ? disconnectIndex : item.register ? registerIndex : membershipItemIndex
+    }
+
+    /// The start `item` begins: the definition `membershipStartIndex(for:)` names.
+    func membershipStart(for item: MembershipItem) -> FlowStart<AdapterMachine, FlowCaller, MembershipItem> {
+        switch Self.membershipStartIndex(for: item) {
+        case Self.disconnectIndex: disconnectStart
+        case Self.registerIndex: registerStart
+        default: membershipItemStart
+        }
     }
 
     /// The behind-commit repair: the ticket is taken first, so a repair armed under an older
@@ -196,12 +219,15 @@ extension AdapterFlowBehavior {
     ///   when it ended, so both lanes stay held across the body.
     static func membershipItem(items: MembershipItems, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
         laneLinks(AdapterMachine.flow(AdapterFlows.membership, call: MembershipItem.self), holds: holds)
-            .validate("run", yields: UInt64.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { model, gated, _ in
+            // The commit hands the body the epoch the item began under: the engine compared it up
+            // to here, so it is the model's now. Past the commit the engine compares no more, so
+            // the body compares it itself in the segment of its act (`enqueueMembership`).
+            .validate("run", yields: MembershipGrant.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { model, gated, _ in
                 model.membershipRunning.insert(gated.value.id)
-                return gated.value.id
+                return MembershipGrant(key: gated.value.key, epoch: model.membershipEpoch)
             }
-            .prepare("body", resolving: Bool.self, yields: Bool.self) { _, id in id } run: { id, _ in
-                await items.run(id)
+            .prepare("body", resolving: Bool.self, yields: Bool.self) { _, grant in grant } run: { grant, _ in
+                await items.run(grant.key, epoch: grant.epoch)
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, ran, _ in ran }
             .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
             .unsuperseded()
@@ -209,6 +235,8 @@ extension AdapterFlowBehavior {
             .onCancelled { _, _ in .refused(MembershipItemRefused.ended) }
             .onFailure { _, _, error in .failed(error) }
             .acquires(MembershipHolds.session, MembershipHolds.land)
+            // G1's intake fence (#1266): only a join start is fenced; every other kind reads nil.
+            .generation { model, item in item.joinStart ? model.membershipEpoch : nil }
             .end()
     }
 
@@ -271,7 +299,7 @@ extension AdapterFlowBehavior {
     ) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
         laneLinks(AdapterMachine.flow(AdapterFlows.register, call: MembershipItem.self), holds: holds)
             .prepare("read", resolving: RegisterPlan.self, yields: RegisterPlan.self) { _, gated in gated.value } run: { item, worker in
-                let none = RegisterPlan(itemID: item.id, sessionID: item.session, playerID: item.playerID ?? PlayerID(""),
+                let none = RegisterPlan(key: item.key ?? 0, sessionID: item.session, playerID: item.playerID ?? PlayerID(""),
                                         proceeds: false, entryGeneration: nil, lastIssued: Epoch(rawValue: 0),
                                         acceptedGeneration: item.generation)
                 guard let playerID = item.playerID else { return none }
@@ -324,7 +352,6 @@ extension AdapterFlowBehavior {
     ) -> Flow<AdapterMachine, FlowCaller, MembershipItem, Gated<MembershipItem>, FlowCallerWaits<AdapterMachine>> {
         flow
             .validate("lane", yields: MembershipItem.self, acquires: MembershipHolds.session) { model, item -> FlowVerdict<Bool> in
-                if item.joinStart, item.epoch != model.membershipEpoch { return .refuse(MembershipItemRefused.epochEnded) }
                 return .accept(model.sessionLaneIsFree(item.session))
             } apply: { model, item, free in
                 model.takeOrQueueSessionLane(item, free: free)
