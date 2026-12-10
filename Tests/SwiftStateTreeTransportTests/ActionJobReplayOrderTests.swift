@@ -217,7 +217,7 @@ struct ActionJobReplayOrderTests {
         await keeper.stepTickOnce()
         await keeper.stepTickOnce()
         #expect(await keeper.currentState().applied == [b, a], "live apply order: B, then A")
-        _ = await adapter.waitForOutboundDrain()
+        await adapter.waitForOutboundIdleForTesting()
         await keeper.waitForRecorderSubmissionsForTesting()
 
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("action-job-replay-order-\(UUID().uuidString)")

@@ -171,7 +171,7 @@ private struct Fixture {
     }
 
     func answers(for session: SessionID) async -> [String] {
-        _ = await adapter.waitForOutboundDrain()
+        await adapter.waitForOutboundIdleForTesting()
         return await transport.answers(for: session)
     }
 }

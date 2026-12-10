@@ -6,6 +6,7 @@ import Foundation
 import Testing
 @testable import SwiftStateTree
 @testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
 
 // MARK: - Test State
 
@@ -96,15 +97,9 @@ func testMultipleSessionsJoinInRapidSuccession() async throws {
             metadata: nil
         )
         let joinData = try JSONEncoder().encode(joinRequest)
+        // The legacy join is handled inside `onMessage`: it returns once the join is done.
         await adapter.onMessage(joinData, from: session)
-        // Small delay to allow processing
-        // Increased delay for CI stability (was 10ms, now 30ms)
-        try await Task.sleep(for: .milliseconds(30))
     }
-
-    // Wait for all joins to complete
-    // Increased delay for CI stability (was 100ms, now 150ms)
-    try await Task.sleep(for: .milliseconds(150))
 
     // Assert: All sessions should be joined
     for session in sessions {
@@ -126,6 +121,9 @@ func testMultipleSessionsJoinInRapidSuccession() async throws {
 func testDuplicatePlayerIDKicksOldSession() async throws {
     // Arrange
     let onLeaveTracker = LeaveTracker()
+    // Counts the OnLeave handler's record (open, so arrivals only count).
+    let leaveRecorded = TestGate()
+    leaveRecorded.open()
 
     let definition = Land(
         "concurrency-test",
@@ -142,6 +140,7 @@ func testDuplicatePlayerIDKicksOldSession() async throws {
                 state.players.removeValue(forKey: ctx.playerID)
                 Task {
                     await onLeaveTracker.record(playerID: ctx.playerID)
+                    await leaveRecorded.arrive()
                 }
             }
         }
@@ -183,8 +182,6 @@ func testDuplicatePlayerIDKicksOldSession() async throws {
     let joinData1 = try JSONEncoder().encode(joinRequest1)
     await adapter.onMessage(joinData1, from: session1)
 
-    try await Task.sleep(for: .milliseconds(50))
-
     // Assert: First session should be joined
     let joined1 = await adapter.isJoined(sessionID: session1)
     #expect(joined1, "Session 1 should be joined")
@@ -201,8 +198,6 @@ func testDuplicatePlayerIDKicksOldSession() async throws {
     let joinData2 = try JSONEncoder().encode(joinRequest2)
     await adapter.onMessage(joinData2, from: session2)
 
-    try await Task.sleep(for: .milliseconds(100))
-
     // Assert: First session should be kicked (not joined)
     let joined1After = await adapter.isJoined(sessionID: session1)
     #expect(!joined1After, "Session 1 should be kicked after duplicate login")
@@ -211,7 +206,9 @@ func testDuplicatePlayerIDKicksOldSession() async throws {
     let joined2 = await adapter.isJoined(sessionID: session2)
     #expect(joined2, "Session 2 should be joined")
 
-    // Assert: OnLeave should be called for the old session
+    // Assert: OnLeave should be called for the old session. The handler records from an
+    // unstructured `Task`, so wait for its arrival.
+    #expect(await leaveRecorded.waitForArrivals(1), "OnLeave did not run")
     let leaveInfo = await onLeaveTracker.getInfo()
     #expect(leaveInfo.called, "OnLeave should be called when old session is kicked")
     #expect(leaveInfo.playerID?.rawValue == sharedPlayerID, "OnLeave should be called with correct playerID")
@@ -287,17 +284,14 @@ func testRapidConnectDisconnect() async throws {
         )
         let joinData = try JSONEncoder().encode(joinRequest)
         await adapter.onMessage(joinData, from: session1)
-        // Increased delay for CI stability (was 20ms, now 50ms)
-        try await Task.sleep(for: .milliseconds(50))
 
         // Verify joined
         let joined = await adapter.isJoined(sessionID: session1)
         #expect(joined, "Session should be joined in iteration \(iteration)")
 
         // Disconnect
+        // `onDisconnect` returns once the membership queue has run the leave.
         await adapter.onDisconnect(sessionID: session1, clientID: client1)
-        // Increased delay for CI stability (was 20ms, now 50ms)
-        try await Task.sleep(for: .milliseconds(50))
 
         // Verify not joined
         let notJoined = await adapter.isJoined(sessionID: session1)
@@ -314,6 +308,9 @@ func testJoinDuringLeave() async throws {
     // Arrange
     let onJoinCallCount = ManagedCounter()
     let onLeaveCallCount = ManagedCounter()
+    // Counts the OnLeave handler's increment (open, so arrivals only count).
+    let leaveCounted = TestGate()
+    leaveCounted.open()
 
     let definition = Land(
         "concurrency-test",
@@ -335,6 +332,7 @@ func testJoinDuringLeave() async throws {
                 state.players.removeValue(forKey: ctx.playerID)
                 Task {
                     await onLeaveCallCount.increment()
+                    await leaveCounted.arrive()
                 }
             }
         }
@@ -371,7 +369,6 @@ func testJoinDuringLeave() async throws {
     )
     let joinData1 = try JSONEncoder().encode(joinRequest1)
     await adapter.onMessage(joinData1, from: session1)
-    try await Task.sleep(for: .milliseconds(50))
 
     // Act: Start leave, then immediately try to join with same playerID
     // Since LandKeeper is an actor, operations are serialized, so leave will complete before join
@@ -393,7 +390,6 @@ func testJoinDuringLeave() async throws {
     await adapter.onMessage(joinData2, from: session2)
 
     await leaveTask.value
-    try await Task.sleep(for: .milliseconds(100))
 
     // Assert: First session should be disconnected
     let joined1After = await adapter.isJoined(sessionID: session1)
@@ -404,11 +400,8 @@ func testJoinDuringLeave() async throws {
     #expect(joined2, "Session 2 should be joined")
 
     // Assert: OnLeave should be called
-    var attempts = 0
-    while await onLeaveCallCount.value < 1, attempts < 20 {
-        try await Task.sleep(for: .milliseconds(10))
-        attempts += 1
-    }
+    // The handler counts from an unstructured `Task`, so wait for its arrival.
+    #expect(await leaveCounted.waitForArrivals(1), "OnLeave did not run")
     #expect(await onLeaveCallCount.value == 1, "OnLeave should be called once")
 
     // Assert: OnJoin should be called twice (first join + second join)
@@ -474,17 +467,14 @@ func testRapidLeaveAndJoin() async throws {
         )
         let joinData = try JSONEncoder().encode(joinRequest)
         await adapter.onMessage(joinData, from: session)
-        // Increased delay for CI stability (was 20ms, now 50ms)
-        try await Task.sleep(for: .milliseconds(50))
 
         // Verify joined
         let joined = await adapter.isJoined(sessionID: session)
         #expect(joined, "Session should be joined in iteration \(iteration)")
 
         // Disconnect
+        // `onDisconnect` returns once the membership queue has run the leave.
         await adapter.onDisconnect(sessionID: session, clientID: client)
-        // Increased delay for CI stability (was 20ms, now 50ms)
-        try await Task.sleep(for: .milliseconds(50))
 
         // Verify not joined
         let notJoined = await adapter.isJoined(sessionID: session)
