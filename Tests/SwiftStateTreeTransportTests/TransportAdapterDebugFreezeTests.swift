@@ -55,11 +55,16 @@ actor DebugFreezeStuckGate {
     static let shared = DebugFreezeStuckGate()
     private var isOpen = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
-    private(set) var waitingCount = 0
+    /// One arrival per resolver that reached the gate; open, so an arrival doesn't block.
+    nonisolated let arrivals: TestGate = {
+        let gate = TestGate()
+        gate.open()
+        return gate
+    }()
 
     func pass() async {
         guard !isOpen else { return }
-        waitingCount += 1
+        await arrivals.arrive()
         await withCheckedContinuation { waiters.append($0) }
     }
 
@@ -183,7 +188,7 @@ private struct Fixture {
             )
         }
         await adapter.syncNow()
-        #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
+        await adapter.waitForOutboundIdleForTesting()
         await transport.clear()
     }
 
@@ -232,24 +237,11 @@ private func patchCount(_ frames: [Data]) -> Int {
     }
 }
 
-/// Adapter sends may be dispatched in tasks; give them time to land.
-private func drainSends() async {
-    for _ in 0..<20 { await Task.yield() }
-    try? await Task.sleep(for: .milliseconds(20))
-}
-
-/// Wait (bounded) until `condition` holds.
-private func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
-    for _ in 0..<500 {
-        if await condition() { return true }
-        try? await Task.sleep(for: .milliseconds(5))
-    }
-    return await condition()
-}
-
 // MARK: - Tests
 
-@Suite("TransportAdapter debug freeze (#79)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+// Two minutes: a hang guard waits up to `testHangBound` (60 s), so a state that never comes fails at its
+// named step, before the suite's limit.
+@Suite("TransportAdapter debug freeze (#79)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct TransportAdapterDebugFreezeTests {
 
     @Test("Freeze sends a settle cycle with pending changes; projection equals the snapshot of that state")
@@ -260,7 +252,7 @@ struct TransportAdapterDebugFreezeTests {
         let freeze = try await f.adapter.debugFreeze()
         #expect(freeze.freezeCount == 1)
         #expect(freeze.reused == false)
-        await drainSends()
+        await f.adapter.waitForOutboundIdleForTesting()
         #expect(frames(await f.aliceFrames(), contain: "settle-marker-41c2"), "settle cycle did not send the pending change")
 
         let state = await f.keeper.currentState()
@@ -282,8 +274,8 @@ struct TransportAdapterDebugFreezeTests {
         let resume = await f.adapter.debugResume(freezeToken: freeze.freezeToken)
         #expect(resume == DebugResumeResponse(freezeCount: 0, resumed: true))
         await f.adapter.syncNow()
-        #expect(await f.adapter.waitForOutboundDrain(), "outbound writer did not drain")
-        await drainSends()
+        await f.adapter.waitForOutboundIdleForTesting()
+        await f.adapter.waitForOutboundIdleForTesting()
         #expect(patchCount(await f.aliceFrames()) == 0)
     }
 
@@ -291,14 +283,14 @@ struct TransportAdapterDebugFreezeTests {
     func refCountedFreeze() async throws {
         let f = try await Fixture()
         let first = try await f.adapter.debugFreeze()
-        await drainSends()
+        await f.adapter.waitForOutboundIdleForTesting()
         await f.transport.clear()
 
         let second = try await f.adapter.debugFreeze()
         #expect(second.freezeToken == first.freezeToken)
         #expect(second.reused)
         #expect(second.freezeCount == 2)
-        await drainSends()
+        await f.adapter.waitForOutboundIdleForTesting()
         #expect(await f.aliceFrames().isEmpty, "second freeze sent frames")
 
         let token = first.freezeToken
@@ -324,23 +316,23 @@ struct TransportAdapterDebugFreezeTests {
     func syncsDeferredWhileFrozen() async throws {
         let f = try await Fixture()
         let token = try await f.adapter.debugFreeze().freezeToken
-        await drainSends()
+        await f.adapter.waitForOutboundIdleForTesting()
         await f.transport.clear()
 
         // Bob leaves: OnLeave removes him from a broadcast map and requests a broadcast-only sync.
         await f.adapter.onDisconnect(sessionID: f.bob.session, clientID: f.bob.client)
         await f.adapter.syncNow()
-        #expect(await f.adapter.waitForOutboundDrain(), "outbound writer did not drain")
+        await f.adapter.waitForOutboundIdleForTesting()
         await f.adapter.syncNow()
-        #expect(await f.adapter.waitForOutboundDrain(), "outbound writer did not drain")
-        await drainSends()
+        await f.adapter.waitForOutboundIdleForTesting()
+        await f.adapter.waitForOutboundIdleForTesting()
         #expect(patchCount(await f.aliceFrames()) == 0, "a sync ran while frozen")
 
         let projection = try await f.adapter.debugProjection(playerID: f.alice.player)
         #expect(projection.membershipChanged, "leave during freeze not flagged")
 
         _ = await f.adapter.debugResume(freezeToken: token)
-        await drainSends()
+        await f.adapter.waitForOutboundIdleForTesting()
         #expect(patchCount(await f.aliceFrames()) > 0, "deferred sync did not run on resume")
     }
 
@@ -402,9 +394,19 @@ struct TransportAdapterDebugFreezeTests {
     @Test("A stale token after auto-resume does not release a newer freeze")
     func staleTokenAfterAutoResume() async throws {
         let f = try await Fixture()
-        await f.adapter.setDebugFreezeAutoResumeTimeout(.milliseconds(100))
+        // The timer fires at once and is held where it fired, so the test decides when it acts.
+        await f.adapter.setDebugFreezeAutoResumeTimeout(.zero)
+        let fired = TestGate()
+        let holds = HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.debugFreezeAutoResumeFired) { await fired.arrive() }
+        await f.adapter.installHolds(holds.hook)
         let clientA = try await f.adapter.debugFreeze()
-        #expect(await eventually { await f.adapter.isDebugFrozen() == false }, "auto-resume did not fire")
+        #expect(await fired.waitForArrivals(1), "the auto-resume timer did not fire")
+        let timer = try #require(await f.adapter.debugFreezeState.autoResumeTask)
+        fired.open()
+        await timer.value
+        await f.adapter.installHolds(nil)
+        #expect(await f.adapter.isDebugFrozen() == false, "auto-resume did not fire")
 
         await f.adapter.setDebugFreezeAutoResumeTimeout(freezeWithoutDeadline)
         let clientB = try await f.adapter.debugFreeze()
@@ -425,6 +427,7 @@ struct TransportAdapterDebugFreezeTests {
         let f = try await Fixture()
         await f.adapter.setDebugFreezeSettleDeadline(.milliseconds(150))
         let gate = DebugFreezeStuckGate.shared
+        let arrivedBefore = gate.arrivals.arrivalCount
         let stuck = Task {
             _ = try await f.keeper.handleActionEnvelope(
                 ActionEnvelope(
@@ -434,7 +437,7 @@ struct TransportAdapterDebugFreezeTests {
                 playerID: f.alice.player, clientID: f.alice.client, sessionID: f.alice.session
             )
         }
-        #expect(await eventually { await gate.waitingCount == 1 })
+        #expect(await gate.arrivals.waitForArrivals(arrivedBefore + 1), "the resolver did not reach its gate")
 
         // The resolver stays held until after the freeze, so only the 150 ms deadline can end it.
         // Bounded on the freeze's end event, not on elapsed time (#978): a stalled runner can take
