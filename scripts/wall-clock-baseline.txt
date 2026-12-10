@@ -5,10 +5,6 @@ Examples/Demo/Tests/DemoContentTests/SyncTablesFrameIdentityTests.swift helper-p
 Examples/GameDemo/Tests/ProcessUsageTests.swift clock-poll 1
 Examples/GameDemo/Tests/ResolverTestLandTests.swift yield-poll 1
 Examples/GameDemo/Tests/SyncTablesFrameIdentityTests.swift helper-poll 2
-Tests/SwiftStateTreeNIOTests/GracefulShutdownTests.swift clock-poll 1
-Tests/SwiftStateTreeNIOTests/GracefulShutdownTests.swift helper-poll 4
-Tests/SwiftStateTreeNIOTests/GracefulShutdownTests.swift sleep-poll 1
-Tests/SwiftStateTreeNIOTests/NIOLandHostTests.swift sleep-poll 1
 Tests/SwiftStateTreeNIOTests/WebSocketSessionHandlerInboundBacklogTests.swift poll-helper 1
 Tests/SwiftStateTreeTests/ActionJobTests.swift yield-poll 1
 Tests/SwiftStateTreeTests/DebugProjectionWireShapeTests.swift helper-poll 1
