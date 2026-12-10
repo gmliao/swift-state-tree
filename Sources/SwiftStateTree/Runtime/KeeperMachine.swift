@@ -6,10 +6,13 @@
 import Foundation
 import SwiftStateTurns
 
-/// The land-wide key for the machine's work.
+/// The keys the machine's work belongs to (plan §4.1). The ids are today's: an entry is named by
+/// its player and its generation (the `Epoch` in `entryGenerations`).
 @TurnKey
 enum KeeperKey: Hashable, Sendable {
     case land
+    case initialization
+    case entry(PlayerID, Epoch)
 }
 
 /// What a caller waits on in the core's barrier (#953, `Turn.wait`).
