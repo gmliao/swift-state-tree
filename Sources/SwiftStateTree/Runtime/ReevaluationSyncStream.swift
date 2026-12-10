@@ -336,6 +336,7 @@ public struct ReevaluationRecordedSyncMarker: Codable, Sendable, Equatable {
 
 /// Optional diagnostic detail on recorded sync outputs. Off by default: it makes records larger,
 /// and verification does not need it, only the mismatch report.
+@PlainData
 public struct SyncStreamRecordingDetail: OptionSet, Sendable {
     public let rawValue: Int
 
