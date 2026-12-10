@@ -1,0 +1,22 @@
+# commit fd114d82ca63ebd243a765feb9c365c7fc896a23 · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# P23 (rev 0.5.17): arm64 macOS (Mac mini), swiftc only. Run: bash Notes/plans/probes/2026-12-05-chain-api/P23-frame-drain-access.sh from the repository root
+case A -Onone -emit-sil rc=1 errors=2 overlapping accesses to 'frame', but modification requires exclusive access; consider copying to a local variable [#ExclusivityViolation]
+case A -O -emit-sil rc=1 errors=2 overlapping accesses to 'frame', but modification requires exclusive access; consider copying to a local variable [#ExclusivityViolation]
+case B -Onone -emit-sil rc=0 errors=0 (compiles)
+case B -O -emit-sil rc=0 errors=0 (compiles)
+case C -Onone -emit-sil rc=0 errors=0 (compiles)
+case C -O -emit-sil rc=0 errors=0 (compiles)
+case D -Onone -emit-sil rc=0 errors=0 (compiles)
+case D -O -emit-sil rc=0 errors=0 (compiles)
+case D2 -Onone -emit-sil rc=0 errors=0 (compiles)
+case D2 -O -emit-sil rc=0 errors=0 (compiles)
+case E -Onone -emit-sil rc=1 errors=2 escaping closure captures 'inout' parameter 'turn'
+case E -O -emit-sil rc=1 errors=2 escaping closure captures 'inout' parameter 'turn'
+B: drain over held! and staged returned 2 side ["drained"] staged [2]
+case B exit 0
+C: frame.drain() returned 2 side ["drained"] staged [1]
+case C exit 0
+D: commits [7] replies 1
+case D exit 0
+D2: commits [8] replies 1
+case D2 exit 0
