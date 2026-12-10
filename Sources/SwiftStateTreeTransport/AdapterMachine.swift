@@ -38,6 +38,12 @@ package struct AdapterMachine: FlowHost {
         case result(FlowSeam, Result<any FlowValue, any Error>)
         case resume(FlowInstanceID)
         case timer(FlowInstanceID, at: TurnInstant)
+        /// Begins a membership item's lane flow (`AdapterFlows.membership`, B3-1): its caller is
+        /// answered once the item's body ran, or refused if it never got its lanes.
+        case membership(MembershipItem)
+        /// The teardown's epoch end (G1): the epoch moves, and every join start that hasn't
+        /// started its body ends.
+        case membershipTeardown
         /// Tests: answers once no flow is live (`.backgroundIdle`).
         case awaitIdle
         /// Tests: answers once no lag sync of `epoch` is live (`.lagSyncRetired`).
@@ -121,6 +127,12 @@ package struct AdapterMachine: FlowHost {
         case backgroundIdle
         /// No lag sync of the epoch is live.
         case lagSyncRetired(UInt64)
+        /// A membership item queued on its session's lane, parked until the lane is handed to it
+        /// (by item ID, unique across sessions): each waiter parks on its own key, so a handoff
+        /// wakes exactly one.
+        case lane(UInt64)
+        /// A membership item queued on the land-wide `.membership` lane, by item ID.
+        case landLane(UInt64)
     }
 
     /// A wait's answer: `true` once its condition holds.
@@ -148,6 +160,28 @@ package struct AdapterMachine: FlowHost {
     package var lagTimerEpoch: UInt64 = 0
     /// The running lag timer's period; nil when it doesn't run.
     package var lagTimerInterval: Duration? = nil
+    /// B3-1's session lanes (plan §3.1.1): each session's owner and FIFO queue, by item ID. A
+    /// lane with no owner and no waiter has no entry.
+    package var sessionLanes: [SessionID: MembershipLane] = [:]
+    /// The land-wide `.membership` lane every item but a join's end takes after its session's,
+    /// held for the span the land-wide queue held on main (B3-1's interim, Review): the order
+    /// of #234's starts and of registrations against other sessions' joins and leaves. Items
+    /// leave it slice by slice (registrations with row c's chain, joins at B3-2).
+    package var landLane: MembershipLane = MembershipLane()
+    /// Each membership instance's item: a link can't name its own instance, so the begin binds
+    /// the instance to its item (the ID `flowBegin` assigns next, P-B3-3). Kept until the
+    /// instance's record is gone and its worker is back.
+    package var membershipInstances: [FlowInstanceID: MembershipItem] = [:]
+    /// The items whose body has started (their `run` link was reached): the teardown leaves them.
+    package var membershipRunning: Set<UInt64> = []
+    /// The outbox of lanes an exit freed (`flowReleaseAcquired` gets no turn): drained in the
+    /// epilogue of every hook that has a turn (plan §3.0 row a).
+    package var freedSessionLanes: [SessionID] = []
+    /// Whether an exit freed the `.membership` lane; drained with the session lanes.
+    package var landLaneFreed: Bool = false
+    /// The membership epoch: moved by each teardown. A join start begun under an older epoch is
+    /// refused at its first link (G1's intake fence).
+    package var membershipEpoch: UInt64 = 0
     /// The optional detail on recorded sync outputs: the environment's unless the host sets its
     /// own. Each plan reads it once and its commit records with the plan's copy (B2-D8).
     package var syncStreamDetail: SyncStreamRecordingDetail = .fromEnvironment()
@@ -156,12 +190,13 @@ package struct AdapterMachine: FlowHost {
 
     package func inputPolicy(for input: Input) -> InputPolicy<Key> {
         switch input {
-        case .awaitIdle, .awaitLagSyncRetired: .normal(waitsFor: nil, belongsTo: nil)
+        case .awaitIdle, .awaitLagSyncRetired, .membership: .normal(waitsFor: nil, belongsTo: nil)
         default: .control
         }
     }
 
     package mutating func handle(_ input: Input, _ turn: inout Turn<AdapterMachine>) {
+        checkLanesDrained()
         switch input {
         case .repair:
             flowBegin(turn.behavior.repairStart, value: true, &turn)
@@ -198,6 +233,10 @@ package struct AdapterMachine: FlowHost {
             flowResume(id, &turn)
         case .timer(let id, let at):
             flowTimer(id, at: at, &turn)
+        case .membership(let item):
+            beginMembership(item, &turn)
+        case .membershipTeardown:
+            endMembershipEpoch(&turn)
         case .awaitIdle:
             park(on: .backgroundIdle, &turn)
         case .awaitLagSyncRetired(let epoch):
@@ -212,6 +251,7 @@ package struct AdapterMachine: FlowHost {
             }
         #endif
         }
+        drainLanes(&turn)
         releaseSettledWaits(&turn)
     }
 
@@ -237,7 +277,10 @@ package struct AdapterMachine: FlowHost {
     var lagTimerRuns: Bool { lagTimerInterval != nil }
 
     /// Whether a flow is live or an ended flow's worker is still out.
-    var hasBackgroundWork: Bool { !flows.records.isEmpty || !flows.retiring.isEmpty }
+    var hasBackgroundWork: Bool {
+        flows.records.keys.contains { membershipInstances[$0] == nil }
+            || flows.retiring.values.contains { membershipInstances[$0.instance] == nil }
+    }
 
     /// The epochs of the lag syncs that are live or whose ended worker is still out.
     func liveLagSyncEpochs() -> Set<UInt64> {
@@ -261,6 +304,8 @@ package struct AdapterMachine: FlowHost {
         switch key {
         case .backgroundIdle: idle
         case .lagSyncRetired(let epoch): !liveEpochs.contains(epoch)
+        // A lane's waiter is released only by its handoff (`drainLanes`).
+        case .lane, .landLane: false
         }
     }
 
@@ -290,6 +335,7 @@ package struct AdapterMachine: FlowHost {
     }
 
     package mutating func answer(_ query: Query, _ turn: inout Turn<AdapterMachine>) -> Answer {
+        checkLanesDrained()
         switch query {
         case .waiterCountForTesting(let key):
             return .count(turn.waiterCount(on: key))
@@ -306,19 +352,28 @@ package struct AdapterMachine: FlowHost {
     }
 
     package mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<AdapterMachine>) {
+        checkLanesDrained()
         _ = flowAbandoned(request, why, &turn)
+        drainLanes(&turn)
         releaseSettledWaits(&turn)
     }
 
     package mutating func handleLateResult(_ input: Input, _ turn: inout Turn<AdapterMachine>) {
+        checkLanesDrained()
         if case .result(let seam, _) = input { flowLateResult(seam) }
+        drainLanes(&turn)
         // An ended flow's worker returned: the waits that counted it may be settled now.
         releaseSettledWaits(&turn)
     }
 
     package mutating func handleWaitEnded(_ ended: ReleasedWait<AdapterMachine>, _ why: WaitEnd, _ turn: inout Turn<AdapterMachine>) {
-        if flowWaitEnded(ended, why, &turn) { return }
+        checkLanesDrained()
+        if flowWaitEnded(ended, why, &turn) {
+            drainLanes(&turn)
+            return
+        }
         if let error = why.error { turn.reply(to: ended.caller, .failure(error)) }
+        drainLanes(&turn)
     }
 
     package static func flowDefinitions(_ behavior: AdapterFlowBehavior) -> [FlowDefinition<AdapterMachine>] {
@@ -328,12 +383,15 @@ package struct AdapterMachine: FlowHost {
     package static func flowResumeInput(_ instance: FlowInstanceID) -> Input { .resume(instance) }
     package static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input { .timer(instance, at: at) }
     package static func flowEffect(_ seam: FlowSeam, _ call: FlowCall) -> Effect { .flow(seam, call) }
-    /// Both flows are triggers: no caller is answered with a flow's value.
+    /// The background syncs are triggers; a membership item's caller is answered `true` once its
+    /// body ran (its exits refuse it instead).
     package static func flowReply(_ value: any FlowValue) -> Bool { true }
     package func flowIsDraining(_: AdapterFlowBehavior) -> Bool { false }
     package func flowFinalCheck(_: AdapterFlowBehavior) -> String? { nil }
     package func flowCallerFlag(_: InputID, _: AdapterFlowBehavior) -> Bool { false }
-    package mutating func flowReleaseAcquired(_: String, of _: FlowInstanceID) {}
+    package mutating func flowReleaseAcquired(_ hold: String, of instance: FlowInstanceID) {
+        releaseMembershipLane(hold, of: instance)
+    }
     package mutating func flowAppendInputTurn(_: UInt64) {}
     package mutating func flowTakePendingInputTurns() -> [UInt64] { [] }
 }

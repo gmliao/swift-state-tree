@@ -998,7 +998,7 @@ extension TakeoverRetiresOldSessionTests {
         await keeper.forceShutdown()
     }
 
-    @Test("A teardown during the registration's transport call, after its first segment: as on main, the admission returns and its flip waiter answers the land's closing")
+    @Test("A teardown during the registration's transport call, after its first segment: the admission reports no success, it throws the land's closing (G3, #546 B3-1)")
     func teardownDuringRegistration() async throws {
         let (keeper, adapter, transport) = await direct(tick: true)
         let id = SessionID("registration"), player = PlayerID("p"), gate = TestGate()
@@ -1014,14 +1014,12 @@ extension TakeoverRetiresOldSessionTests {
         await adapter.endSessionTicketsForTeardown()
         try #require(await adapter.sessionTicketForTesting(id) == nil)
         gate.open()
-        // After the registration's first segment the teardown is what it is on main: the
-        // transport call completes and the admission returns its result; the flip waiter the
-        // teardown resolved answers the join, where `performJoin` and the router read it.
-        let outcome = try #require(try await join.value)
-        #expect(outcome.completedInTurn)
+        // The transport call completes, but the teardown ended the session's ticket during it:
+        // the registration reports no success (G3, plan §3.0 row e), and the admission throws
+        // the failure the teardown gave its flip waiter, as for a ticket ended before it.
         do {
-            try await adapter.awaitJoined(sessionID: id)
-            Issue.record("the flip waiter didn't report the teardown")
+            let outcome = try await join.value
+            Issue.record("the admission returned \(String(describing: outcome)) for a session the teardown ended")
         } catch {
             #expect(error as? JoinFlipError == .landClosed, "\(error)")
         }

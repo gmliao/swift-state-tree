@@ -13,6 +13,11 @@ package enum AdapterFlows {
     package static let repair = "repair"
     /// The lag timer's sync request: a ticket, then a sync under it.
     package static let lagSync = "lagSync"
+    /// A join's end: its session's lane only (B3-1).
+    package static let sessionItem = "membershipSession"
+    /// Any other membership item: its session's lane, then the land-wide `.membership` lane
+    /// (B3-1's interim).
+    package static let landWideItem = "membershipLandWide"
 }
 
 /// A sync ticket is a flow's value: the repair carries it across its delay.
@@ -77,7 +82,11 @@ package final class AdapterFlowBehavior: Sendable {
     package let definitions: [FlowDefinition<AdapterMachine>]
     let repairStart: FlowStart<AdapterMachine, FlowTrigger, Bool>
     let lagSyncStart: FlowStart<AdapterMachine, FlowTrigger, UInt64>
+    let sessionItemStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
+    let landWideItemStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let holds = AdapterHoldBox()
+    /// The membership items' boxes, which their flows' last worker reaches.
+    let membershipItems = MembershipItems()
     #if DEBUG
     /// Tests: what a `.nestedEntryProbe` step runs (`TransportAdapter.nestedEntryProbeForTesting`).
     private let nestedEntryProbe = Mutex<(@Sendable () -> Void)?>(nil)
@@ -96,6 +105,9 @@ package final class AdapterFlowBehavior: Sendable {
         var set = FlowSet<AdapterMachine>()
         repairStart = set.add(Self.repair(followUpDelay: followUpDelay, holds: holds))
         lagSyncStart = set.add(Self.lagSync(holds: holds))
+        let items = membershipItems
+        sessionItemStart = set.add(Self.sessionItem(items: items))
+        landWideItemStart = set.add(Self.landWideItem(items: items))
         definitions = set.definitions
     }
 
@@ -138,6 +150,74 @@ package final class AdapterFlowBehavior: Sendable {
             .unsuperseded()
             .uncancellable()
             .onFailure { _, _, error in .failed(error) }
+            .end()
+    }
+}
+
+extension AdapterFlowBehavior {
+    /// The session lane's first link: take it or queue (plan §3.1.1). A join start of an ended
+    /// epoch is refused here (G1's intake fence).
+    private static func laneLink(
+        _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>>
+    ) -> Flow<AdapterMachine, FlowCaller, MembershipItem, Gated<MembershipItem>, FlowCallerWaits<AdapterMachine>> {
+        flow
+            .validate("lane", yields: MembershipItem.self, acquires: MembershipHolds.session) { model, item -> FlowVerdict<Bool> in
+                if item.joinStart, item.epoch != model.membershipEpoch { return .refuse(MembershipItemRefused.epochEnded) }
+                return .accept(model.sessionLaneIsFree(item.session))
+            } apply: { model, item, free in
+                model.takeOrQueueSessionLane(item, free: free)
+                return item
+            }
+            // A stale wake (a release with no handoff) re-parks; the handoff wakes once.
+            .gate("laneWait", yields: MembershipItem.self, maxRuns: 64) { model, item, _ in
+                model.sessionLanes[item.session]?.owner == item.id ? .open(item) : .wait(.lane(item.id))
+            }
+    }
+
+    /// A join's end: its session's lane, then its body.
+    static func sessionItem(items: MembershipItems) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
+        laneLink(AdapterMachine.flow(AdapterFlows.sessionItem, call: MembershipItem.self))
+            .validate("run", yields: UInt64.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { model, gated, _ in
+                model.membershipRunning.insert(gated.value.id)
+                return gated.value.id
+            }
+            .prepare("body", resolving: Bool.self, yields: Bool.self) { _, id in id } run: { id, _ in
+                await items.run(id)
+            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, ran, _ in ran }
+            .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
+            .unsuperseded()
+            // Its callers ignore cancellation (`enqueueMembership`).
+            .onCancelled { _, _ in .refused(MembershipItemRefused.ended) }
+            .onFailure { _, _, error in .failed(error) }
+            .acquires(MembershipHolds.session)
+            .end()
+    }
+
+    /// Any other item: its session's lane, then `.membership` (the fixed order), then its body.
+    static func landWideItem(items: MembershipItems) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
+        laneLink(AdapterMachine.flow(AdapterFlows.landWideItem, call: MembershipItem.self))
+            .validate("membership", yields: MembershipItem.self, acquires: MembershipHolds.land) { model, _ -> FlowVerdict<Bool> in
+                .accept(model.landLane.isFree)
+            } apply: { model, gated, free in
+                model.takeOrQueueLandLane(gated.value, free: free)
+                return gated.value
+            }
+            .gate("membershipWait", yields: MembershipItem.self, maxRuns: 64) { model, item, _ in
+                model.landLane.owner == item.id ? .open(item) : .wait(.landLane(item.id))
+            }
+            .validate("run", yields: UInt64.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { model, gated, _ in
+                model.membershipRunning.insert(gated.value.id)
+                return gated.value.id
+            }
+            .prepare("body", resolving: Bool.self, yields: Bool.self) { _, id in id } run: { id, _ in
+                await items.run(id)
+            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, ran, _ in ran }
+            .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
+            .unsuperseded()
+            // Its callers ignore cancellation (`enqueueMembership`).
+            .onCancelled { _, _ in .refused(MembershipItemRefused.ended) }
+            .onFailure { _, _, error in .failed(error) }
+            .acquires(MembershipHolds.session, MembershipHolds.land)
             .end()
     }
 }

@@ -74,8 +74,8 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// A public `registerSession` (#531), after it read the keeper's entry and before it acts
     /// on what it read.
     case registrationAfterKeeperRead
-    /// An operation in the membership queue, after its place in the queue is taken
-    /// (`enqueueMembership`), before it waits for its turn: the event that it is queued (#531).
+    /// A membership item, after its place on its session's lane is taken (`enqueueMembership`),
+    /// before it waits for its turn: the event that it is queued (#531).
     case membershipQueued
     /// A registration (#531), before it records the session's connection generation (and, with
     /// a `WebSocketTransport`, before that transport's await).
@@ -941,16 +941,8 @@ package actor TransportAdapter: TransportDelegate {
     /// Tests only: makes an action's error reply fail to encode (#691).
     private var errorReplyEncodingFaultForTesting = false
 
-    /// Membership queue prevents stale join/leave work from delivering after rejoin.
-    /// See Notes/plans/2026-02-01-membership-queue-reconnect.md.
-    ///
-    /// One item runs at a time. The items not yet given their turn, in the order they get it;
-    /// an item's place is decided in the segment that enqueues it (`enqueueMembership`).
-    private var membershipWaiting: [(id: UInt64, kind: MembershipItemKind)] = []
-    /// Whether an item has its turn and hasn't ended.
-    private var membershipItemRunning = false
-    /// Items that asked for their turn before it came, by ID.
-    private var membershipTurnWaiters: [UInt64: CheckedContinuation<Void, Never>] = [:]
+    /// The last membership item's ID (`enqueueMembership`): its ticket on the session lanes of
+    /// the adapter's core (B3-1), which replaced the land-wide membership queue.
     private var nextMembershipItemID: UInt64 = 0
 
     /// Manager for pending server events (targeted and broadcast).
@@ -1430,7 +1422,7 @@ package actor TransportAdapter: TransportDelegate {
 
     func _onDisconnectImpl(sessionID: SessionID, clientID: ClientID, generation: UInt64? = nil) async {
         do {
-            try await enqueueMembership {
+            try await enqueueMembership(session: sessionID) {
                 await self.handleDisconnectQueued(sessionID: sessionID, clientID: clientID, generation: generation)
             }
         } catch {
@@ -1650,7 +1642,7 @@ package actor TransportAdapter: TransportDelegate {
             registrationTicketHolders[sessionID] = RegistrationTicketHolders(ticket: ticket, holders: 1)
         }
         do {
-            try await enqueueMembership {
+            try await enqueueMembership(session: sessionID) {
                 await self.registerSessionCheckingKeeper(
                     sessionID: sessionID,
                     clientID: clientID,
@@ -1923,6 +1915,9 @@ package actor TransportAdapter: TransportDelegate {
             }
         }
 
+        // A teardown during the transport's await ended the ticket: nothing reports the session
+        // registered (G3), so a join's end answers no join result for it.
+        guard sessionTickets.resolve(ticket) != nil else { return .ticketEnded }
         logger.info("Session registered via Router: session=\(sessionID.rawValue), player=\(playerID.rawValue)")
         return .registered
     }
@@ -1935,6 +1930,8 @@ package actor TransportAdapter: TransportDelegate {
     package func endSessionTicketsForTeardown() {
         teardownTicketEnds += 1
         sessionTickets.endAll()
+        // The membership epoch ends (G1): a join start that hasn't run never runs.
+        coreSend("endSessionTicketsForTeardown", .membershipTeardown)
         _ = lagQuery("endSyncLag", .lagEndAll)
         // Every drain stops: what they still hold is dropped now, and a frame one of them has
         // popped is dropped when its dispatch step finds the ended ticket.
@@ -2092,7 +2089,7 @@ package actor TransportAdapter: TransportDelegate {
         guard let timeout = Self.joinFlipTimeout(override: joinFlipTimeoutForTesting, deadline: deadline) else { return }
         waiter.timeout = Task { [weak self] in
             guard (try? await safeTaskSleep(for: timeout)) != nil, let adapter = self else { return }
-            try? await adapter.enqueueMembership {
+            try? await adapter.enqueueMembership(session: sessionID) {
                 await adapter.timeOutJoin(sessionID: sessionID, ticket: ticket)
             }
         }
@@ -2781,24 +2778,31 @@ package actor TransportAdapter: TransportDelegate {
             throw JoinError.custom(message)
         }
         await holds.at(.admitJoinEntry)
-        // The membership queue orders the join's start and its end, and isn't held in between
-        // (#1097, I1): the keeper's join can wait for a tick, and every other session's join,
-        // disconnect and registration would wait behind it.
-        // 1. Start, in the queue: the checks, the attempt's record, and the keeper's join up to
-        //    its intake. It also starts the attempt's completion.
-        let completion = try await enqueueMembership(.joinStart(sessionID), {
-            await self.startJoinQueued(
-                playerSession: playerSession,
-                clientID: clientID,
-                sessionID: sessionID,
-                authInfo: authInfo,
-                connectionGeneration: connectionGeneration,
-                joinResponse: joinResponse,
-                joinAttempt: joinAttempt,
-                joinDeadline: joinDeadline,
-                attemptEnd: attemptEnd
-            )
-        })
+        // The session's lane orders the join's start and its end, and isn't held in between
+        // (#1097, I1): the keeper's join can wait for a tick, and the session's disconnect and
+        // registration would wait behind it.
+        // 1. Start, on the session's lane and `.membership`: the checks, the attempt's record,
+        //    and the keeper's join up to its intake. It also starts the attempt's completion. A
+        //    start the teardown ended before it ran answers no join (G1).
+        let completion: Task<JoinResult?, any Error>?
+        do {
+            completion = try await enqueueMembership(.joinStart, session: sessionID) {
+                await self.startJoinQueued(
+                    playerSession: playerSession,
+                    clientID: clientID,
+                    sessionID: sessionID,
+                    authInfo: authInfo,
+                    connectionGeneration: connectionGeneration,
+                    joinResponse: joinResponse,
+                    joinAttempt: joinAttempt,
+                    joinDeadline: joinDeadline,
+                    attemptEnd: attemptEnd
+                )
+            }
+        } catch is MembershipItemRefused {
+            staleJoinAttemptsRefused += 1
+            return nil
+        }
         guard let completion else { return nil }
         // 2 and 3 are the adapter's: the wait outside the queue and the end item run in the
         // attempt's completion task, whatever becomes of this caller. A caller's cancel isn't
@@ -2892,7 +2896,7 @@ package actor TransportAdapter: TransportDelegate {
             // On the adapter, in the segment that resumes with the keeper's answer.
             self.joinAttempts[sessionID]?.keeperReturned = true
             await self.holds.at(.keeperJoinOutcome)
-            return try await self.enqueueMembership(.joinEnd(sessionID), {
+            return try await self.enqueueMembership(.joinEnd, session: sessionID, {
                 try await self.finishJoinQueued(ended, clientID: clientID, sessionID: sessionID)
             })
         }
@@ -3939,88 +3943,64 @@ package actor TransportAdapter: TransportDelegate {
         }
     }
 
-    /// What a membership-queue item is, for the queue's order.
+    /// What a membership item is, for its lanes.
     enum MembershipItemKind: Equatable {
-        /// A join's start (`startJoinQueued`) for the session.
-        case joinStart(SessionID)
-        /// A join's end (`finishJoinQueued`) for the session, queued when the keeper's join has
-        /// returned.
-        case joinEnd(SessionID)
-        /// Anything else: a disconnect, a registration, a flip timeout.
+        /// A join's start (`startJoinQueued`): its session's lane, then `.membership`.
+        case joinStart
+        /// A join's end (`finishJoinQueued`): its session's lane only (#1190).
+        case joinEnd
+        /// Anything else (a disconnect, a registration, a flip timeout): its session's lane,
+        /// then `.membership`.
         case other
-
-        /// Whether a join's end of `sessionID` may be placed ahead of this item: only a start of
-        /// another session.
-        func isPassable(byEndOf sessionID: SessionID) -> Bool {
-            if case .joinStart(let session) = self { return session != sessionID }
-            return false
-        }
     }
 
-    /// Runs `operation` as an item of the membership queue, after the items ahead of it.
+    /// Runs `operation` as a membership item of `session` (B3-1, plan §3.1.1), after the items
+    /// of the session queued ahead of it.
     ///
-    /// The order (#1190's follow-up, the maintainer's decision on #1190): items are first in
-    /// first out, except that a join's end goes ahead of the starts of other sessions queued
-    /// after the last item it may not pass. A join's end is work in flight, and a burst of new
-    /// joins (each holding the queue while its CanJoin resolvers run) would otherwise hold
-    /// every answer to the burst's end. An end never moves past a disconnect, a registration,
-    /// another end or any other item that isn't a start, nor past a start of its own session,
-    /// so each connection's own order is unchanged: a second join of the session queued before
-    /// the end still finds the first attempt's record and is refused, as one attempt per
-    /// session at a time requires. Ends keep their order among themselves. The priority never
-    /// starves a start: an end comes from a start that has already run, so the starts it
-    /// passes wait at most for the ends of the joins already started.
+    /// Each item is a flow on the adapter's core that holds the session's lane across the body,
+    /// first in first out. Every item but a join's end also takes the land-wide `.membership`
+    /// lane after its session's and holds it across its body, the span the land-wide queue held
+    /// it on main: a join's start until the keeper's join has its place in the keeper's order
+    /// (#234's start order), a disconnect across OnLeave, a registration across its body. So
+    /// these items keep main's order among themselves. A join's end takes its session's lane
+    /// only, so it passes other sessions' items, as #1190's rule let it pass their starts (it
+    /// now passes their disconnects and registrations too). Later slices drop items from
+    /// `.membership`: registrations with row c's register chain, joins at B3-2.
     ///
-    /// The place is taken in this segment; the item runs in a task of its own, which the
-    /// caller's cancel doesn't reach.
+    /// The place is taken in this segment (the begin is submitted before the first suspension);
+    /// the body runs in a task of its own, which the caller's cancel doesn't reach. A join start
+    /// that the teardown ends before its body starts (G1) throws `MembershipItemRefused`, and so
+    /// does any item whose flow ends unrun (the adapter's end).
     private func enqueueMembership<T: Sendable>(
         _ kind: MembershipItemKind = .other,
+        session: SessionID,
         _ operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         nextMembershipItemID += 1
         let id = nextMembershipItemID
-        let place: Int
-        if case .joinEnd(let session) = kind {
-            place = membershipWaiting.lastIndex { !$0.kind.isPassable(byEndOf: session) }.map { $0 + 1 } ?? 0
-        } else {
-            place = membershipWaiting.count
-        }
-        membershipWaiting.insert((id: id, kind: kind), at: place)
-        let task: Task<T, Error> = Task {
+        let items = flowBehavior.membershipItems
+        let box = items.register(id)
+        let epoch = core.read { $0.membershipEpoch }
+        let item = MembershipItem(id: id, session: session, joinStart: kind == .joinStart, landWide: kind != .joinEnd, epoch: epoch)
+        let body: Task<T, Error> = Task {
             await self.holds.at(.membershipQueued)
-            await self.membershipTurn(id)
+            guard await box.waitForTurn() else { throw MembershipItemRefused.ended }
             do {
                 let value = try await operation()
-                self.endMembershipItem()
+                box.finish()
                 return value
             } catch {
-                self.endMembershipItem()
+                box.finish()
                 throw error
             }
         }
-        return try await task.value
-    }
-
-    /// Returns when item `id` has its turn: it is first among the waiting items and no item is
-    /// running. Checked and recorded in one segment.
-    private func membershipTurn(_ id: UInt64) async {
-        if !membershipItemRunning, membershipWaiting.first?.id == id {
-            membershipWaiting.removeFirst()
-            membershipItemRunning = true
-            return
-        }
-        await withCheckedContinuation { membershipTurnWaiters[id] = $0 }
-    }
-
-    /// The running item has ended: the first waiting item gets its turn, if it has asked for
-    /// it; otherwise it takes it when it asks.
-    private func endMembershipItem() {
-        membershipItemRunning = false
-        guard let first = membershipWaiting.first,
-              let waiter = membershipTurnWaiters.removeValue(forKey: first.id) else { return }
-        membershipWaiting.removeFirst()
-        membershipItemRunning = true
-        waiter.resume()
+        // The flow's answer comes once the body ended, or when the flow ended without it (a
+        // refusal at its first link, the teardown's walk, the core's end).
+        _ = try? await sendAndWait(.membership(item), cancellation: .ignoresCancel)
+        // Not granted by now: the flow ended without its body, which then doesn't run.
+        box.refuse()
+        items.remove(id)
+        return try await body.value
     }
 
     /// Encoded targeted event bodies in `events` for a given client (sessionID + playerID).

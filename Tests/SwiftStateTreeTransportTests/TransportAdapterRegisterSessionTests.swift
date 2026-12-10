@@ -581,22 +581,23 @@ struct B3MembershipGapTests {
         #expect(result == nil, "the join answered \(String(describing: result)) for a session the teardown ended (TA:1874)")
     }
 
-    @Test("G1: a join queued behind a held item doesn't start after the teardown")
+    @Test("G1: a join queued behind its session's held disconnect doesn't start after the teardown")
     func g1QueuedJoinAfterTeardownStartsNothing() async throws {
         let f = await RegisterSessionFixture()
         try await f.libraryJoin(s1, c1, as: player)
         let leaveGate = TestGate()
         await f.keeper.installHolds(HoldRegistry.at(.leave) { await leaveGate.arrive() })
-        // A disconnect holds the membership queue at the keeper's leave.
+        // A disconnect holds s1's lane at the keeper's leave.
         let disconnect = Task { await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
         #expect(await leaveGate.waitForArrivals(1))
         let adapterHolds = HoldRegistry<TransportAdapterHoldPoint>()
         let queued = await f.queuedSignal(on: adapterHolds)
-        await f.adapter.onConnect(sessionID: s2, clientID: c2)
+        // The ID connects again and joins: its start queues on s1's lane, behind the disconnect.
+        await f.adapter.onConnect(sessionID: s1, clientID: c2)
         let join = Task {
             try await f.adapter.performJoin(
                 playerSession: PlayerSession(playerID: "p2", deviceID: "dev", metadata: [:]),
-                clientID: c2, sessionID: s2, authInfo: nil
+                clientID: c2, sessionID: s1, authInfo: nil
             )
         }
         // The hook was installed after the disconnect took its place: this arrival is the join's.
@@ -607,5 +608,76 @@ struct B3MembershipGapTests {
         let result = try await join.value
         #expect(result == nil, "the queued join ran after the teardown: \(String(describing: result))")
         #expect(await f.keeper.currentState().joins == 1, "the keeper ran a join after the teardown")
+    }
+
+    @Test("G1 on .membership: a join start queued behind another session's held start doesn't start after the teardown")
+    func g1QueuedJoinStartAfterTeardownStartsNothing() async throws {
+        let f = await RegisterSessionFixture()
+        let joinGate = TestGate()
+        // The first start holds `.membership` at the keeper's facade, before its join goes in.
+        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 1) { await joinGate.arrive() }.hook)
+        let queued = await f.queuedSignal()
+        await f.adapter.onConnect(sessionID: s1, clientID: c1)
+        await f.adapter.onConnect(sessionID: s2, clientID: c2)
+        let first = Task {
+            try await f.adapter.performJoin(
+                playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+                clientID: c1, sessionID: s1, authInfo: nil
+            )
+        }
+        #expect(await joinGate.waitForArrivals(1))
+        let second = Task {
+            try await f.adapter.performJoin(
+                playerSession: PlayerSession(playerID: "p2", deviceID: "dev", metadata: [:]),
+                clientID: c2, sessionID: s2, authInfo: nil
+            )
+        }
+        #expect(await queued.waitForArrivals(2))
+        await f.adapter.endSessionTicketsForTeardown()
+        joinGate.open()
+        _ = try? await first.value
+        let result = try await second.value
+        #expect(result == nil, "the queued start ran after the teardown: \(String(describing: result))")
+        #expect(await f.keeper.currentState().joins <= 1, "the keeper ran the queued join after the teardown")
+    }
+}
+
+/// B3-1's interim (#546): membership items run on session lanes, and every item but a join's end
+/// also takes the land-wide `.membership` lane, a join start until the keeper's join has its
+/// place in the keeper's order. So join starts of different sessions keep main's order (#234).
+@Suite("#546 B3-1: join starts keep their order on .membership", .timeLimit(.minutes(1)))
+struct B3JoinStartsOrderTests {
+    let player = PlayerID("p1")
+    let s1 = SessionID("s1"), c1 = ClientID("c1")
+    let s2 = SessionID("s2"), c2 = ClientID("c2")
+
+    @Test("Two sessions' join starts for one player, the first held before its keeper intake, keep their start order")
+    func heldFirstStartKeepsOrder() async throws {
+        let f = await RegisterSessionFixture()
+        let joinGate = TestGate()
+        // The keeper's `.join` hold is at its facade, before the join's call goes in: the first
+        // start holds there, short of its place in the keeper's order.
+        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 1) { await joinGate.arrive() }.hook)
+        let queued = await f.queuedSignal()
+        await f.adapter.onConnect(sessionID: s1, clientID: c1)
+        await f.adapter.onConnect(sessionID: s2, clientID: c2)
+        let session = PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:])
+        // The first's answer may be nil: the second takes the player over before its end.
+        let first = Task { try await f.adapter.performJoin(playerSession: session, clientID: c1, sessionID: s1, authInfo: nil) }
+        #expect(await joinGate.waitForArrivals(1))
+        let second = Task { try await f.adapter.performJoin(playerSession: session, clientID: c2, sessionID: s2, authInfo: nil) }
+        // The second start is queued: its lane links ran in the step its begin was submitted in,
+        // before its queued arrival, so it waits on `.membership` behind the held first.
+        #expect(await queued.waitForArrivals(2))
+        // Items are numbered in enqueue order: the second start is item 2, parked on its own key.
+        #expect(await f.adapter.waiterCountForTesting(.landLane(2)) == 1, "the second start didn't wait for the first's place in the keeper's order")
+        joinGate.open()
+        _ = try? await first.value
+        #expect(try await second.value != nil, "the later start joined")
+        // Main's order: s1's keeper join first, then s2's, which takes the player over (newest
+        // wins). A second start that passed the held first would be taken over by it instead.
+        #expect(await f.entrySessionID(of: player) == s2, "the keeper's entry is the later start's")
+        #expect(await f.adapter.isJoined(sessionID: s2))
+        #expect(await f.adapter.isJoined(sessionID: s1) == false, "the earlier start was superseded")
     }
 }
