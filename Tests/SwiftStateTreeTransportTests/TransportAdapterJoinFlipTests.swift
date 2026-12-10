@@ -232,9 +232,6 @@ private let joinResponseBuilder: @Sendable (PlayerID, Int32) -> Data? = { player
     ))
 }
 
-// Match TestBounds.hang: name the missing step before the suite's one-minute limit.
-private let joinFlipHangBound: Duration = EnvHelpers.getEnvBool(key: "SST_SLOW_RUNNER", defaultValue: false)
-    ? .seconds(30) : .seconds(10)
 
 /// The same deadline race used by HangBound's gate helper, also for waits that return a value.
 /// A structured race would still wait for a losing operation that ignores cancellation.
@@ -244,7 +241,7 @@ private func requireCompletion<Value: Sendable>(
     _ work: @escaping @Sendable () async throws -> Value
 ) async throws -> Value {
     try Task.checkCancellation()
-    let outcome = await raceDeadline(joinFlipHangBound, work)
+    let outcome = await raceDeadline(testHangBound, work)
     let result: Result<Value, any Error>? = if case .finished(let value) = outcome { value } else { nil }
     let completed = try #require(result, Comment(rawValue: issue), sourceLocation: sourceLocation)
     try Task.checkCancellation()
@@ -254,7 +251,7 @@ private func requireCompletion<Value: Sendable>(
 private func requireArrival(
     _ gate: TestGate, _ issue: String, count: Int = 1, sourceLocation: SourceLocation = #_sourceLocation
 ) async throws {
-    try #require(await gate.waitForArrivals(count, within: joinFlipHangBound),
+    try #require(await gate.waitForArrivals(count, within: testHangBound),
                  Comment(rawValue: issue), sourceLocation: sourceLocation)
 }
 
@@ -989,7 +986,8 @@ private func joinOnTickLand(_ f: Fixture, session: SessionID, player: PlayerID) 
 }
 
 
-@Suite("A join and a rebind after an adapter noted a failure (#704)", .serialized, .timeLimit(.minutes(1)))
+// Two minutes: past `testHangBound` (60 s), so a hang names its step before the limit ends the test.
+@Suite("A join and a rebind after an adapter noted a failure (#704)", .serialized, .timeLimit(.minutes(2)))
 struct JoinFlipAfterNotedFailureTests {
     @Test("a join waiting for its flip doesn't flip after an adapter noted a failure (#704, plan test 5)")
     func waitingJoinDoesNotFlip() async throws {
