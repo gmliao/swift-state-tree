@@ -113,18 +113,14 @@ package enum MembershipItemRefused: Error, Equatable {
 }
 
 extension AdapterMachine {
-    /// Begins `item`'s lane flow for the input's caller. The instance is bound to the item before
-    /// the begin, by the ID `flowBegin` assigns next (P-B3-3), so the forward finds it.
+    /// Begins `item`'s lane flow for the input's caller, and binds the instance the begin returns
+    /// to the item while it lives (#1266: the forward reads the item from the begin's value, so it
+    /// needs no binding).
     mutating func beginMembership(_ item: MembershipItem, _ turn: inout Turn<AdapterMachine>) {
         guard let caller = turn.input else { return }
-        let instance = FlowInstanceID(raw: flows.nextInstance + 1)
-        membershipInstances[instance] = item
-        if item.disconnect {
-            flowBegin(turn.behavior.disconnectStart, caller: caller, value: item, &turn)
-        } else {
-            flowBegin(turn.behavior.membershipItemStart, caller: caller, value: item, &turn)
-        }
-        assert(flows.nextInstance == instance.raw, "AdapterMachine: flowBegin assigned another instance ID than the predicted one")
+        let start = item.disconnect ? turn.behavior.disconnectStart : turn.behavior.membershipItemStart
+        let begun = flowBegin(start, caller: caller, value: item, &turn).begun
+        if let begun, flowIsLive(begun) { membershipInstances[begun] = item }
     }
 
     /// The teardown (G1): the epoch moves, so a join start begun under the old one is refused at
@@ -187,8 +183,7 @@ extension AdapterMachine {
 
     /// The engine's forward at an exit (no turn): an owner frees its lane into the outbox, a
     /// waiter leaves the queue. The handoff is the epilogue's (`drainLanes`).
-    mutating func releaseMembershipLane(_ hold: String, of instance: FlowInstanceID) {
-        guard let item = membershipInstances[instance] else { return }
+    mutating func releaseMembershipLane(_ hold: String, of item: MembershipItem) {
         switch hold {
         case MembershipHolds.session:
             membershipRunning.remove(item.id)

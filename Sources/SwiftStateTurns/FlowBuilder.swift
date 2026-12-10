@@ -3,14 +3,25 @@
 // and the host begins it through its typed start (`FlowSet.add`).
 
 /// What a gate hands on: its value, and whether it waited before it opened.
-package struct Gated<Value: FlowValue>: FlowValue {
+package struct Gated<Value: FlowValue>: FlowInstanceStamped {
     package var value: Value
     package var waited: Bool
+    /// The instance the gate opened for (#1266), stamped by the engine as the gate opens: the
+    /// next link's own instance, carried in the value it receives.
+    package private(set) var instance: FlowInstanceID?
     package init(value: Value, waited: Bool) {
         self.value = value
         self.waited = waited
     }
-    package static func _plainDataCheck() { PlainDataCheck.field(Value?.none) }
+    package func stamped(_ instance: FlowInstanceID) -> any FlowValue {
+        var next = self
+        next.instance = instance
+        return next
+    }
+    package static func _plainDataCheck() {
+        PlainDataCheck.field(Value?.none)
+        PlainDataCheck.field(FlowInstanceID?.none)
+    }
 }
 
 /// The cancel contract's commit point (D6): past the link that carries it the caller's cancel
@@ -101,6 +112,8 @@ struct FlowParts<M: FlowHost>: Sendable {
     var onSuperseded: (@Sendable (M, Int) -> FlowExit<any FlowValue>)?
     var onCancelled: (@Sendable (M, Int) -> FlowExit<any FlowValue>)?
     var onFailure: (@Sendable (M, Int, any Error) -> FlowExit<any FlowValue>)?
+    /// `.generation { … }` (#1266), erased.
+    var generation: (@Sendable (M, any FlowValue) -> UInt64?)?
 
     func adding(_ label: String, _ link: FlowLink<M>, commits: Bool) -> Self {
         var next = self
@@ -441,6 +454,31 @@ package struct FlowEnding<M: FlowHost, Origin, Call: FlowValue, Reply: FlowValue
     /// returns them (`FlowEntryResult.handoffs`) and the host sends them after the calls the
     /// commit needs. `FlowSet.add` refuses it on a host without a frame, on a flow without a
     /// commit link, or with a link after the commit (`FlowDefinition.buildRefusal`).
+    /// Fences the flow by a generation of its host's (#1266): `source` reads it from the model and
+    /// the begin's call. The engine stamps it in the begin's step, and an instance whose value has
+    /// moved ends with `FlowError.generationEnded` before its next link up to the commit, at its
+    /// next wake, at a worker's act (any link: an act writes), or at the host's sweep
+    /// (`flowEndStale`, in the step that moves it). Nil from `source`: unfenced.
+    ///
+    /// `source` is synchronous, model-only and pure: it runs under the tripwire as a link body
+    /// does. The call carries the caller's intent and outside facts only; a value derived from
+    /// machine state belongs in the model, where the source reads it at the begin's step.
+    ///
+    /// A worker's act refused for a moved generation makes its completion that error
+    /// (`flowRun`), which ends the instance at its result's step, past the commit too; an act
+    /// that ran reports its result as usual. A worker that acts more than once: a later act
+    /// refused as stale ends the instance even after an earlier act of the same worker wrote.
+    /// Those writes belong to the old generation, and the step that moved it owns them (its
+    /// teardown undoes or keeps them); the flow doesn't report them. A host whose `perform` drops `flowRun`'s result
+    /// (returns no input) loses that name: the nil ends the instance with `noResult` through
+    /// `onFailure`, as #1207's path does.
+    package func generation(_ source: @escaping @Sendable (M, Call) -> UInt64?) -> Self {
+        var next = self
+        let mismatch = parts.mismatch("generation", Call.self)
+        next.parts.generation = { host, call in source(host, flowCast(call, mismatch)) }
+        return next
+    }
+
     package func repliesThroughHost() -> Self {
         var next = self
         next.parts.repliesThroughHost = true
@@ -557,7 +595,8 @@ extension FlowEnding where Drain == DrainExit, Superseded == SupersededExit, Can
             name: parts.name, links: parts.links, call: parts.call, hasCaller: parts.hasCaller,
             refusesDuringDrain: parts.refusesDuringDrain, commitLink: parts.commitLink, acquires: parts.acquires,
             repliesThroughHost: parts.repliesThroughHost,
-            onDrain: onDrain, onSuperseded: onSuperseded, onCancelled: onCancelled, onFailure: onFailure))
+            onDrain: onDrain, onSuperseded: onSuperseded, onCancelled: onCancelled, onFailure: onFailure,
+            generation: parts.generation))
     }
 }
 
@@ -650,15 +689,17 @@ extension FlowHost {
 /// A frameless host's typed begins (plan §7.5).
 extension FlowHost where Frame == FlowNoFrame {
     /// Begins a caller's flow for `caller` with `value`.
-    package mutating func flowBegin<Call>(_ start: FlowStart<Self, FlowCaller, Call>, caller: InputID, value: Call, _ turn: inout Turn<Self>) {
+    @discardableResult
+    package mutating func flowBegin<Call>(_ start: FlowStart<Self, FlowCaller, Call>, caller: InputID, value: Call, _ turn: inout Turn<Self>) -> FlowEntryResult {
         var frame = FlowNoFrame()
-        flowBegin(start, caller: caller, value: value, &frame, &turn)
+        return flowBegin(start, caller: caller, value: value, &frame, &turn)
     }
 
     /// Begins a trigger's flow with `value`: nobody is answered.
-    package mutating func flowBegin<Call>(_ start: FlowStart<Self, FlowTrigger, Call>, value: Call, _ turn: inout Turn<Self>) {
+    @discardableResult
+    package mutating func flowBegin<Call>(_ start: FlowStart<Self, FlowTrigger, Call>, value: Call, _ turn: inout Turn<Self>) -> FlowEntryResult {
         var frame = FlowNoFrame()
-        flowBegin(start, value: value, &frame, &turn)
+        return flowBegin(start, value: value, &frame, &turn)
     }
 }
 

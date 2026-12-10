@@ -448,7 +448,7 @@ struct FlowHarnessTests {
         #expect(FlowHarness.violations(after: broken, unreleased: 0) == ["1 instance(s) ended twice"])
         broken.flows.endedTwice = 0
 
-        broken.flows.records[FlowInstanceID(raw: 3)] = FlowRecord(definition: 0, link: 0, caller: nil, value: 1)
+        broken.flows.records[FlowInstanceID(raw: 3)] = FlowRecord(definition: 0, link: 0, caller: nil, value: 1, call: 1)
         #expect(FlowHarness.violations(after: broken, unreleased: 0) == ["1 instance(s) still on record: [f3]"])
         broken.flows.records = [:]
 
