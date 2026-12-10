@@ -931,9 +931,11 @@ struct ActionJobLimitTests {
                 try await submitPending(keeper, amount)
             }
             _ = try await withinDeadline("the job reaches its race") { await atWait.waitAsync() }
+            // The watcher is registered before the caller starts, so its parking can't come first.
+            let parked = await keeper.watchActionSlotForTesting(sequence, waiter: true)
             let caller = Task { try await keeper.awaitActionResult(sequence: sequence).boundaryValue }
             _ = try await withinDeadline("the caller waits") { () async -> Void in
-                while !(await keeper.actionResultHasWaiterForTesting(sequence)) { await Task.yield() }
+                for await _ in parked { break }
             }
             // The canceller settles the race on its own thread and stops there, before its
             // handler returns. The job sees the outcome; the runtime lets it leave its
