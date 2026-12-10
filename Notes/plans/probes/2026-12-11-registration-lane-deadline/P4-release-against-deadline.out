@@ -1,0 +1,11 @@
+# commit bc7302a46796573de01030fc47eb895eef0d3c1a · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# Development Mac, debug. swift test --skip-build --filter Probe1291LaneDeadline/grantAgainstTimer (1 test passed). The stale count waits for the core's own wake entry with a 2 s bound (probe only).
+PROBE P4 release-first: read reached under the due deadline=true land owner=Optional(4) s3 owner=Optional(4)
+PROBE P4 release-first: stale timer wakes +1 after delivering the deadline
+PROBE P4 release-first: outcome=registered error=none read arrivals=1
+PROBE P4 release-first: all lanes free=true pending=0
+PROBE P4 deadline-first: before the deadline land owner=Optional(3) queue=[4] s3 owner=Optional(4)
+PROBE P4 deadline-first: after the exit land owner=Optional(3) queue=[] s3=nil
+PROBE P4 deadline-first: outcome=refused(SwiftStateTreeTransport.SessionRegistrationRefusal.ended) error=deadline(link: 3)
+PROBE P4 deadline-first: read arrivals after the owner's release=0
+PROBE P4 deadline-first: all lanes free=true pending=0
