@@ -87,6 +87,15 @@ package struct MembershipLane: Equatable {
     var isFree: Bool { owner == nil && queue.isEmpty }
 }
 
+/// Tests: the membership lanes' places (`TransportAdapter.membershipLanesForTesting`).
+package struct MembershipLanesSnapshot: Sendable, Equatable {
+    package let sessions: [SessionID: MembershipLane]
+    package let land: MembershipLane
+
+    /// No lane is owned and none has a queue.
+    package var allFree: Bool { land.isFree && sessions.values.allSatisfy(\.isFree) }
+}
+
 /// The names a membership flow acquires (`acquires:`).
 package enum MembershipHolds {
     /// The item's session lane.

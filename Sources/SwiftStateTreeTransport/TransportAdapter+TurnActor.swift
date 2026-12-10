@@ -35,6 +35,12 @@ extension TransportAdapter: TurnActor {
         lagRead("lagSyncLive") { $0.lagSyncLive(epoch: epoch) } ?? true
     }
 
+    /// Tests: the membership lanes' places (each session lane's owner and queue, and
+    /// `.membership`'s), as the begin's step wrote them.
+    func membershipLanesForTesting() -> MembershipLanesSnapshot {
+        core.read { MembershipLanesSnapshot(sessions: $0.sessionLanes, land: $0.landLane) }
+    }
+
     /// Tests: how many callers wait on `key` now.
     func waiterCountForTesting(_ key: AdapterMachine.BarrierKey) -> Int {
         guard case .count(let count) = query(.waiterCountForTesting(key)) else { return -1 }
