@@ -5826,6 +5826,9 @@ extension KeeperModel {
         appliedInputs: Bool = false,
         _ call: (KeeperModel, KeeperTurnSide) -> Answer
     ) -> KeeperCallOutcome<Answer> {
+        // #954 plan §7.5, handler-principles rule 6: no link body makes an effectful port call.
+        // A call the commit needs is made by the host after the entry, in the same step.
+        assert(!flowFrameLent, "#954 rule 6: callOut from a flow link body; the host makes the call after the entry")
         let before = behavior.reentrySentinel.reentryViolations
         side.flush(&outputs)
         guard behavior.reentrySentinel.reentryViolations == before else {

@@ -78,3 +78,23 @@ A guard-first validate needs the annotation anyway: a `return .refuse(…)` befo
 **Source.** #1097 plan §4.3, "The Plan/Void pair and the error path" (P13 E1–E3), and §4.2, the inference rule (Q5, P11 and P13 cases C1–C16); #954 plan rev 0.3 ("seam types written out", P9).
 
 **Not yet.** Flows arrive with #954, and the verdict type with #1097 PR B.
+
+## 6. From the decision to its effects and its reply is one turn
+
+External uncertainty is settled before validate: by resolvers, or by a link's request (`.prepare`, a gate's `.request`). From the decision to its effects and its reply is one turn. After the commit point nothing waits, and no link body makes an effectful port call. The calls the commit needs (the join's admission, an outbox item) are made by the host in the commit's own step, after the final check, never in a later turn.
+
+**Why.** A window between the decision and its effects is a state the rest of the system can see and act on: a cancel after the insert, a leave or a takeover before the admission, an answer stored for a turn that finds it stale. Each needs its own contract, and #954's plan found six of them in one review round (#1248 round 4) once the join's admission moved after the commit. Removing the window removes the contracts. A port call inside a link body is the same problem in small: its callee is the transport's or a user's code, which can re-enter the keeper while the decision's effects are staged but not yet committed.
+
+**Prior art.** Phoenix's channel `join/3` answers inside the callback, so a join is accepted or refused in one call. Akka Persistence's `persist` stashes new commands between the decision and its handler, so no command sees the half-applied state. Nakama's and Colyseus's matchmaking and room joins each carry window machinery (reservations with timeouts, seat states) once the reservation and the seat are two steps.
+
+**Where it's enforced.**
+- P9's `FlowNoWaits`: a link after `commits: .cancelContract` can't park.
+- A definition that replies through its host (`repliesThroughHost`) with a link after its commit is refused when it's added and when it's begun (`FlowDefinition.buildRefusal`).
+- The keeper's `callOut` traps while the engine has a flow frame lent.
+- `FlowLinkCallOutLintTests` finds a `callOut` in a link body.
+
+Each message names this rule.
+
+**Source.** The maintainer, 2026-12-10 (#161), on #954 plan §7.5; #1248 rounds 4–7.
+
+**Not yet.** The join's flow (#954 5b-2) is its first user: its admission runs in the commit's step through the host's drain.

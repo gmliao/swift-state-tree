@@ -492,10 +492,10 @@ extension FlowDefinition {
     package var buildRefusal: String? {
         guard repliesThroughHost else { return nil }
         // A frameless host's entries discard what they return, so its handoffs would be lost.
-        guard M.Frame.self != FlowNoFrame.self else { return "\(name): replies through its host, but the host has no frame" }
-        guard let commitLink else { return "\(name): replies through its host but names no commit link" }
+        guard M.Frame.self != FlowNoFrame.self else { return "\(name): replies through its host, but the host has no frame (handler-principles rule 6)" }
+        guard let commitLink else { return "\(name): replies through its host but names no commit link (handler-principles rule 6)" }
         guard commitLink == links.count - 1 else {
-            return "\(name): replies through its host, but link \(commitLink + 1) follows its commit point"
+            return "\(name): replies through its host, but link \(commitLink + 1) follows its commit point (handler-principles rule 6: nothing runs after the commit)"
         }
         return nil
     }

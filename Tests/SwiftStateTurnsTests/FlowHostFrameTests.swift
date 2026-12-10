@@ -1,5 +1,6 @@
 import Testing
 @testable import SwiftStateTurns
+import SwiftStateTurnsTesting
 
 /// #954 plan §7.5 (the maintainer's F): a link's body runs in its host's frame.
 @Suite("Flow host frame")
@@ -121,5 +122,19 @@ struct FlowHostFrameTests {
             onCancelled: { _, _ in .failed(CancellationError()) },
             onFailure: { _, _, error in .failed(error) })
         #expect(definition.buildRefusal?.contains("no frame") == true)
+    }
+
+    @Test("the harness runs a framed host's link in the frame its caller passes, and returns it")
+    func harnessRunsAFramedLink() throws {
+        let definitions = FramedFlowMachine.makeDefinitions()
+        let run = FlowHarness.run(definitions[0], link: "decide", model: FramedFlowMachine(),
+                                  frame: FramedFrame(log: ["earlier"]), carried: 3)
+        guard case .next(let value) = run.outcome else {
+            Issue.record("expected the link to accept, got \(run.outcome)")
+            return
+        }
+        #expect(value as? Int == 3)
+        // `validate` read the caller's frame (one entry in its log), and `apply` wrote it.
+        #expect(run.frame.log == ["earlier", "applied 3 after 1"])
     }
 }

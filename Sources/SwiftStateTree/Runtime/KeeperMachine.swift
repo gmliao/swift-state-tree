@@ -897,9 +897,9 @@ extension KeeperModel {
             }
         case let .flowStep(step):
             switch step {
-            case let .resume(id): flowResume(id, &turn)
-            case let .timer(id, at): flowTimer(id, at: at, &turn)
-            case let .result(seam, result): flowResult(seam, result, &turn)
+            case let .resume(id): withFlowFrame(behavior, store) { m, frame in m.flowResume(id, &frame, &turn) }
+            case let .timer(id, at): withFlowFrame(behavior, store) { m, frame in m.flowTimer(id, at: at, &frame, &turn) }
+            case let .result(seam, result): withFlowFrame(behavior, store) { m, frame in m.flowResult(seam, result, &frame, &turn) }
             }
         case let .joinStepped(stage, caller, result):
             joinStepped(behavior, store, &turn, stage, caller: caller, result)
@@ -2357,6 +2357,30 @@ extension KeeperModel {
         _ body: (inout KeeperModel, inout KeeperTurnSide, inout TurnOutputs) -> R
     ) -> R {
         stepSubmitting(behavior, store, body).result
+    }
+
+    /// One flow engine entry in a step's frame (#954 plan §7.5): the step's side is moved into
+    /// the flow's frame (`consume`, P22) for the entry, with a fresh staging. After the entry the
+    /// side is moved back, on every path (a reinitializing `defer` is refused at SIL, P22), and the
+    /// staging is appended to the step's outputs if the entry committed, or dropped if it settled
+    /// (`flows.stepSettled`). While the engine has the frame, `callOut` traps (rule 6: no link
+    /// body makes an effectful port call).
+    mutating func withFlowFrame(
+        _ behavior: KeeperBehavior,
+        _ store: KeeperSideStore,
+        _ entry: (inout KeeperModel, inout KeeperFlowFrame) -> FlowEntryResult
+    ) {
+        step(behavior, store) { m, side, outputs in
+            var frame = KeeperFlowFrame(held: consume side)
+            m.flowFrameLent = true
+            let result = entry(&m, &frame)
+            m.flowFrameLent = false
+            side = frame.held.take()!
+            if !m.flows.stepSettled { outputs.append(frame.outputs) }
+            // No keeper definition replies through its host yet: the join's (5b-2) brings the
+            // host's drain that answers a handoff.
+            precondition(result.handoffs.isEmpty, "#954: a keeper flow handed off a reply, and no keeper drain answers it yet")
+        }
     }
 
     /// `step`, also returning the frame's last recorder submission (from any of its flushes), as

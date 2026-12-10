@@ -21,6 +21,8 @@ package enum FlowCommit: Sendable { case cancelContract }
 /// wait's key is `Never`, so `.wait` can't be built.
 package protocol FlowWaitPolicy { associatedtype Key }
 package enum FlowCallerWaits<M: FlowHost>: FlowWaitPolicy { package typealias Key = M.BarrierKey }
+/// Past the commit point nothing waits (handler-principles rule 6): the compiler's "has no
+/// member" on a `.wait` key here is that rule.
 package enum FlowNoWaits: FlowWaitPolicy { package typealias Key = Never }
 
 /// Why a typed gate's body runs: its first run, or the event that woke it. `Resolved` is the
