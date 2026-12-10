@@ -150,7 +150,9 @@ private func retireRouter(manualTick: Bool = false, disableBudget: Bool = false,
     return (transport, router, manager)
 }
 
-@Suite("A takeover retires the old session at the kick (#1097 step 6)", .timeLimit(.minutes(1)))
+// Its tests hold resolvers behind gates and are about order; its budget tests use the router's
+// join budget, not the resolver deadline, so both resolver deadlines are off (#1254).
+@Suite("A takeover retires the old session at the kick (#1097 step 6)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct TakeoverRetiresOldSessionTests {
     /// The order is forced, not observed: the new session's OnJoin resolver is held, so its join
     /// can't go on. At that hold the old session is already retired (the kick's step did it):
