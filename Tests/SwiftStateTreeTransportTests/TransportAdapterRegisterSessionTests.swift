@@ -550,3 +550,62 @@ struct TransportAdapterGenerationCloseTests {
         #expect(await transport.closes == ["timed-out@8"])
     }
 }
+
+/// B3's gaps (#546, `Notes/plans/2026-12-10-b3-membership-on-the-core.md` §2.3), as red tests on
+/// main: each asserts what B3's design gives, and fails while the gap is open. Not fixes.
+@Suite("#546 B3 gaps: membership after an await")
+struct B3MembershipGapTests {
+    let player = PlayerID("p1")
+    let s1 = SessionID("s1"), c1 = ClientID("c1")
+    let s2 = SessionID("s2"), c2 = ClientID("c2")
+
+    @Test("G3: a teardown during the join's transport registration answers no join result")
+    func g3TeardownDuringJoinRegistrationAnswersNoJoin() async throws {
+        let f = await RegisterSessionFixture()
+        let gate = TestGate()
+        let holds = HoldRegistry<TransportAdapterHoldPoint>()
+        holds.on(.registrationGeneration, arrival: 1) { await gate.arrive() }
+        await f.adapter.installHolds(holds.hook)
+        await f.adapter.onConnect(sessionID: s1, clientID: c1)
+        let join = Task {
+            try await f.adapter.performJoin(
+                playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+                clientID: c1, sessionID: s1, authInfo: nil
+            )
+        }
+        // The join's registration holds where the WebSocket transport's `registerSession` awaits.
+        #expect(await gate.waitForArrivals(1))
+        await f.adapter.endSessionTicketsForTeardown()
+        gate.open()
+        let result = try await join.value
+        #expect(result == nil, "the join answered \(String(describing: result)) for a session the teardown ended (TA:1874)")
+    }
+
+    @Test("G1: a join queued behind a held item doesn't start after the teardown")
+    func g1QueuedJoinAfterTeardownStartsNothing() async throws {
+        let f = await RegisterSessionFixture()
+        try await f.libraryJoin(s1, c1, as: player)
+        let leaveGate = TestGate()
+        await f.keeper.installHolds(HoldRegistry.at(.leave) { await leaveGate.arrive() })
+        // A disconnect holds the membership queue at the keeper's leave.
+        let disconnect = Task { await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
+        #expect(await leaveGate.waitForArrivals(1))
+        let adapterHolds = HoldRegistry<TransportAdapterHoldPoint>()
+        let queued = await f.queuedSignal(on: adapterHolds)
+        await f.adapter.onConnect(sessionID: s2, clientID: c2)
+        let join = Task {
+            try await f.adapter.performJoin(
+                playerSession: PlayerSession(playerID: "p2", deviceID: "dev", metadata: [:]),
+                clientID: c2, sessionID: s2, authInfo: nil
+            )
+        }
+        // The hook was installed after the disconnect took its place: this arrival is the join's.
+        #expect(await queued.waitForArrivals(1))
+        await f.adapter.endSessionTicketsForTeardown()
+        leaveGate.open()
+        await disconnect.value
+        let result = try await join.value
+        #expect(result == nil, "the queued join ran after the teardown: \(String(describing: result))")
+        #expect(await f.keeper.currentState().joins == 1, "the keeper ran a join after the teardown")
+    }
+}
