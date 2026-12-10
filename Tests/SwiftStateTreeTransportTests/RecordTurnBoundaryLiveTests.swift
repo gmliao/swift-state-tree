@@ -136,7 +136,7 @@ private func recordTurnBoundaryRun(tick: Bool, forceTimer: Bool, path: String) a
                 adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: PlayerID("p\(n)")
             )
         }
-        _ = await adapter.waitForOutboundDrain()
+        await adapter.waitForOutboundIdleForTesting()
         await keeper.waitForRecorderSubmissionsForTesting()
     }
     func act(_ n: Int, _ value: Int) async throws {
@@ -152,7 +152,7 @@ private func recordTurnBoundaryRun(tick: Bool, forceTimer: Bool, path: String) a
     func step() async {
         guard tick else { return }
         await keeper.stepTickOnce()
-        _ = await adapter.waitForOutboundDrain()
+        await adapter.waitForOutboundIdleForTesting()
         await keeper.waitForRecorderSubmissionsForTesting()
     }
 

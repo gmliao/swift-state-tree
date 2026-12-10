@@ -229,7 +229,7 @@ private struct RowAddressingRun {
             joinResponse: rowAddressingJoinResponse
         )
         _ = try #require(result)
-        #expect(await adapter.waitForOutboundDrain())
+        await adapter.waitForOutboundIdleForTesting()
         clients[name] = RowAddressingClient(session: session, hasher: hasher)
     }
 
@@ -262,7 +262,7 @@ private struct RowAddressingRun {
     func tick(_ step: @escaping (inout RowAddressingState) -> Void) async {
         script.queue(step)
         await keeper.stepTickOnce()
-        #expect(await adapter.waitForOutboundDrain())
+        await adapter.waitForOutboundIdleForTesting()
     }
 
     /// Decodes and applies the frames `name` received since the last read: their patches, in
@@ -650,7 +650,7 @@ struct RowAddressingAdapterTests {
         // The writer must be empty, or the plan is deferred (back-pressure).
         var result = InTurnSyncResult.deferredBackPressure
         for _ in 0..<100 where result == .deferredBackPressure {
-            _ = await run.adapter.waitForOutboundDrain()
+            await run.adapter.waitForOutboundIdleForTesting()
             result = await run.adapter.runSyncPhaseInTurnIsolated(state: broken, events: [], includeSync: true).result
         }
         guard case .landFailed(let failure) = result else {
