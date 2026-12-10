@@ -159,46 +159,60 @@ package struct FlowCall: Sendable {
 package struct FlowWorker<M: FlowHost>: Sendable {
     package let behavior: M.Behavior
     package var seam: FlowSeam { fence.seam }
-    let fence: FlowFence
+    let fence: FlowFence<M.FlowAccess>
 
     /// The fenced act (D20): `body` runs only while the seam is current. On `false` the worker
     /// doesn't act and doesn't retry; it returns its result as usual, whose seam ends the flow.
     package func act(_ body: @escaping @Sendable () -> Void) async -> Bool {
-        await fence.act { _ in body() } != nil
+        await fence.act { (_: borrowing M.FlowAccess) in body() } != nil
     }
 
-    /// The fenced act with a value (B2): `body` gets the host's actor, isolated, and runs only
-    /// while the seam is current; its value comes back. `nil`: refused, and `body` didn't run.
-    /// The contract on `nil` is `act`'s on `false`. A host whose act calls into its actor (a
-    /// keeper call that answers a ticket) does it here, in the fence's segment.
-    package func act<T: Sendable>(_ body: @escaping @Sendable (isolated any Actor) -> T) async -> T? {
+    /// The fenced act with a value (B2, D-A1): `body` gets the host's access (`M.FlowAccess`),
+    /// borrowed for the body's length, and runs only while the seam is current, in the fence's
+    /// segment; its value comes back. `nil`: refused, and `body` didn't run. The contract on
+    /// `nil` is `act`'s on `false`.
+    ///
+    /// The access is the host's choice: a non-`Sendable` value with the operations the host
+    /// allows a worker (a keeper call that answers a ticket), never the actor. It can't be
+    /// returned (`T: Sendable`), sent to a task (`Task`, `Task.detached`, a `@MainActor` task),
+    /// put in a `Mutex` or captured by a `@Sendable` closure: the compiler's region checks
+    /// refuse each (scripts/must-not-compile/flows/). Only `@unchecked Sendable` or
+    /// `nonisolated(unsafe)` would carry it out, and the turn lint refuses both in a flow file.
+    package func act<T: Sendable>(_ body: @escaping @Sendable (borrowing M.FlowAccess) -> T) async -> T? {
         await fence.act(body)
     }
 
     #if DEBUG
     /// `act` behind a test's hold (plan §4.4): the hold is awaited, then the fence is read.
     package func act(before hold: @escaping @Sendable () async -> Void, _ body: @escaping @Sendable () -> Void) async -> Bool {
-        await fence.act(before: hold) { _ in body() } != nil
+        await fence.act(before: hold) { (_: borrowing M.FlowAccess) in body() } != nil
     }
 
     /// `act(_:)` with a value, behind a test's hold: the hold is awaited, then the fence is read.
     package func act<T: Sendable>(before hold: @escaping @Sendable () async -> Void,
-                                  _ body: @escaping @Sendable (isolated any Actor) -> T) async -> T? {
+                                  _ body: @escaping @Sendable (borrowing M.FlowAccess) -> T) async -> T? {
         await fence.act(before: hold, body)
     }
     #endif
 }
 
-/// A host actor that fences a worker's act (`TurnActor.flowActIsolated`, D20): a flow host's
-/// actor conforms with no members of its own, so its workers can act.
-package protocol FlowFenceHost: Actor {
-    /// Runs `body` on this actor, given it isolated, only while `seam` is current: its value, or
-    /// `nil` when refused (the body didn't run).
-    func flowActIsolated<T: Sendable>(_ seam: FlowSeam, _ body: @Sendable (isolated Self) -> T) -> T?
+/// A host actor that fences a worker's act (`TurnActor.flowActIsolated`, D20). The host
+/// supplies `withAccess`, which hands a body its access value; the engine supplies the fenced
+/// act (`TurnActor.flowActIsolated`), so a flow host's actor writes only `withAccess`.
+package protocol FlowFenceHost<Access>: Actor {
+    /// What a worker's act gets (D-A1): non-`Sendable`, with only the operations the host allows
+    /// a worker, valid for the body's length. Never the actor itself.
+    associatedtype Access
+    /// Hands `body` this actor's access, on this actor. The host's own code: it makes the access
+    /// and calls `body` once.
+    func withAccess<T: Sendable>(_ body: (borrowing Access) -> T) -> T
+    /// Runs `body` with the access only while `seam` is current: its value, or `nil` when
+    /// refused (the body didn't run). The engine's (`TurnActor.flowActIsolated`).
+    func flowActIsolated<T: Sendable>(_ seam: FlowSeam, _ body: @Sendable (borrowing Access) -> T) -> T?
     #if DEBUG
     /// `flowActIsolated` behind a test's hold: the hold is awaited, then the fence is read.
     func flowActIsolated<T: Sendable>(_ seam: FlowSeam, before hold: @Sendable () async -> Void,
-                                      _ body: @Sendable (isolated Self) -> T) async -> T?
+                                      _ body: @Sendable (borrowing Access) -> T) async -> T?
     #endif
 }
 
@@ -206,38 +220,38 @@ package protocol FlowFenceHost: Actor {
 /// actor weakly, as the worker's closure did, so a worker kept past its host acts on nothing.
 /// One signal: a value means the body ran, `nil` means refused. A generic method, as
 /// `MainActor.run` and `withLock` are, so the value needs no box and no cast.
-struct FlowFence: Sendable {
-    weak let host: (any FlowFenceHost)?
+struct FlowFence<Access>: Sendable {
+    weak let host: (any FlowFenceHost<Access>)?
     let seam: FlowSeam
 
-    init(host: any FlowFenceHost, seam: FlowSeam) {
+    init(host: any FlowFenceHost<Access>, seam: FlowSeam) {
         self.host = host
         self.seam = seam
     }
 
-    func act<T: Sendable>(_ body: @escaping @Sendable (isolated any Actor) -> T) async -> T? {
+    func act<T: Sendable>(_ body: @escaping @Sendable (borrowing Access) -> T) async -> T? {
         guard let host else { return nil }
         return await Self.act(on: host, seam, body)
     }
 
-    private static func act<H: FlowFenceHost, T: Sendable>(
-        on host: H, _ seam: FlowSeam, _ body: @escaping @Sendable (isolated any Actor) -> T
+    private static func act<H: FlowFenceHost<Access>, T: Sendable>(
+        on host: H, _ seam: FlowSeam, _ body: @escaping @Sendable (borrowing Access) -> T
     ) async -> T? {
-        await host.flowActIsolated(seam) { (actor: isolated H) in body(actor) }
+        await host.flowActIsolated(seam, body)
     }
 
     #if DEBUG
     func act<T: Sendable>(before hold: @escaping @Sendable () async -> Void,
-                          _ body: @escaping @Sendable (isolated any Actor) -> T) async -> T? {
+                          _ body: @escaping @Sendable (borrowing Access) -> T) async -> T? {
         guard let host else { return nil }
         return await Self.act(on: host, seam, before: hold, body)
     }
 
-    private static func act<H: FlowFenceHost, T: Sendable>(
+    private static func act<H: FlowFenceHost<Access>, T: Sendable>(
         on host: H, _ seam: FlowSeam, before hold: @escaping @Sendable () async -> Void,
-        _ body: @escaping @Sendable (isolated any Actor) -> T
+        _ body: @escaping @Sendable (borrowing Access) -> T
     ) async -> T? {
-        await host.flowActIsolated(seam, before: hold) { (actor: isolated H) in body(actor) }
+        await host.flowActIsolated(seam, before: hold, body)
     }
     #endif
 }
@@ -750,6 +764,10 @@ extension FlowWait: Hashable where HostWait: Hashable {}
 package protocol FlowHost: TurnMachine where BarrierPayload == FlowWait<HostWait> {
     /// What the host's own barrier waits hold; `Never` when every wait is a flow's.
     associatedtype HostWait: Sendable = Never
+    /// What a worker's value act gets from the host's actor (`FlowFenceHost.Access`, D-A1): a
+    /// non-`Sendable` value with the operations the host allows a worker. `Never` for a host
+    /// whose workers only use the plain act.
+    associatedtype FlowAccess = Never
     var flows: FlowTable<Self> { get set }
     /// The host's flows. The engine calls this several times in a step, so it returns
     /// definitions built once and kept in the behavior; a host that builds its chains here
@@ -2244,7 +2262,7 @@ extension FlowTable: PlainData where M.BarrierKey: PlainData {
     }
 }
 
-extension TurnActor where M: FlowHost, Self: FlowFenceHost {
+extension TurnActor where M: FlowHost, Self: FlowFenceHost, Self.Access == M.FlowAccess {
     /// Runs a filed request (5d-pre item 4): the `run` of the link `call` names, with its ask and
     /// a `FlowWorker` for `seam`. The host's `perform` calls it for its `flowEffect` and returns
     /// the result as its input for `flowResult`. A throw is a failed result. `behavior` is the
@@ -2263,6 +2281,27 @@ extension TurnActor where M: FlowHost, Self: FlowFenceHost {
         let worker = FlowWorker<M>(behavior: behavior, fence: FlowFence(host: self, seam: seam))
         do { return .success(try await run(call.ask, worker)) } catch { return .failure(error) }
     }
+}
+
+extension TurnActor where M: FlowHost, Self: FlowFenceHost {
+    /// `FlowFenceHost`'s fenced act: `flowAct` whose body gets the host's access
+    /// (`withAccess`) and answers a value, the check and the body in one segment. `nil`:
+    /// refused, or no body ran (a mutant).
+    package func flowActIsolated<T: Sendable>(_ seam: FlowSeam, _ body: @Sendable (borrowing Access) -> T) -> T? {
+        var value: T?
+        if flowAct(seam, { value = withAccess(body) }) { return value }
+        if core.read({ $0.mutant(.refusedActRunsBody) }) { return withAccess(body) }
+        return nil
+    }
+
+    #if DEBUG
+    /// `flowActIsolated` behind a test's hold: the hold is awaited, then the fence is read.
+    package func flowActIsolated<T: Sendable>(_ seam: FlowSeam, before hold: @Sendable () async -> Void,
+                                              _ body: @Sendable (borrowing Access) -> T) async -> T? {
+        await hold()
+        return flowActIsolated(seam, body)
+    }
+    #endif
 }
 
 extension TurnActor where M: FlowHost {
@@ -2309,23 +2348,7 @@ extension TurnActor where M: FlowHost {
         return true
     }
 
-    /// `FlowFenceHost`'s act: `flowAct` whose body gets this actor, isolated, and answers a
-    /// value. `nil`: refused, or no body ran (a mutant).
-    package func flowActIsolated<T: Sendable>(_ seam: FlowSeam, _ body: @Sendable (isolated Self) -> T) -> T? {
-        var value: T?
-        if flowAct(seam, { value = body(self) }) { return value }
-        if core.read({ $0.mutant(.refusedActRunsBody) }) { return body(self) }
-        return nil
-    }
-
     #if DEBUG
-    /// `flowActIsolated` behind a test's hold: the hold is awaited, then the fence is read.
-    package func flowActIsolated<T: Sendable>(_ seam: FlowSeam, before hold: @Sendable () async -> Void,
-                                              _ body: @Sendable (isolated Self) -> T) async -> T? {
-        await hold()
-        return flowActIsolated(seam, body)
-    }
-
     /// `flowAct` behind a test's hold (plan §4.4): the hold is awaited first, and the fence is
     /// read after it, in the same segment as the body. A wait goes before the check it would
     /// otherwise outlive: what lands during the hold (a superseding begin, the land's end) is

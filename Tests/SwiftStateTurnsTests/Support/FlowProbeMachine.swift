@@ -130,6 +130,7 @@ struct FlowProbeMachine: FlowHost {
     typealias BarrierPayload = FlowWait<Never>
     typealias Behavior = ProbeBehavior
     typealias Mail = ProbeMail
+    typealias FlowAccess = ProbeAccess
 
     var flows: FlowTable<FlowProbeMachine>
     var draining: Bool = false

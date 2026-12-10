@@ -526,6 +526,102 @@ struct TurnRulesBypassTests {
         #expect(run("struct M: TurnMachine {}\n" + text).isEmpty, "\(text)")
     }
 
+    // MARK: flow-act
+
+    /// A worker's body holding one of the two words, and the line it is on.
+    private static let flowActCaughtCases: [(String, String, Int)] = [
+        ("an act's trailing closure", """
+        func f(_ w: W) async {
+            _ = await w.act { access in
+                nonisolated(unsafe) let u = copy access
+                return 0
+            }
+        }
+        """, 3),
+        ("an act's closure argument", """
+        func f(_ w: W) async { _ = await w.act({ access in nonisolated(unsafe) let u = copy access; return 0 }) }
+        """, 1),
+        ("a held act's body, a local type", """
+        func f(_ w: W) async {
+            _ = await w.act(before: {}) { access in
+                final class Box: @unchecked Sendable { var held: Any? }
+                return 0
+            }
+        }
+        """, 3),
+        ("a held act's hold", """
+        func f(_ w: W) async { _ = await w.act(before: { nonisolated(unsafe) var s = 0; s += 1 }) { _ in 0 } }
+        """, 1),
+        ("a closure nested in an act's body", """
+        func f(_ w: W) async {
+            _ = await w.act { access in
+                let c = {
+                    nonisolated(unsafe) var s = 0
+                    s += 1
+                }
+                c()
+                return 0
+            }
+        }
+        """, 4),
+        ("a run: argument", """
+        let link = FlowLink.prepare("join", prepare: { _, v in v }, run: { ask, worker in
+            nonisolated(unsafe) var s = 0
+            return s
+        })
+        """, 2),
+        ("a run: trailing closure", """
+        let link = FlowLink.prepare("join") { _, v in v } run: { ask, worker in
+            final class Box: @unchecked Sendable {}
+            return 0
+        }
+        """, 2),
+        ("a binding typed FlowRun", """
+        let probe: FlowRun<M> = { ask, worker in
+            final class Box: @unchecked Sendable {}
+            return 0
+        }
+        """, 2),
+    ]
+
+    @Test("flow-act: nonisolated(unsafe) or @unchecked Sendable in a worker's body is found", arguments: Self.flowActCaughtCases.indices)
+    func flowActCaught(_ index: Int) {
+        let (name, source, line) = Self.flowActCaughtCases[index]
+        #expect(run(source) == ["\(Self.path):\(line): \(TurnRulesLint.flowActMessage)"], "\(name): \(source)")
+    }
+
+    /// The two words outside a worker's body, or not as code inside one.
+    private static let flowActIgnoredCases: [(String, String)] = [
+        ("another call's closure", """
+        let xs = [1].map { x -> Int in nonisolated(unsafe) var s = x; return s }
+        """),
+        ("a file-scope box the body writes into (the rule's limit)", """
+        final class Box: @unchecked Sendable { var held: Any? }
+        func f(_ w: W, _ box: Box) async { _ = await w.act { access in box.held = 1; return 0 } }
+        """),
+        ("a binding of another closure type", """
+        let other: @Sendable (Int) -> Int = { x in nonisolated(unsafe) var s = x; return s }
+        """),
+        ("a comment and a string in an act's body", """
+        func f(_ w: W) async {
+            _ = await w.act { access in
+                // nonisolated(unsafe) let u = access
+                let text = "final class Box: @unchecked Sendable {}"
+                return text.count
+            }
+        }
+        """),
+        ("a function named otherwise", """
+        func f(_ w: W) async { _ = await w.perform { nonisolated(unsafe) var s = 0; return s } }
+        """),
+    ]
+
+    @Test("flow-act: the words outside a worker's body, or not as code, aren't findings", arguments: Self.flowActIgnoredCases.indices)
+    func flowActIgnored(_ index: Int) {
+        let (name, source) = Self.flowActIgnoredCases[index]
+        #expect(run(source).isEmpty, "\(name): \(source)")
+    }
+
     // MARK: let-core
 
     private static let varCore = "actor A: TurnActor { var core = 0 }"

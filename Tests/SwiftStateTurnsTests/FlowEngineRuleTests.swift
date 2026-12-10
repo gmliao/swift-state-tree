@@ -2116,14 +2116,15 @@ extension FlowEngineRuleTests {
         await actor.send(.end)
     }
 
-    @Test("B2's act with a value: a current act runs on the host's actor and answers its body's value, a nil included")
+    @Test("B2's act with a value: a current act gets the host's access, runs on its actor and answers its body's value, a nil included")
     func aCurrentActAnswersItsValue() async throws {
         let kept = ProbeKeptWorker()
         let actor = FlowProbeActor([definition([keepingJoin(kept)])])
         let task = call(actor, 7)
         try #require(await actor.fixture.reach("at g7"))
         let worker = try #require(kept.worker)
-        #expect(await worker.act { host in host === actor } == true, "the body didn't get the host's actor")
+        #expect(await worker.act { access in access.isOn(actor) } == true, "the body's access isn't the host's")
+        #expect(await worker.act { access in access.committed } == [], "the access didn't read the host's model")
         let none: Int?? = await worker.act { _ in Int?.none }
         #expect(none == .some(nil), "a body's nil read as a refusal")
         #expect(await actor.staleActsRefused == 0)

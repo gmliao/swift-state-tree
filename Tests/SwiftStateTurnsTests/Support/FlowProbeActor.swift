@@ -60,6 +60,18 @@ final class ProbeBoard: @unchecked Sendable {
     }
 }
 
+/// The probe's access (D-A1): what a worker's value act gets from `FlowProbeActor`. Not
+/// `Sendable`, and it never hands out the actor: it answers which actor it runs on and reads the
+/// committed values, on that actor (`assumeIsolated` traps anywhere else).
+struct ProbeAccess {
+    private unowned let actor: FlowProbeActor
+    fileprivate init(_ actor: FlowProbeActor) { self.actor = actor }
+    func isOn(_ other: FlowProbeActor) -> Bool { other === actor }
+    var committed: [Int] { actor.assumeIsolated { $0.core.read { $0.committed } } }
+}
+
+@available(*, unavailable) extension ProbeAccess: Sendable {}
+
 /// Runs `FlowProbeMachine` on a test clock. A flow's worker opens "at <gate>", waits there
 /// (returning early when cancelled), and acts on the actor first when its request says so.
 actor FlowProbeActor: TurnActor, FlowFenceHost {
@@ -227,6 +239,10 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
         return board.takeSeams()
     }
     #endif
+
+    func withAccess<T: Sendable>(_ body: (borrowing ProbeAccess) -> T) -> T {
+        body(ProbeAccess(self))
+    }
 
     private func noteAct(_ current: Bool) {
         fixture.open("acted \(behavior.acts.append(current))")

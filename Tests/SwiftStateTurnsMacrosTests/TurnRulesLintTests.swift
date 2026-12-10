@@ -27,6 +27,18 @@
 //                    tokens after `inout` (`SwiftStateTurns::Turn` too), where the script reads
 //                    one `.` qualifier; the tests decide, so don't tune one to match the other.
 //                    Files read: Sources/, Tests/, Examples/ and Benchmarks/.
+//   flow-act         no `nonisolated(unsafe)` or `@unchecked Sendable` in a flow worker's body
+//                    (D-A1): the closures of a call to `act` (its trailing closures and closure
+//                    arguments, `act(before:)`'s hold included), a closure passed as a `run:`
+//                    argument, and the closure that initializes a binding typed `FlowRun<…>`,
+//                    nested closures and local types included. The worker's access is
+//                    non-Sendable and the compiler's region checks keep it in the body
+//                    (scripts/must-not-compile/flows/); only those two spellings would carry it
+//                    out. The limit: a box declared outside the body (a file-scope
+//                    `@unchecked Sendable` class the body writes into) isn't read; review catches
+//                    it. A `run` passed by name is read where its closure is written only when
+//                    that binding is typed `FlowRun<…>`. Everywhere, core included; no allow
+//                    marker covers it; no copy in the script.
 //   isolated         no `assumeIsolated` outside the boundary files listed below, and no more
 //                    calls in a listed file than its count.
 //   unchecked-state  every stored var of TurnCore carries `@exclusivity(unchecked)` under
@@ -102,6 +114,7 @@ enum TurnRulesLint {
     static let isolatedBoundaries: [Listed] = [
         Listed(path: "Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift", count: 7, reason: "the keeper calls the adapter inside its turn (the settle phase and the in-step admission and the in-step retirement of a turn core included), on their shared executor"),
         Listed(path: "Sources/SwiftStateTreeTransport/TransportAdapter.swift", count: 3, reason: "the adapter submits sync streams into its keeper, on their shared executor"),
+        Listed(path: "Tests/SwiftStateTurnsTests/Support/FlowProbeActor.swift", count: 1, reason: "the probe flow access (D-A1) reads the actor model inside a worker act, which runs on the actor"),
         Listed(path: "Sources/SwiftStateTree/Runtime/KeeperOwner.swift", count: 1, reason: "the synchronous keeper entries forward to its core on the executor they share (4d-5)"),
     ]
 
@@ -160,6 +173,8 @@ enum TurnRulesLint {
         var assumeIsolatedLines: [Int] = []
         var taskLines: [Int] = []
         var unsafeLines: [Int] = []
+        /// `nonisolated(unsafe)` and `@unchecked Sendable` inside a flow worker's body (flow-act).
+        var workerUnsafeLines: [Int] = []
         /// Whether the file names a turn as an `inout` type (`inout Turn<…>`, `inout MailTurn<…>`).
         var takesTurn = false
         var types: [TypeFact] = []
@@ -227,6 +242,7 @@ enum TurnRulesLint {
     static func tableKeyMessage(_ key: String, _ count: Int) -> String {
         "[table-key] the key type \(key) keys \(count) GenerationTable declarations: give each table its own key type, so one table's ticket can't be checked against another (#1198)"
     }
+    static let flowActMessage = "[flow-act] no nonisolated(unsafe) or @unchecked Sendable in a flow worker's body (an act's closure, a run): they would carry the host's access out (D-A1)"
     static let parseMessage = "[parse] the file doesn't parse cleanly: the rules read a recovered tree, and a member the parser lost has no facts"
     static let markerMessage = "[allow] a lint-allow marker names a rule (plain-data|let-core|machine-file|isolated) and a reason of at least ten characters"
 
@@ -268,6 +284,11 @@ enum TurnRulesLint {
             // isolated: unmarked calls per file, against the list.
             let calls = facts.assumeIsolatedLines.filter { !facts.allows($0, "isolated") }.count
             if calls > 0 { isolatedCounts[path] = calls }
+
+            // flow-act, everywhere.
+            for line in Set(facts.workerUnsafeLines).sorted() {
+                out.append("\(path):\(line): \(flowActMessage)")
+            }
 
             if isCore(path) { continue }
 
@@ -451,8 +472,56 @@ private final class FactsVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: DeclModifierSyntax) -> SyntaxVisitorContinueKind {
-        if node.name.text == "nonisolated", node.detail?.detail.text == "unsafe" { facts.unsafeLines.append(line(node)) }
+        if node.name.text == "nonisolated", node.detail?.detail.text == "unsafe" {
+            facts.unsafeLines.append(line(node))
+            if workerDepth > 0 { facts.workerUnsafeLines.append(line(node)) }
+        }
         return .visitChildren
+    }
+
+    // MARK: flow-act: a flow worker's body
+
+    /// How many worker bodies enclose the node being visited, and, per closure entered, whether
+    /// it opened one.
+    private var workerDepth = 0
+    private var workerClosures: [Bool] = []
+
+    override func visit(_ node: ClosureExprSyntax) -> SyntaxVisitorContinueKind {
+        let opens = isWorkerBody(node)
+        workerClosures.append(opens)
+        if opens { workerDepth += 1 }
+        return .visitChildren
+    }
+
+    override func visitPost(_ node: ClosureExprSyntax) {
+        if workerClosures.popLast() == true { workerDepth -= 1 }
+    }
+
+    /// A call to `act`, as a member (`worker.act`) or by name.
+    private func isActCall(_ call: FunctionCallExprSyntax?) -> Bool {
+        guard let call else { return false }
+        if let member = call.calledExpression.as(MemberAccessExprSyntax.self) { return member.declName.baseName.text == "act" }
+        return call.calledExpression.as(DeclReferenceExprSyntax.self)?.baseName.text == "act"
+    }
+
+    /// Whether `closure` is a worker's body: an act's closure, a `run:` argument, or the closure
+    /// of a binding typed `FlowRun<…>`.
+    private func isWorkerBody(_ closure: ClosureExprSyntax) -> Bool {
+        let parent = closure.parent
+        if let argument = parent?.as(LabeledExprSyntax.self) {
+            if argument.label?.text == "run" { return true }
+            return isActCall(argument.parent?.parent?.as(FunctionCallExprSyntax.self))
+        }
+        if let call = parent?.as(FunctionCallExprSyntax.self) { return isActCall(call) }
+        if let element = parent?.as(MultipleTrailingClosureElementSyntax.self) {
+            if element.label.text == "run" { return true }
+            return isActCall(element.parent?.parent?.as(FunctionCallExprSyntax.self))
+        }
+        if let initializer = parent?.as(InitializerClauseSyntax.self),
+           let annotation = initializer.parent?.as(PatternBindingSyntax.self)?.typeAnnotation {
+            return annotation.type.tokens(viewMode: .sourceAccurate).contains { identifier($0) == "FlowRun" }
+        }
+        return false
     }
 
     override func visit(_ node: AttributedTypeSyntax) -> SyntaxVisitorContinueKind {
@@ -468,6 +537,7 @@ private final class FactsVisitor: SyntaxVisitor {
         }
         if unchecked, node.baseType.tokens(viewMode: .sourceAccurate).contains(where: { identifier($0) == "Sendable" }) {
             facts.unsafeLines.append(line(node))
+            if workerDepth > 0 { facts.workerUnsafeLines.append(line(node)) }
         }
         return .visitChildren
     }

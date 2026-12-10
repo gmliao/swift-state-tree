@@ -12,6 +12,8 @@
 # is not a pass; the tests decide. Its copies of ALLOW_MARKERS and
 # ISOLATED_BOUNDARIES are kept equal to the tests' by `TurnRulesLintTests.scriptListsMatch`,
 # which compares paths and counts: change a list in both places. `facade` has no test; it lives here.
+# `flow-act` (no nonisolated(unsafe) or @unchecked Sendable in a flow worker's body, D-A1) is the
+# tests' alone: a line reader can't tell which closure a line is in.
 #
 # Per Swift file under Sources/, Tests/ and Examples/ (comments and string literals ignored; a
 # declaration whose header spans several lines is read as one):
@@ -115,6 +117,7 @@ set -euo pipefail
 ISOLATED_BOUNDARIES='
 Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift 7 the keeper calls the adapter inside its turn (the settle phase, and the in-step admission and the in-step retirement of a turn core included), on their shared executor
 Sources/SwiftStateTreeTransport/TransportAdapter.swift 3 the adapter submits sync streams into its keeper, on their shared executor
+Tests/SwiftStateTurnsTests/Support/FlowProbeActor.swift 1 the probe flow access (D-A1) reads the actor model inside a worker act, which runs on the actor
 Sources/SwiftStateTree/Runtime/KeeperOwner.swift 1 the synchronous keeper entries forward to its core on the executor they share (4d-5)
 '
 
