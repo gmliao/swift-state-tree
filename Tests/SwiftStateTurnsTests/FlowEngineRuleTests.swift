@@ -403,6 +403,25 @@ struct FlowEngineRuleTests {
         #expect(await actor.reservations == 0)
     }
 
+    @Test("Fail-stop: a failure the supersede walk's exit recorded settles the step, even when the final check reads clear (#1263 r3)")
+    func supersedeWalkRecordedFailureSettles() async throws {
+        let actor = FlowProbeActor([joinFlow(scope: "p1")])
+        let older = call(actor, 1)
+        guard await actor.fixture.reach("barrier wait #1") else { return }
+        let settlementsBefore = await actor.flows.settlements
+        // The walk's `.superseded` exit reads the check first and records it; every later read
+        // is clear.
+        actor.board.failOnce("gate closed")
+        let newer = call(actor, 2)
+        #expect(await quiesces(actor), "a request never finished")
+        #expect(await actor.flows.landFailure == "gate closed", "the exit didn't record the failure")
+        #expect(await actor.flows.settlements == settlementsBefore + 1, "the step committed with a failure recorded")
+        #expect(await actor.barrierWaiters == 1, "the newer instance's wait was filed on a failed land")
+        await actor.send(.end)
+        #expect(await answer(older) == "\(FlowError.landFailed("gate closed"))")
+        #expect(await answer(newer) == "\(FlowError.landFailed("gate closed"))")
+    }
+
     @Test("Fail-stop: a caller's wake after the failure was recorded takes no step and releases nothing, even when the check reads clear again")
     func failStopWakeTakesNoStep() async throws {
         let gateRuns = Count()

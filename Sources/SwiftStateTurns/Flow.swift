@@ -2113,7 +2113,11 @@ extension FlowHost {
         if recorded == nil, !mutant(.supersedeAfterCheck) { endSupersededByClaims(&staging, &turn) }
         // Rule off (rev 0.3.3): a release commits without a check.
         let checks = !staging.isRelease || rule(.settleClearsEvents)
-        let failure = recorded ?? (checks ? flowFinalCheck(turn.behavior) : nil)
+        // Read again after part 1: the walk's exit reads the host's check before its body and
+        // may have recorded a failure (#1263 r3), which settles the step whatever the check
+        // reads now.
+        let recordedAfterWalk = rule(.failStop) && !trustsCheck ? flows.landFailure : nil
+        let failure = recordedAfterWalk ?? (checks ? flowFinalCheck(turn.behavior) : nil)
         // The host reads it after the entry returns (plan §7.5): a settled step's links wrote
         // the host's frame too, and the host drops those writes. Each entry runs one
         // `finishStep`, and every entry that takes a frame clears it first.
