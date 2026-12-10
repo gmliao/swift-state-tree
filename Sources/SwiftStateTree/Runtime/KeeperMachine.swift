@@ -918,7 +918,15 @@ extension KeeperModel {
             switch step {
             case let .resume(id): withFlowFrame(behavior, store) { m, frame in m.flowResume(id, &frame, &turn) }
             case let .timer(id, at): withFlowFrame(behavior, store) { m, frame in m.flowTimer(id, at: at, &frame, &turn) }
-            case let .result(seam, result): withFlowFrame(behavior, store) { m, frame in m.flowResult(seam, result, &frame, &turn) }
+            case let .result(seam, result):
+                withFlowFrame(behavior, store) { m, frame in
+                    let entry = m.flowResult(seam, result, &frame, &turn)
+                    // F-c: a join its resolvers' failure ended arms the empty-room check.
+                    if m.joinResultArmsEmptyRoom(seam, result) {
+                        frame.withSideAndOutputs { side, outputs in m.scheduleDestroyIfNeeded(behavior, &side, &outputs) }
+                    }
+                    return entry
+                }
             }
             flowKickInputTurns(behavior, &turn)
         case let .joinStepped(stage, caller, result):
