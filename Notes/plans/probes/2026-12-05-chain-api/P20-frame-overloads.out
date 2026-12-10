@@ -1,0 +1,10 @@
+# commit 022e9d461f7bc9f089ab9cf62859eab6f1664342 · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# P20: arm64 macOS (Mac mini), swiftc only. Run: bash Notes/plans/probes/2026-12-05-chain-api/P20-frame-overloads.sh
+frame borrowing, host Frameless, frameless spelling: rc=0 errors=0 (compiles)
+frame borrowing, host Frameless, frame spelling: rc=0 errors=0 (compiles)
+frame borrowing, host Framed, frameless spelling: rc=1 errors=4 contextual closure type '(Framed, borrowing Framed.Frame, Int) -> Verdict<Framed.Frame>' (aka '(Framed, borrowing KeeperFrame, Int) -> Verdict<KeeperFrame>') expects 3 arguments, but 2 were used in closure body
+frame borrowing, host Framed, frame spelling: rc=0 errors=0 (compiles)
+frame byvalue, host Frameless, frameless spelling: rc=0 errors=0 (compiles)
+frame byvalue, host Frameless, frame spelling: rc=0 errors=0 (compiles)
+frame byvalue, host Framed, frameless spelling: rc=1 errors=4 contextual closure type '(Framed, Framed.Frame, Int) -> Verdict<Framed.Frame>' (aka '(Framed, KeeperFrame, Int) -> Verdict<KeeperFrame>') expects 3 arguments, but 2 were used in closure body
+frame byvalue, host Framed, frame spelling: rc=0 errors=0 (compiles)

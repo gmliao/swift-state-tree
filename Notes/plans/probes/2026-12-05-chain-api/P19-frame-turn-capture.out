@@ -1,0 +1,8 @@
+# commit 022e9d461f7bc9f089ab9cf62859eab6f1664342 · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# P19: arm64 macOS (Mac mini), swiftc only. Run: bash Notes/plans/probes/2026-12-05-chain-api/P19-frame-turn-capture.sh
+-typecheck rc=0 errors=0 warnings=0
+-emit-sil rc=0 errors=0 warnings=0
+build rc=0
+driver 1 returned 2; outputs buffer copied: false
+driver 2 outputs buffer copied: false
+turn steps 3, model applied 3, side writes 3, outputs [1, 2, 3]
