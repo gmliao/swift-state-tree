@@ -116,7 +116,7 @@ package struct AdapterMachine: FlowHost {
     package enum Mail: Sendable {
         case entryInserted(PlayerID, Epoch)
         case entryRemoved(PlayerID, Epoch)
-        /// Every entry was cleared (the land's end); every generation issued is at most `through`.
+        /// Every entry was cleared (the land's end). Terminal; the keeper's slot latches it too.
         case entriesCleared
     }
 

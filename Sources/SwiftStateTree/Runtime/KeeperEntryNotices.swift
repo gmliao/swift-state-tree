@@ -18,6 +18,9 @@ package enum KeeperEntryNotice: Sendable, Equatable {
 /// The package protocol an adapter that owns an entry notice sink conforms to: the keeper
 /// installs the bound adapter's sink on each binding change (`setTransport` with an adapter, the
 /// first requester's bind).
+///
+/// The requirement returns a stored reference: no computation and no calls. The keeper reads it
+/// inside a step (its one `lint-allow: bare-port` site), so it must stay that.
 package protocol KeeperEntryNoticeSinkOwner: AnyObject {
     nonisolated var entryNoticeSink: KeeperEntryNoticeSink { get }
 }
@@ -33,9 +36,11 @@ package protocol KeeperEntryNoticeSinkOwner: AnyObject {
 /// - `live`: installed, every notice delivered;
 /// - `replaced`: another adapter's sink took the slot; current again only if reinstalled;
 /// - `overflowed`: a notice was refused (a full mailbox); the adapter's core recovers it the next
-///   time it takes its mailbox (`recoverAfterMailboxTake`).
+///   time it takes its mailbox (`recoverAfterMailboxTake`);
+/// - `terminal`: the keeper cleared every entry (its slot latched the clear, delivered or not).
+///   Final: no install, rebind or recovery leaves it, so nothing binds after a land's end.
 package final class KeeperEntryNoticeSink: Sendable {
-    package enum Phase: Sendable, Equatable { case unbound, live, replaced, overflowed }
+    package enum Phase: Sendable, Equatable { case unbound, live, replaced, overflowed, terminal }
     /// What the sink reports, once per episode.
     package enum Event: Sendable, Equatable { case overflowed, recovered }
 
@@ -72,28 +77,43 @@ package final class KeeperEntryNoticeSink: Sendable {
 
     package var phase: Phase { state.withLock { $0.phase } }
 
-    /// The keeper's slot: installs this sink (a bump and `live`, in one critical section).
+    /// The keeper's slot: installs this sink (a bump and `live`, in one critical section). A
+    /// terminal sink stays terminal.
     func activate() {
         state.withLock {
+            guard $0.phase != .terminal else { return }
             $0.generation += 1
             $0.phase = .live
         }
     }
 
-    /// The keeper's slot: another sink took it.
+    /// The keeper's slot: another sink took it. A terminal sink stays terminal.
     func markReplaced() {
-        state.withLock { $0.phase = .replaced }
+        state.withLock { if $0.phase != .terminal { $0.phase = .replaced } }
     }
 
-    /// Delivers `notice` under the sink's lock; a refusal while live is an overflow.
-    package func post(_ notice: KeeperEntryNotice) {
+    /// The keeper's slot: the keeper cleared every entry.
+    func markTerminal() {
+        state.withLock { $0.phase = .terminal }
+    }
+
+    /// Delivers `notice` under the sink's lock; a refusal while live is an overflow. Returns the
+    /// report to make, which the caller runs after it releases every lock it holds (a report is
+    /// a log handler, which may read the slot).
+    func deliver(_ notice: KeeperEntryNotice) -> (@Sendable () -> Void)? {
         let report: (@Sendable (Event) -> Void)? = state.withLock {
             guard $0.deliver?(notice) != true else { return nil }
             guard $0.phase == .live else { return nil }
             $0.phase = .overflowed
             return $0.report
         }
-        report?(.overflowed)
+        guard let report else { return nil }
+        return { report(.overflowed) }
+    }
+
+    /// Delivers `notice` and reports, holding no lock of the slot's.
+    package func post(_ notice: KeeperEntryNotice) {
+        deliver(notice)?()
     }
 
     /// The adapter's core, each time it takes its mailbox: an overflowed sink is current again
@@ -118,16 +138,20 @@ package final class KeeperEntryNoticeSink: Sendable {
 /// it, so no notice reaches the replaced sink after the new one is installed, and none falls
 /// between them. A delivery only appends to the adapter's mailbox; it takes no lock of the
 /// keeper's and never calls back into the slot.
+///
+/// The land's clear is latched here, under the lock, whether its notice was delivered or not
+/// (Review on #1269): the current sink turns terminal, and so does any sink installed later.
 final class KeeperEntryNoticeSlot: Sendable {
-    private let state = Mutex<(sink: KeeperEntryNoticeSink?, replacements: Int)>((nil, 0))
+    private let state = Mutex<(sink: KeeperEntryNoticeSink?, replacements: Int, cleared: Bool)>((nil, 0, false))
 
     /// An adapter's init: installs `sink` only when the slot is empty. False otherwise: the
-    /// sink stays unbound until a binding change installs it.
+    /// sink stays unbound until a binding change installs it. After the land's clear it is
+    /// installed terminal.
     func installIfEmpty(_ sink: KeeperEntryNoticeSink) -> Bool {
         state.withLock { state in
             guard state.sink == nil else { return false }
             state.sink = sink
-            sink.activate()
+            if state.cleared { sink.markTerminal() } else { sink.activate() }
             return true
         }
     }
@@ -139,14 +163,14 @@ final class KeeperEntryNoticeSlot: Sendable {
     func bind(_ sink: KeeperEntryNoticeSink) -> Bool {
         state.withLock { state in
             if let current = state.sink, current === sink {
-                if sink.phase == .live || sink.phase == .overflowed { return false }
+                if state.cleared || sink.phase == .live || sink.phase == .overflowed { return false }
                 sink.activate()
                 return false
             }
             let replaced = state.sink
             replaced?.markReplaced()
             state.sink = sink
-            sink.activate()
+            if state.cleared { sink.markTerminal() } else { sink.activate() }
             if replaced != nil { state.replacements += 1 }
             return replaced != nil
         }
@@ -155,7 +179,17 @@ final class KeeperEntryNoticeSlot: Sendable {
     /// How many binding changes replaced another adapter's sink.
     var replacements: Int { state.withLock { $0.replacements } }
 
+    /// Delivers `notice` to the bound sink under the lock; a clear is latched first. The
+    /// sink's report runs after the lock is released.
     func post(_ notice: KeeperEntryNotice) {
-        state.withLock { $0.sink?.post(notice) }
+        let report = state.withLock { state -> (@Sendable () -> Void)? in
+            let report = state.sink?.deliver(notice)
+            if case .cleared = notice {
+                state.cleared = true
+                state.sink?.markTerminal()
+            }
+            return report
+        }
+        report?()
     }
 }

@@ -419,4 +419,68 @@ struct AdapterEntryNoticeSinkTests {
         #expect(f.adapter.entryNoticeSink.phase == .live, "the core took its mailbox and didn't recover the sink")
         #expect(await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1) == .registered)
     }
+
+    /// r3 MF: the land's clear survives a full mailbox. Its mail is lost, but the keeper's slot
+    /// latches it: the held read refuses, and so does a fresh registration (the mailbox's
+    /// recovery doesn't reopen a terminal sink).
+    @Test("A land's clear refused by a full mailbox still refuses every registration")
+    func shutdownClearSurvivesMailboxOverflow() async throws {
+        let f = await LateRegistrationFixture()
+        await f.connect(s1)
+        try await f.keeperJoin(s1, c1, as: player)
+        let gate = await f.holdAfterRead()
+        defer { gate.open() }
+        let registration = Task {
+            await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1)
+        }
+        #expect(await gate.waitForArrivals(1))
+        _ = await f.adapter.fillEntryNoticesUntilRefused(limit: 1 << 16)
+        await f.keeper.markDrainingForTesting(cause: .forceShutdown)
+        #expect(f.adapter.entryNoticeSink.phase == .terminal)
+        gate.open()
+        #expect(await registration.value == .refused(.entryReplaced))
+        #expect(f.adapter.entryNoticeSink.phase == .terminal, "the mailbox's recovery reopened the sink after the clear")
+        #expect(await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1) == .refused(.entryReplaced))
+    }
+
+    /// r3 MF: the land's clear survives a rebind: A → B → A after the clear installs A terminal,
+    /// so A's fresh registration refuses.
+    @Test("A land's clear survives a rebind: the re-bound adapter's sink is terminal")
+    func shutdownClearSurvivesARebind() async throws {
+        let f = await LateRegistrationFixture()
+        let b = TransportAdapter(keeper: f.keeper, transport: WebSocketTransport(), landID: "late-registration")
+        await f.connect(s1)
+        try await f.keeperJoin(s1, c1, as: player)
+        await f.keeper.markDrainingForTesting(cause: .forceShutdown)
+        await f.keeper.setTransport(b)
+        await f.keeper.setTransport(f.adapter)
+        #expect(f.adapter.entryNoticeSink.phase == .terminal)
+        #expect(f.adapter.entryNoticeSink.ticket == nil)
+        #expect(b.entryNoticeSink.phase == .terminal)
+        #expect(await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1) == .refused(.entryReplaced))
+    }
+
+    /// r3 S: the first requester's bind hands the notices over. A's sink was installed at init on
+    /// a keeper never attached; B's first sync request binds B as the keeper's requester, which
+    /// installs B's sink, and a read A took before it refuses.
+    @Test("The first requester's bind installs its sink, and an older adapter's held read refuses")
+    func firstRequesterBindHandsTheSinkOver() async throws {
+        let f = await LateRegistrationFixture(attach: false)
+        let b = TransportAdapter(keeper: f.keeper, transport: WebSocketTransport(), landID: "late-registration")
+        #expect(f.adapter.entryNoticeSink.phase == .live)
+        #expect(b.entryNoticeSink.phase == .unbound)
+        await f.connect(s1)
+        try await f.keeperJoin(s1, c1, as: player)
+        let gate = await f.holdAfterRead()
+        defer { gate.open() }
+        let registration = Task {
+            await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1)
+        }
+        #expect(await gate.waitForArrivals(1))
+        _ = await b.syncNowReportingOutcome()
+        #expect(b.entryNoticeSink.phase == .live, "B's first request didn't install its sink")
+        #expect(f.adapter.entryNoticeSink.phase == .replaced)
+        gate.open()
+        #expect(await registration.value == .refused(.entryReplaced))
+    }
 }
