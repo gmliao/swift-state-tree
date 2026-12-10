@@ -94,18 +94,59 @@ private actor NewestWinsTransport: Transport {
     func start() async throws {}
     func stop() async throws {}
 
+    private struct Waiter {
+        let id: Int
+        let predicate: @Sendable (isolated NewestWinsTransport) -> Bool
+        let continuation: CheckedContinuation<Bool, Never>
+    }
+    private var waiters: [Waiter] = []
+    private var nextWaiterID = 0
+
+    private func resumeWaiters() {
+        let ready = waiters.filter { $0.predicate(self) }
+        waiters.removeAll { waiter in ready.contains { $0.id == waiter.id } }
+        for waiter in ready { waiter.continuation.resume(returning: true) }
+    }
+
+    /// Returns once `predicate` holds for what the transport recorded: true when it does, false
+    /// when it never did within `testHangBound`. Resumed by the send or close that makes it hold,
+    /// not by polling.
+    func wait(until predicate: @escaping @Sendable (isolated NewestWinsTransport) -> Bool) async -> Bool {
+        if predicate(self) { return true }
+        let id = nextWaiterID
+        nextWaiterID += 1
+        return await withCheckedContinuation { continuation in
+            waiters.append(Waiter(id: id, predicate: predicate, continuation: continuation))
+            Task { [weak self] in
+                guard (try? await Task.sleep(for: testHangBound)) != nil else { return }
+                await self?.expireWaiter(id)
+            }
+        }
+    }
+
+    private func expireWaiter(_ id: Int) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        waiters.remove(at: index).continuation.resume(returning: false)
+    }
+
     func send(_ message: Data, to target: SwiftStateTreeTransport.EventTarget) {
         frames.append((message, target))
+        resumeWaiters()
     }
 
     func sendBatch(_ updates: [(Data, SwiftStateTreeTransport.EventTarget)]) async {
         for (data, target) in updates { frames.append((data, target)) }
+        resumeWaiters()
     }
 
-    func closeSession(_ sessionID: SessionID) async { closed.append(sessionID) }
+    func closeSession(_ sessionID: SessionID) async {
+        closed.append(sessionID)
+        resumeWaiters()
+    }
     func closeSession(_ sessionID: SessionID, with close: SessionClose) async {
         closes.append((sessionID, close))
         closed.append(sessionID)
+        resumeWaiters()
     }
     nonisolated var supportsCloseSession: Bool { true }
 
@@ -228,7 +269,8 @@ struct TransportAdapterNewestWinsTests {
         #expect(second.playerSlot == first.playerSlot, "the slot is kept")
         #expect(await f.adapter.membershipSessionIDs(for: player) == [s2])
         #expect(await f.adapter.supersededSessionCount == 1)
-        #expect(await pollUntil { await f.transport.closed == [s1] })
+        let kicked = s1
+        #expect(await f.transport.wait { $0.closed == [kicked] }, "the superseded session is closed")
         let closes = await f.transport.closes
         #expect(closes.map(\.sessionID) == [s1])
         #expect(closes.first?.close.code == 4017)
@@ -244,7 +286,7 @@ struct TransportAdapterNewestWinsTests {
         let s1Frames = await f.transport.kinds(for: s1).count
         try await f.bump(from: s2)
         await f.adapter.syncNow()
-        #expect(await f.adapter.waitForOutboundDrain())
+        await f.adapter.waitForOutboundIdleForTesting()
         #expect(await f.transport.kinds(for: s1).count == s1Frames)
         let s2Kinds = await f.transport.kinds(for: s2)
         #expect(s2Kinds.first == "firstSync", "\(s2Kinds)")
@@ -309,7 +351,10 @@ struct TransportAdapterNewestWinsTests {
         _ = try await second.value
         #expect(await f.adapter.membershipSessionIDs(for: player) == [s2])
         try await f.bump(from: s2)
-        #expect(await pollUntil { await f.keeper.currentState().bumps == 1 })
+        // The action's response frame goes out after the handler ran.
+        let answered = s2
+        #expect(await f.transport.wait { $0.kinds(for: answered).contains("actionResponse") }, "S2's bump is answered")
+        #expect(await f.keeper.currentState().bumps == 1)
     }
 
     @Test("An action whose resolver awaits across the kick is rejected, not applied to the new session")
@@ -356,10 +401,12 @@ struct TransportAdapterNewestWinsTests {
                 metadata: nil
             )
             await f.adapter.onMessage(try JSONEncoder().encode(join), from: session)
-            #expect(await pollUntil { await f.transport.kinds(for: session).contains("firstSync") })
+            let joiner = session
+            #expect(await f.transport.wait { $0.kinds(for: joiner).contains("firstSync") }, "the joiner's first sync went out")
         }
         #expect(await f.adapter.membershipSessionIDs(for: player) == [s2])
-        #expect(await pollUntil { await f.transport.closed == [s1] })
+        let kicked = s1
+        #expect(await f.transport.wait { $0.closed == [kicked] }, "the superseded session is closed")
         #expect(await f.transport.closes.map(\.close) == [supersededClose], "the legacy join closes the old session with 4017 too")
         let state = await f.keeper.currentState()
         #expect(state.joins == 2 && state.leaves == 1)
@@ -388,7 +435,8 @@ struct TransportAdapterNewestWinsTests {
             clientID: LandContext.systemClientID,
             sessionID: LandContext.systemSessionID
         )
-        #expect(await pollUntil { await f.keeper.currentState().bumps == 3 })
+        // Each call returns once its action ran (a tickless land).
+        #expect(await f.keeper.currentState().bumps == 3)
         #expect(await f.keeper.supersededSenderRejections == 0)
 
         // Another client or another session than the entry's is rejected.
@@ -452,13 +500,13 @@ struct TransportAdapterNewestWinsTests {
         // A sync now must not reach S2 before its firstSync.
         try await f.bump(from: s0)
         await f.adapter.syncNow()
-        #expect(await f.adapter.waitForOutboundDrain())
+        await f.adapter.waitForOutboundIdleForTesting()
         let early = await f.transport.kinds(for: s2)
         #expect(early.isEmpty, "\(early)")
 
         secondHold.open()
         await secondSync.value
-        #expect(await f.adapter.waitForOutboundDrain())
+        await f.adapter.waitForOutboundIdleForTesting()
         #expect(await f.transport.kinds(for: s2).first == "firstSync")
     }
 }
