@@ -1,0 +1,32 @@
+# commit 878b1059a6c9c8ee027f28893b6feef309c56661 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# Development Mac, debug. Added as Tests/SwiftStateTurnsTests/ZZB3EpilogueProbe.swift (this file's source, copied in) on plan/546-b3 (main 9b0e779a merged, no Sources change); swift build --build-tests && swift test --skip-build --filter ZZB3EpilogueProbe; deleted after the run. 2026-12-10.
+◇ Test run started.
+◇ Suite "ZZ P-B3-4 drain epilogue probe" started.
+P-B3-4 [rev2 listed entries] t1 owns the lane, its join request held; t2 queued | owner=t1 queue=[2] freed=0 drains=0 records=2
+P-B3-4 [rev3 epilogue] t1 owns the lane, its join request held; t2 queued | owner=t1 queue=[2] freed=0 drains=0 records=2
+P-B3-4 [rev2 listed entries] t1 ended by its deadline: failure(SwiftStateTurns.FlowError.deadline(link: 3)) | owner=nil queue=[2] freed=1 drains=0 records=1
+P-B3-4 [rev2 listed entries] after the deadline's step: lane handed to t2 = false | owner=nil queue=[2] freed=1 drains=0 records=1
+P-B3-4 [rev3 epilogue] t1 ended by its deadline: failure(SwiftStateTurns.FlowError.deadline(link: 3)) | owner=t2 queue=[] freed=0 drains=1 records=1
+P-B3-4 [rev3 epilogue] after the deadline's step: lane handed to t2 = true | owner=t2 queue=[] freed=0 drains=1 records=1
+P-B3-4 [rev2 listed entries] t2 still parked: a lost wakeup | owner=nil queue=[2] freed=1 drains=0 records=1
+P-B3-4 [rev2 listed entries] log: lane link t1: owner
+P-B3-4 [rev2 listed entries] log: begin t1 as f1 (nextInstance now 1)
+P-B3-4 [rev2 listed entries] log: lane link t2: queued [2]
+P-B3-4 [rev2 listed entries] log: begin t2 as f2 (nextInstance now 2)
+P-B3-4 [rev2 listed entries] log: release lane of t1: owner cleared, freed=1
+P-B3-4 [rev2 listed entries] log: abandoned deadline (flow's: true)
+P-B3-4 [rev3 epilogue] t2 resumed and parked on its flip | owner=t2 queue=[] freed=0 drains=1 records=1
+P-B3-4 [rev3 epilogue] t2 done (2) | owner=nil queue=[] freed=0 drains=2 records=0
+P-B3-4 [rev3 epilogue] log: lane link t1: owner
+P-B3-4 [rev3 epilogue] log: begin t1 as f1 (nextInstance now 1)
+P-B3-4 [rev3 epilogue] log: lane link t2: queued [2]
+P-B3-4 [rev3 epilogue] log: begin t2 as f2 (nextInstance now 2)
+P-B3-4 [rev3 epilogue] log: release lane of t1: owner cleared, freed=1
+P-B3-4 [rev3 epilogue] log: abandoned deadline (flow's: true)
+P-B3-4 [rev3 epilogue] log: drain: hand lane to t2, release lane#2
+P-B3-4 [rev3 epilogue] log: late result
+P-B3-4 [rev3 epilogue] log: joined t2
+P-B3-4 [rev3 epilogue] log: release lane of t2: owner cleared, freed=1
+P-B3-4 [rev3 epilogue] log: drain: lane free, no waiter
+✔ Suite "ZZ P-B3-4 drain epilogue probe" passed after 0.005 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.005 seconds.

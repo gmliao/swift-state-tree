@@ -1,0 +1,26 @@
+# commit 6c9ae6f2ec51ea62de41505fcbbd1eb3b98f9f10 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# Development Mac, debug. Added as Tests/SwiftStateTurnsTests/ZZB3LaneProbe.swift (this file's source, copied in) on plan/546-b3 (main b4acf677 plus the plan, no Sources change); swift build --build-tests && swift test --skip-build --filter ZZB3LaneProbe; deleted after the run. 2026-12-10.
+◇ Test run started.
+◇ Suite "ZZ P-B3-3 lane lock probe" started.
+P-B3-3 A t1 took the lane, parked on its flip | owner=t1 queue=[] freed=0 drains=0 records=1
+P-B3-3 A t2, t3 queued and parked on lane#2, lane#3 | owner=t1 queue=[2, 3] freed=0 drains=0 records=3
+P-B3-3 D stale wake of t3 re-parked | owner=t1 queue=[2, 3] freed=0 drains=0 records=3
+P-B3-3 B t1 done (1); oldest waiter t2 handed the lane, resumed, parked on its flip | owner=t2 queue=[3] freed=0 drains=1 records=2
+P-B3-3 C t3 cancelled while queued: failure(Swift.CancellationError()) | owner=t2 queue=[] freed=0 drains=1 records=1
+P-B3-3 B' t2 done (2); lane free, queue empty | owner=nil queue=[] freed=0 drains=2 records=0
+P-B3-3 log: lane link t1: owner
+P-B3-3 log: begin t1 as f1 (nextInstance now 1)
+P-B3-3 log: lane link t2: queued [2]
+P-B3-3 log: begin t2 as f2 (nextInstance now 2)
+P-B3-3 log: lane link t3: queued [2, 3]
+P-B3-3 log: begin t3 as f3 (nextInstance now 3)
+P-B3-3 log: spurious wake t3
+P-B3-3 log: joined t1
+P-B3-3 log: release lane of t1: owner cleared, freed=1
+P-B3-3 log: drain: hand lane to t2, release lane#2
+P-B3-3 log: release lane of t3: left the queue []
+P-B3-3 log: joined t2
+P-B3-3 log: release lane of t2: owner cleared, freed=1
+P-B3-3 log: drain: lane free, no waiter
+✔ Suite "ZZ P-B3-3 lane lock probe" passed after 0.005 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.005 seconds.
