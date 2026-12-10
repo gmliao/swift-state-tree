@@ -1,4 +1,4 @@
-// probe: swiftc
+// probe: swiftc -typecheck
 // #954 P11 (plan 2026-12-05-chain-api.md, rev 0.3.7): a gate's body is told why it runs, and a
 // gate's request resolves to a type the gate declares (`resolving:`), as `.prepare` declares it.
 // The carried value stays the previous link's across every run; the result arrives as the wake.
