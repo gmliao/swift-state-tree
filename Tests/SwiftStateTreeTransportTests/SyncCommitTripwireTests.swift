@@ -4,6 +4,7 @@
 
 import Foundation
 import Testing
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 @testable import SwiftStateTreeTransport
 import SwiftStateTurns
@@ -50,6 +51,52 @@ struct SyncCommitTripwireTests {
         let f = await VerifierFixture.make(encoding: .messagepack)
         try await f.join(1)
         #expect(await f.adapter.keeperSyncTurnTicket() != nil)
+    }
+
+    @Test("a lapsed lag timer that a firstSync commit restarts ends the older epoch's lag sync after part 3, not in it (Review on #1246)")
+    func lapsedTimerRestartsAfterPartThree() async throws {
+        let clock = SyncLagManualClock()
+        let f = await VerifierFixture.make(encoding: .messagepack, syncSequence: true, coreClock: clock)
+        await f.adapter.setSyncLagPolicy(.default)
+        await f.adapter.setSyncLagTimerIntervalForTesting(.seconds(3600))
+        let held = TestGate()
+        await f.adapter.installHolds(HoldRegistry.at(.syncLagTimerSync) { await held.arrive() })
+        try await f.join(1)
+        let session = SessionID("s1")
+        let first = try #require(await f.adapter.syncLagLastCommittedSeqForTesting(session))
+        await f.adapter.onSyncAck(first, from: session)
+        await f.tick()
+        clock.advance(3.5)
+        await f.adapter.onSyncAck(first, from: session)
+        // A pass requests a lag sync, held at its hold; the only session leaves, so the next
+        // pass finds none tracked and the timer lapses with the sync still live.
+        try #require(await f.adapter.syncLagTimerPassForTesting())
+        try #require(await held.waitForArrivals(1))
+        await f.leave(1)
+        #expect(await !f.adapter.syncLagTimerPassForTesting())
+        #expect(await !f.adapter.syncLagTimerRunningForTesting)
+        #expect(await f.adapter.hasLiveBackgroundSyncs)
+        // The next session's firstSync commit starts tracking, and the timer starts again: a new
+        // epoch, which ends the held sync through its `onDrain`, after part 3.
+        try await f.join(2)
+        #expect(await f.adapter.syncLagTimerRunningForTesting)
+        let drains = await f.adapter.flowBehavior.holds.lagSyncDrainsCommitting
+        #expect(drains == [false], "the held lag sync's onDrain ran inside the commit's part 3: \(drains)")
+        held.open()
+        await f.adapter.waitForBackgroundSyncsForTesting()
+        await f.adapter.installHolds(nil)
+    }
+
+    @Test("the digest fault hook runs before the commit's check, not in part 3 (Review on #1246)")
+    func digestFaultBeforePartThree() async throws {
+        let f = await VerifierFixture.make(encoding: .messagepack)
+        try await f.join(1)
+        let seen = Seen()
+        await f.adapter.setSyncOutputDigestFaultForTesting { _ in seen.add(FlowTripwire.isCommitting) }
+        try await f.set(1, "e")
+        await f.tick()
+        #expect(!seen.all.isEmpty, "the hook never ran")
+        #expect(!seen.all.contains(true), "the digest fault ran in part 3: \(seen.all)")
     }
 
     @Test("a log line emitted in part 3 stops the process, naming the log handler", .enabled(if: runsTraps))
