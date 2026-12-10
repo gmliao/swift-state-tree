@@ -440,4 +440,75 @@ struct FlowGenerationTests {
         #expect(failed.count == 1)
         await actor.send(.end)
     }
+    @Test("PR B: a begin admitted before a move steps after it (parked behind a held key) and ends at its begin with the admission's generation")
+    func beginAdmittedBeforeTheBumpEndsAtItsBegin() async throws {
+        let failed = Count()
+        let actor = FlowProbeActor([definition([intake(), insert()], commitLink: 1, failed: failed)])
+        await actor.send(.holdLand("hold"))
+        try #require(await actor.fixture.reach("at hold"))
+        let task = Task { try await actor.sendAndWait(.beginHeld(definition: 0, value: 7), cancellation: .ignoresCancel) }
+        // Parked: the begin hasn't stepped.
+        try #require(await waitForParked(actor))
+        await moveEpoch(actor, sweeps: true)
+        actor.fixture.open("hold")
+        #expect(await answer(task) == ended(0, 1))
+        #expect(await actor.committed == [], "the begin admitted before the move ran its links")
+        #expect(await actor.reservations == 0)
+        #expect(failed.count == 0)
+        await actor.send(.end)
+    }
+
+    @Test("PR B: a begin admitted after a move is stamped with the moved generation and runs")
+    func beginAdmittedAfterTheBumpRuns() async throws {
+        let actor = FlowProbeActor([definition([intake(), insert()], commitLink: 1)])
+        await actor.send(.holdLand("hold"))
+        try #require(await actor.fixture.reach("at hold"))
+        await moveEpoch(actor, sweeps: true)
+        let task = Task { try await actor.sendAndWait(.beginHeld(definition: 0, value: 7), cancellation: .ignoresCancel) }
+        try #require(await waitForParked(actor))
+        actor.fixture.open("hold")
+        #expect(await answer(task) == "success 7")
+        #expect(await actor.committed == [7])
+        await actor.send(.end)
+    }
+
+    @Test("PR B r1: an input whose value isn't the definition's call type gets no stamp: its source isn't run, and the begin answers the mismatch")
+    func wrongCallTypeSkipsAdmissionSourceAndRepliesMismatch() async {
+        let reads = Count()
+        // Erased, so a source run on the wrong value counts instead of trapping on a cast.
+        let flow = FlowDefinition<FlowProbeMachine>(
+            name: "typed", links: [insert()], call: FlowTypeCheck(Int.self), commitLink: 0, kind: .flow,
+            onDrain: { _, _ in .refused(ProbeRefusal.landShuttingDown) },
+            onSuperseded: { _, _ in .refused(ProbeRefusal.superseded) },
+            onCancelled: { _, _ in .failed(CancellationError()) },
+            onFailure: { _, _, error in .failed(error) },
+            generation: { model, _ in
+                reads.bump()
+                return model.epoch
+            })
+        let actor = FlowProbeActor([flow])
+        let task = Task { try await actor.sendAndWait(.beginAny(definition: 0, value: "x"), cancellation: .ignoresCancel) }
+        let outcome = await answer(task)
+        #expect(outcome.contains("mismatch"), "\(outcome)")
+        #expect(reads.count == 0, "the source ran on a value of another type")
+        #expect(await actor.committed == [])
+        await actor.send(.end)
+    }
+
+    @Test("PR B r1: a second begin of the stamped definition in the input's step doesn't reuse the input's stamp")
+    func secondBeginOfSameDefinitionDoesNotReuseAdmissionStamp() async {
+        // The first begin takes the stamp (epoch 0) and its `bump` link moves the epoch, which
+        // ends it before its next link; the second begin reads the moved epoch and runs.
+        let actor = FlowProbeActor([definition([bump, insert()], commitLink: 1)])
+        let task = Task { try await actor.sendAndWait(.beginTwice(definition: 0, value: 7), cancellation: .ignoresCancel) }
+        #expect(await answer(task) == ended(0, 1))
+        #expect(await actor.committed == [8], "the second begin was compared with the first's stamp")
+        #expect(await actor.flows.records.isEmpty)
+        await actor.send(.end)
+    }
+}
+
+/// Whether an input parked within the hang bound (the core's diagnostic opens "park #n").
+private func waitForParked(_ actor: FlowProbeActor) async -> Bool {
+    await actor.fixture.reach("park #1")
 }

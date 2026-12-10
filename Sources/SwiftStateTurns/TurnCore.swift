@@ -676,11 +676,11 @@ public final class TurnCore<M: TurnMachine> {
         scopeEndsWhileDeferred[key] = scopeEndClock
     }
 
-    @inlinable func step(_ input: M.Input, caller: InputID?) {
+    @inlinable func step(_ input: M.Input, caller: InputID?, admission: AdmissionStamp? = nil) {
         noteDispatch()
         enterStep(input)
         defer { leaveStep() }
-        var turn = Turn<M>(core: self, input: caller)
+        var turn = Turn<M>(core: self, input: caller, admission: admission)
         machine.handle(input, &turn)
     }
 

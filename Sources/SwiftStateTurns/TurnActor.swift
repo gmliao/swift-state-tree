@@ -409,9 +409,12 @@ extension TurnActor {
         // A boundary, whatever the outcome: a mail keyed after a parked or refused admission
         // can't replay ahead of it (plan §3.9).
         core.noteDispatch()
+        // #1266: the stamp is read here, before the branch, so every path keeps the value from
+        // the admission: a parked input carries it to its step.
+        let admission = core.machine.admissionStamp(for: input, core.behavior)
         switch core.machine.inputPolicy(for: input) {
         case .control:
-            core.step(input, caller: caller)
+            core.step(input, caller: caller, admission: admission)
         case .normal(let hold, let scope, let token):
             if core.rt.closed {
                 refuse(caller, .closed)
@@ -431,12 +434,12 @@ extension TurnActor {
                     refuse(caller, .queueFull)
                     return
                 }
-                core.rt.park(Parked(input: input, caller: caller, scope: scope, token: token), behind: hold)
+                core.rt.park(Parked(input: input, caller: caller, scope: scope, token: token, admission: admission), behind: hold)
                 core.rt.parkEvents += 1
                 core.onDiagnostic?(.queued(total: core.rt.parkEvents))
                 return
             }
-            core.step(input, caller: caller)
+            core.step(input, caller: caller, admission: admission)
         }
     }
 
@@ -1032,7 +1035,7 @@ extension TurnActor {
                         entryBoundary()
                         refuse(parked.caller, .withdrawn)
                     } else {
-                        core.step(parked.input, caller: parked.caller)
+                        core.step(parked.input, caller: parked.caller, admission: parked.admission)
                         released += 1
                     }
                 }
