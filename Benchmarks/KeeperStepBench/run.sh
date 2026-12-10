@@ -18,12 +18,10 @@ set -euo pipefail
 
 die() { echo "run.sh: FAILED: $*" >&2; exit 1; }
 
-# The action count: a positive decimal integer, with no sign, no leading zero and nothing else. It
-# reaches the bench's argv and the pattern its output line is checked against.
+# The action count passed to the benchmark is a positive decimal integer with no sign or leading zero.
 valid_count() { [[ $1 =~ ^[1-9][0-9]*$ ]]; }
 
-# grep where "no match" (status 1) is an answer, and any other failure (2: an unreadable file, a
-# bad pattern) stops the script. `{ grep ... || true; }` also swallowed the 2.
+# Allow grep status 1 (no match), but stop on any error even inside a pipeline.
 grep_ok() {
   local status=0
   grep "$@" || status=$?
@@ -50,6 +48,7 @@ self_test() {
   for count in "" abc 0 -5 +5 1e5 "1 2" 0123 2.5 "5;true" '$(true)' " 7"; do check "N='$count' is refused" fail valid_count "$count"; done
   check "a bench line matches" ok bench_line_ok plain 200000 "kind=plain actions=200000 checksum=123"
   check "a bench line with another kind is refused" fail bench_line_ok resolved 200000 "kind=plain actions=200000 checksum=123"
+  check "a bench line with an extra count digit is refused" fail bench_line_ok plain 200000 "kind=plain actions=2000000 checksum=123"
   check "a kind with a pattern character matches as text only" fail bench_line_ok "pl.in" 200000 "kind=plain actions=200000 checksum=123"
   check "a count with a pattern character matches as text only" fail bench_line_ok plain "2.0000" "kind=plain actions=200000 checksum=123"
   check "a bench line with an extra field is refused" fail bench_line_ok plain 200000 "kind=plain actions=200000 checksum=123 extra"
@@ -64,6 +63,9 @@ self_test() {
   case $out in *"grep failed (status 2)"*) echo "ok   self-test: grep_ok says what failed";; *) echo "FAIL self-test: grep_ok says what failed: '$out'"; failed=1;; esac
   out=$( ( set -euo pipefail; n=$({ grep_ok -E alpha "$dir/missing"; } | wc -l); echo "reached $n" ) 2>&1 ) || true
   case $out in *reached*) echo "FAIL self-test: a failed grep inside \$(...) didn't stop the script: '$out'"; failed=1;; *) echo "ok   self-test: a failed grep inside \$(...) stops the script";; esac
+  printf '#!/bin/sh\nexit 3\n' > "$dir/grep"
+  chmod +x "$dir/grep"
+  PATH="$dir:$PATH" check "grep_ok stops on status above 2" fail grep_ok
   rm -rf "$dir"
   exit "$failed"
 }
@@ -71,7 +73,7 @@ if [ "${1:-}" = "--self-test" ]; then
   self_test
 fi
 
-N=${1:-200000}
+N=${1-200000}
 valid_count "$N" || die "the action count must be a positive integer, got '$N'"
 OUT=${2:-out-keeper-step-bench}
 CPUS=${CPUS:-10,11}
@@ -81,7 +83,7 @@ META='_swift_getGenericMetadata|swift_getGenericMetadata|GenericCache|MetadataCa
 read -r -a extra <<<"${BUILD_ARGS:-}"
 build=(swift build -c release --product KeeperStepBench -Xswiftc -enforce-exclusivity=checked ${extra[@]+"${extra[@]}"})
 echo "${build[*]}" > "$OUT/build-command.txt"
-"${build[@]}" 2>&1 | grep -E "error:|Build complete" | tail -5
+"${build[@]}" 2>&1 | grep_ok -E "error:|Build complete" | tail -5
 bin="$("${build[@]}" --show-bin-path)/KeeperStepBench"
 [ -x "$bin" ] || { echo "run.sh: no binary at $bin" >&2; exit 1; }
 nm "$bin" | awk '{print $NF}' | swift demangle > "$OUT/symbols.txt"

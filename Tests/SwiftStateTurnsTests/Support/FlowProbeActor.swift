@@ -143,6 +143,7 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
             "flowEndRunsAfterEnd": .flowEndRunsAfterEnd,
             "supersedeAfterCheck": .supersedeAfterCheck, "supersedeEndsInPartOne": .supersedeEndsInPartOne,
             "supersedeSkipsInputTurn": .supersedeSkipsInputTurn,
+            "decidingLeftSet": .decidingLeftSet, "decidingSetAfterDecision": .decidingSetAfterDecision,
         ]
         var mutations: FlowMutations = []
         for name in EnvHelpers.getEnvString(key: "FLOW_PROBE_MUTANT", defaultValue: "").split(separator: ",") {
