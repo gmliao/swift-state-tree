@@ -16,9 +16,10 @@ struct SyncPhaseConsumedEvents: Sendable, Equatable {
 /// A plan's sync-lag classification (#332): written to the lag state by the plan's commit, so a
 /// plan that doesn't commit changes nothing.
 struct SyncLagPlanned: Sendable {
-    /// The core clock's instant the classification decided at; the commit's lag step stamps with
-    /// it, so one sample decides and records (Review on #1236). Nil when nothing was classified.
-    var at: TurnInstant?
+    /// The core clock's instant the plan began at, or its classification decided at; the commit's
+    /// lag step stamps with it, so one sample decides and records (Review on #1236), and the
+    /// commit's part 3 reads no clock (#954 §4.8, Review on #1246).
+    var at = TurnInstant(nanoseconds: 0)
     /// Sessions whose frames this plan withholds because they are pending, newly or still.
     var markPending: [SessionID] = []
     /// Sessions this plan resyncs: true for the lagging one (counted), false for another session

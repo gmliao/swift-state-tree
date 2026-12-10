@@ -4515,7 +4515,7 @@ package actor TransportAdapter: TransportDelegate {
             resyncEligible.insert(sessionID)
         }
         let commit = SyncLagCommit(
-            seq: seq, at: planned.at ?? coreClock.now, received: received, resyncs: planned.resyncs,
+            seq: seq, at: planned.at, received: received, resyncs: planned.resyncs,
             resyncEligible: resyncEligible, trackable: trackable, firstSyncSession: planned.firstSyncSession,
             canTrack: !outboundWriter.isFinished, causedKeyScopeReset: planned.causedKeyScopeReset,
             keyScopeResetBytes: planned.keyScopeResetBytes, markPending: planned.markPending
@@ -4744,6 +4744,9 @@ package actor TransportAdapter: TransportDelegate {
     /// A plan with a digest when its sync output is recorded.
     private func makePlan() -> SyncPhasePlan {
         var plan = SyncPhasePlan()
+        // The lag commit's instant when no classification takes a later one: read here, not in
+        // the commit's part 3.
+        plan.syncLag.at = coreClock.now
         if syncOutputRead != nil {
             plan.digest = SyncOutputDigestInput()
             plan.streamDetail = lagRead("syncStreamDetail") { $0.syncStreamDetail } ?? []
