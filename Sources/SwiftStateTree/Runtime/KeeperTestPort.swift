@@ -80,6 +80,20 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
         core.core.read { $0.flowFrameLent }
     }
 
+    /// #954 5b-2a: settles the core (no request in flight, no follow-up such as a tickless
+    /// drain due), then returns how many callers still wait for their reply. A flow item's
+    /// handoff that no driver answered leaves its caller counted here, read without awaiting
+    /// the caller.
+    func flowCallersWaiting() async -> Int {
+        guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a live keeper runs its flows on its core") }
+        _ = await core.waitForQuiescence([.requests, .followUps])
+        return await Self.callersWaiting(core)
+    }
+
+    private static func callersWaiting(_ core: isolated LiveLandTurns) -> Int {
+        core.core.stats.pendingWaiters
+    }
+
     /// #954 5b-2a: the land's failure as its drain flag holds it (the cause `failLand` set).
     func landFailure() async -> LandFailure? {
         guard let core = keeper.liveTurns else { return nil }

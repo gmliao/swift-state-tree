@@ -128,10 +128,14 @@ private func makeDefinitions(_ log: FlowFrameLog) -> [FlowDefinition<KeeperModel
     }
     // 5b-2a: links whose request's result is taken by the land's input turn (`.inputTurn`),
     // inside `applyInputs`, in that batch's frame.
-    let inTurn: FlowLink<KeeperModel> = .prepare(
-        "in-turn", deadline: nil, runsIn: .inputTurn,
+    // Its request notes that it ran, so a test knows the begin arrived without awaiting the caller.
+    let inTurnNoted: FlowLink<KeeperModel> = .prepare(
+        "in-turn-noted", deadline: nil, runsIn: .inputTurn,
         prepare: { _, _, value in value },
-        run: { ask, _ in ask },
+        run: { ask, _ in
+            log.note("request ran")
+            return ask
+        },
         decision: FlowDecision(
             validate: { _, _, value in .accept(value) },
             apply: { m, frame, value, _ in
@@ -160,14 +164,20 @@ private func makeDefinitions(_ log: FlowFrameLog) -> [FlowDefinition<KeeperModel
         definition("wakes", [work, pause, park, stage, finish], hasCaller: true),
         definition("settles", [failing]),
         definition("commits", [commits]),
-        definition("in-turn", [inTurn], hasCaller: true, repliesThroughHost: true),
+        definition("in-turn", [inTurnNoted], hasCaller: true, repliesThroughHost: true),
         definition("in-turn-settles", [inTurnFails], hasCaller: true, repliesThroughHost: true),
     ]
 }
 
-private func makeKeeper(_ log: FlowFrameLog) -> LandKeeper<KeeperFlowFrameTestState> {
-    LandKeeper(
-        flowTesting: Land("keeper-flow-frame-test", using: KeeperFlowFrameTestState.self) { Rules {} },
+private func makeKeeper(_ log: FlowFrameLog, ticks: Bool = false) -> LandKeeper<KeeperFlowFrameTestState> {
+    let land = ticks
+        ? Land("keeper-flow-frame-test", using: KeeperFlowFrameTestState.self) {
+            Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+            Rules {}
+        }
+        : Land("keeper-flow-frame-test", using: KeeperFlowFrameTestState.self) { Rules {} }
+    return LandKeeper(
+        flowTesting: land,
         initialState: KeeperFlowFrameTestState(),
         flowDefinitions: makeDefinitions(log)
     )
@@ -210,20 +220,26 @@ struct KeeperFlowFrameTests {
 
     // MARK: - 5b-2a: a flow item in the land's input turn (#954 plan §7.5)
 
-    @Test("A flow item's input turn runs in the batch's frame, commits its staging, and its handoff is answered once (16b)")
+    @Test("A flow item's input turn runs in the batch's frame, commits its staging, and the tickless drain answers its handoff (16a, 16b)")
     func inputTurnRunsInTheBatchFrame() async throws {
         let log = FlowFrameLog()
         let keeper = makeKeeper(log)
         // The request's result is appended as a pending item, which the tickless land's input
         // drain applies; the commit's `.done` is handed to the host and answered at the batch end.
-        let reply = try await keeper.testPort.calledFlow(definition: 3, value: 5)
+        let call = Task { try await keeper.testPort.calledFlow(definition: 3, value: 5) }
+        await log.waitFor("request ran")
+        // Settled: the drain ran. A driver that discarded the handoff leaves the caller waiting.
+        let waiting = await keeper.testPort.flowCallersWaiting()
+        #expect(waiting == 0, "the drain's batch didn't answer the flow's caller")
+        #expect(log.all == ["request ran", "input turn, lent true", "staged by the input turn"])
+        #expect(await keeper.testPort.flowFrameLent() == false)
+        guard waiting == 0 else { return }
+        let reply = try await call.value
         guard case .count(let value) = reply else {
             Issue.record("expected the flow's answer, got \(reply)")
             return
         }
         #expect(value == 5)
-        #expect(log.all == ["input turn, lent true", "staged by the input turn"])
-        #expect(await keeper.testPort.flowFrameLent() == false)
     }
 
     @Test("A flow item whose step settles ends the batch, drops its staging, and fails the land with the mailbox's cause (cases 1, 16a)")
@@ -232,9 +248,37 @@ struct KeeperFlowFrameTests {
         let keeper = makeKeeper(log)
         // The settle drops the handoff; the instance waits for the land's end, whose walk
         // answers it: one answer, an error.
-        await #expect(throws: (any Error).self) { _ = try await keeper.testPort.calledFlow(definition: 4, value: 5) }
+        let call = Task { try await keeper.testPort.calledFlow(definition: 4, value: 5) }
+        await log.waitFor("input turn posted the failure")
+        let waiting = await keeper.testPort.flowCallersWaiting()
+        #expect(waiting == 0, "the land's end didn't answer the settled flow's caller")
         #expect(log.all == ["input turn posted the failure"], "the settled step's staging ran")
+        if waiting == 0 { await #expect(throws: (any Error).self) { _ = try await call.value } }
         #expect(await keeper.testPort.landFailure() == mailboxFailure)
         #expect(await keeper.testPort.flowFrameLent() == false)
+    }
+
+    @Test("On a tick land the flow item waits for the tick, whose batch runs it and answers its handoff (16a, the tick driver)")
+    func tickLandRunsTheInputTurnInItsTick() async throws {
+        let log = FlowFrameLog()
+        let keeper = makeKeeper(log, ticks: true)
+        let call = Task { try await keeper.testPort.calledFlow(definition: 3, value: 9) }
+        await log.waitFor("request ran")
+        // Loops are off: no tick ran, so the item still waits (a tick land schedules no drain),
+        // and its caller with it.
+        #expect(await keeper.testPort.flowCallersWaiting() == 1)
+        #expect(log.all == ["request ran"], "the input turn ran before the tick")
+        await keeper.stepTickOnce()
+        // A tick driver that discarded the handoff leaves the caller waiting.
+        let waiting = await keeper.testPort.flowCallersWaiting()
+        #expect(waiting == 0, "the tick's batch didn't answer the flow's caller")
+        guard waiting == 0 else { return }
+        let reply = try await call.value
+        guard case .count(let value) = reply else {
+            Issue.record("expected the flow's answer, got \(reply)")
+            return
+        }
+        #expect(value == 9)
+        #expect(log.all == ["request ran", "input turn, lent true", "staged by the input turn"])
     }
 }
