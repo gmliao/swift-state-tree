@@ -1,50 +1,90 @@
-# commit 7d9ed1a14a6adf82fc0a8fbc0fec593e11147e12 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
-# Development Mac; read-only, on wip/546-b2-3 (B2-D9 written on a merge of #1239's branch), after Review's round 0 on #1246
+# commit a55afc95d0cfdc81bab88412099d9d8ddf333445 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# Development Mac; read-only, on feat/546-b2-3 after Review's round 1 on #1246 (widened to the lag machine, the writer and the outbound logger)
 ## the final check and the part-3 split
-4678:        if let failure = outputGate.failure {
-5172:        if let failure = outputGate.failure {
-5182:        FlowTripwire.committing { commitSyncPhaseAfterCheck(plan, isSyncCycle: isSyncCycle) }
-5192:    private func commitSyncPhaseAfterCheck(_ plan: SyncPhasePlan, isSyncCycle: Bool) {
+4703:        if let failure = outputGate.failure {
+5210:        if let failure = outputGate.failure {
+5222:            FlowTripwire.committing { commitSyncPhaseAfterCheck(plan, isSyncCycle: isSyncCycle) }
+5233:    private func commitSyncPhaseAfterCheck(_ plan: SyncPhasePlan, isSyncCycle: Bool) {
 ## every call form that could run code the framework doesn't own, per function part 3 reaches
-commitSyncPhaseAfterCheck (TransportAdapter.swift:5192): 3 hit(s)
-    TransportAdapter.swift:5254 [continuation resume / waiter] joinWaiters[flip.sessionID]?.resolve(.success(()))
-    TransportAdapter.swift:5276 [injected counters] profilerCounters?.incrementStateUpdates(by: plan.stateUpdateCount)
-    TransportAdapter.swift:5279 [injected counters] profilerCounters?.incrementSyncCycles()
-recordSyncStream (TransportAdapter.swift:4769): 1 hit(s)
-    TransportAdapter.swift:4776 [keeper call] keeper.assumeIsolated { $0.submitSyncStream(drafts, outsideTurn: false) }
-holdEvents (TransportAdapter.swift:5001): 0 hit(s)
-noteEventsDroppedForJoiningSessions (TransportAdapter.swift:4936): 2 hit(s)
-    TransportAdapter.swift:4943 [clock read] let now = ContinuousClock.now
-    TransportAdapter.swift:4947 [logger emit] logger.debug("Targeted events to a joining session were not delivered", metadata: [
-targetedEventsForJoiningSessions (TransportAdapter.swift:4958): 0 hit(s)
+commitSyncPhaseAfterCheck (TransportAdapter.swift:5233): 3 hit(s)
+    TransportAdapter.swift:5295 [continuation resume / waiter] joinWaiters[flip.sessionID]?.resolve(.success(()))
+    TransportAdapter.swift:5317 [injected counters] profilerCounters?.incrementStateUpdates(by: plan.stateUpdateCount)
+    TransportAdapter.swift:5320 [injected counters] profilerCounters?.incrementSyncCycles()
+recordSyncStream (TransportAdapter.swift:4800): 0 hit(s)
+holdEvents (TransportAdapter.swift:5035): 0 hit(s)
+noteEventsDroppedForJoiningSessions (TransportAdapter.swift:4970): 3 hit(s)
+    TransportAdapter.swift:4977 [clock read] let now = ContinuousClock.now
+    TransportAdapter.swift:4980 [logger read (level or emit)] if logger.logLevel <= .debug {
+    TransportAdapter.swift:4981 [logger emit] logger.debug("Targeted events to a joining session were not delivered", metadata: [
+targetedEventsForJoiningSessions (TransportAdapter.swift:4992): 0 hit(s)
 noteSessionJoined (TransportAdapter.swift:737): 2 hit(s)
     TransportAdapter.swift:738 [lifecycle log] guard let log = lifecycleLog else { return }
     TransportAdapter.swift:741 [lifecycle log] log.logSessionJoined(sessionID: sessionID, playerID: playerID, landID: landID, instance: instance)
-startSyncLagTracking (TransportAdapter.swift:4227): 0 hit(s)
-startSyncLagTimerIfNeeded (TransportAdapter.swift:4236): 0 hit(s)
-applySyncLag (TransportAdapter.swift:4496): 3 hit(s)
-    TransportAdapter.swift:4527 [injected counters] let profiled = TransportProfilerCounters.SyncLagWindow(
-    TransportAdapter.swift:4532 [injected counters] if profiled != TransportProfilerCounters.SyncLagWindow() {
-    TransportAdapter.swift:4533 [injected counters] syncLagProfilerCounters?.addSyncLag(profiled)
-enqueueFrames (TransportAdapter+Outbound.swift:37): 0 hit(s)
-writeElement (TransportAdapter+Outbound.swift:60): 4 hit(s)
-    TransportAdapter+Outbound.swift:71 [logger emit] logger.error("Disconnecting sessions after an outbound frame drop (writer ceiling)", metadata: [
-    TransportAdapter+Outbound.swift:82 [logger emit] logger.warning("Transport cannot close sessions: the ended sessions stay connected but get no frames until the
-    TransportAdapter+Outbound.swift:92 [transport member] Task { await transport.closeSession(sessionID) }
-    TransportAdapter+Outbound.swift:92 [Task start] Task { await transport.closeSession(sessionID) }
+startSyncLagTracking (TransportAdapter.swift:4242): 0 hit(s)
+startSyncLagTimerIfNeeded (TransportAdapter.swift:4251): 0 hit(s)
+applySyncLag (TransportAdapter.swift:4517): 3 hit(s)
+    TransportAdapter.swift:4551 [injected counters] let profiled = TransportProfilerCounters.SyncLagWindow(
+    TransportAdapter.swift:4556 [injected counters] if profiled != TransportProfilerCounters.SyncLagWindow() {
+    TransportAdapter.swift:4557 [injected counters] syncLagProfilerCounters?.addSyncLag(profiled)
+enqueueFrames (TransportAdapter+Outbound.swift:37): 3 hit(s)
+    TransportAdapter+Outbound.swift:43 [logger read (level or emit)] let logger = outboundLogger, landID = landIDForOutbound, count = frames.count
+    TransportAdapter+Outbound.swift:45 [logger read (level or emit)] guard logger.logLevel <= .debug else { return }
+    TransportAdapter+Outbound.swift:46 [logger emit] logger.debug("Frames dropped: the land's output is closed", metadata: [
+writeElement (TransportAdapter+Outbound.swift:65): 5 hit(s)
+    TransportAdapter+Outbound.swift:74 [logger read (level or emit)] let logger = outboundLogger, landID = landIDForOutbound, total = outboundCeilingDisconnects
+    TransportAdapter+Outbound.swift:76 [logger emit] logger.error("Disconnecting sessions after an outbound frame drop (writer ceiling)", metadata: [
+    TransportAdapter+Outbound.swift:87 [logger emit] logger.warning("Transport cannot close sessions: the ended sessions stay connected but get no frames until the
+    TransportAdapter+Outbound.swift:97 [transport member] Task { await transport.closeSession(sessionID) }
+    TransportAdapter+Outbound.swift:97 [Task start] Task { await transport.closeSession(sessionID) }
 startInboundDrain (TransportAdapter.swift:591): 1 hit(s)
     TransportAdapter.swift:597 [Task start] let task = Task {
-failInTurnJoin (TransportAdapter.swift:2151): 2 hit(s)
-    TransportAdapter.swift:2163 [logger emit] logger.info("Join failed before it completed", metadata: [
-    TransportAdapter.swift:2168 [continuation resume / waiter] waiter.resolve(.failure(reason))
-discardHeldEvents (TransportAdapter.swift:5051): 0 hit(s)
-discardDeferredInbound (TransportAdapter.swift:5031): 0 hit(s)
-logAfterCommit (TransportAdapter.swift:2140): 0 hit(s)
-## read by hand
-- joinWaiters / waiter resolve: a continuation resumed; the waiter runs on its own task, after the commit's segment.
-- profilerCounters / syncLagProfilerCounters: `TransportProfilerCounters`, the framework's final class over atomics, not a protocol a user implements.
-- keeper.assumeIsolated { submitSyncStream }: framework bookkeeping (the keeper's sync stream), allowed by #954 §4.8's host rule.
-- every logger emission and the lifecycle log run inside a `logAfterCommit` closure, after the commit (TA:4944 at :4941, :741 at :740, :2163 at :2162, Outbound:71 at :70 and :82 at :81).
-- TA:4943's clock read is inside the drop log's deferred closure (moved there by B2-D9).
-- Task starts (Outbound:92 `transport.closeSession`, TA:597 the inbound drain) run on their own tasks, after the segment.
-- No transport member is read in part 3 but `closeSession` from a new task: `supportsCloseSession` is read at init (B2-D9, Review on #1246).
+failInTurnJoin (TransportAdapter.swift:2166): 2 hit(s)
+    TransportAdapter.swift:2178 [logger emit] logger.info("Join failed before it completed", metadata: [
+    TransportAdapter.swift:2183 [continuation resume / waiter] waiter.resolve(.failure(reason))
+discardHeldEvents (TransportAdapter.swift:5085): 0 hit(s)
+discardDeferredInbound (TransportAdapter.swift:5065): 0 hit(s)
+logAfterCommit (TransportAdapter.swift:2155): 0 hit(s)
+closeLaggingSession (TransportAdapter.swift:4569): 3 hit(s)
+    TransportAdapter.swift:4574 [injected counters] syncLagProfilerCounters?.addSyncLag(.init(slowConsumerCloses: 1))
+    TransportAdapter.swift:4577 [injected counters] syncLagProfilerCounters?.addSyncLag(.init(unresponsiveCloses: 1))
+    TransportAdapter.swift:4582 [logger emit] logger.warning("Closing a lagging session", metadata: [
+endAndCloseSession (TransportAdapter.swift:4636): 4 hit(s)
+    TransportAdapter.swift:4640 [lifecycle log] if let log = lifecycleLog {
+    TransportAdapter.swift:4641 [lifecycle log] logAfterCommit { log.logSyncLagCloseDecided(sessionID: sessionID, code: code) }
+    TransportAdapter.swift:4657 [Task start] Task {
+    TransportAdapter.swift:4659 [transport member] await transport.closeSession(sessionID, with: close, generation: generation)
+submitLegacySyncStream (TransportAdapter.swift:4793): 1 hit(s)
+    TransportAdapter.swift:4797 [keeper call] keeper.assumeIsolated { $0.submitSyncStream(drafts, outsideTurn: false) }
+lagQuery (TransportAdapter.swift:4062): 0 hit(s)
+enqueue (OutboundWriter.swift:237): 0 hit(s)
+enqueueLocked (OutboundWriter.swift:248): 2 hit(s)
+    OutboundWriter.swift:266 [clock read] let now = ContinuousClock.now
+    OutboundWriter.swift:274 [logger emit] logger.error("Outbound writer backlog over its ceiling; dropping frames and disconnecting their sessions", met
+enqueueClose (OutboundWriter.swift:299): 0 hit(s)
+handleLag: NOT FOUND
+lagCommit: NOT FOUND
+markJoinAttemptClosed (TransportAdapter.swift:2327): 0 hit(s)
+## the lag machine's clock reads, by case
+    AdapterMachine+Lag.swift:88 [lagStart] lag[sessionID] = SyncLagSession(firstSyncSeq: seq, committedAt: at ?? turn.now)
+    AdapterMachine+Lag.swift:92 [lagAck] lag[sessionID]?.ack(seq, at: turn.now)
+    AdapterMachine+Lag.swift:102 [lagClose] lag[sessionID]?.apply(.close(code), at: at ?? turn.now)
+    AdapterMachine+Lag.swift:112 [lagTick] return .tick(lagTick(at: turn.now, ended: ended))
+## read by hand (round 1)
+- Waiter resolve (TA:5295, :2183): a continuation resumed; its waiter runs on its own task, after the segment.
+- `profilerCounters` / `syncLagProfilerCounters`: `TransportProfilerCounters`, the framework's final class over atomics.
+- Every logger emission and log-level read in part 3's callees sits inside a `logAfterCommit` closure, run after the commit:
+  - TA:4980–4981 at :4976; TA:2178 at :2177; TA:4582 at :4581;
+  - Out:45–46 at :44 (moved there in round 1);
+  - Out:76 at :75 and :87 at :86;
+  - the lifecycle log at TA:741 and :4641.
+  The lines at Out:43 and :74 only copy the logger value.
+- OutboundWriter.swift:274: the writer's ceiling line is built as a closure (`ceilingLine`), which `writeElement` hands to `logAfterCommit` (the writer's `log:` argument).
+- OutboundWriter.swift:266: `ContinuousClock.now`, the writer's ceiling-log rate limit, read under its lock in part 3. It is the system's monotonic clock, not a host's code (unlike a `TurnClock`, which is public), so it stays.
+- TA:4977: the drop log's clock read, inside its deferred closure.
+- The lag machine's `turn.now`:
+  - `.lagStart` and `.lagClose`, reached from part 3, are stamped with the commit's instant (`at:`, round 1), so they read no clock there;
+  - `.lagAck` (`onSyncAck`) and `.lagTick` (the timer's pass) aren't reached from part 3;
+  - the commit's own `.lagCommit` stamps with the plan's instant, sampled before the final check.
+- TA:4797: the standalone initial sync's stream submit (`.legacyCycle`), a keeper step. Part 3 only records its drafts; they are submitted after `committing` returns, in the same segment (round 1).
+- Task starts (Out:97, TA:597, TA:4657) run after the segment, on their own tasks. `transport.closeSession` is called only from those tasks. `supportsCloseSession` is read at init.
+- `handleLag`, `lagCommit`: names the pass looked for that aren't functions; the lag machine's cases are listed by case above.
