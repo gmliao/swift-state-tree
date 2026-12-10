@@ -1,5 +1,5 @@
-# commit a53aca89d2b9d04101f055a5ed05c142c61875a4 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
-# Development Mac; swiftc -O -parse-as-library P-E3-split-seam.swift: built with no diagnostics; 2,000,000 calls per arm
-E3 round 1 ns/call: base await split 52.32 single 36.89; refined await split 27.70 single 27.72; assumeIsolated split 107.47 single 107.25
-E3 round 2 ns/call: base await split 37.18 single 36.50; refined await split 27.68 single 27.81; assumeIsolated split 99.55 single 99.87
-E3 round 3 ns/call: base await split 36.03 single 35.36; refined await split 26.66 single 29.50; assumeIsolated split 101.44 single 101.20
+# commit 0cb3ec1e4843de505f952860c6cc9a8e2e69e09f · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# Mac mini, idle; swiftc -swift-version 6 -O -parse-as-library P-E3-split-seam.swift: built with no diagnostics; 2,000,000 calls per arm
+E3 round 1 ns/call: base await split 23.43 single 22.52; refined await split 14.36 single 14.55; assumeIsolated split 74.39 single 71.79
+E3 round 2 ns/call: base await split 22.65 single 24.67; refined await split 16.35 single 14.45; assumeIsolated split 77.02 single 69.90
+E3 round 3 ns/call: base await split 22.67 single 22.38; refined await split 14.23 single 14.41; assumeIsolated split 71.52 single 70.48
