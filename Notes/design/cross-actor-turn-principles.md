@@ -37,7 +37,7 @@ A result that crosses an `await` or a machine boundary carries the generation of
 - Compare **before** the guarded write. A check after the write can suppress a follow-up, but it can't undo the write.
 - Tell "current at n" from "retired through n". A mark that only says "the highest seen" accepts a result at the very issue it was told was retired, or refuses a valid rebind to the current one.
 - Act by generation, never by key alone. A cleanup keyed by session or player removes a newer entry that a retry inserted (`leaveEntry(player, generation)`).
-- Compare in the act's own segment. Between an `await` and the act that follows a call, the actor can run other work, so a check placed before `await operation()` doesn't guard what the callee does: in this package a nonisolated async closure leaves the actor before its body runs, and its call back into the actor is a second hop. The fence belongs in the synchronous step that acts: read the token in the segment that enqueues the work, pass it in, and compare it in the callee's first synchronous segment, before its first act (or make the act a fenced act, #1266). That is correct however nonisolated async functions run. Whether the hop happens at all (`NonisolatedNonsendingByDefault`, #1056) is a separate performance question, not relied on for correctness.
+- Compare in the act's own segment. A design must not depend on which executor a nonisolated async function runs on: a compare and the write it guards sit in one synchronous segment, a turn handler or a fenced act (#1266), which is correct whichever way such a function runs. A compare one call early isn't enough: between an `await` and the act that follows a call, the actor can run other work. In this package a nonisolated async closure leaves the actor before its body runs, and its call back into the actor is a second hop, so a check placed before `await operation()` doesn't guard what the callee does. Read the token in the segment that enqueues the work, pass it in, and compare it in the callee's first synchronous segment, before its first act.
 
 **Why.** #1249's round 2: a late compensating leave keyed by session would remove a retried join's new entry. In round 3, `registerSession` wrote `playerSessions` before it returned the generation, so dropping a stale answer couldn't undo the map write. Also in round 3, a single high mark let a bind held at issue 7 pass after 7's retirement (`7 < 7`). #1262's round 1 put the membership epoch's check in the segment that resumed with a join start's lane grant. The body was `await operation()`, a nonisolated closure, so a teardown during its hop onto the adapter still started a keeper join. Round 2 moved the check into `startJoinQueued`'s first segment, with the epoch read when the start was enqueued (`teardownInTheHopToTheStartStartsNothing`).
 
@@ -85,18 +85,19 @@ A flow names the point after which it has succeeded and can't be undone, and the
 
 **Enforced by.** Review. A case holds the flow between its success point and the guarded write, and checks that a failure there is reported with no write.
 
-## 8. A failure is visible at every entry, and the first cause wins
+## 8. A failure stops every exit and every commit, and the first cause wins
 
-Once a machine has failed, no host code runs in a later step: no link, no exit body, no `onDrain`. The engine sees the host's failure where it decides, at the start of every entry, not only at the end's walk. When two failures race, the first one the land recorded is its cause, and a later post doesn't replace it.
+Once the host has failed, no exit body runs and no step commits. The engine reads the host's check before an exit body (`onDrain`, `onSuperseded`, `onCancelled`, `onFailure`) and before each commit decision, and records what it finds. When two failures race, the first one recorded is the land's cause, and a later post doesn't replace it.
 
-- Read the host's check at the start of every engine entry, before the entry decides anything: a begin, a resume, a timer, a result, an input turn, an abandonment, a wait's end, a release, an end, and the end's walk.
+- Link bodies may still run on a failed host until the step's final check. Under rule 1 they are turn-pure: they write the model and stage outputs, and make no port call (`callOut` traps while the frame is lent). The check then settles the step and drops what they staged, and a failed land publishes no model state. Exit bodies are different: they decide the caller's answer and its cause.
+- Read the record again after any part of a step that can record a failure, such as the supersede walk, whose exits read the host's check. A snapshot taken before that part lets a host whose check reads nil again commit the step.
 - Read set-once sources in the order they are set. The drain flag holds the cause the land failed with, so it comes before a mailbox that a transport may still post to.
 
-**Why.** #1263's round 0: `endCore` ended through `flowEndAll`, whose walk gave each parked flow its `.drain` exit and so ran its `onDrain`, on a keeper that had failed outside any flow entry. The engine records a failure only from its own final check at a step's end, so it had recorded nothing. That check also read the mailbox before the drain flag, so a later post could replace the land's cause in a caller's reply. Round 1 read the host's check before the walk, and the drain flag first. A flow result that arrived during the failed keeper's teardown still ran `onDrain`, because every other entry keyed fail-stop on the engine's own record.
+**Why.** #1263's round 0: `endCore` ended through `flowEndAll`, whose walk gave each parked flow its `.drain` exit and so ran its `onDrain`, on a keeper that had failed outside any flow entry. The engine records a failure only from its own final check at a step's end, so it had recorded nothing. That check also read the mailbox before the drain flag, so a later post could replace the land's cause in a caller's reply. Round 1 read the host's check before the walk, and a flow result that arrived during the failed keeper's teardown still ran `onDrain`. Round 2 put the read at the exit, for every host. A read at every entry would have broken the engine's contract that an entry on a failed host runs its links and the final check settles them (#1089). The supersede walk's exits could then record a failure that `finishStep`'s earlier snapshot missed.
 
 **Prior art.** Fail-stop processors (Schlichting and Schneider, 1983): a failed processor halts before any further state change, and every other part can detect its failure. First error wins: Go's `errgroup.Group` keeps the first non-nil error.
 
-**Enforced by.** The engine's `failStop` rule cases (`FlowEngineRuleTests`) and their mutants (`FlowProbeActor`); with #1263, the end's walk reads the host's check first. A case per entry kind is a review check: fail the host outside an entry, hold its teardown, drive the entry, and expect no host body to run.
+**Enforced by.** The engine's `failStop` rule cases (`FlowEngineRuleTests`) and their mutants (`FlowProbeActor`); with #1263, the exit's read of the host's check (`resultDuringFailedTeardownSkipsOnDrain`). A case per exit kind, and one per host whose check recovers, is a review check.
 
 ## The ownership table
 
@@ -128,6 +129,6 @@ The "main's behavior" column comes from #1248's rounds 6–8: a behavior the pla
 | 5 | `FlowTable.lostWaits` | the drain epilogue's debug trap (B3-1) |
 | 6 | — | a harness counter for effect applications per entry generation |
 | 7 | — | — |
-| 8 | `FlowEngineRuleTests`' `failStop` cases and their mutants (`FlowProbeActor`); with #1263, the end walk's read of the host's check | a table-driven rule case: fail the host outside an entry, then drive each entry kind and count host bodies run |
+| 8 | `FlowEngineRuleTests`' `failStop` cases and their mutants (`FlowProbeActor`); with #1263, the exit's read of the host's check | a table-driven rule case: fail the host outside a check, then drive each exit kind, with a host whose check recovers, and count exit bodies run and steps committed |
 
 The rest is the ownership table's review.
