@@ -438,6 +438,11 @@ package struct FlowDefinition<M: FlowHost>: Sendable {
     /// What the flow's links acquire (`acquires:`), as declared. The engine releases what an
     /// instance's record acquired; it doesn't read this list.
     package let acquires: [String]
+    /// The commit's terminal exits hand their reply to the host instead of sending it (plan §7.5,
+    /// rev 0.5.17): the entry returns it (`FlowEntryResult.handoffs`), and the host answers it in
+    /// the same step, after its drain. Accepted only when no link follows the commit point
+    /// (`buildRefusal`).
+    package let repliesThroughHost: Bool
     package let kind: FlowKind
     /// A flow checks the cancel first; a handler routes a failure first.
     package var resultOrder: FlowResultOrder { kind == .handler ? .failureFirst : .cancelFirst }
@@ -454,6 +459,7 @@ package struct FlowDefinition<M: FlowHost>: Sendable {
         refusesDuringDrain: Bool? = nil,
         commitLink: Int? = nil,
         acquires: [String] = [],
+        repliesThroughHost: Bool = false,
         kind: FlowKind = .flow,
         onDrain: @escaping @Sendable (M, Int) -> FlowExit<any FlowValue>,
         onSuperseded: @escaping @Sendable (M, Int) -> FlowExit<any FlowValue>,
@@ -467,12 +473,36 @@ package struct FlowDefinition<M: FlowHost>: Sendable {
         self.refusesDuringDrain = refusesDuringDrain
         self.commitLink = commitLink
         self.acquires = acquires
+        self.repliesThroughHost = repliesThroughHost
         self.kind = kind
         self.onDrain = onDrain
         self.onSuperseded = onSuperseded
         self.onCancelled = onCancelled
         self.onFailure = onFailure
     }
+}
+
+extension FlowDefinition {
+    /// Why this definition can't be built, or nil (plan §7.5, rev 0.5.17): a definition that
+    /// replies through its host may have no link after its commit point, since a later link could
+    /// reach `.done` in a step that no host drain follows.
+    package var buildRefusal: String? {
+        // TODO(#954 F): red-first stub; the check lands with the frame PR's engine half.
+        nil
+    }
+}
+
+/// A reply the commit hands to its host instead of sending it (`repliesThroughHost`, plan §7.5,
+/// rev 0.5.17). Step-local: the entry returns it, and nothing stores it.
+package struct FlowHandoff: Sendable {
+    package let caller: InputID
+    package let reply: FlowExit<any FlowValue>
+}
+
+/// What a frame-taking entry returns to its host: the replies its commit handed over.
+package struct FlowEntryResult: Sendable {
+    package var handoffs: [FlowHandoff] = []
+    package init() {}
 }
 
 /// The engine's rules (plan §4.9), one switch each, for the mutation runs. Off: plan rev 0.3.3's
@@ -1103,7 +1133,8 @@ extension FlowHost {
     /// Begins `definition` for `caller` (nil: a trigger) with `value`, in the host's step. The erased
     /// entry: a typed flow is begun through its `FlowStart`. A value of another type than the
     /// definition's `call` ends the instance here with `FlowError.mismatch`.
-    package mutating func flowBegin(_ definition: Int, caller: InputID?, value: any FlowValue, _ frame: inout Frame, _ turn: inout Turn<Self>) {
+    @discardableResult
+    package mutating func flowBegin(_ definition: Int, caller: InputID?, value: any FlowValue, _ frame: inout Frame, _ turn: inout Turn<Self>) -> FlowEntryResult {
         flows.stepSettled = false
         var staging = FlowStaging<Self>()
         flows.nextInstance += 1
@@ -1113,14 +1144,14 @@ extension FlowHost {
         if halted(resume: false) {
             exit(record, id, landFailedExit, &staging, &turn)
             finishStep(&staging, &turn)
-            return
+            return FlowEntryResult()
         }
         // An ended core (a control input steps after `endAll`): no link runs, so no user code
         // sees the ended land and no model write is made; the framework answers `landClosed`.
         if turn.core.rt.ended, !mutant(.beginRunsAfterEnd) {
             exit(record, id, .framework(FlowError.landClosed), &staging, &turn)
             finishStep(&staging, &turn)
-            return
+            return FlowEntryResult()
         }
         // The value is the host's, paired with the definition by an index: checked before any
         // link reads it.
@@ -1135,7 +1166,7 @@ extension FlowHost {
             flows.mismatches += 1
             exit(record, id, .framework(wrong), &staging, &turn)
             finishStep(&staging, &turn)
-            return
+            return FlowEntryResult()
         }
         // Link 0 makes the flow's first effect, so it is a seam: the drain, then the caller's
         // cancel, in §4.2's order, after a halted or ended land (above). The drain is read for a
@@ -1144,13 +1175,13 @@ extension FlowHost {
         if declared.refusesDuringDrain ?? (caller == nil), flowIsDraining(turn.behavior), !mutant(.beginIgnoresDrain) {
             exit(record, id, .drain, &staging, &turn)
             finishStep(&staging, &turn)
-            return
+            return FlowEntryResult()
         }
         // A caller cancelled before its flow begins reaches no link (§4.2 check 4, #1181).
         if callerCancelled(record, &turn), !mutant(.beginIgnoresCancel) {
             exit(record, id, .cancelled, &staging, &turn)
             finishStep(&staging, &turn)
-            return
+            return FlowEntryResult()
         }
         if !rule(.stageUntilCommit) {
             // Rev 0.3.3: the key starts now, so part 1 can file at once.
@@ -1159,6 +1190,8 @@ extension FlowHost {
         }
         advance(&record, id, &frame, &staging, &turn)
         finishStep(&staging, &turn)
+        // TODO(#954 F): red-first stub; the commit's handoffs are returned with the engine half.
+        return FlowEntryResult()
     }
 
     /// The host's release of barrier keys: each released flow wait's instance resumes in a later

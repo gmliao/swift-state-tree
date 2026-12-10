@@ -20,7 +20,9 @@ struct FramedCall: Sendable {
 @TurnMachine
 struct FramedFlowMachine: FlowHost {
     enum Input: Sendable {
-        /// Begins flow 0 (a validate link) or flow 1 (a prepare link) with `value`.
+        /// Begins flow 0 (a validate link), flow 1 (a prepare link), flow 2 (a resolve link then
+        /// a commit link), flow 3 (flow 2 replying through the host) or flow 4 (flow 3 with a
+        /// link after its commit point) with `value`.
         case begin(Int, value: Int)
         case result(FlowSeam, Int)
         /// The final check fails from now on: the next step settles.
@@ -42,11 +44,26 @@ struct FramedFlowMachine: FlowHost {
     var checksFail: Bool = false
     /// The entries whose step settled, as the host read them (`flows.stepSettled`).
     var settledEntries: [String] = []
+    /// The replies the engine handed to the host (`repliesThroughHost`), in order, as the host
+    /// answered them: a value, or -1 for a refusal.
+    var handedOff: [Int] = []
 
     mutating func handle(_ input: Input, _ turn: inout Turn<Self>) {
         switch input {
         case .begin(let definition, let value):
-            inFrame("begin") { m, frame in m.flowBegin(definition, caller: turn.input, value: value, &frame, &turn) }
+            var result = FlowEntryResult()
+            inFrame("begin") { m, frame in result = m.flowBegin(definition, caller: turn.input, value: value, &frame, &turn) }
+            // The host's drain (plan §7.5): it answers each handoff in the entry's own step.
+            for handoff in result.handoffs {
+                switch handoff.reply {
+                case .done(let value):
+                    handedOff.append(value as! Int)
+                    turn.reply(to: handoff.caller, .success(value as! Int))
+                case .refused(let error), .failed(let error):
+                    handedOff.append(-1)
+                    turn.reply(to: handoff.caller, .failure(error))
+                }
+            }
         case .result(let seam, let value):
             inFrame("result") { m, frame in m.flowResult(seam, .success(value), &frame, &turn) }
         case .failChecks:
@@ -97,13 +114,41 @@ struct FramedFlowMachine: FlowHost {
                 }
             )
         )
-        return [decide, work].map { link in
-            FlowDefinition(name: "framed", links: [link], commitLink: 0,
+        // Plan §7.5 rev 0.5.18: a resolve link writes before the commit link decides, in one entry.
+        let resolve: FlowLink<Self> = .validate(
+            "resolve", supersedes: nil, acquires: nil,
+            decision: FlowDecision(
+                validate: { _, _, value in .accept(value) },
+                apply: { _, frame, value, _ in
+                    frame.log.append("resolved \(value as! Int)")
+                    return value
+                }
+            )
+        )
+        let commit: FlowLink<Self> = .validate(
+            "commit", supersedes: nil, acquires: nil,
+            decision: FlowDecision(
+                validate: { _, _, value in (value as! Int) < 0 ? .refuse(ProbeRefusal.superseded) : .accept(value) },
+                apply: { _, frame, value, _ in
+                    frame.log.append("committed \(value as! Int)")
+                    return value
+                }
+            )
+        )
+        func definition(_ links: [FlowLink<Self>], commitLink: Int = 0, repliesThroughHost: Bool = false) -> FlowDefinition<Self> {
+            FlowDefinition(name: "framed", links: links, commitLink: commitLink, repliesThroughHost: repliesThroughHost,
                 onDrain: { _, _ in .refused(ProbeRefusal.landShuttingDown) },
                 onSuperseded: { _, _ in .refused(ProbeRefusal.superseded) },
                 onCancelled: { _, _ in .failed(CancellationError()) },
                 onFailure: { _, _, error in .failed(error) })
         }
+        return [
+            definition([decide]),
+            definition([work]),
+            definition([resolve, commit], commitLink: 1),
+            definition([resolve, commit], commitLink: 1, repliesThroughHost: true),
+            definition([resolve, commit, decide], commitLink: 1, repliesThroughHost: true),
+        ]
     }
 
     static func flowKey(_ instance: FlowInstanceID) -> Key { .flow(instance) }

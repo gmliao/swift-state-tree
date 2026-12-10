@@ -21,5 +21,6 @@ actor FramedFlowActor: TurnActor {
     func flush(_: consuming [Never]) {}
     var frame: FramedFrame { core.read { $0.hostFrame } }
     var settledEntries: [String] { core.read { $0.settledEntries } }
+    var handedOff: [Int] { core.read { $0.handedOff } }
     var stepSettled: Bool { core.read { $0.flows.stepSettled } }
 }

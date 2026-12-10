@@ -52,4 +52,51 @@ struct FlowHostFrameTests {
         #expect(await actor.stepSettled == false)
         await actor.send(.end)
     }
+
+    // MARK: - The frame pull request's red-first cases (plan §7.5, rev 0.5.17–0.5.18)
+
+    @Test("a resolve link that parks nothing runs the commit link in the same entry")
+    func resolveLinkRunsTheCommitLinkInOneEntry() async throws {
+        let actor = FramedFlowActor()
+        #expect(try await actor.sendAndWait(.begin(2, value: 5), cancellation: .ignoresCancel) == 5)
+        #expect(await actor.frame.log == ["resolved 5", "committed 5"])
+        await actor.send(.end)
+    }
+
+    @Test("a refusal at the commit link keeps the resolve link's apply (an exit, not a settle)")
+    func commitRefusalKeepsTheResolveLinksApply() async throws {
+        let actor = FramedFlowActor()
+        await #expect(throws: ProbeRefusal.self) {
+            try await actor.sendAndWait(.begin(2, value: -1), cancellation: .ignoresCancel)
+        }
+        #expect(await actor.frame.log == ["resolved -1"])
+        #expect(await actor.settledEntries.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("a definition that replies through its host hands its reply to the entry's caller")
+    func repliesThroughHostHandsTheReplyOver() async throws {
+        let actor = FramedFlowActor()
+        #expect(try await actor.sendAndWait(.begin(3, value: 6), cancellation: .ignoresCancel) == 6)
+        // The host answered it from the entry's result, not the engine's `flowReply`.
+        #expect(await actor.handedOff == [6])
+        await actor.send(.end)
+    }
+
+    @Test("a refusal of a definition that replies through its host is handed over too")
+    func repliesThroughHostHandsTheRefusalOver() async throws {
+        let actor = FramedFlowActor()
+        await #expect(throws: ProbeRefusal.self) {
+            try await actor.sendAndWait(.begin(3, value: -1), cancellation: .ignoresCancel)
+        }
+        #expect(await actor.handedOff == [-1])
+        await actor.send(.end)
+    }
+
+    @Test("a definition that replies through its host is refused at build if a link follows its commit")
+    func repliesThroughHostRefusesALinkAfterTheCommit() {
+        let definitions = FramedFlowMachine.makeDefinitions()
+        #expect(definitions[3].buildRefusal == nil)
+        #expect(definitions[4].buildRefusal != nil)
+    }
 }
