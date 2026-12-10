@@ -8,7 +8,12 @@
 # module maps itself, on macOS and Linux alike.
 # Two sets: the snippets in scripts/must-not-compile/ build against SwiftStateTree (Swift 5 mode),
 # and those in scripts/must-not-compile/turns/ against SwiftStateTurns (Swift 6 mode, with their
-# own Prelude.swift). An error inside a macro's expansion (`macro expansion @PlainData:…`, no
+# own Prelude.swift). A third set, scripts/must-not-compile/flows/, checks the flow engine's
+# `package` API (a worker's act, D64): a package that depends on this one by path can't see
+# `package` declarations, so its snippets are compiled with swiftc against the modules the
+# library build left, under this repository's package name, with SIL diagnostics on
+# (`-emit-sil -wmo`: the region-isolation checks are a SIL pass, which `-typecheck` skips).
+# An error inside a macro's expansion (`macro expansion @PlainData:…`, no
 # file path) counts as the snippet's: a snippet's target builds only it and its prelude, and no
 # prelude uses a macro. The package and its build live under
 # .build/must-not-compile/ (the first run builds the library there; later runs are incremental).
@@ -20,6 +25,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 snippets_dir="$root/scripts/must-not-compile"
 turns_dir="$snippets_dir/turns"
+flows_dir="$snippets_dir/flows"
 work="$root/.build/must-not-compile"
 package="$work/package"
 scratch="$work/build"
@@ -110,15 +116,13 @@ if [[ $status -ne 0 ]]; then
     exit 1
 fi
 
+# The products directory of the snippets' build, where the libraries' modules are.
+build_products() { swift build --package-path "$package" --scratch-path "$scratch" --show-bin-path; }
+
 failures=0
-for snippet in "${snippets[@]}"; do
-    name="$(basename "$snippet")"
-    target="$(target_name "$snippet")"
-    header="$(head -n 1 "$snippet")"
-    set +e
-    output="$(swift build --package-path "$package" --scratch-path "$scratch" --target "$target" 2>&1)"
-    status=$?
-    set -e
+# Judges one snippet's build: its file name, the build's exit status and its output.
+judge() {
+    local name="$1" header="$2" status="$3" output="$4" errors expected
     errors="$(grep -F -- "error:" <<<"$output" || true)"
     case "$header" in
         "// expect: compiles")
@@ -153,7 +157,51 @@ for snippet in "${snippets[@]}"; do
             failures=$((failures + 1))
             ;;
     esac
+}
+
+for snippet in "${snippets[@]}"; do
+    target="$(target_name "$snippet")"
+    set +e
+    output="$(swift build --package-path "$package" --scratch-path "$scratch" --target "$target" 2>&1)"
+    status=$?
+    set -e
+    judge "$(basename "$snippet")" "$(head -n 1 "$snippet")" "$status" "$output"
 done
+
+# The flows set: swiftc against the library build's modules, as this repository's package (its
+# identity, as SwiftPM spells a package name: every character outside [A-Za-z0-9_] becomes `_`).
+flow_snippets=()
+for snippet in "$flows_dir"/*.swift; do
+    [[ "$(basename "$snippet")" == Prelude.swift ]] && continue
+    flow_snippets+=("$snippet")
+done
+package_name="$(tr -c 'A-Za-z0-9_\n' '_' <<<"$identity")"
+# The build's products directory, and any directory under it that holds the turn library's module
+# (a build system that keeps modules apart in a subdirectory).
+products="$(build_products)"
+module_dirs=()
+while IFS= read -r module; do
+    module_dirs+=(-I "$(dirname "$module")")
+done < <(find "$products" -maxdepth 2 -name SwiftStateTurns.swiftmodule 2>/dev/null | sort -u)
+if [[ ${#module_dirs[@]} -eq 0 ]]; then
+    echo "must-not-compile: the library build left no SwiftStateTurns.swiftmodule in $products"
+    exit 1
+fi
+# The toolchain on PATH, the one `swift build` above used (not `xcrun`, which may pick another).
+swiftc_command=(swiftc)
+for snippet in "${flow_snippets[@]}"; do
+    # As in the other sets, a snippet that must compile must compile without a warning.
+    strict=()
+    if [[ "$(head -n 1 "$snippet")" == "// expect: compiles" ]]; then strict=(-warnings-as-errors); fi
+    set +e
+    output="$("${swiftc_command[@]}" -swift-version 6 -emit-sil -wmo -module-name FlowSnippet "${strict[@]+"${strict[@]}"}" \
+        -package-name "$package_name" "${module_dirs[@]}" "$flows_dir/Prelude.swift" "$snippet" -o /dev/null 2>&1)"
+    status=$?
+    set -e
+    output="$(LC_ALL=C sed -E $'s/\x1b\\[[0-9;]*m//g' <<<"$output")"
+    judge "$(basename "$snippet")" "$(head -n 1 "$snippet")" "$status" "$output"
+done
+snippets+=("${flow_snippets[@]}")
 
 if [[ $failures -ne 0 ]]; then
     echo "check-must-not-compile: $failures of ${#snippets[@]} snippets failed"

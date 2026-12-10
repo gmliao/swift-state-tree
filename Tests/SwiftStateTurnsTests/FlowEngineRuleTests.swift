@@ -2116,6 +2116,267 @@ extension FlowEngineRuleTests {
         await actor.send(.end)
     }
 
+    @Test("B2's act with a value: a current act gets the host's access, runs on its actor and answers its body's value, a nil included")
+    func aCurrentActAnswersItsValue() async throws {
+        let kept = ProbeKeptWorker()
+        let actor = FlowProbeActor([definition([keepingJoin(kept)])])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at g7"))
+        let worker = try #require(kept.worker)
+        #expect(await worker.act { access in access.isOn(actor) } == true, "the body's access isn't the host's")
+        #expect(await worker.act { access in access.committed } == [], "the access didn't read the host's model")
+        #expect(await worker.act { access in Mirror(reflecting: copy access).children.isEmpty } == true,
+                "the access's mirror hands out its stored actor")
+        let none: Int?? = await worker.act { _ in Int?.none }
+        #expect(none == .some(nil), "a body's nil read as a refusal")
+        #expect(await actor.staleActsRefused == 0)
+        actor.fixture.open("g7")
+        #expect(await answer(task) == "success 7")
+        await actor.send(.end)
+    }
+
+    @Test("B2's act with a value: a refused act answers nil, and its body doesn't run")
+    func aRefusedActAnswersNil() async throws {
+        let kept = ProbeKeptWorker()
+        let actor = FlowProbeActor([definition([keepingJoin(kept)])])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at g7"))
+        actor.fixture.open("g7")
+        #expect(await answer(task) == "success 7")
+        let worker = try #require(kept.worker)
+        let fixture = actor.fixture
+        #expect(await worker.act { _ in fixture.open("kept body"); return 1 } == nil)
+        #expect(!fixture.isOpen("kept body"), "a closed request's kept worker acted")
+        #expect(await actor.staleActsRefused == 1)
+        await actor.send(.end)
+    }
+
+    #if DEBUG
+    @Test("B2's act with a value, behind a hold: the fence is read after the hold, so a close during it answers nil")
+    func aHeldActReadsTheFenceAfterTheHold() async throws {
+        let kept = ProbeKeptWorker()
+        let actor = FlowProbeActor([definition([keepingJoin(kept)])])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at g7"))
+        let worker = try #require(kept.worker)
+        let fixture = actor.fixture
+        let value = await worker.act(before: {
+            fixture.open("g7")
+            _ = await answer(task)
+        }) { _ in fixture.open("kept body"); return 1 }
+        #expect(value == nil)
+        #expect(!fixture.isOpen("kept body"), "the act ran after its request closed during the hold")
+        #expect(await answer(task) == "success 7")
+        await actor.send(.end)
+    }
+
+    @Test("B2's act with a value, behind a hold that leaves the request current: the body runs after the hold and its value comes back")
+    func aHeldCurrentActAnswersItsValue() async throws {
+        let kept = ProbeKeptWorker()
+        let actor = FlowProbeActor([definition([keepingJoin(kept)])])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("at g7"))
+        let worker = try #require(kept.worker)
+        let fixture = actor.fixture
+        let value = await worker.act(before: { fixture.open("held") }) { _ -> Int in
+            #expect(fixture.isOpen("held"), "the body ran before the hold")
+            fixture.open("kept body")
+            return 42
+        }
+        #expect(value == 42)
+        #expect(fixture.isOpen("kept body"))
+        #expect(await actor.staleActsRefused == 0)
+        fixture.open("g7")
+        #expect(await answer(task) == "success 7")
+        await actor.send(.end)
+    }
+    #endif
+
+    /// A flow named `name`, for `flowEnd(where:)`.
+    private func named(_ name: String, _ links: [FlowLink<FlowProbeMachine>]) -> FlowDefinition<FlowProbeMachine> {
+        let e = ProbeExits()
+        return FlowDefinition(name: name, links: links, commitLink: links.count - 1, kind: .flow,
+                              onDrain: e.onDrain, onSuperseded: e.onSuperseded, onCancelled: e.onCancelled, onFailure: e.onFailure)
+    }
+
+    /// Two one-link flows named apart, for `flowEnd(where:)`.
+    private func namedFlows() -> [FlowDefinition<FlowProbeMachine>] {
+        [named("first", [join()]), named("second", [join()])]
+    }
+
+    /// Ends every instance of the flow named "first".
+    private func endFirst(_ actor: FlowProbeActor) async {
+        await actor.send(.hostStep { model, turn in model.flowEnd(where: { _, name in name == "first" }, &turn) })
+    }
+
+    @Test("B2's flowEnd(where:): the picked flow's instance takes the drain's exit, the other runs on, and the core stays live")
+    func flowEndEndsOnlyThePickedFlow() async throws {
+        let actor = FlowProbeActor(namedFlows())
+        let first = call(actor, 1, definition: 0)
+        try #require(await actor.fixture.reach("at g1"))
+        let second = call(actor, 2, definition: 1)
+        try #require(await actor.fixture.reach("at g2"))
+        await endFirst(actor)
+        #expect(await answer(first) == "landShuttingDown")
+        #expect(await instance(of: 1, actor) == nil, "the picked instance is still on record")
+        #expect(await instance(of: 2, actor) != nil, "the other flow's instance ended too")
+        actor.fixture.open("g1")
+        actor.fixture.open("g2")
+        #expect(await answer(second) == "success 2")
+        let later = call(actor, 3, definition: 0)
+        try #require(await actor.fixture.reach("at g3"))
+        actor.fixture.open("g3")
+        #expect(await answer(later) == "success 3", "a begin after flowEnd(where:) didn't run: the core ended")
+        #expect(await actor.committed == [2, 3])
+        await actor.send(.end)
+    }
+
+    @Test("B2's flowEnd(where:): a picked instance parked on a gate's wait has its wait taken; a later release finds no waiter")
+    func flowEndTakesAParkedWait() async throws {
+        let actor = FlowProbeActor([named("first", [intake(), takeover(), join()]), named("second", [join()])])
+        let first = call(actor, 1, definition: 0)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        #expect(await actor.barrierWaiters == 1)
+        await endFirst(actor)
+        #expect(await answer(first) == "landShuttingDown")
+        await actor.send(.noop)
+        #expect(await actor.barrierWaiters == 0, "the picked instance's own wait is still registered")
+        // Taken in flowEnd's step: no wait-ended hook steps for it afterwards.
+        #expect(await actor.flows.waitEndedForAFlow == 0, "the picked instance's wait ended outside flowEnd's take")
+        #expect(await actor.flows.strayFlowWaits == 0, "the reply ended the picked instance's wait after its record was gone")
+        #expect(!actor.fixture.isOpen("wait ended #1"), "a wait-ended hook stepped for the picked instance")
+        #expect(await actor.flows.isEmpty)
+        let second = call(actor, 2, definition: 1)
+        try #require(await actor.fixture.reach("at g2"))
+        actor.fixture.open("g2")
+        #expect(await answer(second) == "success 2")
+        #expect(await actor.committed == [2])
+        await actor.send(.end)
+    }
+
+    @Test("B2's flowEnd(where:): a picked instance waiting on its timer ends; the timer's instant runs no link")
+    func flowEndDropsATimer() async throws {
+        let actor = FlowProbeActor([named("first", [intake(), .after("pause", delay: .seconds(5)), join()])])
+        let first = call(actor, 1)
+        try #require(await actor.fixture.reach("sleeping deadline 5 #1"))
+        await endFirst(actor)
+        #expect(await answer(first) == "landShuttingDown")
+        actor.clock.advance(to: 5)
+        await actor.send(.tick)
+        #expect(await actor.flows.isEmpty)
+        #expect(await actor.committed == [])
+        #expect(!actor.fixture.isOpen("at g1"), "the timer's link ran after flowEnd")
+        await actor.send(.end)
+    }
+
+    @Test("B2's flowEnd(where:): a picked instance's worker, kept with its request in flight, is refused its act")
+    func flowEndRefusesTheWorkersAct() async throws {
+        let kept = ProbeKeptWorker()
+        let f = Fixture()
+        // The worker ignores its cancel and returns only on "release worker", so the
+        // retirement is seen while its result is still out.
+        let link: FlowLink<FlowProbeMachine> = .prepare(
+            "join", deadline: nil, runsIn: .completion,
+            prepare: { _, value in ProbeRequest(gate: "g\(value)", value: int(value)) },
+            run: { _, worker in
+                kept.keep(worker)
+                f.open("at g1")
+                await f.wait("release worker")
+                return 1
+            },
+            decision: FlowDecision(validate: { _, value in .accept(value) },
+                                   apply: { model, value, _ in model.committed.append(int(value)); return value }))
+        let actor = FlowProbeActor([named("first", [link])], fixture: f)
+        defer { f.open("release worker") }
+        let first = call(actor, 1)
+        try #require(await f.reach("at g1"))
+        let worker = try #require(kept.worker)
+        let request = try #require(await actor.flows.inFlight.keys.first)
+        await endFirst(actor)
+        #expect(await answer(first) == "landShuttingDown")
+        // Retired in both tables: the engine's (its seam, for the late result) and the core's.
+        #expect(await actor.flows.retiring[request] != nil, "the ended instance's request isn't retiring in the flow table")
+        #expect(await actor.flowRetiring == [request], "the core doesn't hold the ended instance's request as retiring")
+        let fixture = actor.fixture
+        #expect(await worker.act { _ in fixture.open("kept body"); return 1 } == nil)
+        #expect(!fixture.isOpen("kept body"), "an ended instance's worker acted")
+        #expect(await actor.staleActsRefused == 1)
+        f.open("release worker")
+        #expect(await quiesces(actor), "the ended instance's request never closed")
+        #expect(await actor.flows.retiring.isEmpty)
+        #expect(await actor.flowRetiring.isEmpty)
+        #expect(await actor.committed == [])
+        await actor.send(.end)
+    }
+
+    @Test("B2's flowEnd(where:): a picked instance whose result waits for its input turn is forgotten; the input turn commits nothing")
+    func flowEndForgetsAnInputTurn() async throws {
+        let actor = FlowProbeActor([named("first", [intake(), join(runsIn: .inputTurn)])])
+        let first = call(actor, 1)
+        try #require(await actor.fixture.reach("at g1"))
+        actor.fixture.open("g1")
+        #expect(await quiesces(actor), "a request never finished")
+        #expect(await actor.flows.inputTurns.count == 1)
+        await endFirst(actor)
+        #expect(await answer(first) == "landShuttingDown")
+        #expect(await actor.flows.inputTurns.isEmpty, "the forgotten input turn is still on record")
+        await actor.send(.tick)
+        #expect(await actor.committed == [])
+        #expect(await actor.flows.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("B2's flowEnd(where:): the predicate picks by instance too: one of two instances of a flow ends")
+    func flowEndPicksAnInstance() async throws {
+        let actor = FlowProbeActor([named("first", [join()])])
+        let one = call(actor, 1)
+        try #require(await actor.fixture.reach("at g1"))
+        let two = call(actor, 2)
+        try #require(await actor.fixture.reach("at g2"))
+        let (picked, _) = try #require(await instance(of: 1, actor))
+        await actor.send(.hostStep { model, turn in model.flowEnd(where: { id, _ in id == picked }, &turn) })
+        #expect(await answer(one) == "landShuttingDown")
+        actor.fixture.open("g1")
+        actor.fixture.open("g2")
+        #expect(await answer(two) == "success 2")
+        #expect(await actor.committed == [2])
+        await actor.send(.end)
+    }
+
+    @Test("B2's flowEnd(where:), fail-stop: after a recorded failure it ends nothing and runs no host code; the end answers the failure")
+    func flowEndAfterAFailureEndsNothing() async throws {
+        let picks = Count()
+        let actor = FlowProbeActor([named("first", [intake(), takeover(), join()])])
+        let task = call(actor, 7)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        let (id, _) = try #require(await instance(of: 7, actor))
+        actor.board.fail("gate closed")
+        await actor.send(.check)
+        #expect(await actor.flows.landFailure == "gate closed", "a step recorded the failure")
+        actor.board.recover()
+        await actor.send(.hostStep { model, turn in model.flowEnd(where: { _, _ in picks.bump(); return true }, &turn) })
+        await actor.send(.noop)
+        #expect(picks.count == 0, "flowEnd ran the host's predicate after the land failed")
+        #expect(await actor.flows.records[id] != nil, "flowEnd ended an instance after the land failed")
+        #expect(await actor.barrierWaiters == 1, "flowEnd took a wait after the land failed")
+        await actor.send(.end)
+        #expect(await answer(task) == "\(FlowError.landFailed("gate closed"))")
+    }
+
+    @Test("B2's flowEnd(where:) after the end: a no-op that runs no host code, not even the definitions")
+    func flowEndAfterTheEndRunsNothing() async throws {
+        let picks = Count()
+        let actor = FlowProbeActor([named("first", [join()])])
+        await actor.send(.end)
+        let meter = HostCallMeter()
+        await HostCallMeter.$current.withValue(meter) {
+            await actor.send(.hostStep { model, turn in model.flowEnd(where: { _, _ in picks.bump(); return true }, &turn) })
+        }
+        #expect(meter.snapshot.definitions == 0, "flowEnd read the host's definitions on an ended core")
+        #expect(picks.count == 0)
+        #expect(await actor.flows.isEmpty)
+    }
+
     /// What a re-drive must reproduce: the committed state and the engine's counters.
     private func redriveState(_ actor: FlowProbeActor) async -> String {
         let flows = await actor.flows
