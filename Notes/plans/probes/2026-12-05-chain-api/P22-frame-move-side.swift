@@ -3,6 +3,8 @@
 // frame can't take it by `swap`. Option (a): the step body's `inout side` is consumed into the
 // frame (`consume`), the engine runs, and the side is reinitialized from the frame. The frame
 // holds it as an Optional behind `_read`/`_modify`, so a body reads and writes it in place.
+// Rev 0.5.14 (the maintainer's #161): the frame has its own outputs, empty at each entry; the host
+// appends them to the step's outputs on a committed entry and drops them on a settled one.
 final class Shared { var hits = 0 }
 struct Side {
     let shared: Shared            // a reference with no default: no empty Side to swap in
@@ -40,17 +42,16 @@ func step(_ model: inout Model, _ side: inout Side, _ outputs: inout Outputs,
     body(&model, &side, &outputs)
 }
 
-// `withFlowFrame`: moves the side in, swaps the outputs in, runs the engine, moves both back.
+// `withFlowFrame` (rev 0.5.14, the maintainer's #161): moves the side in; the frame has its own
+// outputs, empty at each entry. After the engine, the side is reinitialized; a committed entry
+// appends the frame's outputs to the step's, a settled entry (x < 0 here) drops them.
 func withFlowFrame(_ model: inout Model, _ side: inout Side, _ outputs: inout Outputs,
                    _ turn: inout Turn, _ link: Link, _ x: Int) {
     step(&model, &side, &outputs) { m, side, outputs in
         var frame = Frame(held: consume side)
-        swap(&frame.outputs, &outputs)
-        let mark = frame.outputs.effects.count
         m.entry(link, x, &frame, &turn)
-        if x < 0 { frame.outputs.effects.removeSubrange(mark...) }  // a settled entry
-        swap(&frame.outputs, &outputs)
         side = frame.held.take()!
+        if x >= 0 { outputs.effects.append(contentsOf: frame.outputs.effects) }
     }
 }
 
@@ -70,15 +71,13 @@ func withFlowFrameEarlyExit(_ model: inout Model, _ side: inout Side, _ outputs:
         if x == 99 { return }
         m.entry(link, x, &frame, &turn)
 #else
-        swap(&frame.outputs, &outputs)
         if x == 99 {                   // the early exit between the consume and the reinit
-            swap(&frame.outputs, &outputs)
             side = frame.held.take()!
             return
         }
         m.entry(link, x, &frame, &turn)
-        swap(&frame.outputs, &outputs)
         side = frame.held.take()!
+        outputs.effects.append(contentsOf: frame.outputs.effects)
 #endif
     }
     return true
@@ -114,7 +113,7 @@ func base<T>(_ a: [T]) -> UnsafeRawPointer? {
         print("committed: model \(model.count), side \(side.scopes), hits \(side.shared.hits), outputs \(outputs.effects), turn \(turn.steps)")
         print("side buffer kept (no copy): \(before == after)")
         withFlowFrame(&model, &side, &outputs, &turn, link, -1)
-        print("settled: outputs \(outputs.effects) (the earlier item's kept, the link's dropped)")
+        print("settled: outputs \(outputs.effects) (the earlier item's kept, the settled entry's dropped)")
 
         // Case 2: copy counter. Buffers reserved, so an append that keeps its buffer made no copy.
         side.scopes.reserveCapacity(64)
