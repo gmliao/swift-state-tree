@@ -2,19 +2,51 @@ import SwiftStateTree
 import SwiftStateTurns
 
 /// `TransportAdapter` on the turn core (#546 B1; plan
-/// `Notes/plans/2026-12-05-adapter-b1-b2-on-the-turn-core.md` §3): a `TurnActor` with an empty
-/// machine, on the keeper's executor, as the keeper's own core is (`LiveLandTurns`). Its machine
-/// has no effect and no output, so `perform` and `flush` have nothing to do. B2 gives them work.
+/// `Notes/plans/2026-12-05-adapter-b1-b2-on-the-turn-core.md` §3): a `TurnActor` on the keeper's
+/// executor, as the keeper's own core is (`LiveLandTurns`). Its one effect is a flow's work
+/// (B2-1, `TransportAdapter+Flows.swift`); it has no output.
 extension TransportAdapter: TurnActor {
     package typealias M = AdapterMachine
 
     @concurrent package nonisolated func perform(_ effect: AdapterMachine.Effect) async -> AdapterMachine.Input? {
-        switch effect {}
+        switch effect {
+        case .flow(let seam, let call): .result(seam, await flowRun(seam, call, behavior: flowBehavior))
+        }
     }
 
     package func flush(_ outputs: consuming [AdapterMachine.Output]) {
         for output in outputs {
-            switch output {}
+            switch output {
+            #if DEBUG
+            case .nestedEntryProbe: noteNestedEntryProbe()
+            #endif
+            }
         }
+    }
+
+    /// Whether a background sync (a flow) is live.
+    var hasLiveBackgroundSyncs: Bool { lagRead("hasLiveBackgroundSyncs") { $0.hasBackgroundWork } ?? false }
+
+    /// Whether the lag timer's sync request of `epoch` is live, or ended with its worker still
+    /// out (one in flight per epoch). A refused read answers true, so nothing is requested.
+    func lagSyncLive(epoch: UInt64) -> Bool {
+        lagRead("lagSyncLive") { $0.lagSyncLive(epoch: epoch) } ?? true
+    }
+
+    /// Tests: how many callers wait on `key` now.
+    func waiterCountForTesting(_ key: AdapterMachine.BarrierKey) -> Int {
+        guard case .count(let count) = query(.waiterCountForTesting(key)) else { return -1 }
+        return count
+    }
+
+    /// Tests: begins a background sync flow: a behind-commit repair, as a failed plan does, or
+    /// with `lagEpoch`, the lag timer's sync request of that epoch.
+    func beginBackgroundSyncForTesting(lagEpoch: UInt64? = nil) {
+        send(lagEpoch.map { .lagSync(epoch: $0) } ?? .repair)
+    }
+
+    /// Tests: returns once no background sync is live, or when the caller's task is cancelled.
+    func waitForBackgroundIdleForTesting() async {
+        _ = try? await sendAndWait(.awaitIdle, cancellation: .cancelsCall)
     }
 }

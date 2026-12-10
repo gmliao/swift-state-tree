@@ -1,6 +1,6 @@
 # B2: the adapter's repair and lag chains on the chain API, with #1097's step 8 (#546, #954 step 4)
 
-**Status:** rev 0.2, plan only. Rev 0 (6f8c3025) and rev 0.1 (e359a4f9) got Review's GO and merged in #1217 (a53aca89). Rev 0.2 records the maintainer's answer to question 1: the adapter actor's erasure (#1097 step 8) ships first, in its own pull request, ahead of B2's flow move, with no generic alias (§4). Question 2 (A19) is still with the maintainer. No code before Review's GO on this revision.
+**Status:** rev 0.3. Rev 0.3 cuts B2 into B2-1 and B2-2 (§ Pull requests) and records B2-1's three deviations from rev 0.2 (§3.2). Rev 0.2, plan only. Rev 0 (6f8c3025) and rev 0.1 (e359a4f9) got Review's GO and merged in #1217 (a53aca89). Rev 0.2 records the maintainer's answer to question 1: the adapter actor's erasure (#1097 step 8) ships first, in its own pull request, ahead of B2's flow move, with no generic alias (§4). Question 2 (A19) is still with the maintainer. No code before Review's GO on this revision.
 
 **Order:** 5a (#1213: #1208, #1207, #1200) → **this** → 5b. B2 doesn't open before #1097's PR C merged (#546 rev 16.4).
 
@@ -171,6 +171,18 @@ Read at #1213's head 54d1fe0f (step 5a, in CI); B2 opens after it merges, and it
 | A worker that returns no input (D60) | `FlowError.noResult(link:)`; a closed request's late nil leaves `retiring` (#1207, #1213) | a broken worker ends its instance through `onFailure` instead of waiting until the land ends | as built: the backstop; B2's tests pin that its workers never return nil |
 | `completesCancelling(by:)` | B2's own (#546 §4.6) | the bounded `.backgroundIdle` / `.lagSyncRetired` waits | **new in B2** |
 
+### 3.2 B2-1's decisions (rev 0.3)
+
+B2-1 is the chains' first adopter, which 5b needs; it doesn't move all of the adapter's state onto the core. Each row is a deviation from rev 0.2 that Review judges in B2-1's pull request.
+
+| # | Decision | Why | What it means | Where the rest lands |
+|---|---|---|---|---|
+| B2-D1 | **Lag epochs end by name, not by supersede.** Each epoch bump (the timer starts or stops) sends `.endLagSyncs`, which runs `flowEnd(where:)` on every live `lagSync` flow. | `flowEnd(where:)` (#1227) ends the older instances in one step and fences their acts; a supersede would need a key per epoch and its own retirement. | "One request in flight per epoch" now means one `lagSync` instance of that epoch that is live, or ended with its worker still out (`AdapterMachine.lagSyncEpochs`, kept until the request retires). `.lagSyncRetired(epoch)` and `.backgroundIdle` count those workers too, so the test waits keep main's "the callback returned" contract (Review r0 S2 on #1229). It replaces `syncLagTimerSyncRequestedEpoch`. A pass of a newer epoch requests while an older epoch's worker is still held, as before. | Kept in B2-2. |
+| B2-D2 | **The lag clock's instant goes into each lag query; the machine reads no clock.** | Every lag test keeps its manual clock (`setSyncLagClockForTesting`) and its fixture; a recorded query replays with the instant it had. | The lag decisions read the instant the actor took in the same segment, as before the move. | B2-2: the lag timer on the core reads `turn.now`; the fixture clock changes of #546 §4.7 move there. |
+| B2-D3 | **The lag timer's loop stays an actor `Task`;** each pass is one `.lagTick` query, whose closes the actor applies with no `await` in between. | The core timer and `.lagViewNeeded` need B2-D2's clock change. | The timer's period, epoch and stop stay on the actor (`syncLagTimer`, `syncLagTimerEpoch`). | B2-2: the core timer (`.lagTimer` key) and the `.lagViewNeeded` output. |
+
+**The nested-entry guard.** Every entry into the adapter's core from the actor goes through `TransportAdapter.refusesNestedCoreEntry`: the lag queries and reads, and the sends that begin and end the flows (`.repair`, `.lagSync`, `.endLagSyncs`; Review r0 S1 on #1229). A refusal isn't counted as a lag outcome (a dropped ack, dropped events), and a path refuses at most once. a call made while the core is in its segment, a step or a `read` (`isInSegment`, `isStepping`, `isReading`) would stop the process in the core. The guard refuses it through the keeper (`refuseNestedQuery(through:)` on `AdapterKeeperPort`, witnessed by `LandKeeper` and `LiveLandTurns`, modelled on `refusesDuringStep`): a re-entry counted, the failure noted for the keeper's mailbox, the refusing adapter's gate closed at once (also before the keeper is attached), so the land ends. No production path reaches it in B2-1 (the core's steps call nothing out, and `flush` has no output); a debug probe drives each of the three states (`AdapterNestedEntryTests`).
+
 ## 4. The adapter actor's erasure, first (#1097 step 8)
 
 The maintainer's answer to question 1 (2026-12-10): the erasure is its own pull request and merges before B2's flow move, so its A/B is attributable. `TransportAdapter` loses `<State>` completely: **no generic typealias**. A type parameter the compiler doesn't check would mislead (P-E1: through an alias, `TransportAdapter<S1>` and `TransportAdapter<S2>` are one type, and an adapter annotated `<S1>` takes a `LandKeeper<S2>`). `LandManager`, `LandRouter` and `LandTypeRegistry` keep `<State>`: they take the user's `LandDefinition<State>`.
@@ -257,7 +269,11 @@ One PR per area; small same-area items batched, one commit each; the next opens 
 
    The erasure leaves the turn step path alone (the adapter's core doesn't step yet). It moves the sync path, from unspecialized generic code to opened existentials, so `KeeperStepBench`'s gate, which measures the keeper's action path, doesn't apply.
    Mutants (cloud): the golden's per-player/broadcast swap (§4.3).
-2. **B2 (Transport, #546), after the erasure merged.** Commits:
+2. **B2, cut in two (rev 0.3).** B2-1 carries the chains' first adopter (5b needs it) and the lag state's move; B2-2 opens after B2-1 merged.
+   - **B2-1** (Transport, #546): the repair and lag-sync flows on #1227's API (`AdapterAccess`, D64), with `.backgroundIdle` / `.lagSyncRetired` and `completesCancelling(by:)`; the lag sessions, policy and counters on the machine behind the nested-entry guard; `@PlainData` on `SyncLagPolicy`; §3.2's decisions. The sync commit stays on the actor, with one `.lagCommit` query per phase. Mutants (cloud): each of the guard's three conditions dropped (the core stops the process); `refuseNestedQuery` without the mailbox note (the landClosed check goes red); `completesCancelling` without the await (a race, checked in review, §4.6 of the B1/B2 plan); the repair's ticket taken after the delay.
+   - **B2-2** (Transport, #546): the lag timer on the core's timer with `.lagViewNeeded` (B2-D3), the fixture clock (B2-D2, #546 §4.7), `@PlainData` on `SyncStreamRecordingDetail` with the rest of the sync state, the D27 tripwire on the commit, and the unspecialized-step check on the adapter's core (§4.3).
+
+   Rev 0.2's commit list, which the two together cover:
    1. `AdapterMachine` state and queries (§4.1 of #546, §4.3's bridges; `@PlainData` on `SyncLagPolicy`, `SyncStreamRecordingDetail`).
    2. The repair flow (`.followUp(n)`), its fence and retirement tests.
    3. The lag flow (`.lagTimer`), the manual pass, its fence and retirement tests.
@@ -277,6 +293,10 @@ One PR per area; small same-area items batched, one commit each; the next opens 
 | Per-session lane on the core's `Hold` (P3) | P3 (§ Probes), a throwaway machine: Key `.session(Int)`, a request holding `.untilWorkerReturns(.session(1))`, `.work(s,n)` = `.normal(waitsFor: .session(s))`, queueLimit 2 | **Per-key FIFO**: work(1,1), work(1,2) parked and stepped in send order right after the worker's result released the hold. **Other keys pass**: work(2,1) stepped while session 1 was held. **`.control` bypasses**: ctl(1,9) stepped and answered while held. **queueFull**: the third parked input was refused with `TurnError.queueFull`. | **queueLimit is land-wide**: the refusal reads `rt.parkedCount >= queueLimit` (`TurnActor.swift`:430–431), and `parkedCount` is one total across all keys (`Runtime.swift`:158 at f8fc9f3a, :174 at 08a2b019). P3 shows a key's own third input refused; the cross-key refusal is this code reading, not shown by the probe. One session's backlog can refuse another session's held input. An input whose key isn't held is never checked. | **Core gap (SwiftStateTurns), not the keeper's:** B3 decides between a per-key cap in the core and a land-wide limit sized for the worst case. It also picks the hold deadline that bounds a held CanJoin (the request's deadline ends the hold). |
 
 ## Probes
+
+Probes: none — Review r0 on #1229 folds into §3.2's wording (the guard's reach, the waits' contract); each point is pinned by B2-1's tests (`AdapterNestedEntryTests`, `AdapterBackgroundWaitBoundTests`, the repair rebind test), not by a throwaway probe.
+
+Probes: none — rev 0.3 records B2-1's cut and its decisions (§3.2); each is checked by B2-1's own tests (the lag and sync suites unchanged, `AdapterNestedEntryTests` for the guard's three states and the bounded wait), not by a design point a throwaway probe settles.
 
 Probes: none — #1225's correction of the KeeperKey line in the background section is a fact read from the code; it changes no design point.
 

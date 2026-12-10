@@ -31,6 +31,10 @@ package protocol AdapterKeeperPort: LandKeeperProtocol {
     func currentStateLocatedErased() -> (state: (any StateNodeProtocol)?, position: SyncReadPosition, recordsSyncStream: Bool)
     func syncTurnNow(via port: any LandKeeperTransport, reason: SyncTurnReason, ticket: SyncTurnTicket?) -> InTurnSyncResult
     func syncTurnTicket(via port: any LandKeeperTransport) -> SyncTurnTicket?
+    /// The adapter refused a call into its own core that would nest in the core's work
+    /// (#546 B2-1): counted and reported as a re-entry, so the land ends; `gate`, the refusing
+    /// adapter, is closed now. Called inside `assumeIsolated`.
+    func refuseNestedQuery(through entry: String, closing gate: any LandKeeperTransport)
     func requestJoinSyncTurn() async
 
     // MARK: Membership

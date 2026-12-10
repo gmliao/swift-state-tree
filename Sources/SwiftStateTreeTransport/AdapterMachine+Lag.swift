@@ -1,0 +1,193 @@
+import SwiftStateTree
+import SwiftStateTurns
+
+// B2-1 (#546 §4.1, Notes/plans/2026-12-09-b2-adapter-chains.md): the sync-lag state (#332) is the
+// adapter machine's. The actor asks with queries (`AdapterMachine.Query`) and reads with
+// `TurnCore.read`, each behind its nested-entry guard (`TransportAdapter.refusesNestedCoreEntry`).
+// The lag clock's instant comes in with each query, so the machine reads no clock of its own and
+// a recorded query replays with the instant it had. The lag timer's loop stays on the actor
+// until B2-2 moves it onto the core's timer.
+
+/// The lag counters (diagnostics and tests): what the commits and the closes applied.
+@PlainData
+package struct SyncLagCounts: Sendable, Equatable {
+    package var resyncs: Int = 0
+    package var resyncsAlongside: Int = 0
+    package var pendingMarks: Int = 0
+    package var keyScopeResets: Int = 0
+    package var keyScopeResetBytes: Int = 0
+    package var slowConsumerCloses: Int = 0
+    package var unresponsiveCloses: Int = 0
+
+    package init() {}
+}
+
+/// What a committed plan hands the lag state (`applySyncLag`): its frames' sessions and what it
+/// planned, with the membership facts the machine can't read (decided by the actor in the
+/// commit's segment).
+@PlainData
+package struct SyncLagCommit: Sendable {
+    /// The plan's sync sequence number.
+    package var seq: UInt64
+    /// The lag clock's now.
+    package var at: TurnInstant
+    /// Sessions that got a state frame from this plan.
+    package var received: Set<SessionID>
+    /// The plan's resyncs: true for the lagging session (counted), false for another session of
+    /// the same player.
+    package var resyncs: [SessionID: Bool]
+    /// The resynced sessions whose player has its firstSync: they restart; the others take the
+    /// frame as one more entry.
+    package var resyncEligible: Set<SessionID>
+    /// Received sessions with no lag state whose full view this plan committed and which may be
+    /// tracked from it (joined, not ended, firstSync received; #564).
+    package var trackable: Set<SessionID>
+    /// The session whose join firstSync this plan is.
+    package var firstSyncSession: SessionID?
+    /// Whether tracking may start (the outbound writer isn't finished).
+    package var canTrack: Bool
+    package var causedKeyScopeReset: Bool
+    package var keyScopeResetBytes: Int
+    package var markPending: [SessionID]
+}
+
+/// What a commit's lag step did: its counts for the profiler, and whether it started tracking a
+/// session (the actor then starts the lag timer).
+@PlainData
+package struct SyncLagCommitted: Sendable {
+    package var counted: SyncLagCounts = SyncLagCounts()
+    package var startedTracking: Bool = false
+}
+
+/// One timer pass's decisions: the closes due, and whether a sync is wanted.
+@PlainData
+package struct SyncLagTick: Sendable {
+    /// No session is tracked: the timer stops.
+    package var isEmpty: Bool = true
+    package var closes: [SyncLagClose] = []
+    package var wantsSync: Bool = false
+}
+
+/// A terminal lag close the timer found due.
+@PlainData
+package struct SyncLagClose: Sendable, Equatable {
+    package var sessionID: SessionID
+    package var code: UInt16
+}
+
+extension AdapterMachine {
+    /// The lag queries (`answer`).
+    mutating func answerLag(_ query: Query) -> Answer {
+        switch query {
+        case .lagPolicy(let policy):
+            lagPolicy = policy
+            return .done
+        case .lagStart(let sessionID, let seq, let at):
+            lag[sessionID] = SyncLagSession(firstSyncSeq: seq, committedAt: at)
+            return .done
+        case .lagAck(let sessionID, let seq, let at):
+            guard lag[sessionID] != nil else { return .applied(false) }
+            lag[sessionID]?.ack(seq, at: at)
+            return .applied(true)
+        case .lagEnd(let sessionID):
+            lag.removeValue(forKey: sessionID)
+            return .done
+        case .lagEndAll:
+            lag.removeAll()
+            return .done
+        case .lagClose(let sessionID, let code, let at):
+            guard let phase = lag[sessionID]?.phase, phase != .closing else { return .applied(false) }
+            lag[sessionID]?.apply(.close(code), at: at)
+            if code == SessionClose.Code.slowConsumer {
+                lagCounts.slowConsumerCloses += 1
+            } else {
+                lagCounts.unresponsiveCloses += 1
+            }
+            return .applied(true)
+        case .lagCommit(let commit):
+            return .committed(applyLagCommit(commit))
+        case .lagTick(let at, let ended):
+            return .tick(lagTick(at: at, ended: ended))
+        case .waiterCountForTesting:
+            preconditionFailure("answerLag: .waiterCountForTesting is answered by answer(_:_:)")
+        }
+    }
+
+    /// The commit's lag step, in `applySyncLag`'s order: the frames enter their sessions' FIFOs,
+    /// new tracking starts, the resyncs restart, the firstSync's tracking starts, the pending
+    /// marks are applied. The closes are the actor's (`closeLaggingSession`).
+    private mutating func applyLagCommit(_ commit: SyncLagCommit) -> SyncLagCommitted {
+        var done = SyncLagCommitted()
+        let seq = commit.seq, now = commit.at
+        for sessionID in commit.received where commit.resyncs[sessionID] == nil {
+            if lagPolicy.decisionsOff {
+                lag[sessionID]?.committedKeepingNewest(seq, at: now)
+            } else {
+                lag[sessionID]?.committed(seq, at: now)
+            }
+        }
+        // A joined session with no lag state whose full view this plan committed (#564).
+        for sessionID in commit.received
+        where lag[sessionID] == nil && sessionID != commit.firstSyncSession && commit.trackable.contains(sessionID) {
+            if startTracking(sessionID, commit) { done.startedTracking = true }
+        }
+        var resynced = false
+        for (sessionID, counted) in commit.resyncs where commit.received.contains(sessionID) {
+            guard commit.resyncEligible.contains(sessionID) else {
+                // It still got a state frame (its share of a broadcast frame): one more entry.
+                lag[sessionID]?.committed(seq, at: now)
+                continue
+            }
+            if counted {
+                lag[sessionID]?.resynced(snapshotSeq: seq, at: now, policy: lagPolicy)
+                done.counted.resyncs += 1
+                resynced = true
+            } else {
+                lag[sessionID]?.resyncedAlongside(snapshotSeq: seq, at: now)
+                done.counted.resyncsAlongside += 1
+            }
+        }
+        if resynced && commit.causedKeyScopeReset {
+            done.counted.keyScopeResets = 1
+            done.counted.keyScopeResetBytes = commit.keyScopeResetBytes
+        }
+        if let sessionID = commit.firstSyncSession, commit.received.contains(sessionID) {
+            if startTracking(sessionID, commit) { done.startedTracking = true }
+        }
+        for sessionID in commit.markPending {
+            lag[sessionID]?.apply(.markPending, at: now)
+            done.counted.pendingMarks += 1
+        }
+        lagCounts.resyncs += done.counted.resyncs
+        lagCounts.resyncsAlongside += done.counted.resyncsAlongside
+        lagCounts.keyScopeResets += done.counted.keyScopeResets
+        lagCounts.keyScopeResetBytes += done.counted.keyScopeResetBytes
+        lagCounts.pendingMarks += done.counted.pendingMarks
+        return done
+    }
+
+    private mutating func startTracking(_ sessionID: SessionID, _ commit: SyncLagCommit) -> Bool {
+        guard commit.canTrack else { return false }
+        lag[sessionID] = SyncLagSession(firstSyncSeq: commit.seq, committedAt: commit.at)
+        return true
+    }
+
+    /// One timer pass's decisions, with the plan's function. It applies nothing: the actor
+    /// closes what is due (`closeLaggingSession`) and requests the sync.
+    private func lagTick(at now: TurnInstant, ended: Set<SessionID>) -> SyncLagTick {
+        var tick = SyncLagTick()
+        tick.isEmpty = lag.isEmpty
+        // A session already ended (a writer-ceiling drop, a 4008) waits for its disconnect.
+        for (sessionID, session) in lag where !ended.contains(sessionID) {
+            switch session.decide(now: now, policy: lagPolicy) {
+            case .none:
+                continue
+            case .close(let code):
+                tick.closes.append(SyncLagClose(sessionID: sessionID, code: code))
+            case .markPending, .resync:
+                tick.wantsSync = true
+            }
+        }
+        return tick
+    }
+}

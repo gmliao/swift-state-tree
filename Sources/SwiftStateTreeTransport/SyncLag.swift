@@ -3,7 +3,9 @@ import SwiftStateTree
 import SwiftStateTurns
 
 /// Sync-lag tracking's thresholds (#332). Every value is configurable; the defaults are the
-/// design's. Tracking is always on for a hosted land; there is no public off switch.
+/// design's. Tracking is always on for a hosted land; there is no public off switch. Plain data:
+/// the adapter machine holds it (#546 B2-1).
+@PlainData
 public struct SyncLagPolicy: Sendable, Equatable {
     /// Lag past which a session whose acks still arrive is resynced in place.
     public var resyncAfter: Duration
@@ -24,7 +26,7 @@ public struct SyncLagPolicy: Sendable, Equatable {
     /// while the wire keeps its sequence numbers and acks (#555). A test's held step can last
     /// past any threshold on a slow runner, so the differential harness turns the decisions off
     /// instead of raising them. Only `off` sets it.
-    package private(set) var decisionsOff = false
+    package private(set) var decisionsOff: Bool = false
 
     public init(
         resyncAfter: Duration = .seconds(3),
@@ -93,7 +95,7 @@ enum SyncLagDecision: Equatable, Sendable {
 /// applies what the plan staged; the timer only reads it (D1). The adapter owns one per session
 /// and mutates it only in synchronous segments.
 @PlainData
-struct SyncLagSession: Sendable {
+package struct SyncLagSession: Sendable {
     @PlainData
     enum Phase: Equatable, Sendable {
         /// Frames are planned as usual.

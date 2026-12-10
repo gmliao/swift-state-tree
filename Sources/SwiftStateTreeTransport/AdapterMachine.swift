@@ -1,29 +1,254 @@
+import SwiftStateTree
 import SwiftStateTurns
 
-/// `TransportAdapter`'s turn machine (#546 B1; plan
-/// `Notes/plans/2026-12-05-adapter-b1-b2-on-the-turn-core.md` §3). Empty in B1: no input, effect,
-/// output or query, and one key, `land`, that nothing starts yet. B2 moves the adapter's sync and
-/// lag onto it, written on #954's chain API, and its first step starts `land`.
+/// `TransportAdapter`'s turn machine (#546; plans `Notes/plans/2026-12-05-adapter-b1-b2-on-the-turn-core.md`
+/// §3 and `Notes/plans/2026-12-09-b2-adapter-chains.md`). B2-1 gives it the adapter's two
+/// background syncs as flows (#954's chain API): the behind-commit repair and the lag timer's
+/// sync request (`AdapterFlows`). Each was a `Task` the adapter kept by id; each is now a flow
+/// instance, whose end is its retirement, and the test waits for them are barrier waits of the
+/// machine's own (`.backgroundIdle`, `.lagSyncRetired`).
 ///
 /// Non-generic: it holds no `State`-typed value. B2's `State`-typed reads go through the land's
-/// one erasure point (`LandOps`, #1097), not through this type.
+/// one erasure point (`LandOps`, #1097), not through this type. Its steps start no work and
+/// share nothing; the flows' definitions, their workers and the access they act through are in
+/// `TransportAdapter+Flows.swift`.
 @PlainData
 @TurnMachine
-package struct AdapterMachine {
-    package enum Input: Sendable {}
-    package enum Effect: Sendable {}
-    package enum Output {}
+package struct AdapterMachine: FlowHost {
+    package enum Input: Sendable {
+        /// Begins a behind-commit repair (`AdapterFlows.repair`): a sync after a delay, under the
+        /// binding the repair was armed under.
+        case repair
+        /// Begins the lag timer's sync request for `epoch` (`AdapterFlows.lagSync`), unless one of
+        /// that epoch is live: one request in flight per epoch.
+        case lagSync(epoch: UInt64)
+        /// The lag timer's epoch moved (it started or stopped): every lag sync ends, so a kept
+        /// worker of an older epoch acts on nothing.
+        case endLagSyncs
+        case result(FlowSeam, Result<any FlowValue, any Error>)
+        case resume(FlowInstanceID)
+        case timer(FlowInstanceID, at: TurnInstant)
+        /// Tests: answers once no flow is live (`.backgroundIdle`).
+        case awaitIdle
+        /// Tests: answers once no lag sync of `epoch` is live (`.lagSyncRetired`).
+        case awaitLagSyncRetired(epoch: UInt64)
+        #if DEBUG
+        /// Tests: the nested-entry probe (`TransportAdapter.nestedEntryProbeForTesting`). Its step
+        /// runs the behavior's probe; with `emits`, it emits `.nestedEntryProbe` for `flush`.
+        case nestedEntryProbe(emits: Bool)
+        #endif
+    }
+
+    package enum Effect: Sendable {
+        case flow(FlowSeam, FlowCall)
+    }
+
+    package enum Output {
+        #if DEBUG
+        /// Tests: `flush` runs the nested-entry probe inside the core's segment.
+        case nestedEntryProbe
+        #endif
+    }
+
+    /// The actor's synchronous questions: the lag state's writes (`AdapterMachine+Lag.swift`).
+    package enum Query: Sendable {
+        /// The host's thresholds.
+        case lagPolicy(SyncLagPolicy)
+        /// A session's firstSync committed: its tracking starts.
+        case lagStart(SessionID, seq: UInt64, at: TurnInstant)
+        /// A sync ack; `.applied(false)` when the session has no lag state.
+        case lagAck(SessionID, seq: UInt64, at: TurnInstant)
+        /// The session's lag state ends (a disconnect, a supersede, a re-registration).
+        case lagEnd(SessionID)
+        /// Every session's lag state ends (teardown).
+        case lagEndAll
+        /// A terminal lag close; `.applied(false)` when the session has none or is closing.
+        case lagClose(SessionID, code: UInt16, at: TurnInstant)
+        /// The commit's lag step.
+        case lagCommit(SyncLagCommit)
+        /// A timer pass's decisions; `ended` are the sessions it skips.
+        case lagTick(at: TurnInstant, ended: Set<SessionID>)
+        /// Tests: how many callers wait on `key` (`Turn.waiterCount(on:)`).
+        case waiterCountForTesting(BarrierKey)
+    }
+
+    package enum Answer: Sendable {
+        case done
+        case applied(Bool)
+        case committed(SyncLagCommitted)
+        case tick(SyncLagTick)
+        case count(Int)
+    }
+
     @TurnKey
     package enum Key: Hashable, Sendable {
-        /// The adapter's land: started by the machine's first step (B2), ended at the adapter's
-        /// end (B5).
+        /// The adapter's land: ended at the adapter's end (B5).
         case land
+        /// A flow instance's key.
+        case flow(FlowInstanceID)
     }
-    package typealias Reply = Never
+
+    /// What the machine's own barrier waits wait for (tests only).
+    @TurnKey
+    package enum BarrierKey: Hashable, Sendable {
+        /// No flow is live.
+        case backgroundIdle
+        /// No lag sync of the epoch is live.
+        case lagSyncRetired(UInt64)
+    }
+
+    /// A wait's answer: `true` once its condition holds.
+    package typealias Reply = Bool
+    /// The machine's own waits hold nothing.
+    package typealias HostWait = Int
+    package typealias BarrierPayload = FlowWait<Int>
+    package typealias Behavior = AdapterFlowBehavior
+    /// What a worker's value act gets from the adapter (D64).
+    package typealias FlowAccess = AdapterAccess
+
+    package var flows: FlowTable<AdapterMachine> = FlowTable()
+    /// Each lag sync's epoch, by instance, from its begin until its worker returned: a named end
+    /// (`.endLagSyncs`) drops the record at once, but the worker is out until its result or its
+    /// abandonment retires the request (`flows.retiring`).
+    package var lagSyncEpochs: [FlowInstanceID: UInt64] = [:]
+    /// Each tracked session's lag state (#332).
+    package var lag: [SessionID: SyncLagSession] = [:]
+    /// The lag thresholds: the environment's unless the host sets its own.
+    package var lagPolicy: SyncLagPolicy = .fromEnvironment()
+    /// What the lag steps applied.
+    package var lagCounts: SyncLagCounts = SyncLagCounts()
 
     package init() {}
 
-    package mutating func handle(_ input: Input, _ turn: inout Turn<AdapterMachine>) {
-        switch input {}
+    package func inputPolicy(for input: Input) -> InputPolicy<Key> {
+        switch input {
+        case .awaitIdle, .awaitLagSyncRetired: .normal(waitsFor: nil, belongsTo: nil)
+        default: .control
+        }
     }
+
+    package mutating func handle(_ input: Input, _ turn: inout Turn<AdapterMachine>) {
+        switch input {
+        case .repair:
+            flowBegin(turn.behavior.repairStart, value: true, &turn)
+        case .lagSync(let epoch):
+            if !lagSyncLive(epoch: epoch) {
+                flowBegin(turn.behavior.lagSyncStart, value: epoch, &turn)
+                lagSyncEpochs[FlowInstanceID(raw: flows.nextInstance)] = epoch
+                pruneLagSyncEpochs()
+            }
+        case .endLagSyncs:
+            flowEnd(where: { _, name in name == AdapterFlows.lagSync }, &turn)
+        case .result(let seam, let result):
+            flowResult(seam, result, &turn)
+        case .resume(let id):
+            flowResume(id, &turn)
+        case .timer(let id, let at):
+            flowTimer(id, at: at, &turn)
+        case .awaitIdle:
+            park(on: .backgroundIdle, &turn)
+        case .awaitLagSyncRetired(let epoch):
+            park(on: .lagSyncRetired(epoch), &turn)
+        #if DEBUG
+        case .nestedEntryProbe(let emits):
+            if emits {
+                turn.start(.land)
+                turn.emit(.nestedEntryProbe, for: .land)
+            } else {
+                turn.behavior.runNestedEntryProbe()
+            }
+        #endif
+        }
+        releaseSettledWaits(&turn)
+    }
+
+    /// Whether a flow is live or an ended flow's worker is still out.
+    var hasBackgroundWork: Bool { !flows.records.isEmpty || !flows.retiring.isEmpty }
+
+    /// The epochs of the lag syncs that are live or whose ended worker is still out.
+    func liveLagSyncEpochs() -> Set<UInt64> {
+        Set(lagSyncEpochs.values)
+    }
+
+    /// Whether a lag sync of `epoch` is live, or ended with its worker still out.
+    func lagSyncLive(epoch: UInt64) -> Bool {
+        lagSyncEpochs.values.contains(epoch)
+    }
+
+    /// Drops the epochs of lag syncs that are neither live nor retiring.
+    private mutating func pruneLagSyncEpochs() {
+        guard !lagSyncEpochs.isEmpty else { return }
+        let retiring = Set(flows.retiring.values.map(\.instance))
+        lagSyncEpochs = lagSyncEpochs.filter { flows.records[$0.key] != nil || retiring.contains($0.key) }
+    }
+
+    /// Whether the condition `key` waits for holds, given what is live now.
+    private static func settled(_ key: BarrierKey, idle: Bool, liveEpochs: Set<UInt64>) -> Bool {
+        switch key {
+        case .backgroundIdle: idle
+        case .lagSyncRetired(let epoch): !liveEpochs.contains(epoch)
+        }
+    }
+
+    /// The caller waits on `key`, or is answered now when its condition already holds.
+    private mutating func park(on key: BarrierKey, _ turn: inout Turn<AdapterMachine>) {
+        guard let caller = turn.input else { return }
+        pruneLagSyncEpochs()
+        if Self.settled(key, idle: !hasBackgroundWork, liveEpochs: liveLagSyncEpochs()) {
+            turn.reply(to: caller, .success(true))
+            return
+        }
+        switch turn.wait(caller, on: key, holding: .host(0)) {
+        case .waiting: break
+        case .refused, .expired: turn.reply(to: caller, .failure(CancellationError()))
+        }
+    }
+
+    /// After every step: the waits whose condition now holds are released and answered.
+    private mutating func releaseSettledWaits(_ turn: inout Turn<AdapterMachine>) {
+        pruneLagSyncEpochs()
+        let idle = !hasBackgroundWork
+        let liveEpochs = liveLagSyncEpochs()
+        let settled = flowHostRelease(where: { Self.settled($0, idle: idle, liveEpochs: liveEpochs) }, &turn)
+        for wait in settled where wait.payload.host != nil {
+            turn.reply(to: wait.caller, .success(true))
+        }
+    }
+
+    package mutating func answer(_ query: Query, _ turn: inout Turn<AdapterMachine>) -> Answer {
+        if case .waiterCountForTesting(let key) = query { return .count(turn.waiterCount(on: key)) }
+        return answerLag(query)
+    }
+
+    package mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<AdapterMachine>) {
+        _ = flowAbandoned(request, why, &turn)
+        releaseSettledWaits(&turn)
+    }
+
+    package mutating func handleLateResult(_ input: Input, _ turn: inout Turn<AdapterMachine>) {
+        if case .result(let seam, _) = input { flowLateResult(seam) }
+        // An ended flow's worker returned: the waits that counted it may be settled now.
+        releaseSettledWaits(&turn)
+    }
+
+    package mutating func handleWaitEnded(_ ended: ReleasedWait<AdapterMachine>, _ why: WaitEnd, _ turn: inout Turn<AdapterMachine>) {
+        if flowWaitEnded(ended, why, &turn) { return }
+        if let error = why.error { turn.reply(to: ended.caller, .failure(error)) }
+    }
+
+    package static func flowDefinitions(_ behavior: AdapterFlowBehavior) -> [FlowDefinition<AdapterMachine>] {
+        behavior.definitions
+    }
+    package static func flowKey(_ instance: FlowInstanceID) -> Key { .flow(instance) }
+    package static func flowResumeInput(_ instance: FlowInstanceID) -> Input { .resume(instance) }
+    package static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input { .timer(instance, at: at) }
+    package static func flowEffect(_ seam: FlowSeam, _ call: FlowCall) -> Effect { .flow(seam, call) }
+    /// Both flows are triggers: no caller is answered with a flow's value.
+    package static func flowReply(_ value: any FlowValue) -> Bool { true }
+    package func flowIsDraining() -> Bool { false }
+    package func flowFinalCheck(_: AdapterFlowBehavior) -> String? { nil }
+    package func flowCallerFlag(_: InputID, _: AdapterFlowBehavior) -> Bool { false }
+    package mutating func flowReleaseAcquired(_: String, of _: FlowInstanceID) {}
+    package mutating func flowAppendInputTurn(_: UInt64) {}
+    package mutating func flowTakePendingInputTurns() -> [UInt64] { [] }
 }

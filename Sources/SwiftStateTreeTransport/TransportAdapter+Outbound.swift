@@ -226,9 +226,8 @@ extension TransportAdapter {
         await outboundWriter.waitForIdle()
     }
 
-    /// Tests only: waits until no background sync work is left: every Task the adapter started
-    /// (`backgroundSyncTasks`: the delayed repair, the lag timer's request) has finished,
-    /// including any it started in turn, the keeper's requested sync work is done, and the
+    /// Tests only: waits until no background sync work is left: every flow the adapter began
+    /// (the delayed repair, the lag timer's request) has ended, including any it began in turn, the keeper's requested sync work is done, and the
     /// outbound writer has handed every frame to the transport.
     /// Every round awaits a real completion (a Task, the writer's sync-cycle drain, the outbound
     /// drain); `timeout` is only a backstop and returns `false`. Syncs the caller started itself
@@ -237,9 +236,13 @@ extension TransportAdapter {
     /// enqueued anything yet (#142).
     func waitForSyncQuiescenceForTesting(timeout: Duration = .seconds(5)) async -> Bool {
         let deadline = ContinuousClock.now + timeout
-        while true {
-            if let task = backgroundSyncTasks.values.first {
-                guard await Self.completes(by: deadline, { await task.value }) else { return false }
+        // A cancelled caller stops here: its barrier wait ends at once on cancel, so the loop
+        // would otherwise spin on a live background sync until the deadline.
+        while !Task.isCancelled {
+            if hasLiveBackgroundSyncs {
+                // A barrier wait on the core: cancelled and awaited at the deadline, so no waiter
+                // stays parked (`completesCancelling`).
+                guard await Self.completesCancelling(by: deadline, { await self.waitForBackgroundIdleForTesting() }) else { return false }
                 continue
             }
             // The keeper's requested sync work (#546 L2a): a writer-drain retry, a join-sync turn,
@@ -251,7 +254,28 @@ extension TransportAdapter {
             let writer = outboundWriter
             guard await Self.completes(by: deadline, { await writer.waitForSyncCycleDrain() }) else { return false }
             guard await waitForOutboundDrain(timeout: max(.zero, deadline - ContinuousClock.now)) else { return false }
-            if backgroundSyncTasks.isEmpty, !(await keeperHasRequestedSyncWorkForTesting()) { return true }
+            if !hasLiveBackgroundSyncs, !(await keeperHasRequestedSyncWorkForTesting()) { return true }
+        }
+        return false
+    }
+
+    /// Whether `operation` finished before `deadline`, for an operation that is a `.cancelsCall`
+    /// barrier wait on the adapter's core (#546 B2-1, plan 2026-12-05 §4.6). At the deadline its
+    /// task is cancelled and then awaited, so when this returns `false` the wait was withdrawn
+    /// and no waiter stays parked. A `.cancelsCall` wait always ends on cancel, so the await is
+    /// bounded. The caller's cancellation is forwarded to the operation, and answers `false`. Any other operation keeps
+    /// `completes(by:)`, which leaves a hung one running.
+    static func completesCancelling(by deadline: ContinuousClock.Instant, _ operation: @escaping @Sendable () async -> Void) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        let task = Task { await operation() }
+        return await withTaskCancellationHandler {
+            // A cancelled caller's wait returned early: that isn't completion.
+            if await completes(by: deadline, { await task.value }) { return !Task.isCancelled }
+            task.cancel()
+            await task.value
+            return false
+        } onCancel: {
+            task.cancel()
         }
     }
 

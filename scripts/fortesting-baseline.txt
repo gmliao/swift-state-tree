@@ -27,13 +27,16 @@
 8 Sources/SwiftStateTreeNIO/WebSocketSessionHandler.swift
 1 Sources/SwiftStateTreeReevaluationMonitor/ReevaluationRunnerImpl.swift
 3 Sources/SwiftStateTreeReevaluationMonitor/ReevaluationRunnerService.swift
+1 Sources/SwiftStateTreeTransport/AdapterMachine.swift
 1 Sources/SwiftStateTreeTransport/Diagnostics/TransportProfilingActor.swift
 8 Sources/SwiftStateTreeTransport/LandManager.swift
 12 Sources/SwiftStateTreeTransport/LandRouter.swift
 6 Sources/SwiftStateTreeTransport/OutboundWriter.swift
 1 Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift
+1 Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift
 2 Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift
-88 Sources/SwiftStateTreeTransport/TransportAdapter.swift
+3 Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift
+84 Sources/SwiftStateTreeTransport/TransportAdapter.swift
 13 Sources/SwiftStateTreeTransport/WebSocketTransport.swift
 8 Sources/SwiftStateTurns/Barrier.swift
 1 Sources/SwiftStateTurns/TurnActor.swift
