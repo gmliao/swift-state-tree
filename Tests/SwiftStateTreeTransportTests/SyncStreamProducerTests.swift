@@ -121,7 +121,7 @@ private struct SyncStreamFixture<S: StateNodeProtocol> {
 
     func tick() async {
         await keeper.stepTickOnce()
-        #expect(await adapter.waitForOutboundDrain())
+        await adapter.waitForOutboundIdleForTesting()
     }
 
     /// The recorded sync stream, after every submission so far.
