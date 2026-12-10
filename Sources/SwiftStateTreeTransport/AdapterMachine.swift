@@ -25,6 +25,14 @@ package struct AdapterMachine: FlowHost {
         /// The lag timer's epoch moved (it started or stopped): every lag sync ends, so a kept
         /// worker of an older epoch acts on nothing.
         case endLagSyncs
+        /// Starts the lag timer (#332) unless it runs: a new epoch, which ends every lag sync, and
+        /// a wake one `interval` from now on the core's clock (B2-D4).
+        case lagTimerStart(interval: Duration)
+        /// Stops the lag timer: a new epoch, every lag sync ended, the wake dropped (a fire
+        /// already on its way included: the key's end drops it).
+        case lagTimerStop
+        /// The lag timer's wake: `flush` runs the pass (`.lagViewNeeded`).
+        case lagWake
         case result(FlowSeam, Result<any FlowValue, any Error>)
         case resume(FlowInstanceID)
         case timer(FlowInstanceID, at: TurnInstant)
@@ -44,6 +52,9 @@ package struct AdapterMachine: FlowHost {
     }
 
     package enum Output {
+        /// The lag timer woke: `flush` runs one pass of `epoch` with the actor's facts, as a
+        /// `.lagTick` query, and answers it with `.lagTimerAfterPass` (B2-D5).
+        case lagViewNeeded(epoch: UInt64)
         #if DEBUG
         /// Tests: `flush` runs the nested-entry probe inside the core's segment.
         case nestedEntryProbe
@@ -68,6 +79,9 @@ package struct AdapterMachine: FlowHost {
         case lagCommit(SyncLagCommit)
         /// A timer pass's decisions; `ended` are the sessions it skips.
         case lagTick(at: TurnInstant, ended: Set<SessionID>)
+        /// After a timer pass of `epoch`: the timer, still of that epoch and running, re-arms one
+        /// interval from now when `goesOn`, and lapses otherwise (a later tracking starts it).
+        case lagTimerAfterPass(epoch: UInt64, goesOn: Bool)
         /// Tests: how many callers wait on `key` (`Turn.waiterCount(on:)`).
         case waiterCountForTesting(BarrierKey)
     }
@@ -86,6 +100,8 @@ package struct AdapterMachine: FlowHost {
         case land
         /// A flow instance's key.
         case flow(FlowInstanceID)
+        /// The lag timer's wake: live while the timer runs.
+        case lagTimer
     }
 
     /// What the machine's own barrier waits wait for (tests only).
@@ -117,6 +133,11 @@ package struct AdapterMachine: FlowHost {
     package var lagPolicy: SyncLagPolicy = .fromEnvironment()
     /// What the lag steps applied.
     package var lagCounts: SyncLagCounts = SyncLagCounts()
+    /// The lag timer's epoch: moved by each start and stop. A lag sync carries the epoch of the
+    /// pass that requested it (B2-D1).
+    package var lagTimerEpoch: UInt64 = 0
+    /// The running lag timer's period; nil when it doesn't run.
+    package var lagTimerInterval: Duration? = nil
 
     package init() {}
 
@@ -138,7 +159,22 @@ package struct AdapterMachine: FlowHost {
                 pruneLagSyncEpochs()
             }
         case .endLagSyncs:
-            flowEnd(where: { _, name in name == AdapterFlows.lagSync }, &turn)
+            endLagSyncs(&turn)
+        case .lagTimerStart(let interval):
+            if lagTimerInterval == nil {
+                lagTimerEpoch += 1
+                endLagSyncs(&turn)
+                turn.start(.lagTimer)
+                lagTimerInterval = interval
+                turn.timer(at: turn.now + interval, for: .lagTimer, .lagWake)
+            }
+        case .lagTimerStop:
+            lagTimerEpoch += 1
+            endLagSyncs(&turn)
+            turn.end(.lagTimer)
+            lagTimerInterval = nil
+        case .lagWake:
+            if lagTimerInterval != nil { turn.emit(.lagViewNeeded(epoch: lagTimerEpoch), for: .lagTimer) }
         case .result(let seam, let result):
             flowResult(seam, result, &turn)
         case .resume(let id):
@@ -161,6 +197,25 @@ package struct AdapterMachine: FlowHost {
         }
         releaseSettledWaits(&turn)
     }
+
+    /// Ends every lag sync, so a kept worker of an older epoch acts on nothing.
+    private mutating func endLagSyncs(_ turn: inout Turn<AdapterMachine>) {
+        flowEnd(where: { _, name in name == AdapterFlows.lagSync }, &turn)
+    }
+
+    /// After a timer pass (`.lagTimerAfterPass`): re-arms or lapses the timer of `epoch`.
+    private mutating func afterLagPass(epoch: UInt64, goesOn: Bool, _ turn: inout Turn<AdapterMachine>) {
+        guard epoch == lagTimerEpoch, let interval = lagTimerInterval else { return }
+        if goesOn {
+            turn.timer(at: turn.now + interval, for: .lagTimer, .lagWake)
+        } else {
+            turn.end(.lagTimer)
+            lagTimerInterval = nil
+        }
+    }
+
+    /// Whether the lag timer runs.
+    var lagTimerRuns: Bool { lagTimerInterval != nil }
 
     /// Whether a flow is live or an ended flow's worker is still out.
     var hasBackgroundWork: Bool { !flows.records.isEmpty || !flows.retiring.isEmpty }
@@ -216,7 +271,15 @@ package struct AdapterMachine: FlowHost {
     }
 
     package mutating func answer(_ query: Query, _ turn: inout Turn<AdapterMachine>) -> Answer {
-        if case .waiterCountForTesting(let key) = query { return .count(turn.waiterCount(on: key)) }
+        switch query {
+        case .waiterCountForTesting(let key):
+            return .count(turn.waiterCount(on: key))
+        case .lagTimerAfterPass(let epoch, let goesOn):
+            afterLagPass(epoch: epoch, goesOn: goesOn, &turn)
+            return .done
+        default:
+            break
+        }
         return answerLag(query)
     }
 

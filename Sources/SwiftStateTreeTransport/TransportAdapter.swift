@@ -406,10 +406,9 @@ package actor TransportAdapter: TransportDelegate {
     package var syncLagUnresponsiveCloses: Int { lagRead("syncLagCounts") { $0.lagCounts.unresponsiveCloses } ?? 0 }
     package private(set) var syncLagDroppedAcks = 0
     package private(set) var syncLagDroppedEvents = 0
-    /// The lag timer (#332): runs while a session is tracked. Read-only: it closes what is due
-    /// and requests a sync on a land without periodic sync; the plan does the rest.
-    private var syncLagTimer: Task<Void, Never>?
-    private var syncLagTimerEpoch: UInt64 = 0
+    /// The lag timer (#332) runs on the adapter's core (`AdapterMachine`'s `.lagTimer` key, B2-D4)
+    /// while a session is tracked. Read-only: it closes what is due and requests a sync on a land
+    /// without periodic sync; the plan does the rest.
     package private(set) var syncLagTimerSyncRequests = 0
     /// The timer's period; tests shorten it.
     package var syncLagTimerInterval: Duration = .milliseconds(250)
@@ -4213,22 +4212,12 @@ package actor TransportAdapter: TransportDelegate {
         startSyncLagTimerIfNeeded()
     }
 
-    /// Starts the timer when none runs. Its loop sleeps outside any state, then runs one
-    /// synchronous pass, which also decides whether the loop goes on: no `await` sits between
-    /// what the pass reads and what it does.
+    /// Starts the timer when none runs: a core timer (`.lagTimerStart`), whose wake `flush`
+    /// answers with one synchronous pass (`runSyncLagTimerPass`). The start is a new epoch,
+    /// which ends an older epoch's lag sync, so its worker acts on nothing.
     private func startSyncLagTimerIfNeeded() {
-        guard syncLagTimer == nil, let policy = syncLagPolicy, !policy.decisionsOff else { return }
-        syncLagTimerEpoch += 1
-        // A new epoch: an older epoch's lag sync ends, so its worker acts on nothing.
-        coreSend("startSyncLagTimer", .endLagSyncs)
-        let epoch = syncLagTimerEpoch
-        let interval = syncLagTimerInterval
-        syncLagTimer = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await safeTaskSleep(for: interval)
-                guard let self, await self.syncLagTimerPass(epoch: epoch) else { return }
-            }
-        }
+        guard let policy = syncLagPolicy, !policy.decisionsOff else { return }
+        coreSend("startSyncLagTimer", .lagTimerStart(interval: syncLagTimerInterval))
     }
 
     // MARK: - Named test observations (#555)
@@ -4341,35 +4330,43 @@ package actor TransportAdapter: TransportDelegate {
     }
 
     /// Tests: whether the lag timer is running.
-    var syncLagTimerRunningForTesting: Bool { syncLagTimer != nil }
+    var syncLagTimerRunningForTesting: Bool { lagRead("syncLagTimerRunning") { $0.lagTimerRuns } ?? false }
 
-    /// Stops the timer (teardown).
+    /// The lag timer's epoch; 0 when the read is refused (the land is ending).
+    private var syncLagTimerEpoch: UInt64 { lagRead("syncLagTimerEpoch") { $0.lagTimerEpoch } ?? 0 }
+
+    /// Stops the timer (teardown): a new epoch, every lag sync ended, the core's wake dropped.
     func stopSyncLagTimer() {
-        syncLagTimer?.cancel()
-        syncLagTimer = nil
-        syncLagTimerEpoch += 1
-        coreSend("stopSyncLagTimer", .endLagSyncs)
+        coreSend("stopSyncLagTimer", .lagTimerStop)
     }
 
-    /// One timer pass, synchronous. Returns whether the timer goes on. It decides with the same
-    /// function as the plan and applies only closes; a pending mark or a resync due on a land
-    /// without periodic sync requests one sync, whose plan classifies again. Nothing due, nothing
-    /// happens: an idle land with empty FIFOs gets no turn from it.
-    private func syncLagTimerPass(epoch: UInt64) -> Bool {
-        guard epoch == syncLagTimerEpoch else { return false }
+    /// The lag timer's wake (`.lagViewNeeded`, from `flush`): one pass of `epoch`, then the
+    /// timer re-arms or lapses on what the pass decided. A refused pass (the land is ending)
+    /// makes no second entry. Returns whether the timer goes on.
+    @discardableResult
+    func runSyncLagTimerPass(epoch: UInt64) -> Bool {
+        guard let goesOn = syncLagTimerPass(epoch: epoch) else { return false }
+        _ = lagQuery("syncLagTimerPass", .lagTimerAfterPass(epoch: epoch, goesOn: goesOn))
+        return goesOn
+    }
+
+    /// One timer pass, synchronous. Returns whether the timer goes on, or nil when a core
+    /// entry was refused (the land is ending). It decides with the same function as the plan
+    /// and applies only closes; a pending mark or a resync due on a land without periodic sync
+    /// requests one sync, whose plan classifies again. Nothing due, nothing happens: an idle
+    /// land with empty FIFOs gets no turn from it.
+    private func syncLagTimerPass(epoch: UInt64) -> Bool? {
         // The machine decides (a session already ended waits for its disconnect); nothing
         // awaits between its answer and the closes below.
-        // A refused read (the land is ending) stops the timer without a second refusal.
-        guard let tracked = lagRead("syncLagTimerPass", { Array($0.lag.keys) }) else {
-            syncLagTimer = nil
-            return false
+        guard let (current, tracked) = lagRead("syncLagTimerPass", { ($0.lagTimerEpoch, Array($0.lag.keys)) }) else {
+            return nil
         }
+        guard epoch == current else { return false }
         let ended = Set(tracked.filter { endedSessions.contains($0) })
-        guard case .tick(let tick)? = lagQuery("syncLagTimerPass", .lagTick(at: syncLagNow(), ended: ended)),
-              !tick.isEmpty, !outboundWriter.isFinished else {
-            syncLagTimer = nil
-            return false
+        guard case .tick(let tick)? = lagQuery("syncLagTimerPass", .lagTick(at: syncLagNow(), ended: ended)) else {
+            return nil
         }
+        guard !tick.isEmpty, !outboundWriter.isFinished else { return false }
         for close in tick.closes {
             closeLaggingSession(close.sessionID, code: close.code)
         }
@@ -4387,7 +4384,7 @@ package actor TransportAdapter: TransportDelegate {
     /// requests runs in a background task: `waitForSyncQuiescenceForTesting()` waits for it, and
     /// `waitForOutboundDrain()` then for its frames.
     package func syncLagTimerPassForTesting() -> Bool {
-        syncLagTimerPass(epoch: syncLagTimerEpoch)
+        runSyncLagTimerPass(epoch: syncLagTimerEpoch)
     }
 
     package var syncLagTimerEpochForTesting: UInt64 { syncLagTimerEpoch }

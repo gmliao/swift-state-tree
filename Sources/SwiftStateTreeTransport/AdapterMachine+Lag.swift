@@ -108,8 +108,8 @@ extension AdapterMachine {
             return .committed(applyLagCommit(commit))
         case .lagTick(let at, let ended):
             return .tick(lagTick(at: at, ended: ended))
-        case .waiterCountForTesting:
-            preconditionFailure("answerLag: .waiterCountForTesting is answered by answer(_:_:)")
+        case .waiterCountForTesting, .lagTimerAfterPass:
+            preconditionFailure("answerLag: \(query) is answered by answer(_:_:)")
         }
     }
 

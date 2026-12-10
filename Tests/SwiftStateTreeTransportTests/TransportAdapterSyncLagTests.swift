@@ -5,6 +5,7 @@ import Testing
 import SwiftStateTreeTestSupport
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 import Logging
+import SwiftStateTurns
 
 @StateNodeBuilder
 struct SyncLagTestState: StateNodeProtocol {
@@ -193,7 +194,8 @@ struct TransportAdapterSyncLagTests {
         holds: HoldRegistry<TransportAdapterHoldPoint>? = nil,
         policy: SyncLagPolicy? = nil,
         captureJoinCommits: Bool = false,
-        logger: Logger? = nil
+        logger: Logger? = nil,
+        coreClock: any TurnClock = SystemTurnClock()
     ) async throws -> Fixture {
         // nil: the environment's side (`USE_SYNC_TABLES`), so the suite runs on either.
         var envConfig = TransportEnvConfig.fromEnvironment()
@@ -214,7 +216,10 @@ struct TransportAdapterSyncLagTests {
                 )
                 : TransportEncodingConfig(message: .json, stateUpdate: .opcodeJsonArray, syncSequence: syncSequence),
             pathHashes: binary ? syncLagPathHashes : nil,
-            logger: logger
+            logger: logger,
+            // As the convenience init does: the test runs its joins, not a router.
+            joinsThroughRouter: false,
+            clock: coreClock
         )
         await transport.setDelegate(adapter)
         let clock = SyncLagManualClock()
@@ -244,6 +249,26 @@ struct TransportAdapterSyncLagTests {
             waitsByEvent: true
         )
         return fixture
+    }
+
+    @Test("The lag timer runs on the adapter core's clock: armed at the interval, its pass closes what is due when the clock gets there (#546 B2-2)")
+    func lagTimerRunsOnTheCoreClock() async throws {
+        let core = HeldTurnClock()
+        let interval = Duration.milliseconds(10)
+        let armedAt = core.now
+        let f = try await makeFixture(timerInterval: interval, coreClock: core)
+        // The firstSync starts tracking, which arms the timer on the core's clock.
+        _ = try #require(try await f.stateFrames().first)
+        #expect(await core.waitForSleep(until: armedAt + interval), "the lag timer wasn't armed on the core's clock")
+        // Never acked, past the ack timeout on the lag clock: the next pass closes the session.
+        f.clock.advance(10.5)
+        #expect(await f.adapter.syncLagUnresponsiveCloses == 0, "a pass ran before the core's clock reached the interval")
+        core.advance(to: armedAt + interval)
+        // The pass ran and re-armed one interval later.
+        #expect(await core.waitForSleep(until: armedAt + interval + interval), "the timer didn't re-arm after its pass")
+        #expect(await f.adapter.syncLagUnresponsiveCloses == 1, "the pass didn't close the unresponsive session")
+        await f.adapter.stopSyncLagTimer()
+        #expect(await !f.adapter.syncLagTimerRunningForTesting)
     }
 
     @Test("Every state-update frame carries the plan's sequence, increasing per plan")
