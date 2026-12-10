@@ -159,6 +159,29 @@ private func makeJoinFlowKeeper(_ path: KeeperJoinPath, _ shape: JoinFlowLandSha
     return (keeper, landID)
 }
 
+/// A port whose next admission re-enters the keeper, which the re-entry sentinel refuses (case 2).
+private final class JoinFlowReentryTransport: LandKeeperTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var reentryKeeper: LandKeeper<JoinFlowState>?
+    func armAdmissionReentry(_ keeper: LandKeeper<JoinFlowState>) { lock.withLock { reentryKeeper = keeper } }
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission {
+        if let keeper = lock.withLock({ () -> LandKeeper<JoinFlowState>? in defer { reentryKeeper = nil }; return reentryKeeper }) {
+            keeper.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: the admission's re-entry the sentinel refuses
+        }
+        return InStepJoinAdmission(.admitted)
+    }
+    func closeOutputs(for failure: LandFailure) {}
+    func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
+    func onLandDestroyed() async {}
+    func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
+    func runSyncPhaseInTurn<S: StateNodeProtocol>(
+        state: S, events: [InTurnServerEvent], includeSync: Bool, recording: InTurnSyncRecording?
+    ) -> InTurnSyncOutput {
+        InTurnSyncOutput(includeSync ? .committed(clearDirtyFlags: true) : .notRequested)
+    }
+    func waitForWriterDrainForInTurnSync() async {}
+}
+
 private enum JoinFlowOutcome: Equatable {
     case allowed(String)
     case denied(String?)
@@ -277,6 +300,37 @@ struct KeeperJoinFlowTests {
         let outcome = await call.value
         #expect(outcome != .allowed("p1"), "a drained join was admitted: \(outcome)")
         #expect(await keeper.playerCount() == 0)
+        #expect(await keeper.joinFlowRowCountForCase() == 0)
+    }
+
+    /// Case 2 (plan §7.5): a refused host drain with a second join parked in its resolvers. J1's
+    /// admission re-enters the keeper, so its drain is refused and the land fails. J2, parked, is
+    /// answered by the land's failure, not by its `onDrain` (`landShuttingDown`), and neither
+    /// player is inserted.
+    @Test("2: a refused host drain answers a second parked join with the land's failure; its onDrain doesn't run (.flow)", arguments: [KeeperJoinPath.flow])
+    func refusedHostDrainSkipsPeerOnDrain(_ path: KeeperJoinPath) async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(clientHeldResolver: true))
+        let gateB = JoinFlowGates.gate("\(landID):hB")
+        defer { gateB.open() }
+        let port = JoinFlowReentryTransport()
+        await keeper.setTransport(port)
+        let parked = Task { await join(keeper, "p2", client: "hB") }
+        #expect(await gateB.waitForArrivals(1), "J2 is parked in its resolvers")
+        port.armAdmissionReentry(keeper)
+        var first = "joined"
+        do {
+            _ = try await keeper.joinReportingAdmission(
+                session: PlayerSession(playerID: "p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"),
+                services: LandServices(), admitThroughTransport: true
+            )
+        } catch { first = String(describing: error) }
+        #expect(first.contains("landShuttingDown"), "J1: \(first)")
+        gateB.open()
+        let second = await parked.value
+        guard case let .other(description) = second else { Issue.record("J2: \(second)"); return }
+        #expect(description.contains("landFailed") && !description.contains("landShuttingDown"), "J2: \(description)")
+        #expect(await keeper.playerCount() == 0)
+        #expect(await keeper.currentState().log == [])
         #expect(await keeper.joinFlowRowCountForCase() == 0)
     }
 
