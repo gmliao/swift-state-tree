@@ -899,14 +899,16 @@ extension KeeperModel {
             withTestHooks(behavior) { $0.harnessJoinsArrived += 1 }
             if behavior.joinPath == .flow {
                 // Every join is a call (Review's c2 on 5b-2b-1): its caller keys the flow's row.
+                // No early return: the step ends in `stepEpilogue` as every input's does, so its
+                // `endOfStep` (the failure's teardown, the row prune) runs after the begin.
                 guard let caller else { preconditionFailure("#954: a join flow begins only from a call") }
                 joinFlowBegin(behavior, store, &turn, call, caller: caller)
-                return
-            }
-            joinDrive(behavior, store, &turn, call: call, caller: caller, decided: nil) { m, side, outputs in
-                // Cancelled while queued or during the initialization's wait: void (MF2).
-                if call.callerCancelled { throw CancellationError() }
-                return try m.joinBegin(behavior, &side, &outputs, call)
+            } else {
+                joinDrive(behavior, store, &turn, call: call, caller: caller, decided: nil) { m, side, outputs in
+                    // Cancelled while queued or during the initialization's wait: void (MF2).
+                    if call.callerCancelled { throw CancellationError() }
+                    return try m.joinBegin(behavior, &side, &outputs, call)
+                }
             }
         case let .flowStep(step):
             switch step {

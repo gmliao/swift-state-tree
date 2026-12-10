@@ -422,9 +422,12 @@ struct KeeperJoinFlowTests {
         // no submit is sent, so nothing else can end it.
         #expect(await keeper.waitForFailureForTesting(hangBound: .seconds(5)), "the settling step failed the land; J2 \(second)")
         // J2's instance had a record, so the settle leaves it awaiting the land's end (MF-3): its
-        // reservation and row go at the end step, which the failure's teardown runs.
-        await keeper.forceShutdown()
-        #expect(await keeper.joinFlowRowCountForCase() == 0, "no row after the land's end")
+        // reservation and row go at the end step. The failure's own teardown runs it: no
+        // shutdown or other outside call is made here.
+        let started = await withinHangBound { await keeper.waitUntilDrainStartedForTesting() }
+        let drained = started ? await withinHangBound { await keeper.waitUntilDrained() } : false
+        let rows = await keeper.joinFlowRowCountForCase()
+        #expect(started && drained && rows == 0, "teardown started \(started), drained \(drained), rows \(rows)")
     }
 
     /// Case 6 (plan §7.5): a join refused stale at its input turn (7a's setup: check 3) answers

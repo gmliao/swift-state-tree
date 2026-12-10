@@ -661,7 +661,8 @@ struct LandRouterJoinAttemptTests {
     ///   keeper's pending names refuse it (check 3). A is never inserted; B joins P.
     /// - `.drive` (main): B's start item waits for A's place in the keeper's order, which A takes
     ///   at its decision, after its resolvers: B can't be in flight while A resolves, so the
-    ///   plan's 7a timing doesn't arise on main. A is inserted as P, and B then takes P over.
+    ///   plan's 7a timing doesn't arise on main. The case pins the plan's order (B starts after
+    ///   A's join ended): A is inserted as P, and B then takes P over.
     @Test("7a through the router: a newer attempt naming P, against an older one mapped to P that resolves (#954)")
     func olderMappedAttemptWhileNewerResolves() async throws {
         let h = try await AttemptHarness.make(heldResolver: true)
@@ -671,9 +672,10 @@ struct LandRouterJoinAttemptTests {
         let aConnection = await h.connect(a), bConnection = await h.connect(b)
         let aJoin = try h.startJoin(a, requestID: "join-7a-older", player: "alias-P")
         #expect(await gateA.waitForArrivals(1), "A is held in its resolvers")
-        let bJoin = try h.startJoin(b, requestID: "join-7a-newer", player: "P")
         let flow = KeeperJoinPath.current == .flow
+        let bJoin: Task<Void, Never>
         if flow {
+            bJoin = try h.startJoin(b, requestID: "join-7a-newer", player: "P")
             #expect(await gateB.waitForArrivals(1), "B started and is held in its resolvers")
             let bRecord = await h.adapter.joinAttempts[b]
             let aAttempt = await h.adapter.joinAttempts[a]?.attempt
@@ -684,13 +686,22 @@ struct LandRouterJoinAttemptTests {
             #expect(await aConnection.waitForErrorCodes([ErrorCode.joinDenied.rawValue]), "A is refused")
             gateB.open()
         } else {
+            // One lane order, the plan's: B starts after A's join has ended. B's start item holds
+            // the membership lane until B's intake, which on `.drive` follows its resolvers; begun
+            // earlier, it could take the lane ahead of A's end item, and A's handler would then
+            // wait on B's parked resolver (a cycle only the resolver deadline breaks). A's join
+            // response is sent after its end item ran.
             gateA.open()
             await aJoin.value
-            #expect(await gateB.waitForArrivals(1), "B's resolvers run after A's")
+            #expect(await aConnection.waitForJoinResponse(), "A joined")
+            bJoin = try h.startJoin(b, requestID: "join-7a-newer", player: "P")
+            #expect(await gateB.waitForArrivals(1), "B's resolvers run after A's join ended")
             gateB.open()
         }
         await bJoin.value
-        #expect(await bConnection.waitForJoinResponse())
+        let bAnswered = await bConnection.waitForJoinResponse()
+        let bErrors = await bConnection.errorCodes
+        #expect(bAnswered, "B: errors \(bErrors)")
         #expect(await h.adapter.isJoined(sessionID: b))
         #expect(await h.adapter.isJoined(sessionID: a) == false)
         #expect(await h.players == ["P"])
@@ -732,8 +743,12 @@ struct LandRouterJoinAttemptTests {
         // B, newer, maps to P and is refused at capacity; its end is held: cleanup pending.
         let bJoin = try h.startJoin(b, requestID: "join-7-newer", player: "alias-P")
         #expect(await cleanupGate.waitForArrivals(1), "B's keeper join ended; its cleanup is held")
-        let bRecord = await h.adapter.joinAttempts[b]
-        #expect(bRecord?.isLive == true && bRecord?.names(PlayerID("P")) == true, "B's live record names P while its cleanup is pending")
+        // Main's mechanism needs B's record to name P (written by the adapter's resolved check);
+        // under `.flow` the keeper refuses A by B's issued mark instead, so only `.drive` reads it.
+        if KeeperJoinPath.current == .drive {
+            let bRecord = await h.adapter.joinAttempts[b]
+            #expect(bRecord?.isLive == true && bRecord?.names(PlayerID("P")) == true, "B's live record names P while its cleanup is pending")
+        }
 
         admitGate.open()
         await aJoin.value
