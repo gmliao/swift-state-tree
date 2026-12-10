@@ -181,7 +181,8 @@ struct FlowSupersedeWalkTests {
         #expect(s.records == 1, "records: \(s.records)")
         // Call 1's timer (2 s) went with its key: one timer left, call 2's (10 s). Past call 1's
         // instant, no timer input steps.
-        #expect(await actor.pendingWork(.timers) == 1, "timers: \(await actor.pendingWork(.timers))")
+        let timers = await actor.pendingWork(.timers)
+        #expect(timers == 1, "timers: \(timers)")
         actor.clock.advance(to: 3)
         _ = await withinTurnHangBound { await actor.send(.noop) }
         #expect(await actor.flows.staleTimers == 0, "a dropped instance's timer stepped")
