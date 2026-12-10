@@ -151,9 +151,14 @@ extension KeeperModel {
     /// frame's backstop applies), answers `landClosed`, as it answers every consumed caller.
     /// Probe `flow-reply <caller>`, once per send.
     func answerFlowHandoffs(
-        _ behavior: KeeperBehavior, _ side: KeeperTurnSide, _ handoffs: [FlowHandoff],
+        _ behavior: KeeperBehavior, _ side: KeeperTurnSide, _ handoffs: [FlowHandoff], refusals: [FlowHandoff] = [],
         _ send: (InputID, Result<KeeperReply, any Error>) -> Void
     ) {
+        // A join drain's refusal (#954 5b-2b) already names the land's end (`landShuttingDown`).
+        for refusal in refusals {
+            side.probe?("flow-reply \(refusal.caller)")
+            send(refusal.caller, Self.flowHandoffReply(refusal))
+        }
         guard !handoffs.isEmpty else { return }
         let closed = side.failure != nil || side.sharedTransportFailure.failure != nil
             || behavior.reentrySentinel.reentryFailure != nil

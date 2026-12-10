@@ -241,11 +241,16 @@ private func makeKeeper(_ log: FlowFrameLog, ticks: Bool = false, box: SentinelB
             Rules {}
         }
         : Land("keeper-flow-frame-test", using: KeeperFlowFrameTestState.self) { Rules {} }
-    let keeper = LandKeeper(
-        flowTesting: land,
-        initialState: KeeperFlowFrameTestState(),
-        flowDefinitions: makeDefinitions(log, box)
-    )
+    // `.drive` (#954 5b-2b-1): the park link waits on `parkKey`, a leave end with no leave in
+    // flight, which the `.flow` path's end-of-step release frees at once (the barrier's rule).
+    // 5c, where `.flow` is the only path, gives the park a key nothing releases.
+    let keeper = KeeperJoinPath.$forNewKeepers.withValue(.drive) {
+        LandKeeper(
+            flowTesting: land,
+            initialState: KeeperFlowFrameTestState(),
+            flowDefinitions: makeDefinitions(log, box)
+        )
+    }
     box.sentinel = keeper.behavior.reentrySentinel
     return keeper
 }

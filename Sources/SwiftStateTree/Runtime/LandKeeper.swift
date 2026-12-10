@@ -3628,6 +3628,9 @@ struct KeeperInputApplication {
     /// The flow items' commit answers (#954 5b-2a), for the turn body to send last
     /// (`answerFlowHandoffs`), once the turn has decided whether it ended the land.
     var flowHandoffs: [FlowHandoff] = []
+    /// The join drains' refusals (#954 5b-2b, plan §7.5): `landShuttingDown`, sent as they are,
+    /// since the land's failure they answer is the batch end's own.
+    var flowRefusals: [FlowHandoff] = []
 }
 
 /// What a tick turn leaves for the work after it (the recorder).
@@ -6704,8 +6707,10 @@ extension KeeperModel {
         var flowHandoffs: [FlowHandoff] = []
         // A flow item whose step settled ends the batch there (#954 plan §7.5, MF2).
         var flowSettled = false
-        // A join's drain found the land failing (#954 5b-2b): the batch ends at its item.
+        // A join's drain found the land failing (#954 5b-2b): the batch ends at its item, and its
+        // caller's refusal is sent as it is.
         var joinDrainRefused = false
+        var flowRefusals: [FlowHandoff] = []
         for (index, item) in items.enumerated() {
             if case let .landFailure(failureItem) = item {
                 consumed = index + 1
@@ -6727,10 +6732,10 @@ extension KeeperModel {
                     outcomes[item.sequence] = .success(.none)
                     // The join's drain, per handoff, in this step (plan §7.5 item 4).
                     for handoff in handoffs {
-                        switch joinFlowDrain(behavior, &side, handoff, executingTickId: executingTickId, applied: &applied, joinResults: &joinResults) {
+                        switch joinFlowDrain(behavior, &side, handoff, itemSequence: item.sequence, executingTickId: executingTickId, applied: &applied, joinResults: &joinResults) {
                         case let .answer(answered): flowHandoffs.append(answered)
                         case let .refused(answered):
-                            flowHandoffs.append(answered)
+                            flowRefusals.append(answered)
                             joinDrainRefused = true
                         }
                     }
@@ -6810,7 +6815,7 @@ extension KeeperModel {
         // transport, which only marks the joins consumed.
         reportJoins(&self, &side, &outputs, joinResults)
         if appliedShutdown { completeShutdownTurn(behavior, &side) }
-        return KeeperInputApplication(applied: applied, outcomes: outcomes, failureCount: failureCount, consumed: consumed, flowHandoffs: flowHandoffs)
+        return KeeperInputApplication(applied: applied, outcomes: outcomes, failureCount: failureCount, consumed: consumed, flowHandoffs: flowHandoffs, flowRefusals: flowRefusals)
     }
 
     /// `runTickTurn`'s body, on the model the turn holds (#700 K1b-5a step 2). The tick handler
@@ -6847,7 +6852,7 @@ extension KeeperModel {
         }, flowInputTurn: flowInputTurn)
         let applied = application.applied
         // Last, on every return path: by then the turn has decided whether it ended the land.
-        defer { answerFlowHandoffs(behavior, side, application.flowHandoffs, sendFlowReply) }
+        defer { answerFlowHandoffs(behavior, side, application.flowHandoffs, refusals: application.flowRefusals, sendFlowReply) }
         // A failure a transport noted outside the turn ends this tick's inputs here, before the
         // handler (#704), as a failure item in the batch does: the record then matches what replay
         // does at a failure that ended a tick's inputs, which skips the handler.
@@ -7649,7 +7654,7 @@ extension KeeperModel {
         )
         let applied = application.applied
         // Last: after the output step and the stored refusal, where `endedInTurn` is decided.
-        defer { answerFlowHandoffs(behavior, side, application.flowHandoffs, sendFlowReply) }
+        defer { answerFlowHandoffs(behavior, side, application.flowHandoffs, refusals: application.flowRefusals, sendFlowReply) }
         // Numbered in the segment that applied it, before this turn's sync phase reads (#563).
         let passOrdinal = takePassOrdinal(behavior, applied: applied)
         // After the ordinal is taken, so a failure noted outside the turn names this pass (#704).

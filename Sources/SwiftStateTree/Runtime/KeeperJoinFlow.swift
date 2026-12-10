@@ -545,7 +545,7 @@ extension KeeperModel {
     /// until B3-2), the mailbox, OnJoin as today's lifecycle input applied in this batch, and the
     /// mailbox again. A refusal handoff (denied, stale, a thrown refusal) passes through.
     mutating func joinFlowDrain(
-        _ behavior: KeeperBehavior, _ side: inout KeeperTurnSide, _ handoff: FlowHandoff,
+        _ behavior: KeeperBehavior, _ side: inout KeeperTurnSide, _ handoff: FlowHandoff, itemSequence: Int64,
         executingTickId: Int64, applied: inout KeeperAppliedInputs, joinResults: inout [JoinInputResult]
     ) -> KeeperJoinDrainEnd {
         guard case let .done(value) = handoff.reply, case let .committed(committed, _)? = value as? KeeperJoinFlowAnswer else {
@@ -553,8 +553,9 @@ extension KeeperModel {
         }
         let refused = FlowHandoff(caller: handoff.caller, reply: .refused(JoinError.landShuttingDown))
         let call = committed.call
-        // OnJoin's input takes its sequence here, before the admission names it (`joinSequence`).
-        let joinSequence: Int64? = committed.runsOnJoin ? sequence.take() : nil
+        // OnJoin's input is the join's own input turn: it takes the flow item's sequence, which
+        // the item took when its result was appended, so the join uses one number, as on main.
+        let joinSequence: Int64? = committed.runsOnJoin ? itemSequence : nil
         var admission: JoinAdmission = .notAdmitted
         if call.admitThroughTransport, side.storedSyncsInTurn, let port = side.attachedTransport {
             let recordsSyncStream = behavior.config.mode == .live && behavior.reevaluationRecorder != nil

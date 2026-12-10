@@ -1360,7 +1360,7 @@ extension KeeperModel {
         case let .settled(joinsBegun):
             // A frozen land answers at once, as frozen: it holds its intakes until a resume.
             debugFrozen || Self.isSettled(joinsBegun: joinsBegun, arrived: withTestHooks(behavior) { $0.harnessJoinsArrived }, drainScheduled: inputDrainScheduled,
-                           syncWork: requestedSyncWork, effects: turn.untrackedEffectsInFlight, held: withTestHooks(behavior) { $0.harnessHeldRuns },
+                           syncWork: requestedSyncWork, effects: turn.untrackedEffectsInFlight + flows.inFlight.count, held: withTestHooks(behavior) { $0.harnessHeldRuns },
                            teardownPending: drainRequested && drainPhase == .notStarted)
         case .harnessNote: true
         case let .waitCount(kind, atLeast):
@@ -1396,7 +1396,9 @@ extension KeeperModel {
             let initialization = (arrivals.0, didInitialize), freezes = arrivals.1
             if kind == .waitCount, leaveEndWaiters == nil { leaveEndWaiters = leaveEndWaiterCounts(&turn) }
             let counts = leaveEndWaiters ?? [:]
-            let effects = turn.untrackedEffectsInFlight
+            // A flow's requests are tracked (the engine owns them), so the core's untracked count
+            // misses them; a join flow's resolvers are such a request (#954 5b-2b).
+            let effects = turn.untrackedEffectsInFlight + flows.inFlight.count
             let harness = withTestHooks(behavior) { (arrived: $0.harnessJoinsArrived, held: $0.harnessHeldRuns) }
             let teardownPending = drainRequested && drainPhase == .notStarted
             let frozen = debugFrozen
