@@ -8,9 +8,12 @@ import SwiftStateTree
 import SwiftStateTreeTransport
 
 /// Builds an adapter on the bench's keeper and steps its core `steps` times: each step is one
-/// `.lagPolicy` query (`setSyncLagPolicy`, a non-test entry), made outside a segment, so it steps
-/// at once. Returns the number of steps.
-func adapterStepBenchRun(steps: Int) async -> Int {
+/// send (`setSyncStreamDetail`, a non-test entry), made outside a segment, so it runs a segment
+/// that steps it (`TurnActor.runSegment`, `TurnCore.step`). A query wouldn't: it answers through
+/// `stepAnswer` and runs a segment only when its answer dirtied the core (Review on #1246).
+/// Returns the number of steps and the detail the machine holds after the last, which only a
+/// step can have set.
+func adapterStepBenchRun(steps: Int) async -> (steps: Int, detail: Int) {
     let keeper = LandKeeper<BenchState>(
         definition: benchDefinition(),
         initialState: BenchState(),
@@ -18,9 +21,10 @@ func adapterStepBenchRun(steps: Int) async -> Int {
         landID: "adapter-step-bench:\(UUID().uuidString)"
     )
     let adapter = TransportAdapter(keeper: keeper, transport: WebSocketTransport(), landID: "adapter-step-bench")
-    for _ in 0 ..< steps {
-        await adapter.setSyncLagPolicy(.default)
+    for i in 0 ..< steps {
+        await adapter.setSyncStreamDetail(SyncStreamRecordingDetail(rawValue: i & 3))
     }
+    let detail = await adapter.syncStreamDetailOnMachine?.rawValue ?? -1
     await keeper.forceShutdown()
-    return steps
+    return (steps, detail)
 }

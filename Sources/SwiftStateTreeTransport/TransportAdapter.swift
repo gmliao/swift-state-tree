@@ -239,8 +239,14 @@ package actor TransportAdapter: TransportDelegate {
     }
 
     /// Sets the optional detail on recorded sync outputs, in place of the environment's.
-    func setSyncStreamDetail(_ detail: SyncStreamRecordingDetail) {
+    package func setSyncStreamDetail(_ detail: SyncStreamRecordingDetail) {
         coreSend("setSyncStreamDetail", .setSyncStreamDetail(detail))
+    }
+
+    /// The detail on recorded sync outputs the machine holds now (nil when a read can't be made
+    /// here: inside the adapter core's own step).
+    package var syncStreamDetailOnMachine: SyncStreamRecordingDetail? {
+        lagRead("syncStreamDetailOnMachine") { $0.syncStreamDetail }
     }
 
     /// Which encodings of an event fail (tests only).
