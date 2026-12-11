@@ -118,26 +118,33 @@ struct JoinEndChainTests {
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
 
-    /// S2: the teardown comes after the start's act, while the keeper's join runs. The start
-    /// goes on past its commit, as before: the end finds the session's ticket ended, nothing of
-    /// the session stays bound or mapped, and the keeper's entry, if one was inserted, is left.
-    @Test("S2: a teardown after the start's act: the end finds the ticket ended, nothing stays bound, the lanes free")
-    func teardownAfterTheStartsAct() async throws {
+    /// S2: the teardown comes after the start's act and after the keeper's in-step admission,
+    /// which issued the session's ticket: held where the keeper's outcome reached the adapter
+    /// (`.keeperJoinOutcome`). The end finds the ticket ended (`.ticketEnded`): the join isn't
+    /// answered as admitted, the keeper's entry is left once (Review 6291879680 S: the end owns
+    /// that leave; no disconnect follows a teardown), nothing of the session stays bound, and
+    /// the lanes are free. A teardown before the admission ends no ticket of the session (it has
+    /// none yet) and only moves the epoch, which fences starts, so it isn't this case.
+    @Test("S2: a teardown after the admission: the end finds the ticket ended, leaves the entry once, binds nothing")
+    func teardownAfterTheAdmission() async throws {
         let f = await JoinEndChainFixture()
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
-        let keeperJoin = TestGate()
-        defer { keeperJoin.open() }
-        await f.keeper.installHolds(HoldRegistry.at(.join) { await keeperJoin.arrive() })
+        let outcome = TestGate()
+        defer { outcome.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.keeperJoinOutcome, arrival: 1) { await outcome.arrive() }.hook)
         let join = f.admit()
-        try #require(await keeperJoin.waitForArrivals(1), "the keeper's join never started")
+        try #require(await outcome.waitForArrivals(1), "the keeper's outcome never reached the adapter")
+        try #require(await f.adapter.hasSessionTicketForTesting(f.session), "the admission issued no ticket: the hold isn't after it")
         await f.adapter.endSessionTicketsForTeardown()
-        keeperJoin.open()
+        outcome.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
-        if case .success(let outcome) = await join.result {
-            #expect(outcome == nil, "a join whose ticket the teardown ended was answered")
+        if case .success(let answered) = await join.result {
+            #expect(answered == nil, "a join whose ticket the teardown ended was answered: \(String(describing: answered))")
         }
         let state = await f.keeper.currentState()
-        #expect(state.joins == state.leaves, "an inserted entry wasn't left: \(state.joins) joins, \(state.leaves) leaves")
+        #expect(state.joins == 1)
+        #expect(state.leaves == 1, "the entry was left \(state.leaves) times")
+        #expect(await f.keeper.playerCount() == 0, "the keeper still holds the entry")
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
         #expect(await f.adapter.connectionGenerations[f.session] == nil)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
