@@ -135,14 +135,6 @@ private func recordLive(
     return (path, await keeper.currentState())
 }
 
-/// Steps a replaying keeper through every tick its record holds, ticks 0 through the record's
-/// last.
-private func stepRecordedTicks(_ replay: LandKeeper<MarkerState>, _ source: any ReevaluationSource) async throws {
-    let last = try await source.getMaxTickId()
-    guard last >= 0 else { return }
-    for _ in 0...last { await replay.stepTickOnce() }
-}
-
 @Suite("A handler's services are pure services and sinks; replay drops the sinks (#855)")
 struct HandlerServiceMarkerTests {
     @Test("Live, handlers reach the pure service and the sink; validate reads the both-markers service")

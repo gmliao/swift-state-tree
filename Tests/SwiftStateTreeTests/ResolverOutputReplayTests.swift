@@ -198,7 +198,7 @@ private func replayState(path: String, logs: ResolverReplayLogRecords? = nil) as
         source: source,
         logger: logs.map { records in Logger(label: "resolver-replay") { _ in ResolverReplayLogHandler(records: records) } }
     )
-    await keeper.stepTickOnce()
+    try await stepRecordedTicks(keeper, source)
     return await keeper.currentState()
 }
 

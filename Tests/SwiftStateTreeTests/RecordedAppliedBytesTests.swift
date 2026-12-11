@@ -228,12 +228,13 @@ struct RecordedAppliedBytesTests {
         let recordedPayload = try #require(recordedPayloads.first, "\(input): the record holds the input")
         let recordedTag = try JSONDecoder().decode(RecordedAppliedTag.self, from: recordedPayload).tag
         #expect(recordedTag == live.applied, "\(input): recorded tag \(recordedTag), live state applied \(live.applied)")
+        let source = try ReevaluationRecordFile.openSource(filePath: path)
         let replay = LandKeeper<RecordedAppliedState>(
             reevaluating: input.land(),
             initialState: RecordedAppliedState(),
-            source: try ReevaluationRecordFile.openSource(filePath: path)
+            source: source
         )
-        await replay.stepTickOnce()
+        try await stepRecordedTicks(replay, source)
         let replayed = await replay.currentState()
         #expect(replayed.applied == live.applied, "\(input): the record's tag is the applied one")
     }

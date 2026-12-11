@@ -1351,11 +1351,13 @@ struct CacheHitActionReplayTests {
         defer { try? FileManager.default.removeItem(atPath: path) }
         try await recorder.save(to: path)
 
+        let source = try ReevaluationRecordFile.openSource(filePath: path)
         let replay = LandKeeper<ActionJobTestState>(
             reevaluating: makeDefinition(tick: true),
             initialState: ActionJobTestState(),
-            source: try ReevaluationRecordFile.openSource(filePath: path))
-        await replay.stepTickOnce()
+            source: source)
+        // The record's ticks before the test's two (the join's, #954 5c), then the first of them.
+        try await stepRecordedTicks(replay, source, leaving: 1)
         let replayedFirst = await replay.currentState()
         #expect(replayedFirst.total == liveFirst.total)
         #expect(replayedFirst.maybeSeen == liveFirst.maybeSeen)
