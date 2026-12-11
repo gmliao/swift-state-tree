@@ -59,6 +59,9 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
 
     /// Creates a live keeper with its loops off, attaches the harness to it, and waits for its
     /// initialization, so the first read is of an initialized land.
+    /// - Parameters:
+    ///   - recording: builds a recording keeper (its record through `keeper`'s recorder).
+    ///   - transport: the test's own transport, attached before the initialization.
     /// - Throws: `HarnessFailure` for a definition the first version refuses, and for a land
     ///   whose initialization failed.
     package init(
@@ -66,6 +69,8 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         initialState: State,
         services: LandServices = LandServices(),
         landID: String? = nil,
+        recording: Bool = false,
+        transport: (any LandKeeperTransport)? = nil,
         hangBound: Duration = TurnDriver.hangBound
     ) async throws {
         // The empty-room timer is a task on a wall-clock sleep. One that fired between a settle
@@ -76,7 +81,8 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         // Built without the eager start: the keeper otherwise starts its initialization from a
         // task of its own, which a first settle could answer ahead of, and which would run
         // before the seams below are attached.
-        let keeper = LandKeeper(withoutEagerInitialization: definition, optOut: KeeperEagerInitializationOptOut(), initialState: initialState, services: services, landID: landID)
+        let keeper = LandKeeper(withoutEagerInitialization: definition, optOut: KeeperEagerInitializationOptOut(), initialState: initialState,
+                                services: services, landID: landID, recording: recording, transport: transport)
         self.keeper = keeper
         hasTicks = definition.lifetimeHandlers.tickHandler != nil
         port = keeper.testPort
