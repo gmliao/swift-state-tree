@@ -415,6 +415,5 @@
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportSessionCloseTests.swift
 1 keeper-join Tests/SwiftStateTreeTransportTests/TransportTestHelpers.swift
 4 keeper-init Tests/SwiftStateTreeTransportTests/TransportTests.swift
-1 keeper-init Tests/SwiftStateTreeTransportTests/UntypedEventPayloadTests.swift
 1 keeper-tick Tests/SwiftStateTreeTransportTests/UntypedEventPayloadTests.swift
 1 keeper-init Tests/SwiftStateTurnsMacrosTests/ModelHoldsLintTests.swift
