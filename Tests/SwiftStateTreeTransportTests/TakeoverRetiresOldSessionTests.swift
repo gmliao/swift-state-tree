@@ -254,6 +254,12 @@ struct TakeoverRetiresOldSessionTests {
     }
 }
 
+/// On the join flow a tick land's join commits at a tick (#954 5c): a stepper for the test to
+/// step it, made before the join begins; nil on the drive path or a tickless land.
+private func joinTickStepper<State: StateNodeProtocol>(_ keeper: LandKeeper<State>) async -> JoinTickStepper<State>? {
+    keeper.testPort.joinWaitsForTick ? await JoinTickStepper(keeper) : nil
+}
+
 extension TakeoverRetiresOldSessionTests {
     /// The keeper admits a session in the step of its join; the adapter's join then returns
     /// later, after an await. A takeover that retires the session in between leaves no admission
@@ -506,7 +512,7 @@ extension TakeoverRetiresOldSessionTests {
         await keeper.forceShutdown()
     }
 
-    @Test("A join that disconnects after its insert on a tick land: its OnJoin and its OnLeave can apply in one tick")
+    @Test("A join that disconnects after its insert on a tick land: its OnJoin and its OnLeave can apply in one tick", .enabled(if: KeeperJoinPath.current == .drive, "drive path only until F2: OnJoin's resolvers run after the insert only there; on the join flow they run before the commit, and a disconnect then voids the join (KeeperJoinFlowTests' 'A join cancelled while its resolvers run')"))
     func stateOneSameTick() async throws {
         let (keeper, adapter, _) = await direct(tick: true)
         let id = SessionID("held-same-tick-\(UUID())"), client = ClientID("c")
@@ -535,7 +541,7 @@ extension TakeoverRetiresOldSessionTests {
     /// the join's end leaves the entry by its generation. The lifecycle is kept; nothing is
     /// planned for, sent to or recorded for the joiner (before the split the admitted path
     /// recorded a seed and a clear for it).
-    @Test("A disconnect after the insert and before the admission: one OnJoin, then one OnLeave, nothing admitted, and no sync record for the joiner", arguments: [false, true])
+    @Test("A disconnect after the insert and before the admission: one OnJoin, then one OnLeave, nothing admitted, and no sync record for the joiner", .enabled(if: KeeperJoinPath.current == .drive, "drive path only until F2: on the join flow there is no entry during OnJoin's resolvers; a disconnect there voids the join, nothing inserted (KeeperJoinFlowTests' 'A join cancelled while its resolvers run')"), arguments: [false, true])
     func disconnectAfterTheInsertBeforeTheAdmission(tick: Bool) async throws {
         let (keeper, adapter, _) = await direct(recording: true, tick: tick)
         let id = SessionID("held-state-one-\(UUID())"), client = ClientID("c"), player = PlayerID("p")
@@ -631,7 +637,7 @@ extension TakeoverRetiresOldSessionTests {
         await join.value
     }
 
-    @Test("A land failure's close set includes a join after its insert only when the session is connected", arguments: [false, true])
+    @Test("A land failure's close set includes a join after its insert only when the session is connected", .enabled(if: KeeperJoinPath.current == .drive, "drive path only until F2: on the join flow there is no entry during OnJoin's resolvers; a land failure there refuses the join (KeeperJoinFlowTests' 'A drain while a join's resolvers run')"), arguments: [false, true])
     func failureCloseSetStateOne(connected: Bool) async throws {
         let (keeper, adapter, _) = await direct()
         let id = SessionID("held-failure-\(UUID())"), client = ClientID("c"), player = PlayerID("p")
@@ -795,7 +801,7 @@ extension TakeoverRetiresOldSessionTests {
     /// resolver is running when the budget ends. The timer cancels the join and returns; the
     /// resolver then fails with a cancellation. That failure is the join's own, not the
     /// budget's: the keeper marked the insert, so the handler doesn't answer the timeout.
-    @Test("The budget ends after the join's insert, and OnJoin's resolver then fails with a cancellation: the join's own failure is answered, not the timeout")
+    @Test("The budget ends after the join's insert, and OnJoin's resolver then fails with a cancellation: the join's own failure is answered, not the timeout", .enabled(if: KeeperJoinPath.current == .drive, "drive path only until F2: on the join flow the budget's end during OnJoin's resolvers voids the join before its insert (KeeperJoinFlowTests' 'A join cancelled while its resolvers run')"))
     func theBudgetsCancelAfterTheInsertIsNotATimeout() async throws {
         let log = EventLog(), id = SessionID("after-insert-\(UUID())")
         let (transport, router, manager) = try await retireRouter(disableBudget: true, cancelOnJoin: true)
@@ -829,7 +835,7 @@ extension TakeoverRetiresOldSessionTests {
         await land.keeper.forceShutdown()
     }
 
-    @Test("A resolver's cancellation after the insert isn't a voided join: the classifier reads the inserted mark, in both of the cancel's forms")
+    @Test("A resolver's cancellation after the insert isn't a voided join: the classifier reads the inserted mark, in both of the cancel's forms", .enabled(if: KeeperJoinPath.current == .drive, "drive path only until F2: on the join flow a resolver's cancellation comes before the insert, a voided join (KeeperJoinFlowTests' 'A join cancelled while its resolvers run')"))
     func postInsertCancellation() async throws {
         let definition = Land("cancel-origin", using: RouterTestState.self) {
             Rules { OnJoin(resolvers: CancelOnJoin.self) { _, _, _ in } }
@@ -939,11 +945,14 @@ extension TakeoverRetiresOldSessionTests {
             await adapter.onDisconnect(sessionID: id, clientID: client)
         }
         await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await gate.arrive() })
+        let stepper = await joinTickStepper(keeper)
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client,
                                         sessionID: id, authInfo: nil, connectionGeneration: 42,
                                         joinResponse: { _, _ in Data() }, joinAttempt: site == "final-ended" ? nil : 1)
         }
+        // On the join flow the tick land's join commits at a tick nobody steps: step it.
+        try await stepper?.step(untilAnswered: 1, begun: 1)
         try #require(await gate.waitForArrivals(1))
         try #require(await adapter.admittedNotRegisteredForTesting(id))
         switch site {
@@ -986,11 +995,14 @@ extension TakeoverRetiresOldSessionTests {
         await transport.handleConnection(sessionID: id, connection: RetireConnection("current", EventLog()))
         let generation = try #require(await transport.connectionGeneration(for: id))
         await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await returned.arrive() })
+        let stepper = await joinTickStepper(keeper)
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client,
                                         sessionID: id, authInfo: nil, connectionGeneration: generation,
                                         joinResponse: { _, _ in Data() }, joinAttempt: 1)
         }
+        // On the join flow the tick land's join commits at a tick nobody steps: step it.
+        try await stepper?.step(untilAnswered: 1, begun: 1)
         try #require(await returned.waitForArrivals(1))
         await adapter.sendFinalFrameAndClose(Data(), kind: .text, to: id, generation: generation &- 1)
         #expect(await !adapter.joinEndStateForTesting(id).ended, "the adapter must reject the mismatched generation before mutating")
@@ -1007,10 +1019,13 @@ extension TakeoverRetiresOldSessionTests {
         defer { gate.open() }
         await transport.handleConnection(sessionID: id, connection: RetireConnection("new", EventLog()))
         await adapter.installHolds(HoldRegistry.at(.registrationGeneration) { await gate.arrive() })
+        let stepper = await joinTickStepper(keeper)
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: ClientID("c"),
                                         sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }, joinAttempt: 1)
         }
+        // On the join flow the tick land's join commits at a tick nobody steps: step it.
+        try await stepper?.step(untilAnswered: 1, begun: 1)
         try #require(await gate.waitForArrivals(1))
         try #require(await transport.playerSessionsForTesting(player).isEmpty)
         await adapter.endSessionTicketsForTeardown()
@@ -1028,7 +1043,7 @@ extension TakeoverRetiresOldSessionTests {
         await keeper.forceShutdown()
     }
 
-    @Test("A member that rejoins its own player on the same session and disconnects during OnJoin's resolver: one OnJoin, then one OnLeave, for the new entry")
+    @Test("A member that rejoins its own player on the same session and disconnects during OnJoin's resolver: one OnJoin, then one OnLeave, for the new entry", .enabled(if: KeeperJoinPath.current == .drive, "drive path only until F2: on the join flow the rejoin's OnJoin resolvers run before its insert; the flow's rejoin and supersede cases are JoinReplacedDuringResolveFlowTests"))
     func unfencedSameSession() async throws {
         let (keeper, adapter, _) = await direct()
         let id = SessionID("held-r3-rebind-" + UUID().uuidString), player = PlayerID("p"), client = ClientID("c")
@@ -1121,7 +1136,10 @@ extension TakeoverRetiresOldSessionTests {
         await adapter.installHolds(HoldRegistry.at(throwFromAdmission ? .keeperJoinReturned : .registrationGeneration) { await registration.arrive() })
         // The answer is held after the router read the connection it is for, before the send.
         await router.installHolds(HoldRegistry.at(.flipFailed) { await sending.arrive() })
+        let stepper = await joinTickStepper(container.keeper)
         let join = Task { await transport.handleIncomingMessage(sessionID: id, data: retireJoin("land-closed-request")) }
+        // On the join flow the tick land's join commits at a tick nobody steps: step it.
+        try await stepper?.step(untilAnswered: 1, begun: 1)
         try #require(await registration.waitForArrivals(1))
         await adapter.endSessionTicketsForTeardown()
         registration.open()
@@ -1154,9 +1172,12 @@ extension TakeoverRetiresOldSessionTests {
         let end = TestGate(), queued = TestGate()
         defer { end.open(); queued.open() }
         await adapter.installHolds(HoldRegistry.at(.keeperJoinOutcome) { await end.arrive() })
+        let stepper = await joinTickStepper(keeper)
         let join = Task { try await adapter.admitJoin(
             playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }
         ) }
+        // On the join flow the tick land's join commits at a tick nobody steps: step it.
+        try await stepper?.step(untilAnswered: 1, begun: 1)
         try #require(await end.waitForArrivals(1))
         await adapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
         let registration = Task { await adapter.registerSession(sessionID: id, clientID: client, playerID: q, authInfo: nil) }
@@ -1189,9 +1210,13 @@ extension TakeoverRetiresOldSessionTests {
             load.open()
             await adapter.installHolds(HoldRegistry.at(.keeperJoinOutcome) { await end.arrive() })
         }
+        let stepper = await joinTickStepper(keeper)
         let join = Task { try await adapter.admitJoin(
             playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }
         ) }
+        // On the join flow the tick land's join commits at a tick nobody steps: an admitted
+        // join's is stepped now, a held one's once its resolver is released.
+        if admitted { try await stepper?.step(untilAnswered: 1, begun: 1) }
         if admitted { try #require(await end.waitForArrivals(1)) }
         else { try #require(await load.waitForArrivals(1)) }
         let ticket = await adapter.sessionTicketForTesting(id)
@@ -1206,6 +1231,7 @@ extension TakeoverRetiresOldSessionTests {
         #expect(await !adapter.joinEndStateForTesting(id).ended, "a refused registration doesn't close the session")
         #expect(await adapter.membershipSessionIDs(for: PlayerID("other")).isEmpty)
         load.open()
+        if !admitted { try await stepper?.step(untilAnswered: 1, begun: 1) }
         end.open()
         _ = try #require(try await join.value)
         #expect(await adapter.membershipSessionIDs(for: p) == [id])
@@ -1637,7 +1663,7 @@ extension TakeoverRetiresOldSessionTests {
     /// - a join whose connection left after its insert applied OnJoin, and the leave of its
     ///   entry is an ordinary leave input: both are recorded and replayed;
     /// - a takeover voided while it waited for the old entry's leave applied only that leave.
-    @Test("A record with a voided join, a join that left before its admission and a takeover voided while parked replays with no mismatch", arguments: [false, true])
+    @Test("A record with a voided join, a join that left before its admission and a takeover voided while parked replays with no mismatch", .enabled(if: KeeperJoinPath.current == .drive, "drive path only until F2: a join that left before its admission needs an entry during OnJoin's resolvers; the flow's voided joins and their record are KeeperJoinFlowTests' cancel and drain cases and its Case 12 rows"), arguments: [false, true])
     func theRecordOfJoinsEndedEarlyReplays(tick: Bool) async throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("join-ended-early-\(UUID().uuidString).sstr").path
         defer { try? FileManager.default.removeItem(atPath: path) }
@@ -1758,7 +1784,8 @@ extension TakeoverRetiresOldSessionTests {
     /// queue until its resolvers return, so the starts run one at a time. Join 1's end is
     /// queued while join 2's start runs, behind it and ahead of join 3's start: join 1 is
     /// answered while join 3 is still in its resolver, not at the burst's end.
-    @Test("A burst of routed joins with waiting CanJoin resolvers: join 1 is answered while join 3 is still in its resolver")
+    @Test("A burst of routed joins with waiting CanJoin resolvers: join 1 is answered while join 3 is still in its resolver",
+          .enabled(if: KeeperJoinPath.current == .drive, "drive path only until F2: there a start holds the membership queue through CanJoin's resolvers (its keeper join's intake comes after them); on the join flow the intake comes first, so the starts don't queue behind a resolver and the burst has no head-of-line wait to test. The end's place ahead of queued starts (#1190) is TransportAdapterRegisterSessionTests' 'A join's end waits behind another session's running start'"))
     func joinEndGoesAheadOfQueuedStarts() async throws {
         let (transport, router, manager) = try await retireRouter(disableBudget: true)
         let log = EventLog()
