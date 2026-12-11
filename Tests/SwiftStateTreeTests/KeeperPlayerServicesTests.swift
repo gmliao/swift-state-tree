@@ -193,7 +193,12 @@ struct KeeperPlayerServicesTests {
         #expect(generations.services == generations.players)
     }
 
-    @Test("A newer entry keeps its services when an older join rolls back")
+    /// Drive path only, until F2 deletes it: the older join's entry is inserted before its OnJoin
+    /// resolver runs, so the newer join kicks it. On the join flow (#954 5c) the older join has no
+    /// entry while its merged resolver run is held; the newer login supersedes it before its
+    /// commit (JoinReplacedDuringResolveFlowTests), so no entry rolls back.
+    @Test("A newer entry keeps its services when an older join rolls back",
+          .enabled(if: KeeperJoinPath.current == .drive, "drive path only until F2: the older join's entry exists during its OnJoin resolver only there (#954 5c)"))
     func newerEntrySurvivesOlderRollback() async throws {
         let land = "ps-newer"
         let gate = TestGate()
