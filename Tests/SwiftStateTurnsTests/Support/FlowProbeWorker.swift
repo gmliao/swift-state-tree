@@ -75,4 +75,7 @@ final class ProbeCallLog: @unchecked Sendable {
     private var values: [(FlowSeam, FlowCall)] = []
     func append(_ seam: FlowSeam, _ call: FlowCall) { lock.withLock { values.append((seam, call)) } }
     var all: [(FlowSeam, FlowCall)] { lock.withLock { values } }
+    /// Drops the log, and with it the calls' payloads (#1321): the log is the test host's own
+    /// copy, so a payload's lifetime case clears it before it waits for the payload's release.
+    func removeAll() { lock.withLock { values = [] } }
 }
