@@ -296,6 +296,11 @@ struct TransportAdapterActionJobTests {
         // The disconnect's leave rejects A at once; A's answer reaches the hold.
         await f.adapter.onDisconnect(sessionID: s1, clientID: c1)
         try await bounded("A's answer is held") { await answerHold.waitUntilArrived() }
+        // The rejoin completes at the next tick (#954 5c), stepped once the keeper settles; A's
+        // resolver, already rejected by the leave, finishes first so the keeper can settle. A's
+        // answer stays held at the adapter, which is what this test pins.
+        AdapterJobGates.gate(a).open()
+        try await bounded("A's job") { await f.keeper.waitForActionJobsForTesting() }
         try await f.join(s1, c1, as: "p1")
         try await sendReturning(f, "B", AdapterJobHeldAction(key: b), from: s1)
         try await bounded("B's resolver") { await AdapterJobGates.gate(b).waitUntilArrived() }
@@ -312,7 +317,6 @@ struct TransportAdapterActionJobTests {
         #expect(await f.answers(for: s1) == baseline + ["B"])
         #expect(await f.adapter.actionResponseTaskCountForTesting() == 0)
         #expect(await f.adapter.pendingActionCountForTesting(s1) == 0)
-        AdapterJobGates.gate(a).open()
         try await bounded("the keeper's jobs") { await f.keeper.waitForActionJobsForTesting() }
         #expect(await f.keeper.actionJobCountsForTesting().slots == 0)
     }

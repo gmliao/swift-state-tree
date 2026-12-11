@@ -98,6 +98,7 @@ private func makeDecimalEmitLand(_ event: @escaping @Sendable () -> AnyServerEve
     Land("decimal-emit", using: UntypedPayloadState.self) {
         Lifetime {
             Tick(every: .seconds(3600)) { state, ctx in
+                if isJoinTick(ctx) { return }
                 state.round += 1
                 ctx.emitAnyServerEventForTesting(event(), to: .all)
                 ctx.requestSyncNow()

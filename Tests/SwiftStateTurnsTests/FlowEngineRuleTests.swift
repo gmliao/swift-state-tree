@@ -21,6 +21,14 @@ private final class Count: @unchecked Sendable {
     var count: Int { lock.withLock { value } }
 }
 
+/// #1295: the instance IDs a host step's `flowEnd` returned.
+private final class KeptIDs: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [FlowInstanceID] = []
+    func set(_ ids: [FlowInstanceID]) { lock.withLock { stored = ids } }
+    var ids: [FlowInstanceID] { lock.withLock { stored } }
+}
+
 /// The carried value as the probe's `Int` (the engine holds it erased, plan §4.1).
 private func int(_ value: any FlowValue) -> Int { value as! Int }
 
@@ -2282,6 +2290,126 @@ extension FlowEngineRuleTests {
         actor.fixture.open("g2")
         #expect(await answer(second) == "success 2")
         #expect(await actor.committed == [2])
+        await actor.send(.end)
+    }
+
+    // MARK: #1295: flowEnd(where:skippingCommitted:)
+
+    /// "first" with its commit at `insert` (link 2): `join` (link 3) runs past the commit, its
+    /// worker gated on "g<value>".
+    private func committedBeforeJoin(acts: Bool = false) -> FlowDefinition<FlowProbeMachine> {
+        let e = ProbeExits()
+        return FlowDefinition(name: "first", links: [intake(), takeover(), insert, join(acts: acts)], commitLink: 2, kind: .flow,
+                              onDrain: e.onDrain, onSuperseded: e.onSuperseded, onCancelled: e.onCancelled, onFailure: e.onFailure)
+    }
+
+    /// Ends every instance of "first" in a host step, `skipping` or not; returns the IDs it kept.
+    private func endFirst(_ actor: FlowProbeActor, skippingCommitted skipping: Bool) async -> [FlowInstanceID] {
+        let kept = KeptIDs()
+        await actor.send(.hostStep { model, turn in
+            kept.set(model.flowEnd(where: { _, name in name == "first" }, skippingCommitted: skipping, &turn))
+        })
+        return kept.ids
+    }
+
+    @Test("#1295 C1: skippingCommitted keeps a pick past its commit (its acquire too), returns it, and its act still lands")
+    func flowEndSkipsAPastCommitPick() async throws {
+        let actor = FlowProbeActor([committedBeforeJoin(acts: true)])
+        let first = call(actor, 1)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        await actor.send(.release("leave"))
+        try #require(await actor.fixture.reach("at g1"))
+        let id = try #require(await actor.flows.records.keys.first)
+        #expect(await endFirst(actor, skippingCommitted: true) == [id], "the past-commit pick wasn't returned")
+        #expect(await actor.reservations == 1, "the past-commit pick lost its acquire")
+        #expect(await actor.flows.records[id] != nil, "the past-commit pick was ended")
+        actor.fixture.open("g1")
+        // The kept worker isn't fenced: its act, after the end step, lands and its body runs.
+        try #require(await actor.fixture.reach("acted 1"))
+        #expect(await actor.acts == [true], "the kept pick's act was fenced after the end step")
+        #expect(actor.fixture.isOpen("act body f1"), "the kept pick's act answered true but ran no body")
+        #expect(await answer(first) == "success 1")
+        #expect(await actor.reservations == 0)
+        await actor.send(.end)
+    }
+
+    @Test("#1295 C5: a pick released at its gate, its resume queued, ends before the resume: the stale resume is a no-op")
+    func flowEndSkippingEndsAPickWhoseResumeIsQueued() async throws {
+        // R1-e's window in the core: the release that hands the pick its lane queues its resume,
+        // and an end in the same step (as an expiry stepped before the resume) still finds it
+        // before its commit.
+        let actor = FlowProbeActor([committedBeforeJoin()])
+        let first = call(actor, 1)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        let kept = KeptIDs()
+        await actor.send(.hostStep { model, turn in
+            model.flowRelease(where: { $0 == "leave" }, &turn)
+            kept.set(model.flowEnd(where: { _, name in name == "first" }, skippingCommitted: true, &turn))
+        })
+        #expect(kept.ids == [], "the pick with a queued resume was kept as past its commit")
+        // Kept, it runs on to its worker at g1: end the core and open g1, so it answers.
+        if !kept.ids.isEmpty {
+            await actor.send(.end)
+            actor.fixture.open("g1")
+        }
+        #expect(await answer(first) == "landShuttingDown")
+        #expect(await actor.reservations == 0)
+        #expect(await actor.flows.isEmpty)
+        #expect(await actor.committed == [], "the stale resume ran the gate and the commit")
+        await actor.send(.end)
+    }
+
+    @Test("#1295 C2: skippingCommitted still ends a pick before its commit, its wait taken")
+    func flowEndSkippingEndsAPickBeforeCommit() async throws {
+        let actor = FlowProbeActor([committedBeforeJoin()])
+        let first = call(actor, 1)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        let kept = await endFirst(actor, skippingCommitted: true)
+        #expect(kept == [])
+        // A pick kept before its commit stays parked: end the core, so it answers.
+        if !kept.isEmpty { await actor.send(.end) }
+        #expect(await answer(first) == "landShuttingDown")
+        #expect(await actor.barrierWaiters == 0, "the ended pick's wait is still registered")
+        #expect(await actor.reservations == 0)
+        #expect(await actor.flows.isEmpty)
+        await actor.send(.end)
+    }
+
+    @Test("#1295 C3: without skippingCommitted, a pick past its commit ends, its acquire released at once (today's behavior)")
+    func flowEndEndsAPastCommitPickByDefault() async throws {
+        let actor = FlowProbeActor([committedBeforeJoin()])
+        let first = call(actor, 1)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        await actor.send(.release("leave"))
+        try #require(await actor.fixture.reach("at g1"))
+        #expect(await endFirst(actor, skippingCommitted: false) == [])
+        #expect(await answer(first) == "landShuttingDown")
+        #expect(await actor.reservations == 0)
+        #expect(await actor.flows.records.isEmpty)
+        actor.fixture.open("g1")
+        #expect(await quiesces(actor), "the ended instance's request never closed")
+        #expect(await actor.committed == [1])
+        await actor.send(.end)
+    }
+
+    @Test("#1295 C4: one step, two picks: the past-commit one is returned and kept, the one before its commit ends")
+    func flowEndSkippingSplitsTwoPicks() async throws {
+        let actor = FlowProbeActor([committedBeforeJoin()])
+        let first = call(actor, 1)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        await actor.send(.release("leave"))
+        try #require(await actor.fixture.reach("at g1"))
+        let firstID = try #require(await actor.flows.records.keys.first)
+        let second = call(actor, 2)
+        try #require(await actor.fixture.reach("barrier wait #2"))
+        let kept = await endFirst(actor, skippingCommitted: true)
+        #expect(kept == [firstID])
+        // A wrong split leaves the second parked: end the core, so it answers instead of hanging.
+        if kept != [firstID] { await actor.send(.end) }
+        #expect(await answer(second) == "landShuttingDown")
+        #expect(await actor.flows.records.keys.sorted() == [firstID])
+        actor.fixture.open("g1")
+        #expect(await answer(first) == "success 1")
         await actor.send(.end)
     }
 

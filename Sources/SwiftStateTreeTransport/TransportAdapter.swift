@@ -2354,6 +2354,10 @@ package actor TransportAdapter: TransportDelegate {
         // Not `endedSessions` alone: it evicts its oldest entries, and an admission can stay
         // queued while thousands of the land's sessions end.
         attemptEnd.markEnded()
+        // #1295: the attempt's start, if it was queued, ends now (its places freed) unless it is
+        // past its commit, where `startJoinQueued`'s `isEnded` refuses it. After the mark, in this
+        // segment: every order against the grant ends the same way.
+        if let key = attemptEnd.membershipItemKey { _ = coreSend("answerJoinBudget", .endQueuedJoinStart(itemKey: key)) }
         if let finalFrame {
             // The router's join error, with the kind of the encoder that wrote it.
             sendFinalFrameAndClose(finalFrame.data, kind: finalFrame.kind, to: sessionID, generation: connectionGeneration)
@@ -2472,6 +2476,13 @@ package actor TransportAdapter: TransportDelegate {
     /// Router joins refused as stale before the keeper's join (`staleJoinAttempt`, #97), and
     /// joins not admitted because an earlier connection still holds their session ID (#1159).
     package private(set) var staleJoinAttemptsRefused = 0
+    /// #1295: direct join starts refused because their `joinDeadline` passed while they waited
+    /// for the membership order.
+    package private(set) var joinStartDeadlineRefusals = 0
+    /// #1295: queued join starts a router budget's expiry ended before their commit.
+    package var joinStartsEndedByExpiry: Int { core.read { $0.joinStartsEndedByExpiry } }
+    /// #1295: starts the expiry found past their commit and kept (refused at `isEnded`).
+    package var joinStartEndsKeptAfterCommit: Int { core.read { $0.joinStartEndsKeptAfterCommit } }
 
     /// Ends every session of `playerID` other than `sessionID` (newest wins, #92). For the game
     /// this is OnLeave then OnJoin: the keeper's join already left the old entry. Here, in the
@@ -2913,6 +2924,11 @@ package actor TransportAdapter: TransportDelegate {
     /// join that completes in a turn (`completedInTurn`) hasn't flipped yet: await
     /// `awaitJoined(sessionID:)` for that. Until the flip, the session's inbound frames are
     /// deferred, and applied in order after it (#69).
+    ///
+    /// `joinDeadline` also bounds the wait for the membership order (#1295): the admission is
+    /// refused (nil), having done nothing, if its deadline's wake is delivered before the order
+    /// is handed to it. A hand-off that comes first wins, even past the deadline (release
+    /// first, as a registration's `deadline:`).
     public func admitJoin(
         playerSession: PlayerSession,
         clientID: ClientID,
@@ -2962,6 +2978,11 @@ package actor TransportAdapter: TransportDelegate {
             ])
             throw JoinError.custom(message)
         }
+        // #1295 R2: a direct caller's `joinDeadline` bounds its wait for the membership order. It
+        // is converted once, here, to a budget on the adapter core's clock (clamped at zero and at
+        // `Int64`'s range); the begin stamps `now + budget`, saturating. A router join's start
+        // gets none: its budget's expiry ends it (`answerJoinBudget`), one decider.
+        let waitBudget: Int64? = attemptEnd == nil ? joinDeadline.map { Self.nanoseconds(max(.zero, $0 - .now)) } : nil
         await holds.at(.admitJoinEntry)
         // The session's lane orders the join's start and its end, and isn't held in between
         // (#1097, I1): the keeper's join can wait for a tick, and the session's disconnect and
@@ -2974,7 +2995,7 @@ package actor TransportAdapter: TransportDelegate {
         // membership flow's `.generation`, #1266), and the commit hands it to the body as
         // `grantedEpoch`, which the body compares in the segment of its act.
         do {
-            completion = try await enqueueMembership(.joinStart, session: sessionID) { grantedEpoch in
+            completion = try await enqueueMembership(.joinStart, session: sessionID, attemptEnd: attemptEnd, waitBudget: waitBudget) { grantedEpoch in
                 await self.startJoinQueued(
                     grantedEpoch: grantedEpoch,
                     playerSession: playerSession,
@@ -2988,6 +3009,9 @@ package actor TransportAdapter: TransportDelegate {
                     attemptEnd: attemptEnd
                 )
             }
+        } catch MembershipItemRefused.deadlinePassed {
+            joinStartDeadlineRefusals += 1
+            return nil
         } catch is MembershipItemRefused {
             staleJoinAttemptsRefused += 1
             return nil
@@ -4171,6 +4195,8 @@ package actor TransportAdapter: TransportDelegate {
     private func enqueueMembership<T: Sendable>(
         _ kind: MembershipItemKind = .other,
         session: SessionID,
+        attemptEnd: JoinAttemptEnd? = nil,
+        waitBudget: Int64? = nil,
         _ operation: @escaping @Sendable (_ grantedEpoch: UInt64) async throws -> T
     ) async throws -> T {
         // The intent only (#1266 intake): the machine stamps the item's ID, and the core's
@@ -4181,6 +4207,15 @@ package actor TransportAdapter: TransportDelegate {
         defer { items.remove(key) }
         var item = MembershipItem(session: session, joinStart: kind == .joinStart, joinEnd: kind == .joinEnd)
         item.key = key
+        item.waitBudgetNanoseconds = waitBudget
+        if let attemptEnd {
+            // #1295: from this check to the begin's submit in `sendAndWait` is one segment (no
+            // await between them), and the budget's expiry runs on this actor, so it lands wholly
+            // before (the attempt is ended: no start is queued) or wholly after (the begin is in
+            // the core, and the expiry's end input, sent after it, finds it by this key).
+            if attemptEnd.isEnded { throw MembershipItemRefused.ended }
+            attemptEnd.recordMembershipItemKey(key)
+        }
         let joinStart = item.joinStart
         let body: Task<T, Error> = Task {
             // The queued hold (`.membershipQueued`) is the flow's `queued` link.
@@ -4206,10 +4241,14 @@ package actor TransportAdapter: TransportDelegate {
         // The flow's answer comes once the body ended, or when the flow ended without it (the
         // admission's stamp at its begin, the teardown's sweep, the core's end).
         var stampRefused = false
+        var deadlinePassed = false
         do {
             _ = try await sendAndWait(.membership(item), cancellation: .ignoresCancel)
         } catch FlowError.generationEnded {
             stampRefused = true
+        } catch FlowError.deadline(let link) where link == AdapterFlowBehavior.laneWaitLink {
+            // #1295 R2: the lane gate's instant passed before the commit; its exit left the lanes.
+            deadlinePassed = true
         } catch {}
         // Not granted by now: the flow ended without its body, which then doesn't run.
         box.refuse()
@@ -4217,6 +4256,8 @@ package actor TransportAdapter: TransportDelegate {
             return try await body.value
         } catch MembershipItemRefused.ended where stampRefused {
             throw MembershipItemRefused.epochEnded
+        } catch MembershipItemRefused.ended where deadlinePassed {
+            throw MembershipItemRefused.deadlinePassed
         }
     }
 
