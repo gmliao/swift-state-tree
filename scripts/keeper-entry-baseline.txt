@@ -89,10 +89,6 @@
 3 keeper-tick Tests/SwiftStateTreeTests/KeeperFlowFrameTests.swift
 2 keeper-init Tests/SwiftStateTreeTests/KeeperJoinFlowTests.swift
 1 keeper-leave Tests/SwiftStateTreeTests/KeeperJoinFlowTests.swift
-1 keeper-init Tests/SwiftStateTreeTests/KeeperPlayerServicesTests.swift
-12 keeper-join Tests/SwiftStateTreeTests/KeeperPlayerServicesTests.swift
-2 keeper-leave Tests/SwiftStateTreeTests/KeeperPlayerServicesTests.swift
-6 keeper-tick Tests/SwiftStateTreeTests/KeeperPlayerServicesTests.swift
 2 keeper-init Tests/SwiftStateTreeTests/KeeperReentryTrapTests.swift
 1 keeper-join Tests/SwiftStateTreeTests/KeeperReentryTrapTests.swift
 1 keeper-tick Tests/SwiftStateTreeTests/KeeperReentryTrapTests.swift
