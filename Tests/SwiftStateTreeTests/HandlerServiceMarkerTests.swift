@@ -12,6 +12,7 @@ import Logging
 import Synchronization
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 /// A pure service: a value handlers read.
 struct MarkerPrice: PureLandService {
@@ -121,7 +122,7 @@ private func recordLive(
         createdAt: Date(timeIntervalSince1970: 1_800_000_000), metadata: [:],
         landDefinitionID: "handler-service-markers", rngSeed: await keeper.getRngSeed()
     ))
-    try await keeper.join(playerID: markerPlayer, clientID: markerClient, sessionID: markerSession)
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: markerPlayer, clientID: markerClient, sessionID: markerSession) }
     _ = try await keeper.handleActionEnvelope(
         ActionEnvelope(typeIdentifier: String(describing: MarkerBuy.self), payload: AnyCodable(MarkerBuy())),
         playerID: markerPlayer, clientID: markerClient, sessionID: markerSession

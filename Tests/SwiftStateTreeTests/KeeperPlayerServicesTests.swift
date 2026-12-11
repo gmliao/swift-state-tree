@@ -132,7 +132,7 @@ struct KeeperPlayerServicesTests {
     @Test("After a join, the player's action sees the player's services")
     func joinThenAction() async throws {
         let keeper = await makeKeeper("ps-join-action")
-        try await keeper.join(playerID: player, clientID: client, sessionID: session, services: services("player"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session, services: services("player")) }
         await expectAligned(keeper, "joined")
         _ = try await keeper.handleActionEnvelope(action(), playerID: player, clientID: client, sessionID: session)
         await keeper.stepTickOnce()
@@ -142,7 +142,7 @@ struct KeeperPlayerServicesTests {
     @Test("A player's services win over the land's for the same type")
     func playerScopeWins() async throws {
         let keeper = await makeKeeper("ps-precedence", landServices: services("land"))
-        try await keeper.join(playerID: player, clientID: client, sessionID: session, services: services("player"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session, services: services("player")) }
         _ = try await keeper.handleActionEnvelope(action(), playerID: player, clientID: client, sessionID: session)
         await keeper.stepTickOnce()
         #expect(await keeper.currentState().seen == ["join:player", "action:player"])
@@ -152,7 +152,7 @@ struct KeeperPlayerServicesTests {
     func leaveResolverSeesOutgoingServices() async throws {
         let land = "ps-leave"
         let keeper = await makeKeeper(land)
-        try await keeper.join(playerID: player, clientID: client, sessionID: session, services: services("player"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session, services: services("player")) }
         try await keeper.leave(playerID: player, clientID: client, sessionID: session)
         await expectAligned(keeper, "left")
         #expect(await keeper.playerServiceGenerationsForTesting().services.isEmpty)
@@ -163,13 +163,13 @@ struct KeeperPlayerServicesTests {
     func resolverSnapshotAndQueuedLookup() async throws {
         let land = "ps-leave-rejoin"
         let keeper = await makeKeeper(land)
-        try await keeper.join(playerID: player, clientID: client, sessionID: session, services: services("first"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session, services: services("first")) }
         await keeper.stepTickOnce()
         try await keeper.leave(playerID: player, clientID: client, sessionID: session)
         // The rejoin waits for the queued OnLeave to apply (#1097 step 6): the tick is stepped.
         let second = services("second")
         try await joinSteppingTicks(keeper) {
-            try await keeper.join(playerID: player, clientID: client, sessionID: session, services: second)
+            try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session, services: second) }
         }
         await expectAligned(keeper, "rejoined")
         await keeper.stepTickOnce()
@@ -185,7 +185,7 @@ struct KeeperPlayerServicesTests {
     func failedJoinRollsBackTheTable() async throws {
         let keeper = await makeKeeper("ps-rollback")
         await #expect(throws: (any Error).self) {
-            try await keeper.join(playerID: player, clientID: client, sessionID: session, services: services("fail"))
+            try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session, services: services("fail")) }
         }
         // Right after the rollback: nothing else has cleared the table.
         let generations = await keeper.playerServiceGenerationsForTesting()
@@ -201,11 +201,11 @@ struct KeeperPlayerServicesTests {
         defer { PlayerServicesJoinResolver.gates.withLock { $0[land] = nil }; gate.open() }
         let keeper = await makeKeeper(land)
         let older = Task {
-            try await keeper.join(playerID: player, clientID: ClientID("c-old"), sessionID: SessionID("s-old"), services: services("fail"))
+            try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: ClientID("c-old"), sessionID: SessionID("s-old"), services: services("fail")) }
         }
         #expect(await gate.waitForArrivals(1), "the older join's resolver is waiting")
         // The newer join kicks the older entry and inserts its own.
-        try await keeper.join(playerID: player, clientID: client, sessionID: session, services: services("newer"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session, services: services("newer")) }
         gate.open()
         await #expect(throws: (any Error).self) { try await older.value }
         await expectAligned(keeper, "after the older rollback")
@@ -221,7 +221,7 @@ struct KeeperPlayerServicesTests {
     @Test("A session join's insert writes the table; the player's action sees its services")
     func sessionJoinThenAction() async throws {
         let keeper = await makeKeeper("ps-session-join")
-        _ = try await keeper.join(session: playerSession(), clientID: client, sessionID: session, services: services("player"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(session: playerSession(), clientID: client, sessionID: session, services: services("player")) }
         await expectAligned(keeper, "joined")
         _ = try await keeper.handleActionEnvelope(action(), playerID: player, clientID: client, sessionID: session)
         await keeper.stepTickOnce()
@@ -232,12 +232,12 @@ struct KeeperPlayerServicesTests {
     func sessionKickAndRejoin() async throws {
         let land = "ps-session-kick"
         let keeper = await makeKeeper(land)
-        _ = try await keeper.join(session: playerSession(), clientID: ClientID("c-old"), sessionID: SessionID("s-old"), services: services("older"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(session: playerSession(), clientID: ClientID("c-old"), sessionID: SessionID("s-old"), services: services("older")) }
         let older = await keeper.playerServiceGenerationsForTesting().services[player]
         // The kicking join is answered after the kick's OnLeave applied (#1097 step 6): a tick.
         let newer = services("newer")
         _ = try await joinSteppingTicks(keeper) {
-            try await keeper.join(session: playerSession(), clientID: client, sessionID: session, services: newer)
+            try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(session: playerSession(), clientID: client, sessionID: session, services: newer) }
         }
         await expectAligned(keeper, "rejoined")
         #expect(await keeper.playerServiceGenerationsForTesting().services[player] != older, "the newer entry's generation")
@@ -252,7 +252,7 @@ struct KeeperPlayerServicesTests {
         let keeper = await makeKeeper("ps-session-rollback")
         // The resolver's own error, so a join that fails before its insert doesn't pass.
         let error = await #expect(throws: (any Error).self) {
-            _ = try await keeper.join(session: playerSession(), clientID: client, sessionID: session, services: services("fail"))
+            try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(session: playerSession(), clientID: client, sessionID: session, services: services("fail")) }
         }
         guard case let .resolverFailed(_, underlying)? = error as? ResolverExecutionError else {
             Issue.record("expected the OnJoin resolver's failure, got \(String(describing: error))")
@@ -267,7 +267,7 @@ struct KeeperPlayerServicesTests {
     @Test("A failed land clears the table, as it clears the player table")
     func failedLandClearsTheTable() async throws {
         let keeper = await makeKeeper("ps-fail-land")
-        try await keeper.join(playerID: player, clientID: client, sessionID: session, services: services("player"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session, services: services("player")) }
         await keeper.failLandForTesting(LandFailure(kind: .syncPlan, detail: "test", position: LandFailurePosition(stage: .syncPhase)))
         let generations = await keeper.playerServiceGenerationsForTesting()
         #expect(generations.services.isEmpty)
@@ -281,7 +281,7 @@ struct KeeperPlayerServicesTests {
     @Test("After the land stops, the table is empty, as the player table is")
     func stopClearsTheTable() async throws {
         let keeper = await makeKeeper("ps-stop")
-        try await keeper.join(playerID: player, clientID: client, sessionID: session, services: services("player"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session, services: services("player")) }
         await keeper.forceShutdown()
         let generations = await keeper.playerServiceGenerationsForTesting()
         #expect(generations.services.isEmpty)

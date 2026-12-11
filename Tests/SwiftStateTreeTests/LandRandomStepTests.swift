@@ -208,7 +208,7 @@ struct LandRandomStepTests {
     @Test("Every handler replay repeats continues one sequence, and replay repeats it through the inline tick")
     func sequenceContinuesAndReplays() async throws {
         let (keeper, recorder, seed) = try await makeRecordingKeeper(makeSequenceLand(), landID: "land-random:sequence")
-        try await keeper.join(playerID: player, clientID: client, sessionID: session)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
         await keeper.stepTickOnce()
         // A tick land takes each input at intake and applies them in intake order, at the next tick.
         _ = try await keeper.handleActionEnvelope(action(), playerID: player, clientID: client, sessionID: session)
@@ -234,7 +234,7 @@ struct LandRandomStepTests {
         let definition = withUndecodedClientEvents(makeSequenceLand())
         #expect(definition.clientEventRegistry.registered.allSatisfy { $0.decodeClientEvent == nil })
         let (keeper, recorder, seed) = try await makeRecordingKeeper(definition, landID: "land-random:undecoded")
-        try await keeper.join(playerID: player, clientID: client, sessionID: session)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
         await keeper.stepTickOnce()
         try await keeper.handleClientEvent(AnyClientEvent(LandRandomEvent(n: 1)), playerID: player, clientID: client, sessionID: session)
         await keeper.stepTickOnce()
@@ -252,7 +252,7 @@ struct LandRandomStepTests {
     @Test("A record without an initialize record replays OnInitialize as a lifecycle item, drawing in turn")
     func initializeFallbackDrawsInTurn() async throws {
         let (keeper, recorder, seed) = try await makeRecordingKeeper(makeSequenceLand(), landID: "land-random:init-fallback")
-        try await keeper.join(playerID: player, clientID: client, sessionID: session)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
         await keeper.stepTickOnce()
         await keeper.stepTickOnce()
         let state = await keeper.currentState()
@@ -287,7 +287,7 @@ struct LandRandomStepTests {
         await keeper.awaitInitialization()
         let seed = try #require(await keeper.getRngSeed())
         let all = expectedDraws(seed: seed, count: 6)
-        try await keeper.join(playerID: player, clientID: client, sessionID: session)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
         await keeper.stepTickOnce()
         let submission = try await keeper.submitAction(action(), playerID: player, clientID: client, sessionID: session)
         // The action draws the land's second value, then the tick its third.
@@ -323,7 +323,7 @@ struct LandRandomStepTests {
         let keeper = LandKeeper<LandRandomState>(definition: definition, initialState: LandRandomState(), services: landServices, autoStartLoops: false, landID: "land-random:resolver")
         await keeper.awaitInitialization()
         #expect(await keeper.getRngSeed() == 42, "a caller-registered service gives the land its seed")
-        try await keeper.join(playerID: player, clientID: client, sessionID: session, services: playerServices)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session, services: playerServices) }
 
         #expect(LandRandomResolverProbe.sawRandom() == [false])
         #expect(await keeper.currentState().draws == expectedDraws(seed: 42, count: 1), "the handler draws from the land's generator, seeded 42")
@@ -349,7 +349,7 @@ struct LandRandomStepTests {
         let seed = try #require(await keeper.getRngSeed())
         await keeper.stepTickOnce()
         let before = await keeper.landRandomForTesting
-        _ = try await keeper.join(session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]), clientID: client, sessionID: session, services: LandServices())
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]), clientID: client, sessionID: session, services: LandServices()) }
         await try #require(keeper.liveTurns).driveSyncDueForTesting(now: nil, tickDeadline: nil)
         await try #require(keeper.liveTurns).driveSyncDueForTesting(now: nil, tickDeadline: nil)
         #expect(await keeper.landRandomForTesting.nextDrawsMatch(before))
@@ -387,7 +387,7 @@ struct LandRandomStepTests {
         let all = expectedDraws(seed: seed, count: 3)
         await keeper.stepTickOnce()
         let joining = Task {
-            try await keeper.join(session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]), clientID: client, sessionID: session, services: LandServices())
+            try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]), clientID: client, sessionID: session, services: LandServices()) }
         }
         #expect(await gate.waitForArrivals(1), "CanJoin's resolver started")
         // A tick while the resolver is held moves the land's generator.
@@ -420,7 +420,7 @@ struct LandRandomStepTests {
         }
         let keeper = LandKeeper<LandRandomState>(definition: definition, initialState: LandRandomState(), autoStartLoops: false, landID: "land-random:drain")
         await keeper.awaitInitialization()
-        try await keeper.join(playerID: player, clientID: client, sessionID: session)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
         let before = await keeper.landRandomForTesting
         await keeper.forceShutdown()
 

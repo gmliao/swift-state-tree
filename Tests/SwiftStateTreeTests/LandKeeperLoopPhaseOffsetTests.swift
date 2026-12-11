@@ -236,7 +236,7 @@ struct LandKeeperLoopPhaseOffsetTests {
                 landID: landID
             )
         }
-        try await keeper.join(playerID: PlayerID("p"), clientID: ClientID("c"), sessionID: SessionID("s"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p"), clientID: ClientID("c"), sessionID: SessionID("s")) }
 
         // The loop's first sleep is the offset, from the instant it was configured.
         let offsetEnd = try #require(await clock.nextSleep(), "the loop never slept for its offset")
@@ -282,7 +282,7 @@ struct LandKeeperLoopPhaseOffsetTests {
             enableLoopPhaseOffset: true,
             landID: landID
         )
-        try await keeper.join(playerID: PlayerID("p"), clientID: ClientID("c"), sessionID: SessionID("s"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p"), clientID: ClientID("c"), sessionID: SessionID("s")) }
         // The third tick, by event. The bound (`testHangBound`) only catches a loop that never
         // ticks: on one CPU shared by the whole test target, the first tick came 2 to 6 s late,
         // behind the target's start-up, and a 10 s bound failed now and then (#1077).

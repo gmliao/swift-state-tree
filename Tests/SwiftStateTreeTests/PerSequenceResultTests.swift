@@ -8,6 +8,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 @StateNodeBuilder
 struct PerSequenceTestState: StateNodeProtocol {
@@ -303,8 +304,8 @@ struct PerSequenceResultTests {
     @Test("A caller gets its own response, not that of an input run after it (#88)", arguments: [false, true])
     func ownResponse(inTurn: Bool) async throws {
         let keeper = await makePerSequenceKeeper(inTurn: inTurn)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
         let gateKey = DeliveryGates.freshKey()
         // Refused at its first attempt only: run again, it would apply.
         let t = PerSequenceRefuseOnce.fresh()
@@ -327,7 +328,7 @@ struct PerSequenceResultTests {
     @Test("Tickless: an always-throwing input fails alone and blocks nothing; nothing runs twice", arguments: [false, true])
     func throwingInputFailsAlone(inTurn: Bool) async throws {
         let keeper = await makePerSequenceKeeper(inTurn: inTurn, refusedTags: ["w"])
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         var outcomes: [String] = []
         for action: any ActionPayload in [
             PerSequencePlainAction(amount: 3),
@@ -347,7 +348,7 @@ struct PerSequenceResultTests {
     @Test("Tick land: in one tick, the inputs after a throwing input apply; it doesn't run again next tick", arguments: [false, true])
     func tickPassContinuesPastThrow(inTurn: Bool) async throws {
         let keeper = await makePerSequenceKeeper(tick: true, inTurn: inTurn)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         await keeper.stepTickOnce()
         // Refused at its first attempt only: if it stayed queued, the next tick would apply it.
         let w = PerSequenceRefuseOnce.fresh()
@@ -367,7 +368,7 @@ struct PerSequenceResultTests {
         var runs: [[String]] = []
         for inTurn in [false, true] {
             let keeper = await makePerSequenceKeeper(inTurn: inTurn, refusedTags: ["w", "t"])
-            try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+            try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
             var log: [String] = []
             for action: any ActionPayload in [
                 PerSequencePlainAction(amount: 3),
@@ -394,8 +395,8 @@ struct PerSequenceResultTests {
         let keeper = await makePerSequenceKeeper(
             tick: true, inTurn: true, refusedTags: ["w"], transport: spy
         )
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
         await keeper.stepTickOnce()
         let before = spy.syncPhases
 
@@ -412,10 +413,10 @@ struct PerSequenceResultTests {
         let keeper = await makePerSequenceKeeper(
             tick: true, inTurn: inTurn, refusedTags: ["w"], recording: true
         )
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         await keeper.stepTickOnce()
         // One tick's pass: OnJoin, an action, a throwing action, OnLeave, an action.
-        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
         _ = try await send(keeper, PerSequencePlainAction(amount: 2))
         _ = try await send(keeper, PerSequenceThrowingAction(amount: 1, tag: "w"))
         try await keeper.leave(playerID: p2, clientID: c2, sessionID: s2)
@@ -452,7 +453,7 @@ struct PerSequenceResultTests {
     @Test("Tickless: a drain starting after a throwing input's pass: its caller gets its error, a later caller landClosed", arguments: [false, true])
     func throwingInputAcrossDrain(inTurn: Bool) async throws {
         let keeper = await makePerSequenceKeeper(inTurn: inTurn, refusedTags: ["w"])
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
 
         // P fails in its pass (or turn), which then holds before its record.
         let recordGate = WatermarkGate()

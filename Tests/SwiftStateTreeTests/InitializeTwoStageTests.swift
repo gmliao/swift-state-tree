@@ -11,6 +11,7 @@ import Foundation
 import Logging
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTreeReevaluationMonitor
 
 // MARK: - The docs' example (docs/core/land-dsl.md, "An Initialization That Can Be Refused")
@@ -234,7 +235,7 @@ private func expectRefused<E: Error & Equatable>(
     sourceLocation: SourceLocation = #_sourceLocation
 ) async throws {
     do {
-        try await keeper.join(playerID: player, clientID: client, sessionID: session)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
         Issue.record("Expected landShuttingDown", sourceLocation: sourceLocation)
     } catch let error as JoinError {
         if case .landShuttingDown = error {} else { Issue.record("Unexpected join error: \(error)", sourceLocation: sourceLocation) }
@@ -295,7 +296,7 @@ private func recordLiveRun(
 ) async throws -> (path: String, landID: String) {
     let landID = "init-replay:\(UUID().uuidString)"
     let keeper = try await makeKeeper(definition, landID: landID, recording: true)
-    try await keeper.join(playerID: player, clientID: client, sessionID: session)
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
     if !tickless {
         await keeper.stepTickOnce()
         await keeper.stepTickOnce()
@@ -498,7 +499,7 @@ struct InitializeTwoStageTests {
     @Test("The docs' example: validate reads the resolver's output, and apply gets it as the plan")
     func validatePassesThePlan() async throws {
         let keeper = try await makeKeeper(makeRoomDefinition(), landID: "room:ok:\(UUID().uuidString)")
-        try await keeper.join(playerID: player, clientID: client, sessionID: session)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
         #expect(await keeper.currentState().maxPlayers == 4)
     }
 
@@ -605,7 +606,7 @@ struct InitializeTwoStageTests {
         let definition = makeReplayDefinition()
         let landID = "init-replay:\(UUID().uuidString)"
         let keeper = try await makeKeeper(definition, landID: landID, recording: true)
-        try await keeper.join(playerID: player, clientID: client, sessionID: session)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
         await keeper.stepTickOnce()
         await keeper.stepTickOnce()
         let path = try await saveRecord(keeper, dropInitializeRecord: true, moveInitializeToTickOne: true)
@@ -709,7 +710,7 @@ struct InitializeTwoStageTests {
     func destroyHandlers(failingResolver: Bool) async throws {
         let transport = InitStageTransport()
         let keeper = try await makeKeeper(makeDestroyDefinition(failingResolver: failingResolver), landID: "destroy:\(UUID().uuidString)", transport: transport)
-        try await keeper.join(playerID: player, clientID: client, sessionID: session)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
         await keeper.forceShutdown()
         #expect(transport.destroyed, "the teardown finished")
         #expect(await keeper.currentState().log == (failingResolver ? ["destroyWhenEmpty"] : ["destroyWhenEmpty", "finalize"]))

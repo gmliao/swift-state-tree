@@ -6,6 +6,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTreeReevaluationMonitor
 
 @StateNodeBuilder
@@ -84,7 +85,8 @@ private func recordedRun(quiet: Bool = false) async throws -> [String: Any] {
         schemaFingerprint: try ReevaluationSchemaFingerprint.compute(for: definition)
     ))
     // Tick 0 has no input; tick 1 applies an action that emits, before its tick handler emits twice.
-    try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+    // A tick land's join completes at its next tick (#954 5c).
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
     await keeper.stepTickOnce()
     _ = try await keeper.handleActionEnvelope(
         ActionEnvelope(typeIdentifier: String(describing: RangeTestAction.self), payload: AnyCodable(RangeTestAction())),

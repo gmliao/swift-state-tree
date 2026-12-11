@@ -8,6 +8,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 @StateNodeBuilder
 struct ActionJobTestState: StateNodeProtocol {
@@ -276,7 +277,7 @@ struct ActionJobTests {
     @Test("A tick land's action with resolvers is submitted without waiting for them")
     func submitReturnsBeforeResolvers() async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let amount = ActionJobGates.freshKey()
         // Returns while the resolver holds: its gate is never released before this line.
         let sequence = try await submitPending(keeper, amount)
@@ -294,7 +295,7 @@ struct ActionJobTests {
     @Test("A reader that arrives after the completion finds the outcome in the slot")
     func lateReaderFindsOutcome() async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let amount = ActionJobGates.freshKey()
         let sequence = try await submitPending(keeper, amount)
         ActionJobGates.gate(amount).release()
@@ -309,7 +310,7 @@ struct ActionJobTests {
     @Test("A cancelled caller's job takes its sequence before it is refused, so the numbers stay in intake order")
     func cancelledCallerTakesItsSequence() async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let first = ActionJobGates.freshKey(), cancelled = ActionJobGates.freshKey(), last = ActionJobGates.freshKey()
         let before = try await submitPending(keeper, first)
         // A caller whose task is cancelled before it submits: the intake takes the number, then
@@ -329,7 +330,7 @@ struct ActionJobTests {
     @Test("A job the keeper cancelled is answered once: its resolvers' completion doesn't deliver or reject it again")
     func keeperCancelledJobIsAnsweredOnce() async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let amount = ActionJobGates.freshKey()
         let sequence = try await submitPending(keeper, amount)
         guard await ActionJobGates.gate(amount).waitUntilEntered() else { return }
@@ -347,7 +348,7 @@ struct ActionJobTests {
     @Test("A leave fills the job's slot before it cancels the job's task")
     func cancelFillsTheSlotBeforeCancellingTheTask() async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let amount = ActionJobGates.freshKey()
         let submission = try await keeper.submitAction(
             ActionEnvelope(typeIdentifier: String(describing: ActionJobTracedAction.self),
@@ -375,7 +376,7 @@ struct ActionJobTests {
     @Test("A job whose land closed during its resolvers is refused at delivery, not queued")
     func jobRefusedAtDeliveryAfterTheLandClosed() async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let amount = ActionJobGates.freshKey()
         let sequence = try await submitPending(keeper, amount)
         guard await ActionJobGates.gate(amount).waitUntilEntered() else { return }
@@ -391,7 +392,7 @@ struct ActionJobTests {
     @Test("A tick land's resolver-free action on a closed land is refused at delivery, not queued")
     func plainActionRefusedAtDeliveryOnAClosedLand() async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         await keeper.markDrainingForTesting(cause: .forceShutdown)
         // The hook's clears ran on the path's own model: the core's on the default path, where
         // only the shared drain flag moved before (Review r2 on #1074).
@@ -406,7 +407,7 @@ struct ActionJobTests {
     @Test("A late reader of a rejected job gets the rejection, not an empty response")
     func lateReaderFindsRejection() async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let amount = ActionJobGates.freshKey()
         let sequence = try await submitPending(keeper, amount)
         guard await ActionJobGates.gate(amount).waitUntilEntered() else { return }
@@ -420,8 +421,8 @@ struct ActionJobTests {
     @Test("A leave rejects its entry's jobs at once; another player's and a newer entry's jobs go on")
     func leaveCancelsOnlyItsEntrysJobs() async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
         let old = ActionJobGates.freshKey(), other = ActionJobGates.freshKey(), newer = ActionJobGates.freshKey()
         let oldSequence = try await submitPending(keeper, old)
         let otherSequence = try await submitPending(keeper, other, player: p2, client: c2, session: s2)
@@ -429,7 +430,7 @@ struct ActionJobTests {
 
         // Same player, client and session again: only the entry's generation tells them apart.
         try await keeper.leave(playerID: p1, clientID: c1, sessionID: s1)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let newerSequence = try await submitPending(keeper, newer)
 
         // Rejected while its resolver still holds (its gate is released only at the end).
@@ -450,7 +451,7 @@ struct ActionJobTests {
     @Test("Cancelling the caller cancels its job, which ends with the cancellation")
     func callerCancellationCancelsJob() async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let amount = ActionJobGates.freshKey()
         // A deadline far past the test's: only the forwarded cancellation can end the wait.
         let caller = Task {
@@ -499,7 +500,7 @@ struct ActionJobTests {
     @Test("A caller cancelled before it submits starts no job, and its action isn't delivered")
     func preCancelledCallerStartsNoJob() async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let amount = ActionJobGates.freshKey()
         // An instant resolver: a job, if started, would deliver before any later cancellation.
         ActionJobGates.gate(amount).release()
@@ -516,7 +517,7 @@ struct ActionJobTests {
     @Test("A caller cancelled before it submits: a cache hit is delivered, as an action without resolvers is (a miss isn't: above)")
     func preCancelledCallerCacheHitIsDelivered() async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let cached = ActionJobGates.freshKey()
         let caller = Task {
             withUnsafeCurrentTask { $0?.cancel() }
@@ -535,7 +536,7 @@ struct ActionJobTests {
     @Test("A caller cancelled after its resolvers finished, before the completion segment: not delivered")
     func callerCancelledBeforeCompletionSegment() async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let hold = await holdCompletions(keeper)
         let amount = ActionJobGates.freshKey()
         let sequence = try await submitPending(keeper, amount)
@@ -555,7 +556,7 @@ struct ActionJobTests {
     @Test("A leave or the drain between the resolvers and the completion segment: rejected, the slot kept", arguments: [false, true])
     func rejectionBeforeCompletionSegment(drain: Bool) async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let hold = await holdCompletions(keeper)
         let amount = ActionJobGates.freshKey()
         let sequence = try await submitPending(keeper, amount)
@@ -581,7 +582,7 @@ struct ActionJobTests {
     @Test("A delivered job's action is bound to the tick current at its completion, not at its intake")
     func resolvedAtTickIsTheCompletionTick() async throws {
         let keeper = await makeKeeper(recording: true)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let amount = ActionJobGates.freshKey()
         let intakeTick = await keeper.debugLastCommittedTickId()
         let sequence = try await submitPending(keeper, amount)
@@ -603,7 +604,7 @@ struct ActionJobTests {
     @Test("A second read of a slot, or a read with no job, throws instead of answering")
     func missingOrSecondReadThrows() async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let amount = ActionJobGates.freshKey()
         let sequence = try await submitPending(keeper, amount)
         ActionJobGates.gate(amount).release()
@@ -673,8 +674,8 @@ struct ActionJobLimitTests {
     @Test("The session's jobs past the cap are rejected; a resolver-free action and another session's job still pass")
     func perSessionCap() async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
         let metrics = ResolverDeadlineMetrics()
         let a = ActionJobGates.freshKey(), b = ActionJobGates.freshKey(), c = ActionJobGates.freshKey(), other = ActionJobGates.freshKey()
         let pending: [Int64] = try await withLimits(inFlight: 2, abandoned: 0, metrics: metrics) {
@@ -705,7 +706,7 @@ struct ActionJobLimitTests {
     @Test("An action whose closure builds no value (a cache hit) is delivered inline, outside the job lane: it passes while the caps are full")
     func cacheHitPassesFullCaps() async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let metrics = ResolverDeadlineMetrics()
         let held = ActionJobGates.freshKey(), refused = ActionJobGates.freshKey(), cached = ActionJobGates.freshKey()
         let first: Int64 = try await withLimits(inFlight: 1, abandoned: 0, metrics: metrics) {
@@ -740,7 +741,7 @@ struct ActionJobLimitTests {
     @Test("On a tickless land, a cache hit is applied and answered inline while the caps are full; a refused miss leaves no in-flight work")
     func ticklessCacheHitPassesFullCaps() async throws {
         let keeper = await makeKeeper(tick: false)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let metrics = ResolverDeadlineMetrics()
         let held = ActionJobGates.freshKey(), refused = ActionJobGates.freshKey(), cached = ActionJobGates.freshKey()
         let first: Int64 = try await withLimits(inFlight: 1, abandoned: 0, metrics: metrics) {
@@ -779,7 +780,7 @@ struct ActionJobLimitTests {
     @Test("A job abandoned at its deadline keeps its session's place until its resolvers end")
     func deadlineAbandonedJobKeepsItsPlace() async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let metrics = ResolverDeadlineMetrics()
         let stuck = ActionJobGates.freshKey(), next = ActionJobGates.freshKey()
         try await withLimits(inFlight: 1, abandoned: 0, deadline: .milliseconds(10), metrics: metrics) {
@@ -806,7 +807,7 @@ struct ActionJobLimitTests {
     @Test("A job abandoned by its caller's cancellation keeps its place, and the abandoned gauge comes down when it ends")
     func callerAbandonedJobKeepsItsPlace() async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let metrics = ResolverDeadlineMetrics()
         let stuck = ActionJobGates.freshKey(), next = ActionJobGates.freshKey()
         try await withLimits(inFlight: 1, abandoned: 0, metrics: metrics) {
@@ -830,8 +831,8 @@ struct ActionJobLimitTests {
     @Test("At the process-wide abandoned cap, actions with resolvers are rejected until one ends; others pass")
     func abandonedCap() async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
         let metrics = ResolverDeadlineMetrics()
         let stuck = ActionJobGates.freshKey(), next = ActionJobGates.freshKey()
         try await withLimits(inFlight: 0, abandoned: 1, deadline: .milliseconds(10), metrics: metrics) {
@@ -861,7 +862,7 @@ struct ActionJobLimitTests {
     @Test("An awaiting caller (handleActionEnvelope) isn't capped: direct callers may send concurrently, as before")
     func awaitingCallerIsNotCapped() async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let metrics = ResolverDeadlineMetrics()
         let amounts = (0..<3).map { _ in ActionJobGates.freshKey() }
         defer { amounts.forEach { ActionJobGates.gate($0).release() } }
@@ -889,7 +890,7 @@ struct ActionJobLimitTests {
     @Test("Abandoned jobs give their places back when their resolvers end: after 8, the session is not locked out")
     func abandonedPlacesComeBack() async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let metrics = ResolverDeadlineMetrics()
         let stuck = (0..<8).map { _ in ActionJobGates.freshKey() }, next = ActionJobGates.freshKey()
         defer { (stuck + [next]).forEach { ActionJobGates.gate($0).release() } }
@@ -915,7 +916,7 @@ struct ActionJobLimitTests {
     @Test("A caller cancelled from another thread just before the job waits on its race: the job keeps its place, the abandonment is counted")
     func callerCancelBeforeTheRaceWait() async throws {
         let keeper = await makeKeeper()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let metrics = ResolverDeadlineMetrics()
         let amount = ActionJobGates.freshKey(), rejected = ActionJobGates.freshKey()
         defer { ActionJobGates.gate(amount).release() }
@@ -1090,12 +1091,14 @@ private func makeKindKeeper(_ name: String) async -> LandKeeper<ActionJobTestSta
 
 /// Joins through CanJoin and OnJoin, as a router join does.
 private func joinThroughCanJoin(_ keeper: LandKeeper<ActionJobTestState>, player: String, session: String) async throws {
-    _ = try await keeper.join(
-        session: PlayerSession(playerID: player, deviceID: "dev", metadata: [:]),
-        clientID: ClientID("c-\(player)"),
-        sessionID: SessionID(session),
-        services: LandServices()
-    )
+    _ = try await joinSteppingTicksOnTickLand(keeper) {
+        try await keeper.join(
+            session: PlayerSession(playerID: player, deviceID: "dev", metadata: [:]),
+            clientID: ClientID("c-\(player)"),
+            sessionID: SessionID(session),
+            services: LandServices()
+        )
+    }
 }
 
 /// Joins the player whose leave `abandonOne(_:_:joinedKey:)` abandons, outside any deadline
@@ -1216,7 +1219,7 @@ struct ResolverAbandonmentTests {
           arguments: [ResolverAbandonment.Kind.canJoin, .onJoin, .onLeave])
     func kindsAreSeparateByDeadline(kind: ResolverAbandonment.Kind) async throws {
         let keeper = await makeKindKeeper("kinds-deadline-\(kind.rawValue)")
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let metrics = ResolverDeadlineMetrics()
         // The leave's setup join runs outside the 10 ms scope: under load its ungated resolvers
         // could miss that deadline and be abandoned as another kind (#1089 r1, S-5).
@@ -1244,7 +1247,7 @@ struct ResolverAbandonmentTests {
     @Test("Every abandoned gauge moves exactly once each way: back to 0 after an action and a join end, not below")
     func gaugesMoveOnce() async throws {
         let keeper = await makeKindKeeper("gauges")
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let metrics = ResolverDeadlineMetrics()
         let stuck = ActionJobGates.freshKey()
         let joinGate = try await withLimits(inFlight: 0, abandoned: 0, deadline: .milliseconds(10), metrics: metrics) {
@@ -1274,7 +1277,7 @@ struct ResolverAbandonmentTests {
     @Test("On the cancel path the end is counted after the begin: 1 while the end is held, 0 after, never below")
     func cancelPathBeginBeforeEnd() async throws {
         let keeper = await makeKindKeeper("cancel")
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let metrics = ResolverDeadlineMetrics()
         let endGate = WatermarkGate()
         let stuck = ActionJobGates.freshKey()
@@ -1317,7 +1320,7 @@ struct CacheHitActionReplayTests {
             landDefinitionID: "action-job-test",
             rngSeed: await keeper.getRngSeed()
         ))
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let cached = ActionJobGates.freshKey(), fetched = ActionJobGates.freshKey()
 
         // Tick 1: the cache hit alone; its handler gets nil.
@@ -1375,7 +1378,7 @@ struct CacheHitActionReplayTests {
             landDefinitionID: "action-job-test",
             rngSeed: await keeper.getRngSeed()
         ))
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let fetched = ActionJobGates.freshKey(), cached = ActionJobGates.freshKey()
 
         // The miss first: its job waits at its gate.

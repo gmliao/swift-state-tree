@@ -8,6 +8,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 @StateNodeBuilder
 struct HeldFailureState: StateNodeProtocol {
@@ -203,7 +204,7 @@ struct HeldFailureTests {
     @Test("A resolver's error reaches the job's caller as the same value, read waiting or late", arguments: [true, false])
     func failedActionResultReachesItsCallerAsTheSameValue(tick: Bool) async throws {
         let keeper = makeKeeper(tick: tick)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
 
         // Waiting: the caller reads before the resolver ends. Each watcher is registered before
         // what it watches can happen, and each bound cancels its observer (#870 review).
@@ -235,7 +236,7 @@ struct HeldFailureTests {
     @Test("On a tickless land, a handler's validate error reaches the caller as the same value")
     func failedValidateReachesItsCaller() async throws {
         let keeper = makeKeeper(tick: false)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let error = await thrown {
             _ = try await keeper.handleActionEnvelope(envelope(HeldFailureValidateAction(token: 41)), playerID: p1, clientID: c1, sessionID: s1)
         }
@@ -245,7 +246,7 @@ struct HeldFailureTests {
     @Test("On a tickless land, a resolver action whose validate throws: the job's slot gets the same value, waiting or late")
     func resolvedValidateErrorReachesTheSlot() async throws {
         let keeper = makeKeeper(tick: false)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         // Late only: the turn answers through `inputTurnResults`, then the resume fills the slot
         // with nobody waiting (the path that stores a failure under the slot).
         let key = HeldFailureGates.freshKey()
@@ -262,7 +263,7 @@ struct HeldFailureTests {
     func actionLimitRejectionIsAnIntakeRefusal() async throws {
         try await ActionJobLimits.$inFlightPerSessionOverrideForTesting.withValue(1) {
             let keeper = makeKeeper(tick: true)
-            try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+            try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
             let held = HeldFailureGates.freshKey()
             _ = try await submitPending(keeper, HeldFailureResolverAction(key: held))
             let before = await keeper.actionJobCountsForTesting()
@@ -279,7 +280,7 @@ struct HeldFailureTests {
     @Test("On a tickless land, a client event whose validate throws: the caller gets the same value after the record")
     func failedInputTurnOutcomeReachesItsCaller() async throws {
         let keeper = makeKeeper(tick: false)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let error = await thrown {
             try await keeper.handleClientEvent(AnyClientEvent(HeldFailureEvent(token: 77)), playerID: p1, clientID: c1, sessionID: s1)
         }
@@ -289,7 +290,7 @@ struct HeldFailureTests {
     @Test("A failed slot left unread through the drain is read once, with the exact rejection")
     func aFailedSlotIsReadThroughTeardown() async throws {
         let keeper = makeKeeper(tick: true)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let key = HeldFailureGates.freshKey()
         let sequence = try await submitPending(keeper, HeldFailureResolverAction(key: key))
         guard await HeldFailureGates.gate(key).waitUntilEntered() else { return }
