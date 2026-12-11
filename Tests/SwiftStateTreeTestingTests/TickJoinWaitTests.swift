@@ -59,11 +59,20 @@ struct TickJoinWaitTests {
         #expect(await land.keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: testHangBound), "the older join didn't reach the keeper")
         #expect(land.ticksStepped == 0)
         let newer = land.begin(join: "p1", client: "b", verified: true)
-        #expect(try await land.reply(of: newer, within: .ticks(1)) == .allow)
-        do {
-            let decision = try await land.reply(of: older, within: .ticks(1))
-            Issue.record("the older login wasn't superseded: \(decision)")
-        } catch JoinError.superseded {}
+        // Each reply runs under its own deadline, as the loops-off row's join does: with no
+        // supersede, a reply's wait didn't end at the suite's time limit (a mutant ran to the
+        // job's 1800 s), so the row records which reply never ended instead of hanging.
+        switch await raceDeadline(testHangBound, { try await land.reply(of: newer, within: .ticks(1)) }) {
+        case .finished(.success(let decision)): #expect(decision == .allow)
+        case .finished(.failure(let error)): Issue.record("the newer login failed: \(error)")
+        case .timedOut: Issue.record("the newer login was never answered (no supersede?)")
+        }
+        switch await raceDeadline(testHangBound, { try await land.reply(of: older, within: .ticks(1)) }) {
+        case .finished(.success(let decision)): Issue.record("the older login wasn't superseded: \(decision)")
+        case .finished(.failure(JoinError.superseded)): break
+        case .finished(.failure(let error)): Issue.record("the older login ended with \(error), not superseded")
+        case .timedOut: Issue.record("the older login was never answered (no supersede?)")
+        }
         #expect(await land.keeper.playerCount() == 1)
         #expect(try await land.state.joined == ["b"], "the superseded login's OnJoin ran")
         try await land.finish()
