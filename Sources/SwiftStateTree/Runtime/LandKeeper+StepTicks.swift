@@ -97,27 +97,60 @@ extension LiveLandTurns {
     /// call wins, the join side's wait has ended before this returns.
     private func firstOf<T: Sendable>(_ call: Task<T, any Error>, within bound: Duration) async -> Bool {
         let once = StepTicksOnce()
+        let joinSide = StepTicksJoinSide()
+        // The caller's cancel (#1333) cancels the call and withdraws the join side's wait; it
+        // doesn't answer the race. The call side answers once the call ended and the join side's
+        // wait was withdrawn, so a cancelled caller, like an answered one, leaves no wait of the
+        // stepper's behind. A cancel that comes before the join side exists (a caller cancelled
+        // already: `onCancel` runs before the operation) is kept by the box and applied when the
+        // join side is set, never dropped.
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
                 once.set(continuation)
-                let joinSide = Task {
+                let side = Task {
                     await self.waitForWaitCount(.joinsAwaitingTick, atLeast: 1, within: bound)
-                    // Cancelled: the call answered, and its watcher answers once this wait ended.
+                    // Cancelled: the call answered or the caller cancelled, and the call's
+                    // watcher answers once this wait ended.
                     if !Task.isCancelled { once.resume(false) }
                 }
+                joinSide.set(side)
                 Task {
                     _ = try? await call.value
                     // The join side's wait is withdrawn before the answer goes out, so a caller that
                     // reads the core next finds no wait of the stepper's left.
-                    joinSide.cancel()
-                    await joinSide.value
+                    side.cancel()
+                    await side.value
                     once.resume(true)
                 }
             }
         } onCancel: {
-            once.resume(false)
+            joinSide.cancel()
             call.cancel()
         }
+    }
+}
+
+/// The race's join side, cancelled by the caller's cancel. A cancel before the side is set is
+/// kept and applied by `set`: the lost-wakeup fix (Review nit on #1340).
+private final class StepTicksJoinSide: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<Void, Never>?
+    private var cancelled = false
+
+    func set(_ task: Task<Void, Never>) {
+        let cancelNow = lock.withLock { () -> Bool in
+            self.task = task
+            return cancelled
+        }
+        if cancelNow { task.cancel() }
+    }
+
+    func cancel() {
+        let task = lock.withLock { () -> Task<Void, Never>? in
+            cancelled = true
+            return self.task
+        }
+        task?.cancel()
     }
 }
 
