@@ -486,7 +486,9 @@ struct TransportAdapterJoinFlipTests {
     /// item did. Fired while the join's end holds both, it queues behind the end on both lanes
     /// and parks at its `wait`. The end only registers the join: on a tick land the flip is the
     /// next tick's. Rows: the timeout acts after the end and before that tick, and fails the
-    /// join; held past the flip, it finds nothing to time out.
+    /// join; held past the flip, it finds nothing to time out. On the join flow the join commits
+    /// at its tick and the registration requests the flip's sync-only turn (#954 5c), so the
+    /// flips are held until the row's flip point.
     @Test(
         "A flip timeout fired during the join's end queues behind it on both lanes and acts after it (#546 B3-2c)",
         arguments: [false, true]
@@ -495,6 +497,7 @@ struct TransportAdapterJoinFlipTests {
         let fixture = try await makeFixture(tick: true)
         // No timer: the test fires the timeout itself.
         await fixture.adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil)
+        let held = await holdFlipsOnJoinFlow(fixture)
         let endGate = TestGate()
         let timeoutQueued = TestGate()
         defer { endGate.open(); timeoutQueued.open() }
@@ -524,6 +527,7 @@ struct TransportAdapterJoinFlipTests {
         #expect(await fixture.adapter.isJoiningInTurn(s1), "the timeout failed the join during its end")
         if heldPastTheFlip {
             endGate.open()
+            await releaseFlips(fixture, held)
             try await stepTick(fixture)
             try await loopSync(fixture)
             _ = try await joinCompletion(join).get()
@@ -537,6 +541,7 @@ struct TransportAdapterJoinFlipTests {
             endGate.open()
             let result = try await joinCompletion(join)
             #expect(throws: JoinFlipError.timeout) { try result.get() }
+            await releaseFlips(fixture, held)
         }
         try await requireCompletion("the flip timeout's chain never ended") { await fired.value }
         #expect(await fixture.adapter.pendingChainRendezvousCountForTesting() == 0)
@@ -578,7 +583,9 @@ struct TransportAdapterJoinFlipTests {
         try await requireCompletion("the disconnect never returned") {
             await fixture.adapter.onDisconnect(sessionID: s1, clientID: ClientID("c-s1"))
         }
-        // The newer admission of the same session, held in its end.
+        // The newer admission of the same session, held in its end. On the join flow its flip is
+        // held too, so it is still joining when the stale timeout acts (#954 5c).
+        let held = await holdFlipsOnJoinFlow(fixture)
         let newer = startJoin(fixture, session: s1, player: PlayerID("p1"))
         defer { newer.cancel() }
         try await requireArrival(secondEnd, "the newer join's end never reached keeperJoinReturned")
@@ -592,6 +599,7 @@ struct TransportAdapterJoinFlipTests {
         secondEnd.open()
         try await requireCompletion("the stale timeout's chain never ended") { await fired.value }
         #expect(await fixture.adapter.isJoiningInTurn(s1), "the stale timeout failed the newer join")
+        await releaseFlips(fixture, held)
         try await stepTick(fixture)
         try await loopSync(fixture)
         _ = try await joinCompletion(newer).get()
