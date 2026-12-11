@@ -13,6 +13,7 @@ import Logging
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 @testable import SwiftStateTreeNIO
 import SwiftStateTreeTestSupport
+import SwiftStateTreeMessagePack
 
 struct DiffRunFailure: Error, CustomStringConvertible {
     let description: String
@@ -929,7 +930,31 @@ final class DiffRun: @unchecked Sendable {
         try await recorder.saveCopyForTesting(to: path)
         let bytes = try Data(contentsOf: URL(fileURLWithPath: path))
         let contents = try ReevaluationRecordLog.decodeForTesting(Array(bytes))
+        try await replayRecord(at: path)
         return DiffRecordCapture(bytes: bytes, decoded: try Self.decodedView(contents), complete: contents.completeness == .complete)
+    }
+
+    /// Replays the cell's record and requires what the live run recorded: every tick's state hash
+    /// and every recorded sync output reproduced (`SyncOutputVerdict.passed` on a tick land, no
+    /// mismatch on a tickless one). The live order of
+    /// the sync passes can vary with the scheduling of the joiner's sync request; the replay
+    /// follows the recorded order, so either order must verify
+    /// (`join-sync-request-after-cycle` forces the second one).
+    private func replayRecord(at path: String) async throws {
+        let result = try await ReevaluationEngine.run(
+            definition: makeDiffLand(cell.land), initialState: DiffState(), recordFilePath: path,
+            payloadDecoders: .standard
+        )
+        let mismatched = result.tickHashes.keys.sorted().filter { tick in
+            result.recordedStateHashes[tick].map { $0 != result.tickHashes[tick] } ?? false
+        }
+        guard mismatched.isEmpty else { throw DiffRunFailure("the record's replay differs at tick(s) \(mismatched)") }
+        // A tickless land's records verify partially (scopes the replay never compares); a
+        // mismatch fails there too.
+        switch (result.syncOutput.verdict, cell.land) {
+        case (.passed, _), (.partial, .tickless): break
+        case let (verdict, _): throw DiffRunFailure("the record's sync outputs didn't verify: \(verdict)")
+        }
     }
 
     /// The record's decoded view: its metadata and frames as JSON, its completeness and flag.

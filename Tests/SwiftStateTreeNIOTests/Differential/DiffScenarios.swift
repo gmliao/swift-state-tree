@@ -371,6 +371,38 @@ let diffScenarios: [DiffScenario] = [
         outcomes: ["join-A": .reply, "join-B": .reply, "bump-a": .reply],
         lifecycle: ["pa": [.join, .leave], "pb": [.join, .leave]]
     ),
+    // A sync cycle runs before the joiner's own sync request (#954 5c, F1): A's request is held
+    // at `joinSyncRequested`, after its registration; a tick (and its cycle) runs there, then
+    // the request goes. On the join flow the cycle after A's commit tick runs at the hold too.
+    // The other order, the request before the cycle, is every other join's. Either way A gets
+    // its JoinResponse, then its firstSync, and nothing before it; the run's record replays
+    // with every sync output verified (`DiffRun.replayRecord`), so the live order is free.
+    DiffScenario(
+        name: "join-sync-request-after-cycle",
+        cells: .all,
+        steps: witnessJoins + [
+            .connect("A", session: "s-a"),
+            .arm(.adapter(.joinSyncRequested)),
+            .startJoin("A", player: "pa"),
+            .reach(.adapter(.joinSyncRequested)),
+            .tick,
+            .release(.adapter(.joinSyncRequested)),
+            .awaitJoin("A"),
+            .liveCheckpoint,
+            .check("A's frames start with its JoinResponse, then its firstSync") { run in
+                // The text check reads JSON frames only; the goldens hold every cell's frames.
+                guard run.cell.encoding == .json else { return }
+                let frames = await (try run.attempt("A")).connection.frames.map { String(decoding: $0, as: UTF8.self) }
+                try expect(frames.count >= 2, "A has \(frames.count) frame(s)")
+                try expect(frames[0].contains("\"joinResponse\""), "A's first frame isn't its JoinResponse: \(frames[0].prefix(80))")
+                try expect(frames[1].contains("\"firstSync\""), "A's second frame isn't its firstSync: \(frames[1].prefix(80))")
+            },
+            .disconnect("A"),
+            .disconnect("B"),
+        ],
+        outcomes: ["join-A": .reply, "join-B": .reply],
+        lifecycle: ["pa": [.join, .leave], "pb": [.join, .leave]]
+    ),
     // A land stop with players connected: the stop's per-session tasks are held at
     // `stopLeave`, before their leaves queue; A's is released first, so B's leave queues behind
     // A's. The stop is then held after its sessions' leaves were submitted and before the
