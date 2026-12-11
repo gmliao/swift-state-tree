@@ -158,7 +158,7 @@ struct StepTicksTests {
         let gate = TestGate()
         defer { gate.open() }
         let caller = Task {
-            try await keeper.stepTicks(until: {
+            try await keeper.stepTicks(until: { // keeper-entry: allow the row pins LandKeeper.stepTicks itself (#1333)
                 try await withTaskCancellationHandler {
                     await gate.arrive()
                     try Task.checkCancellation()
@@ -187,7 +187,7 @@ struct StepTicksTests {
         for n in 1...1000 {
             let gate = TestGate()
             let caller = Task {
-                try await keeper.stepTicks(until: {
+                try await keeper.stepTicks(until: { // keeper-entry: allow the row pins LandKeeper.stepTicks itself (#1333)
                     try await withTaskCancellationHandler {
                         await gate.arrive()
                         try Task.checkCancellation()
