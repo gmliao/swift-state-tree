@@ -141,13 +141,19 @@ private struct Fixture {
     /// it opens. On the join flow a tick land's joiner flips in the sync turn its own
     /// registration requests (#954 5c), not at the next tick, so the budget's leftover joiner
     /// would flip at once: its request waits, and its events stay held until the gate opens.
-    func installHolds(parkingSyncRequestsAfterFirst requests: TestGate) async {
+    func installHolds(parkingSyncRequestsAfterFirst requests: TestGate, outcomes: [TestGate] = []) async {
         let registered = self.registered
         let seen = RegistrationCursor()
-        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinSyncRequested) {
+        let holds = HoldRegistry<TransportAdapterHoldPoint>().on(.joinSyncRequested) {
             await registered.arrive()
             if seen.next() > 1 { await requests.arrive() }
-        }.hook)
+        }
+        // The keepers' answers, each held at its own arrival, so a case releases them in the
+        // order it names (an outcome's arrival order isn't the joins' order on the join flow).
+        for (index, gate) in outcomes.enumerated() {
+            holds.on(.keeperJoinOutcome, arrival: index + 1) { await gate.arrive() }
+        }
+        await adapter.installHolds(holds.hook)
     }
 
     /// Waits until the next in-turn join registered with the transport: registered, not yet flipped.
@@ -284,18 +290,53 @@ private func beginTwoJoins(
     return (first, second)
 }
 
+/// A join task's result under the hang bound: a join that never returns fails the case by
+/// name instead of hanging the test process (the main CI hang after #954 5c).
+private struct JoinNeverReturned: Error, CustomStringConvertible {
+    let what: String
+    var description: String { "\(what) never returned within the hang bound" }
+}
+
+private func joined(_ task: Task<Void, any Error>, _ what: String) async throws {
+    guard await withinHangBound({ _ = try? await task.value }) else { throw JoinNeverReturned(what: what) }
+    try await task.value
+}
+
+/// Which of two joins returns first (0 or 1), with either outcome; nil when neither returns
+/// within the hang bound.
+private func firstToReturn(_ a: Task<Void, any Error>, _ b: Task<Void, any Error>) async -> Int? {
+    let (stream, continuation) = AsyncStream<Int>.makeStream()
+    let watchers = [Task { _ = try? await a.value; continuation.yield(0) }, Task { _ = try? await b.value; continuation.yield(1) }]
+    defer { watchers.forEach { $0.cancel() } }
+    let box = FirstReturned()
+    let reached = await withinHangBound {
+        for await index in stream { box.set(index); return }
+    }
+    continuation.finish()
+    return reached ? box.value : nil
+}
+
+private final class FirstReturned: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Int?
+    var value: Int? { lock.withLock { stored } }
+    func set(_ index: Int) { lock.withLock { if stored == nil { stored = index } } }
+}
+
 /// A joined member, so later joins have another recipient in their plans.
 private func joinMember(_ fixture: Fixture) async throws {
     let s0 = SessionID("s0")
     let first = Task { try await joinInTurn(fixture, session: s0, player: PlayerID("p0")) }
     await fixture.awaitRegistered("s0")
     await fixture.keeper.stepTickOnce()
-    try await first.value
+    try await joined(first, "s0's join")
     await fixture.idle()
 }
 
+// The time limit backs the hang bounds: a wait a bound doesn't cover ends the case, not the
+// test process (the main CI hang after #954 5c).
 @Suite(
-    "Join holds targeted events until its firstSync (#69)"
+    "Join holds targeted events until its firstSync (#69)", .timeLimit(.minutes(2))
 )
 struct TransportAdapterJoinHeldEventsTests {
     @Test("OnJoin's .session and .player events reach the joiner after its firstSync, in order", arguments: HeldEncoding.allCases)
@@ -307,7 +348,7 @@ struct TransportAdapterJoinHeldEventsTests {
         let join = Task { try await joinInTurn(fixture, session: s1, player: PlayerID("p1")) }
         await fixture.awaitRegistered("s1")
         await fixture.keeper.stepTickOnce()
-        try await join.value
+        try await joined(join, "the join")
         await fixture.idle()
         #expect(await fixture.sent.kinds(for: s1) == ["joinResponse", "firstSync", "event:note-a", "event:note-b"])
         #expect(await fixture.adapter.eventsDroppedForJoiningSessions == 0)
@@ -330,7 +371,7 @@ struct TransportAdapterJoinHeldEventsTests {
         await fixture.adapter.sendEvent(AnyServerEvent(HeldEventsTestEvent(note: "note-mid")), to: .session(s1))
         gate.open()
         await fixture.installHolds()
-        try await join.value
+        try await joined(join, "the join")
         await fixture.idle()
         #expect(await fixture.sent.kinds(for: s1) == ["joinResponse", "firstSync", "event:note-a", "event:note-b", "event:note-mid"])
         #expect(await fixture.adapter.eventsDroppedForJoiningSessions == 0)
@@ -355,69 +396,100 @@ struct TransportAdapterJoinHeldEventsTests {
         #expect(await fixture.sent.kinds(for: s1) == [])
         gate.open()
         await fixture.installHolds()
-        try await join.value
+        try await joined(join, "the join")
         await fixture.idle()
         #expect(await fixture.sent.kinds(for: s1) == ["joinResponse", "firstSync", "event:note-a", "event:note-b", "event:note-q"])
     }
 
-    @Test("A joiner past the flip budget keeps its events to its own later flip", arguments: HeldEncoding.allCases)
-    func joinerPastTheBudgetKeepsItsEvents(encoding: HeldEncoding) async throws {
+    @Test("A joiner past the flip budget keeps its events to its own later flip", arguments: HeldEncoding.allCases, [false, true])
+    func joinerPastTheBudgetKeepsItsEvents(encoding: HeldEncoding, secondOutcomeFirst: Bool) async throws {
         let fixture = await makeFixture(encoding)
         try await joinMember(fixture)
         await fixture.adapter.setJoinFlipLimitsForTesting(timeout: nil, budget: 1)
         let s1 = SessionID("s1"), s2 = SessionID("s2")
         let flow = fixture.keeper.testPort.isTickLand
         let requests = TestGate()
-        if flow { await fixture.installHolds(parkingSyncRequestsAfterFirst: requests) }
+        let outcomes = [TestGate(), TestGate()]
+        if flow { await fixture.installHolds(parkingSyncRequestsAfterFirst: requests, outcomes: outcomes) }
         let (first, second) = await beginTwoJoins(fixture, (s1, PlayerID("p1")), (s2, PlayerID("p2")))
-        // One tick consumes both OnJoins; the budget flips s1 only.
+        // One tick consumes both OnJoins; the budget flips one joiner, and the other is the late one.
         await fixture.keeper.stepTickOnce()
-        try await first.value
+        let late: SessionID
+        let lateJoin: Task<Void, any Error>
         if flow {
-            // s2 registered; its sync request is parked, so it stays joining.
-            await fixture.awaitRegistered("s1")
-            await fixture.awaitRegistered("s2")
+            // On the join flow each answer resumes its own join, in no fixed order, and the
+            // joiner whose registration arrives first flips: the other's request is parked. The
+            // case releases the two answers in both orders.
+            let held0 = await outcomes[0].waitForArrivals(1)
+            let held1 = await outcomes[1].waitForArrivals(1)
+            #expect(held0 && held1, "both keeper answers held")
+            outcomes[secondOutcomeFirst ? 1 : 0].open()
+            outcomes[secondOutcomeFirst ? 0 : 1].open()
+            guard let flipped = await firstToReturn(first, second) else {
+                Issue.record("neither join returned"); requests.open(); return
+            }
+            (late, lateJoin) = flipped == 0 ? (s2, second) : (s1, first)
+            await fixture.awaitRegistered("the flipped joiner")
+            await fixture.awaitRegistered("the late joiner")
+        } else {
+            try await joined(first, "s1's join")
+            (late, lateJoin) = (s2, second)
         }
-        #expect(await fixture.adapter.isJoiningInTurn(s2))
-        await fixture.adapter.sendEvent(AnyServerEvent(HeldEventsTestEvent(note: "note-late")), to: .session(s2))
+        #expect(await fixture.adapter.isJoiningInTurn(late))
+        await fixture.adapter.sendEvent(AnyServerEvent(HeldEventsTestEvent(note: "note-late")), to: .session(late))
         if flow {
             requests.open()
         } else {
             await fixture.keeper.stepTickOnce()
         }
-        try await second.value
+        try await joined(lateJoin, "the late join")
         await fixture.idle()
-        #expect(await fixture.sent.kinds(for: s2) == ["joinResponse", "firstSync", "event:note-a", "event:note-b", "event:note-late"])
+        #expect(await fixture.sent.kinds(for: late) == ["joinResponse", "firstSync", "event:note-a", "event:note-b", "event:note-late"])
         #expect(await fixture.adapter.eventsDroppedForJoiningSessions == 0)
     }
 
-    @Test("A joiner's held event that fails to pack ends the land; nothing is dropped silently (#535 row 17)")
-    func heldEventPackFailureEndsTheLand() async throws {
+    @Test("A joiner's held event that fails to pack ends the land; nothing is dropped silently (#535 row 17)", arguments: [false, true])
+    func heldEventPackFailureEndsTheLand(secondOutcomeFirst: Bool) async throws {
         let fixture = await makeFixture(.messagepack)
         try await joinMember(fixture)
         await fixture.adapter.setJoinFlipLimitsForTesting(timeout: nil, budget: 1)
         let s1 = SessionID("s1"), s2 = SessionID("s2")
         let flow = fixture.keeper.testPort.isTickLand
         let requests = TestGate()
-        if flow { await fixture.installHolds(parkingSyncRequestsAfterFirst: requests) }
+        let outcomes = [TestGate(), TestGate()]
+        if flow { await fixture.installHolds(parkingSyncRequestsAfterFirst: requests, outcomes: outcomes) }
         let (first, second) = await beginTwoJoins(fixture, (s1, PlayerID("p1")), (s2, PlayerID("p2")), failSecond: true)
-        // One tick consumes both OnJoins; the budget flips s1 only, so s2 holds its events.
+        // One tick consumes both OnJoins; the budget flips one joiner, and the late one holds
+        // its events (on the join flow, whichever registers second: the case releases the two
+        // answers in both orders, as `joinerPastTheBudgetKeepsItsEvents`).
         await fixture.keeper.stepTickOnce()
-        try await first.value
+        let late: SessionID
+        let lateJoin: Task<Void, any Error>
         if flow {
-            // s2 registered; its sync request is parked, so it stays joining.
-            await fixture.awaitRegistered("s1")
-            await fixture.awaitRegistered("s2")
+            let held0 = await outcomes[0].waitForArrivals(1)
+            let held1 = await outcomes[1].waitForArrivals(1)
+            #expect(held0 && held1, "both keeper answers held")
+            outcomes[secondOutcomeFirst ? 1 : 0].open()
+            outcomes[secondOutcomeFirst ? 0 : 1].open()
+            guard let flipped = await firstToReturn(first, second) else {
+                Issue.record("neither join returned"); requests.open(); return
+            }
+            (late, lateJoin) = flipped == 0 ? (s2, second) : (s1, first)
+            await fixture.awaitRegistered("the flipped joiner")
+            await fixture.awaitRegistered("the late joiner")
+        } else {
+            try await joined(first, "s1's join")
+            (late, lateJoin) = (s2, second)
         }
-        #expect(await fixture.adapter.isJoiningInTurn(s2))
-        await fixture.adapter.sendEvent(AnyServerEvent(HeldEventsTestEvent(note: "note-late")), to: .session(s2))
+        #expect(await fixture.adapter.isJoiningInTurn(late))
+        await fixture.adapter.sendEvent(AnyServerEvent(HeldEventsTestEvent(note: "note-late")), to: .session(late))
 
-        // The next tick's plan packs s2's held events (`heldEventFrames`) and the pack fails. A
-        // broadcast-only plan packs them the same way when it consumes targeted events; the
-        // commit only takes what the plan packed (`heldEventFramesPacked`).
-        await fixture.adapter.setEventFramePackFaultForTesting { $0 == s2 }
+        // The next plan packs the late joiner's held events (`heldEventFrames`) and the pack
+        // fails. A broadcast-only plan packs them the same way when it consumes targeted
+        // events; the commit only takes what the plan packed (`heldEventFramesPacked`).
+        await fixture.adapter.setEventFramePackFaultForTesting { $0 == late }
         if flow {
-            // s2's own sync request runs the plan that packs its held events.
+            // The late joiner's own sync request runs the plan that packs its held events.
             requests.open()
         } else {
             await fixture.keeper.stepTickOnce()
@@ -425,8 +497,8 @@ struct TransportAdapterJoinHeldEventsTests {
         try #require(await fixture.keeper.waitForFailureForTesting(), "the land failed")
         #expect(fixture.keeper.failure?.kind == .eventEncode)
         // No drain wait: the held event is never enqueued, before the failure or after it (the gate).
-        #expect(!(await fixture.sent.kinds(for: s2)).contains("event:note-late"), "the event went nowhere, and the land ended for it")
-        _ = try? await second.value
+        #expect(!(await fixture.sent.kinds(for: late)).contains("event:note-late"), "the event went nowhere, and the land ended for it")
+        _ = await withinHangBound { _ = try? await lateJoin.value }
     }
 
     @Test("Over the held-event count or byte bound: the join fails with eventOverflow and is never flipped; another joiner of that commit flips", arguments: HeldEncoding.allCases, [true, false])
@@ -441,8 +513,8 @@ struct TransportAdapterJoinHeldEventsTests {
         let ok = Task { try await joinInTurn(fixture, session: sOK, player: PlayerID("ok")) }
         await fixture.awaitRegistered("ok")
         await fixture.keeper.stepTickOnce()
-        await #expect(throws: JoinFlipError.eventOverflow) { try await many.value }
-        try await ok.value
+        await #expect(throws: JoinFlipError.eventOverflow) { try await joined(many, "many's join") }
+        try await joined(ok, "ok's join")
         await fixture.idle()
         #expect(await fixture.sent.kinds(for: sMany) == [], "never flipped: no JoinResponse, no firstSync, no event")
         #expect(await fixture.sent.kinds(for: sOK) == ["joinResponse", "firstSync", "event:note-a", "event:note-b"])
@@ -495,8 +567,8 @@ struct TransportAdapterJoinHeldEventsTests {
         } else {
             await fixture.keeper.stepTickOnce()
         }
-        await #expect(throws: JoinFlipError.eventOverflow) { try await many.value }
-        try await ok.value
+        await #expect(throws: JoinFlipError.eventOverflow) { try await joined(many, "many's join") }
+        try await joined(ok, "ok's join")
         #expect(reentry.fired == 1, "the \(site) didn't run the handler")
         #expect(fixture.keeper.failure?.kind == .keeperReentry, "\(String(describing: fixture.keeper.failure))")
         await fixture.idle()
@@ -535,15 +607,15 @@ struct TransportAdapterJoinHeldEventsTests {
         await fixture.adapter.sendEvent(AnyServerEvent(HeldEventsTestEvent(note: "note-mid")), to: .session(s1))
         if disconnect {
             await fixture.adapter.onDisconnect(sessionID: s1, clientID: ClientID("c-s1"))
-            await #expect(throws: JoinFlipError.disconnected) { try await join.value }
+            await #expect(throws: JoinFlipError.disconnected) { try await joined(join, "the join") }
         } else {
             let s2 = SessionID("s2")
             let newer = Task { try await joinInTurn(fixture, session: s2, player: p1) }
-            await #expect(throws: JoinFlipError.superseded) { try await join.value }
+            await #expect(throws: JoinFlipError.superseded) { try await joined(join, "the join") }
             await fixture.adapter.setJoinFlipHeldForTesting(false)
             await fixture.awaitRegistered("s2")
             await fixture.keeper.stepTickOnce()
-            try await newer.value
+            try await joined(newer, "the newer join")
         }
         await fixture.idle()
         #expect(await fixture.sent.kinds(for: s1) == [])

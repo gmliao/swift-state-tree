@@ -59,6 +59,9 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
 
     /// Creates a live keeper with its loops off, attaches the harness to it, and waits for its
     /// initialization, so the first read is of an initialized land.
+    /// - Parameters:
+    ///   - recording: builds a recording keeper (its record through `keeper`'s recorder).
+    ///   - transport: the test's own transport, attached before the initialization.
     /// - Throws: `HarnessFailure` for a definition the first version refuses, and for a land
     ///   whose initialization failed.
     package init(
@@ -66,6 +69,8 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         initialState: State,
         services: LandServices = LandServices(),
         landID: String? = nil,
+        recording: Bool = false,
+        transport: (any LandKeeperTransport)? = nil,
         hangBound: Duration = TurnDriver.hangBound
     ) async throws {
         // The empty-room timer is a task on a wall-clock sleep. One that fired between a settle
@@ -76,7 +81,8 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         // Built without the eager start: the keeper otherwise starts its initialization from a
         // task of its own, which a first settle could answer ahead of, and which would run
         // before the seams below are attached.
-        let keeper = LandKeeper(withoutEagerInitialization: definition, optOut: KeeperEagerInitializationOptOut(), initialState: initialState, services: services, landID: landID)
+        let keeper = LandKeeper(withoutEagerInitialization: definition, optOut: KeeperEagerInitializationOptOut(), initialState: initialState,
+                                services: services, landID: landID, recording: recording, transport: transport)
         self.keeper = keeper
         hasTicks = definition.lifetimeHandlers.tickHandler != nil
         port = keeper.testPort
@@ -173,6 +179,23 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
     /// order matters. Cancelling a begun call isn't driven in this version: the call's task isn't
     /// reachable, and the reply is read through `reply(of:)`.
     package func begin(join player: String, client: String? = nil, verified: Bool = false, services: LandServices = LandServices()) -> HarnessCall<JoinDecision> {
+        let keeper = keeper
+        return begin(joinAs: player, client: client) { client in
+            try await keeper.join(
+                session: PlayerSession(playerID: player, isVerified: verified), clientID: ClientID(client),
+                sessionID: SessionID(client), services: services)
+        }
+    }
+
+    /// Submits a join that another layer makes on the keeper (the adapter-attached form's,
+    /// #1319 §3.2): `body` gets the client's name and makes exactly one keeper join, which the
+    /// settle then counts as begun by the harness. A body that ends without reaching the keeper
+    /// (refused before its keeper join) leaves the settle waiting for that join: such a refusal
+    /// isn't driven here; a test awaits it on the layer directly.
+    package func begin<Reply: Sendable>(
+        joinAs player: String, client: String? = nil,
+        _ body: @escaping @Sendable (_ client: String) async throws -> Reply
+    ) -> HarnessCall<Reply> {
         let ended = HarnessGate()
         let (ticket, client): (Int, String) = shared.withLock { shared in
             shared.joinsBegun += 1
@@ -184,23 +207,20 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
             return (ticket, client)
         }
         let label = "join(\(player) as \(client))"
-        let keeper = keeper
         let task = Task { [shared, callsEnded] in
             defer {
                 shared.withLock { _ = $0.openCalls.removeValue(forKey: ticket) }
                 ended.open()
                 callsEnded.add()
             }
-            return try await keeper.join(
-                session: PlayerSession(playerID: player, isVerified: verified), clientID: ClientID(client),
-                sessionID: SessionID(client), services: services)
+            return try await body(client)
         }
         return HarnessCall(label: label, ended: ended, task: task)
     }
 
     /// The call's reply: settle, check, step, until it ended. Throws the join's own refusal, or
     /// a `HarnessFailure` when it didn't end within `bound`.
-    package func reply(of call: HarnessCall<JoinDecision>, within bound: StepBound = .ticks(8)) async throws -> JoinDecision {
+    package func reply<Reply: Sendable>(of call: HarnessCall<Reply>, within bound: StepBound = .ticks(8)) async throws -> Reply {
         let giveUp = giveUp
         _ = try await advance(awaiting: "\(call.label)'s reply", within: bound) {
             // The keeper has no ticket per join until #1097 step 6, so it can't say which join
