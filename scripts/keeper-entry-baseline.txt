@@ -166,10 +166,6 @@
 2 keeper-init Tests/SwiftStateTreeTests/ReevaluationReplayCompatibilityTests.swift
 2 keeper-join Tests/SwiftStateTreeTests/ReevaluationReplayCompatibilityTests.swift
 5 keeper-tick Tests/SwiftStateTreeTests/ReevaluationReplayCompatibilityTests.swift
-1 keeper-init Tests/SwiftStateTreeTests/RejoinHoldsPlaceTests.swift
-2 keeper-join Tests/SwiftStateTreeTests/RejoinHoldsPlaceTests.swift
-4 keeper-leave Tests/SwiftStateTreeTests/RejoinHoldsPlaceTests.swift
-6 keeper-tick Tests/SwiftStateTreeTests/RejoinHoldsPlaceTests.swift
 1 keeper-init Tests/SwiftStateTreeTests/ReplayInputDecodeTests.swift
 1 keeper-tick Tests/SwiftStateTreeTests/ReplayInputDecodeTests.swift
 6 keeper-init Tests/SwiftStateTreeTests/ReplayJSONAllowanceKeeperTests.swift
