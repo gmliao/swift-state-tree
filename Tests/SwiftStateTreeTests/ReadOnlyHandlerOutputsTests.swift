@@ -193,8 +193,10 @@ struct ReadOnlyHandlerOutputsTests {
         }.sorted()
         let action = try #require(frames.flatMap(\.actions).map(\.sequence).first)
         let holes = recordHoles(sequences)
-        // The refused join is the input right before the action.
-        #expect(holes.allSatisfy { $0 == action - 1 }, "holes \(holes), action \(action)")
+        // At most the refused join's number, before the action. On a tickless land it is the
+        // input right before the action; on a tick land a tick can take a number in between.
+        #expect(holes.count <= 1, "holes \(holes), action \(action)")
+        #expect(holes.allSatisfy { $0 < action }, "holes \(holes), action \(action)")
         if KeeperJoinPath.current == .drive {
             #expect(holes.isEmpty, "\(holes)")
         } else if !tick {
