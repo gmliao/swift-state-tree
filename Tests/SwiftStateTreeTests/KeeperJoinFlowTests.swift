@@ -437,10 +437,13 @@ struct KeeperJoinFlowTests {
         let second = await parked.value
         // J2 is told what main tells a join whose resolvers run when the land fails (F-b, J4).
         #expect(second == .other(String(describing: JoinError.landShuttingDown)), "J2: \(second)")
-        // The land's failure ended it, not its `onDrain` body (MF3): no exit is a drain.
+        // The land's failure ended it, not its `onDrain` body (MF3): no exit is a drain. The exit
+        // log is the engine's debug witness, so a release build skips this half.
+        #if DEBUG
         let exits = await keeper.testPort.flowExitLog()
         #expect(!exits.contains { $0.hasSuffix(" drain") }, "an onDrain body ran: \(exits)")
         #expect(exits.contains { $0.hasSuffix(" framework(landFailed)") }, "\(exits)")
+        #endif
         #expect(await keeper.playerCount() == 0)
         #expect(await keeper.currentState().log == [])
         #expect(await keeper.joinFlowRowCountForCase() == 0)
