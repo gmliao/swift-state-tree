@@ -1332,10 +1332,14 @@ extension TakeoverRetiresOldSessionTests {
         await keeper.forceShutdown()
     }
 
-    @Test("leaveEntry with an older generation leaves a replacement alone, even one with the same client and session IDs")
+    /// The replacement comes from another session: a second join of the session that owns the
+    /// live entry is refused, as the router refuses it (#1188), so only another session replaces
+    /// an entry.
+    @Test("leaveEntry with an older generation leaves a replacement alone")
     func rowTwoFencedReplacement() async throws {
         let (keeper, adapter, _) = await direct()
         let id = SessionID("leave-replacement"), client = ClientID("same"), p = PlayerID("p")
+        let replacementID = SessionID("leave-replacement-2"), replacementClient = ClientID("other")
         let session = PlayerSession(playerID: "p", isVerified: true)
         _ = try #require(try await adapter.admitJoin(
             playerSession: session, clientID: client, sessionID: id, authInfo: nil
@@ -1347,7 +1351,7 @@ extension TakeoverRetiresOldSessionTests {
         let leave = Task { try await keeper.leaveEntry(playerID: p, generation: old) }
         try #require(await facade.waitForArrivals(1))
         _ = try #require(try await adapter.admitJoin(
-            playerSession: session, clientID: client, sessionID: id, authInfo: nil
+            playerSession: session, clientID: replacementClient, sessionID: replacementID, authInfo: nil
         ))
         let current = try #require(await keeper.entrySession(for: p))
         try #require(current.generation != old)
