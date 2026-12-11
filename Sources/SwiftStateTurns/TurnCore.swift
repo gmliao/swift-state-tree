@@ -327,6 +327,18 @@ public final class TurnCore<M: TurnMachine> {
     @exclusivity(unchecked)
     #endif
     @usableFromInline var nextQuiescenceWaiter: UInt64 = 0
+    /// `waitForSettle` callers, by id (#1154): each answers when its check has an answer.
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
+    @usableFromInline var settleWaiters: [UInt64: SettleWaiter<M>] = [:]
+    /// Workers parked on a test gate (`parkWorker`), by identity.
+    @usableFromInline var parked: [TurnParkKey: ParkedWorker] = [:]
+    /// Of those, the untracked runs (`TurnParkKey.untracked`).
+    @usableFromInline var parkedUntracked = 0
+    /// Releases that came before their park, and gate owners released for good.
+    @usableFromInline var releasedBeforePark: Set<TurnParkKey> = []
+    @usableFromInline var releasedOwners: Set<UInt64> = []
     /// Tests: how many quiescence waiters are registered.
     package var quiescenceWaitersForTesting: Int { quiescenceWaiters.count }
     /// How much more mail this entry may step: `mailbox.capacity` at each entry, spent by
