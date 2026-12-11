@@ -434,9 +434,10 @@ struct TransportAdapterJoinFlipTests {
     }
 
     /// The flip timeout runs on its session's lane and `.membership` (#546 B3-2c), as its queue
-    /// item did: fired while the join's end holds them, it queues and acts only after the end,
-    /// which flipped the join, so it finds nothing to time out.
-    @Test("A flip timeout fired during the join's end waits for the end's lanes, and doesn't fail the join the end flipped (#546 B3-2c)")
+    /// item did: fired while the join's end holds them, it queues and acts only after the end.
+    /// No tick is stepped, so OnJoin isn't consumed and the end leaves the join unflipped: the
+    /// timeout then fails it.
+    @Test("A flip timeout fired during the join's end waits for the end's lanes, then fails the unflipped join with timeout (#546 B3-2c)")
     func flipTimeoutWaitsForTheJoinEnd() async throws {
         let fixture = try await makeFixture(tick: true)
         // No timer: the test fires the timeout itself.
@@ -455,18 +456,21 @@ struct TransportAdapterJoinFlipTests {
         let join = startJoin(fixture, session: s1, player: PlayerID("p1"))
         defer { join.cancel() }
         try await requireArrival(endGate, "the join's end never reached keeperJoinReturned")
+        let pendingBefore = await fixture.adapter.pendingChainRendezvousCountForTesting()
         let fired = Task { await fixture.adapter.fireFlipTimeoutForTesting(s1) }
         try await requireArrival(timeoutQueued, "the flip timeout never queued on its lanes")
-        // The end's rendezvous and the timeout's: the timeout hasn't acted.
-        #expect(await fixture.adapter.pendingChainRendezvousCountForTesting() == 2)
         timeoutQueued.open()
-        #expect(await fixture.adapter.membershipLanesForTesting().sessions[s1]?.owner == 2, "the timeout took the end's lane")
+        // The end holds the lanes: the timeout's chain waits, its rendezvous pending, and the join
+        // is still joining in its turn.
+        let pendingQueued = await fixture.adapter.pendingChainRendezvousCountForTesting()
+        #expect(pendingQueued == pendingBefore + 1, "the timeout's rendezvous isn't pending: it acted during the end")
+        #expect(await fixture.adapter.isJoiningInTurn(s1), "the timeout failed the join during its end")
         endGate.open()
-        _ = try await joinCompletion(join).get()
-        #expect(try await requireCompletion("the flip timeout's chain never ended") { await fired.value }, "the join had no waiter")
+        let result = try await joinCompletion(join)
+        #expect(throws: JoinFlipError.timeout) { try result.get() }
+        let hadWaiter = try await requireCompletion("the flip timeout's chain never ended") { await fired.value }
+        #expect(hadWaiter, "the join had no waiter")
         #expect(await fixture.adapter.pendingChainRendezvousCountForTesting() == 0)
-        try await waitForOutboundIdle(fixture)
-        #expect(await fixture.sent.kinds(for: s1) == ["joinResponse", "firstSync"])
     }
 
     @Test("Flip budget: ready joins flip first in, first out, at most the budget per commit; the tick's commit is the first")
