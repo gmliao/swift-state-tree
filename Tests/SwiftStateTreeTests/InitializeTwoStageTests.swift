@@ -235,7 +235,9 @@ private func expectRefused<E: Error & Equatable>(
     sourceLocation: SourceLocation = #_sourceLocation
 ) async throws {
     do {
-        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
+        // Not stepped: a refused initialization ended the land, which answers the join at once,
+        // on either join path (a stepper's settle would answer `.ended`).
+        try await keeper.join(playerID: player, clientID: client, sessionID: session)
         Issue.record("Expected landShuttingDown", sourceLocation: sourceLocation)
     } catch let error as JoinError {
         if case .landShuttingDown = error {} else { Issue.record("Unexpected join error: \(error)", sourceLocation: sourceLocation) }
