@@ -47,6 +47,9 @@ public enum DeterminismFailure: Error, CustomStringConvertible {
     /// A run's land failed, its initialization failed, it was destroyed, or its state couldn't
     /// be converted or encoded, so there is nothing to compare.
     case landFailed(run: String, reason: String)
+    /// On a tick land a join takes its own tick (#954 5c): the join `step` wasn't answered after
+    /// that tick, in run `run`.
+    case joinUnanswered(run: String, step: String)
 
     public var description: String {
         switch self {
@@ -69,6 +72,8 @@ public enum DeterminismFailure: Error, CustomStringConvertible {
             return "sessions: \(sessions); it must be at least 1"
         case let .landFailed(run, reason):
             return "run \(run) failed: \(reason)"
+        case let .joinUnanswered(run, step):
+            return "run \(run): the join \(step) wasn't answered at its tick"
         }
     }
 }

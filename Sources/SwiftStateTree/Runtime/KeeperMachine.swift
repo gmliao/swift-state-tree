@@ -154,6 +154,11 @@ enum KeeperWaitCount: Hashable, Sendable {
     case freezeRegistrations
     /// Joins waiting now on `player`'s leave in flight (`waitForLeaveEndWaitersForTesting`).
     case leaveEnd(PlayerID)
+    /// Join input turns waiting now in the pending inputs (`KeeperTestPort.waitForJoinsAwaitingTick`):
+    /// on a tick land a join's resolved input turn waits there for the next tick's apply (#954
+    /// 5c). A runner that can't settle the land (it holds another input's resolver) learns that
+    /// the join's tick is due.
+    case joinsAwaitingTick
 }
 
 /// What a waiting caller holds; it comes back once, released or ended.
@@ -1411,7 +1416,7 @@ extension KeeperModel {
         for kind in kinds {
             let work = requestedSyncWork, inFlight = debugInFlightWork, drainScheduled = inputDrainScheduled
             let arrivals = withTestHooks(behavior) { ($0.initializationArrivals, $0.freezeArrivals) }
-            let initialization = (arrivals.0, didInitialize), freezes = arrivals.1
+            let initialization = (arrivals.0, didInitialize), freezes = arrivals.1, joinsAwaitingTick = pendingJoinInputTurns
             if kind == .waitCount, leaveEndWaiters == nil { leaveEndWaiters = leaveEndWaiterCounts(&turn) }
             let counts = leaveEndWaiters ?? [:]
             // A flow's requests are tracked (the engine owns them), so the core's untracked count
@@ -1430,7 +1435,7 @@ extension KeeperModel {
                     return frozen || Self.isSettled(joinsBegun: joinsBegun, arrived: harness.arrived, drainScheduled: drainScheduled, syncWork: work, effects: effects, held: harness.held, teardownPending: teardownPending)
                 case .harnessNote: return true
                 case let .waitCount(count, atLeast):
-                    return Self.waitCountReached(count, atLeast: atLeast, initialization: initialization, freezes: freezes, leaveEndWaiters: counts)
+                    return Self.waitCountReached(count, atLeast: atLeast, initialization: initialization, freezes: freezes, joinsAwaitingTick: joinsAwaitingTick, leaveEndWaiters: counts)
                 }
             }, &turn)
             endTestWaits(released, behavior)
@@ -1766,16 +1771,25 @@ extension KeeperModel {
     func waitCountReached(_ kind: KeeperWaitCount, atLeast: Int, arrivals: (initialization: Int, freezes: Int), _ turn: inout Turn<KeeperModel>) -> Bool {
         let leaveEndWaiters = leaveEndWaiterCounts(&turn)
         return Self.waitCountReached(kind, atLeast: atLeast, initialization: (arrivals.initialization, didInitialize),
-                                     freezes: arrivals.freezes, leaveEndWaiters: leaveEndWaiters)
+                                     freezes: arrivals.freezes, joinsAwaitingTick: pendingJoinInputTurns, leaveEndWaiters: leaveEndWaiters)
+    }
+
+    /// The join flow's input turns waiting in `pendingItems` (`KeeperWaitCount.joinsAwaitingTick`).
+    var pendingJoinInputTurns: Int {
+        pendingItems.reduce(0) { count, item in
+            guard case let .flowInputTurn(flowItem) = item else { return count }
+            return flowInputTurnIsJoin(flowItem.engineSequence) ? count + 1 : count
+        }
     }
 
     private static func waitCountReached(
-        _ kind: KeeperWaitCount, atLeast: Int, initialization: (arrivals: Int, ended: Bool), freezes: Int, leaveEndWaiters: [PlayerID: Int]
+        _ kind: KeeperWaitCount, atLeast: Int, initialization: (arrivals: Int, ended: Bool), freezes: Int, joinsAwaitingTick: Int, leaveEndWaiters: [PlayerID: Int]
     ) -> Bool {
         switch kind {
         case .initialization: initialization.arrivals >= atLeast || initialization.ended
         case .freezeRegistrations: freezes >= atLeast
         case let .leaveEnd(player): (leaveEndWaiters[player] ?? 0) >= atLeast
+        case .joinsAwaitingTick: joinsAwaitingTick >= atLeast
         }
     }
 

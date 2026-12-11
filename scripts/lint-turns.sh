@@ -169,6 +169,7 @@ Sources/SwiftStateTreeNIO/NIOWebSocketServer.swift 1 existing at #1253
 Sources/SwiftStateTreeNIO/ReevaluationFeature.swift 1 existing at #1253
 Sources/SwiftStateTreeNIOProvisioning/ProvisioningMiddleware.swift 1 existing at #1253
 Sources/SwiftStateTreeReevaluationMonitor/ReevaluationRunnerService.swift 2 existing at #1253
+Sources/SwiftStateTreeTesting/DeterminismCheck.swift 3 test driver: the join call and its tick-wait race, no keeper state, #954 5c
 Sources/SwiftStateTreeTesting/KeeperTestHarness.swift 3 existing at #1253
 Sources/SwiftStateTreeTransport/Diagnostics/TransportProfilingActor.swift 2 existing at #1253
 Sources/SwiftStateTreeTransport/LandManager.swift 4 existing at #1253

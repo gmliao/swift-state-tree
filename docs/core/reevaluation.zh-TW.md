@@ -327,11 +327,11 @@ import SwiftStateTreeTesting
 }
 ```
 
-腳本是一串步驟：`.join`、`.leave`、`.action`、`.event`、`.serverInput` 與 `.ticks(n)`。兩個 `.ticks` 步驟之間的步驟，會在下一個 tick 之前套用。`ticks:` 再寫一次所有 `.ticks` 步驟的總和，所以修改腳本時漏掉一個 `.ticks`，測試會失敗，而不是少檢查一段。
+腳本是一串步驟：`.join`、`.leave`、`.action`、`.event`、`.serverInput` 與 `.ticks(n)`。兩個 `.ticks` 步驟之間的步驟，會在下一個 tick 之前套用。`ticks:` 再寫一次所有 `.ticks` 步驟的總和，所以修改腳本時漏掉一個 `.ticks`，測試會失敗，而不是少檢查一段。join 會佔用自己的一個 tick，因為 tick land 上的 join 在某個 tick 才提交（#954）：檢查會在 join 之後推進這個 tick，像其他 tick 一樣比對，但不算進 `ticks:`。
 
 **怎麼比較。** 兩個 keeper（A 與 B）並排執行腳本。每個 tick 之後，檢查會比較兩者完整的 state snapshot：每個 `@Sync` 欄位。它也會比較每個輸入被接收時的結果：被接受、被拒絕，或它 throw 的錯誤的型別。帶 resolver 的 action 在 resolver 開始時就算被接受。每個 action 之後，檢查會等所有 keeper 的 resolver 都完成，讓這個 action 在每個 keeper 都於同一個 tick 套用，而且每個 keeper 接收下一個 action 時，待完成的 job 都相同。NaN 與 NaN 比較時視為相等。接著第三個 keeper（C）單獨執行腳本，並與 A 比較。每個 keeper 的 land ID 都相同，所以 `ctx.random` 給每個 keeper 的數字也相同。`sessions:` 會把以上整個過程重複執行。
 
-**失敗時說什麼。** 失敗是 throw 出來的 `DeterminismFailure`，所以 Swift Testing 與 XCTest 都能用。寫入 trace 檔（見下文）時也可能 throw Foundation 的 I/O 錯誤。分歧（divergence）會指出第一個不同的 tick、在它之前套用的步驟，以及不同的 state 欄位。例如：`tick 0 diverged between A and B, session 1 after [.join("p1"), .action("p1", Move(dx: 1))]: fields [stamp] differ`。欄位名稱指向寫入的地方：這裡是存進 `stamp` 的 `Date()`。
+**失敗時說什麼。** 失敗是 throw 出來的 `DeterminismFailure`，所以 Swift Testing 與 XCTest 都能用。寫入 trace 檔（見下文）時也可能 throw Foundation 的 I/O 錯誤。分歧（divergence）會指出第一個不同的 tick、在它之前套用的步驟，以及不同的 state 欄位。例如：`tick 1 diverged between A and B, session 1 after [.action("p1", Move(dx: 1))]: fields [stamp] differ`。tick 0 是 join 自己的 tick；在 join 的 tick 失敗時，步驟會寫成 `.join("p1") (its tick)`。欄位名稱指向寫入的地方：這裡是存進 `stamp` 的 `Date()`。
 
 **Dictionary 的順序。** Swift 給每個 process 自己的 hash seed。handler 若走訪 dictionary 並保留得到的順序（`dict.keys.first`、把 key 串起來的清單），在另一個 process 中可能得到另一個 state。在同一個 process 裡，檢查只能有時抓到。要極可能抓到，請給 `trace:` 一個檔案 URL。這個檔案存放每個 tick 的 state hash。用 `SST_DETERMINISM_TRACE_UPDATE=1` 執行一次測試把它寫出來，再 commit。之後在新 process 中的執行都會與它比較。兩個 process 仍可能碰巧以相同順序走訪 dictionary，所以 trace 讓抓到的機會極高，但不保證。
 

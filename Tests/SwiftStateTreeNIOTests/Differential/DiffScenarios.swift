@@ -133,8 +133,10 @@ let diffScenarios: [DiffScenario] = [
     // After the router's admission step: admitted, then left. In-turn on a tickless land, the
     // admission has flipped the join and sent its reply before the router reaches the hold; on
     // a tick land the flip waits for the tick that applies OnJoin.
+    // On the join flow (#954 5c) a tick land's join reaches the router's `afterAdmit` only after
+    // the commit at its tick, whose reply went out before the disconnect, as on a tickless land.
     routerRow("disconnect-after-admit", hold: .afterAdmit, cells: .all, joinReply: .none,
-              joinReplyIn: { $0.land == .tickless ? .reply : nil }, admitted: true),
+              joinReplyIn: { $0.land == .tickless || KeeperJoinPath.current == .flow ? .reply : nil }, admitted: true),
     // The pre-admission case: the disconnect ends the attempt before it is queued, so the
     // queued join is refused as stale; neither OnJoin nor OnLeave runs.
     DiffScenario(
