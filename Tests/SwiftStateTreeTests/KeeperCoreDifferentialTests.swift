@@ -4016,6 +4016,37 @@ extension KeeperCoreDifferentialTests {
         await pair.expectClean("after the drain during the record")
     }
 
+    /// F6's pre-row for the record window (#1335 §5; plan `2026-12-12-f6-initialization-onto-the-flow.md`
+    /// §3.1, "the initialization's waiters"): a land failure while the initialize record is held.
+    /// Pins today's drive: the record isn't cut, the phase still ends `.done`, and the waiter gets
+    /// success (its later calls are refused). F6 under (A) answers it from the teardown instead,
+    /// and this row flips there.
+    @Test("F6 pre-row: a land failure while the initialize record is held ends the phase .done without loops, and today the initialization's waiter is answered success")
+    func landFailureDuringInitializeRecordAnswersTheWaiter() async throws {
+        let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, onInitialize: true)
+        let pair = await CoreDiffPair.make(shape, "init-failure-record", initializes: false, records: true, autoStartLoops: true)
+
+        let coreHold = WatermarkGate()
+        defer { coreHold.release() }
+        pair.harness.armedRecordGate.arm(coreHold)
+        let waiter = Task { try await pair.harness.call(.awaitInitialized) }
+        guard await pair.harness.waitForInputs(named: "awaitInitialized", count: 1) else { return }
+        await pair.harness.drive(.initialize)
+        guard await coreHold.waitUntilEntered("the core's initialize record") else { return }
+        let held = await pair.harness.differentialRead().model
+        #expect(held.initializationPhase == .recording && held.initializationApplied, "phase \(held.initializationPhase)")
+        await pair.harness.drive(.failLandForTesting(LandFailure(kind: .syncPlan, detail: "F6 pre-row", position: LandFailurePosition(stage: .syncPhase))))
+        coreHold.release()
+        let answer = await resultWithinHangBound(waiter)
+
+        let corePhase = await pair.harness.differentialRead().model.initializationPhase
+        #expect(corePhase == .done, "core \(corePhase)")
+        guard case .success(.done)? = answer else { Issue.record("the core's waiter: \(String(describing: answer))"); return }
+        #expect(!(await pair.harness.flushed.contains { if case .startLoops = $0 { true } else { false } }), "no loop on a failed land")
+        let coreLog = await pair.digest().log
+        #expect(coreLog == ["init:1"], "still applied: core \(coreLog)")
+    }
+
     @Test("OnInitialize's validate refuses: the phase is .failed, nothing applies, no loop starts, and an early and a late waiter both get the failure (Review on #966, MF2 (b))")
     func initializationValidateRefuses() async throws {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, initializeRefuses: true)
