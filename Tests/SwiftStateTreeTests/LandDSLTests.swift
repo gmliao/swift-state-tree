@@ -974,7 +974,7 @@ func testDestroyWhenEmptyArmsAfterOnLeave(tick: Bool) async throws {
         autoStartLoops: false
     )
     let playerID = PlayerID("p1"), clientID = ClientID("c1")
-    try await keeper.join(playerID: playerID, clientID: clientID, sessionID: SessionID("s1"))
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: playerID, clientID: clientID, sessionID: SessionID("s1")) }
     if tick { await keeper.stepTickOnce() }
     #expect(await keeper.destroyTimerForTesting() == nil)
 
@@ -1027,13 +1027,13 @@ func testDestroyWhenEmptyStaleTimerDoesNotDrain() async throws {
     defer { holds.first.open(); holds.later.open() }
     let playerID = PlayerID("p1"), clientID = ClientID("c1"), sessionID = SessionID("s1")
 
-    try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID) }
     try await keeper.leave(playerID: playerID, clientID: clientID)
     let stale = try #require(await keeper.destroyTimerForTesting())
     #expect(await holds.first.waitForArrivals(1), "the first timer is past its own check")
 
     // A rejoin cancels the first ticket, and a leave arms a second timer.
-    try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID) }
     try await keeper.leave(playerID: playerID, clientID: clientID)
     let current = try #require(await keeper.destroyTimerForTesting())
     #expect(current != stale)

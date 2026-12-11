@@ -115,8 +115,8 @@ struct EmptyRoomTimerLeaveInFlightTests {
         let (keeper, box, holds) = await makeKeeper()
         defer { box.gate.open(); holds.first.open(); holds.later.open() }
         box.held = ["c2"]
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
-        try await keeper.join(playerID: PlayerID("p2"), clientID: ClientID("c2"), sessionID: SessionID("s2"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p2"), clientID: ClientID("c2"), sessionID: SessionID("s2")) }
 
         // p2 leaves first and parks in its OnLeave resolver.
         let p2Leave = Task { try await keeper.leave(playerID: PlayerID("p2"), clientID: ClientID("c2")) }
@@ -156,8 +156,8 @@ struct EmptyRoomTimerLeaveInFlightTests {
     func tickLandFiringWaitsForTheLeavesTick() async throws {
         let (keeper, box, holds) = await makeKeeper(tick: true)
         defer { box.gate.open(); holds.first.open(); holds.later.open() }
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
-        try await keeper.join(playerID: PlayerID("p2"), clientID: ClientID("c2"), sessionID: SessionID("s2"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p2"), clientID: ClientID("c2"), sessionID: SessionID("s2")) }
         await keeper.stepTickOnce()
 
         try await keeper.leave(playerID: PlayerID("p2"), clientID: ClientID("c2"))
@@ -186,7 +186,7 @@ struct EmptyRoomTimerLeaveInFlightTests {
         let (keeper, box, holds) = await makeKeeper()
         defer { box.gate.open(); holds.first.open(); holds.later.open() }
         box.held = ["c1"]
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
         let leave = Task { try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c1")) }
         #expect(await box.gate.waitForArrivals(1), "p1's OnLeave resolver is held")
         let shutdown = Task { await keeper.forceShutdown() }

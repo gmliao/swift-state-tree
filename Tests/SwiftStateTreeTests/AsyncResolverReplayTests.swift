@@ -5,6 +5,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 // MARK: - Test State
 
@@ -100,7 +101,8 @@ func testAsyncResolverRecording() async throws {
     let clientID = ClientID("test-client")
     let sessionID = SessionID("test-session")
     
-    try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
+    // A tick land's join completes at its next tick (#954 5c).
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID) }
     
     // Send action with async resolver
     let action = AsyncResolverTestAction(input: "test-input")

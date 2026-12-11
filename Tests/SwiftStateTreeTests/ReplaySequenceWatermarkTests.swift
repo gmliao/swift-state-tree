@@ -7,6 +7,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 // MARK: - Test State, Payloads, Resolvers
 
@@ -458,7 +459,7 @@ struct ReplaySequenceWatermarkTests {
         let path = tempRecordPath("roundtrip")
         defer { try? FileManager.default.removeItem(atPath: path) }
 
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
         await keeper.stepTickOnce()
         for tick in 0..<6 {
             for n in 0..<(tick % 3) {
@@ -468,7 +469,7 @@ struct ReplaySequenceWatermarkTests {
                 )
             }
             if tick == 2 {
-                try await keeper.join(playerID: PlayerID("p2"), clientID: ClientID("c2"), sessionID: SessionID("s2"))
+                try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p2"), clientID: ClientID("c2"), sessionID: SessionID("s2")) }
             }
             await keeper.stepTickOnce()
         }
@@ -503,7 +504,7 @@ struct ReplaySequenceWatermarkTests {
         let path = tempRecordPath("throwing")
         defer { try? FileManager.default.removeItem(atPath: path) }
 
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
         _ = try await keeper.handleActionEnvelope(
             emitActionEnvelope(1),
             playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")
@@ -565,7 +566,7 @@ struct ReplaySequenceWatermarkTests {
         let path = tempRecordPath("late-resolver")
         defer { try? FileManager.default.removeItem(atPath: path) }
 
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
         await keeper.stepTickOnce()
 
         let gated = ActionEnvelope(
@@ -670,7 +671,7 @@ struct ReplaySequenceWatermarkTests {
     func legacyRecordingDecodesAndReplays() async throws {
         let definition = makeWatermarkTestDefinition()
         let keeper = await makeLiveKeeper(definition: definition)
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
         await keeper.stepTickOnce()
         await keeper.stepTickOnce()
         let recorder = try #require(await keeper.getReevaluationRecorder())
@@ -796,7 +797,7 @@ struct ReplaySequenceWatermarkTests {
                 recording: recording,
                 transport: transport
             )
-            try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+            try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
             for tick in 0..<5 {
                 for n in 0..<(tick % 2 + 1) {
                     _ = try await keeper.handleActionEnvelope(
@@ -825,7 +826,7 @@ struct ReplaySequenceWatermarkTests {
     @Test("A recorded tick with events from its inputs and its tick handler keeps its frames")
     func recordedTickFramesArePinned() async throws {
         let keeper = await makeLiveKeeper(definition: makeWatermarkTestDefinition())
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
         for amount in [1, 2] {
             _ = try await keeper.handleActionEnvelope(
                 emitActionEnvelope(amount),
@@ -833,7 +834,7 @@ struct ReplaySequenceWatermarkTests {
             )
         }
         await keeper.stepTickOnce()
-        try await keeper.join(playerID: PlayerID("p2"), clientID: ClientID("c2"), sessionID: SessionID("s2"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p2"), clientID: ClientID("c2"), sessionID: SessionID("s2")) }
         _ = try await keeper.handleActionEnvelope(
             emitActionEnvelope(3),
             playerID: PlayerID("p2"), clientID: ClientID("c2"), sessionID: SessionID("s2")
@@ -862,10 +863,26 @@ struct ReplaySequenceWatermarkTests {
         encoder.outputFormatting = [.sortedKeys]
         let encoded = String(decoding: try encoder.encode(frames), as: UTF8.self)
         #expect(encoded == Self.pinnedTickFrames)
+
+        // The pinned scenario replays as it ran.
+        let path = tempRecordPath("pinned-tick-frames")
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        try await recorder.save(to: path)
+        let result = try await ReevaluationEngine.run(
+            definition: makeWatermarkTestDefinition(),
+            initialState: WatermarkTestState(),
+            recordFilePath: path
+        )
+        #expect(result.serverEventMismatches.isEmpty, "\(result.serverEventMismatches.map(\.tickId))")
+        #expect(result.tickHashes == result.recordedStateHashes)
     }
 
     /// Captured after the record ends, before K1b-5's move (#700); the move must not change it.
-    private static let pinnedTickFrames = #"[{"actions":[{"clientID":"c1","kind":"action","payload":"eyJhbW91bnQiOjF9","playerID":"p1","resolvedAtTick":-1,"resolverOutputs":{},"sequence":2,"sessionID":"s1","typeIdentifier":"WatermarkEmitAction"},{"clientID":"c1","kind":"action","payload":"eyJhbW91bnQiOjJ9","playerID":"p1","resolvedAtTick":-1,"resolverOutputs":{},"sequence":3,"sessionID":"s1","typeIdentifier":"WatermarkEmitAction"}],"clientEvents":[],"initialize":{"sequence":0,"serverEvents":[],"stateHash":"5eae8310dd50693b"},"lifecycleEvents":[{"kind":"initialize","metadata":{},"resolvedAtTick":-1,"resolverOutputs":{},"sequence":0,"tickId":0},{"clientID":"c1","isGuest":false,"kind":"join","metadata":{},"playerID":"p1","resolvedAtTick":-1,"resolverOutputs":{},"sequence":1,"sessionID":"s1","tickId":0}],"sequenceBeforeInputs":4,"sequenceBeforeTickHandler":7,"serverEvents":[{"kind":"serverEvent","payload":{"player":"p1"},"sequence":4,"target":{"ids":[],"kind":"all"},"tickId":0,"typeIdentifier":"WatermarkJoin"},{"kind":"serverEvent","payload":{"amount":1},"sequence":5,"target":{"ids":[],"kind":"all"},"tickId":0,"typeIdentifier":"WatermarkAction"},{"kind":"serverEvent","payload":{"amount":2},"sequence":6,"target":{"ids":[],"kind":"all"},"tickId":0,"typeIdentifier":"WatermarkAction"},{"kind":"serverEvent","payload":{"tick":1},"sequence":7,"target":{"ids":[],"kind":"all"},"tickId":0,"typeIdentifier":"WatermarkTick"}],"stateHash":"d3af454a0793c679","tickId":0},{"actions":[{"clientID":"c2","kind":"action","payload":"eyJhbW91bnQiOjN9","playerID":"p2","resolvedAtTick":0,"resolverOutputs":{},"sequence":9,"sessionID":"s2","typeIdentifier":"WatermarkEmitAction"}],"clientEvents":[],"lifecycleEvents":[{"clientID":"c2","isGuest":false,"kind":"join","metadata":{},"playerID":"p2","resolvedAtTick":0,"resolverOutputs":{},"sequence":8,"sessionID":"s2","tickId":1}],"sequenceBeforeInputs":10,"sequenceBeforeTickHandler":12,"serverEvents":[{"kind":"serverEvent","payload":{"player":"p2"},"sequence":10,"target":{"ids":[],"kind":"all"},"tickId":1,"typeIdentifier":"WatermarkJoin"},{"kind":"serverEvent","payload":{"amount":3},"sequence":11,"target":{"ids":[],"kind":"all"},"tickId":1,"typeIdentifier":"WatermarkAction"},{"kind":"serverEvent","payload":{"tick":2},"sequence":12,"target":{"ids":[],"kind":"all"},"tickId":1,"typeIdentifier":"WatermarkTick"}],"stateHash":"0ecb0f3237a043a2","tickId":1}]"#
+    /// Re-captured for the join flow (#954 5c, 7600X at 0cb47f88): a tick land's join commits at
+    /// its own tick, so the first frame is now p1's join tick and p2's join has a frame of its
+    /// own before its action; each frame's watermarks still sit between the input handlers'
+    /// events and the tick handler's. The test replays this record with no mismatch.
+    private static let pinnedTickFrames = #"[{"actions":[],"clientEvents":[],"initialize":{"sequence":0,"serverEvents":[],"stateHash":"5eae8310dd50693b"},"lifecycleEvents":[{"kind":"initialize","metadata":{},"resolvedAtTick":-1,"resolverOutputs":{},"sequence":0,"tickId":0},{"clientID":"c1","isGuest":false,"kind":"join","metadata":{},"playerID":"p1","resolvedAtTick":-1,"resolverOutputs":{},"sequence":1,"sessionID":"s1","tickId":0}],"sequenceBeforeInputs":2,"sequenceBeforeTickHandler":3,"serverEvents":[{"kind":"serverEvent","payload":{"player":"p1"},"sequence":2,"target":{"ids":[],"kind":"all"},"tickId":0,"typeIdentifier":"WatermarkJoin"},{"kind":"serverEvent","payload":{"tick":1},"sequence":3,"target":{"ids":[],"kind":"all"},"tickId":0,"typeIdentifier":"WatermarkTick"}],"stateHash":"349a7178edb50530","tickId":0},{"actions":[{"clientID":"c1","kind":"action","payload":"eyJhbW91bnQiOjF9","playerID":"p1","resolvedAtTick":0,"resolverOutputs":{},"sequence":4,"sessionID":"s1","typeIdentifier":"WatermarkEmitAction"},{"clientID":"c1","kind":"action","payload":"eyJhbW91bnQiOjJ9","playerID":"p1","resolvedAtTick":0,"resolverOutputs":{},"sequence":5,"sessionID":"s1","typeIdentifier":"WatermarkEmitAction"}],"clientEvents":[],"lifecycleEvents":[],"sequenceBeforeInputs":6,"sequenceBeforeTickHandler":8,"serverEvents":[{"kind":"serverEvent","payload":{"amount":1},"sequence":6,"target":{"ids":[],"kind":"all"},"tickId":1,"typeIdentifier":"WatermarkAction"},{"kind":"serverEvent","payload":{"amount":2},"sequence":7,"target":{"ids":[],"kind":"all"},"tickId":1,"typeIdentifier":"WatermarkAction"},{"kind":"serverEvent","payload":{"tick":2},"sequence":8,"target":{"ids":[],"kind":"all"},"tickId":1,"typeIdentifier":"WatermarkTick"}],"stateHash":"4acc4ec44b655abc","tickId":1},{"actions":[],"clientEvents":[],"lifecycleEvents":[{"clientID":"c2","isGuest":false,"kind":"join","metadata":{},"playerID":"p2","resolvedAtTick":1,"resolverOutputs":{},"sequence":9,"sessionID":"s2","tickId":2}],"sequenceBeforeInputs":10,"sequenceBeforeTickHandler":11,"serverEvents":[{"kind":"serverEvent","payload":{"player":"p2"},"sequence":10,"target":{"ids":[],"kind":"all"},"tickId":2,"typeIdentifier":"WatermarkJoin"},{"kind":"serverEvent","payload":{"tick":3},"sequence":11,"target":{"ids":[],"kind":"all"},"tickId":2,"typeIdentifier":"WatermarkTick"}],"stateHash":"83fbc5d753fe4847","tickId":2},{"actions":[{"clientID":"c2","kind":"action","payload":"eyJhbW91bnQiOjN9","playerID":"p2","resolvedAtTick":2,"resolverOutputs":{},"sequence":12,"sessionID":"s2","typeIdentifier":"WatermarkEmitAction"}],"clientEvents":[],"lifecycleEvents":[],"sequenceBeforeInputs":13,"sequenceBeforeTickHandler":14,"serverEvents":[{"kind":"serverEvent","payload":{"amount":3},"sequence":13,"target":{"ids":[],"kind":"all"},"tickId":3,"typeIdentifier":"WatermarkAction"},{"kind":"serverEvent","payload":{"tick":4},"sequence":14,"target":{"ids":[],"kind":"all"},"tickId":3,"typeIdentifier":"WatermarkTick"}],"stateHash":"40be8b4d2aaa9eee","tickId":3}]"#
 
     // Test 9b
     @Test("An input that arrives while a live tick's record is held, after its watermarks: replay still matches")
@@ -876,8 +893,8 @@ struct ReplaySequenceWatermarkTests {
         let path = tempRecordPath("mid-tick-input")
         defer { try? FileManager.default.removeItem(atPath: path) }
 
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
-        await keeper.stepTickOnce()
+        // The join's tick is tick 0 (#954 5c), the tick the test stepped here before.
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
 
         // Tick 1's turn is held at its record (after the tick handler and its outputs); an
         // action arrives then.
@@ -934,7 +951,7 @@ struct ReplaySequenceWatermarkTests {
     @Test("Tickless land: no watermarks are written")
     func ticklessLandWritesNoWatermarks() async throws {
         let keeper = await makeLiveKeeper(definition: makeTicklessWatermarkDefinition())
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
         _ = try await keeper.handleActionEnvelope(
             emitActionEnvelope(5),
             playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")

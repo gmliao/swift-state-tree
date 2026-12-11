@@ -243,13 +243,22 @@ private struct IntakeFenceFixture {
     }
 
     /// The keeper's join alone, under the fixture's IDs unless told otherwise: a change the
-    /// adapter doesn't see.
-    func keeperJoin(_ player: PlayerID? = nil, _ client: ClientID? = nil) async throws {
+    /// adapter doesn't see. On the tick land it steps the ticks the join flow commits at (and a
+    /// rejoin's wait for the leave's apply, #1097 step 6).
+    /// `steppingTicks`: step on either join path (a rejoin on the tick land waits for the leave's
+    /// tick on the drive path too).
+    func keeperJoin(_ player: PlayerID? = nil, _ client: ClientID? = nil, steppingTicks: Bool = false) async throws {
         let player = player ?? self.player, client = client ?? self.client
-        let decision = try await keeper.join(
-            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
-            clientID: client, sessionID: session, services: LandServices()
-        )
+        let keeper = keeper, session = session
+        let join: @Sendable () async throws -> JoinDecision = {
+            try await keeper.join(
+                session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
+                clientID: client, sessionID: session, services: LandServices()
+            )
+        }
+        let decision = steppingTicks
+            ? try await joinSteppingTicks(keeper, join)
+            : try await joinSteppingTicksOnTickLand(keeper, join)
         guard case .allow = decision else {
             Issue.record("the keeper's join was denied")
             return
@@ -407,6 +416,7 @@ struct IntakeAdmittedMembershipTests {
 
     @Test(
         "T2k: a frame whose sender is kicked by a keeper join under the same IDs in the freeze window isn't applied",
+        .enabled(if: KeeperJoinPath.current == .drive, "drive path only until F2: on the join flow a keeper join under the session that owns the live entry is refused alreadyJoined at its intake (#1188, the router's rule), so no same-ID kick exists; T2 (a leave and a rejoin under the same IDs in the window) and Tk (a second session's kick) are its coverage there"),
         arguments: IntakeFenceInput.allCases
     )
     func kickInFreezeWindow(_ input: IntakeFenceInput) async throws {
@@ -594,11 +604,7 @@ struct IntakeAdmittedMembershipTests {
                 case .staleAfterRejoin:
                     try await f.keeperLeave()
                     // On the tick land the rejoin waits for the leave's apply (#1097 step 6).
-                    if land == .tick {
-                        try await joinSteppingTicks(f.keeper) { try await f.keeperJoin() }
-                    } else {
-                        try await f.keeperJoin()
-                    }
+                    try await f.keeperJoin(steppingTicks: land == .tick)
                     ticket = .entry(first)
                 case .unfencedAfterLeave:
                     try await f.keeperLeave()
@@ -658,7 +664,8 @@ struct IntakeAdmittedMembershipTests {
     }
 
     @Test(
-        "T8d: a ticketed action of the system player whose entry ends during its resolvers is refused at delivery: actionTicket keeps the generation"
+        "T8d: a ticketed action of the system player whose entry ends during its resolvers is refused at delivery: actionTicket keeps the generation",
+        .enabled(if: KeeperJoinPath.current == .drive, "drive path only: on the join flow the system player never gets an entry (KeeperJoinFlow's check 4, #1062), so no ticketed system action reaches delivery; the flow's refusal of that join is its coverage, with ReservedSystemIDJoinTests at the adapter")
     )
     func systemSenderTicketReachesDelivery() async throws {
         let f = await IntakeFenceFixture(land: .resolvers)
