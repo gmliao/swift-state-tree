@@ -418,7 +418,9 @@ extension TakeoverRetiresOldSessionTests {
     /// The land's membership queue orders a join's start and its end; it isn't held while the
     /// keeper's join waits. Here the waiting join is a takeover parked behind the kick's leave,
     /// which needs a tick nobody steps. Another player's join and a joined player's disconnect
-    /// both go through before that tick.
+    /// both go through before that tick. On the join flow (#954 5c) every join on a tick land
+    /// commits at the next tick, so p2's join reaches the keeper before the tick, not behind the
+    /// takeover, and commits at the first tick stepped: it waits for its own tick, no longer.
     @Test("While a routed takeover waits for the leave's tick, another player's join is admitted and a joined player's disconnect runs its leave")
     func aParkedTakeoverDoesNotHoldTheMembershipQueue() async throws {
         let log = EventLog()
@@ -439,20 +441,41 @@ extension TakeoverRetiresOldSessionTests {
 
         // Another player's join: its handler returns once the session is admitted.
         await transport.handleConnection(sessionID: other, connection: RetireConnection("other", log), authInfo: AuthenticatedInfo(playerID: "p2"))
+        let arrived = await keeper.testPort.standing().joinsArrived
         let otherJoin = Task { await transport.handleIncomingMessage(sessionID: other, data: queueJoin("join-other", playerID: "p2")) }
-        #expect(await withinHangBound { await otherJoin.value }, "p2's join waited behind the parked takeover")
-        #expect(await adapter.membershipSessionIDs(for: PlayerID("p2")) == [other])
-        #expect(await keeper.playerCount() == 2, "p2 has no entry in the keeper")
+        let joinWaitsForTick = keeper.testPort.joinWaitsForTick
+        if joinWaitsForTick {
+            // The adapter's lane let p2's join through to the keeper while the takeover waits;
+            // the keeper holds it for the land's next tick, as any join.
+            #expect(await keeper.testPort.settle(joinsBegun: arrived + 1, within: testHangBound) == .settled, "p2's join didn't reach the keeper while the takeover waits")
+            #expect(await keeper.testPort.standing().joinsArrived == arrived + 1, "p2's join waited behind the parked takeover")
+        } else {
+            #expect(await withinHangBound { await otherJoin.value }, "p2's join waited behind the parked takeover")
+            #expect(await adapter.membershipSessionIDs(for: PlayerID("p2")) == [other])
+            #expect(await keeper.playerCount() == 2, "p2 has no entry in the keeper")
+        }
 
         // A joined player's disconnect: forwarded to the adapter, which runs the keeper's leave.
         await transport.handleDisconnection(sessionID: third)
         #expect(await withinHangBound { await router.waitForDisconnectForwardsForTesting() }, "p3's disconnect waited behind the parked takeover")
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p3")).isEmpty)
-        #expect(await keeper.playerCount() == 1, "p3's entry is still in the keeper")
+        #expect(await keeper.playerCount() == (joinWaitsForTick ? 0 : 1), "p3's entry is still in the keeper")
         // The takeover is still waiting: nothing above stepped a tick.
         #expect(await keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 1)
 
         await keeper.stepTickOnce()
+        if joinWaitsForTick {
+            // The first tick commits p2's join; its handler returns once the session is admitted.
+            #expect(await withinHangBound { await otherJoin.value }, "p2's join didn't commit at the first tick")
+            #expect(await adapter.membershipSessionIDs(for: PlayerID("p2")) == [other])
+            // The test's contract, kept explicit (Review on :443): p2 commits at a tick before the
+            // takeover's commit, while the takeover is still parked. A regression that orders p2
+            // behind the takeover fails here, not one tick later.
+            #expect(await keeper.entrySession(for: PlayerID("p1")) == nil, "the takeover committed at p2's tick")
+            #expect(!log.events.contains("new join ok"), "the takeover was answered before p2's commit: \(log.events)")
+            // That tick applied the kick's leave; the takeover commits at the next one.
+            await keeper.stepTickOnce()
+        }
         await takeover.value
         await keeper.stepTickOnce()
         #expect(await log.waitFor("new join ok"), "\(log.events)")
