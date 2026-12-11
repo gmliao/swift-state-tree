@@ -507,7 +507,7 @@ struct InitializeTwoStageTests {
     func voidForm() async throws {
         let passingTransport = InitStageTransport()
         let passing = try await makeKeeper(makeReplayDefinition(voidForm: true), landID: "init-replay:\(UUID().uuidString)", transport: passingTransport)
-        try await passing.join(playerID: player, clientID: client, sessionID: session)
+        try await joinSteppingTicksOnTickLand(passing) { try await passing.join(playerID: player, clientID: client, sessionID: session) }
         #expect(await passing.currentState().maxPlayers == 2)
         #expect(passingTransport.eventsSent == 1 && passingTransport.syncsRun >= 1, "apply's outputs go out, so the refusal's check can fail")
 
