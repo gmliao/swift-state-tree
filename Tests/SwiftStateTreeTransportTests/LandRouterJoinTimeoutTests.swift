@@ -461,6 +461,99 @@ struct LandRouterJoinTimeoutTests {
         #expect(await h.players == ["p1"])
     }
 
+    /// #1295 R1-d: a registration held after its keeper read owns `.membership`, so a router
+    /// join's start queues behind it. Returns the owner, its gate and the queued signal (the
+    /// owner is its first arrival).
+    private func holdMembershipOwner(_ h: TimeoutHarness) async -> (owner: Task<SessionRegistrationOutcome, Never>, gate: TestGate, queued: TestGate) {
+        let read = TestGate(), queued = TestGate()
+        queued.open()
+        let holds = HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.registrationAfterKeeperRead) { await read.arrive() }
+            .on(.membershipQueued) { await queued.arrive() }
+        await h.adapter.installHolds(holds.hook)
+        let adapter = h.adapter
+        let owner = Task {
+            await adapter.onConnect(sessionID: SessionID("s-owner"), clientID: ClientID("c-owner"))
+            return await adapter.registerSession(sessionID: SessionID("s-owner"), clientID: ClientID("c-owner"), playerID: PlayerID("p-owner"), authInfo: nil)
+        }
+        #expect(await read.waitForArrivals(1))
+        return (owner, read, queued)
+    }
+
+    /// R1-d's two orders: a router join's start queued behind a held owner, ended by its
+    /// budget's expiry; the admission's nil reaches the router before (`admissionFirst`) or after
+    /// the expiry's resume. One JOIN_DENIED either way, and no member.
+    private func queuedStartEndedByExpiry(admissionFirst: Bool) async throws {
+        let h = try await TimeoutHarness.make(budget: short)
+        let (owner, ownerGate, queued) = await holdMembershipOwner(h)
+        let timer = TestGate(), answered = TestGate(), admitted = TestGate(), counted = TestGate()
+        let disconnect = TestGate(), leftToExpiry = TestGate()
+        counted.open()
+        leftToExpiry.open()
+        // The expiry's close makes the transport report the session's disconnect: held until the
+        // end, so the orders below are the two the case names (the handler sees its attempt).
+        let registry = HoldRegistry<LandRouterHoldPoint>()
+            .on(.joinBudgetExpired, arrival: 1) { await timer.arrive() }
+            .on(.joinBudgetTimeoutCounted) { await counted.arrive() }
+            .on(.disconnectEntry, arrival: 1) { await disconnect.arrive() }
+            .on(.admissionLeftToExpiry) { await leftToExpiry.arrive() }
+            .on(.joinBudgetAdmissionAnswered, arrival: 1) { await answered.arrive() }
+            .on(.afterAdmit, arrival: 1) { await admitted.arrive() }
+        await h.router.installHolds(registry.hook)
+        defer { timer.open(); answered.open(); admitted.open(); ownerGate.open(); disconnect.open() }
+        let session = SessionID("s-queued")
+        let connection = await h.connect(session)
+        let join = try h.startJoin(session, player: "p1")
+        #expect(await queued.waitForArrivals(2), "the join's start never queued behind the owner")
+        #expect(await timer.waitForArrivals(1))
+        timer.open()
+        // The expiry ended the queued start, so its admission answers nil while the owner holds.
+        // Bounded: a regression that leaves the start queued fails here, not at the limit.
+        #expect(await answered.waitForArrivals(1, within: .seconds(10)))
+        #expect(await admitted.waitForArrivals(1, within: .seconds(10)), "the ended start's admission didn't answer before the owner's release")
+        #expect(await h.adapter.joinStartsEndedByExpiry == 1)
+        // The ended start left the queues, so the owner goes now: the handler's undo
+        // (`onDisconnect`, when it finds its attempt ended, by the expiry or by the transport's
+        // disconnect of the closed session, which no hold orders) queues behind it.
+        ownerGate.open()
+        if admissionFirst {
+            admitted.open()
+            await join.value
+            answered.open()
+            // The expiry's last step: the attempt can end earlier (the handler, the transport's
+            // disconnect), so the count is what is waited on.
+            #expect(await counted.waitForArrivals(1, within: .seconds(10)), "the expiry never counted the timeout")
+        } else {
+            answered.open()
+            // The expiry's last step: the attempt can end earlier (the handler, the transport's
+            // disconnect), so the count is what is waited on.
+            #expect(await counted.waitForArrivals(1, within: .seconds(10)), "the expiry never counted the timeout")
+            admitted.open()
+            await join.value
+        }
+        // Admission first: the handler left its answer to the expiry; expiry first: it found its
+        // attempt ended and undid the admission instead.
+        #expect(leftToExpiry.arrivalCount == (admissionFirst ? 1 : 0), "the handler took the wrong branch")
+        // The transport's close waits for the disconnect's callback: release it. The attempt has
+        // ended (its binding removed), so the router forwards nothing to the adapter.
+        disconnect.open()
+        await h.expectTimedOut(connection, .admission)
+        #expect(await h.players == [])
+        #expect(!(await h.adapter.isJoined(sessionID: session)))
+        _ = await owner.value
+        #expect(await h.adapter.membershipLanesForTesting().allFree)
+    }
+
+    @Test("#1295 R1-d: a queued start ended by the expiry, the admission's nil first: one JOIN_DENIED")
+    func queuedStartEndedAdmissionFirst() async throws {
+        try await queuedStartEndedByExpiry(admissionFirst: true)
+    }
+
+    @Test("#1295 R1-d: a queued start ended by the expiry, the expiry's resume first: one JOIN_DENIED")
+    func queuedStartEndedExpiryFirst() async throws {
+        try await queuedStartEndedByExpiry(admissionFirst: false)
+    }
+
     @Test("An admission done before the budget ran out, which the router hasn't seen yet, is left alone: the join completes")
     func admissionDoneIsLeftAlone() async throws {
         let h = try await TimeoutHarness.make(budget: short)

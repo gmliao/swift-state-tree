@@ -1248,7 +1248,10 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         case .success(nil):
             // Refused because the budget ran out, or denied, while the budget's timeout waits for
             // the adapter's answer: that timeout answers it (`joinBudgetExpired`).
-            if leaveAnswerToExpiry(sessionID, code: .joinDenied, message: "Join denied") { return }
+            if leaveAnswerToExpiry(sessionID, code: .joinDenied, message: "Join denied") {
+                await holds.at(.admissionLeftToExpiry)
+                return
+            }
             // Join denied
             endAttempt(sessionID)
             await sendJoinError(
@@ -1445,7 +1448,10 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         await holds.at(.joinBudgetAdmissionAnswered)
         guard case .joining(var after) = sessionHandshakePhase[sessionID], after.number == attempt else {
             // Ended meanwhile (a disconnect): its own cleanup reached the adapter.
-            if ended { noteJoinTimedOut(.admission, sessionID: sessionID, landID: landID) }
+            if ended {
+                noteJoinTimedOut(.admission, sessionID: sessionID, landID: landID)
+                await holds.at(.joinBudgetTimeoutCounted)
+            }
             return
         }
         guard ended else {
@@ -1481,6 +1487,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         }
         endAttempt(sessionID)
         noteJoinTimedOut(.admission, sessionID: sessionID, landID: landID)
+        await holds.at(.joinBudgetTimeoutCounted)
     }
 
     /// The answer to a join the budget's timeout cancelled in the keeper before its insert
@@ -2011,6 +2018,13 @@ enum LandRouterHoldPoint: Hashable, Sendable {
     /// cleared, nothing was left to answer), as its last step (#860): from here only the
     /// handler answers.
     case joinBudgetLeftToHandler
+    /// The join budget's timer right after it counted the admission's timeout of a start it
+    /// ended, as its last step (#1295): the event a test waits on for the count. Not on the
+    /// cancelled join's answer (`answerJoinBudgetTimeout`), whose send follows the count.
+    case joinBudgetTimeoutCounted
+    /// A join's handler that got a refused admission (nil) while the budget's timer waited for
+    /// the adapter's answer, after it left its answer to that timer (#1295), as its last step.
+    case admissionLeftToExpiry
     /// A join after its land was looked up or created, before the attempt binds the session
     /// (#97).
     case afterLand

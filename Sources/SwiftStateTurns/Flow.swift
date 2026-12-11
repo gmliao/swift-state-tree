@@ -1282,10 +1282,18 @@ extension FlowHost {
         guard let began = record.beganUnder else { return nil }
         let definition = Self.flowDefinitions(behavior)[record.definition]
         guard let source = definition.generation else { return nil }
-        if !pastCommitToo, let commit = definition.commitLink, record.link > commit { return nil }
+        if !pastCommitToo, isPastCommit(record, definition) { return nil }
         FlowTripwire.userCode("a flow's generation source")
         let current = source(self, record.call)
         return current == began ? nil : .generationEnded(began: began, current: current)
+    }
+
+    /// Whether `record` is past its flow's commit link (rule 6): from there a compare or an end
+    /// before the commit no longer stops its effects. One test for the generation compare, the
+    /// caller's cancel and `flowEnd(where:skippingCommitted:)`.
+    func isPastCommit(_ record: FlowRecord<Self>, _ definition: FlowDefinition<Self>) -> Bool {
+        if let commit = definition.commitLink, record.link > commit { return true }
+        return false
     }
 
     /// Whether `instance` is still in the table: a begin that ended its instance at once leaves
@@ -1855,10 +1863,18 @@ extension FlowHost {
     /// Fail-stop: after a recorded failure it ends nothing and runs no host code (not even
     /// `matches`); the end's walk answers every instance, as for `flowRelease`. On an ended
     /// core (a control input after `endAll`) it is a no-op too, as `flowBegin`'s check.
-    package mutating func flowEnd(where matches: (FlowInstanceID, String) -> Bool, _ turn: inout Turn<Self>) {
-        if rule(.failStop), flows.landFailure != nil, !mutant(.flowEndIgnoresFailure) { return }
+    ///
+    /// Ending an instance past its commit releases its acquires at once and relies on the act
+    /// fence (a kept worker's act is refused): a link whose effects aren't acts must not be
+    /// picked. With `skippingCommitted`, a picked instance past its commit isn't ended; its ID is
+    /// returned, so the host sees every pick it didn't end (#1295).
+    @discardableResult
+    package mutating func flowEnd(where matches: (FlowInstanceID, String) -> Bool, skippingCommitted: Bool = false,
+                                  _ turn: inout Turn<Self>) -> [FlowInstanceID] {
+        var skipped: [FlowInstanceID] = []
+        if rule(.failStop), flows.landFailure != nil, !mutant(.flowEndIgnoresFailure) { return skipped }
         // An ended core: the end's walk took every instance, and no host code runs after it.
-        if turn.core.rt.ended, !mutant(.flowEndRunsAfterEnd) { return }
+        if turn.core.rt.ended, !mutant(.flowEndRunsAfterEnd) { return skipped }
         // The host's code runs here (`matches`), so the key counts left for later are applied first.
         turn.core.rt.settleBarrierCounts()
         let definitions = Self.flowDefinitions(turn.behavior)
@@ -1866,10 +1882,15 @@ extension FlowHost {
         for id in flows.records.keys.sorted() {
             guard let record = flows.records[id],
                   mutant(.flowEndIgnoresMatch) || matches(id, definitions[record.definition].name) else { continue }
+            if skippingCommitted, isPastCommit(record, definitions[record.definition]) {
+                skipped.append(id)
+                continue
+            }
             if !mutant(.flowEndSkipsOwnWait), let own = ownWait(record, &turn) { staging.takes.append(own) }
             exit(record, id, .drain, &staging, &turn)
         }
         finishStep(&staging, &turn)
+        return skipped
     }
 
     /// The host's sweep in the step that moves a generation (#1266): every live instance before
@@ -1928,8 +1949,7 @@ extension FlowHost {
     /// reads it through `core.read` between steps (#1181).
     func callerCancelled(_ record: FlowRecord<Self>, core: TurnCore<Self>) -> Bool {
         guard let caller = record.caller else { return false }
-        let definition = Self.flowDefinitions(core.behavior)[record.definition]
-        if let commit = definition.commitLink, record.link > commit { return false }
+        if isPastCommit(record, Self.flowDefinitions(core.behavior)[record.definition]) { return false }
         if flowCallerFlag(caller, core.behavior) { return true }
         guard rule(.liveCallerCancel) else { return record.releasedCancelled }
         #if DEBUG
