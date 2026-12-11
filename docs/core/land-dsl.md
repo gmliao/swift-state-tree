@@ -181,7 +181,7 @@ A test can catch the first kind, and a handler that isn't deterministic: [Testin
 
 ### Join Checks
 
-`OnJoin` can't fail: whether a player may join is `CanJoin`'s decision, made at join intake. `OnJoin` applies in a later turn, so a `CanJoin` check on state that other inputs change can be stale by then (an in-turn join check is tracked in #588). Keep such state-dependent checks out of `CanJoin`, and handle a joiner that no longer fits in `OnJoin`: make them a spectator, or emit an event asking them to leave. `MaxPlayers` is unaffected: it is checked when the player is inserted, counting the joiners still pending. `OnLeave` can't fail either: a leave always happens.
+`OnJoin` can't fail: whether a player may join is `CanJoin`'s decision. `CanJoin` runs in the turn that applies the join, after the join's resolvers, and `OnJoin` runs in that same turn. So a `CanJoin` check reads the state the join applies to. For example, two players race for the last seat, which `CanJoin` checks and `OnJoin` takes: one joins, and the other is refused. `MaxPlayers` is checked when the player is inserted, counting the joiners still pending. `OnLeave` can't fail either: a leave always happens.
 
 `CanJoin`'s events and sync requests are dropped: an event it emits and a sync request it makes have no effect. It only decides the join, and replay doesn't run it again, so nothing it sent could be checked. Emit from `OnJoin` instead.
 
