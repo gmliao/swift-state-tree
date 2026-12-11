@@ -2298,7 +2298,7 @@ struct KeeperCoreDifferentialTests {
         // A loop-less twin with its own transport attached: a sync 1 ms before the tick deadline,
         // the tick 20 ms after it (late).
         let source = LandKeeper<FoldReportState>(definition: foldReportLandEmitting(), initialState: FoldReportState(), autoStartLoops: false, enableLoopPhaseOffset: false)
-        try await source.join(playerID: PlayerID("fold-player"), clientID: ClientID("fold-client"), sessionID: SessionID("fold-session"))
+        try await joinSteppingTicksOnTickLand(source) { try await source.join(playerID: PlayerID("fold-player"), clientID: ClientID("fold-client"), sessionID: SessionID("fold-session")) }
         let coreTransport = FoldRecordingTransport(records: true)
         let harness = KeeperCoreHarness(await source.coreTwinForTesting(transport: coreTransport))
         await harness.start()
