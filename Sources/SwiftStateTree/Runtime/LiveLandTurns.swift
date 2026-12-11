@@ -564,6 +564,12 @@ actor LiveLandTurns: TurnActor {
         switch effect {
         case let .flow(seam, call):
             let behavior = keeperBehavior
+            // The drain flow's failure notice (F5a): the `.landFailedTeardown` hold, before the
+            // call, where the drive's teardown task takes it.
+            if call.definition == behavior.drainFlowIndex, call.link == KeeperModel.drainFlowNoticeLink,
+               (call.ask as? KeeperDrainProgress)?.failure != nil {
+                await keeperHolds.holds.at(.landFailedTeardown)
+            }
             if call.definition == behavior.joinFlowIndex, call.link == behavior.joinLandEndAnswers?.links["resolve"] {
                 // The join flow's merged resolvers (#954 5c, F1 seam a): a harness holds them as
                 // CanJoin's run, the group's deadline kind (F-d).
@@ -765,7 +771,7 @@ actor LiveLandTurns: TurnActor {
             default: break
             }
         }
-        for case let .failureTeardown(failure, port) in outputs {
+        for case let .failureTeardown(failure, port, notifies) in outputs {
             // A failing land sends `.drainStart` from this task and emits no `.drainStarting`:
             // its loops end here (Review r2 on #1037, S6).
             cancelLoops()
@@ -778,8 +784,10 @@ actor LiveLandTurns: TurnActor {
                 if let wait { await wait() }
                 // The keeper's `.landFailedTeardown` hold (4d-5 PR B, from PR C's e5996072): the
                 // failing step already cleared the players; the transport hasn't heard yet.
-                await holds.at(.landFailedTeardown)
-                await port?.landDidFail(failure)
+                if notifies {
+                    await holds.at(.landFailedTeardown)
+                    await port?.landDidFail(failure)
+                }
                 // The keeper's `runFailureTeardown` drains through `drainAfterIdleCheck`, which
                 // takes `.drainStart` too (Review r2 on #1063): the same seam when a test asks.
                 if let detour { await detour.at(.drainStart) }
