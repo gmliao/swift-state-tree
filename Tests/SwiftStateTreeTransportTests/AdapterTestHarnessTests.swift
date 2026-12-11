@@ -74,7 +74,7 @@ struct AdapterTestHarnessTests {
         let adapter = harness.adapter
         await adapter.onConnect(sessionID: SessionID("s9"), clientID: ClientID("s9"))
         let direct = Task {
-            try await adapter.performJoin(
+            try await adapter.performJoin( // keeper-entry: allow the control: a join the harness didn't begin
                 playerSession: PlayerSession(playerID: "p9"), clientID: ClientID("s9"), sessionID: SessionID("s9"), authInfo: nil)
         }
         defer { direct.cancel() }

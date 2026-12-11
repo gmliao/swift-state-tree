@@ -8,7 +8,10 @@ the raw calls that bypass it:
 - keeper-join: a `.join(` whose first argument label is `playerID:`, `session:` or
   `playerSession:` (the keeper's own; the harness's join takes a string first, P3).
 - keeper-leave: a `.leave(` whose first argument label is `playerID:`.
-- keeper-tick: a `stepTickOnce(` call (a `func stepTickOnce(` declaration isn't one).
+- keeper-tick: a `stepTickOnce(` or `stepTicks(` call (a `func` declaration isn't one).
+  `stepTicks(until:)` is public since F1 (#1314) and steps ticks the harness doesn't see.
+- adapter-join: an adapter's `.performJoin(` (the join a transport test makes past the
+  harness's adapter form, `AdapterTestHarness`).
 
 Tests/**/*.swift is read with `//` comments stripped. A call spread over lines counts on the line
 of its name. A hit inside a string literal counts too (the self-test pins that limit).
@@ -42,7 +45,8 @@ RULES = {
     "keeper-init": re.compile(r"\bLandKeeper\s*(?:<[^()]*?>)?\s*\("),
     "keeper-join": re.compile(r"\.join\(\s*(?:playerID|session|playerSession)\s*:"),
     "keeper-leave": re.compile(r"\.leave\(\s*playerID\s*:"),
-    "keeper-tick": re.compile(r"(?<!func )\bstepTickOnce\s*\("),
+    "keeper-tick": re.compile(r"(?<!func )\b(?:stepTickOnce|stepTicks)\s*(?:<[^()]*?>)?\s*\("),
+    "adapter-join": re.compile(r"\.performJoin\s*\("),
 }
 MARKER = re.compile(r"//\s*keeper-entry:\s*allow\b(.*)$")
 
@@ -172,6 +176,8 @@ def self_test() -> int:
         ("a join over two lines counts", {t: ["try await keeper.join(", "    playerID: p, clientID: c, sessionID: s)"]}, f"1 keeper-join {t}\n", None, 0, None),
         ("a leave by playerID counts, the harness's doesn't", {t: ["await k.leave(playerID: p, clientID: c)", 'await land.leave("p1", client: "a")']}, f"1 keeper-leave {t}\n", None, 0, None),
         ("a tick step counts, its declaration doesn't", {t: ["await keeper.stepTickOnce()", "func stepTickOnce() async {}"]}, f"1 keeper-tick {t}\n", None, 0, None),
+        ("stepTicks counts, its declaration doesn't", {t: ["try await keeper.stepTicks(until: { $0 })", "func stepTicks<T>(until: T) {}"]}, f"1 keeper-tick {t}\n", None, 0, None),
+        ("an adapter's performJoin counts", {t: ["try await adapter.performJoin(", "    playerSession: s, clientID: c, sessionID: i, authInfo: nil)"]}, f"1 adapter-join {t}\n", None, 0, None),
         ("a comment doesn't count", {t: ["// k.join(playerID: p)", "x() // LandKeeper(definition: d)"]}, "", None, 0, None),
         ("a string literal counts (the lint's limit)", {t: ['let s = "k.join(playerID: p)"']}, f"1 keeper-join {t}\n", None, 0, None),
         ("an allow marker with a reason isn't counted", {t: ["let k = LandKeeper(definition: d) // keeper-entry: allow the loop's own cadence"]}, "", None, 0, None),
