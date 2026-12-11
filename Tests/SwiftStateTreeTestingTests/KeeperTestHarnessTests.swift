@@ -722,6 +722,43 @@ struct KeeperTestHarnessTests {
         try await land.finish()
     }
 
+    // MARK: Build options (#1319 H1)
+
+    /// `recording: true` builds a recording keeper: the harness-driven join is in its record,
+    /// on the tick that applied it. Without it there is no recorder (the control: a harness
+    /// that ignored the option would pass the first row by accident only if it always recorded).
+    @Test("a harness built with recording on keeps a record of what it drove; off, none", arguments: [false, true])
+    func recordingOption(recording: Bool) async throws {
+        let landID = "harness-rig:record:\(UUID().uuidString)"
+        let land = try await KeeperTestHarness(rigLand(tick: true), initialState: RigState(), landID: landID, recording: recording, hangBound: testHangBound)
+        try await land.join("p1", client: "a")
+        try await land.advance(until: "p1's load as a", within: .ticks(2)) { $0.loaded == ["p1:a=none"] }
+        let recorder = await land.keeper.getReevaluationRecorder()
+        if recording {
+            let frames = try await #require(recorder).getAllFrames()
+            let joins = frames.flatMap(\.lifecycleEvents).filter { $0.kind == "join" }
+            #expect(joins.map(\.playerID) == ["p1"], "the harness's join is recorded once: \(joins.map(\.playerID))")
+        } else {
+            #expect(recorder == nil, "a harness built without recording has a recorder")
+        }
+        try await land.finish()
+    }
+
+    /// `transport:` attaches the test's transport before the initialization: the harness's join
+    /// is admitted through it, and the tick's sync phase runs on it. The land still settles with
+    /// it attached (a transport whose work the settle didn't see would hang the join's reply).
+    @Test("a harness built with a transport drives its joins through it", arguments: [false, true])
+    func transportOption(tick: Bool) async throws {
+        let transport = HarnessCountingTransport()
+        let landID = "harness-rig:transport:\(UUID().uuidString)"
+        let land = try await KeeperTestHarness(rigLand(tick: tick), initialState: RigState(), landID: landID, transport: transport, hangBound: testHangBound)
+        try await land.join("p1", client: "a")
+        try await land.advance(until: "p1's load as a", within: .ticks(2)) { $0.loaded == ["p1:a=none"] }
+        #expect(transport.admissions == ["p1"], "the join wasn't admitted through the test's transport: \(transport.admissions)")
+        if tick { #expect(transport.syncPhases > 0, "no sync phase ran on the test's transport") }
+        try await land.finish()
+    }
+
     @Test("a definition with an empty-room timer is refused by name")
     func emptyRoomTimerIsRefused() async throws {
         let definition = Land("harness-timer", using: RigState.self) {
@@ -737,4 +774,31 @@ struct KeeperTestHarnessTests {
             #expect(failure.description.contains("harness-timer"))
         }
     }
+}
+
+/// A transport that counts what the keeper asks of it, and admits nothing itself.
+private final class HarnessCountingTransport: LandKeeperTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var admitted: [String] = []
+    private var phases = 0
+    var admissions: [String] { lock.withLock { admitted } }
+    var syncPhases: Int { lock.withLock { phases } }
+
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission {
+        lock.withLock { admitted.append(playerID.rawValue) }
+        return InStepJoinAdmission(.notAdmitted)
+    }
+    func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
+    func onLandDestroyed() async {}
+    func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
+    func runSyncPhaseInTurn<S: StateNodeProtocol>(
+        state: S,
+        events: [InTurnServerEvent],
+        includeSync: Bool,
+        recording: InTurnSyncRecording?
+    ) -> InTurnSyncOutput {
+        lock.withLock { phases += 1 }
+        return InTurnSyncOutput(includeSync ? .committed(clearDirtyFlags: true) : .notRequested)
+    }
+    func waitForWriterDrainForInTurnSync() async {}
 }
