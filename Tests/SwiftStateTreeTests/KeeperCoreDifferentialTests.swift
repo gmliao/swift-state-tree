@@ -1748,7 +1748,7 @@ struct KeeperCoreDifferentialTests {
         #expect(isCancellation(liveAnswer) && liveModel.players[PlayerID("p1")] == nil, "the live keeper on the core voids it: \(liveAnswer), players \(liveModel.players.keys)")
     }
 
-    @Test("MF2 (c): a join cancelled while its kick's OnLeave resolver runs is void, and the kicked entry's OnLeave is applied, on the test core and on a live keeper (4d-5) under a resolver deadline, as by default")
+    @Test("MF2 (c): a join cancelled while its kick's OnLeave resolver runs is void, and the kicked entry's OnLeave is applied, on the test core and on a live keeper (4d-5)")
     func joinCancelledDuringTheKickAppliesItsLeave() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: true), "mf2-div-c")
         let coreJoined = await coreJoin(pair, "p1", "c1")
@@ -1774,6 +1774,25 @@ struct KeeperCoreDifferentialTests {
         let liveJoin = live.joinTask("p1", "c2")
         guard await liveGate.waitUntilEntered("the live keeper's kick OnLeave resolver") else { return }
         liveJoin.cancel()
+        if KeeperJoinPath.current == .flow {
+            // The join flow answers a cancel during its takeover wait at once (#954 5c): the
+            // kick's leave goes on without it. Held here, its OnLeave hasn't applied yet; the
+            // release lets it apply, and the read waits for the keeper's work to end.
+            guard let liveAnswer = await resultWithinHangBound(liveJoin) else { Issue.record("the live keeper's join never ended"); return }
+            let during = await live.read().model
+            #expect(isCancellation(liveAnswer) && during.players[PlayerID("p1")] == nil, "the live keeper voids it: \(liveAnswer), players \(during.players.keys)")
+            #expect(!during.diffState.log.contains("leave:p1"), "control: the kick's OnLeave resolver is still held: \(during.diffState.log)")
+            liveGate.release()
+            // Settled, not only idle of effects: on a tickless land the resolver's end appends
+            // the OnLeave input, and a drain in a later step applies it (the in-flight-work wait
+            // alone returned between the two under load).
+            let arrived = await live.keeper.testPort.standing().joinsArrived
+            #expect(await live.keeper.testPort.settle(joinsBegun: arrived, within: testHangBound) == .settled, "the kick's leave never ended")
+            let after = await live.read().model
+            #expect(after.diffState.log.contains("leave:p1"), "the live keeper on the core applies the kick's OnLeave: \(after.diffState.log)")
+            #expect(after.players[PlayerID("p1")] == nil)
+            return
+        }
         liveGate.release()
         guard let liveAnswer = await resultWithinHangBound(liveJoin) else { Issue.record("the live keeper's join never ended"); return }
         let liveModel = await live.read().model
@@ -1781,7 +1800,7 @@ struct KeeperCoreDifferentialTests {
         #expect(liveModel.diffState.log.contains("leave:p1"), "the live keeper on the core applies the kick's OnLeave: \(liveModel.diffState.log)")
     }
 
-    @Test("MF2 (e): a join cancelled while its OnJoin resolver runs (after the insert) completes with the real result, on the test core and on a live keeper (4d-5) under a resolver deadline, as by default")
+    @Test("MF2 (e): a join cancelled while its OnJoin resolver runs (after the insert) completes with the real result, on the test core and on a live keeper (4d-5)")
     func joinCancelledDuringOnJoinCompletesOnALiveKeeper() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: true, leaveResolver: false), "mf2-div-e")
         let canJoinGate = WatermarkGate(), onJoinGate = WatermarkGate()
@@ -1805,6 +1824,12 @@ struct KeeperCoreDifferentialTests {
         // A live keeper, which runs on the core (4d-5), answers as the test core. Its core has no
         // test hooks, so the case can't wait for the cancel's wake to step; the join completes
         // whether the wake steps before OnJoin's resolver ends or after.
+        // Drive path only, until F2 deletes it: on the join flow (#954 5c) CanJoin's and OnJoin's
+        // resolvers run as one merged run before the commit, so a cancel during OnJoin's resolver
+        // is a cancel before the commit and answers CancellationError; nothing waits after the
+        // commit point. KeeperJoinFlowTests' "A join cancelled while its resolvers run:
+        // CancellationError, nobody inserted, no row left" covers the flow's side.
+        guard KeeperJoinPath.current == .drive else { return }
         let live = await LiveCoreKeeper.make(CoreDiffShape(tick: false, joinResolvers: true, leaveResolver: false), "mf2-div-e")
         let liveCanJoinGate = WatermarkGate(), liveOnJoinGate = WatermarkGate()
         defer { liveCanJoinGate.release(); liveOnJoinGate.release() }
@@ -2292,7 +2317,7 @@ struct KeeperCoreDifferentialTests {
         // A loop-less twin with its own transport attached: a sync 1 ms before the tick deadline,
         // the tick 20 ms after it (late).
         let source = LandKeeper<FoldReportState>(definition: foldReportLandEmitting(), initialState: FoldReportState(), autoStartLoops: false, enableLoopPhaseOffset: false)
-        try await source.join(playerID: PlayerID("fold-player"), clientID: ClientID("fold-client"), sessionID: SessionID("fold-session"))
+        try await joinSteppingTicksOnTickLand(source) { try await source.join(playerID: PlayerID("fold-player"), clientID: ClientID("fold-client"), sessionID: SessionID("fold-session")) }
         let coreTransport = FoldRecordingTransport(records: true)
         let harness = KeeperCoreHarness(await source.coreTwinForTesting(transport: coreTransport))
         await harness.start()

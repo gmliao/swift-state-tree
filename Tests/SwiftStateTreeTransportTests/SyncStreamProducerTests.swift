@@ -5,6 +5,7 @@
 
 import Foundation
 import Testing
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 
@@ -54,6 +55,10 @@ private struct SyncStreamFixture<S: StateNodeProtocol> {
     let session = SessionID("sst-session")
     let client = ClientID("sst-client")
     let player = PlayerID("sst-player")
+    /// The tick IDs of the ticks the test stepped (`tick`). On the join flow a tick land's join
+    /// commits at a tick of its own (#954 5c), so tests name ticks by their place among their own
+    /// steps (`tickID(_:)`) or as the last committed one (`lastTickID()`).
+    let testTicks = TestTickLog()
 
     static func make(
         encoding: InTurnEncoding, recording: Bool = true, syncSequence: Bool = false,
@@ -120,9 +125,16 @@ private struct SyncStreamFixture<S: StateNodeProtocol> {
     }
 
     func tick() async {
+        testTicks.append(await keeper.debugLastCommittedTickId() + 1)
         await keeper.stepTickOnce()
         await adapter.waitForOutboundIdleForTesting()
     }
+
+    /// The tick ID of the test's `index`-th own tick (from 0).
+    func tickID(_ index: Int) -> Int64 { testTicks.ids[index] }
+
+    /// The last committed tick's ID, -1 before any.
+    func lastTickID() async -> Int64 { await keeper.debugLastCommittedTickId() }
 
     /// The recorded sync stream, after every submission so far.
     func stream() async throws -> [ReevaluationSyncStreamEntry] {
@@ -161,13 +173,16 @@ struct SyncStreamProducerTests {
         #expect(seed.kind == .seed)
         #expect(seed.playerID == f.player.rawValue)
         #expect(seed.rejoin == false)
-        #expect(seed.observedTickId == -1, "the firstSync read state before tick 0")
-        #expect(seed.viewHash == CanonicalPatchList([StatePatch(path: "/ticks", operation: .set(.int(0)))]).hash)
+        // The firstSync read state before the test's first tick: before tick 0, or on the join
+        // flow after the join's own tick.
+        let before = Int(f.tickID(0))
+        #expect(seed.observedTickId == f.tickID(0) - 1, "the firstSync read state before the test's first tick")
+        #expect(seed.viewHash == CanonicalPatchList([StatePatch(path: "/ticks", operation: .set(.int(before)))]).hash)
 
         let ticks = outputs(stream).filter { $0.turnKind == .tick }
-        #expect(ticks.map(\.observedTickId) == [0, 1])
+        #expect(ticks.map(\.observedTickId) == [f.tickID(0), f.tickID(1)])
         #expect(ticks.map(\.index) == [0, 0])
-        #expect(ticks.map(\.broadcastHash) == [ticksPatch(1), ticksPatch(2)])
+        #expect(ticks.map(\.broadcastHash) == [ticksPatch(before + 1), ticksPatch(before + 2)])
         #expect(ticks.allSatisfy { $0.extractionDrops.isEmpty && $0.encodeDropScopes.isEmpty })
         // json / opcodeJsonArray send one combined update per player (broadcast included); opcode
         // 107 sends the broadcast in the merged frame, and this land has no per-player field, so
@@ -195,15 +210,22 @@ struct SyncStreamProducerTests {
         await f.tick()
         let recorder = try #require(await f.keeper.getReevaluationRecorder())
         await f.keeper.waitForRecorderSubmissionsForTesting()
-        let frame = try #require(await recorder.getAllFrames().first { $0.tickId == 0 })
-        let event = try #require(frame.serverEvents.first)
-        let output = try #require(frame.syncOutputs.first { $0.turnKind == .tick })
-        let expected = CanonicalSyncEvent(
-            sequence: event.sequence,
-            type: event.typeIdentifier,
-            payload: .object(["message": .string("tick-1")])
-        )
-        #expect(output.eventsHash == CanonicalSyncEvent.hash([expected]))
+        // The output consumes every event emitted since the previous output: the tick's own, and
+        // on the join flow also the join's tick's, which committed no output (its member had
+        // not flipped; the join committed before that tick's handler, so `.all` includes it).
+        let frames = await recorder.getAllFrames().filter { $0.tickId <= f.tickID(0) }
+        let output = try #require(frames.last?.syncOutputs.first { $0.turnKind == .tick })
+        #expect(frames.dropLast().allSatisfy { $0.syncOutputs.isEmpty }, "no output before the test's tick")
+        let expected = try frames.map { frame in
+            let event = try #require(frame.serverEvents.first)
+            return CanonicalSyncEvent(
+                sequence: event.sequence,
+                type: event.typeIdentifier,
+                payload: .object(["message": .string("tick-\(frame.tickId + 1)")])
+            )
+        }
+        #expect(expected.count == (KeeperJoinPath.current == .flow ? 2 : 1))
+        #expect(output.eventsHash == CanonicalSyncEvent.hash(expected))
     }
 
     @Test("A newer session of the player records a clear; its seed is a rejoin (newest wins, #92)")
@@ -213,12 +235,12 @@ struct SyncStreamProducerTests {
         await f.tick()
         let newer = SessionID("sst-session-2"), newerClient = ClientID("sst-client-2")
         await f.adapter.onConnect(sessionID: newer, clientID: newerClient)
-        let joined = try #require(try await f.adapter.performJoin(
+        let joined = try #require(try await joinSteppingTicksOnTickLand(f.keeper) { try await f.adapter.performJoin(
             playerSession: PlayerSession(playerID: f.player.rawValue, deviceID: "dev-2", metadata: [:]),
             clientID: newerClient,
             sessionID: newer,
             authInfo: nil
-        ))
+        ) })
         await f.adapter.syncStateForNewPlayer(playerID: joined.playerID, sessionID: newer)
         let found = markers(try await f.stream())
         #expect(found.map(\.kind) == [.seed, .clear, .seed])
@@ -237,7 +259,8 @@ struct SyncStreamProducerTests {
         #expect(found.map(\.kind) == [.seed, .clear, .seed])
         #expect(found.map(\.playerID) == Array(repeating: f.player.rawValue, count: 3))
         #expect(found.map(\.rejoin) == [false, false, true])
-        #expect(found.last?.observedTickId == 0, "the rejoin read state after tick 0")
+        // On the join flow the rejoin commits at a tick of its own, after the test's tick.
+        #expect(found.last?.observedTickId == (await f.lastTickID()), "the rejoin read state after the last tick")
     }
 
     @Test("An in-place resync records a clear, then a seed marked as a rejoin (#332)", arguments: InTurnEncoding.allCases)
@@ -258,7 +281,7 @@ struct SyncStreamProducerTests {
         let found = markers(try await f.stream())
         #expect(found.map(\.kind) == [.seed, .clear, .seed])
         #expect(found.map(\.rejoin) == [false, false, true])
-        #expect(found.last?.observedTickId == 1, "the resync read state after tick 1")
+        #expect(found.last?.observedTickId == f.tickID(1), "the resync read state after the test's second tick")
     }
 
     @Test("A firstSync read after a tick ran since the join is located at that tick")
@@ -267,18 +290,22 @@ struct SyncStreamProducerTests {
         // Join without the firstSync, run a tick turn, then send the firstSync: its state read
         // and its position come from one keeper job, so the seed names tick 0, never -1.
         await f.adapter.onConnect(sessionID: f.session, clientID: f.client)
-        _ = try await f.keeper.join(
+        // On a tick land the join itself commits at a tick (#954 5c): the tick run after it is
+        // the next one.
+        let keeper = f.keeper
+        _ = try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(
             session: PlayerSession(playerID: f.player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
             clientID: f.client,
             sessionID: f.session,
             services: LandServices()
-        )
+        ) }
+        let ticksAtJoin = await f.keeper.currentState().ticks
         await f.adapter.registerSession(sessionID: f.session, clientID: f.client, playerID: f.player, authInfo: nil)
         await f.keeper.stepTickOnce()
         await f.adapter.syncStateForNewPlayer(playerID: f.player, sessionID: f.session)
         let seed = try #require(markers(try await f.stream()).first { $0.kind == .seed })
-        #expect(seed.observedTickId == 0)
-        #expect(seed.viewHash == CanonicalPatchList([StatePatch(path: "/ticks", operation: .set(.int(1)))]).hash)
+        #expect(seed.observedTickId == Int64(ticksAtJoin))
+        #expect(seed.viewHash == CanonicalPatchList([StatePatch(path: "/ticks", operation: .set(.int(ticksAtJoin + 1)))]).hash)
     }
 
     @Test("No recorder, no work: in-turn sync without a recorder", arguments: InTurnEncoding.allCases)
@@ -481,8 +508,8 @@ struct SyncStreamProducerDropTests {
     func settleAndStreamOrder() async throws {
         let f = await SyncStreamFixture<SyncStreamTestState>.make(encoding: .json)
         try await f.join()                 // seed
-        await f.tick()                     // tick output, observed 0
-        await f.tick()                     // tick output, observed 1
+        await f.tick()                     // tick output, observed at the test's first tick
+        await f.tick()                     // tick output, observed at its second
         let frozen = try await f.adapter.debugFreeze()  // the settle's sync-only output
         _ = await f.adapter.debugResume(freezeToken: frozen.freezeToken)
         await f.adapter.onDisconnect(sessionID: f.session, clientID: f.client)  // clear
@@ -499,7 +526,7 @@ struct SyncStreamProducerDropTests {
         let settle = try #require(outputs(stream).first { $0.streamIndex == 3 })
         #expect(settle.turnKind == .syncOnly)
         #expect(settle.observedTickId == frozen.tickId)
-        #expect(settle.observedTickId == 1)
+        #expect(settle.observedTickId == f.tickID(1))
         let sequences = stream.map {
             switch $0 {
             case .output(let output): return output.sequence

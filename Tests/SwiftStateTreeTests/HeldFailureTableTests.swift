@@ -7,6 +7,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 private let p1 = PlayerID("p1"), c1 = ClientID("c1"), s1 = SessionID("s1")
 
@@ -47,7 +48,7 @@ struct HeldFailureTableTests {
     @Test("The table holds an unread failure until it is read, and nothing after", arguments: [true, false])
     func failureTableHoldsOnlyWhatIsUnread(tick: Bool) async throws {
         let keeper = await keeper(tick: tick)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         #expect(await keeper.failureTableCountForTesting() == 0)
 
         let key = HeldFailureGates.freshKey()
@@ -84,7 +85,7 @@ struct HeldFailureTableTests {
     @Test("The action tables line up after each step of a job's life")
     func actionTablesStayAlignedThroughAJobsLife() async throws {
         let keeper = await keeper(tick: true)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
 
         let resolved = HeldFailureGates.freshKey()
         let a = try await pending(keeper, HeldFailureResolverAction(key: resolved))
@@ -130,7 +131,7 @@ struct HeldFailureTableTests {
         _ = try? await keeper.awaitActionResult(sequence: c)
         HeldFailureGates.gate(byLeave).release()
 
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let byDrain = HeldFailureGates.freshKey()
         let d = try await pending(keeper, HeldFailureResolverAction(key: byDrain))
         guard await HeldFailureGates.gate(byDrain).waitUntilEntered() else { return }

@@ -89,7 +89,8 @@ final class FoldRecordingTransport: LandKeeperTransport, @unchecked Sendable {
         case joinSyncTickNote
         /// The nth port call made during a turn body, whichever it is (`armNthCallInBody`).
         case nthCallInBody
-        /// `refusesStaleJoin`, a reporting join's stale-join refusal (#700 K1b-5b J2).
+        /// `refusesStaleJoin`, a reporting join's stale-join refusal (#700 K1b-5b J2). The old
+        /// drive path's join body is its only caller.
         case staleRefusal
     }
 
@@ -318,7 +319,8 @@ struct InTurnSyncFoldReportTests {
         _ transport: FoldRecordingTransport,
         onJoin: Bool = false,
         definition: LandDefinition<FoldReportState>? = nil,
-        recording: Bool = false
+        recording: Bool = false,
+        joinsPlayer: Bool = true
     ) async throws -> LandKeeper<FoldReportState> {
         let signal = FirstTickSleepSignal()
         let definition = definition ?? (onJoin ? foldReportLandWithOnJoin() : foldReportLand())
@@ -347,26 +349,32 @@ struct InTurnSyncFoldReportTests {
             ))
         }
         #expect(await keeper.isUsingInTurnSync())
-        try await Self.waitForLoops(keeper, signal)
+        try await Self.waitForLoops(keeper, signal, joinsPlayer: joinsPlayer)
         return keeper
     }
 
-    /// The keeper initializes, and starts its loops, on the first join; the fold needs the tick
-    /// task. Waits for the initialization, then for the tick loop's first sleep, after which the
-    /// loop no longer writes the tick deadline the tests set (`FirstTickSleepSignal`).
+    /// The keeper initializes, and starts its loops, at `awaitInitialization`; the fold needs the
+    /// tick task. Waits for the initialization, then for the tick loop's first sleep, after which
+    /// the loop no longer writes the tick deadline the tests set (`FirstTickSleepSignal`). Then
+    /// the player joins: a tick land's join completes at its next tick (#954 5c), stepped here,
+    /// since the land's own tick is an hour away.
     private static func waitForLoops(
         _ keeper: LandKeeper<FoldReportState>,
-        _ signal: FirstTickSleepSignal
+        _ signal: FirstTickSleepSignal,
+        joinsPlayer: Bool = true
     ) async throws {
-        try await keeper.join(
-            playerID: PlayerID("fold-player"),
-            clientID: ClientID("fold-client"),
-            sessionID: SessionID("fold-session")
-        )
         await keeper.awaitInitialization()
         try #require(await keeper.appliedTickPhaseOffset != nil, "the keeper's tick loop did not start")
         try #require(await keeper.appliedSyncPhaseOffset != nil, "the keeper's sync loop did not start")
         try #require(await withinHangBound { await signal.waitUntilReached() }, "the tick loop never reached its first sleep")
+        guard joinsPlayer else { return }
+        try await joinSteppingTicksOnTickLand(keeper) {
+            try await keeper.join(
+                playerID: PlayerID("fold-player"),
+                clientID: ClientID("fold-client"),
+                sessionID: SessionID("fold-session")
+            )
+        }
     }
 
     /// The folded sync, on the core: one `.syncDue` 1 ms before a tick deadline, so the keeper's
@@ -420,6 +428,8 @@ struct InTurnSyncFoldReportTests {
         defer { try? FileManager.default.removeItem(atPath: path) }
         let transport = FoldRecordingTransport(records: true)
         let keeper = try await makeKeeper(transport, definition: foldReportLandEmitting(), recording: true)
+        // The fixture's join stepped its own tick (#954 5c): the ticks are relative to it.
+        let baseTicks = await keeper.currentState().ticks
         // One ordinary tick first, so the record has a handler's event to compare.
         await keeper.stepTickOnce()
         transport.arm(reentry, keeper: keeper, joinsWait: reentry != .foldNote)
@@ -430,7 +440,7 @@ struct InTurnSyncFoldReportTests {
 
         #expect(keeper.failure?.kind == .keeperReentry)
         #expect((keeper.failure?.position.endsInputs == true) == (reentry == .foldNote))
-        #expect(await keeper.currentState().ticks == (reentry == .foldNote ? 1 : 2))
+        #expect(await keeper.currentState().ticks == baseTicks + (reentry == .foldNote ? 1 : 2))
         await keeper.waitForRecorderSubmissionsForTesting()
         // The terminal entry, then the tick's own record (no sync phase ran, so no sync-stream
         // entry precedes them).
@@ -452,24 +462,42 @@ struct InTurnSyncFoldReportTests {
     /// Before the first tick, its terminal entry goes into frame 0, whose handler never ran, so
     /// the failure must end that tick's inputs; after a committed tick, the frame's handler ran.
     /// Either way the record replays with the server events verified (#896 round 1).
-    @Test("a recorded stale-join refusal that re-enters replays as it ran, before and after the first tick", arguments: [false, true])
+    /// Drive path only, until F2 deletes it: the join flow never calls `refusesStaleJoin`; it
+    /// refuses a stale join on keeper state (the intake's player-scope supersede and the resolve
+    /// link's `joinAttemptIsStale`, #954 G1), the only staleness authority on the flow.
+    @Test("a recorded stale-join refusal that re-enters replays as it ran, before and after the first tick",
+          .enabled(if: KeeperJoinPath.current == .drive, "drive path only until F2: the join flow never calls refusesStaleJoin"),
+          arguments: [false, true])
     func recordedStaleRefusalReplays(afterFirstTick: Bool) async throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("stale-refusal-\(UUID().uuidString).sstr").path
         defer { try? FileManager.default.removeItem(atPath: path) }
         let transport = FoldRecordingTransport(records: true)
-        let keeper = try await makeKeeper(transport, definition: foldReportLandEmitting(), recording: true)
+        // Before the first tick, the land has no member (a tick land's join commits at a tick,
+        // #954 5c); after it, the fixture's join stepped its own tick, and the counts are relative.
+        let keeper = try await makeKeeper(transport, definition: foldReportLandEmitting(), recording: true, joinsPlayer: afterFirstTick)
+        let baseTicks = await keeper.currentState().ticks
         if afterFirstTick { await keeper.stepTickOnce() }
         transport.arm(.staleRefusal, keeper: keeper, joinsWait: false)
 
-        var refusal: JoinError?
-        do {
-            _ = try await keeper.joinReportingAdmission(
+        // The join completes at a tick (#954 5c): stepped here, until the land answers it or ends.
+        let stepper = await JoinTickStepper(keeper)
+        let join = Task {
+            try await keeper.joinReportingAdmission(
                 session: PlayerSession(playerID: "p2"),
                 clientID: ClientID("c2"),
                 sessionID: SessionID("s2"),
                 services: LandServices(),
                 admitThroughTransport: true
             )
+        }
+        do {
+            try await stepper.step(begun: 1)
+        } catch is JoinTickStepperFailure where keeper.failure != nil {
+            // The refusal's re-entry ended the land: it doesn't settle, which is the case here.
+        }
+        var refusal: JoinError?
+        do {
+            _ = try await withinDeadline("the stale join's answer") { try await join.value }
         } catch let error as JoinError {
             refusal = error
         }
@@ -479,7 +507,7 @@ struct InTurnSyncFoldReportTests {
         }
         #expect(keeper.failure?.kind == .keeperReentry)
         #expect(keeper.failure?.position.endsInputs == (afterFirstTick ? nil : true))
-        #expect(await keeper.currentState().ticks == (afterFirstTick ? 1 : 0))
+        #expect(await keeper.currentState().ticks == baseTicks + (afterFirstTick ? 1 : 0))
 
         await keeper.waitForRecorderSubmissionsForTesting()
         let recorder = try #require(await keeper.getReevaluationRecorder())
@@ -507,8 +535,20 @@ struct InTurnSyncFoldReportTests {
         var endedInputs: [Bool] = []
         for n in 1...30 {
             let transport = FoldRecordingTransport(records: true)
-            // With OnJoin, the setup's join queues its input for the tick below.
-            let keeper = try await makeKeeper(transport, onJoin: kind == .appliesJoin)
+            // With OnJoin, a join queues its input for the tick below. A tick land's join commits
+            // at a tick (#954 5c), so the fixture's own join, stepped at its tick, has applied by
+            // the time it returns: the join that tick applies is begun here, settled, then armed.
+            let keeper = try await makeKeeper(transport, onJoin: kind == .appliesJoin, joinsPlayer: kind != .appliesJoin)
+            if kind == .appliesJoin {
+                let arrived = await keeper.testPort.standing().joinsArrived
+                // Its answer isn't read: the re-entry may end the land at its commit, and the
+                // keeper's shutdown below ends the task either way.
+                _ = Task {
+                    try await keeper.join(playerID: PlayerID("fold-player"), clientID: ClientID("fold-client"), sessionID: SessionID("fold-session"))
+                }
+                let settled = await keeper.testPort.settle(joinsBegun: arrived + 1, within: testHangBound)
+                try #require(settled == .settled, "the join never arrived: \(settled)")
+            }
             transport.armNthCallInBody(n, keeper: keeper, joinsWait: kind == .joinSync)
             if kind == .folded { try await foldNextTick(keeper) }
             await keeper.stepTickOnce()
@@ -677,7 +717,10 @@ struct InTurnSyncFoldValueTests {
     /// A harness on a loop-less twin with `transport` attached and one joined player.
     private func makeHarness(_ transport: FoldRecordingTransport) async throws -> KeeperCoreHarness {
         let source = LandKeeper<FoldReportState>(definition: foldReportLandEmitting(), initialState: FoldReportState(), autoStartLoops: false, enableLoopPhaseOffset: false)
-        try await source.join(playerID: PlayerID("fold-player"), clientID: ClientID("fold-client"), sessionID: SessionID("fold-session"))
+        // A tick land's join completes at its next tick (#954 5c); the loops are off, so it's stepped.
+        try await joinSteppingTicksOnTickLand(source) {
+            try await source.join(playerID: PlayerID("fold-player"), clientID: ClientID("fold-client"), sessionID: SessionID("fold-session"))
+        }
         let harness = KeeperCoreHarness(await source.coreTwinForTesting(transport: transport))
         await harness.start()
         return harness

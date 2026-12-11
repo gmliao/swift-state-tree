@@ -153,7 +153,7 @@ export JWT_AUDIENCE="my-game-client"  # Optional
 - A join request that carries a different `playerID` is rejected with `JOIN_PLAYER_MISMATCH` before any land is looked up or created, and the server logs the mismatch at warning level.
 - On a land with a JWT validator or configuration, a connection without a token (guest mode) is a guest: a join request that carries a `playerID` is rejected with `JOIN_PLAYER_MISMATCH`, and one without joins as the guest session's player.
 - On a land without JWT, the join request's `playerID` is used, else the guest session's.
-- The framework's own IDs, `_system` as player, client or session ID (`LandContext.systemPlayerID`, `systemClientID`, `systemSessionID`, which server inputs carry), are refused with or without a JWT: a join gets `JOIN_DENIED`, and `registerSession` closes the session.
+- The framework's own IDs, `_system` as player, client or session ID (`LandContext.systemPlayerID`, `systemClientID`, `systemSessionID`, which server inputs carry), are refused with or without a JWT: a join gets `JOIN_DENIED`, and a session that registers with one is closed.
 
 A join with a JWT is never a guest. A join without a JWT is a guest when it carries no `playerID`.
 

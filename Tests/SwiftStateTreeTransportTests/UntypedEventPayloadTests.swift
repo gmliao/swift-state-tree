@@ -154,6 +154,7 @@ func makeUntypedEmitLand(_ id: String, untyped: Bool, target: SwiftStateTree.Eve
     Land(id, using: UntypedPayloadState.self) {
         Lifetime {
             Tick(every: .seconds(3600)) { state, ctx in
+                if isJoinTick(ctx) { return }
                 state.round += 1
                 if untyped {
                     ctx.emitAnyServerEventForTesting(AnyServerEvent(type: "Untyped", payload: UntypedPayloadKind.dictionary.payload), to: target)

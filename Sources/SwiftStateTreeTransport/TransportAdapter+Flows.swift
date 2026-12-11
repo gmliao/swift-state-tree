@@ -13,8 +13,6 @@ package enum AdapterFlows {
     package static let repair = "repair"
     /// The lag timer's sync request: a ticket, then a sync under it.
     package static let lagSync = "lagSync"
-    /// A membership item on its session's lane and the land-wide `.membership` lane (B3-1).
-    package static let membership = "membership"
     /// A disconnect's leave chain (B3-1b): its lanes, `detach`, then `keeperLeave`, the commit
     /// and the last link.
     package static let disconnect = "disconnect"
@@ -181,15 +179,12 @@ package final class AdapterFlowBehavior: Sendable {
     package let definitions: [FlowDefinition<AdapterMachine>]
     let repairStart: FlowStart<AdapterMachine, FlowTrigger, Bool>
     let lagSyncStart: FlowStart<AdapterMachine, FlowTrigger, UInt64>
-    let membershipItemStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let disconnectStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let registerStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let joinEndStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let joinStartStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let flipTimeoutStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let holds = AdapterHoldBox()
-    /// The membership items' boxes, which their flows' last worker reaches.
-    let membershipItems = MembershipItems()
     /// Row c's entry notice sink (#546; Review on #1269): here so the core can recover it when it
     /// takes its mailbox (`AdapterMachine.handleMail`). The adapter installs it on the keeper.
     let entryNoticeSink = KeeperEntryNoticeSink()
@@ -211,33 +206,34 @@ package final class AdapterFlowBehavior: Sendable {
         var set = FlowSet<AdapterMachine>()
         repairStart = set.add(Self.repair(followUpDelay: followUpDelay, holds: holds))
         lagSyncStart = set.add(Self.lagSync(holds: holds))
-        let items = membershipItems
-        membershipItemStart = set.add(Self.membershipItem(items: items, holds: holds))
         disconnectStart = set.add(Self.disconnect(keeper: keeper, holds: holds))
         registerStart = set.add(Self.register(keeper: keeper, transport: transport, holds: holds, notices: entryNoticeSink))
         joinEndStart = set.add(Self.joinEnd(keeper: keeper, transport: transport, holds: holds))
         joinStartStart = set.add(Self.joinStart(holds: holds))
         flipTimeoutStart = set.add(Self.flipTimeout(holds: holds))
         definitions = set.definitions
-        precondition(membershipItemStart.index == Self.membershipItemIndex && disconnectStart.index == Self.disconnectIndex
+        precondition(disconnectStart.index == Self.disconnectIndex
                      && registerStart.index == Self.registerIndex && joinEndStart.index == Self.joinEndIndex
                      && joinStartStart.index == Self.joinStartIndex && flipTimeoutStart.index == Self.flipTimeoutIndex,
                      "AdapterFlowBehavior: the membership starts' indices moved; update membershipStartIndex")
     }
 
-    private static let membershipItemIndex = 2
-    private static let disconnectIndex = 3
-    private static let registerIndex = 4
-    private static let joinEndIndex = 5
-    private static let joinStartIndex = 6
-    private static let flipTimeoutIndex = 7
+    private static let disconnectIndex = 2
+    private static let registerIndex = 3
+    private static let joinEndIndex = 4
+    private static let joinStartIndex = 5
+    private static let flipTimeoutIndex = 6
 
     /// The definition a membership input begins (#1266): the one choice the admission's stamp
     /// (`AdapterMachine.flowBeginTarget`) and the begin (`membershipStart(for:)`) both make, so
     /// the stamp's tag can't drift from the definition begun.
     static func membershipStartIndex(for item: MembershipItem) -> Int {
-        item.disconnect ? disconnectIndex : item.register ? registerIndex : item.joinEnd ? joinEndIndex
-            : item.joinStart ? joinStartIndex : item.flipTimeout ? flipTimeoutIndex : membershipItemIndex
+        if item.disconnect { return disconnectIndex }
+        if item.register { return registerIndex }
+        if item.joinEnd { return joinEndIndex }
+        if item.joinStart { return joinStartIndex }
+        if item.flipTimeout { return flipTimeoutIndex }
+        preconditionFailure("AdapterFlowBehavior: a membership item of no kind (\(item.session))")
     }
 
     /// The start `item` begins: the definition `membershipStartIndex(for:)` names.
@@ -247,8 +243,7 @@ package final class AdapterFlowBehavior: Sendable {
         case Self.registerIndex: registerStart
         case Self.joinEndIndex: joinEndStart
         case Self.joinStartIndex: joinStartStart
-        case Self.flipTimeoutIndex: flipTimeoutStart
-        default: membershipItemStart
+        default: flipTimeoutStart
         }
     }
 
@@ -296,40 +291,16 @@ package final class AdapterFlowBehavior: Sendable {
 }
 
 extension AdapterFlowBehavior {
-    /// A membership item (B3-1, plan §3.1.1; the interim's places, Review on #1262):
+    /// A join's flip timeout (#546 B3-2c): the lane links every membership chain starts with
+    /// (B3-1, plan §3.1.1; Review on #1262):
     /// - `lane` and `membership`, back to back in the begin's step: the item takes, or queues for,
     ///   its session's lane and then the land-wide `.membership` lane, so both places are taken
     ///   in enqueue order (a ticket lock's). The join start's chain shares these links; its
     ///   `.generation` refuses a start of an ended epoch at the first (G1's intake fence).
     /// - `wait`: a gate that opens once the item owns both; each handoff releases the item's own
     ///   key, and the gate re-checks both (a release that leaves one missing re-parks).
-    /// - `run`, the commit, then `body`: the worker grants the actor's body its turn and returns
-    ///   when it ended, so both lanes stay held across the body.
-    static func membershipItem(items: MembershipItems, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
-        laneLinks(AdapterMachine.flow(AdapterFlows.membership, call: MembershipItem.self), holds: holds)
-            // The commit hands the body the model's epoch, which no kind here compares: a join
-            // start, the one fenced kind, runs on its own chain (`joinStart`, B3-2), whose
-            // `.generation` stamps it.
-            .validate("run", yields: MembershipGrant.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { model, gated, _ in
-                MembershipGrant(key: gated.value.key, epoch: model.membershipEpoch)
-            }
-            .prepare("body", resolving: Bool.self, yields: Bool.self) { _, grant in grant } run: { grant, _ in
-                await items.run(grant.key, epoch: grant.epoch)
-            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, ran, _ in ran }
-            .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
-            .unsuperseded()
-            // Its callers ignore cancellation (`enqueueMembership`).
-            .onCancelled { _, _ in .refused(MembershipItemRefused.ended) }
-            .onFailure { _, _, error in .failed(error) }
-            .acquires(MembershipHolds.session, MembershipHolds.land)
-            // No `.generation`: G1's intake fence (#1266) is the join start's, on its own chain.
-            .end()
-    }
-
-    /// A join's flip timeout (#546 B3-2c): the lane links (`laneLinks`, the membership item's
-    /// places), then `run`, the commit, then `timeout`: one fenced act (`flipTimeoutAct`) with
-    /// both lanes held, as the timeout's queue item ran (`timeOutJoin` re-checks the admission's
-    /// ticket).
+    /// - `run`, the commit, then `timeout`: one fenced act (`flipTimeoutAct`) with both lanes
+    ///   held, as the timeout's queue item ran (`timeOutJoin` re-checks the admission's ticket).
     static func flipTimeout(holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
         laneLinks(AdapterMachine.flow(AdapterFlows.flipTimeout, call: MembershipItem.self), holds: holds)
             .validate("run", yields: MembershipItem.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, gated, _ in
@@ -545,7 +516,7 @@ extension AdapterFlowBehavior {
     /// the join has its place in the keeper's order.
     static func joinStart(holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
         laneLinks(AdapterMachine.flow(AdapterFlows.joinStart, call: MembershipItem.self), holds: holds)
-            // The commit, before the worker, as the membership item's `run` is: a start at its
+            // The commit, before the worker, as the flip timeout's `run` is: a start at its
             // entry hold is past it, so the budget's expiry keeps it (#1295 R1-b) and its act's
             // `isEnded` refuses it.
             .validate("run", yields: MembershipItem.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, gated, _ in

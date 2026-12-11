@@ -515,12 +515,15 @@ struct ReevaluationRunnerMain {
             rngSeed: DeterministicSeed.fromLandID(landID),
             version: ReevaluationRecordVersion.current
         ))
-        for p in 0 ..< players {
-            try await keeper.join(
-                playerID: PlayerID("batch\(seedId)-player-\(p)"),
-                clientID: ClientID("batch\(seedId)-client-\(p)"),
-                sessionID: SessionID(fixed: "batch\(seedId)-session-\(p)")
-            )
+        // The loops are off: each join commits at a tick this steps (#954 5c).
+        try await keeper.stepTicks {
+            for p in 0 ..< players {
+                try await keeper.join(
+                    playerID: PlayerID("batch\(seedId)-player-\(p)"),
+                    clientID: ClientID("batch\(seedId)-client-\(p)"),
+                    sessionID: SessionID(fixed: "batch\(seedId)-session-\(p)")
+                )
+            }
         }
         for tickId in Int64(0) ..< ticks {
             if tickId % moveEvery == 0 {

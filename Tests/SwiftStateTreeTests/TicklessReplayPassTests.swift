@@ -7,6 +7,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTreeReevaluationMonitor
 
 @StateNodeBuilder
@@ -294,8 +295,8 @@ struct TicklessReplayPassTests {
     func overtakingInputsReplayInLiveOrder(withPort: Bool) async throws {
         let key = PassGates.freshKey()
         let keeper = try await makePassKeeper(withPort: withPort)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
 
         // A (p1) takes its sequence first and waits in its resolver.
         let actionA = Task {
@@ -305,7 +306,7 @@ struct TicklessReplayPassTests {
         // A client event, an action and a join overtake it.
         try await keeper.handleClientEvent(AnyClientEvent(PassNoteEvent(tag: "E")), playerID: p2, clientID: c2, sessionID: s2)
         _ = try await keeper.handleActionEnvelope(plainAction("B"), playerID: p2, clientID: c2, sessionID: s2)
-        try await keeper.join(playerID: p3, clientID: c3, sessionID: s3)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p3, clientID: c3, sessionID: s3) }
         PassGates.gate(key).release()
         _ = try await actionA.value
 
@@ -328,7 +329,7 @@ struct TicklessReplayPassTests {
     @Test("A pass of three inputs batched behind a freeze restores its counter and replays the live sequences (core)")
     func multiInputPassBehindAFreezeReplaysExactSequences() async throws {
         let keeper = try await makePassKeeper(withPort: true)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(2)))
         let (heldEvents, held) = AsyncStream.makeStream(of: Void.self)
         var heldIterator = heldEvents.makeAsyncIterator()
@@ -369,8 +370,8 @@ struct TicklessReplayPassTests {
     @Test("A turn held at its record and a turn queued meanwhile are recorded in apply order")
     func heldAndQueuedTurnsRecordInApplyOrder() async throws {
         let keeper = try await makePassKeeper(withPort: false)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
         let signals = KeeperProbeSignals()
         await keeper.setInTurnProbeForTesting(signals.probe)
         // Hold the first turn at its record; the second input is queued meanwhile.
@@ -406,7 +407,7 @@ struct TicklessReplayPassTests {
     @Test("Replay runs each pass as an input turn: observable at the turn hold, nothing left over, tick 0")
     func replayRunsPassesAsTurns() async throws {
         let keeper = try await makePassKeeper(withPort: false)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         for tag in ["a", "b", "c"] {
             _ = try await keeper.handleActionEnvelope(plainAction(tag), playerID: p1, clientID: c1, sessionID: s1)
         }
@@ -446,8 +447,8 @@ struct TicklessReplayPassTests {
             landID: "pass-order:\(UUID().uuidString)",
             transport: transport
         )
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
         let base = transport.log.count
         let signals = KeeperProbeSignals()
         await keeper.setInTurnProbeForTesting(signals.probe)
@@ -486,8 +487,8 @@ struct TicklessReplayPassTests {
             landID: "pass-order:\(UUID().uuidString)",
             transport: transport
         )
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
         let base = transport.log.count
         try await keeper.leave(playerID: p1, clientID: c1, sessionID: s1)
         _ = try await keeper.handleActionEnvelope(plainAction("plain"), playerID: p2, clientID: c2, sessionID: s2)
@@ -567,7 +568,7 @@ struct TicklessReplayPassTests {
     @Test("A 3.0 tickless record is read without passes, and refused at replay")
     func recordWithoutPassesIsReadAndRefused() async throws {
         let keeper = try await makePassKeeper(withPort: false)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         for tag in ["a", "b", "c"] {
             _ = try await keeper.handleActionEnvelope(plainAction(tag), playerID: p1, clientID: c1, sessionID: s1)
         }
@@ -588,7 +589,7 @@ struct TicklessReplayPassTests {
     @Test("The JSON view keeps a current record's passes and replays; a 2.x JSON tickless record is read and refused at replay")
     func jsonRecordsReplay() async throws {
         let keeper = try await makePassKeeper(withPort: false)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         for tag in ["a", "b", "c"] {
             _ = try await keeper.handleActionEnvelope(plainAction(tag), playerID: p1, clientID: c1, sessionID: s1)
         }
@@ -630,7 +631,7 @@ struct TicklessReplayPassTests {
     ])
     func mismatchedPassesFailTheTick(kind: String) async throws {
         let keeper = try await makePassKeeper(withPort: false)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         for tag in ["a", "b"] {
             _ = try await keeper.handleActionEnvelope(plainAction(tag), playerID: p1, clientID: c1, sessionID: s1)
         }
@@ -709,7 +710,7 @@ struct TicklessReplayPassTests {
     @Test("Replaying a tickless frame of many one-input passes scans the queue a bounded number of times per input")
     func replayIsLinearInTheFrame() async throws {
         let keeper = try await makePassKeeper(withPort: false)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let count = 2_000
         for index in 0..<count {
             _ = try await keeper.handleActionEnvelope(plainAction("a\(index)"), playerID: p1, clientID: c1, sessionID: s1)
@@ -736,7 +737,7 @@ struct TicklessReplayPassTests {
     @Test("Replay doesn't apply an input that left the queue across a pass's await")
     func replayRereadsAChangedQueue() async throws {
         let keeper = try await makePassKeeper(withPort: false)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         for tag in ["a", "b"] {
             _ = try await keeper.handleActionEnvelope(plainAction(tag), playerID: p1, clientID: c1, sessionID: s1)
         }
@@ -776,7 +777,7 @@ struct TicklessReplayPassTests {
             }
         }
         let keeper = LandKeeper<PassOrderState>(definition: definition, initialState: PassOrderState(), enableLiveStateHashRecording: true, autoStartLoops: false, landID: "pass-tick:\(UUID().uuidString)")
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         _ = try await keeper.handleActionEnvelope(plainAction("a"), playerID: p1, clientID: c1, sessionID: s1)
         await keeper.stepTickOnce()
         await keeper.stepTickOnce()

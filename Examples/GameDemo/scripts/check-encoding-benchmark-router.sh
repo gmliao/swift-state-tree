@@ -25,11 +25,28 @@ trap 'rm -rf "$WORK"' EXIT
 export BENCHMARK_RESULTS_DIR="$WORK/results"
 failures=0
 
+# Each run is bounded, so a run that hangs fails here, named by its arguments, instead of the CI
+# step's timeout (#954 5c: a join on a loops-off tick land waited for a tick nobody stepped).
+RUN_LIMIT="${RUN_LIMIT:-120}"
+TIMEOUT_BIN="$(command -v timeout || command -v gtimeout || true)"
+bench() {
+  local code=0
+  if [[ -n "$TIMEOUT_BIN" ]]; then
+    "$TIMEOUT_BIN" "$RUN_LIMIT" "$BIN" "$@" || code=$?
+  else
+    "$BIN" "$@" || code=$?
+  fi
+  if [[ "$code" == 124 ]]; then
+    echo "TIMEOUT: EncodingBenchmark $* ran past ${RUN_LIMIT}s" >&2
+  fi
+  return "$code"
+}
+
 refuses() {
   local expected="$1"
   shift
   local code=0
-  "$BIN" "$@" >"$WORK/out" 2>&1 || code=$?
+  bench "$@" >"$WORK/out" 2>&1 || code=$?
   if [[ "$code" != 2 ]] || ! grep -qF -- "$expected" "$WORK/out"; then
     echo "FAIL: $* exited $code, expected 2 with: $expected"
     sed -n '1,5s/^/    /p' "$WORK/out"
@@ -52,10 +69,10 @@ refuses "--baseline entity-delta" --join-through-router on --baseline entity-del
 
 # The row-specific refusals apply only to an explicit `on`: the same commands without the flag run.
 accepts() {
-  if "$BIN" "$@" --output json --iterations 2 --ticks-per-sync 1 >"$WORK/accept.out" 2>&1; then
+  if bench "$@" --output json --iterations 2 --ticks-per-sync 1 >"$WORK/accept.out" 2>&1; then
     echo "ok: accepts $*"
   else
-    echo "FAIL: $* exited non-zero without --row-addressing"
+    echo "FAIL: $* exited non-zero without --row-addressing (124: past the ${RUN_LIMIT}s bound)"
     sed -n '1,5s/^/    /p' "$WORK/accept.out"
     failures=$((failures + 1))
   fi
@@ -67,7 +84,7 @@ accepts --join-through-router on --format opcode-json --rooms 2 --parallel false
 run_json() {
   local name="$1" check="$2"
   shift 2
-  if ! "$BIN" "$@" --output json --iterations 5 --ticks-per-sync 1 >"$WORK/$name.out" 2>"$WORK/$name.err"; then
+  if ! bench "$@" --output json --iterations 5 --ticks-per-sync 1 >"$WORK/$name.out" 2>"$WORK/$name.err"; then
     echo "FAIL: $name: $* exited non-zero"
     sed 's/^/    /' "$WORK/$name.out" "$WORK/$name.err" | tail -8
     failures=$((failures + 1))
@@ -124,7 +141,7 @@ run_json router-rows-on-json rows-on --format opcode-json-pathhash --rooms 1 --p
 # The injected moves reach router-joined players: a keeper takes a player's input only from the
 # client ID the transport assigned, so with --active-players the router path must send more.
 bytes_per_sync() {
-  "$BIN" --format messagepack-pathhash --rooms 1 --players-per-room 3 --parallel false --join-through-router on \
+  bench --format messagepack-pathhash --rooms 1 --players-per-room 3 --parallel false --join-through-router on \
     "$@" --output json --iterations 10 --ticks-per-sync 1 2>/dev/null |
     python3 -I -c 'import json,sys; t=sys.stdin.read(); print(json.loads(t[t.rfind("\n{")+1:] if not t.startswith("{") else t)["bytesPerSync"])'
 }

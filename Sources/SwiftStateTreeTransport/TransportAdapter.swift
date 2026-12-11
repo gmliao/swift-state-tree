@@ -75,8 +75,8 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// A public `registerSession` (#531), after it read the keeper's entry and before it acts
     /// on what it read.
     case registrationAfterKeeperRead
-    /// A membership item, after its place on its session's lane is taken (`enqueueMembership`),
-    /// before it waits for its turn: the event that it is queued (#531).
+    /// A membership item, after its place on its session's lane is taken (its chain's `queued`
+    /// link), before it waits for its turn: the event that it is queued (#531).
     case membershipQueued
     /// A join's start, at its chain's `start` link (#546 B3-2b), before its fenced act: the
     /// window between the item's grant and the body's first act on the adapter (#1262 round 2).
@@ -4293,93 +4293,6 @@ package actor TransportAdapter: TransportDelegate {
         }
     }
 
-    /// What a membership item is, for its lanes.
-    enum MembershipItemKind: Equatable {
-        /// A join's start (its own chain since #546 B3-2b; unused here).
-        case joinStart
-        /// A join's end (`finishJoinQueued`): its `.membership` place follows #1190's rule.
-        case joinEnd
-        /// Anything else: a disconnect, a registration, a flip timeout.
-        case other
-    }
-
-    /// Runs `operation` as a membership item of `session` (B3-1, plan §3.1.1), after the items
-    /// of the session queued ahead of it.
-    ///
-    /// Each item is a flow on the adapter's core. At its begin, in this segment, it takes its
-    /// place on its session's lane and on the land-wide `.membership` lane (in that order), and
-    /// it holds both across its body: a join's start until the keeper's join has its place in the
-    /// keeper's order, a disconnect across OnLeave, a registration across its body.
-    /// `.membership`'s queue is main's membership queue exactly: first in first out, except that
-    /// a join's end goes ahead of other sessions' starts queued after the last item it may not
-    /// pass (#1190, the maintainer's decision on #1190): an end never passes a disconnect, a
-    /// registration, another end or a start of its own session, and never runs beside a running
-    /// item. So the order is main's, #234's start order included. Later slices drop items from
-    /// `.membership`: registrations with row c's register chain, joins at B3-2.
-    ///
-    /// The place is taken in this segment (the begin is submitted before the first suspension);
-    /// the body runs in a task of its own, which the caller's cancel doesn't reach. A join start
-    /// that the teardown ends before its body starts (G1) throws `MembershipItemRefused`, and so
-    /// does any item whose flow ends unrun (the adapter's end).
-    private func enqueueMembership<T: Sendable>(
-        _ kind: MembershipItemKind = .other,
-        session: SessionID,
-        attemptEnd: JoinAttemptEnd? = nil,
-        waitBudget: Int64? = nil,
-        _ operation: @escaping @Sendable (_ grantedEpoch: UInt64) async throws -> T
-    ) async throws -> T {
-        // The intent only (#1266 intake): the machine stamps the item's ID, and the core's
-        // admission stamps a join start's epoch. The registry's key is the body's rendezvous,
-        // removed on every answer this caller gets.
-        let items = flowBehavior.membershipItems
-        let (key, box) = items.register()
-        defer { items.remove(key) }
-        var item = MembershipItem(session: session, joinStart: kind == .joinStart, joinEnd: kind == .joinEnd)
-        item.key = key
-        item.waitBudgetNanoseconds = waitBudget
-        if let attemptEnd {
-            // #1295: from this check to the begin's submit in `sendAndWait` is one segment (no
-            // await between them), and the budget's expiry runs on this actor, so it lands wholly
-            // before (the attempt is ended: no start is queued) or wholly after (the begin is in
-            // the core, and the expiry's end input, sent after it, finds it by this key).
-            if attemptEnd.isEnded { throw MembershipItemRefused.ended }
-            attemptEnd.recordMembershipItemKey(key)
-        }
-        let body: Task<T, Error> = Task {
-            // The queued hold (`.membershipQueued`) is the flow's `queued` link.
-            guard let grantedEpoch = await box.waitForTurn() else { throw MembershipItemRefused.ended }
-            do {
-                let value = try await operation(grantedEpoch)
-                box.finish()
-                return value
-            } catch {
-                box.finish()
-                throw error
-            }
-        }
-        // The flow's answer comes once the body ended, or when the flow ended without it (the
-        // admission's stamp at its begin, the teardown's sweep, the core's end).
-        var stampRefused = false
-        var deadlinePassed = false
-        do {
-            _ = try await sendAndWait(.membership(item), cancellation: .ignoresCancel)
-        } catch FlowError.generationEnded {
-            stampRefused = true
-        } catch FlowError.deadline(let link) where link == AdapterFlowBehavior.laneWaitLink {
-            // #1295 R2: the lane gate's instant passed before the commit; its exit left the lanes.
-            deadlinePassed = true
-        } catch {}
-        // Not granted by now: the flow ended without its body, which then doesn't run.
-        box.refuse()
-        do {
-            return try await body.value
-        } catch MembershipItemRefused.ended where stampRefused {
-            throw MembershipItemRefused.epochEnded
-        } catch MembershipItemRefused.ended where deadlinePassed {
-            throw MembershipItemRefused.deadlinePassed
-        }
-    }
-
     /// Encoded targeted event bodies in `events` for a given client (sessionID + playerID).
     ///
     /// - Parameter endIndex: Stop before this index (the count the plan read).
@@ -4727,6 +4640,10 @@ package actor TransportAdapter: TransportDelegate {
     private var initialSyncsCommitted: Set<JoinAttemptKey> = []
     /// Off until a test opts in, so a debug server keeps no key per join.
     private var capturesJoinCommits = false
+
+    /// Tests only: how many joiners each sync commit that flipped any flipped, in order. Kept
+    /// only after `captureJoinCommitsForTesting()`, as the join commits above.
+    private(set) var flipsPerCommitForTesting: [Int] = []
 
     /// Recorded in the commit's segment, so a test reads it at any later checkpoint.
     private func noteJoinCommitForTesting(_ sessionID: SessionID, flipped: Bool) {
@@ -5720,6 +5637,7 @@ package actor TransportAdapter: TransportDelegate {
         // flip's held events follow its firstSync in this element.
         var frames = plan.frames.map { sessionFrame($0.data, kind: $0.kind, to: $0.sessionID) }
         var drainsToStart: [(sessionID: SessionID, ticket: SessionTicket)] = []
+        let flipsBefore = inTurnJoinFlips
         for flip in plan.flips where joiningSessions[flip.sessionID]?.ticket == flip.ticket {
             guard let joining = joiningSessions.removeValue(forKey: flip.sessionID) else { continue }
             noteSessionJoined(flip.sessionID, playerID: joining.playerID)
@@ -5747,6 +5665,9 @@ package actor TransportAdapter: TransportDelegate {
             joining.inTurn?.attemptEnd?.markFlipped()
             joinWaiters[flip.sessionID]?.resolve(.success(()))
         }
+        #if DEBUG
+        if capturesJoinCommits, inTurnJoinFlips > flipsBefore { flipsPerCommitForTesting.append(inTurnJoinFlips - flipsBefore) }
+        #endif
         pendingEventManager.removeConsumed(
             targeted: plan.consumedEvents.targeted,
             broadcast: plan.consumedEvents.broadcast
@@ -5835,7 +5756,18 @@ package actor TransportAdapter: TransportDelegate {
         let baseline: SyncEngine.DiffBaseline = fullSnapshot ? .empty : .cached
         let extractAll = fullSnapshot
         var drops = ExtractionDrops()
-        let (requestedBroadcastMode, requestedPerPlayerMode) = computeSyncModes(for: state, extractAll: extractAll)
+        let (cadenceBroadcastMode, requestedPerPlayerMode) = computeSyncModes(for: state, extractAll: extractAll)
+        // An unseeded broadcast baseline is seeded whole, whatever the plan's dirty fields: the
+        // first diff seeds it from this plan's extraction, and a dirty-only extraction would
+        // leave the fields never marked dirty out of a baseline that then looks seeded, so a
+        // later plan would send them as new. Replay's verifier extracts every field
+        // (`SyncOutputVerifier.output`), so this keeps live and replay on one baseline (#954 5c:
+        // a first member admitted in a tick turn makes the tick's dirty plan the land's first).
+        // Keyed on the baseline's own state, never on members or recipients: a plan with
+        // members can have no recipient (joining sessions, sync lag). The snapshot-only
+        // extraction takes the same rule (`extractSyncSnapshots`' `seedsBroadcast`).
+        let broadcastSeeded = broadcastTables?.isSeeded ?? (syncEngine.cachedBroadcastSnapshot != nil)
+        let requestedBroadcastMode: SnapshotMode = broadcastSeeded ? cadenceBroadcastMode : .all
         // `extractSyncSnapshots` may extract with a different mode than requested
         // when `useSnapshotForSync` is enabled: it derives a single combined dirty-field mode from
         // `state.getDirtyFields()` rather than reusing `requestedBroadcastMode`/`requestedPerPlayerMode`
@@ -5850,7 +5782,7 @@ package actor TransportAdapter: TransportDelegate {
         var tablesBroadcastDiff: [StatePatch]?
         if let broadcastTables {
             let fields = modesBesideTables(
-                for: state, extractAll: extractAll, broadcastMode: requestedBroadcastMode, perPlayerMode: requestedPerPlayerMode
+                for: state, extractAll: extractAll, seedsBroadcast: !broadcastSeeded, broadcastMode: requestedBroadcastMode, perPlayerMode: requestedPerPlayerMode
             ).broadcast.fields
             // The same fields today's extraction would take, so the seed and the diff match it.
             tablesBroadcastDiff = broadcastTables.planDiff(erased: state, fields: fields, drops: &drops, into: &plan.stagedTables)
@@ -5861,6 +5793,7 @@ package actor TransportAdapter: TransportDelegate {
             broadcastMode: requestedBroadcastMode,
             perPlayerMode: requestedPerPlayerMode,
             extractAll: extractAll,
+            seedsBroadcast: !broadcastSeeded,
             drops: &drops
         )
         // The per-player tables (#514) keep today's branch: the one-pass extraction when it is
@@ -6323,12 +6256,15 @@ package actor TransportAdapter: TransportDelegate {
     private func modesBesideTables(
         for state: any StateNodeProtocol,
         extractAll: Bool,
+        seedsBroadcast: Bool,
         broadcastMode: SnapshotMode,
         perPlayerMode: SnapshotMode
     ) -> (broadcast: SnapshotMode, perPlayer: SnapshotMode) {
-        // The dirty fields are read only when the one-pass extraction uses them, as before.
+        // The dirty fields are read only when the one-pass extraction uses them, as before. A
+        // plan that seeds the broadcast baseline takes every field (`planSyncPhase`), per-player
+        // ones included, since the one-pass modes are one set: once per adapter.
         guard useSnapshotForSync else { return (broadcastMode, perPlayerMode) }
-        return SyncPlanning.onePassModes(dirtyFields: dirtyFieldsToDiff(state, extractAll: extractAll))
+        return SyncPlanning.onePassModes(dirtyFields: dirtyFieldsToDiff(state, extractAll: extractAll || seedsBroadcast))
     }
 
     private func extractSyncSnapshots(
@@ -6337,6 +6273,7 @@ package actor TransportAdapter: TransportDelegate {
         broadcastMode: SnapshotMode,
         perPlayerMode: SnapshotMode,
         extractAll: Bool,
+        seedsBroadcast: Bool = false,
         drops: inout ExtractionDrops
     ) -> (
         broadcastSnapshot: StateSnapshot,
@@ -6352,7 +6289,7 @@ package actor TransportAdapter: TransportDelegate {
             // The broadcast diff already ran on the tables (its drops are in `drops`). The
             // per-player fields stay on today's path and must come out as it extracts them.
             let (broadcast, perPlayer) = modesBesideTables(
-                for: state, extractAll: extractAll, broadcastMode: broadcastMode, perPlayerMode: perPlayerMode
+                for: state, extractAll: extractAll, seedsBroadcast: seedsBroadcast, broadcastMode: broadcastMode, perPlayerMode: perPlayerMode
             )
             if perPlayerTables != nil {
                 // The per-player fields are diffed on the per-player tables (#514), with this mode.
@@ -6412,7 +6349,11 @@ package actor TransportAdapter: TransportDelegate {
 
         perPlayerExtractionsForTesting += 1
         if useSnapshotForSync {
-            let fullMode: SnapshotMode = (!extractAll && enableDirtyTracking && planIsDirty(state))
+            // One mode for both scopes here: a plan that seeds the broadcast baseline extracts
+            // every field (see `planSyncPhase`'s `broadcastSeeded`), per-player ones included.
+            // That is once per adapter and on purpose: splitting the mode would add a branch to
+            // every plan to save one extraction.
+            let fullMode: SnapshotMode = (!extractAll && !seedsBroadcast && enableDirtyTracking && planIsDirty(state))
                 ? .dirtyTracking(planDirtyFields(of: state))
                 : .all
             let extracted = syncEngine.extractWithSnapshotForSync(

@@ -10,6 +10,7 @@ import Foundation
 import Synchronization
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 // MARK: - Fixtures
 
@@ -198,7 +199,7 @@ struct RecordedAppliedBytesTests {
             rngSeed: await keeper.getRngSeed()
         ))
         let player = PlayerID("p"), client = ClientID("c"), session = SessionID("s")
-        try await keeper.join(playerID: player, clientID: client, sessionID: session)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
         switch input {
         case .action:
             _ = try await keeper.handleActionEnvelope(
@@ -227,12 +228,13 @@ struct RecordedAppliedBytesTests {
         let recordedPayload = try #require(recordedPayloads.first, "\(input): the record holds the input")
         let recordedTag = try JSONDecoder().decode(RecordedAppliedTag.self, from: recordedPayload).tag
         #expect(recordedTag == live.applied, "\(input): recorded tag \(recordedTag), live state applied \(live.applied)")
+        let source = try ReevaluationRecordFile.openSource(filePath: path)
         let replay = LandKeeper<RecordedAppliedState>(
             reevaluating: input.land(),
             initialState: RecordedAppliedState(),
-            source: try ReevaluationRecordFile.openSource(filePath: path)
+            source: source
         )
-        await replay.stepTickOnce()
+        try await stepRecordedTicks(replay, source)
         let replayed = await replay.currentState()
         #expect(replayed.applied == live.applied, "\(input): the record's tag is the applied one")
     }
@@ -257,7 +259,7 @@ struct RecordedAppliedBytesTests {
             )
             await keeper.awaitInitialization()
             let player = PlayerID("p"), client = ClientID("c"), session = SessionID("s")
-            try await keeper.join(playerID: player, clientID: client, sessionID: session)
+            try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
             _ = try await keeper.handleActionEnvelope(
                 ActionEnvelope(typeIdentifier: String(describing: RecordedAppliedPlainAction.self), payload: tree),
                 playerID: player, clientID: client, sessionID: session

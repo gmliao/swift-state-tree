@@ -108,7 +108,11 @@ struct TickLandFailureBeforeFirstTickTests {
     func failureOutsideATickReplays(site: Site, afterFirstTick: Bool) async throws {
         let transport = FoldRecordingTransport(records: true)
         let definition = site == .syncHandler ? foldReportLandSyncReentering() : foldReportLandEmitting()
-        let keeper = try await InTurnSyncFoldReportTests().makeKeeper(transport, definition: definition, recording: true)
+        // Before the first tick, the land has no member: a tick land's join commits at a tick
+        // (#954 5c), so a land fails before its first tick only while it has none. After it, the
+        // fixture's join has stepped its own tick, and the counts below are relative to it.
+        let keeper = try await InTurnSyncFoldReportTests().makeKeeper(transport, definition: definition, recording: true, joinsPlayer: afterFirstTick)
+        let baseTicks = await keeper.currentState().ticks
         if afterFirstTick { await keeper.stepTickOnce() }
         let turns = try #require(keeper.liveTurns, "the keeper runs on its core")
         switch site {
@@ -145,19 +149,23 @@ struct TickLandFailureBeforeFirstTickTests {
         // Before the first tick no handler ran in frame 0, so the failure ended its inputs; after
         // it, the frame is the committed tick, whose handler ran.
         #expect(failure.position.endsInputs == (afterFirstTick ? nil : true))
-        #expect(await keeper.currentState().ticks == (afterFirstTick ? 1 : 0))
-        try await Self.expectReplayMatches(keeper, definition: site == .syncHandler ? foldReportLandSyncReentering() : foldReportLandEmitting())
+        #expect(await keeper.currentState().ticks == baseTicks + (afterFirstTick ? 1 : 0))
+        try await Self.expectReplayMatches(keeper, definition: site == .syncHandler ? foldReportLandSyncReentering() : foldReportLandEmitting(),
+                                           frame: afterFirstTick ? Int64(baseTicks) : 0)
     }
 
-    /// Controls: a failure inside the first tick turn keeps the flag its site passes. The fold
-    /// report sits before the inputs (ended); the joins read after the tick's commit (the handler
-    /// ran).
-    @Test("a failure inside the first tick turn replays as it ran", arguments: [
+    /// Controls: a failure inside a tick turn keeps the flag its site passes. The fold report sits
+    /// before the inputs (ended), on a land with no member, so this tick is its first; the joins
+    /// read after the tick's commit (the handler ran), and need a member, whose join stepped the
+    /// land's first tick (#954 5c): the counts are relative to it.
+    @Test("a failure inside a tick turn replays as it ran", arguments: [
         FoldRecordingTransport.Reentry.foldNote, .joinsRead,
     ])
     func failureInsideTheFirstTickReplays(_ reentry: FoldRecordingTransport.Reentry) async throws {
         let transport = FoldRecordingTransport(records: true)
-        let keeper = try await InTurnSyncFoldReportTests().makeKeeper(transport, definition: foldReportLandEmitting(), recording: true)
+        let keeper = try await InTurnSyncFoldReportTests().makeKeeper(transport, definition: foldReportLandEmitting(), recording: true,
+                                                                      joinsPlayer: reentry != .foldNote)
+        let baseTicks = await keeper.currentState().ticks
         transport.arm(reentry, keeper: keeper, joinsWait: reentry != .foldNote)
         if reentry == .foldNote {
             let deadline = ContinuousClock.now + .seconds(1)
@@ -169,8 +177,8 @@ struct TickLandFailureBeforeFirstTickTests {
         let failure = try #require(keeper.failure)
         #expect(failure.kind == .keeperReentry)
         #expect(failure.position.endsInputs == (reentry == .foldNote ? true : nil))
-        #expect(await keeper.currentState().ticks == (reentry == .foldNote ? 0 : 1))
-        try await Self.expectReplayMatches(keeper)
+        #expect(await keeper.currentState().ticks == baseTicks + (reentry == .foldNote ? 0 : 1))
+        try await Self.expectReplayMatches(keeper, frame: Int64(baseTicks))
     }
 
     /// Saves the keeper's record, shuts it down, and replays the record: no server-event

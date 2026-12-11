@@ -7,6 +7,7 @@
 
 import Foundation
 import Testing
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 @testable import SwiftStateTreeTransport
 
@@ -158,6 +159,7 @@ private func makeNestedJSONLeafLand(depth: Int) -> LandDefinition<UntypedPayload
     Land("json-depth-event", using: UntypedPayloadState.self) {
         Lifetime {
             Tick(every: .seconds(3600)) { state, ctx in
+                if isJoinTick(ctx) { return }
                 state.round += 1
                 ctx.emitEvent(NestedJSONLeafEvent(leaf: NestedJSONObjectsLeaf(depth: depth)), to: .all)
                 ctx.requestSyncNow()

@@ -56,7 +56,9 @@ public enum DeterminismCheck {
     ///     stays in each.
     ///   - script: The inputs, in order; `.ticks(n)` steps every run `n` ticks.
     ///   - ticks: The sum of the script's `.ticks` steps, stated again so a script edit that
-    ///     drops a `.ticks` step fails (`scriptTickMismatch`) instead of checking less.
+    ///     drops a `.ticks` step fails (`scriptTickMismatch`) instead of checking less. A join
+    ///     takes its own tick (a tick land's join commits at a tick, #954), which the check
+    ///     steps and compares but doesn't count here.
     ///   - sessions: How many times A, B and C run; at least 1.
     ///   - trace: A file of the per-tick hashes. Missing or written for another script, it fails
     ///     unless `SST_DETERMINISM_TRACE_UPDATE` is truthy, which writes it instead of comparing.
@@ -253,35 +255,86 @@ public enum DeterminismCheck {
         var tick: Int64 = 0
         var inputs: [String] = []
         var outcomeIndex = 0
+        // One tick on every keeper, compared and recorded like every tick of the script.
+        func stepTick() async throws {
+            var snapshots: [Observed] = []
+            for (index, keeper) in keepers.enumerated() {
+                await keeper.stepTickOnce()
+                snapshots.append(try await observe(keeper, run: labels[index]))
+            }
+            let reference = expected.map { $0.snapshots[Int(tick)] } ?? snapshots[0]
+            for other in (expected == nil ? snapshots.dropFirst() : snapshots[...])
+            where other.encoded != reference.encoded {
+                throw DeterminismFailure.diverged(
+                    tick: tick, between: between, inputs: inputs,
+                    fields: differingFields(reference.snapshot, other.snapshot), outcome: nil,
+                    hashes: (hash(reference), hash(other))
+                )
+            }
+            record.snapshots.append(snapshots[0])
+            record.tickInputs.append(inputs)
+            inputs = []
+            tick += 1
+        }
         for step in script {
             if case let .ticks(n) = step.kind {
-                for _ in 0..<n {
-                    var snapshots: [Observed] = []
-                    for (index, keeper) in keepers.enumerated() {
-                        await keeper.stepTickOnce()
-                        snapshots.append(try await observe(keeper, run: labels[index]))
-                    }
-                    let reference = expected.map { $0.snapshots[Int(tick)] } ?? snapshots[0]
-                    for other in (expected == nil ? snapshots.dropFirst() : snapshots[...])
-                    where other.encoded != reference.encoded {
-                        throw DeterminismFailure.diverged(
-                            tick: tick, between: between, inputs: inputs,
-                            fields: differingFields(reference.snapshot, other.snapshot), outcome: nil,
-                            hashes: (hash(reference), hash(other))
-                        )
-                    }
-                    record.snapshots.append(snapshots[0])
-                    record.tickInputs.append(inputs)
-                    inputs = []
-                    tick += 1
-                }
+                for _ in 0..<n { try await stepTick() }
                 continue
             }
 
-            inputs.append(step.description)
             var outcomes: [Outcome] = []
-            for keeper in keepers {
-                outcomes.append(await apply(step, to: keeper))
+            var outcomeTick = tick
+            var outcomeInputs: [String] = []
+            if case .join = step.kind, keepers[0].testPort.joinWaitsForTick {
+                // On the join flow (#954 5c) a tick land's join commits at the land's next tick:
+                // the join takes its own tick, stepped here on every keeper and recorded like any
+                // other. The script's `ticks:` counts only its `.ticks` steps.
+                inputs.append("\(step.description) (its tick)")
+                var joins: [Task<Outcome, Never>] = []
+                var finished: [Int] = []
+                var arrived: [Int] = []
+                var waiting = false
+                for (index, keeper) in keepers.enumerated() {
+                    let before = await keeper.testPort.standing()
+                    finished.append(before.joinsFinished)
+                    arrived.append(before.joinsArrived + 1)
+                    let join = Task { await apply(step, to: keeper) }
+                    joins.append(join)
+                    // The join waits for the tick once its resolved input turn is pending; one
+                    // refused at intake ends without one, and takes no tick.
+                    switch await joinWaitsForItsTick(keeper, join) {
+                    case true?: waiting = true
+                    case false?: break
+                    case nil:
+                        // Cancelled, not awaited, as for an unanswered join below.
+                        for join in joins { join.cancel() }
+                        throw DeterminismFailure.landFailed(run: labels[index], reason: "the join of \(step.description) neither ended nor waited for its tick")
+                    }
+                }
+                outcomeTick = tick
+                outcomeInputs = inputs
+                if waiting { try await stepTick() }
+                // The answer can come in a step after the tick's (the admission's drain): the
+                // keeper settles, then the count says whether the tick answered the join.
+                for (index, keeper) in keepers.enumerated() {
+                    let settled = await keeper.testPort.settle(joinsBegun: arrived[index], within: joinArrivalBound)
+                    guard settled == .settled || settled == .ended,
+                          await keeper.testPort.standing().joinsFinished > finished[index] else {
+                        // Cancelled, not awaited: a cancelled join ends at its input turn, which
+                        // on a tick land waits for a tick nobody steps now, so an await would turn
+                        // this failure into a hang. The tasks end with their keepers.
+                        for join in joins { join.cancel() }
+                        throw DeterminismFailure.joinUnanswered(run: labels[index], step: step.description)
+                    }
+                }
+                for join in joins { outcomes.append(await join.value) }
+            } else {
+                inputs.append(step.description)
+                for keeper in keepers {
+                    outcomes.append(await apply(step, to: keeper))
+                }
+                outcomeTick = tick
+                outcomeInputs = inputs
             }
             if case .action = step.kind {
                 // An action with resolvers is a job that delivers its action when its resolvers
@@ -296,15 +349,32 @@ public enum DeterminismCheck {
             let reference = expected.map { $0.outcomes[outcomeIndex].outcome } ?? outcomes[0]
             for other in (expected == nil ? outcomes.dropFirst() : outcomes[...]) where other.detail != reference.detail {
                 throw DeterminismFailure.diverged(
-                    tick: tick, between: between, inputs: inputs, fields: [],
+                    tick: outcomeTick, between: between, inputs: outcomeInputs, fields: [],
                     outcome: "\(reference.detail) vs \(other.detail)",
                     hashes: (hashString(reference.detail), hashString(other.detail))
                 )
             }
-            record.outcomes.append((tick: tick, inputs: inputs, outcome: outcomes[0]))
+            record.outcomes.append((tick: outcomeTick, inputs: outcomeInputs, outcome: outcomes[0]))
             outcomeIndex += 1
         }
     }
+
+    /// Whether `join` waits for the keeper's next tick (true), ended without one (false), or did
+    /// neither within `joinArrivalBound` (nil).
+    private static func joinWaitsForItsTick<State: StateNodeProtocol>(_ keeper: LandKeeper<State>, _ join: Task<Outcome, Never>) async -> Bool? {
+        let (events, continuation) = AsyncStream<Bool?>.makeStream()
+        let awaiting = Task {
+            continuation.yield(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: joinArrivalBound) ? true : nil)
+        }
+        let ended = Task { _ = await join.value; continuation.yield(false) }
+        defer { awaiting.cancel(); ended.cancel() }
+        for await event in events { return event }
+        return nil
+    }
+
+    /// A hang guard for a join reaching a keeper; the join's answer has no time limit: it comes
+    /// at the join's tick or the check fails (`joinUnanswered`).
+    private static let joinArrivalBound: Duration = .seconds(60)
 
     /// Applies one input and describes its outcome at intake: accepted, an action job started,
     /// a server input's outcome, or the error any input threw. A tick land acknowledges an
@@ -434,8 +504,9 @@ public enum DeterminismCheck {
 
     /// The trace file's contents.
     struct Trace: Codable, Equatable {
-        /// 2: outcomes hash their kind only, states their canonical encoding.
-        var format: Int = 2
+        /// 2: outcomes hash their kind only, states their canonical encoding. 3: on a tick land
+        /// each join takes its own tick (#954 5c), so a trace's ticks include the joins' ticks.
+        var format: Int = 3
         /// The script's and the land schema's hash: a trace is valid only for both.
         var fingerprint: String
         /// The state hash after each tick.

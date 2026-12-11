@@ -825,9 +825,10 @@ public struct SyncEngine: Sendable {
 
         // Check if we have cached broadcast snapshot
         guard var cachedSnapshot = cached else {
-            // First time: seed cache with the provided snapshot
-            // If mode is dirtyTracking, we still need full snapshot for cache
-            // But since we're using pre-extracted snapshot, we use what we have
+            // First time: seed the cache with the provided snapshot, which must hold every
+            // broadcast field: a seed missing a field would make the next diff send it as new.
+            // The adapter extracts every field for a plan that seeds (`planSyncPhase`, #954 5c),
+            // as the replay verifier does.
             staged.broadcast = currentBroadcast
             return []
         }
