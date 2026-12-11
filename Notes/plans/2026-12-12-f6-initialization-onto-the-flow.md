@@ -1,6 +1,6 @@
 # F6: the keeper's initialization onto a flow (#1335 §5)
 
-Status: rev 0, plan only. Umbrella: #1335 §5. Its items:
+Status: rev 0.1, plan only. Rev 0 GO assuming (A) (Review 6304774545); rev 0.1 folds in its two shoulds and a nit. Umbrella: #1335 §5. Its items:
 - F6a, F6b, F6c;
 - checked at F6: #744 and #999;
 - #762 (the loops on core timers);
@@ -53,7 +53,9 @@ Options:
   4. loops (request: the owner's `.startLoops` and its `.initializeDone`);
   5. end (act): the initialization waits answered.
 
-  A failure ends it with `onFailure`, which stages F5's drain flow with a new start, `.initializationFailed`. A drain ends it with `onDrain` at its next seam, so `abandonedByDrain` goes. `InitializationPhase` keeps `notStarted` and `replaying` (#612), and the rest go.
+  The commit point is link 2's apply, as today (`initializeApply` → `.recording`/`.finishing`, LandKeeper.swift ~:7085-7089), where `initializationApplied` turns true. §3.1 says what happens after it.
+
+  A refused or failed initialization ends the flow with its exit. The host then begins F5's drain flow, using F5's pattern (§3). A drain before the commit ends the flow with `onDrain`, so `abandonedByDrain` goes. `InitializationPhase` keeps `notStarted` and `replaying` (#612), and the rest go.
 - **(B) Keep the drive, and narrow #1335's end state** to "no await-then-mutate". The smallest change, but #946/#955's class stays hand-written, and the keeper keeps two mechanisms.
 - **(C) Only the resolvers and the apply as a flow.** The record and the loops stay host steps. That leaves two half-mechanisms in one path, so it's rejected.
 
@@ -63,11 +65,36 @@ This premise is a **maintainer item**: whether F6 is worth it at all, (A) agains
 
 ## 3. Design (A)
 
-- **The flow**: `initialize`, a trigger flow with no caller, begun from `.initialize`, `.unsuperseded()`, `.uncancellable()`. Begin-only drain: a drain before link 2's result ends it with `onDrain` (today's `abandonedByDrain`).
+- **The flow**: `initialize`, a trigger flow with no caller, begun from `.initialize`, `.unsuperseded()`, `.uncancellable()`. It declares no drain form, so the engine's defaults apply:
+  - a trigger begun on a draining land is refused at its begin with `onDrain`. That is #955's "a drain that came first".
+  - every later seam checks the drain, so a drain during the resolvers ends the flow at link 2's result (#946).
+  - Both replace `abandonedByDrain`.
+- **A failed initialization begins F5's teardown in the host's own step.** An exit body runs inside the flow's entry and can't call `flowBeginTeardown`, which is an entry. On a failed land the exit body doesn't run at all. So:
+  - after the initialization's entry, the host sees the instance ended without its end link;
+  - it sets the named host field `teardownOwed(.initializationFailed)`, which gets a census row;
+  - a follow-up input of its own begins the teardown with that start;
+  - F5's drain flow skips the destroy handlers for that start, as `stateIsSetUp` does today (LandKeeper.swift ~:6733).
 - **Arrivals**: unchanged. They are host waits on `.initialized`. The flow's end answers them, and so does F5's teardown on a failed or drained land (`answerEndedPlainWait`).
 - **Stop during the initialization**: unchanged. It parks on `.stopAfterInitialization`, and the flow's end releases it.
-- **A land failure during the initialization**: the fail-stop settles the flow at its next event, and F5's teardown runs. A failed land skips the destroy handlers on an initialization that never applied (`stateIsSetUp`, LandKeeper.swift ~:6733), as today.
+- **A land failure during the initialization**: the fail-stop settles the flow at its next event. The teardown is F5's failure start (`startFailureTeardownIfNeeded`), not the initialization's, so this flow begins nothing. A failed land skips the destroy handlers on an initialization that never applied (`stateIsSetUp`, LandKeeper.swift ~:6733), as today.
 - **The record**: the initialize record and tick 0's lifecycle item are unchanged. The record request carries the same submission.
+
+### 3.1 After the commit point (mac-mini-3's trace at a8727e7a)
+
+Only two windows come after the apply: `.recording` and `.startingLoops` (`.finishing` has no await). Today:
+- A stop parks on `.stopAfterInitialization` until the initialization is done.
+- No empty-room timer is armed yet.
+- So a drain in those windows comes only from a land failure.
+
+Under (A), on a failed land:
+- **Link 3, the record.** Its request was filed in the apply's committed step, so its worker still runs and the recorder takes the record, as today (the effect awaits `taken()`, and `failLand`'s terminal entry comes after it). The record isn't cut, and replay sees OnInitialize applied together with its record. The result's step then settles the flow: no loops start, and the instance waits for the land's end.
+- **Link 4, the loops.** Loops the owner already started are ended by the failure's flush (`cancelLoops()`, LiveLandTurns.swift ~:757), as today. The loops' result settles the flow.
+- **A named change: the initialization's waiters.** Today a failure in `.recording` still ends in phase `.done`, so the waiters get success, and their calls then get `landClosed`. Under (A) the flow never reaches link 5, so F5's teardown answers the waiters with the land's end. The caller's outcome is the same refusal, but it arrives one step earlier. A row pins it.
+
+Rows:
+- the existing pins, InitAndDrainSegmentTests T2 (:360, held at the record) and T2b (:387, failure while held at the record: the teardown finishes, the destroy handlers run, no tick loop), on both paths;
+- **new, before F6a** (a pre-row on today's drive, since no test holds this window today): a land failure while the loops start ends the loops already started, and the land tears down;
+- the waiters' answer after a failure in the record window (the named change).
 - **The selector**: `declareInitializationFlow()`, as F1's and F5a's were, read by the core differential and the NIO harness.
 - **#1219**: `KeeperKey.initialization` is still unused once the flow keys its instance with `flowKey`, so F6c deletes it. `.entry` and `.syncBinding` are left to #1219's own step.
 
@@ -98,5 +125,10 @@ This premise is a **maintainer item**: whether F6 is worth it at all, (A) agains
 - a failed initialization begins F5's drain flow with `.initializationFailed`, which skips the destroy handlers.
 
 ## Probes
+
+Rev 0.1 fold-in:
+Probes: none — wording and design from read code (mac-mini-3's post-apply trace at a8727e7a; the record request filed in a committed step keeps running, as F5's P1b shows: a settled step drops only its own staging). The pre-row and the waiters' row are F6a's red-first cases.
+
+Rev 0:
 
 Probes: none — the engine behaviors this plan relies on are F5's probes: P1a (a begin-only flow exits at a request seam during a drain) and P1b (a flow on a failed land settles at its next event). Both are in `Notes/plans/probes/2026-12-12-f5-drain-onto-the-flow/P1-teardown-seams.swift`, with its `.out`. The call sites in §1 are read at origin/main, with mac-mini-3's trace at 2361ec60. The keeper rows are F6a's red-first cases.
