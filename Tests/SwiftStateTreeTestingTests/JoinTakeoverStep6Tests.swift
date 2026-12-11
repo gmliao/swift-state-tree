@@ -171,6 +171,29 @@ func takeoverLand(tick: Bool, unverifiedTakeover: Bool = false, destroyAfter: Du
     }
 }
 
+/// The takeover land whose CanJoin refuses the client "deny" (q954deny on #954).
+func takeoverLandRefusingInCanJoin(tick: Bool) -> LandDefinition<TakeoverState> {
+    Land("takeover-step6-canjoin-refuses", using: TakeoverState.self) {
+        Rules {
+            CanJoin { _, session, ctx in
+                if ctx.clientID.rawValue == "deny" { throw JoinError.custom("denied") }
+                return .allow
+            }
+            OnJoin { state, ctx in
+                state.joined.append("\(ctx.clientID.rawValue)@\(ctx.tickId ?? -1)")
+            }
+            OnLeave { state, ctx in
+                state.left.append("\(ctx.clientID.rawValue)@\(ctx.tickId ?? -1)")
+            }
+        }
+        if tick {
+            Lifetime {
+                Tick(every: .seconds(3600)) { _, _ in }
+            }
+        }
+    }
+}
+
 /// A leave's resolver that waits on its land's leave gate.
 struct TakeoverHeldSaveResolver: ContextResolver {
     typealias Output = RigValue
@@ -262,6 +285,30 @@ struct JoinTakeoverStep6Tests {
         try await land.advance(until: "p1's OnJoin as b", within: .ticks(2)) { $0.joined.count == 2 }
         #expect(try await land.state.left.count == 1)
         #expect(await land.keeper.playerCount() == 1)
+        try await land.finish()
+    }
+
+    /// The maintainer's decision q954deny (#954): a takeover retires the old session before the
+    /// new one's CanJoin, which then reads the state after the old OnLeave (#1097 step 6). A
+    /// refusal there leaves the player with no session; a land that must keep the running
+    /// session refuses the second device before the join reaches it.
+    @Test("a verified takeover that CanJoin refuses leaves the player with no session, after the old OnLeave", .enabled(if: KeeperJoinPath.current == .flow, "the drive path runs CanJoin before the kick, and its refusal keeps the old session; F2 deletes it"), arguments: [false, true])
+    func takeoverRefusedInCanJoinLeavesNoSession(tick: Bool) async throws {
+        let land = try await KeeperTestHarness(
+            takeoverLandRefusingInCanJoin(tick: tick), initialState: TakeoverState(),
+            landID: "takeover-canjoin-refuses:\(tick ? "tick" : "tickless"):\(UUID().uuidString)")
+        try await land.join("p1", client: "a", verified: true)
+        try await land.advance(until: "p1's OnJoin as a", within: .ticks(2)) { $0.joined.count == 1 }
+        do {
+            try await land.join("p1", client: "deny", verified: true)
+            Issue.record("CanJoin's refusal didn't refuse the takeover")
+        } catch let refusal as JoinError {
+            #expect("\(refusal)".contains("denied"), "refused with \(refusal)")
+        }
+        if tick { try await land.advance(ticks: 1) }
+        #expect(try await land.state.left.map { String($0.prefix(1)) } == ["a"], "the old session's OnLeave didn't run")
+        #expect(try await land.state.joined.map { String($0.prefix(1)) } == ["a"])
+        #expect(await land.keeper.playerCount() == 0, "the player kept a session")
         try await land.finish()
     }
 

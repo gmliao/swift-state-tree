@@ -57,6 +57,8 @@ A takeover runs in a fixed order:
 3. The new session's join goes on: its `OnJoin` resolvers start only after step 2's write, so they read what `OnLeave` saved.
 4. The new session's `OnJoin` runs.
 
+The new session's `CanJoin` runs after steps 1 and 2. When it refuses, the player is left with no session, and the old session's `OnLeave` has already run. To stop a second device from taking over a running session, refuse it before the join reaches the land (in authentication or in the router), not in `CanJoin`.
+
 On a land with a `Tick`, step 2's write and step 4's write happen in different ticks. A sync that runs between the two shows the other players a leave and then a join. Example: on a scoreboard that lists the players in the land, the player's row disappears in one update and comes back in a later one. Limit: the two updates are not promised to arrive apart. When `Sync(every:)` is slower than the tick, or a slow client's frames are merged, a player sees one update with the net change.
 
 The same order holds without a takeover. A player who leaves and joins again before that leave's `OnLeave` has applied (a reconnect within one tick) waits for it: the `OnLeave` applies in one tick and the new `OnJoin` in the next. The other players see a leave and then a join here too.
