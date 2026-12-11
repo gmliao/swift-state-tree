@@ -270,8 +270,9 @@ struct RejoinHoldsPlaceTests {
         let (keeper, box) = try await makeFullKeeper(logger: Logger(label: "rejoin-hold") { _ in ResolverReplayLogHandler(records: logs) })
         defer { box.gate.open() }
         box.failsAfterGate = true
-        let first = Task { () -> Bool in
-            do { _ = try await join(keeper, "p1", client: "p1-b"); return false } catch { return true }
+        // The first login's error, or nil when it was admitted.
+        let first = Task { () -> (any Error)? in
+            do { _ = try await join(keeper, "p1", client: "p1-b"); return nil } catch { return error }
         }
         #expect(await box.gate.waitForArrivals(1))
         let second = Task { try await join(keeper, "p1", client: "p1-c") }
@@ -282,17 +283,24 @@ struct RejoinHoldsPlaceTests {
         #expect(try await joinWhileKickHeld(keeper, "p3", client: "p3-a") == .roomIsFull, "p1's place was given away during the kick")
         if keeper.testPort.joinWaitsForTick {
             // On the join flow the kick's leave applies though its OnLeave resolvers fail (#1326),
-            // so the first login is admitted, and the second kicks it and is admitted (Review on
-            // F1); p1 keeps one place throughout.
+            // so the kick's failure doesn't fail the first login; the second arrived after it, so
+            // the first is fenced out when its kick returns (#940, as in `newerLoginWaitsForTheKick`)
+            // and the second is admitted. p1 keeps one place throughout.
             let ended = EndedCount()
-            let firstDone = Task { let failed = await first.value; ended.note(); return failed }
+            let firstDone = Task { () -> (superseded: Bool, seen: String) in
+                defer { ended.note() }
+                let error = await first.value
+                if case .superseded? = error as? JoinError { return (true, "superseded") }
+                return (false, error.map { "\($0)" } ?? "admitted")
+            }
             let secondDone = Task { () throws -> Outcome in
                 defer { ended.note() }
                 return try await second.value
             }
             box.gate.open()
             #expect(await stepTicks(keeper) { ended.value == 2 }, "both logins weren't answered within the ticks")
-            #expect(await !firstDone.value, "the first login failed: its kick's leave applied")
+            let firstOutcome = await firstDone.value
+            #expect(firstOutcome.superseded, "the first login: \(firstOutcome.seen), not superseded")
             #expect(try await secondDone.value == .admitted)
             #expect(onLeaveDropped(logs, "p1"), "the first kick's OnLeave wasn't dropped: \(logs.all.map(\.message))")
             #expect(await keeper.playerCount() == 2)
@@ -304,7 +312,7 @@ struct RejoinHoldsPlaceTests {
         // The first fails when the kick returns; the second goes on once the kick's leave applied
         // and commits at a tick (#1097 step 6, #954 5c).
         try await stepper.step(untilAnswered: 2)
-        #expect(await first.value, "the first login's join failed")
+        #expect(await first.value != nil, "the first login's join failed")
         #expect(try await second.value == .admitted)
         #expect(await keeper.playerCount() == 2)
         #expect(try await joinSteppingTicksOnTickLand(keeper) { try await join(keeper, "p3", client: "p3-b") } == .roomIsFull)
