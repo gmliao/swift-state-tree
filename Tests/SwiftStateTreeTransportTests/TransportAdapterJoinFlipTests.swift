@@ -265,6 +265,19 @@ private func registrationSignal(_ fixture: Fixture) async -> TestGate {
 
 private typealias JoinTask = Task<TransportAdapter.JoinResult, any Error>
 
+/// On the join flow a tick land's join commits at a tick and its own registration requests the
+/// sync turn that flips it (#954 5c), so a test that keeps the flip for a later point holds
+/// flips until then (`releaseFlips`). The drive path flips at the next tick's sync phase.
+private func holdFlipsOnJoinFlow(_ fixture: Fixture) async -> Bool {
+    let flow = fixture.keeper.testPort.joinWaitsForTick
+    if flow { await fixture.adapter.setJoinFlipHeldForTesting(true) }
+    return flow
+}
+
+private func releaseFlips(_ fixture: Fixture, _ held: Bool) async {
+    if held { await fixture.adapter.setJoinFlipHeldForTesting(false) }
+}
+
 /// Start a join that may be held across multiple steps. Its owner bounds the completion wait
 /// after releasing the holds or driving the turn that should complete it.
 private func startJoin(_ fixture: Fixture, session: SessionID, player: PlayerID) -> JoinTask {
@@ -403,7 +416,10 @@ struct TransportAdapterJoinFlipTests {
         try await stepTick(fixture)
         #expect(await fixture.keeper.currentState().joins == 2)
         #expect(!(await fixture.adapter.isJoiningInTurn(s1)), "flipped by the tick turn itself")
-        #expect(await fixture.keeper.joinSyncTicks == joinTicksBefore + 1, "counted as a join sync tick")
+        // On the join flow the consuming tick commits the join, and the registration after that
+        // turn requests the sync-only turn that flips it: not a join sync tick (#954 5c).
+        let joinSyncTick = fixture.keeper.testPort.joinWaitsForTick ? 0 : 1
+        #expect(await fixture.keeper.joinSyncTicks == joinTicksBefore + joinSyncTick, "counted as a join sync tick on the drive path")
         _ = try await joinCompletion(second, "the second join never finished").get()
         try await waitForOutboundIdle(fixture)
         #expect(await fixture.sent.kinds(for: s1) == ["joinResponse", "firstSync"])
@@ -421,12 +437,14 @@ struct TransportAdapterJoinFlipTests {
     func joinTimesOut() async throws {
         let fixture = try await makeFixture(tick: true)
         await fixture.adapter.setJoinFlipLimitsForTesting(timeout: .milliseconds(50), budget: nil)
+        let held = await holdFlipsOnJoinFlow(fixture)
         let s1 = SessionID("s1")
         let join = startJoin(fixture, session: s1, player: PlayerID("p1"))
         defer { join.cancel() }
         let result = try await joinCompletion(join)
         #expect(throws: JoinFlipError.timeout) { try result.get() }
         // It never flips later.
+        await releaseFlips(fixture, held)
         try await stepTick(fixture)
         try await loopSync(fixture)
         try await waitForOutboundIdle(fixture)
@@ -438,6 +456,8 @@ struct TransportAdapterJoinFlipTests {
         let fixture = try await makeFixture(tick: true)
         let registered = await registrationSignal(fixture)
         await fixture.adapter.setJoinFlipLimitsForTesting(timeout: nil, budget: 2)
+        let held = await holdFlipsOnJoinFlow(fixture)
+        await fixture.adapter.captureJoinCommitsForTesting()
         let sessions = (1...5).map { SessionID("s\($0)") }
         var joins: [JoinTask] = []
         defer { joins.forEach { $0.cancel() } }
@@ -449,6 +469,7 @@ struct TransportAdapterJoinFlipTests {
         // leftovers wait for the periodic syncs (stepped here).
         var flippedPerCommit: [Int] = []
         let beforeTick = await fixture.adapter.inTurnJoinFlips
+        await releaseFlips(fixture, held)
         try await stepTick(fixture)
         flippedPerCommit.append(await fixture.adapter.inTurnJoinFlips - beforeTick)
         for _ in 0..<2 {
@@ -459,7 +480,15 @@ struct TransportAdapterJoinFlipTests {
             try await loopSync(fixture)
             flippedPerCommit.append(await fixture.adapter.inTurnJoinFlips - before)
         }
-        #expect(flippedPerCommit == [2, 2, 1], "flipped per commit: \(flippedPerCommit)")
+        if held {
+            // The join flow flips the tick's leftovers in follow-up sync-only turns, as a
+            // tickless land does (#954 5c), so the stepped windows don't line up with commits:
+            // the budget is read per commit.
+            let perCommit = await fixture.adapter.flipsPerCommitForTesting
+            #expect(perCommit == [2, 2, 1], "flipped per commit: \(perCommit)")
+        } else {
+            #expect(flippedPerCommit == [2, 2, 1], "flipped per commit: \(flippedPerCommit)")
+        }
         for (session, join) in zip(sessions, joins) {
             _ = try await joinCompletion(join, "session \(session.rawValue)'s join never finished").get()
         }
@@ -487,13 +516,16 @@ struct TransportAdapterJoinFlipTests {
         let pressured = BackPressureSwitch()
         pressured.set(true)
         await fixture.adapter.setWriterBackPressureOverrideForTesting { pressured.isOn }
+        // Read before the join: on the join flow the joiner's own sync request, made at its
+        // registration after the commit's tick, is the deferred join sync (#954 5c).
+        let deferredBefore = await fixture.keeper.inTurnDeferredTurns
         let second = startJoin(fixture, session: s1, player: PlayerID("p1"))
         defer { second.cancel() }
         try await requireArrival(registered, "s1 never registered", count: 2)
-        let deferredBefore = await fixture.keeper.inTurnDeferredTurns
         // The tick's join sync is deferred: counted once, and the join waits.
         try await stepTick(fixture)
-        #expect(await fixture.keeper.inTurnDeferredTurns == deferredBefore + 1)
+        let deferredAfterTick = await fixture.keeper.inTurnDeferredTurns
+        #expect(deferredAfterTick == deferredBefore + 1, "deferred \(deferredBefore) → \(deferredAfterTick)")
         #expect(await fixture.keeper.joinSyncWaitsForCommit)
         #expect(await fixture.adapter.isJoiningInTurn(s1))
         // Neither later ticks nor another join's registration run a join sync again (each
@@ -582,6 +614,7 @@ struct TransportAdapterJoinFlipTests {
         let fixture = try await makeFixture(tick: true)
         let registered = await registrationSignal(fixture)
         let s1 = SessionID("s1")
+        _ = await holdFlipsOnJoinFlow(fixture)
         let join = startJoin(fixture, session: s1, player: PlayerID("p1"))
         defer { join.cancel() }
         try await requireArrival(registered, "s1 never registered")
@@ -611,11 +644,13 @@ struct TransportAdapterJoinFlipTests {
         let fixture = try await makeFixture(tick: true)
         let registered = await registrationSignal(fixture)
         let s1 = SessionID("s1")
+        let held = await holdFlipsOnJoinFlow(fixture)
         let join = startJoin(fixture, session: s1, player: PlayerID("p1"))
         defer { join.cancel() }
         try await requireArrival(registered, "s1 never registered")
         // The tick's sync phase (run for the ready join) throws: the first throw ends the land.
         await fixture.adapter.setSyncPlanFaultForTesting { throw SyncPlanFault() }
+        await releaseFlips(fixture, held)
         try await stepTick(fixture)
         #expect(fixture.keeper.failure?.kind == .syncPlan)
         #expect(fixture.keeper.destructionCause == .failed)

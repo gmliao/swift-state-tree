@@ -363,6 +363,54 @@ struct KeeperTestHarnessTests {
         try await land.finish()
     }
 
+    /// #954 5c (Review on MF2(c)): on the join flow a cancel during the takeover gate's wait
+    /// answers the join at once, while the kick's leave goes on. A new login for the same player
+    /// then must wait for that leave: its intake sees the leave in flight, and its OnJoin runs
+    /// after the old OnLeave, reading what that OnLeave saved. The save is held on the store's
+    /// gate (a real await in the resolver), never by timing.
+    @Test("a cancelled takeover's leave goes on; a new login waits for it and its OnJoin follows the old OnLeave", .enabled(if: KeeperJoinPath.current == .flow, "the join flow answers the cancel before the kick's leave ends"), arguments: [false, true])
+    func rejoinAfterACancelledTakeoverFollowsTheOldLeave(tick: Bool) async throws {
+        let (land, store, _) = try await rig(tick: tick)
+        let save = TestGate()
+        store.gate = save
+        defer { save.open() }
+        let keeper = land.keeper
+        let arrived = await land.port.standing().joinsArrived
+        let finishedBefore = await land.port.standing().joinsFinished
+        // The takeover: "b" kicks "a", whose OnLeave save waits on the store's gate.
+        let takeover = Task {
+            try await keeper.join(session: PlayerSession(playerID: "p1", isVerified: true), clientID: ClientID("b"), sessionID: SessionID("b"), services: LandServices())
+        }
+        #expect(await save.waitForArrivals(1), "the kick's save never started")
+        // The parked save is a run the settle may treat as at rest.
+        await land.port.noteHeldRuns(1)
+        takeover.cancel()
+        let cancelled = await raceDeadline(testHangBound) { try await takeover.value }
+        guard case .finished(.failure) = cancelled else {
+            Issue.record("the cancelled takeover wasn't answered with an error while the kick's save waited: \(cancelled)")
+            return
+        }
+        // At once, a new login for the same player, while the old OnLeave's save still waits.
+        // Through the keeper, as the takeover: the harness answers only the joins it began.
+        let stepper = await JoinTickStepper(keeper)
+        let rejoin = Task {
+            try await keeper.join(session: PlayerSession(playerID: "p1", isVerified: true), clientID: ClientID("c"), sessionID: SessionID("c"), services: LandServices())
+        }
+        #expect(await land.port.settle(joinsBegun: arrived + 2, within: testHangBound) == .settled)
+        #expect(await land.port.standing().joinsFinished == 1 + finishedBefore, "the new login didn't wait for the old leave")
+        #expect(!store.reads.contains { $0.hasPrefix("p1:c=") }, "the new login's OnJoin resolver ran before the old OnLeave: \(store.reads)")
+        #expect(!keeper.isDraining, "the room was destroyed with a leave in flight")
+
+        await land.port.noteHeldRuns(-1)
+        save.open()
+        // The old OnLeave applies (on a tick land at a tick), then the new login commits.
+        try await stepper.step(untilAnswered: 1)
+        _ = try await rejoin.value
+        #expect(await land.port.settle(joinsBegun: arrived + 2, within: testHangBound) == .settled)
+        #expect(await keeper.currentState().loaded == ["p1:a=none", "p1:c=saved-by-a"], "OnJoin(new) after OnLeave(old)")
+        #expect(!keeper.isDraining)
+    }
+
     @Test("a dropped harness lets its parked runs go")
     func droppedHarnessLetsRunsGo() async throws {
         // Tickless: once the run is let go, the kicking join needs no tick for the kick's leave to
