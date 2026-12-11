@@ -52,12 +52,36 @@ actor SettleActor: TurnActor {
     func release(owner: UInt64) { releaseOwner(owner) }
 }
 
+/// A `MailCountMachine` actor (a core with a mailbox): an untracked worker that returns nil
+/// is no mailbox entry and runs no segment, so its nil return is the only re-check there.
+actor MailSettleActor: TurnActor {
+    let core: TurnCore<MailCountMachine>
+    nonisolated let mailbox: TurnMailbox<String>?
+    nonisolated let fixture: Fixture
+
+    init(fixture: Fixture) {
+        self.fixture = fixture
+        let core = TurnCore(MailCountMachine(), queueLimit: 64, maxReleasesPerBatch: 16, clock: TestClock(fixture: fixture))
+        self.core = core
+        self.mailbox = core.mailbox
+        core.hooks.onQuiescenceRegistrationForTesting = { fixture.openCounted("registered") }
+        core.onDiagnostic = { event in fixture.observe(event) }
+    }
+
+    @concurrent nonisolated func perform(_ effect: CountEffect) async -> CountInput? { await countPerform(effect, fixture) }
+    func flush(_ outputs: consuming [String]) {}
+    func go(_ input: CountInput) async { await send(input) }
+    func settle(_ check: @escaping @Sendable (TurnSettleView<MailCountMachine>) -> String?) async -> String? { await waitForSettle(check) }
+}
+
 /// The check the rows share: settled once no untracked effect is in flight unparked.
 private let settledWhenUnparkedRunsAreDone: @Sendable (TurnSettleView<CountMachine>) -> String? = { view in
     view.untrackedEffects - view.parkedUntracked == 0 ? "settled" : nil
 }
 
-@Suite("A settle wait in the core, with workers parked by identity (#1154)", .timeLimit(.minutes(1)))
+// The time limit sits well above the shared hang bound (60 s), so a regression fails at the
+// named expectation first, not at the limit.
+@Suite("A settle wait in the core, with workers parked by identity (#1154)", .timeLimit(.minutes(3)))
 struct SettleWaitTests {
     @Test("a check that waits on the model is answered by a step that only changed the model")
     func answeredByAModelOnlyStep() async {
@@ -112,6 +136,21 @@ struct SettleWaitTests {
         await a.go(.endAll)
         #expect(await answer(of: ended) == .some("ended"), "the end's step didn't re-check the settle")
         #expect(await a.effects() == 1, "the worker was let go before the answer")
+    }
+
+    @Test("on a core with a mailbox, an untracked worker's nil return answers a registered settle")
+    func nilReturnOnAMailboxCoreAnswers() async {
+        let f = Fixture()
+        let a = MailSettleActor(fixture: f)
+        defer { f.open("release a") }
+        await a.go(.run("a", returns: false, chain: false))
+        guard await f.reach("entered a") else { return }
+        let settled = Task { await a.settle { view in view.untrackedEffects == 0 ? "settled" : nil } }
+        defer { settled.cancel() }
+        guard await f.reach("registered #1") else { return }
+        // The worker returns nil: no mailbox entry, no segment; only its nil return re-checks.
+        f.open("release a")
+        #expect(await answer(of: settled) == .some("settled"), "the nil return didn't re-check the settle")
     }
 
     @Test("an untracked run parked on the gate is credited; once released it counts until its worker returns")
