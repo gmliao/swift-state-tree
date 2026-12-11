@@ -129,7 +129,7 @@ Other groups seen in the model (a later list, not this plan): sync binding and f
 - F1: the full `swift test` on mini-1 at F1's head, with `.flow` as the default. The touched suites on the dev Mac. A run of the suites with `KEEPER_JOIN_PATH=drive`, to show that the old path still passes while it exists.
   - Rev 0.2, what F1 found: the drive run at 8d410acc failed with 94 issue lines, all flow-shaped (goldens recorded on the flow, tick counts and logs that count a join's own tick, and three fixtures F1 rewrote for the flow). Review accepted them ungated: CI runs the flow, and F2 deletes the drive path. So the drive path is not green after F1, and F2 doesn't need it to be.
 - F1, seam (a): a harness-built `.flow` land parks a join in its resolvers on `.canJoin`, releases it, and the join completes with one OnJoin. Red first with the wrap removed.
-- F2: the full `swift test` with the switch gone, and a grep showing no reference to `KeeperJoinPath`, `KEEPER_JOIN_PATH` or a `.drive` join path is left. The R0 rows run once each, not twice (`KeeperJoinFlowTests`' path-argument cases halve).
+- F2: the full `swift test` with the switch gone, and a grep showing no reference to `KeeperJoinPath`, `KEEPER_JOIN_PATH`, `forNewKeepers`, `joinPath` or a `.drive` join path is left. The R0 rows run once each, not twice (`KeeperJoinFlowTests`' path-argument cases halve).
 - F2, `AfterFinalizeRaceTests`' rewrite (if R): red first with the dropped-emit count removed. It is F2's one mutant; the rest is light track.
 
 ## 8. F2's decisions (rev 0.2), each with a recommendation
@@ -152,3 +152,5 @@ Each one opens after its base merges.
 Probes: none — the load-bearing claims are call sites and data flow read at 12b115e6 and quoted with their lines in §1 and §3. §5's reachability is an argument from the intake's supersede scope that Review checks in F2, and it names the case that would disprove it.
 
 Probes: none — rev 0.2 maps call sites and test references read at 97412445 and quotes their lines; §5's added evidence is F1's full flow run (quoted in #1314), and the one open behavior question, whether a flow segment runs a land handler after a shutdown began, decides between the two outcomes §4 already writes for `AfterFinalizeRaceTests`.
+
+Probes: none — rev 0.2's follow-up widens §7's F2 grep to `forNewKeepers` and `joinPath` (Review's early read); no claim changes.
