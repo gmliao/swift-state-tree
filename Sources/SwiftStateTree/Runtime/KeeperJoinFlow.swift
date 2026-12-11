@@ -518,6 +518,13 @@ extension KeeperModel {
     func joinIntake(_ behavior: KeeperBehavior, _ call: KeeperJoinFlowCall) -> FlowVerdict<KeeperJoinIntakePlan> {
         if refusesUnverifiedFlowJoin(behavior, call, of: call.requested) { return .refuse(JoinError.alreadyJoined) }
         if let leaving = leavesInFlight[call.requested] { return .accept(.awaitLeave(leaving)) }
+        // A second join of the session that already owns the player's live entry isn't a
+        // takeover: there is no other session to retire (the kick saves that other session's
+        // progress before this one loads). It is refused, as the router refuses a bound
+        // session's second join (`joinAlreadyJoined`), whatever CanJoin would say (#1188).
+        if let entry = players[call.requested], entry.lastSessionID == call.sessionID {
+            return .refuse(JoinError.alreadyJoined)
+        }
         if let entry = players[call.requested], let clientID = entry.clientID {
             return .accept(.takeOver(clientID: clientID, sessionID: entry.lastSessionID, generation: entry.generation))
         }
