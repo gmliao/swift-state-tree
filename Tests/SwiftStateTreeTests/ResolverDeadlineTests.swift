@@ -431,7 +431,11 @@ struct ResolverDeadlineTests {
     /// join runs to completion, and a caller's cancel doesn't reach OnJoin's resolvers. A
     /// resolver that only ends when cancelled therefore runs to its deadline, which rolls the
     /// entry back, as any resolver timeout does.
-    @Test("Cancelling the caller after the insert doesn't cancel its OnJoin resolver: the resolver's deadline ends it, and the entry rolls back")
+    /// Drive path only, until F2 deletes it: on the join flow (#954 5c) CanJoin's and OnJoin's
+    /// resolvers run as one merged run before the commit, so no entry exists while OnJoin's
+    /// resolver runs; the flow's side is in KeeperJoinFlowTests and JoinReplacedDuringResolveFlowTests.
+    @Test("Cancelling the caller after the insert doesn't cancel its OnJoin resolver: the resolver's deadline ends it, and the entry rolls back",
+          .enabled(if: KeeperJoinPath.current == .drive, "drive path only until F2: OnJoin's resolver runs after the insert only there (#954 5c)"))
     func callerCancellation() async throws {
         let keeper = makeKeeper()
         let metrics = ResolverDeadlineMetrics()
@@ -461,7 +465,11 @@ struct ResolverDeadlineTests {
 
     /// The same contract with a resolver held at its gate: the cancel neither ends the join nor
     /// abandons the resolver; the join completes once the resolver does.
-    @Test("Cancelling the caller of a held OnJoin resolver after the insert: the join completes when the resolver does, nothing abandoned or timed out")
+    /// Drive path only, until F2 deletes it: on the join flow (#954 5c) CanJoin's and OnJoin's
+    /// resolvers run as one merged run before the commit, so no entry exists while OnJoin's
+    /// resolver runs; the flow's side is in KeeperJoinFlowTests and JoinReplacedDuringResolveFlowTests.
+    @Test("Cancelling the caller of a held OnJoin resolver after the insert: the join completes when the resolver does, nothing abandoned or timed out",
+          .enabled(if: KeeperJoinPath.current == .drive, "drive path only until F2: OnJoin's resolver runs after the insert only there (#954 5c)"))
     func callerCancellationWithStuckResolver() async throws {
         let keeper = makeKeeper()
         let metrics = ResolverDeadlineMetrics()
@@ -609,7 +617,11 @@ struct ResolverDeadlineTests {
     /// Join A is held in its OnJoin resolver, after its insert, while join B replaces its entry;
     /// then A's resolver fails. The hold forces the order: a caller's cancel doesn't reach A's
     /// resolver on the core (plan section 15, divergence (e)), and a short deadline would race B.
-    @Test("A join that fails after a newer join of the player replaced its entry leaves the newer player alone")
+    /// Drive path only, until F2 deletes it: on the join flow (#954 5c) CanJoin's and OnJoin's
+    /// resolvers run as one merged run before the commit, so no entry exists while OnJoin's
+    /// resolver runs; the flow's side is in KeeperJoinFlowTests and JoinReplacedDuringResolveFlowTests.
+    @Test("A join that fails after a newer join of the player replaced its entry leaves the newer player alone",
+          .enabled(if: KeeperJoinPath.current == .drive, "drive path only until F2: OnJoin's resolver runs after the insert only there (#954 5c)"))
     func failureAfterReplacement() async throws {
         let keeper = makeKeeper()
         let metrics = ResolverDeadlineMetrics()
