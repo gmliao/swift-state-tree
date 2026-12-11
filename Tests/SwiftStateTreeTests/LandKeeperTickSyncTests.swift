@@ -7,6 +7,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 // MARK: - Test State with Broadcast and Per-Player Fields
 
@@ -93,8 +94,8 @@ func testTickUpdatesBroadcastFields() async throws {
     )
 
     // Join players
-    try await keeper.join(playerID: alice, clientID: ClientID("alice-client"), sessionID: SessionID("alice-session"))
-    try await keeper.join(playerID: bob, clientID: ClientID("bob-client"), sessionID: SessionID("bob-session"))
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: alice, clientID: ClientID("alice-client"), sessionID: SessionID("alice-session")) }
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: bob, clientID: ClientID("bob-client"), sessionID: SessionID("bob-session")) }
 
     for _ in 0..<3 { await keeper.stepTickOnce() }
 

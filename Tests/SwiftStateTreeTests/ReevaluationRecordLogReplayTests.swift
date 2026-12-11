@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 // Record format 3.0 (#245) on a live keeper: typed payloads through the strict MessagePack
 // decoder, and the frames against the 2.6 recorder's.
@@ -67,7 +68,7 @@ func numericPayloadsReplayFromThreeZero() async throws {
         createdAt: Date(timeIntervalSince1970: 1_700_000_000), metadata: [:],
         landDefinitionID: definition.id, rngSeed: DeterministicSeed.fromLandID(landID)
     ))
-    try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
     for (amount, fraction, count) in [(3.0, Float(0.5), 7), (2.0, Float(0.25), -1), (1.5, Float(1), 0)] {
         _ = try await keeper.handleActionEnvelope(
             ActionEnvelope(
@@ -139,7 +140,7 @@ func ticklessRecordKeepsEveryPassEvents() async throws {
         createdAt: Date(timeIntervalSince1970: 1_700_000_000), metadata: [:],
         landDefinitionID: definition.id, rngSeed: DeterministicSeed.fromLandID(landID)
     ))
-    try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
     for count in 1...3 {
         _ = try await keeper.handleActionEnvelope(
             ActionEnvelope(
@@ -216,7 +217,7 @@ func tickLandReplayKeepsExactServerEvents() async throws {
         createdAt: Date(timeIntervalSince1970: 1_700_000_000), metadata: [:],
         landDefinitionID: definition.id, rngSeed: DeterministicSeed.fromLandID(landID)
     ))
-    try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
     // Two actions in the first tick, one in the second, none in the third.
     for actions in [[1, 2], [3], []] {
         for count in actions {
@@ -286,7 +287,7 @@ func ticklessReplayExtraEventFails() async throws {
         createdAt: Date(timeIntervalSince1970: 1_700_000_000), metadata: [:],
         landDefinitionID: silent.id, rngSeed: DeterministicSeed.fromLandID(landID)
     ))
-    try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
     _ = try await keeper.handleActionEnvelope(
         ActionEnvelope(
             typeIdentifier: String(describing: RecordLogNumberAction.self),

@@ -10,6 +10,7 @@ import Foundation
 import Synchronization
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 // MARK: - Fixtures
 
@@ -198,7 +199,7 @@ struct RecordedAppliedBytesTests {
             rngSeed: await keeper.getRngSeed()
         ))
         let player = PlayerID("p"), client = ClientID("c"), session = SessionID("s")
-        try await keeper.join(playerID: player, clientID: client, sessionID: session)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
         switch input {
         case .action:
             _ = try await keeper.handleActionEnvelope(
@@ -257,7 +258,7 @@ struct RecordedAppliedBytesTests {
             )
             await keeper.awaitInitialization()
             let player = PlayerID("p"), client = ClientID("c"), session = SessionID("s")
-            try await keeper.join(playerID: player, clientID: client, sessionID: session)
+            try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
             _ = try await keeper.handleActionEnvelope(
                 ActionEnvelope(typeIdentifier: String(describing: RecordedAppliedPlainAction.self), payload: tree),
                 playerID: player, clientID: client, sessionID: session

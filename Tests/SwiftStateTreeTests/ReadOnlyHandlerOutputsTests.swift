@@ -8,6 +8,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 @StateNodeBuilder
 struct ReadOnlyOutputsState: StateNodeProtocol {
@@ -109,10 +110,12 @@ private func runReadOnlyOutputs(tick: Bool) async throws -> ReadOnlyOutputsRun {
         keysAfter.append((step, await keeper.syncRequestTicksForTesting(), await keeper.emittedEventTicksForTesting()))
     }
     func join(_ player: String, _ n: Int) async throws {
-        _ = try await keeper.join(
-            session: PlayerSession(playerID: player), clientID: ClientID("c\(n)"),
-            sessionID: SessionID("s\(n)"), services: LandServices()
-        )
+        _ = try await joinSteppingTicksOnTickLand(keeper) {
+            try await keeper.join(
+                session: PlayerSession(playerID: player), clientID: ClientID("c\(n)"),
+                sessionID: SessionID("s\(n)"), services: LandServices()
+            )
+        }
     }
     try await join("p1", 1)
     await note("join p1")

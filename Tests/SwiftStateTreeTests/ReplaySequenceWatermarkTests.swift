@@ -7,6 +7,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 // MARK: - Test State, Payloads, Resolvers
 
@@ -458,7 +459,7 @@ struct ReplaySequenceWatermarkTests {
         let path = tempRecordPath("roundtrip")
         defer { try? FileManager.default.removeItem(atPath: path) }
 
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
         await keeper.stepTickOnce()
         for tick in 0..<6 {
             for n in 0..<(tick % 3) {
@@ -468,7 +469,7 @@ struct ReplaySequenceWatermarkTests {
                 )
             }
             if tick == 2 {
-                try await keeper.join(playerID: PlayerID("p2"), clientID: ClientID("c2"), sessionID: SessionID("s2"))
+                try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p2"), clientID: ClientID("c2"), sessionID: SessionID("s2")) }
             }
             await keeper.stepTickOnce()
         }
@@ -503,7 +504,7 @@ struct ReplaySequenceWatermarkTests {
         let path = tempRecordPath("throwing")
         defer { try? FileManager.default.removeItem(atPath: path) }
 
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
         _ = try await keeper.handleActionEnvelope(
             emitActionEnvelope(1),
             playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")
@@ -565,7 +566,7 @@ struct ReplaySequenceWatermarkTests {
         let path = tempRecordPath("late-resolver")
         defer { try? FileManager.default.removeItem(atPath: path) }
 
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
         await keeper.stepTickOnce()
 
         let gated = ActionEnvelope(
@@ -670,7 +671,7 @@ struct ReplaySequenceWatermarkTests {
     func legacyRecordingDecodesAndReplays() async throws {
         let definition = makeWatermarkTestDefinition()
         let keeper = await makeLiveKeeper(definition: definition)
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
         await keeper.stepTickOnce()
         await keeper.stepTickOnce()
         let recorder = try #require(await keeper.getReevaluationRecorder())
@@ -796,7 +797,7 @@ struct ReplaySequenceWatermarkTests {
                 recording: recording,
                 transport: transport
             )
-            try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+            try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
             for tick in 0..<5 {
                 for n in 0..<(tick % 2 + 1) {
                     _ = try await keeper.handleActionEnvelope(
@@ -825,7 +826,7 @@ struct ReplaySequenceWatermarkTests {
     @Test("A recorded tick with events from its inputs and its tick handler keeps its frames")
     func recordedTickFramesArePinned() async throws {
         let keeper = await makeLiveKeeper(definition: makeWatermarkTestDefinition())
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
         for amount in [1, 2] {
             _ = try await keeper.handleActionEnvelope(
                 emitActionEnvelope(amount),
@@ -833,7 +834,7 @@ struct ReplaySequenceWatermarkTests {
             )
         }
         await keeper.stepTickOnce()
-        try await keeper.join(playerID: PlayerID("p2"), clientID: ClientID("c2"), sessionID: SessionID("s2"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p2"), clientID: ClientID("c2"), sessionID: SessionID("s2")) }
         _ = try await keeper.handleActionEnvelope(
             emitActionEnvelope(3),
             playerID: PlayerID("p2"), clientID: ClientID("c2"), sessionID: SessionID("s2")
@@ -876,7 +877,7 @@ struct ReplaySequenceWatermarkTests {
         let path = tempRecordPath("mid-tick-input")
         defer { try? FileManager.default.removeItem(atPath: path) }
 
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
         await keeper.stepTickOnce()
 
         // Tick 1's turn is held at its record (after the tick handler and its outputs); an
@@ -934,7 +935,7 @@ struct ReplaySequenceWatermarkTests {
     @Test("Tickless land: no watermarks are written")
     func ticklessLandWritesNoWatermarks() async throws {
         let keeper = await makeLiveKeeper(definition: makeTicklessWatermarkDefinition())
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
         _ = try await keeper.handleActionEnvelope(
             emitActionEnvelope(5),
             playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")

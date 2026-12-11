@@ -3,6 +3,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 @StateNodeBuilder
 struct ClientEventQueueTestState: StateNodeProtocol {
@@ -49,7 +50,7 @@ func testClientEventQueuedUntilTick() async throws {
     let clientID = ClientID("c1")
     let sessionID = SessionID("s1")
 
-    try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID) }
 
     let event = AnyClientEvent(ClickCookieEvent(amount: 5))
     try await keeper.handleClientEvent(event, playerID: playerID, clientID: clientID, sessionID: sessionID)
@@ -117,7 +118,7 @@ func testTicklessLandRecordsWithValidTickId() async throws {
     let playerID = PlayerID("alice")
     let clientID = ClientID("c1")
     let sessionID = SessionID("s1")
-    try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID) }
 
     let event = AnyClientEvent(ClickCookieEvent(amount: 10))
     try await keeper.handleClientEvent(event, playerID: playerID, clientID: clientID, sessionID: sessionID)

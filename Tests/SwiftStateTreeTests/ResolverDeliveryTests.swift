@@ -7,6 +7,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 @StateNodeBuilder
 struct DeliveryTestState: StateNodeProtocol {
@@ -237,8 +238,8 @@ struct ResolverDeliveryTests {
     func senderLeavesDuringResolvers(tick: Bool, inTurn: Bool) async throws {
         let keeper = await makeDeliveryKeeper(tick: tick, inTurn: inTurn)
         #expect(await keeper.isUsingInTurnSync() == inTurn)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
         let amount = DeliveryGates.freshKey()
         guard let held = await sendHeld(keeper, amount: amount) else { return }
 
@@ -253,8 +254,8 @@ struct ResolverDeliveryTests {
     func senderEntryReplacedDuringResolvers(tick: Bool, inTurn: Bool) async throws {
         let keeper = await makeDeliveryKeeper(tick: tick, inTurn: inTurn)
         #expect(await keeper.isUsingInTurnSync() == inTurn)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
         let amount = DeliveryGates.freshKey()
         guard let held = await sendHeld(keeper, amount: amount) else { return }
 
@@ -264,7 +265,7 @@ struct ResolverDeliveryTests {
         // tick. Stepped by hand here: the action's resolver is still held, so the land doesn't
         // settle.
         if tick { await keeper.stepTickOnce() }
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         DeliveryGates.gate(amount).release()
         await expectSenderSuperseded(held)
         await keeper.stepTickOnce()
@@ -275,12 +276,12 @@ struct ResolverDeliveryTests {
     func senderUnchangedIsDelivered(tick: Bool, inTurn: Bool) async throws {
         let keeper = await makeDeliveryKeeper(tick: tick, inTurn: inTurn)
         #expect(await keeper.isUsingInTurnSync() == inTurn)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let amount = DeliveryGates.freshKey()
         guard let held = await sendHeld(keeper, amount: amount) else { return }
 
         // Other players come and go meanwhile.
-        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
         try await keeper.leave(playerID: p2, clientID: c2, sessionID: s2)
         DeliveryGates.gate(amount).release()
         expectDelivered(try await held.value, tick: tick)
@@ -292,11 +293,11 @@ struct ResolverDeliveryTests {
     func noEntryAtIntakeIsDelivered(tick: Bool, inTurn: Bool) async throws {
         let keeper = await makeDeliveryKeeper(tick: tick, inTurn: inTurn)
         #expect(await keeper.isUsingInTurnSync() == inTurn)
-        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
         let amount = DeliveryGates.freshKey()
         guard let held = await sendHeld(keeper, amount: amount) else { return }
 
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         DeliveryGates.gate(amount).release()
         expectDelivered(try await held.value, tick: tick)
         await keeper.stepTickOnce()
@@ -310,8 +311,8 @@ struct ResolverDeliveryTests {
             .appendingPathComponent("delivery-rejected-\(UUID().uuidString).json").path
         defer { try? FileManager.default.removeItem(atPath: path) }
 
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
         _ = try await keeper.handleActionEnvelope(plain(1), playerID: p2, clientID: c2, sessionID: s2)
         await keeper.stepTickOnce()
 
@@ -350,8 +351,8 @@ struct ResolverDeliveryTests {
             .appendingPathComponent("delivery-mixed-\(UUID().uuidString).json").path
         defer { try? FileManager.default.removeItem(atPath: path) }
 
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
         await keeper.stepTickOnce()
 
         // Two held actions from p1; the first is delivered after ticks, the second is rejected
@@ -369,7 +370,7 @@ struct ResolverDeliveryTests {
         // The re-join waits for the leave's input to apply (#1097 step 6): a tick, stepped by
         // hand while the action's resolver is held.
         await keeper.stepTickOnce()
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         _ = try await keeper.handleActionEnvelope(plain(7), playerID: p2, clientID: c2, sessionID: s2)
         DeliveryGates.gate(rejectedKey).release()
         await expectSenderSuperseded(rejected)
@@ -414,8 +415,8 @@ struct ResolverDeliveryTests {
         defer { try? FileManager.default.removeItem(atPath: path) }
         let heldKey = DeliveryGates.freshKey()
 
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
         await keeper.stepTickOnce()
 
         // Tick 1 applies p2's action and is held at its record; p1's gated action takes its

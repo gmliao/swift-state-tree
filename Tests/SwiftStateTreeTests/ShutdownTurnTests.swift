@@ -364,7 +364,7 @@ struct ShutdownTurnTests {
         await keeper.forceShutdown()
 
         await #expect(throws: JoinError.self) {
-            try await keeper.join(playerID: PlayerID("late"), clientID: ClientID("cl"), sessionID: SessionID("sl"))
+            try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("late"), clientID: ClientID("cl"), sessionID: SessionID("sl")) }
         }
         #expect(await keeper.currentState().log == ["join:p1", "join:p2", "leave:p2", "finalize"])
     }
@@ -375,7 +375,7 @@ struct ShutdownTurnTests {
         try await join(keeper, .tick, [(p1, c1, s1)])
         await keeper.forceShutdown()
         do {
-            try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
+            try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
             Issue.record("Expected landShuttingDown")
         } catch let error as JoinError {
             guard case .landShuttingDown = error else {

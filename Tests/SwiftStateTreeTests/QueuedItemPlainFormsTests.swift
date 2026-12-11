@@ -11,6 +11,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 // MARK: - Fixtures
 
@@ -118,7 +119,7 @@ private func recordSecondAction() async throws -> (keeper: LandKeeper<PlainForms
         rngSeed: await keeper.getRngSeed()
     ))
     let player = PlayerID("p"), client = ClientID("c"), session = SessionID("s")
-    try await keeper.join(playerID: player, clientID: client, sessionID: session)
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
     _ = try await keeper.handleActionEnvelope(
         ActionEnvelope(typeIdentifier: String(describing: PlainFormsSecond.self),
                        payload: AnyCodable(PlainFormsSecond(tag: "a"))),
@@ -232,7 +233,7 @@ struct QueuedItemPlainFormsTests {
             rngSeed: await keeper.getRngSeed()
         ))
         let player = PlayerID("p"), client = ClientID("c"), session = SessionID("s")
-        try await keeper.join(playerID: player, clientID: client, sessionID: session)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
         _ = try await keeper.handleActionEnvelope(
             ActionEnvelope(typeIdentifier: String(describing: PlainFormsCounted.self),
                            payload: AnyCodable(PlainFormsCounted(n: 42))),
