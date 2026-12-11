@@ -695,17 +695,17 @@ struct LandRouterJoinTimeoutTests {
         await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>().on(.joinBudgetExpired, arrival: 1) { await timer.arrive() }.hook)
         let session = SessionID("s-tick")
         let connection = await h.connect(session)
-        let arrived = await keeper.testPort.standing().joinsArrived
 
         let join = try h.startJoin(session, player: "p1")
         // The join reached the keeper and waits for its tick; the budget ran out meanwhile.
-        #expect(await keeper.testPort.settle(joinsBegun: arrived + 1, within: testHangBound) == .settled)
+        #expect(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: testHangBound))
+        #expect(await keeper.testPort.settle(within: testHangBound) == .settled)
         #expect(await timer.waitForArrivals(1))
         timer.open()
         // wall-clock: the budget check's count has no event; the check runs in the timer's Task once the hold opens
         #expect(await pollUntil { await h.router.joinBudgetChecksForTesting == 1 })
-        #expect(await keeper.testPort.settle(joinsBegun: arrived + 1, within: testHangBound) == .settled)
-        #expect(await keeper.testPort.standing().joinsFinished == 0, "the cancel was answered before the tick")
+        #expect(await keeper.testPort.settle(within: testHangBound) == .settled)
+        #expect(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: testHangBound), "the cancel was answered before the tick")
         #expect(await connection.frames.isEmpty, "the client was answered before the tick")
         #expect(!(await connection.closed))
 

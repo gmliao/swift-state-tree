@@ -37,9 +37,26 @@ struct KeeperJoinCall: Sendable {
     /// Called once, in the segment of the insert: the caller's mark that the join passed its
     /// commit point. A reference beside the call, as the intake signal is.
     var inserted: (@Sendable () -> Void)? = nil
+    /// An attached test harness's marks for this join (#1154 D3): nil with no harness.
+    var harnessMarks: KeeperHarnessJoinMarks? = nil
 
     /// The caller cancelled, or the attempt ended elsewhere (the core's join only).
     var callerCancelled: Bool { callerCancellation?.isSet == true || attemptEnded?() == true }
+}
+
+/// A test harness's marks for one join (#1154 D3), bound to its session: `taken` in the
+/// segment that gives the join its place (or refuses it before that), `replied` in the segment
+/// that fixes its reply. Both synchronous.
+struct KeeperHarnessJoinMarks: Sendable {
+    let taken: @Sendable () -> Void
+    let replied: @Sendable () -> Void
+
+    init?(_ seams: KeeperHarnessSeams?, session: SessionID) {
+        guard let seams, seams.joinTaken != nil || seams.joinReplied != nil else { return nil }
+        let taken = seams.joinTaken, replied = seams.joinReplied
+        self.taken = { taken?(session) }
+        self.replied = { replied?(session) }
+    }
 }
 
 /// What `joinReportingAdmission` did.

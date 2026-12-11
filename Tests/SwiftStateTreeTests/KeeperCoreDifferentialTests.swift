@@ -1679,8 +1679,7 @@ struct KeeperCoreDifferentialTests {
         // Settled, not only idle of effects: on a tickless land the resolver's end appends
         // the OnLeave input, and a drain in a later step applies it (the in-flight-work wait
         // alone returned between the two under load).
-        let arrived = await live.keeper.testPort.standing().joinsArrived
-        #expect(await live.keeper.testPort.settle(joinsBegun: arrived, within: testHangBound) == .settled, "the kick's leave never ended")
+        #expect(await live.keeper.testPort.settle(within: testHangBound) == .settled, "the kick's leave never ended")
         let after = await live.read().model
         #expect(after.diffState.log.contains("leave:p1"), "the live keeper on the core applies the kick's OnLeave: \(after.diffState.log)")
         #expect(after.players[PlayerID("p1")] == nil)

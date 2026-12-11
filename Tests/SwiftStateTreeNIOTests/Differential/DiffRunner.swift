@@ -9,6 +9,7 @@
 #if DEBUG
 import Foundation
 import Logging
+import Synchronization
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 @testable import SwiftStateTreeNIO
@@ -184,9 +185,12 @@ final class DiffRun: @unchecked Sendable {
     private(set) var attemptOrder: [String] = []
     private var ingress: [String: Task<Void, Never>] = [:]
     private var spawned: [Task<Void, Never>] = []
-    /// Joins started on a land whose joins commit at a tick: the player, and the keeper's join
-    /// counts before the start (`stepTheJoinsTick`).
-    private var pendingTickJoins: [String: (player: String, arrived: Int, finished: Int, ticked: Bool)] = [:]
+    /// Joins started on a land whose joins commit at a tick: the player, and how many replies
+    /// the keeper had fixed for the attempt's session before the start (`stepTheJoinsTick`).
+    private var pendingTickJoins: [String: (player: String, replied: Int, ticked: Bool)] = [:]
+    /// The keeper's join replies, by session (#1154 D3): marked through the harness seam's
+    /// `joinReplied`, in the keeper's segment that fixed the reply.
+    private let joinReplies = DiffJoinReplies()
     /// Answers of actions whose job outlived their turn (`held`): the barrier waits for them.
     private(set) var pendingAnswers = 0
     /// Notes taken since the last capture.
@@ -220,6 +224,8 @@ final class DiffRun: @unchecked Sendable {
         self.server = server
         self.container = container
         self.recorder = recorder
+        let replies = joinReplies
+        container.keeper.testPort.attach(KeeperHarnessSeams(joinReplied: { replies.mark($0) }))
     }
 
     /// The assembly for `cell`, with every timer and clock-driven decision off, and the land
@@ -668,8 +674,7 @@ final class DiffRun: @unchecked Sendable {
     /// join counts stood, for `stepTheJoinsTick`.
     private func startJoinCountingTicks(_ name: String, player: String) async throws {
         if keeper.testPort.isTickLand {
-            let standing = await keeper.testPort.standing()
-            pendingTickJoins[name] = (player, standing.joinsArrived, standing.joinsFinished, false)
+            pendingTickJoins[name] = (player, joinReplies.count(try attempt(name).session), false)
         }
         try startJoin(name, player: player)
     }
@@ -684,13 +689,13 @@ final class DiffRun: @unchecked Sendable {
         guard let pending = pendingTickJoins.removeValue(forKey: name) else {
             throw DiffRunFailure("\(name)'s join was awaited, but never started")
         }
-        if pending.ticked { return try await expectAnswered(name, after: pending.finished) }
+        if pending.ticked { return try await expectAnswered(name, after: pending.replied) }
         // A join a hold or a disconnect ended before the keeper never waits for a tick: its
         // frame ends instead, and there is no tick to step.
         guard try await joinWaitsForItsTick(name, player: pending.player) else { return }
         try await drainWriter(.tick)
         await keeper.stepTickOnce()
-        try await expectAnswered(name, after: pending.finished)
+        try await expectAnswered(name, after: pending.replied)
         // The commit's answer resumes the adapter, which registers the session and requests the
         // joiner's sync-only turn. The cycle waits for that: run while the registration is on
         // its way, it would race the request for the keeper, and the joiner's seed, its first
@@ -777,8 +782,8 @@ final class DiffRun: @unchecked Sendable {
         throw DiffRunFailure("\(name)'s join still waited after its player's leave's tick")
     }
 
-    private func expectAnswered(_ name: String, after finished: Int) async throws {
-        guard await keeper.testPort.standing().joinsFinished > finished else {
+    private func expectAnswered(_ name: String, after replied: Int) async throws {
+        guard joinReplies.count(try attempt(name).session) > replied else {
             throw DiffRunFailure("the join of \(name) wasn't answered at its tick")
         }
     }
@@ -1065,3 +1070,10 @@ func bounded<T: Sendable>(_ what: String, _ work: @escaping @Sendable () async t
     }
 }
 #endif
+
+/// The joins a keeper replied to, by session (#1154 D3).
+private final class DiffJoinReplies: Sendable {
+    private let replies = Mutex<[SessionID: Int]>([:])
+    func mark(_ session: SessionID) { replies.withLock { $0[session, default: 0] += 1 } }
+    func count(_ session: SessionID) -> Int { replies.withLock { $0[session, default: 0] } }
+}
