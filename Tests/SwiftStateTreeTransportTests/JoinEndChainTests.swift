@@ -24,7 +24,7 @@ private struct JoinEndChainConnection: WebSocketConnection {
 }
 
 /// An adapter over a real `WebSocketTransport`, on a tickless land that counts its OnJoin and
-/// OnLeave runs.
+/// OnLeave runs and lets a newer join of a player take over its entry.
 private struct JoinEndChainFixture {
     let transport = WebSocketTransport()
     let keeper: LandKeeper<JoinEndChainState>
@@ -35,6 +35,7 @@ private struct JoinEndChainFixture {
 
     init() async {
         let definition = Land("join-end-chain", using: JoinEndChainState.self) {
+            AccessControl { UnverifiedTakeover() }
             Rules {
                 OnJoin { state, _ in state.joins += 1 }
                 OnLeave { state, _ in state.leaves += 1 }
@@ -52,6 +53,13 @@ private struct JoinEndChainFixture {
         _ = await transport.handleConnection(sessionID: session, connection: JoinEndChainConnection())
         let gate = TestGate()
         await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationGeneration, arrival: 1) { await gate.arrive() }.hook)
+        return gate
+    }
+
+    /// Holds the join's end once the transport answered (its mapping made), before the bind.
+    func holdAfterTheTransportAnswer() async -> TestGate {
+        let gate = TestGate()
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationTransportAnswered, arrival: 1) { await gate.arrive() }.hook)
         return gate
     }
 
@@ -148,5 +156,62 @@ struct JoinEndChainTests {
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
         #expect(await f.adapter.connectionGenerations[f.session] == nil)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
+    }
+
+    // MARK: Review's rows on B3-2a: the end's leave is keyed by the entry's generation, and its
+    // mapping undo by the connection's
+
+    /// A supersede during the end: a newer join of the player (on another session, through the
+    /// keeper) replaces the entry while the end waits for the transport. The old entry is left
+    /// once (by the takeover); the end's leave names the old generation, so the newer entry is
+    /// untouched: never a leave by the player's ID alone.
+    @Test("A supersede during the join's end: the old entry is left once, the newer one stays")
+    func supersedeDuringTheEnd() async throws {
+        let f = await JoinEndChainFixture()
+        let gate = await f.holdAfterTheTransportAnswer()
+        defer { gate.open() }
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        let join = f.admit()
+        try #require(await gate.waitForArrivals(1), "the join's end never reached its bind")
+        let s2 = SessionID("s2")
+        let takeover = Task { [keeper = f.keeper, player = f.player] in
+            try await keeper.join(
+                session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
+                clientID: ClientID("c2"), sessionID: s2, services: LandServices()
+            )
+        }
+        try #require(await withinHangBound { _ = await takeover.result }, "the takeover never ended")
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        let state = await f.keeper.currentState()
+        #expect(state.joins == 2)
+        #expect(state.leaves == 1, "the entries were left \(state.leaves) times")
+        #expect(await f.keeper.playerCount() == 1)
+        #expect(await f.keeper.entrySession(for: f.player)?.sessionID == s2, "the newer join's entry was left")
+        #expect(!(await f.adapter.membershipSessionIDs(for: f.player).contains(f.session)), "the superseded session stayed bound")
+    }
+
+    /// A refused bind leaves no mapping: the teardown ends the session's ticket after the
+    /// transport mapped the player. The bind refuses, and the chain undoes the mapping it
+    /// inserted, for its connection's generation (on main the mapping stayed: sends to the
+    /// player went to the session after the adapter dropped it). The undo's generation compare,
+    /// which spares a newer connection's mapping, is `unregisterSession`'s, pinned by
+    /// AdapterLateRegistrationTests' refusedBindUndoesItsTransportMapping.
+    @Test("A bind refused after the transport mapped the player leaves no mapping of the session")
+    func refusedBindLeavesNoMapping() async throws {
+        let f = await JoinEndChainFixture()
+        let gate = await f.holdAfterTheTransportAnswer()
+        defer { gate.open() }
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        let join = f.admit()
+        try #require(await gate.waitForArrivals(1), "the join's end never reached its bind")
+        try #require(await f.transport.playerSessionsForTesting(f.player) == [f.session], "the transport didn't map the player")
+        await f.adapter.endSessionTicketsForTeardown()
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty, "the refused bind's mapping stayed")
+        #expect(await f.adapter.connectionGenerations[f.session] == nil)
+        let state = await f.keeper.currentState()
+        #expect(state.leaves == state.joins, "an entry of the ended admission wasn't left")
     }
 }
