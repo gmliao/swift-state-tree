@@ -88,13 +88,15 @@ struct DeterminismTraceTests {
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         try await runTrace(.none, at: url, environment: update)
         var trace = try JSONDecoder().decode(DeterminismCheck.Trace.self, from: Data(contentsOf: url))
-        trace.format = 1
+        // Format 3 since a join's tick is in the trace (#954 5c); the previous format reads stale.
+        #expect(trace.format == 3)
+        trace.format = 2
         try JSONEncoder().encode(trace).write(to: url)
         do {
             try await runTrace(.none, at: url, environment: [:])
             Issue.record("expected traceStale")
         } catch let DeterminismFailure.traceStale(_, _, found) {
-            #expect(found == "format 1")
+            #expect(found == "format 2")
         }
         try Data("not a trace".utf8).write(to: url)
         do {

@@ -483,9 +483,12 @@ struct TransportAdapterJoinFlipTests {
         if held {
             // The join flow flips the tick's leftovers in follow-up sync-only turns, as a
             // tickless land does (#954 5c), so the stepped windows don't line up with commits:
-            // the budget is read per commit.
+            // the budget is read per commit. The per-commit record is a debug witness, so a
+            // release build checks only the FIFO order below.
+            #if DEBUG
             let perCommit = await fixture.adapter.flipsPerCommitForTesting
             #expect(perCommit == [2, 2, 1], "flipped per commit: \(perCommit)")
+            #endif
         } else {
             #expect(flippedPerCommit == [2, 2, 1], "flipped per commit: \(flippedPerCommit)")
         }

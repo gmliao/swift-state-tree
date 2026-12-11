@@ -391,10 +391,15 @@ extension KeeperFlowReads {
     /// The worker's take: once, removing them. A row its join's end kept for this take
     /// (`endedBeforeTake`) goes with it.
     func takeResolverInputs(_ caller: InputID) -> KeeperJoinResolverInputsTake {
-        let ending = drainFlag.isSet
-        return withJoinRows { rows in
+        withJoinRows { rows in
             // A draining land drops every row at its prune, kept ones too: nothing waits there.
-            guard let row = rows[caller] else { return ending ? .ended : .missing }
+            // The flag is read here, under the rows' lock, after the row was found missing: read
+            // before the lock, a drain could set it and prune the row in between, and the take
+            // would report `.missing` (a trap) for a row the drain removed. A prune removes a row
+            // with parked inputs only after it read the flag set (`pruneJoinRows`), and the flag
+            // never clears, so once that removal is visible under this lock the flag reads set
+            // here too (check-then-act under one lock).
+            guard let row = rows[caller] else { return drainFlag.isSet ? .ended : .missing }
             if row.endedBeforeTake {
                 rows[caller] = nil
                 return .ended

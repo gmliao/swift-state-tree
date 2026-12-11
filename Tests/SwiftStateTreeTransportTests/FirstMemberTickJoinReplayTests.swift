@@ -12,7 +12,7 @@ import Testing
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 import SwiftStateTreeTestSupport
 
-@Suite("The first member's join committed at a tick replays to its sync output (#954 5c)", .timeLimit(.minutes(1)))
+@Suite("The first member's join committed at a tick replays to its sync output (#954 5c)", .timeLimit(.minutes(1)), .drainsFixtureKeepers)
 struct FirstMemberTickJoinReplayTests {
     @Test("A router join of the land's first member, committed in a tick turn, replays equal", arguments: [InTurnEncoding.opcodeJsonArray, .messagepack])
     func firstMemberJoinAtATickReplaysEqual(encoding: InTurnEncoding) async throws {
@@ -39,6 +39,7 @@ struct FirstMemberTickJoinReplayTests {
         // the tick's plan, the land's first, had no recipient and dirtied only `ticks` and
         // `board`.
         let gate = TestGate()
+        defer { gate.open() }
         await f.adapter.installHolds(HoldRegistry.at(.joinSyncRequested) { await gate.arrive() })
         let join = Task { try await f.join(1) }
         #expect(await withinHangBound { await gate.waitForArrivals(1) }, "\(path): the join never reached its sync request")
