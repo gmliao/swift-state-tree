@@ -306,8 +306,8 @@ public enum DeterminismCheck {
                     case true?: waiting = true
                     case false?: break
                     case nil:
+                        // Cancelled, not awaited, as for an unanswered join below.
                         for join in joins { join.cancel() }
-                        for join in joins { _ = await join.value }
                         throw DeterminismFailure.landFailed(run: labels[index], reason: "the join of \(step.description) neither ended nor waited for its tick")
                     }
                 }
@@ -320,9 +320,10 @@ public enum DeterminismCheck {
                     let settled = await keeper.testPort.settle(joinsBegun: arrived[index], within: joinArrivalBound)
                     guard settled == .settled || settled == .ended,
                           await keeper.testPort.standing().joinsFinished > finished[index] else {
-                        // Cancelled and awaited, so no join task outlives the check.
+                        // Cancelled, not awaited: a cancelled join ends at its input turn, which
+                        // on a tick land waits for a tick nobody steps now, so an await would turn
+                        // this failure into a hang. The tasks end with their keepers.
                         for join in joins { join.cancel() }
-                        for join in joins { _ = await join.value }
                         throw DeterminismFailure.joinUnanswered(run: labels[index], step: step.description)
                     }
                 }
