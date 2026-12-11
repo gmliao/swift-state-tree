@@ -94,7 +94,7 @@ private struct BPFixture {
         let player = PlayerID("\(id)-player")
         await adapter.onConnect(sessionID: session, clientID: client)
         try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: player)
-        try await waitUntilTransportIdle(transport)
+        await adapter.waitForOutboundIdleForTesting()
         return BPFixture(keeper: keeper, adapter: adapter, transport: transport, session: session, client: client, player: player)
     }
 
@@ -170,12 +170,11 @@ struct TransportAdapterSyncBackPressureTests {
 
         // The land has no periodic sync: the skipped cycle runs once the writer drained.
         f.transport.release()
-        try await orderedWaitUntil("the deferred cycle to deliver stamp 2 and the events") {
-            let frames = f.transport.frames(for: f.session)
-            return has(frames, bpMarker(2)) > 0 && has(frames, "bp-kept-broadcast") > 0 && has(frames, "bp-kept-targeted") > 0
-        }
-        #expect(await f.adapter.waitForOutboundDrain())
+        // The deferred cycle is the keeper's requested sync work behind the writer-drain retry:
+        // quiescence waits for it, then for the writer's drain.
+        #expect(await f.adapter.waitForSyncQuiescenceForTesting(timeout: testHangBound), "the deferred cycle ran")
         let frames = f.transport.frames(for: f.session)
+        #expect(has(frames, bpMarker(2)) > 0 && has(frames, "bp-kept-broadcast") > 0 && has(frames, "bp-kept-targeted") > 0, "the deferred cycle delivered stamp 2 and the events")
         #expect(has(frames, bpMarker(1)) >= 1)
         #expect(has(frames, "bp-kept-broadcast") == 1, "the broadcast event is delivered once")
         #expect(has(frames, "bp-kept-targeted") == 1, "the targeted event is delivered once")
@@ -184,7 +183,7 @@ struct TransportAdapterSyncBackPressureTests {
         // Client == server: the next cycle has nothing left to send (the stamp 2 diff went out).
         let before = f.transport.frames(for: f.session).count
         await f.adapter.syncNow()
-        #expect(await f.adapter.waitForOutboundDrain())
+        await f.adapter.waitForOutboundIdleForTesting()
         #expect(f.transport.frames(for: f.session).count == before, "no diff left after the deferred cycle")
         #expect(await f.keeper.currentState().stamp == bpMarker(2))
     }
@@ -205,14 +204,14 @@ struct TransportAdapterSyncBackPressureTests {
         #expect(await f.adapter.syncSkipCounts() == skipsBefore, "the state cycle is not skipped")
         #expect(await f.adapter.hasPendingStateElement, "the cycle's element is queued behind the events")
         f.transport.release()
-        #expect(await f.adapter.waitForOutboundDrain())
+        await f.adapter.waitForOutboundIdleForTesting()
 
         // A land that emits an event with every state change still gets every state cycle.
         for n in 2...21 {
             await f.adapter.sendEvent(AnyServerEvent(BackPressureEvent(message: "bp-tick-ev-\(n)")), to: .all)
             try await f.set(n)
             await f.adapter.syncNow()
-            #expect(await f.adapter.waitForOutboundDrain())
+            await f.adapter.waitForOutboundIdleForTesting()
         }
         #expect(await f.adapter.syncSkipCounts() == skipsBefore)
         let frames = f.transport.frames(for: f.session)
@@ -236,7 +235,9 @@ struct TransportAdapterSyncBackPressureTests {
             sessionID: sessionB,
             services: LandServices()
         )
-        guard case .allow(let joined) = decision else { Issue.record("join denied"); return }
+        // The join joins as the player it requested (#1309).
+        let joined = playerB
+        guard decision == .allow else { Issue.record("join denied"); return }
         await f.adapter.registerSession(sessionID: sessionB, clientID: clientB, playerID: joined, authInfo: nil)
         _ = await f.adapter.allocatePlayerSlot(accountKey: joined.rawValue, for: joined)
         let skippedBefore = await f.adapter.syncSkipCounts().outboundBacklog
@@ -244,10 +245,9 @@ struct TransportAdapterSyncBackPressureTests {
         #expect(await f.adapter.syncSkipCounts().outboundBacklog == skippedBefore, "firstSync is not a skipped cycle")
 
         f.transport.release()
-        try await orderedWaitUntil("B's firstSync with the current stamp") {
-            has(f.transport.frames(for: sessionB), bpMarker(1)) > 0
-        }
-        #expect(await f.adapter.waitForOutboundDrain())
+        // B's firstSync was queued behind the held writer element: idle means it went out.
+        await f.adapter.waitForOutboundIdleForTesting()
+        #expect(has(f.transport.frames(for: sessionB), bpMarker(1)) > 0, "B's firstSync carries the current stamp")
     }
 
     @Test("the debug settle is not skipped: it waits for the writer to drain, then syncs")
@@ -275,7 +275,7 @@ struct TransportAdapterSyncBackPressureTests {
         f.transport.release()
         let response = try await freeze.value
         #expect(await f.adapter.syncSkipCounts().outboundBacklog == skippedBefore, "the settle is not counted as skipped")
-        #expect(await f.adapter.waitForOutboundDrain())
+        await f.adapter.waitForOutboundIdleForTesting()
         #expect(has(f.transport.frames(for: f.session), bpMarker(2)) > 0, "the settle cycle delivered stamp 2")
         #expect(await f.adapter.debugResume(freezeToken: response.freezeToken).resumed)
     }
@@ -341,9 +341,9 @@ struct TransportAdapterSyncBackPressureTests {
         let f = try await BPFixture.make("bp-action", encoding: .json, keeperDrivesSync: true)
         f.transport.block()
         try await f.set(1)  // the action requests syncNow: its cycle's element blocks the writer
-        try await orderedWaitUntil("the first cycle to be in the writer") {
-            has(f.transport.frames(for: f.session), bpMarker(1)) > 0
-        }
+        // The writer's consumer is inside the transport's held send, with the first cycle's frame.
+        await f.transport.awaitHeldSend()
+        #expect(has(f.transport.frames(for: f.session), bpMarker(1)) > 0, "the first cycle is in the writer")
 
         let request = TransportMessage.action(
             requestID: "bp-action-req",
@@ -356,11 +356,10 @@ struct TransportAdapterSyncBackPressureTests {
         #expect(await f.adapter.syncSkipCounts().outboundBacklog >= 1, "the action's sync cycle was skipped")
 
         f.transport.release()
-        try await orderedWaitUntil("the action response and stamp 2") {
-            let frames = f.transport.frames(for: f.session)
-            return has(frames, "bp-action-req") > 0 && has(frames, bpMarker(2)) > 0
-        }
-        #expect(await f.adapter.waitForOutboundDrain())
+        // The skipped cycle is the keeper's requested sync work: quiescence waits for it and the drain.
+        #expect(await f.adapter.waitForSyncQuiescenceForTesting(timeout: testHangBound), "the deferred cycle ran")
+        let delivered = f.transport.frames(for: f.session)
+        #expect(has(delivered, "bp-action-req") > 0 && has(delivered, bpMarker(2)) > 0, "the action response and stamp 2 arrived")
         #expect(has(f.transport.frames(for: f.session), "bp-action-req") == 1, "one response")
     }
 }

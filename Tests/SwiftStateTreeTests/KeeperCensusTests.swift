@@ -139,6 +139,9 @@ enum KeeperCensus {
             "behavior.joinPath": .behavior,
             "behavior.joinFlowIndex": .behavior,
             "behavior.joinLandEndAnswers": .behavior,
+            // #546 row c (#1269): the entry notices' sink slot, a set-once, lock-guarded
+            // reference (a listed exception below).
+            "behavior.entryNotices": .behavior,
             "behavior.reentrySentinel.bodyDepth": .outside(.reentrySentinel),
             "behavior.reentrySentinel.closingGateForReentry": .outside(.reentrySentinel),
             "behavior.reentrySentinel.lateReentriesApplied": .outside(.reentrySentinel),
@@ -335,6 +338,12 @@ enum KeeperCensus {
         .init(
             fields: ["behavior.flowReads"],
             home: .behavior, why: "#954: the flow host's reads, a reference", endsIn: "#700"
+        ),
+        // #546 row c (#1269): the slot the keeper's entry notices go through, a reference whose
+        // lock orders the bound adapter's install against every post (KeeperEntryNotices.swift).
+        .init(
+            fields: ["behavior.entryNotices"],
+            home: .behavior, why: "#546 row c: the entry notices' sink slot, a reference", endsIn: "#700"
         ),
         // S3 (F8): `runSync` writes these outside a turn, until K2's `.syncDue` step.
         .init(

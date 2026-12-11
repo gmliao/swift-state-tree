@@ -737,6 +737,16 @@ extension LiveLandTurns {
         return core.read { $0.players[playerID].map { EntrySession(clientID: $0.clientID, sessionID: $0.lastSessionID, generation: $0.generation) } }
     }
 
+    /// `LandKeeper.entryRead(for:)`: the entry and the last entry generation issued, from one
+    /// read. Refused during a step, as `entrySession(for:)`: no entry, at generation 0.
+    func entryRead(for playerID: PlayerID) -> (entry: EntrySession?, lastIssued: Epoch) {
+        guard !refusesDuringStep("entryRead") else { return (nil, Epoch(rawValue: 0)) }
+        return core.read { model in
+            (model.players[playerID].map { EntrySession(clientID: $0.clientID, sessionID: $0.lastSessionID, generation: $0.generation) },
+             model.entryGenerations.lastIssued)
+        }
+    }
+
     /// `LandKeeper.waitForRequestedSyncTurnsForTesting(atMost:)`: the `.awaitTest(.requestedSyncWork)`
     /// call. A cancelled caller returns, as the keeper's waiter does: the core's barrier
     /// withdraws it, whether it was cancelled before its wait (the wait is refused) or while

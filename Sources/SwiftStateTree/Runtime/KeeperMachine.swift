@@ -1068,6 +1068,7 @@ extension KeeperModel {
             step(behavior, store) { m, side, _ in
                 side.sharedDrainFlag.set(cause: cause)
                 m.players.removeAll()
+                m.noteEntriesCleared(behavior)
                 side.playerServices.removeAll()
                 m.rejoinReservations.removeAll()
             }
@@ -1893,7 +1894,7 @@ extension KeeperModel {
             guard acceptsSyncTurnState(behavior, store) else { return .syncTurnTicket(nil) }
             return .syncTurnTicket(step(behavior, store) { m, side, outputs in
                 guard m.syncWitness(behavior, &side, &outputs, port, owner) else { return nil }
-                guard m.bindSyncRequester(side, port) else { return nil }
+                guard m.bindSyncRequester(behavior, side, port) else { return nil }
                 return m.syncBinding.current
             })
         case let .syncTurnNow(port, owner, reason, ticket):
@@ -1913,7 +1914,7 @@ extension KeeperModel {
                     if let failure = side.failure { return .landFailed(failure) }
                     return .skipped
                 }
-                guard m.bindSyncRequester(side, port) else { return .skipped }
+                guard m.bindSyncRequester(behavior, side, port) else { return .skipped }
                 if let ticket, !m.syncBinding.isCurrent(ticket) { return .skipped }
                 // The keeper's consume (K2-2 commit 3c): an `.afterTurn` slot armed through this
                 // port is taken before the phase, which may arm the next; the slot owns its work,
@@ -2304,7 +2305,7 @@ extension KeeperModel {
         if let attached = side.attachedTransport, ObjectIdentifier(attached as AnyObject) == ObjectIdentifier(followUp.port as AnyObject) {
             guard side.storedSyncsInTurn else { return false }
         }
-        guard bindSyncRequester(side, followUp.port) else { return false }
+        guard bindSyncRequester(behavior, side, followUp.port) else { return false }
         return syncBinding.isCurrent(followUp.binding)
     }
 
@@ -2382,6 +2383,8 @@ extension KeeperModel {
         hasHeldTransport = true
         side.sharedBoundRequester.object = nil
         syncBinding.rebind()
+        // Row c (#1269): the attached adapter's entry notice sink is the keeper's from now on.
+        if let port { bindEntryNoticeSink(behavior, of: port) }
     }
 
     /// `acceptsSyncTurn`'s first guard, read before a sync query's frame: a live land, not
@@ -2625,6 +2628,7 @@ extension KeeperModel {
         guard drainPhase == .notStarted, !draining, initializationFailure == nil, behavior.config.mode == .live else {
             step(behavior, store) { m, side, _ in
                 m.players.removeAll()
+                m.noteEntriesCleared(behavior)
                 side.playerServices.removeAll()
                 m.rejoinReservations.removeAll()
                 m.dropPendingInputs(behavior, &side, reason: "forceShutdown")
@@ -2708,6 +2712,7 @@ extension KeeperModel {
     mutating func tearDownAfterFailedInitialization(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
         step(behavior, store) { m, side, _ in
             m.players.removeAll()
+            m.noteEntriesCleared(behavior)
             side.playerServices.removeAll()
             m.rejoinReservations.removeAll()
             m.dropPendingInputs(behavior, &side, reason: "initialization failed")
@@ -3022,7 +3027,7 @@ extension KeeperModel {
                 }
                 guard let joinSequence else {
                     // J3b: no OnJoin input.
-                    finishJoin(behavior, store, &turn, .success(.inserted(made.decision, entryGeneration: entryGeneration, admitted: admission.isAdmitted)), decided: decided, caller: caller)
+                    finishJoin(behavior, store, &turn, .success(.inserted(entryGeneration: entryGeneration, admitted: admission.isAdmitted)), decided: decided, caller: caller)
                     return
                 }
                 // An admission that completes in the turn schedules the input drain in the step
@@ -3203,12 +3208,9 @@ extension KeeperModel {
                     // reservation taken yet.
                     if call.callerCancelled { throw CancellationError() }
                     // Rebuilt after the resolvers (only their outputs come back, plan §4.3); the
-                    // keeper reuses J1's. The two read the model in two places only:
-                    // `players["_pending"]` (CanJoin's placeholder ID: it differs only if a
-                    // player of that literal ID joined or left meanwhile) and
+                    // keeper reuses J1's. The two read the model in one place only:
                     // `lastCommittedTickId` for the emit closures, whose outputs CanJoin's scope
-                    // drops (K2-E2). K2-2 carries J1's plain values in the stage if that
-                    // placeholder lookup is kept.
+                    // drops (K2-E2). CanJoin's context reads no player entry (#1309).
                     let ctx = m.canJoinContext(behavior, side, call, resolverOutputs: resolverOutputs)
                     return try m.joinDecide(behavior, &side, &outputs, call, canJoinContext: ctx)
                 }

@@ -8,6 +8,7 @@ import Foundation
 import Testing
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
 
 // MARK: - Shared pieces
 
@@ -53,24 +54,49 @@ private func writerLand(_ id: String) -> LandDefinition<WriterTestState> {
 }
 
 private actor WriterConnection: WebSocketConnection {
+    private struct FrameWaiter {
+        let condition: @Sendable ([Data]) -> Bool
+        let continuation: CheckedContinuation<Bool, Never>
+    }
+
     private var frames: [Data] = []
+    private var frameWaiters: [Int: FrameWaiter] = [:]
+    private var nextWaiterID = 0
+
     func send(_ data: Data, kind: WebSocketFrameKind) async throws {
         frames.append(data)
-        let ready = frameWaiters.filter { data.range(of: Data($0.text.utf8)) != nil }
-        frameWaiters.removeAll { waiter in ready.contains { $0.text == waiter.text } }
-        for waiter in ready { waiter.continuation.resume() }
+        let sent = frames
+        for (id, waiter) in frameWaiters where waiter.condition(sent) {
+            frameWaiters.removeValue(forKey: id)
+            waiter.continuation.resume(returning: true)
+        }
     }
     func close() async throws {}
     func recorded() -> [Data] { frames }
 
-    private var frameWaiters: [(text: String, continuation: CheckedContinuation<Void, Never>)] = []
-
-    /// Resumes once a frame containing `text` has arrived. Event-driven: no polling, no sleep.
-    func frameArrival(containing text: String) async {
-        if frames.contains(where: { $0.range(of: Data(text.utf8)) != nil }) { return }
-        await withCheckedContinuation { continuation in
-            frameWaiters.append((text, continuation))
+    /// Waits until the frames sent so far meet `condition`; resumed by `send`, not by polling.
+    /// `false` after `testHangBound` (a hang guard), when the frame never comes.
+    func waitUntilFrames(_ condition: @escaping @Sendable ([Data]) -> Bool) async -> Bool {
+        if condition(frames) { return true }
+        let id = nextWaiterID
+        nextWaiterID += 1
+        let hangGuard = Task { [weak self] in
+            try? await safeTaskSleep(for: testHangBound)
+            await self?.expireWaiter(id)
         }
+        defer { hangGuard.cancel() }
+        return await withCheckedContinuation { continuation in
+            frameWaiters[id] = FrameWaiter(condition: condition, continuation: continuation)
+        }
+    }
+
+    private func expireWaiter(_ id: Int) {
+        frameWaiters.removeValue(forKey: id)?.continuation.resume(returning: false)
+    }
+
+    /// Resumes once a frame containing `text` has arrived (or after the hang bound).
+    func frameArrival(containing text: String) async {
+        _ = await waitUntilFrames { frames in frames.contains { $0.range(of: Data(text.utf8)) != nil } }
     }
 }
 
@@ -78,22 +104,19 @@ private func contains(_ frame: Data, _ text: String) -> Bool {
     frame.range(of: Data(text.utf8)) != nil
 }
 
+/// The frames once `condition` holds, waited on the connection's frame arrivals. Records an issue
+/// when the hang bound runs out first.
 private func waitForFrames(
     _ connection: WriterConnection,
     _ what: String,
-    timeout: Duration = .seconds(3),
-    _ condition: ([Data]) -> Bool
-) async throws -> [Data] {
-    let deadline = ContinuousClock.now + timeout
-    while true {
-        let frames = await connection.recorded()
-        if condition(frames) { return frames }
-        guard ContinuousClock.now < deadline else {
-            Issue.record("timed out waiting for \(what); frames: \(frames.map { String(decoding: $0, as: UTF8.self).prefix(80) })")
-            return frames
-        }
-        try await Task.sleep(for: .milliseconds(2))
+    _ condition: @escaping @Sendable ([Data]) -> Bool
+) async -> [Data] {
+    let met = await connection.waitUntilFrames(condition)
+    let frames = await connection.recorded()
+    if !met {
+        Issue.record("timed out waiting for \(what); frames: \(frames.map { String(decoding: $0, as: UTF8.self).prefix(80) })")
     }
+    return frames
 }
 
 private func writerEnvConfig(outboundWriterMaxBytes: Int = TransportEnvConfig.defaultOutboundWriterMaxBytes) -> TransportEnvConfig {
@@ -143,7 +166,7 @@ struct TransportAdapterOutboundWriterTests {
             metadata: nil
         )
         await transport.handleIncomingMessage(sessionID: session, data: try JSONEncoder().encode(join))
-        _ = try await waitForFrames(connection, "join response and firstSync") { $0.count >= 2 }
+        _ = await waitForFrames(connection, "join response and firstSync") { $0.count >= 2 }
 
         guard let landID = await router.getBoundLandID(for: session),
               let container = await landManager.getLand(landID: landID) else {
@@ -158,11 +181,11 @@ struct TransportAdapterOutboundWriterTests {
         )
         let action = TransportMessage.action(requestID: "wr-join-action", action: envelope)
         await transport.handleIncomingMessage(sessionID: session, data: try JSONEncoder().encode(action))
-        _ = try await waitForFrames(connection, "the action response") { frames in
+        _ = await waitForFrames(connection, "the action response") { frames in
             frames.contains { contains($0, "wr-join-action") }
         }
         await container.transportAdapter.syncNow()
-        let frames = try await waitForFrames(connection, "the first diff") { frames in
+        let frames = await waitForFrames(connection, "the first diff") { frames in
             frames.contains { contains($0, writerMarker(7)) }
         }
 
@@ -196,7 +219,7 @@ struct TransportAdapterOutboundWriterTests {
             adapter: adapter, keeper: keeper,
             sessionID: session, clientID: client, playerID: PlayerID("wr-gen-player")
         )
-        _ = try await waitForFrames(old, "firstSync on the old connection") { !$0.isEmpty }
+        _ = await waitForFrames(old, "firstSync on the old connection") { !$0.isEmpty }
 
         // A new connection reuses the SessionID before the adapter hears about it.
         await transport.handleDisconnection(sessionID: session)
@@ -244,19 +267,19 @@ struct TransportAdapterOutboundWriterTests {
         let player = PlayerID("wr-ended-player")
         await adapter.onConnect(sessionID: session, clientID: client)
         try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: player)
-        try await waitUntilTransportIdle(transport)
+        await adapter.waitForOutboundIdleForTesting()
 
         await adapter.onDisconnect(sessionID: session, clientID: client)
         // A late frame for the ended connection, e.g. an action response still in flight.
         await adapter.enqueueOutbound(Data("wr-late-frame".utf8), to: session)
-        #expect(await adapter.waitForOutboundDrain())
+        await adapter.waitForOutboundIdleForTesting()
         #expect(!transport.frames(for: session).contains { contains($0, "wr-late-frame") }, "late frame for an ended session must be dropped")
 
         // A new connection under the same SessionID joins: frames flow again.
         await adapter.onConnect(sessionID: session, clientID: client)
         try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: player)
         await adapter.enqueueOutbound(Data("wr-after-rejoin".utf8), to: session)
-        #expect(await adapter.waitForOutboundDrain())
+        await adapter.waitForOutboundIdleForTesting()
         #expect(transport.frames(for: session).contains { contains($0, "wr-after-rejoin") })
     }
 
@@ -281,7 +304,7 @@ struct TransportAdapterOutboundWriterTests {
             await adapter.onConnect(sessionID: session, clientID: client)
             try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: player)
         }
-        try await waitUntilTransportIdle(transport)
+        await adapter.waitForOutboundIdleForTesting()
 
         transport.block()
         // A's events only: the first element blocks in the transport, the rest wait in the writer
@@ -296,8 +319,9 @@ struct TransportAdapterOutboundWriterTests {
         #expect(await adapter.outboundCeilingDisconnectCount() == 1, "one session addressed by the dropped elements")
 
         transport.release()
-        #expect(await adapter.waitForOutboundDrain())
-        try await orderedWaitUntil("A to be closed") { transport.closedSessions.contains(sessionA) }
+        await adapter.waitForOutboundIdleForTesting()
+        // wall-clock: the ceiling's close is issued from a detached Task (`writeElement`) that reports no event; the transport records the call, and a passing run leaves at once
+        #expect(await pollUntil { transport.closedSessions.contains(sessionA) }, "A to be closed")
         #expect(transport.closedSessions == [sessionA], "only the addressed session is closed: \(transport.closedSessions)")
 
         // Kept frames stay in issue order; nothing after the drop reaches A.
@@ -320,10 +344,8 @@ struct TransportAdapterOutboundWriterTests {
             envelope, playerID: playerB, clientID: ClientID("client-\(sessionB.rawValue)"), sessionID: sessionB
         )
         await adapter.syncNow()
-        #expect(await adapter.waitForOutboundDrain())
-        try await orderedWaitUntil("B to get the later frames") {
-            transport.frames(for: sessionB).contains { contains($0, writerMarker(9)) }
-        }
+        #expect(await adapter.waitForSyncQuiescenceForTesting(timeout: testHangBound))
+        #expect(transport.frames(for: sessionB).contains { contains($0, writerMarker(9)) }, "B gets the later frames")
         #expect(transport.frames(for: sessionA).count == aBefore, "no frame reaches A after its disconnect")
         #expect(transport.frames(for: sessionB).contains { contains($0, "wr-after-drop") }, "B is unaffected")
     }
@@ -347,14 +369,15 @@ struct TransportAdapterOutboundWriterTests {
             adapter: adapter, keeper: keeper,
             sessionID: session, clientID: client, playerID: PlayerID("wr-teardown-player")
         )
-        try await waitUntilTransportIdle(transport)
+        await adapter.waitForOutboundIdleForTesting()
 
         transport.block()
         for n in 0..<5 {
             await adapter.sendEvent(AnyServerEvent(WriterEvent(message: "wr-queued-\(n)")), to: .all)
         }
+        // The writer's consumer is inside the transport's send, with the rest queued behind it.
+        await transport.awaitHeldSend()
         let teardown = Task { await adapter.onLandDestroyed() }
-        try await Task.sleep(for: .milliseconds(20))
         transport.release()
         await teardown.value
 
@@ -363,7 +386,7 @@ struct TransportAdapterOutboundWriterTests {
             #expect(frames.filter { $0.contains("wr-queued-\(n)") }.count == 1, "wr-queued-\(n) delivered once")
         }
         await adapter.sendEvent(AnyServerEvent(WriterEvent(message: "wr-after-teardown")), to: .all)
-        try await Task.sleep(for: .milliseconds(50))
+        await adapter.waitForOutboundIdleForTesting()
         #expect(!transport.frames(for: session).contains { contains($0, "wr-after-teardown") })
     }
 
@@ -396,7 +419,7 @@ struct TransportAdapterOutboundWriterTests {
             adapter: adapter, keeper: keeper,
             sessionID: session, clientID: client, playerID: PlayerID("wr-stuck-player")
         )
-        try await waitUntilTransportIdle(transport)
+        await adapter.waitForOutboundIdleForTesting()
 
         transport.block()  // not released before teardown returns
         await adapter.sendEvent(AnyServerEvent(WriterEvent(message: "wr-stuck")), to: .all)
@@ -440,10 +463,7 @@ struct TransportAdapterOutboundWriterTests {
             await adapter.sendEvent(AnyServerEvent(WriterEvent(message: "wr-lifetime")), to: .all)
             weakAdapter = adapter
         }
-        let deadline = ContinuousClock.now + .seconds(3)
-        while weakAdapter != nil, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(weakAdapter == nil, "the adapter must be released once its owner drops it")
+        // wall-clock: a deinit has no event the test can await, and the consumer's last hop releases its reference in a Task of its own; a poll bounded by the hang bound, which a passing run leaves at once
+        #expect(await pollUntil { weakAdapter == nil }, "the adapter must be released once its owner drops it")
     }
 }

@@ -211,31 +211,8 @@ func testLandKeeperAllowedEvents() async throws {
 
     let readyEvent = AnyClientEvent(DemoReadyEvent())
     try? await keeper.handleClientEvent(readyEvent, playerID: playerID, clientID: clientID, sessionID: sessionID)
-    await waitFor("Ready event handler to run") {
-        (await keeper.currentState()).spawnedTaskCount == 1
-    }
+    // A tickless land's `handleClientEvent` returns once the handler ran.
     #expect((await keeper.currentState()).spawnedTaskCount == 1)
-}
-
-// Helper for async assertions
-private func waitFor(
-    _ description: String,
-    timeout: Duration = .seconds(2),
-    interval: Duration = .milliseconds(10),
-    condition: () async throws -> Bool
-) async {
-    let start = ContinuousClock.now
-    while start.duration(to: .now) < timeout {
-        do {
-            if try await condition() {
-                return
-            }
-        } catch {
-            // Ignore errors during polling, just wait
-        }
-        try? await Task.sleep(for: interval)
-    }
-    Issue.record("Timeout waiting for: \(description)")
 }
 
 @Test("Tick handler runs on interval")
@@ -281,7 +258,7 @@ func testCanJoinAllows() async throws {
                 guard state.players.count < 2 else {
                     throw JoinError.roomIsFull
                 }
-                return .allow(playerID: PlayerID(session.playerID))
+                return .allow
             }
             
             OnJoin { state, ctx in
@@ -304,7 +281,11 @@ func testCanJoinAllows() async throws {
         services: LandServices()
     )
     
-    guard case .allow(let playerID) = decision1 else {
+    // The join joins as the player it requested (#1309).
+
+    let playerID = PlayerID(session1.playerID)
+
+    guard decision1 == .allow else {
         Issue.record("Expected join to be allowed")
         return
     }
@@ -326,7 +307,7 @@ func testCanJoinDenies() async throws {
                 guard state.players.count < 1 else {
                     throw JoinError.roomIsFull
                 }
-                return .allow(playerID: PlayerID(session.playerID))
+                return .allow
             }
             
             OnJoin { state, ctx in
@@ -1156,7 +1137,7 @@ func testCanJoinWithResolver() async throws {
                     throw JoinError.custom("Level too low")
                 }
                 
-                return .allow(playerID: PlayerID(session.playerID))
+                return .allow
             }
             
             OnJoin { state, ctx in
@@ -1179,7 +1160,11 @@ func testCanJoinWithResolver() async throws {
         services: LandServices()
     )
     
-    guard case .allow(let playerID) = decision else {
+    // The join joins as the player it requested (#1309).
+
+    let playerID = PlayerID(session.playerID)
+
+    guard decision == .allow else {
         Issue.record("Expected join to be allowed")
         return
     }

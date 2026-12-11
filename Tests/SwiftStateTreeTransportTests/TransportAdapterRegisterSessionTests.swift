@@ -9,6 +9,7 @@ import Testing
 @testable import SwiftStateTree
 import SwiftStateTreeTestSupport
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
+import SwiftStateTurns
 
 @StateNodeBuilder
 struct RegisterSessionTestState: StateNodeProtocol {
@@ -77,7 +78,7 @@ private struct RegisterSessionFixture {
     let adapter: TransportAdapter
     let transport: RegisterSessionTransport
 
-    init() async {
+    init(clock: (any TurnClock)? = nil) async {
         let definition = Land("register-session", using: RegisterSessionTestState.self) {
             AccessControl { UnverifiedTakeover() }  // these tests take over by name through the adapter, without a token (#1097 step 6)
             Rules {
@@ -96,9 +97,15 @@ private struct RegisterSessionFixture {
         }
         transport = RegisterSessionTransport()
         keeper = LandKeeper(definition: definition, initialState: RegisterSessionTestState(), autoStartLoops: false)
-        adapter = TransportAdapter(
-            keeper: keeper, transport: transport, landID: "register-session"
-        )
+        if let clock {
+            // As the convenience init does (no router), on the case's clock.
+            adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "register-session",
+                                       joinsThroughRouter: false, clock: clock)
+        } else {
+            adapter = TransportAdapter(
+                keeper: keeper, transport: transport, landID: "register-session"
+            )
+        }
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
     }
@@ -228,7 +235,37 @@ struct TransportAdapterRegisterSessionTests {
         #expect(await f.keeper.currentState().bumps == 1)
     }
 
-    @Test("A keeper join after the registration's keeper read leaves a transient mismatch, which the newer registration ends")
+    /// Review on #1269 (MF1): the read named another session (S1), then a keeper takeover made the
+    /// registering session (S2) the player's entry before the check. The marks are checked
+    /// before the mismatch: the stale read refuses as `.entryReplaced` and closes nothing, so the
+    /// keeper's new owner keeps its connection.
+    @Test("A stale read naming another session refuses without closing the keeper's new owner")
+    func staleMismatchedReadDoesNotCloseNewKeeperOwner() async throws {
+        let f = await RegisterSessionFixture()
+        try await f.keeperJoin(s1, c1, as: player)
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationAfterKeeperRead, arrival: 1) { await gate.arrive() }.hook)
+        let registration = Task { () -> SessionRegistrationOutcome in
+            await f.adapter.onConnect(sessionID: s2, clientID: c2)
+            return await f.adapter.registerSession(sessionID: s2, clientID: c2, playerID: player, authInfo: nil)
+        }
+        #expect(await gate.waitForArrivals(1))
+        // The read named S1; the host's keeper join of S2 takes the player over now.
+        try await f.keeperJoin(s2, c2, as: player)
+        gate.open()
+        #expect(await registration.value == .refused(.entryReplaced))
+        #expect(await f.entrySessionID(of: player) == s2)
+        await f.adapter.waitForDetachedClosesForTesting()
+        #expect(!(await f.transport.closed.contains(s2)), "the keeper's new owner was closed")
+        #expect(await f.adapter.isConnected(sessionID: s2))
+    }
+
+    /// Row c (#546 B3-1): main bound S2 here, a transient mismatch the newer registration ended
+    /// (S2 superseded and closed). Now the keeper's takeover retires S2's entry, which raises
+    /// row c's mark, and S2's bind is refused: no transient binding. S2 isn't closed: the entry
+    /// it read is gone, and its connection may be a newer entry's (a named differential).
+    @Test("A keeper join after the registration's keeper read retires the entry it read: the bind is refused")
     func keeperJoinAfterTheReadIsTransient() async throws {
         let f = await RegisterSessionFixture()
         try await f.keeperJoin(s2, c2, as: player)
@@ -237,23 +274,32 @@ struct TransportAdapterRegisterSessionTests {
         let holds = HoldRegistry<TransportAdapterHoldPoint>()
         holds.on(.registrationAfterKeeperRead, arrival: 1) { await gate.arrive() }
         await f.adapter.installHolds(holds.hook)
-        let registration = Task { await f.register(s2, c2, as: player) }
+        let registration = Task { () -> SessionRegistrationOutcome in
+            await f.adapter.onConnect(sessionID: s2, clientID: c2)
+            return await f.adapter.registerSession(sessionID: s2, clientID: c2, playerID: player, authInfo: nil)
+        }
         #expect(await gate.waitForArrivals(1))
         // The read returned S2's entry; the host's keeper join of S3 moves it now.
         try await f.keeperJoin(s3, c3, as: player)
         gate.open()
-        await registration.value
+        // A typed refusal reaches the host, which may close S2 (Review's ruling 2).
+        #expect(await registration.value == .refused(.entryReplaced))
 
-        // Transient: the adapter committed S2, the keeper names S3, and S2's input is rejected.
-        #expect(await f.adapter.membershipSessionIDs(for: player) == [s2])
+        // No transient binding: S2's bind was refused by row c's mark.
+        #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
+        #expect(await f.adapter.isJoined(sessionID: s2) == false)
+        #expect(await f.adapter.staleRegistrationRefusals == 1)
         #expect(await f.entrySessionID(of: player) == s3)
-        await #expect(throws: LandInputRejection.self) { try await f.bump(as: player, c2, s2) }
 
-        // The host registers S3: its check passes, S2 is superseded, and both name S3.
+        // The host registers S3: its check passes, and both name S3. Nothing to supersede.
         await f.register(s3, c3, as: player)
         #expect(await f.adapter.membershipSessionIDs(for: player) == [s3])
         #expect(await f.entrySessionID(of: player) == s3)
-        #expect(await f.closes(1) == [s2])
+        // S3's supersede doesn't touch the unbound S2: nothing is closed, and S2 is no session of
+        // the player's, so nothing sent to the player reaches it.
+        #expect(await f.transport.closed.isEmpty)
+        #expect(await f.adapter.getSessions(for: player) == [s3])
+        #expect(await f.adapter.isConnected(sessionID: s2))
         try await f.bump(as: player, c3, s3)
         #expect(await f.keeper.currentState().bumps == 1)
     }
@@ -451,7 +497,9 @@ struct TransportAdapterRegisterSessionTests {
         // The second queued operation: the disconnect, behind the held registration.
         #expect(await queued.waitForArrivals(2))
         #expect(keeperHolds.arrivalCount(at: .leave) == 0)
-        #expect(await f.adapter.membershipSessionIDs(for: player) == [s1])
+        // Before the transport's answer nothing is bound yet (#546 B3-1, Review's condition 1: every
+        // write of the binding follows the answer; on main the binding preceded this step).
+        #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
 
         gate.open()
         await registration.value
@@ -759,6 +807,9 @@ struct B3LanePlacesTests {
         let result = try await join.value
         #expect(result == nil, "the start ran after the teardown: \(String(describing: result))")
         #expect(await f.keeper.currentState().joins == 0, "the keeper ran a join after the teardown")
+        // #1266 intake: past its commit, the start's own compare (the epoch its commit handed
+        // it) refuses it, counted once.
+        #expect(await f.adapter.staleJoinAttemptsRefused == 1)
     }
 
     /// MF2: a registration's `.membership` place is taken at its enqueue, not when its session's
@@ -1011,5 +1062,404 @@ struct AdapterLeaveChainTests {
         #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
         #expect(await f.adapter.getPlayerSlot(for: player) == nil, "the chain's clear didn't run")
         #expect(await f.adapter.membershipLanesForTesting().allFree, "the chain's exit left a lane held")
+    }
+}
+
+/// #1266's intake (Review's conditions on the sketch): the machine stamps each membership item's
+/// ID, and the core's admission stamps a join start's epoch (the flow's `.generation`). Only join
+/// starts are fenced; the teardown's sweep (`flowEndStale`) ends those before their commit, and
+/// the body compares the epoch the commit handed it in the segment of its act.
+///
+/// A begin admitted before a teardown and stepped after it can't be produced through the adapter:
+/// `.membership` has no key, so its admission is its step (`TurnActor.admit`). #1270's
+/// `beginAdmittedBeforeTheBumpEndsAtItsBegin` covers the engine's half.
+@Suite("#1266 intake: membership items stamped by the machine", .timeLimit(.minutes(1)))
+struct B3IntakeStampTests {
+    let player = PlayerID("p1")
+    let s1 = SessionID("s1"), c1 = ClientID("c1")
+
+    @Test("A join start the teardown sweeps before its commit is refused once and leaves no rendezvous behind")
+    func sweptStartIsRefusedOnceAndLeavesNoRendezvous() async throws {
+        let f = await RegisterSessionFixture()
+        let queuedGate = TestGate()
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued, arrival: 1) { await queuedGate.arrive() }.hook)
+        await f.adapter.onConnect(sessionID: s1, clientID: c1)
+        let join = Task {
+            try await f.adapter.performJoin(
+                playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+                clientID: c1, sessionID: s1, authInfo: nil
+            )
+        }
+        #expect(await queuedGate.waitForArrivals(1))
+        #expect(await f.adapter.flowBehavior.membershipItems.count == 1)
+        await f.adapter.endSessionTicketsForTeardown()
+        #expect(await f.adapter.membershipLanesForTesting().allFree, "the sweep didn't end the queued start")
+        queuedGate.open()
+        #expect(try await join.value == nil)
+        #expect(await f.keeper.currentState().joins == 0)
+        #expect(await f.adapter.staleJoinAttemptsRefused == 1, "a refused start counts exactly once")
+        #expect(await f.adapter.flowBehavior.membershipItems.count == 0, "the refused start left its rendezvous behind")
+    }
+
+    @Test("A join end queued before a teardown isn't ended by the teardown's sweep")
+    func joinEndQueuedBeforeTeardownSurvivesTheSweep() async throws {
+        let f = await RegisterSessionFixture()
+        let endGate = TestGate()
+        // Item 1 is the join's start, item 2 its end: hold the end before its gate.
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued, arrival: 2) { await endGate.arrive() }.hook)
+        await f.adapter.onConnect(sessionID: s1, clientID: c1)
+        let join = Task {
+            try await f.adapter.performJoin(
+                playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+                clientID: c1, sessionID: s1, authInfo: nil
+            )
+        }
+        #expect(await endGate.waitForArrivals(1))
+        await f.adapter.endSessionTicketsForTeardown()
+        let lanes = await f.adapter.membershipLanesForTesting()
+        #expect(lanes.sessions[s1]?.owner == 2, "the sweep ended the join's end: \(lanes)")
+        endGate.open()
+        _ = try? await join.value
+        #expect(await f.adapter.membershipLanesForTesting().allFree)
+        #expect(await f.adapter.flowBehavior.membershipItems.count == 0)
+    }
+}
+
+/// The adapter core's parks, seen at each segment's end (`observeParksForTesting`): a gate's
+/// park is an event here, and the live deadlines at it say whether it armed one.
+private final class CoreParks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waits: [(parked: Int, gate: TestGate, live: Int?)] = []
+    private var last: (parked: Int, live: Int) = (0, 0)
+
+    /// A gate that gets one arrival at the first segment end with at least `parked` callers
+    /// parked; `liveAtPark(parked)` then holds the live deadlines seen there.
+    func whenParked(_ parked: Int) -> TestGate {
+        let gate = TestGate()
+        gate.open()
+        lock.withLock { waits.append((parked, gate, nil)) }
+        return gate
+    }
+
+    func liveAtPark(_ parked: Int) -> Int? {
+        lock.withLock { waits.first(where: { $0.parked == parked })?.live }
+    }
+
+    /// The live deadlines at the latest segment end.
+    var liveNow: Int { lock.withLock { last.live } }
+
+    func note(_ parked: Int, _ live: Int) {
+        var fired: [TestGate] = []
+        lock.withLock {
+            last = (parked, live)
+            for index in waits.indices where waits[index].live == nil && parked >= waits[index].parked {
+                waits[index].live = live
+                fired.append(waits[index].gate)
+            }
+        }
+        for gate in fired { Task { await gate.arrive() } }
+    }
+}
+
+/// #1291 (plan `Notes/plans/2026-12-11-registration-lane-deadline.md`): a registration's wait
+/// for its membership lanes is bounded by its caller's deadline. The owner ahead of it is a
+/// disconnect of s1 held in the keeper's leave; the clock is the adapter core's, moved by hand.
+/// "Queued" is the `.membershipQueued` hold and the core's sleep until the exact instant;
+/// "answered" is the `.registrationChainAnswered` hold, waited on with a hang bound, so a
+/// registration that never answers fails an expectation.
+@Suite("#1291: a registration's lane wait bounded by its caller's deadline", .timeLimit(.minutes(1)))
+struct RegistrationLaneDeadlineTests {
+    let s1 = SessionID("s1"), c1 = ClientID("c1")
+    let s2 = SessionID("s2"), c2 = ClientID("c2")
+    let s3 = SessionID("s3"), c3 = ClientID("c3")
+    let p3 = PlayerID("p3")
+
+    /// The fixture with s1 joined and its disconnect held at the keeper's leave, owning s1's lane
+    /// and `.membership`.
+    fileprivate struct Scene {
+        let f: RegisterSessionFixture
+        let clock: HeldTurnClock
+        let leaveGate: TestGate
+        let holds: HoldRegistry<TransportAdapterHoldPoint>
+        let queued: TestGate
+        let answered: TestGate
+        let read: TestGate
+        let owner: Task<Void, Never>
+        let parks: CoreParks
+        /// Whether `parks` sees the core (debug builds): the checks on a park and its live
+        /// deadlines run only then; a release build (CI's release job) runs the rest.
+        let parksObserved: Bool
+    }
+
+    fileprivate func scene(holdRead: Bool = false, alsoJoin: [(SessionID, ClientID, PlayerID)] = []) async throws -> Scene {
+        let clock = HeldTurnClock()
+        let f = await RegisterSessionFixture(clock: clock)
+        try await f.libraryJoin(s1, c1, as: PlayerID("p1"))
+        for (session, client, player) in alsoJoin { try await f.libraryJoin(session, client, as: player) }
+        let leaveGate = TestGate()
+        await f.keeper.installHolds(HoldRegistry.at(.leave) { await leaveGate.arrive() })
+        let holds = HoldRegistry<TransportAdapterHoldPoint>()
+        let answered = TestGate()
+        answered.open()
+        holds.on(.registrationChainAnswered) { await answered.arrive() }
+        let read = TestGate()
+        if !holdRead { read.open() }
+        holds.on(.registrationAfterKeeperRead) { await read.arrive() }
+        let queued = await f.queuedSignal(on: holds)
+        let parks = CoreParks()
+        let parksObserved = await f.adapter.observeParksForTesting { parked, live in parks.note(parked, live) }
+        let owner = Task { [s1, c1] in await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
+        #expect(await leaveGate.waitForArrivals(1))
+        return Scene(f: f, clock: clock, leaveGate: leaveGate, holds: holds, queued: queued, answered: answered, read: read, owner: owner, parks: parks, parksObserved: parksObserved)
+    }
+
+    fileprivate func register(_ scene: Scene, budget: Duration?) -> Task<SessionRegistrationOutcome, Never> {
+        let f = scene.f
+        return Task { [s3, c3, p3] in
+            await f.adapter.onConnect(sessionID: s3, clientID: c3)
+            if let budget {
+                return await f.adapter.registerSession(sessionID: s3, clientID: c3, playerID: p3, authInfo: nil, waitBudget: budget)
+            }
+            return await f.adapter.registerSession(sessionID: s3, clientID: c3, playerID: p3, authInfo: nil)
+        }
+    }
+
+    @Test("Queued behind a held owner, a registration is refused at its deadline and leaves no lane, pending entry or ticket behind")
+    func refusedAtItsDeadline() async throws {
+        let sc = try await scene()
+        let start = sc.clock.now
+        let registration = register(sc, budget: .seconds(5))
+        #expect(await sc.queued.waitForArrivals(2))
+        #expect(await sc.clock.waitForSleep(until: start + .seconds(5)))
+        sc.clock.advance(to: start + .seconds(5))
+        #expect(await sc.answered.waitForArrivals(1, within: .seconds(10)), "the registration never answered at its deadline")
+        let lanes = await sc.f.adapter.membershipLanesForTesting()
+        #expect(lanes.land.queue.isEmpty, "the registration stayed queued on .membership: \(lanes.land)")
+        #expect(lanes.sessions[s3] == nil, "s3's lane is still held: \(String(describing: lanes.sessions[s3]))")
+        #expect(lanes.land.owner != nil, "the held owner lost .membership")
+        if lanes.land.queue.isEmpty {
+            #expect(await registration.value == .refused(.timedOut))
+            #expect(await sc.f.adapter.pendingRegistrationCountForTesting() == 0)
+            #expect(await sc.f.adapter.hasSessionTicketForTesting(s3) == false, "the registration's ticket wasn't released")
+        }
+        sc.leaveGate.open()
+        await sc.owner.value
+        #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
+        let again = await sc.f.adapter.registerSession(sessionID: s3, clientID: c3, playerID: p3, authInfo: nil)
+        #expect(again == .registered)
+        _ = await registration.value
+    }
+
+    @Test("Owning its session lane and waiting on .membership, a registration times out and its session's next item takes the lane")
+    func ownsItsSessionLaneAndTimesOut() async throws {
+        let sc = try await scene(alsoJoin: [(s3, c3, p3)])
+        let start = sc.clock.now
+        let registration = register(sc, budget: .seconds(5))
+        #expect(await sc.queued.waitForArrivals(2))
+        #expect(await sc.clock.waitForSleep(until: start + .seconds(5)))
+        let disconnect = Task { [s3, c3] in await sc.f.adapter.onDisconnect(sessionID: s3, clientID: c3) }
+        #expect(await sc.queued.waitForArrivals(3))
+        let before = await sc.f.adapter.membershipLanesForTesting()
+        let registrationID = before.sessions[s3]?.owner
+        #expect(before.sessions[s3]?.queue.count == 1, "the disconnect isn't queued behind the registration: \(String(describing: before.sessions[s3]))")
+        sc.clock.advance(to: start + .seconds(5))
+        #expect(await sc.answered.waitForArrivals(1, within: .seconds(10)), "the registration never answered at its deadline")
+        let after = await sc.f.adapter.membershipLanesForTesting()
+        let next = after.sessions[s3]?.owner
+        #expect(next != nil && next != registrationID, "s3's lane didn't pass to the disconnect: \(String(describing: after.sessions[s3]))")
+        #expect(after.land.queue == next.map { [$0] }, "the disconnect should wait on .membership only: \(after.land)")
+        sc.leaveGate.open()
+        await sc.owner.value
+        await disconnect.value
+        #expect(await registration.value == .refused(.timedOut))
+        #expect(await sc.f.keeper.currentState().leaves == 2)
+        #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
+    }
+
+    @Test("Release first under a due, undelivered deadline: the release cancels the timer and the registration registers")
+    func releaseFirstUnderADueDeadline() async throws {
+        let sc = try await scene(holdRead: true)
+        let start = sc.clock.now
+        let registration = register(sc, budget: .seconds(5))
+        #expect(await sc.queued.waitForArrivals(2))
+        #expect(await sc.clock.waitForSleep(until: start + .seconds(5)))
+        // Due, not delivered: the core's sleeper isn't woken.
+        sc.clock.move(to: start + .seconds(5))
+        sc.leaveGate.open()
+        // The release step hands the lane and queues the resume; the resume opens the gate.
+        #expect(await sc.read.waitForArrivals(1, within: .seconds(10)), "the registration didn't pass its gate after the release")
+        // The take cancelled the timer in the release's turn: no deadline is live, before the
+        // due wake is delivered.
+        if sc.parksObserved {
+            #expect(sc.parks.liveNow == 0, "the release's take left the registration's deadline live")
+        }
+        // Now deliver the deadline: its wait was taken, so the wake is stale.
+        sc.clock.advance(to: start + .seconds(5))
+        sc.read.open()
+        #expect(await sc.answered.waitForArrivals(1, within: .seconds(10)))
+        #expect(await registration.value == .registered)
+        #expect(sc.holds.arrivalCount(at: .registrationAfterKeeperRead) == 1)
+        await sc.owner.value
+        #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
+        #expect(await sc.f.adapter.pendingRegistrationCountForTesting() == 0)
+    }
+
+    @Test("Grant first, then the deadline passes while the registration runs: it registers")
+    func grantFirstSequential() async throws {
+        let sc = try await scene(holdRead: true)
+        let start = sc.clock.now
+        let registration = register(sc, budget: .seconds(5))
+        #expect(await sc.queued.waitForArrivals(2))
+        sc.leaveGate.open()
+        #expect(await sc.read.waitForArrivals(1, within: .seconds(10)))
+        sc.clock.advance(to: start + .seconds(60))
+        sc.read.open()
+        #expect(await registration.value == .registered)
+        #expect(sc.holds.arrivalCount(at: .registrationAfterKeeperRead) == 1)
+        await sc.owner.value
+        #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
+    }
+
+    @Test("Deadline first: the registration leaves .membership's queue unread, and the owner's release hands it to the next item")
+    func deadlineFirst() async throws {
+        let sc = try await scene(alsoJoin: [(s2, c2, PlayerID("p2"))])
+        let start = sc.clock.now
+        let registration = register(sc, budget: .seconds(5))
+        #expect(await sc.queued.waitForArrivals(2))
+        #expect(await sc.clock.waitForSleep(until: start + .seconds(5)))
+        let next = Task { [s2, c2] in await sc.f.adapter.onDisconnect(sessionID: s2, clientID: c2) }
+        #expect(await sc.queued.waitForArrivals(3))
+        let before = await sc.f.adapter.membershipLanesForTesting()
+        #expect(before.land.queue.count == 2, "the registration and s2's disconnect aren't both queued: \(before.land)")
+        sc.clock.advance(to: start + .seconds(5))
+        #expect(await sc.answered.waitForArrivals(1, within: .seconds(10)), "the registration never answered at its deadline")
+        let after = await sc.f.adapter.membershipLanesForTesting()
+        #expect(after.land.queue == Array(before.land.queue.dropFirst()), "the registration didn't leave .membership's queue: \(after.land)")
+        // The owner is released before any outcome is awaited, so a registration that didn't
+        // time out can't hang the case.
+        sc.leaveGate.open()
+        await sc.owner.value
+        await next.value
+        #expect(await registration.value == .refused(.timedOut))
+        #expect(sc.holds.arrivalCount(at: .registrationAfterKeeperRead) == 0, "the timed-out registration read the keeper")
+        #expect(await sc.f.keeper.currentState().leaves == 2, "s2's disconnect didn't run after the owner")
+        #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
+    }
+
+    @Test("A re-park keeps the caller's deadline: handed one lane after the other's timeout, the registration still ends at its own instant")
+    func reparkKeepsTheDeadline() async throws {
+        let sc = try await scene()
+        let t0 = sc.clock.now
+        // X: owns s3's lane, waits on .membership; ends at t0+5.
+        let x = register(sc, budget: .seconds(5))
+        #expect(await sc.queued.waitForArrivals(2))
+        #expect(await sc.clock.waitForSleep(until: t0 + .seconds(5)))
+        sc.clock.advance(to: t0 + .seconds(2))
+        // R: behind X on s3's lane and on .membership; ends at t0+7.
+        let bothParked = sc.parks.whenParked(2)
+        let r = Task { [s3, c3, p3] in
+            await sc.f.adapter.registerSession(sessionID: s3, clientID: c3, playerID: p3, authInfo: nil, waitBudget: .seconds(5))
+        }
+        #expect(await sc.queued.waitForArrivals(3))
+        // R's first park, before X expires, already files its own deadline.
+        if sc.parksObserved {
+            #expect(await bothParked.waitForArrivals(1), "R never parked behind X")
+            #expect(sc.parks.liveAtPark(2) == 2, "R's first park filed no deadline of its own")
+        }
+        sc.clock.advance(to: t0 + .seconds(5))
+        let xAnswered = await sc.answered.waitForArrivals(1, within: .seconds(10))
+        #expect(xAnswered, "X didn't answer at t0+5")
+        // R was handed s3's lane and re-parked for .membership with its own instant.
+        #expect(await sc.clock.waitForSleep(until: t0 + .seconds(7)), "R's re-park didn't keep t0+7")
+        #expect(sc.clock.slept(until: t0 + .seconds(10)) == false, "R's re-park took a fresh budget (t0+10)")
+        sc.clock.advance(to: t0 + .seconds(7))
+        #expect(await sc.answered.waitForArrivals(2, within: .seconds(10)), "R didn't answer at t0+7")
+        // The owner is released before any outcome is awaited (no hang when one didn't time out).
+        sc.leaveGate.open()
+        await sc.owner.value
+        #expect(await x.value == .refused(.timedOut))
+        #expect(await r.value == .refused(.timedOut))
+        #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
+    }
+
+    @Test("A far-future deadline doesn't wrap into the past: behind a held owner it waits, and registers after the release")
+    func farFutureDeadlineWaits() async throws {
+        let sc = try await scene()
+        let registration = register(sc, budget: .nanoseconds(Int64.max))
+        #expect(await sc.queued.waitForArrivals(2))
+        // The park, in every build: the core sleeps until the saturated instant (a wrapped one
+        // would have expired at filing, with no sleep).
+        #expect(await sc.clock.waitForSleep(until: TurnInstant(nanoseconds: .max)), "the registration's gate never parked until its far-future instant")
+        // Not refused at once: no answer before the owner's release.
+        #expect(sc.holds.arrivalCount(at: .registrationChainAnswered) == 0, "a far-future deadline answered at once")
+        #expect(await sc.f.adapter.membershipLanesForTesting().land.queue.count == 1, "the registration left the queue")
+        sc.leaveGate.open()
+        await sc.owner.value
+        #expect(await registration.value == .registered)
+    }
+
+    @Test("A duration past Int64 seconds clamps to Int64.max nanoseconds, without a trap")
+    func hugeDurationClamps() {
+        #expect(TransportAdapter.nanoseconds(.seconds(Int64.max) * 4) == .max)
+        #expect(TransportAdapter.nanoseconds(.seconds(Int64.min) * 4) == .min)
+        #expect(TransportAdapter.nanoseconds(.milliseconds(1_500)) == 1_500_000_000)
+    }
+
+    @Test("With no deadline, a registration behind a held owner arms no sleep and still waits after 60 s")
+    func noDeadlineNoBound() async throws {
+        let sc = try await scene()
+        let start = sc.clock.now
+        let parked = sc.parks.whenParked(1)
+        let registration = register(sc, budget: nil)
+        #expect(await sc.queued.waitForArrivals(2))
+        // The gate's park, as an event; the deadlines live at the end of its segment.
+        if sc.parksObserved {
+            #expect(await parked.waitForArrivals(1), "the registration's gate never parked")
+            #expect(sc.parks.liveAtPark(1) == 0, "an unbounded wait armed a deadline")
+        }
+        #expect(sc.clock.parkedSleeps == 0, "an unbounded wait armed a sleep")
+        sc.clock.advance(to: start + .seconds(60))
+        #expect(await sc.f.adapter.membershipLanesForTesting().land.queue.count == 1, "the registration left the queue")
+        #expect(sc.holds.arrivalCount(at: .registrationChainAnswered) == 0)
+        sc.leaveGate.open()
+        await sc.owner.value
+        #expect(await registration.value == .registered)
+    }
+
+    @Test("A disconnect queued behind a held owner has no deadline")
+    func disconnectsAreUnbounded() async throws {
+        let sc = try await scene(alsoJoin: [(s3, c3, p3)])
+        let start = sc.clock.now
+        let parked = sc.parks.whenParked(1)
+        let disconnect = Task { [s3, c3] in await sc.f.adapter.onDisconnect(sessionID: s3, clientID: c3) }
+        #expect(await sc.queued.waitForArrivals(2))
+        if sc.parksObserved {
+            #expect(await parked.waitForArrivals(1), "the disconnect's gate never parked")
+            #expect(sc.parks.liveAtPark(1) == 0, "a disconnect's wait armed a deadline")
+        }
+        #expect(sc.clock.parkedSleeps == 0, "a disconnect's wait armed a sleep")
+        sc.clock.advance(to: start + .seconds(60))
+        #expect(await sc.f.adapter.membershipLanesForTesting().land.queue.count == 1, "the disconnect left the queue")
+        sc.leaveGate.open()
+        await sc.owner.value
+        await disconnect.value
+        #expect(await sc.f.keeper.currentState().leaves == 2)
+    }
+
+    @Test("The public deadline: one already passed is refused with .timedOut behind a held owner")
+    func publicDeadlineAlreadyPassed() async throws {
+        let sc = try await scene()
+        await sc.f.adapter.onConnect(sessionID: s3, clientID: c3)
+        let call = Task { [s3, c3, p3] in
+            await sc.f.adapter.registerSession(
+                sessionID: s3, clientID: c3, playerID: p3, authInfo: nil, deadline: .now - .seconds(1)
+            )
+        }
+        #expect(await sc.answered.waitForArrivals(1, within: .seconds(10)), "the passed deadline didn't refuse the registration")
+        #expect(await sc.f.adapter.membershipLanesForTesting().land.queue.isEmpty)
+        sc.leaveGate.open()
+        await sc.owner.value
+        #expect(await call.value == .refused(.timedOut))
+        #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }
 }

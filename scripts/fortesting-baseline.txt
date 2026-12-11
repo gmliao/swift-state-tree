@@ -35,8 +35,8 @@
 1 Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift
 1 Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift
 2 Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift
-4 Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift
-87 Sources/SwiftStateTreeTransport/TransportAdapter.swift
+5 Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift
+88 Sources/SwiftStateTreeTransport/TransportAdapter.swift
 13 Sources/SwiftStateTreeTransport/WebSocketTransport.swift
 8 Sources/SwiftStateTurns/Barrier.swift
 1 Sources/SwiftStateTurns/TurnActor.swift

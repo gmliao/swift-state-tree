@@ -53,6 +53,7 @@ package struct FlowGate<M: FlowHost, Ask: Sendable, Resolved: Sendable, Next: Fl
     enum Step {
         case open(Next)
         case wait(Waits.Key, Duration?)
+        case waitUntil(Waits.Key, TurnInstant)
         case request(Ask, Duration?)
         case after(Duration)
     }
@@ -61,6 +62,11 @@ package struct FlowGate<M: FlowHost, Ask: Sendable, Resolved: Sendable, Next: Fl
     package static func open(_ value: Next) -> Self { .init(step: .open(value)) }
     /// Parks the caller on `key` until its release, or `timeout`.
     package static func wait(_ key: Waits.Key, timeout: Duration? = nil) -> Self { .init(step: .wait(key, timeout)) }
+    /// Parks the caller on `key` until its release, or until `instant` on the core's clock: an
+    /// absolute deadline, so a re-park (the gate run again after a release that leaves it short)
+    /// keeps it, where `timeout:` takes a fresh budget at each park (#1291). An instant already
+    /// passed expires the wait when it is filed.
+    package static func wait(_ key: Waits.Key, until instant: TurnInstant) -> Self { .init(step: .waitUntil(key, instant)) }
     /// Runs the gate again after `delay`: a re-check is deferred, never a loop in one step.
     package static func after(_ delay: Duration) -> Self { .init(step: .after(delay)) }
 }
@@ -378,6 +384,9 @@ extension Flow {
                 // `Waits.Key` is the host's barrier key wherever a `.wait` can be built.
                 guard let key = key as? M.BarrierKey else { preconditionFailure("a gate's wait key is the host's barrier key") }
                 return .wait(key, timeout: timeout)
+            case .waitUntil(let key, let instant):
+                guard let key = key as? M.BarrierKey else { preconditionFailure("a gate's wait key is the host's barrier key") }
+                return .waitUntil(key, until: instant)
             case .request(let ask, let deadline):
                 // `Ask` is a `FlowValue` wherever a `.request` can be built.
                 guard let ask = ask as? any FlowValue else { preconditionFailure("a gate's ask is a FlowValue") }

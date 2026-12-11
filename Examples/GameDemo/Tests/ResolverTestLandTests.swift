@@ -156,6 +156,9 @@ struct ResolverTestLandTests {
         let pending = Task { try await send(CallServiceAction(tag: "ok", outcome: CallServiceOutcome.succeed)) }
         for _ in 0..<200 where await keeper.currentState().applied == 0 {
             await keeper.stepTickOnce()
+            // wall-clock: no event is reachable from this package (the keeper's wait for the action job,
+            // `waitForActionJobs`, is `package` access), so the loop steps ticks until the action is applied;
+            // a cooperative yield between steps, bounded by its iteration count and never by time.
             await Task.yield()
         }
         _ = try await pending.value

@@ -60,6 +60,12 @@ package final class HeldTurnClock: TurnClock, @unchecked Sendable {
         }
     }
 
+    /// Moves `now` to `instant` and wakes no sleep: a deadline at or before it is due but
+    /// undelivered until `advance(to:)` wakes its sleep (#1291's release-against-timer case).
+    package func move(to instant: TurnInstant) {
+        lock.withLock { current = instant }
+    }
+
     /// Moves `now` to `instant` and wakes the sleeps it reached.
     package func advance(to instant: TurnInstant) {
         let woken: [CheckedContinuation<Void, Never>] = lock.withLock {

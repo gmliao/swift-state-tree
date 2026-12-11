@@ -33,21 +33,48 @@ extension TransportAdapter {
     /// calls the adapter doesn't see), call this again after the keeper's join has inserted the
     /// new entry: until then the session's input is refused.
     ///
-    /// - Parameter connectionGeneration: The transport connection generation read when the
-    ///   session's connection was accepted; `nil` reads the current one.
+    /// - Parameters:
+    ///   - connectionGeneration: The transport connection generation read when the session's
+    ///     connection was accepted; `nil` reads the current one.
+    ///   - deadline: How long the registration may wait for its place in the membership order
+    ///     (behind a join, a disconnect or another registration of the land still running):
+    ///     past it, a registration still waiting is refused with `.timedOut`, having done
+    ///     nothing. The bound is on that wait only: a registration that got its place runs to
+    ///     its end, so with nothing ahead of it a deadline already passed still registers. The
+    ///     remaining time is taken when the call is made, and the wait's end is fixed on the
+    ///     adapter's clock when the registration enters the order, so the hop between the two
+    ///     can extend it slightly. `nil` (the default) waits with no bound.
+    /// - Returns: `.registered`, or why the registration was refused (#546). The adapter closes
+    ///   the session only for a reserved ID or an entry that names another session; on the other
+    ///   refusals the session stays connected and unregistered, and closing it is the caller's.
+    @discardableResult
     public func registerSession(
         sessionID: SessionID,
         clientID: ClientID,
         playerID: PlayerID,
         authInfo: AuthenticatedInfo?,
-        connectionGeneration: UInt64? = nil
-    ) async {
+        connectionGeneration: UInt64? = nil,
+        deadline: ContinuousClock.Instant? = nil
+    ) async -> SessionRegistrationOutcome {
         await _registerSessionQueued(
             sessionID: sessionID,
             clientID: clientID,
             playerID: playerID,
             authInfo: authInfo,
-            acceptedConnectionGeneration: connectionGeneration
+            acceptedConnectionGeneration: connectionGeneration,
+            waitBudget: deadline.map { $0 - ContinuousClock.now }
+        )
+    }
+
+    /// Tests (#1291): `registerSession` with the wait's budget given directly, so a case's
+    /// instant on the adapter's clock is exact.
+    package func registerSession(
+        sessionID: SessionID, clientID: ClientID, playerID: PlayerID, authInfo: AuthenticatedInfo?,
+        connectionGeneration: UInt64? = nil, waitBudget: Duration
+    ) async -> SessionRegistrationOutcome {
+        await _registerSessionQueued(
+            sessionID: sessionID, clientID: clientID, playerID: playerID, authInfo: authInfo,
+            acceptedConnectionGeneration: connectionGeneration, waitBudget: waitBudget
         )
     }
 
@@ -66,4 +93,35 @@ extension TransportAdapter {
     public func getSessions(for playerID: PlayerID) -> [SessionID] {
         _getSessionsImpl(for: playerID)
     }
+}
+
+/// What `TransportAdapter.registerSession` did (#546).
+public enum SessionRegistrationOutcome: Sendable, Equatable {
+    /// The session is the player's: bound, and mapped at the transport.
+    case registered
+    /// Nothing was bound; the reason says whether the adapter closed the session.
+    case refused(SessionRegistrationRefusal)
+}
+
+/// Why `TransportAdapter.registerSession` bound nothing (#546).
+public enum SessionRegistrationRefusal: Sendable, Equatable {
+    /// An ID reserved for the server (#1062). The adapter closed the session.
+    case reservedID
+    /// The keeper's entry for the player names another session or client (#531). The adapter
+    /// closed the session.
+    case entryNamesAnotherSession
+    /// The keeper's entry the registration read was removed or replaced before its bind (plan
+    /// §3.0 row c). Not closed: the connection may hold a newer entry.
+    case entryReplaced
+    /// The connection the registration was accepted for isn't the session's live one (plan §3.0
+    /// row e): it ended, or the ID connected again. Not closed.
+    case connectionNotLive
+    /// The session has a join in flight (#1097). Not closed: the join answers for it.
+    case joinInFlight
+    /// The session ended first (a teardown, its disconnect, its join's close), or the adapter's
+    /// core did. Not closed by the registration.
+    case ended
+    /// The registration's `deadline` passed while it still waited for its place in the
+    /// membership order (#1291). It did nothing; the session isn't closed.
+    case timedOut
 }

@@ -387,7 +387,7 @@ private struct InTurnSyncFixture {
             clientID: fixture.client,
             playerID: fixture.player
         )
-        #expect(await adapter.waitForOutboundDrain())
+        await adapter.waitForOutboundIdleForTesting()
         return fixture
     }
 
@@ -411,7 +411,7 @@ private struct InTurnSyncFixture {
     func tick() async -> [[InTurnItem]] {
         let before = await frameCount()
         await keeper.stepTickOnce()
-        #expect(await adapter.waitForOutboundDrain())
+        await adapter.waitForOutboundIdleForTesting()
         return await transport.messages(for: session).dropFirst(before).map { decodeItems($0, encoding: encoding, ids: ids) }
     }
 }
@@ -558,10 +558,8 @@ struct TransportAdapterInTurnSyncTests {
         // No periodic sync here: one sync-only turn runs once the writer drains.
         let before = await f.frameCount()
         pressured.set(false)
-        for _ in 0..<200 where await f.frameCount() == before {
-            try await safeTaskSleep(for: .milliseconds(5))
-        }
-        #expect(await f.adapter.waitForOutboundDrain())
+        // The retry is the keeper's requested sync work: wait for it, then for the writer.
+        #expect(await f.adapter.waitForSyncQuiescenceForTesting(timeout: testHangBound), "the drain retry did not finish")
         let retried = await f.transport.messages(for: f.session).dropFirst(before)
             .flatMap { decodeItems($0, encoding: f.encoding) }
         #expect(retried.contains(.state("ticks", 1)), "the retry sent the deferred state: \(retried)")
@@ -585,7 +583,7 @@ struct TransportAdapterInTurnSyncTests {
         // The tick loop has written its first deadline: the test's own deadlines stay.
         await firstTickSleep.waitUntilReached()
         try #require(await f.keeper.appliedSyncPhaseOffset != nil, "the keeper's sync loop did not start")
-        #expect(await f.adapter.waitForOutboundDrain())
+        await f.adapter.waitForOutboundIdleForTesting()
         let base = await f.transport.messages(for: f.session).count
 
         // The sync step reads the `now` it is given, so the fold rules see the distances set here,
@@ -596,7 +594,7 @@ struct TransportAdapterInTurnSyncTests {
         await f.keeper.stepTickOnce()  // ticks = 1, no sync requested
         await f.keeper.liveTurns!.driveSyncDueForTesting(now: now, tickDeadline: now + .seconds(10))
         #expect(await f.keeper.foldedSyncs == 0)
-        #expect(await f.adapter.waitForOutboundDrain())
+        await f.adapter.waitForOutboundIdleForTesting()
         let afterSyncOnly = await f.transport.messages(for: f.session).dropFirst(base)
             .flatMap { decodeItems($0, encoding: .json) }
         #expect(afterSyncOnly.contains(.state("ticks", 1)), "the sync-only turn sent the state: \(afterSyncOnly)")
@@ -606,10 +604,10 @@ struct TransportAdapterInTurnSyncTests {
         await f.keeper.liveTurns!.driveSyncDueForTesting(now: now, tickDeadline: now + .milliseconds(1))
         #expect(await f.keeper.foldedSyncs == 1)
         #expect(await f.keeper.overdueFoldedSyncs == 0)
-        #expect(await f.adapter.waitForOutboundDrain())
+        await f.adapter.waitForOutboundIdleForTesting()
         #expect(await f.transport.messages(for: f.session).count == mid, "no sync-only turn ran ahead of the tick")
         await f.keeper.stepTickOnce()  // the folded sync runs in this tick turn: ticks = 2
-        #expect(await f.adapter.waitForOutboundDrain())
+        await f.adapter.waitForOutboundIdleForTesting()
         let folded = await f.transport.messages(for: f.session).dropFirst(mid)
             .flatMap { decodeItems($0, encoding: .json) }
         #expect(folded.contains(.state("ticks", 2)), "the tick turn carried the folded sync: \(folded)")
@@ -632,7 +630,7 @@ struct TransportAdapterInTurnSyncTests {
             // The tick loop has written its first deadline: the test's own deadlines stay.
             await firstTickSleep.waitUntilReached()
             try #require(await f.keeper.appliedSyncPhaseOffset != nil, "the keeper's sync loop did not start")
-            #expect(await f.adapter.waitForOutboundDrain())
+            await f.adapter.waitForOutboundIdleForTesting()
             var seen = await f.transport.messages(for: f.session).count
             var times: [Int] = []
             for t in stride(from: 10, through: 1000, by: 10) {
@@ -643,7 +641,7 @@ struct TransportAdapterInTurnSyncTests {
                     await f.keeper.liveTurns!.driveSyncDueForTesting(now: now, tickDeadline: now + untilTick)
                 }
                 if tickDue { await f.keeper.stepTickOnce() }
-                #expect(await f.adapter.waitForOutboundDrain())
+                await f.adapter.waitForOutboundIdleForTesting()
                 let messages = await f.transport.messages(for: f.session)
                 let stateFrames = messages.dropFirst(seen).filter { message in
                     decodeItems(message, encoding: .json).contains { if case .state = $0 { return true } else { return false } }

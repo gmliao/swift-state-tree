@@ -110,7 +110,7 @@ private func afterFinalizeRaceLand() -> LandDefinition<AfterFinalizeRaceState> {
                 // The keeper's actor is held here, inside one synchronous segment.
                 box.handlerWait = box.emitted.wait(timeout: .now() + 10)
                 ctx.emitEvent(AfterFinalizeRaceEvent(tag: "canJoin-after"), to: .all)
-                return .allow(playerID: PlayerID(session.playerID))
+                return .allow
             }
         }
         Lifetime {

@@ -144,7 +144,7 @@ private struct LimitFixture {
             Rules {
                 // Player "deny" is refused: a join the router refuses after its decode.
                 CanJoin { _, session, _ in
-                    session.playerID == "deny" ? .deny(reason: "denied") : .allow(playerID: PlayerID(session.playerID))
+                    session.playerID == "deny" ? .deny(reason: "denied") : .allow
                 }
                 OnJoin { state, ctx in
                     state.players[ctx.playerID] = "Joined"

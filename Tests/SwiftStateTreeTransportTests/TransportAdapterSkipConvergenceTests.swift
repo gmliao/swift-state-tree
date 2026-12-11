@@ -9,6 +9,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 
 @StateNodeBuilder
@@ -97,7 +98,7 @@ private func runSkipConvergence(holdWriter: Bool, useSnapshotForSync: Bool) asyn
         try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: entry.0, clientID: entry.1, playerID: entry.2)
         players.append(entry)
     }
-    try await waitUntilTransportIdle(transport)
+    await adapter.waitForOutboundIdleForTesting()
 
     for round in 1...6 {
         let actor = players[round % 2]
@@ -114,22 +115,27 @@ private func runSkipConvergence(holdWriter: Bool, useSnapshotForSync: Bool) asyn
             // meets it in flight.
             transport.release()
             let first = players[0].session
-            try await orderedWaitUntil("the deferred cycle to deliver round 3's banner") {
-                transport.frames(for: first).contains { $0.range(of: Data("set-in-round-3".utf8)) != nil }
-            }
-            #expect(await adapter.waitForOutboundDrain())
+            // The deferred cycle is the keeper's requested sync work behind the writer-drain retry;
+            // writer idle alone can return before it has enqueued. Quiescence waits for that work
+            // and then the writer's drain, and `BlockingTransport` records a frame when its send
+            // starts, so the read below needs no poll.
+            #expect(await adapter.waitForSyncQuiescenceForTesting(timeout: testHangBound), "the deferred cycle did not settle")
+            #expect(
+                transport.frames(for: first).contains { $0.range(of: Data("set-in-round-3".utf8)) != nil },
+                "the deferred cycle delivered round 3's banner"
+            )
         }
         await adapter.syncNow()
         // Outside the held window every cycle's frames leave the writer before the next cycle,
         // so the only skips are the held ones, whatever the scheduling.
         if !holdWriter || !(2...5).contains(round) {
-            #expect(await adapter.waitForOutboundDrain())
+            await adapter.waitForOutboundIdleForTesting()
         }
     }
     // Everything sent, and nothing left to send: the deferred cycle ran and a last cycle is empty.
-    #expect(await adapter.waitForOutboundDrain())
+    await adapter.waitForOutboundIdleForTesting()
     await adapter.syncNow()
-    #expect(await adapter.waitForOutboundDrain())
+    await adapter.waitForOutboundIdleForTesting()
 
     var run = SkipConvergenceRun()
     run.backlogSkips = await adapter.syncSkipCounts().outboundBacklog

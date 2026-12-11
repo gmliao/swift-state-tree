@@ -66,3 +66,42 @@ struct WebSocketTransportRegisterSessionTests {
         #expect(await transport.playerSessionsForTesting(player).isEmpty)
     }
 }
+
+/// #546 B3-1, plan §3.0 row e: the generation-aware registration compares the connection the
+/// registration was accepted for with the live one before it writes the player mapping.
+@Suite("WebSocketTransport.registerSession(_:for:connectionGeneration:) maps only the accepted connection (#546 row e)", .timeLimit(.minutes(1)))
+struct WebSocketTransportGenerationRegisterTests {
+    private let player = PlayerID("p1")
+    private let session = SessionID("s1")
+
+    /// Connects `session` twice, the first connection disconnected in between. A transport
+    /// numbers its connections from 1, so the first is generation 1 and the second 2.
+    private func reusedID() async -> WebSocketTransport {
+        let transport = WebSocketTransport()
+        _ = await transport.handleConnection(sessionID: session, connection: RegisterTestConnection())
+        await transport.handleDisconnection(sessionID: session)
+        _ = await transport.handleConnection(sessionID: session, connection: RegisterTestConnection())
+        return transport
+    }
+
+    @Test("a registration accepted for an earlier connection of the ID maps nothing and returns nil")
+    func earlierConnectionMapsNothing() async {
+        let transport = await reusedID()
+        #expect(await transport.registerSession(session, for: player, connectionGeneration: 1) == nil)
+        #expect(await transport.playerSessionsForTesting(player).isEmpty)
+    }
+
+    @Test("a registration accepted for the live connection is mapped and gets its generation")
+    func liveConnectionIsMapped() async {
+        let transport = await reusedID()
+        #expect(await transport.registerSession(session, for: player, connectionGeneration: 2) == 2)
+        #expect(await transport.playerSessionsForTesting(player) == [session])
+    }
+
+    @Test("without a generation, the live connection is mapped (today's behavior)")
+    func noGenerationMapsTheLiveConnection() async {
+        let transport = await reusedID()
+        #expect(await transport.registerSession(session, for: player, connectionGeneration: nil) == 2)
+        #expect(await transport.playerSessionsForTesting(player) == [session])
+    }
+}

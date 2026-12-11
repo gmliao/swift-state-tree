@@ -65,7 +65,7 @@ private func runOneCycle(_ id: String, profiling: TransportProfilingConfig?) asy
     let player = PlayerID("\(id)-player")
     await adapter.onConnect(sessionID: session, clientID: client)
     try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: player)
-    try await waitUntilTransportIdle(transport)
+    await adapter.waitForOutboundIdleForTesting()
     let envelope = ActionEnvelope(
         typeIdentifier: String(describing: PhaseTimingBumpAction.self),
         payload: AnyCodable(PhaseTimingBumpAction())

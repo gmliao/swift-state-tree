@@ -117,7 +117,7 @@ private struct LandCellRun<State: StateNodeProtocol> {
 
     func sync() async {
         await adapter.syncNow()
-        #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
+        _ = try? await withinDeadline("the outbound writer drains") { await adapter.waitForOutboundIdleForTesting() }
     }
 
     /// The script: `ops` in order, a sync every `syncEvery` steps, with joins, a leave and a

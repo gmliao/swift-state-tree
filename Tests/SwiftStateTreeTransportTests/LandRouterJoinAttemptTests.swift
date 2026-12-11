@@ -10,7 +10,6 @@ import Testing
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 import SwiftStateTreeTestSupport
-import SwiftStateTurns
 
 @StateNodeBuilder
 struct JoinAttemptState: StateNodeProtocol {
@@ -19,51 +18,6 @@ struct JoinAttemptState: StateNodeProtocol {
     /// OnLeave runs: a kick of a player's session by its newer join runs one.
     @Sync(.broadcast)
     var leaves: Int = 0
-}
-
-/// A CanJoin resolver held per session: `AttemptResolverGates.gate(<session>)` (case 7a).
-enum AttemptResolverGates {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var gates: [String: TestGate] = [:]
-    nonisolated(unsafe) private static var entries: [String] = []
-
-    static func log(_ entry: String) { lock.withLock { entries.append(entry) } }
-    /// The resolvers' arrivals and releases, in order, for the given sessions.
-    static func order(of sessions: [SessionID]) -> [String] {
-        let names = Set(sessions.map(\.rawValue))
-        return lock.withLock { entries.filter { names.contains(String($0.split(separator: ":", maxSplits: 1)[1])) } }
-    }
-
-    static func gate(_ session: SessionID) -> TestGate {
-        lock.withLock {
-            if let gate = gates[session.rawValue] { return gate }
-            let gate = TestGate()
-            gates[session.rawValue] = gate
-            return gate
-        }
-    }
-}
-
-@PlainData
-struct AttemptResolverOutput: ResolverOutput {
-    let seen: String
-}
-
-struct AttemptHeldResolver: ContextResolver {
-    typealias Output = AttemptResolverOutput
-    static func resolve(ctx: ResolverContext) async throws -> AttemptResolverOutput {
-        AttemptResolverGates.log("arrive:\(ctx.sessionID.rawValue)")
-        await AttemptResolverGates.gate(ctx.sessionID).arrive()
-        AttemptResolverGates.log("release:\(ctx.sessionID.rawValue)")
-        return AttemptResolverOutput(seen: ctx.playerID.rawValue)
-    }
-}
-
-/// A mapped player (#234): "alias-<p>" joins as <p>; "deny" is refused.
-private func attemptDecision(_ requested: String) -> JoinDecision {
-    if requested == "deny" { return .deny(reason: "denied") }
-    let prefix = "alias-"
-    return .allow(playerID: PlayerID(requested.hasPrefix(prefix) ? String(requested.dropFirst(prefix.count)) : requested))
 }
 
 /// Records each frame sent and the close.
@@ -178,17 +132,6 @@ private actor AttemptConnection: WebSocketConnection {
     }
 }
 
-private func attemptPoll(_ condition: () async -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .seconds(5)
-    while ContinuousClock.now < deadline {
-        if await condition() { return true }
-        try? await safeTaskSleep(for: .milliseconds(5))
-        // A cancelled task's sleep throws at once: stop, or the loop spins until its bound.
-        if Task.isCancelled { break }
-    }
-    return await condition()
-}
-
 /// A router, its transport and one land.
 private struct AttemptHarness {
     let transport: WebSocketTransport
@@ -198,21 +141,12 @@ private struct AttemptHarness {
     var adapter: TransportAdapter { container.transportAdapter }
     var keeper: LandKeeper<JoinAttemptState> { container.keeper }
 
-    /// `heldResolver`: CanJoin runs `AttemptHeldResolver`, held per session.
-    /// `maxPlayers`: the land's cap (case 7 of #954 fills it).
-    static func make(heldResolver: Bool = false, maxPlayers: Int = 1_000) async throws -> AttemptHarness {
+    static func make() async throws -> AttemptHarness {
         let definition = Land("join-attempt", using: JoinAttemptState.self) {
-            AccessControl {
-                UnverifiedTakeover()  // these tests take over by name, without a token (#1097 step 6)
-                MaxPlayers(maxPlayers)
-            }
+            AccessControl { UnverifiedTakeover() }  // these tests take over by name, without a token (#1097 step 6)
             Rules {
-                if heldResolver {
-                    CanJoin(resolvers: AttemptHeldResolver.self) { _, session, _, _ in
-                        attemptDecision(session.playerID)
-                    }
-                } else {
-                    CanJoin { _, session, _ in attemptDecision(session.playerID) }
+                CanJoin { _, session, _ in
+                    session.playerID == "deny" ? .deny(reason: "denied") : .allow
                 }
                 OnJoin { state, ctx in
                     state.players.append(ctx.playerID.rawValue)
@@ -329,12 +263,12 @@ struct LandRouterJoinAttemptTests {
         #expect(await h.router.isJoining(session))
 
         await h.router.onMessage(try h.joinFrame("join-2", player: "p2"), from: session)
-        #expect(await attemptPoll { await connection.errorCodes == [ErrorCode.joinInProgress.rawValue] })
+        #expect(await connection.waitForErrorCodes([ErrorCode.joinInProgress.rawValue]))
 
         gate.open()
         await first.value
-        #expect(await attemptPoll { await connection.joinResponses == 1 })
-        #expect(await attemptPoll { await h.players == ["p1"] }, "one keeper join, the first's")
+        #expect(await connection.waitForJoinResponse())
+        #expect(await h.players == ["p1"], "one keeper join, the first's")
         #expect(await h.router.getBoundLandID(for: session) == h.container.landID)
     }
 
@@ -351,11 +285,11 @@ struct LandRouterJoinAttemptTests {
             requestID: "a-1", action: ActionEnvelope(typeIdentifier: "Anything", payload: AnyCodable([String: Int]()))
         ))
         await h.router.onMessage(action, from: session)
-        #expect(await attemptPoll { await connection.errorCodes == [ErrorCode.joinSessionNotConnected.rawValue] },
+        #expect(await connection.waitForErrorCodes([ErrorCode.joinSessionNotConnected.rawValue]),
                 "decoded as a handshake frame and answered in JSON, straight to the transport")
         gate.open()
         await join.value
-        #expect(await attemptPoll { await connection.joinResponses == 1 })
+        #expect(await connection.waitForJoinResponse())
     }
 
     @Test("A first join that fails ends only its own attempt; a later join succeeds")
@@ -369,13 +303,13 @@ struct LandRouterJoinAttemptTests {
         await h.router.onMessage(try h.joinFrame("join-2", player: "p2"), from: session)
         gate.open()
         await first.value
-        #expect(await attemptPoll { await connection.errorCodes == [ErrorCode.joinInProgress.rawValue, ErrorCode.joinDenied.rawValue] })
+        #expect(await connection.waitForErrorCodes([ErrorCode.joinInProgress.rawValue, ErrorCode.joinDenied.rawValue]))
         #expect(await h.router.getBoundLandID(for: session) == nil)
         #expect(!(await h.router.isJoining(session)))
 
         await h.router.onMessage(try h.joinFrame("join-3", player: "p3"), from: session)
-        #expect(await attemptPoll { await connection.joinResponses == 1 })
-        #expect(await attemptPoll { await h.players == ["p3"] })
+        #expect(await connection.waitForJoinResponse())
+        #expect(await h.players == ["p3"])
     }
 
     @Test("A disconnect during the land lookup: no binding, no phase, no player, nothing sent")
@@ -445,7 +379,8 @@ struct LandRouterJoinAttemptTests {
         let new = SessionID("s-new-before-admit")
         let newConnection = await h.connect(new)
         await h.router.onMessage(try h.joinFrame("join-new", player: "p1"), from: new)
-        #expect(await attemptPoll { await h.adapter.isJoined(sessionID: new) })
+        #expect(await newConnection.waitForJoinResponse())
+        #expect(await h.adapter.isJoined(sessionID: new))
 
         gate.open()
         await oldJoin.value
@@ -475,8 +410,9 @@ struct LandRouterJoinAttemptTests {
         admitGate.open()
         await join.value
         #expect(await h.adapter.staleJoinAttemptsRefused == 1, "refused in the membership queue's order")
-        #expect(await attemptPoll { await h.keeper.playerCount() == 0 }, "no ghost player")
-        #expect(await attemptPoll {
+        #expect(await h.keeper.playerCount() == 0, "no ghost player: refused before the keeper's join")
+        // wall-clock: the adapter's cleanup of the refused attempt runs on its membership queue after `join` returned and reports no event
+        #expect(await pollUntil {
             let joined = await h.adapter.isJoined(sessionID: session)
             let joining = await h.adapter.isJoining(session)
             return !joined && !joining
@@ -499,8 +435,11 @@ struct LandRouterJoinAttemptTests {
         await join.value
         #expect(!(await h.router.hasHandshakePhase(session)), "the stale attempt re-adds no phase entry")
         #expect(await h.router.getBoundLandID(for: session) == nil)
-        #expect(await attemptPoll { await h.keeper.playerCount() == 0 })
-        #expect(await attemptPoll {
+        // The disconnect's forward reaches the adapter, whose disconnect awaits the keeper's leave.
+        await h.router.waitForDisconnectForwardsForTesting()
+        #expect(await h.keeper.playerCount() == 0)
+        // wall-clock: the adapter's cleanup after the stale attempt's undo runs on its membership queue and reports no event
+        #expect(await pollUntil {
             let joined = await h.adapter.isJoined(sessionID: session)
             let joining = await h.adapter.isJoining(session)
             return !joined && !joining
@@ -565,13 +504,13 @@ struct LandRouterJoinAttemptTests {
         let new = SessionID("s-new")
         let newConnection = await h.connect(new)
         await h.router.onMessage(try h.joinFrame("join-new", player: "p1"), from: new)
-        #expect(await attemptPoll { await newConnection.joinResponses == 1 })
+        #expect(await newConnection.waitForJoinResponse())
         #expect(await newConnection.errorCodes.isEmpty, "not JOIN_IN_PROGRESS")
 
         gate.open()
         await oldJoin.value
         #expect(await h.router.getBoundLandID(for: new) == h.container.landID, "the new binding survives")
-        #expect(await attemptPoll { await h.adapter.isJoined(sessionID: new) })
+        #expect(await h.adapter.isJoined(sessionID: new))
         #expect(await h.players == ["p1"])
         #expect(!(await h.router.hasHandshakePhase(old)))
         // In-turn, the router sends neither for the new join; the old attempt adds none.
@@ -597,7 +536,8 @@ struct LandRouterJoinAttemptTests {
         let new = SessionID("s-new-entry")
         let newConnection = await h.connect(new)
         await h.router.onMessage(try h.joinFrame("join-new", player: "p1"), from: new)
-        #expect(await attemptPoll { await h.adapter.isJoined(sessionID: new) })
+        #expect(await newConnection.waitForJoinResponse())
+        #expect(await h.adapter.isJoined(sessionID: new))
 
         admitGate.open()
         await oldJoin.value
@@ -624,7 +564,8 @@ struct LandRouterJoinAttemptTests {
         let second = SessionID("s-second-live")
         let secondConnection = await h.connect(second)
         await h.router.onMessage(try h.joinFrame("join-second", player: "p1"), from: second)
-        #expect(await attemptPoll { await h.adapter.isJoined(sessionID: second) })
+        #expect(await secondConnection.waitForJoinResponse())
+        #expect(await h.adapter.isJoined(sessionID: second))
 
         admitGate.open()
         await firstJoin.value
@@ -632,155 +573,8 @@ struct LandRouterJoinAttemptTests {
         #expect(await h.adapter.isJoined(sessionID: second), "newest wins: the older attempt doesn't supersede it")
         await h.transport.awaitPendingClose(for: second, adapter: h.adapter) { _ = await secondConnection.waitUntilClosed() }
         #expect(!(await secondConnection.closed))
-        #expect(await attemptPoll { await firstConnection.errorCodes == [ErrorCode.joinDenied.rawValue] })
+        #expect(await firstConnection.waitForErrorCodes([ErrorCode.joinDenied.rawValue]))
         #expect(await h.router.getBoundLandID(for: first) == nil)
-        #expect(await h.keeper.playerCount() == 1)
-    }
-
-    @Test(
-        "A mapped player: an older attempt for an alias, admitted after the player's newer session, is refused by the resolved player (#234)"
-    )
-    func mappedOlderAttemptAfterNewerAdmission() async throws {
-        let h = try await AttemptHarness.make()
-        let r = try await h.olderAttemptAfterNewer(firstPlayer: "alias-p1", secondPlayer: "p1", tag: "mapped")
-        #expect(await h.adapter.staleJoinAttemptsRefused == 1)
-        #expect(await h.adapter.isJoined(sessionID: r.second), "newest wins: the older attempt doesn't supersede it")
-        #expect(await h.adapter.supersededSessionCount == 0)
-        await h.transport.awaitPendingClose(for: r.second, adapter: h.adapter) { _ = await r.secondConnection.waitUntilClosed() }
-        #expect(!(await r.secondConnection.closed))
-        #expect(await h.leaves == 0, "the keeper didn't kick the newer session")
-        #expect(await r.firstConnection.waitForErrorCodes([ErrorCode.joinDenied.rawValue]))
-        #expect(await h.router.getBoundLandID(for: r.first) == nil)
-        #expect(await h.players == ["p1"])
-        #expect(await h.keeper.playerCount() == 1)
-    }
-
-    /// Case 7a of #954 (plan §7.5) through the router, where both attempts carry the router's
-    /// attempt number: an older A (alias → P) and a newer B (requests P).
-    /// - `KEEPER_JOIN_PATH=flow`: B starts while A's resolvers run; A then resolves P and the
-    ///   keeper's pending names refuse it (check 3). A is never inserted; B joins P.
-    /// - `.drive` (main): B's start item waits for A's place in the keeper's order, which A takes
-    ///   at its decision, after its resolvers: B can't be in flight while A resolves, so the
-    ///   plan's 7a timing doesn't arise on main. The case pins the plan's order (B starts after
-    ///   A's join ended): A is inserted as P, and B then takes P over.
-    @Test("7a through the router: a newer attempt naming P, against an older one mapped to P that resolves (#954)")
-    func olderMappedAttemptWhileNewerResolves() async throws {
-        let h = try await AttemptHarness.make(heldResolver: true)
-        let a = SessionID("s-7a-older"), b = SessionID("s-7a-newer")
-        let gateA = AttemptResolverGates.gate(a), gateB = AttemptResolverGates.gate(b)
-        defer { gateA.open(); gateB.open() }
-        let aConnection = await h.connect(a), bConnection = await h.connect(b)
-        let aJoin = try h.startJoin(a, requestID: "join-7a-older", player: "alias-P")
-        #expect(await gateA.waitForArrivals(1), "A is held in its resolvers")
-        let flow = KeeperJoinPath.current == .flow
-        let bJoin: Task<Void, Never>
-        if flow {
-            bJoin = try h.startJoin(b, requestID: "join-7a-newer", player: "P")
-            #expect(await gateB.waitForArrivals(1), "B started and is held in its resolvers")
-            let bRecord = await h.adapter.joinAttempts[b]
-            let aAttempt = await h.adapter.joinAttempts[a]?.attempt
-            #expect(bRecord?.isLive == true && bRecord?.names(PlayerID("P")) == true, "B's live record names P before A resolves")
-            #expect((bRecord?.attempt ?? 0) > (aAttempt ?? .max), "B's attempt is the newer one")
-            gateA.open()
-            await aJoin.value
-            #expect(await aConnection.waitForErrorCodes([ErrorCode.joinDenied.rawValue]), "A is refused")
-            gateB.open()
-        } else {
-            // One lane order, the plan's: B starts after A's join has ended. B's start item holds
-            // the membership lane until B's intake, which on `.drive` follows its resolvers; begun
-            // earlier, it could take the lane ahead of A's end item, and A's handler would then
-            // wait on B's parked resolver (a cycle only the resolver deadline breaks). A's join
-            // response is sent after its end item ran.
-            gateA.open()
-            await aJoin.value
-            #expect(await aConnection.waitForJoinResponse(), "A joined")
-            bJoin = try h.startJoin(b, requestID: "join-7a-newer", player: "P")
-            #expect(await gateB.waitForArrivals(1), "B's resolvers run after A's join ended")
-            gateB.open()
-        }
-        await bJoin.value
-        let bAnswered = await bConnection.waitForJoinResponse()
-        let bErrors = await bConnection.errorCodes
-        #expect(bAnswered, "B: errors \(bErrors)")
-        #expect(await h.adapter.isJoined(sessionID: b))
-        #expect(await h.adapter.isJoined(sessionID: a) == false)
-        #expect(await h.players == ["P"])
-        let order = AttemptResolverGates.order(of: [a, b])
-        if flow {
-            #expect(order == ["arrive:s-7a-older", "arrive:s-7a-newer", "release:s-7a-older", "release:s-7a-newer"], "\(order)")
-            #expect(await h.leaves == 0, "A was never inserted, so no takeover leave ran")
-        } else {
-            #expect(order == ["arrive:s-7a-older", "release:s-7a-older", "arrive:s-7a-newer", "release:s-7a-newer"], "\(order)")
-            #expect(await h.leaves == 1, "A was inserted as P, and B took P over")
-        }
-    }
-
-    /// Case 7 of #954 (plan §7.5, rev 0.5.18): a newer B maps to P and is refused at capacity,
-    /// and an older A, also mapped to P, is then checked for P while B's cleanup is pending
-    /// (B's end held before its item is queued). A is refused on both paths: on `.drive` by B's
-    /// live record (`staleJoinAttempt`: B's attempt is newer and its record names P), under
-    /// `KEEPER_JOIN_PATH=flow` by B's issued mark on P (D55's fence, link 1 refusing A as
-    /// superseded).
-    @Test("7: an older attempt mapped to P, checked while a newer one's capacity refusal awaits its cleanup, is refused (#954)")
-    func olderMappedAttemptWhileNewerRefusalAwaitsCleanup() async throws {
-        let h = try await AttemptHarness.make(maxPlayers: 1)
-        let occupant = SessionID("s-7-occupant")
-        let occupantConnection = await h.connect(occupant)
-        await h.router.onMessage(try h.joinFrame("join-7-occupant", player: "p0"), from: occupant)
-        #expect(await occupantConnection.waitForJoinResponse())
-
-        let a = SessionID("s-7-older"), b = SessionID("s-7-newer")
-        let aConnection = await h.connect(a), bConnection = await h.connect(b)
-        let admitGate = TestGate(), cleanupGate = TestGate()
-        defer { admitGate.open(); cleanupGate.open() }
-        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
-            .on(.admitJoinEntry, arrival: 1) { await admitGate.arrive() }
-            .on(.keeperJoinOutcome, arrival: 1) { await cleanupGate.arrive() }
-            .hook)
-        // A takes the older attempt and is held before its admission.
-        let aJoin = try h.startJoin(a, requestID: "join-7-older", player: "alias-P")
-        #expect(await admitGate.waitForArrivals(1), "A is held before admitJoin")
-        // B, newer, maps to P and is refused at capacity; its end is held: cleanup pending.
-        let bJoin = try h.startJoin(b, requestID: "join-7-newer", player: "alias-P")
-        #expect(await cleanupGate.waitForArrivals(1), "B's keeper join ended; its cleanup is held")
-        // Main's mechanism needs B's record to name P (written by the adapter's resolved check);
-        // under `.flow` the keeper refuses A by B's issued mark instead, so only `.drive` reads it.
-        if KeeperJoinPath.current == .drive {
-            let bRecord = await h.adapter.joinAttempts[b]
-            #expect(bRecord?.isLive == true && bRecord?.names(PlayerID("P")) == true, "B's live record names P while its cleanup is pending")
-        }
-
-        admitGate.open()
-        await aJoin.value
-        #expect(await aConnection.waitForErrorCodes([ErrorCode.joinDenied.rawValue]), "A is refused")
-        cleanupGate.open()
-        await bJoin.value
-        #expect(await h.adapter.isJoined(sessionID: a) == false)
-        #expect(await h.adapter.isJoined(sessionID: b) == false)
-        #expect(await bConnection.joinResponses == 0, "B was refused at capacity")
-        #expect(await h.players == ["p0"], "neither A nor B was inserted")
-        #expect(await h.leaves == 0)
-    }
-
-    @Test("A mapped player: a newer attempt for an alias supersedes the player's older session (#234)")
-    func mappedNewerAttemptSupersedes() async throws {
-        let h = try await AttemptHarness.make()
-        let older = SessionID("s-older-mapped")
-        let olderConnection = await h.connect(older)
-        await h.router.onMessage(try h.joinFrame("join-older", player: "p1"), from: older)
-        #expect(await olderConnection.waitForJoinResponse())
-        #expect(await h.adapter.isJoined(sessionID: older))
-
-        let newer = SessionID("s-newer-mapped")
-        let newerConnection = await h.connect(newer)
-        await h.router.onMessage(try h.joinFrame("join-newer", player: "alias-p1"), from: newer)
-        #expect(await newerConnection.waitForJoinResponse())
-        #expect(await h.adapter.isJoined(sessionID: newer))
-        #expect(await h.adapter.staleJoinAttemptsRefused == 0)
-        #expect(await h.adapter.isJoined(sessionID: older) == false, "the older session is superseded")
-        await h.transport.awaitPendingClose(for: newer, adapter: h.adapter) { _ = await newerConnection.waitUntilClosed() }
-        #expect(!(await newerConnection.closed))
-        #expect(await h.players == ["p1"])
         #expect(await h.keeper.playerCount() == 1)
     }
 }

@@ -124,7 +124,7 @@ func makeDiffLand(_ kind: DiffLandKind) -> LandDefinition<DiffState> {
                 CanJoin { _, session, _ in
                     session.playerID == diffRefusedPlayer
                         ? .deny(reason: "refused by CanJoin")
-                        : .allow(playerID: PlayerID(session.playerID))
+                        : .allow
                 }
                 OnJoin { state, ctx in
                     state.players.append(ctx.playerID.rawValue)
@@ -164,7 +164,7 @@ func makeDiffLand(_ kind: DiffLandKind) -> LandDefinition<DiffState> {
                 CanJoin { _, session, _ in
                     session.playerID == diffRefusedPlayer
                         ? .deny(reason: "refused by CanJoin")
-                        : .allow(playerID: PlayerID(session.playerID))
+                        : .allow
                 }
                 OnJoin { state, ctx in
                     state.players.append(ctx.playerID.rawValue)

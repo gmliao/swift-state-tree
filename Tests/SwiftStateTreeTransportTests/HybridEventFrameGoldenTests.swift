@@ -133,7 +133,9 @@ struct HybridEventFrameGoldenTests {
                 session: PlayerSession(playerID: "p\(n)", deviceID: "dev-mock-p\(n)", metadata: [:]),
                 clientID: client, sessionID: session, services: LandServices()
             )
-            guard case .allow(let player) = decision else {
+            // The join joins as the player it requested (#1309).
+            let player = PlayerID("p\(n)")
+            guard decision == .allow else {
                 Issue.record("join denied")
                 return AnyCodable("join denied")
             }

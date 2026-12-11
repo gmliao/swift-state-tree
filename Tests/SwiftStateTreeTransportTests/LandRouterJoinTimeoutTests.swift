@@ -27,7 +27,36 @@ private actor TimeoutConnection: WebSocketConnection {
 
     private(set) var closed = false
 
-    func send(_ data: Data, kind: WebSocketFrameKind) async throws { frames.append(data) }
+    private var joinResponseWaiters: [Int: CheckedContinuation<Bool, Never>] = [:]
+    private var nextWaiterID = 0
+
+    func send(_ data: Data, kind: WebSocketFrameKind) async throws {
+        frames.append(data)
+        if joinResponses > 0 {
+            let waiting = joinResponseWaiters
+            joinResponseWaiters = [:]
+            for (_, continuation) in waiting { continuation.resume(returning: true) }
+        }
+    }
+
+    /// Waits for the join's JoinResponse; resumed by `send`, not by polling. `false` after
+    /// `testHangBound` (a hang guard), when the frame never comes.
+    func waitForJoinResponse() async -> Bool {
+        if joinResponses > 0 { return true }
+        let id = nextWaiterID
+        nextWaiterID += 1
+        let hangGuard = Task { [weak self] in
+            try? await safeTaskSleep(for: testHangBound)
+            await self?.expireWaiter(id)
+        }
+        defer { hangGuard.cancel() }
+        return await withCheckedContinuation { joinResponseWaiters[id] = $0 }
+    }
+
+    private func expireWaiter(_ id: Int) {
+        joinResponseWaiters.removeValue(forKey: id)?.resume(returning: false)
+    }
+
     func close() async throws {
         closed = true
         await closeSignal.arrive()
@@ -61,17 +90,6 @@ private actor TimeoutConnection: WebSocketConnection {
         frames.compactMap { try? JSONDecoder().decode(TransportMessage.self, from: $0) }
             .filter { $0.kind == .joinResponse }.count
     }
-}
-
-private func timeoutPoll(_ condition: () async -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .seconds(5)
-    while ContinuousClock.now < deadline {
-        if await condition() { return true }
-        try? await safeTaskSleep(for: .milliseconds(5))
-        // A cancelled task's sleep throws at once: stop, or the loop spins until its bound.
-        if Task.isCancelled { break }
-    }
-    return await condition()
 }
 
 private let short = Duration.milliseconds(20)
@@ -148,7 +166,7 @@ private struct TimeoutHarness {
 
     /// The session was timed out: one JOIN_DENIED with `message`, then the close.
     func expectTimedOut(_ connection: TimeoutConnection, _ phase: JoinTimeoutPhase) async {
-        #expect(await timeoutPoll { await connection.closed }, "the session is closed")
+        #expect(await connection.waitUntilClosed(), "the session is closed")
         // Nothing was dropped on the way: the error went out before the close.
         let frameCount = await connection.frames.count
         #expect(await transport.framesDroppedAfterSendFailure == 0, "frames: \(frameCount)")
@@ -265,7 +283,8 @@ struct LandRouterJoinTimeoutTests {
         let a = SessionID("s-live"), r = SessionID("s-retry"), b = SessionID("s-other")
         let live = await h.connect(a)
         await (try h.startJoin(a, player: "p1")).value
-        #expect(await timeoutPoll { await h.adapter.isJoined(sessionID: a) })
+        #expect(await live.waitForJoinResponse())
+        #expect(await h.adapter.isJoined(sessionID: a))
 
         // P reconnects as R; R's admission is held on its way to the membership queue.
         // R's disconnect (its timeout's close) is held before the router marks the attempt, so
@@ -293,11 +312,14 @@ struct LandRouterJoinTimeoutTests {
         // 3. Another session of the land ends, which evicts R from the ended set.
         await h.router.setJoinTimeoutForTesting(generous)
         await h.adapter.installHolds(nil)
-        _ = await h.connect(b)
+        let other = await h.connect(b)
         await (try h.startJoin(b, player: "p2")).value
-        #expect(await timeoutPoll { await h.adapter.isJoined(sessionID: b) })
+        #expect(await other.waitForJoinResponse())
+        #expect(await h.adapter.isJoined(sessionID: b))
         await h.transport.handleDisconnection(sessionID: b)
-        #expect(await timeoutPoll { await h.players == ["p1"] })
+        // The router's forward reaches the adapter, whose disconnect awaits the keeper's leave.
+        await h.router.waitForDisconnectForwardsForTesting()
+        #expect(await h.players == ["p1"])
         #expect(!(await h.adapter.endedSessions.contains(r)), "R was evicted")
 
         // 4. R's admission reaches the queue: refused, so A isn't kicked.
@@ -326,7 +348,8 @@ struct LandRouterJoinTimeoutTests {
         let a = SessionID("s-live"), r = SessionID("s-retry"), b = SessionID("s-other")
         let live = await h.connect(a)
         await (try h.startJoin(a, player: "p1")).value
-        #expect(await timeoutPoll { await h.adapter.isJoined(sessionID: a) })
+        #expect(await live.waitForJoinResponse())
+        #expect(await h.adapter.isJoined(sessionID: a))
 
         // P reconnects as R; R's admission is held on its way to the membership queue.
         // R's disconnect (its timeout's close) is held before the router marks the attempt, so
@@ -369,10 +392,12 @@ struct LandRouterJoinTimeoutTests {
         #expect(await h.transport.connectionGeneration(for: b) == nil, "B's queue is gone")
         flipGate.open()
         await bJoin.value
-        #expect(await timeoutPoll { await h.transport.missingSessionDropsBySession?[b] ?? 0 > 0 }, "B's flip frames dropped")
+        // wall-clock: the transport's per-session drop counter has no event; the flip's frames are sent from the adapter's writer after `bJoin` returned
+        #expect(await pollUntil { await h.transport.missingSessionDropsBySession?[b] ?? 0 > 0 }, "B's flip frames dropped")
         bDisconnect.open()
         await bGone.value
-        #expect(await timeoutPoll { await h.players == ["p1"] })
+        await h.router.waitForDisconnectForwardsForTesting()
+        #expect(await h.players == ["p1"])
         #expect(!(await h.adapter.endedSessions.contains(r)), "R was evicted")
 
         // 4. R's admission reaches the queue: refused, so A isn't kicked.
@@ -399,7 +424,8 @@ struct LandRouterJoinTimeoutTests {
         let a = SessionID("s-live"), r = SessionID("s-retry"), b = SessionID("s-other")
         let live = await h.connect(a)
         await (try h.startJoin(a, player: "p1")).value
-        #expect(await timeoutPoll { await h.adapter.isJoined(sessionID: a) })
+        #expect(await live.waitForJoinResponse())
+        #expect(await h.adapter.isJoined(sessionID: a))
 
         // P reconnects as R, whose admission is held on its way; R disconnects.
         let entry = TestGate()
@@ -411,15 +437,19 @@ struct LandRouterJoinTimeoutTests {
         await h.transport.handleDisconnection(sessionID: r)
         // The router forwards the disconnect from a Task of its own: wait until the adapter
         // ended R, so B's end below is the later one and evicts it.
-        #expect(await timeoutPoll { await h.adapter.endedSessions.contains(r) })
+        await h.router.waitForDisconnectForwardsForTesting()
+        #expect(await h.adapter.endedSessions.contains(r))
 
         // Another session of the land ends, which evicts R from the ended set.
         await h.adapter.installHolds(nil)
-        _ = await h.connect(b)
+        let other = await h.connect(b)
         await (try h.startJoin(b, player: "p2")).value
-        #expect(await timeoutPoll { await h.adapter.isJoined(sessionID: b) })
+        #expect(await other.waitForJoinResponse())
+        #expect(await h.adapter.isJoined(sessionID: b))
         await h.transport.handleDisconnection(sessionID: b)
-        #expect(await timeoutPoll { await h.players == ["p1"] })
+        // The router's forward reaches the adapter, whose disconnect awaits the keeper's leave.
+        await h.router.waitForDisconnectForwardsForTesting()
+        #expect(await h.players == ["p1"])
         #expect(!(await h.adapter.endedSessions.contains(r)), "R was evicted")
 
         entry.open()
@@ -444,14 +474,16 @@ struct LandRouterJoinTimeoutTests {
         #expect(await gate.waitForArrivals(1))
         #expect(await timer.waitForArrivals(1))
         timer.open()
-        #expect(await timeoutPoll { await h.router.joinBudgetChecksForTesting == 1 })
+        // wall-clock: the budget check's count has no event; the check runs in the timer's Task once the hold opens
+        #expect(await pollUntil { await h.router.joinBudgetChecksForTesting == 1 })
         // The adapter's answer comes back to the router after the check: wait for the attempt
         // to be left as it was.
-        #expect(await timeoutPoll { await h.router.isJoining(session) })
+        // wall-clock: the router's attempt state after the budget check has no event; the adapter's answer comes back to the router in a Task of its own
+        #expect(await pollUntil { await h.router.isJoining(session) })
 
         gate.open()
         await join.value
-        #expect(await timeoutPoll { await connection.joinResponses == 1 }, "the join completes")
+        #expect(await connection.waitForJoinResponse(), "the join completes")
         #expect(await connection.errors.isEmpty)
         await h.transport.awaitPendingClose(for: session, adapter: h.adapter) { _ = await connection.waitUntilClosed() }
         #expect(!(await connection.closed))
@@ -481,17 +513,18 @@ struct LandRouterJoinTimeoutTests {
         #expect(await admission.waitForArrivals(1))
         admission.open()
         await join.value
-        #expect(await timeoutPoll { await h.players == ["p1"] }, "admitted")
+        #expect(await h.players == ["p1"], "admitted")
 
         timer.open()
-        #expect(await timeoutPoll { await h.router.joinBudgetChecksForTesting == 1 })
+        // wall-clock: the budget check's count has no event; the check runs in the timer's Task once the hold opens
+        #expect(await pollUntil { await h.router.joinBudgetChecksForTesting == 1 })
         #expect(await h.router.getBoundLandID(for: session) == h.container.landID, "still bound")
         await h.transport.awaitPendingClose(for: session, adapter: h.adapter) { _ = await connection.waitUntilClosed() }
         #expect(!(await connection.closed))
         #expect(h.metrics.snapshot.values.allSatisfy { $0 == 0 })
 
         await adapter.setJoinFlipHeldForTesting(false)
-        #expect(await timeoutPoll { await connection.joinResponses == 1 }, "the join completes")
+        #expect(await connection.waitForJoinResponse(), "the join completes")
         #expect(await connection.errors.isEmpty)
     }
 

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 
 // Record format 3.0 (#245): the streamed log, its reader, truncation, write errors and the
@@ -243,11 +244,10 @@ func writeFailureStopsRecording() async throws {
         await recorder.recordTick(ReevaluationTickRecord(tickId: tick, actions: [action(tick, tick: tick)], stateHash: "h\(tick)"))
         await recorder.flushForTesting()
     }
-    // The failure reaches the recorder from the writer's queue.
-    for _ in 0..<200 where await recorder.writeFailureWarnings == 0 {
-        await Task.yield()
-        _ = try? await recorder.encode()
-    }
+    // The failure reaches the recorder from the writer's queue, through an unstructured task the
+    // recorder starts: no event reports that it ran, so a hang-bounded poll waits for the warning.
+    // wall-clock: no event to await: the writer's failure arrives through a task the recorder starts itself
+    await pollUntil { await recorder.writeFailureWarnings == 1 }
     #expect(await recorder.writeFailureWarnings == 1)
     // Later records are dropped without another warning.
     await recorder.recordTick(ReevaluationTickRecord(tickId: 500, stateHash: "late"))
@@ -351,13 +351,31 @@ func serverEventsOfOneTickAppend() async throws {
     #expect(await recorder.legacyFramesForTesting().first?.serverEvents.map(\.sequence) == [2])
 }
 
+/// A file sink that logs "finished" once its `finish` ran, on the writer's queue.
+private final class FinishLoggingSink: ReevaluationRecordSink, @unchecked Sendable {
+    private let inner: ReevaluationRecordFileSink
+    private let log: EventLog
+    init(url: URL, log: EventLog) throws {
+        inner = try ReevaluationRecordFileSink(url: url)
+        self.log = log
+    }
+    func append(_ bytes: [UInt8]) throws { try inner.append(bytes) }
+    func contents() throws -> [UInt8] { try inner.contents() }
+    func close() throws { try inner.close() }
+    func finish(movingTo path: String?) throws {
+        defer { log.append("finished") }
+        try inner.finish(movingTo: path)
+    }
+}
+
 @Test("A recorder released without a save deletes its spool file; a saved one moves it")
 func spoolFileLifecycle() async throws {
     let dir = try spoolDirectory()
     defer { removeSpoolDirectory(dir) }
     var spool: String?
+    let finished = EventLog()
     do {
-        let recorder = ReevaluationRecorder(spoolDirectory: dir)
+        let recorder = ReevaluationRecorder(spoolDirectory: dir) { url in try FinishLoggingSink(url: url, log: finished) }
         await recorder.setMetadata(fixedMetadata)
         await recordInTurnRun(recorder)
         await recorder.flushForTesting()
@@ -366,13 +384,10 @@ func spoolFileLifecycle() async throws {
         #expect(FileManager.default.fileExists(atPath: spool!))
         #expect(spool!.contains("sst-record-log-test-log-test_1-"))
     }
-    // The delete runs on the writer's queue after the recorder is released.
-    var gone = false
-    for _ in 0..<500 {
-        if !FileManager.default.fileExists(atPath: spool!) { gone = true; break }
-        try await safeTaskSleep(for: .milliseconds(10))
-    }
-    #expect(gone)
+    // The delete runs on the writer's queue after the recorder is released: the sink's `finish`
+    // reports when it is done.
+    #expect(await finished.waitFor("finished"), "the writer never finished the released recorder's spool file")
+    #expect(!FileManager.default.fileExists(atPath: spool!))
 
     let saved = ReevaluationRecorder(spoolDirectory: dir)
     await saved.setMetadata(fixedMetadata)

@@ -68,7 +68,7 @@ struct SyncLagCloseDecidedLogTests {
             )
             _ = try await keeper.handleActionEnvelope(envelope, playerID: playerID, clientID: clientID, sessionID: sessionID)
             await adapter.syncNow()
-            #expect(await adapter.waitForOutboundDrain())
+            await adapter.waitForOutboundIdleForTesting()
         }
 
         /// The sequence of the first state-update frame the connection receives, awaited as it

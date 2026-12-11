@@ -102,7 +102,7 @@ Handler body 不會拋出錯誤；可被拒絕的 input 使用 `validate` 與 `a
 ```swift
 Rules {
     CanJoin { state, session, ctx in
-        .allow(playerID: PlayerID(session.playerID))
+        .allow
     }
 
     OnJoin { state, ctx in

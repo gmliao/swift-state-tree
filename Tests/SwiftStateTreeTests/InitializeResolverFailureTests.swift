@@ -28,6 +28,7 @@ struct InitFailureResolver: Resolver {
         case "throw":
             throw InitFailureTestError()
         case "throw-late":
+            InitOrder.shared.markThrowStarted()
             await InitOrder.shared.waitForOk()
             InitOrder.shared.record("throw")
             throw InitFailureTestError()
@@ -39,7 +40,7 @@ struct InitFailureResolver: Resolver {
                 (name: "B", error: InitFailureTestError()),
             ])
         case "stuck":
-            while true { try await safeTaskSleep(for: .seconds(60)) } // wall-clock: not a poll; stuck until cancelled
+            while true { try await safeTaskSleep(for: .seconds(60)) } // wall-clock: not-a-poll: waits for the task to be cancelled, not for a condition
         default:
             return DeadlineResolverOutput(value: 7)
         }
@@ -48,14 +49,18 @@ struct InitFailureResolver: Resolver {
 
 /// Orders `continueDropsTheWholeGroup`'s two resolvers without timing: "throw-late" waits until
 /// the group has collected `InitOkResolver`'s output (`ResolverExecutor.outputCollectedForTesting`),
-/// and the order is recorded. Only that test uses "throw-late" or `InitOkResolver`, so one shared
-/// instance is enough.
+/// and the order is recorded. `InitOkResolver` in turn waits until "throw-late" has started, so
+/// the failing sibling is always running when the output is collected, with no yield loop to
+/// give it a head start. Only that test uses "throw-late" or runs `InitOkResolver`, so one
+/// shared instance is enough.
 final class InitOrder: @unchecked Sendable {
     static let shared = InitOrder()
 
     private let lock = NSLock()
     private var okDone = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var throwStarted = false
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
     private var events: [String] = []
 
     func record(_ event: String) { lock.withLock { events.append(event) } }
@@ -72,6 +77,27 @@ final class InitOrder: @unchecked Sendable {
         resumed.forEach { $0.resume() }
     }
 
+    /// Records that "throw-late" is running and lets `InitOkResolver` through.
+    func markThrowStarted() {
+        let resumed: [CheckedContinuation<Void, Never>] = lock.withLock {
+            throwStarted = true
+            defer { startWaiters = [] }
+            return startWaiters
+        }
+        resumed.forEach { $0.resume() }
+    }
+
+    func waitForThrowStarted() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let now: Bool = lock.withLock {
+                if throwStarted { return true }
+                startWaiters.append(continuation)
+                return false
+            }
+            if now { continuation.resume() }
+        }
+    }
+
     func waitForOk() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let now: Bool = lock.withLock {
@@ -84,14 +110,15 @@ final class InitOrder: @unchecked Sendable {
     }
 }
 
-/// A resolver that succeeds with 5 (`ctx.initOk`). It yields first, so without `InitOrder` the
-/// failing sibling would usually throw before it is collected.
+/// A resolver that succeeds with 5 (`ctx.initOk`). It waits until the failing sibling has started
+/// (`InitOrder`), so without `InitOrder`'s other half the sibling would throw before this output
+/// is collected.
 @PlainData
 struct InitOkResolver: Resolver {
     typealias Dependencies = NoServices
     typealias Output = DeadlineResolverOutput
     func resolve(_ deps: NoServices) async throws -> DeadlineResolverOutput {
-        for _ in 0..<10 { await Task.yield() }
+        await InitOrder.shared.waitForThrowStarted()
         return DeadlineResolverOutput(value: 5)
     }
 }
@@ -135,10 +162,30 @@ private final class DestroyFlag: LandKeeperTransport, @unchecked Sendable {
     func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
     private let lock = NSLock()
     private var flag = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
     var destroyed: Bool { lock.withLock { flag } }
 
+    /// Returns once the land's destruction ended: a continuation, not a yield spin.
+    func waitUntilDestroyed() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let ready = lock.withLock { () -> Bool in
+                if flag { return true }
+                waiters.append(continuation)
+                return false
+            }
+            if ready { continuation.resume() }
+        }
+    }
+
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func onLandDestroyed() async { lock.withLock { flag = true } }
+    func onLandDestroyed() async {
+        let toResume = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            flag = true
+            defer { waiters = [] }
+            return waiters
+        }
+        toResume.forEach { $0.resume() }
+    }
     /// Opts in (#546 L2d): a live keeper's transport runs its sync phase in turn. Sends nothing.
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(
@@ -209,7 +256,7 @@ private func expectInitializationFailed(
         failure = error
     }
     _ = try await withinDeadline("the land is torn down", sourceLocation: sourceLocation) { () async -> Void in
-        while !transport.destroyed { await Task.yield() }
+        await transport.waitUntilDestroyed()
     }
     #expect(await keeper.currentState().log == [], "neither OnInitialize nor a destroy handler ran", sourceLocation: sourceLocation)
     return failure

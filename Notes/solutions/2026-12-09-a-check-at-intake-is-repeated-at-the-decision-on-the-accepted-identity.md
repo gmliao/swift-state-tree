@@ -40,6 +40,9 @@ join's intake, on the player the session names. Review found two ways past it:
 The decision did repeat a check, but only half of it (the active-attempt half), so the two
 sites had already drifted in the change that introduced them.
 
+Since #1309 (2026-12-11) CanJoin allows or denies only, so a join joins as the player it
+requested and the mapping half of this entry is history. The await half and the rule stand.
+
 ## The rule
 
 - A check added at an intake is **repeated at the decision**, in the segment that acts, **on
@@ -83,7 +86,8 @@ The first form of #1247 refused the reserved `_system` IDs on both wire paths, o
 the request named (the token's, else the requested one). Review found three ways past it, all
 on the identity the join is admitted under rather than the one it asked for:
 
-- a CanJoin handler mapping the client's name to `_system` (`.allow(playerID:)`);
+- a CanJoin handler mapping the client's name to `_system` (`.allow(playerID:)`, removed by
+  #1309);
 - a host's `createGuestSession` returning `_system`;
 - a prebuilt `PlayerSession` passed to `performJoin` / `admitJoin`.
 

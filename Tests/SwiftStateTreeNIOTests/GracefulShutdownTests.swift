@@ -125,18 +125,6 @@ private final class ArrivalCounter: @unchecked Sendable {
     }
 }
 
-/// Polls `condition` every 5 ms for up to 10 s; returns its final value.
-private func poll(_ condition: () async -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .seconds(10)
-    while ContinuousClock.now < deadline {
-        if await condition() { return true }
-        try? await safeTaskSleep(for: .milliseconds(5))
-        // A cancelled task's sleep throws at once: stop, or the loop spins until its bound.
-        if Task.isCancelled { break }
-    }
-    return await condition()
-}
-
 /// Each step's deadline passes when its gate opens; a step without a gate never expires.
 private struct GateDeadlines: ShutdownDeadlines {
     var gates: [ShutdownStep: Gate] = [:]
@@ -186,7 +174,7 @@ private func makeLand(
     Land(landType, using: ShutdownState.self) {
         Rules {
             CanJoin { _, session, _ in
-                .allow(playerID: PlayerID(session.playerID))
+                .allow
             }
             OnJoin { state, ctx in
                 state.players.append(ctx.playerID.rawValue)
@@ -378,7 +366,9 @@ struct ShutdownBudgetTests {
     }
 }
 
-@Suite("NIOLandHost graceful shutdown (#351)", .serialized, .timeLimit(.minutes(1)))
+// Two minutes: a `pollUntil` hang guard waits up to `testHangBound` (60 s), so a state that never
+// comes fails at its named step, before the suite's limit.
+@Suite("NIOLandHost graceful shutdown (#351)", .serialized, .timeLimit(.minutes(2)))
 struct GracefulShutdownTests {
     @Test("shutdown closes every session with 1001 after its leave, then destroys the land through the normal path")
     func leavesThenDestroy() async throws {
@@ -668,7 +658,7 @@ struct GracefulShutdownTests {
         }
         #expect(await f.server.landRouter.isBound(sessionID: p1), "bound: nothing has cleared it")
         // wall-clock: a release has no event; the tasks that still hold the adapter end on their own
-        #expect(await poll { oldAdapter == nil }, "the destroyed instance's adapter is released")
+        #expect(await pollUntil { oldAdapter == nil }, "the destroyed instance's adapter is released")
         try await f.host.shutdown()
     }
 
@@ -925,8 +915,10 @@ struct GracefulShutdownTests {
 
         // The abandoned handler finishes later: its own callback removes only its own epoch.
         finalizeGate.open()
+        // `waitUntilDrained` returns after the destruction's `onLandDestroyed`, which awaits the
+        // manager's `removeLand`: the land is gone when it returns, nothing left to wait for.
         await keeper.waitUntilDrained()
-        #expect(await poll { await f.server.landManager.getLand(landID: f.landID) == nil })
+        #expect(await f.server.landManager.getLand(landID: f.landID) == nil)
     }
 
     @Test("a throwing and a hanging middleware don't stop the rest: every land still gets its destroy and its save")
@@ -993,7 +985,8 @@ struct GracefulShutdownTests {
         let start = Task { try await f.host.start() }
         #expect(await startGate.waitForArrivals(1), "the start is held in a middleware's onStart")
         let shutdown = Task { try await f.host.shutdown() }
-        #expect(await poll { await f.host.lifecyclePhaseForTesting == .stopping })
+        // wall-clock: no event reports the host's phase; `pollUntil` is a hang guard (60 s), not a deadline
+        #expect(await pollUntil { await f.host.lifecyclePhaseForTesting == .stopping })
         startGate.open()
         try await shutdown.value
         _ = await start.result
@@ -1021,7 +1014,8 @@ struct GracefulShutdownTests {
             let events = Events()
             let f = try await Fixture.make(land: makeLand(events: events), start: false)
             let run = Task { try await f.host.run() }
-            #expect(await poll { await f.host.lifecyclePhaseForTesting == .running })
+            // wall-clock: no event reports the host's phase; `pollUntil` is a hang guard (60 s), not a deadline
+            #expect(await pollUntil { await f.host.lifecyclePhaseForTesting == .running })
             try await f.join("p1")
             if cancel {
                 run.cancel()
@@ -1147,7 +1141,8 @@ struct GracefulShutdownTests {
         try await host.shutdown()
         // The auth finishes after the server stopped: the fence drops its completion.
         authGate.open()
-        #expect(await poll { await server.stopFenceDropped >= 1 }, "the late auth was dropped")
+        // wall-clock: no event reports the stop fence's drop; `pollUntil` is a hang guard (60 s), not a deadline
+        #expect(await pollUntil { await server.stopFenceDropped >= 1 }, "the late auth was dropped")
         _ = try? await client.close()
         try await clientGroup.shutdownGracefully()
     }

@@ -110,7 +110,7 @@ extension AdapterMachine {
             return .committed(applyLagCommit(commit, at: commit.at))
         case .lagTick(_, let ended):
             return .tick(lagTick(at: turn.now, ended: ended))
-        case .waiterCountForTesting, .lagTimerAfterPass:
+        case .waiterCountForTesting, .lagTimerAfterPass, .entryReadBinds:
             preconditionFailure("answerLag: \(query) is answered by answer(_:_:)")
         }
     }

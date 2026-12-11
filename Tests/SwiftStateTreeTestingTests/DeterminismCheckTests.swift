@@ -160,7 +160,7 @@ func detJoinGateLand(refuse: @escaping @Sendable () -> Bool) -> LandDefinition<D
         Rules {
             CanJoin { _, session, _ in
                 if refuse() { throw JoinError.custom("refused") }
-                return .allow(playerID: PlayerID(session.playerID))
+                return .allow
             }
         }
         Lifetime {

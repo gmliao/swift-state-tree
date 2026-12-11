@@ -155,8 +155,9 @@ public protocol LandKeeperTransport: Sendable {
     /// session when it admits the new one.
     func retireSessionInStep(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, joiningSessionID: SessionID, recordsSyncStream: Bool) -> InStepSessionRetirement
 
-    /// Whether the transport refuses this join for `playerID`, the player CanJoin resolved: a
-    /// stale join attempt that would supersede a newer session of that player (#234).
+    /// Whether the transport refuses this join for `playerID`, the player it joins as, after
+    /// CanJoin's resolvers: a stale join attempt that would supersede a newer session of that
+    /// player (#234).
     ///
     /// Called by the keeper under the same conditions as `admitJoiningSessionInStep`, in the segment
     /// of the CanJoin decision, before anything acts on the player (the player limit, the kick
@@ -167,7 +168,7 @@ public protocol LandKeeperTransport: Sendable {
     /// stays valid until the join returns because its inputs don't change meanwhile: the
     /// transport changes them only in work it serializes with this join (the adapter's
     /// membership queue, which holds for the whole keeper join) or synchronously inside it.
-    func refusesResolvedJoin(playerID: PlayerID, sessionID: SessionID) -> Bool
+    func refusesStaleJoin(playerID: PlayerID, sessionID: SessionID) -> Bool
 
     /// The join inputs (OnJoin) a keeper turn just applied, in order, each with whether its
     /// handler threw. Called by the keeper inside the turn that applied them (input, tick or
@@ -410,7 +411,7 @@ extension LandKeeperTransport {
     public nonisolated func closeOutputs(for failure: LandFailure) {}
 
     /// No join is refused.
-    public func refusesResolvedJoin(playerID: PlayerID, sessionID: SessionID) -> Bool { false }
+    public func refusesStaleJoin(playerID: PlayerID, sessionID: SessionID) -> Bool { false }
 
     /// Default: nothing is retired in the step.
     public func retireSessionInStep(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, joiningSessionID: SessionID, recordsSyncStream: Bool) -> InStepSessionRetirement { InStepSessionRetirement() }

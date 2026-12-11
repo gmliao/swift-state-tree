@@ -5,6 +5,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 @testable import SwiftStateTreeMessagePack
 
@@ -20,9 +21,17 @@ private struct DummyActionPayload: Codable, Sendable, Equatable {
 
 private actor RecordingWebSocketConnection: WebSocketConnection {
     private(set) var sentMessages: [Data] = []
+    /// One arrival per recorded frame, so a test waits for the frame instead of polling for it.
+    /// Open from the start: an arrival never blocks the send.
+    nonisolated let arrivals: TestGate = {
+        let gate = TestGate()
+        gate.open()
+        return gate
+    }()
 
     func send(_ data: Data, kind: WebSocketFrameKind) async throws {
         sentMessages.append(data)
+        await arrivals.arrive()
     }
 
     func close() async throws { }
@@ -178,11 +187,11 @@ func testMessagePackTransportAdapterJoin() async throws {
     )
     let joinData = try encoder.encode(joinMessage)
     await transport.handleIncomingMessage(sessionID: sessionID, data: joinData)
-    #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
+    await adapter.waitForOutboundIdleForTesting()
 
     // The writer's drain means the frames reached the transport. WebSocketTransport then
     // hands them to the connection from its own per-session task, so wait for that too.
-    let messages = try await waitForRecordedMessages(connection)
+    let messages = await waitForRecordedMessages(connection)
     let firstMessage = try #require(messages.first, "Expected at least one response message")
 
     // Decode join response (should be MessagePack opcode array format)
@@ -214,12 +223,9 @@ func testMessagePackTransportAdapterJoin() async throws {
     }
 }
 
-/// Polls the connection until it recorded at least one message (bounded; no fixed sleeps).
-private func waitForRecordedMessages(_ connection: RecordingWebSocketConnection, timeout: Duration = .seconds(3)) async throws -> [Data] {
-    let deadline = ContinuousClock.now + timeout
-    while true {
-        let messages = await connection.recordedMessages()
-        if !messages.isEmpty || ContinuousClock.now >= deadline { return messages }
-        try await Task.sleep(for: .milliseconds(1))
-    }
+/// Waits for the connection to record its first frame: the transport's per-session task hands it
+/// over after the writer's idle, and the connection reports the arrival.
+private func waitForRecordedMessages(_ connection: RecordingWebSocketConnection) async -> [Data] {
+    #expect(await connection.arrivals.waitForArrivals(1), "no frame reached the connection")
+    return await connection.recordedMessages()
 }

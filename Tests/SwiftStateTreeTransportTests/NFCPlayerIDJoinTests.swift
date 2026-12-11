@@ -44,7 +44,9 @@ func nfdPlayerIDJoinsAsNFC() async throws {
         sessionID: SessionID("s1"),
         services: LandServices()
     )
-    guard case .allow(let playerID) = decision else {
+    // The join joins as the player it requested (#1309).
+    let playerID = PlayerID(nfd)
+    guard decision == .allow else {
         Issue.record("join denied")
         return
     }

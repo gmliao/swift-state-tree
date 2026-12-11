@@ -74,7 +74,7 @@ private struct RouterShutdownHarness {
         let definition = Land("router-shutdown", using: RouterShutdownState.self) {
             Rules {
                 CanJoin { _, session, _ in
-                    .allow(playerID: PlayerID(session.playerID))
+                    .allow
                 }
                 OnJoin { state, ctx in
                     state.players.append(ctx.playerID.rawValue)

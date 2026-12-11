@@ -124,14 +124,57 @@ private actor InputTurnTransport: Transport {
     func start() async throws {}
     func stop() async throws {}
 
+    private struct TextWaiter {
+        let id: Int
+        let sessionID: SessionID
+        let text: String
+        let after: Int
+        let continuation: CheckedContinuation<Bool, Never>
+    }
+    private var textWaiters: [TextWaiter] = []
+    private var nextWaiterID = 0
+
     func send(_ message: Data, to target: SwiftStateTreeTransport.EventTarget) {
         sent.append((target, message))
+        resumeTextWaiters()
     }
 
     func sendBatch(_ updates: [(Data, SwiftStateTreeTransport.EventTarget)]) async {
         for (data, target) in updates {
             sent.append((target, data))
         }
+        resumeTextWaiters()
+    }
+
+    private func hasText(_ text: String, for sessionID: SessionID, after: Int) -> Bool {
+        texts(for: sessionID).dropFirst(after).contains { $0.contains(text) }
+    }
+
+    private func resumeTextWaiters() {
+        let ready = textWaiters.filter { hasText($0.text, for: $0.sessionID, after: $0.after) }
+        textWaiters.removeAll { waiter in ready.contains { $0.id == waiter.id } }
+        for waiter in ready { waiter.continuation.resume(returning: true) }
+    }
+
+    /// Returns once a frame for `sessionID` after the first `after` ones contains `text`: true when
+    /// one does, false when none arrived within `testHangBound` (the code never sent it). Resumed
+    /// by the send itself, not by polling.
+    func waitForText(_ text: String, for sessionID: SessionID, after: Int = 0) async -> Bool {
+        if hasText(text, for: sessionID, after: after) { return true }
+        let id = nextWaiterID
+        nextWaiterID += 1
+        return await withCheckedContinuation { continuation in
+            textWaiters.append(TextWaiter(id: id, sessionID: sessionID, text: text, after: after, continuation: continuation))
+            Task { [weak self] in
+                guard (try? await Task.sleep(for: testHangBound)) != nil else { return }
+                await self?.expireTextWaiter(id)
+            }
+        }
+    }
+
+    private func expireTextWaiter(_ id: Int) {
+        guard let index = textWaiters.firstIndex(where: { $0.id == id }) else { return }
+        textWaiters.remove(at: index).continuation.resume(returning: false)
     }
 
     /// Frames for `sessionID`, as UTF-8 text (JSON encoding).
@@ -143,15 +186,67 @@ private actor InputTurnTransport: Transport {
     }
 }
 
+/// Blocks the calling thread until `condition` holds or `timeout` passes (inside a probe).
+private func blockUntil(timeout: Duration = .milliseconds(500), _ condition: () -> Bool) {
+    let deadline = ContinuousClock.now + timeout
+    // wall-clock: a keeper probe blocks its own thread; the late intake is logged only after the turn (#1304), so no event exists to wait on yet
+    while !condition() && ContinuousClock.now < deadline {
+        usleep(100)
+    }
+}
+
 /// An ordered, thread-safe log.
 private final class InputTurnLog: @unchecked Sendable {
+    private struct Waiter {
+        let id: Int
+        let predicate: @Sendable ([String]) -> Bool
+        let continuation: CheckedContinuation<Bool, Never>
+    }
     private let lock = NSLock()
     private var entries: [String] = []
+    private var waiters: [Waiter] = []
+    private var nextWaiterID = 0
 
     func append(_ entry: String) {
-        lock.lock()
-        entries.append(entry)
-        lock.unlock()
+        let ready = lock.withLock { () -> [Waiter] in
+            entries.append(entry)
+            let ready = waiters.filter { $0.predicate(entries) }
+            waiters.removeAll { waiter in ready.contains { $0.id == waiter.id } }
+            return ready
+        }
+        for waiter in ready { waiter.continuation.resume(returning: true) }
+    }
+
+    /// Returns once `predicate` holds for the entries: true when it does, false when it never did
+    /// within `testHangBound`. Resumed by the append that makes it hold, not by polling.
+    func wait(until predicate: @escaping @Sendable ([String]) -> Bool) async -> Bool {
+        let id = lock.withLock { () -> Int in
+            defer { nextWaiterID += 1 }
+            return nextWaiterID
+        }
+        // The hang guard: cancelled once the wait resolves, so a successful wait leaves no sleeper.
+        let timer = Task { [weak self] in
+            guard (try? await Task.sleep(for: testHangBound)) != nil else { return }
+            self?.expire(id)
+        }
+        let result = await withCheckedContinuation { continuation in
+            let holds = lock.withLock { () -> Bool in
+                if predicate(entries) { return true }
+                waiters.append(Waiter(id: id, predicate: predicate, continuation: continuation))
+                return false
+            }
+            if holds { continuation.resume(returning: true) }
+        }
+        timer.cancel()
+        return result
+    }
+
+    private func expire(_ id: Int) {
+        let waiter = lock.withLock { () -> Waiter? in
+            guard let index = waiters.firstIndex(where: { $0.id == id }) else { return nil }
+            return waiters.remove(at: index)
+        }
+        waiter?.continuation.resume(returning: false)
     }
 
     var snapshot: [String] {
@@ -182,14 +277,6 @@ private actor InputTurnGate {
         isOpen = true
         waiters.forEach { $0.resume() }
         waiters.removeAll()
-    }
-}
-
-/// Blocks the calling thread until `condition` holds or `timeout` passes (inside a probe).
-private func blockUntil(timeout: Duration = .milliseconds(500), _ condition: () -> Bool) {
-    let deadline = ContinuousClock.now + timeout
-    while !condition() && ContinuousClock.now < deadline {
-        usleep(100)
     }
 }
 
@@ -238,7 +325,7 @@ private struct InputTurnFixture {
             clientID: fixture.client,
             playerID: fixture.player
         )
-        #expect(await adapter.waitForOutboundDrain())
+        await adapter.waitForOutboundIdleForTesting()
         return fixture
     }
 
@@ -284,21 +371,9 @@ private struct InputTurnFixture {
         return (started, sizes())
     }
 
-    /// Waits until `count` inputs are pending.
-    func waitForPending(_ count: Int) async throws {
-        for _ in 0..<400 where await keeper.pendingItemSequencesForTesting().count < count {
-            try await safeTaskSleep(for: .milliseconds(5))
-        }
-        #expect(await keeper.pendingItemSequencesForTesting().count == count)
-    }
-
-    func waitForFrame(containing text: String, after: Int = 0, timeout: Duration = .seconds(2)) async throws -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if await transport.texts(for: session).dropFirst(after).contains(where: { $0.contains(text) }) { return true }
-            try await safeTaskSleep(for: .milliseconds(5))
-        }
-        return false
+    /// Returns whether a frame after the first `after` ones contains `text`, waiting for the send.
+    func waitForFrame(containing text: String, after: Int = 0) async -> Bool {
+        await transport.waitForText(text, for: session, after: after)
     }
 }
 
@@ -373,6 +448,7 @@ struct LandKeeperInputTurnTests {
             return !entries[end...].contains { $0.hasPrefix("input-batch-") }
         }
         for _ in 0..<400 where !(late.isOn && drainEnded()) {
+            // wall-clock: the late intake has no off-keeper event to wait on (#1304); bounded by 400 rounds
             try await safeTaskSleep(for: .milliseconds(5))
         }
         #expect(started.isOn && late.isOn)
@@ -488,7 +564,7 @@ struct LandKeeperInputTurnTests {
         _ = await heldIterator.next()
         await f.keeper.forceShutdown()
         await sender.value
-        #expect(await f.adapter.waitForOutboundDrain(), "outbound writer did not drain")
+        await f.adapter.waitForOutboundIdleForTesting()
 
         let after = await f.transport.texts(for: f.session).dropFirst(framesBefore)
         #expect(!after.contains(where: { $0.contains(ErrorCode.eventHandlerError.rawValue) }),
@@ -513,9 +589,7 @@ struct LandKeeperInputTurnTests {
             clientID: f.client,
             sessionID: f.session
         )
-        for _ in 0..<400 where await f.keeper.currentState().total != 5 {
-            try await safeTaskSleep(for: .milliseconds(5))
-        }
+        // A tickless land's `handleClientEvent` returns once the handler ran.
         #expect(await f.keeper.currentState().total == 5)
         try await f.keeper.leave(playerID: f.player, clientID: f.client)
         #expect(await f.keeper.currentState().joined == 0)
@@ -622,10 +696,10 @@ struct LandKeeperInputTurnTests {
         pressured.set(false)  // the retry runs while frozen: skipped, deferred to resume
         try await safeTaskSleep(for: .milliseconds(50))
         _ = await f.adapter.debugResume(freezeToken: freeze.freezeToken)
-        #expect(try await f.waitForFrame(containing: "added-4"), "the deferred event went out")
+        #expect(await f.waitForFrame(containing: "added-4"), "the deferred event went out")
         let texts = await f.transport.texts(for: f.session)
         #expect(texts.filter { $0.contains("added-4") }.count == 1, "once: \(texts)")
-        #expect(await f.adapter.waitForOutboundDrain())
+        await f.adapter.waitForOutboundIdleForTesting()
     }
 
     @Test("recorder: several drains in one tick merge into that tick's frame without overwriting events")

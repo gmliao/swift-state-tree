@@ -111,6 +111,7 @@ private func makeTicklessDefinition() -> LandDefinition<DebugFreezeKeeperState> 
 actor DebugFreezeGate {
     private var isOpen: Bool
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var arrivalWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
     private(set) var waitingCount = 0
 
     init(open: Bool) { isOpen = open }
@@ -118,7 +119,17 @@ actor DebugFreezeGate {
     func pass() async {
         guard !isOpen else { return }
         waitingCount += 1
+        let reached = arrivalWaiters.filter { waitingCount >= $0.count }
+        arrivalWaiters.removeAll { waitingCount >= $0.count }
+        reached.forEach { $0.continuation.resume() }
         await withCheckedContinuation { waiters.append($0) }
+    }
+
+    /// Returns once `count` callers wait on the gate, resumed by the arrival that makes it so
+    /// (a continuation, not a poll), or at once if they already do.
+    func waitUntilWaiting(_ count: Int) async {
+        guard waitingCount < count else { return }
+        await withCheckedContinuation { arrivalWaiters.append((count: count, continuation: $0)) }
     }
 
     func close() { isOpen = false }
@@ -168,23 +179,6 @@ private actor DoneFlag {
     func set() { isDone = true }
 }
 
-/// Wait (bounded) until `condition` holds.
-private func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
-    for _ in 0..<500 {
-        if await condition() { return true }
-        try? await Task.sleep(for: .milliseconds(2))
-    }
-    return await condition()
-}
-
-/// Let other tasks run for a while; used to show that something did not happen.
-private func settleScheduler() async {
-    for _ in 0..<20 {
-        await Task.yield()
-    }
-    try? await Task.sleep(for: .milliseconds(20))
-}
-
 private func envelope<A: ActionPayload>(_ action: A) -> ActionEnvelope {
     ActionEnvelope(typeIdentifier: String(describing: A.self), payload: AnyCodable(action))
 }
@@ -206,13 +200,17 @@ struct LandKeeperDebugFreezeTests {
         try await keeper.join(playerID: player, clientID: client, sessionID: session)
 
         #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(10)))
+        let signals = KeeperProbeSignals()
+        await keeper.setInTurnProbeForTesting(signals.probe)
         let action = Task { [player, client, session] in
             try await keeper.handleActionEnvelope(
                 envelope(DebugFreezeSetValueAction(value: "after-resume")),
                 playerID: player, clientID: client, sessionID: session
             )
         }
-        await settleScheduler()
+        // Held at the freeze: the hold's probe says so, so the check below sees a held action,
+        // not one that hasn't arrived yet.
+        #expect(await signals.wait(for: "input-held-frozen"))
         #expect(await keeper.currentState().value == "", "action applied while frozen")
 
         await keeper.debugResume(generation: 1)
@@ -235,7 +233,7 @@ struct LandKeeperDebugFreezeTests {
                 playerID: player, clientID: client, sessionID: session
             )
         }
-        #expect(await eventually { await DebugFreezeGatedResolver.gate.waitingCount == 1 })
+        guard try await withinDeadline("the resolver reaches its gate", { await DebugFreezeGatedResolver.gate.waitUntilWaiting(1) }) != nil else { return }
 
         let freezeDone = DoneFlag()
         let freeze = Task {
@@ -264,18 +262,21 @@ struct LandKeeperDebugFreezeTests {
         try await keeper.join(playerID: player, clientID: client, sessionID: session)
 
         #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(10)))
+        let signals = KeeperProbeSignals()
+        await keeper.setInTurnProbeForTesting(signals.probe)
         let event = Task { [player, client, session] in
             try await keeper.handleClientEvent(
                 AnyClientEvent(DebugFreezeBumpEvent(amount: 3)),
                 playerID: player, clientID: client, sessionID: session
             )
         }
-        await settleScheduler()
+        #expect(await signals.wait(for: "input-held-frozen"))
         #expect(await keeper.currentState().events == 0, "client event applied while frozen")
 
         await keeper.debugResume(generation: 1)
         try await event.value
-        #expect(await eventually { await keeper.currentState().events == 3 })
+        // On a tickless land the call returns once its event was applied.
+        #expect(await keeper.currentState().events == 3)
     }
 
     @Test("Tickless: a client event that waits out a freeze while the land closes is refused, not applied")
@@ -302,7 +303,6 @@ struct LandKeeperDebugFreezeTests {
         await keeper.markDrainingForTesting(cause: .forceShutdown)
         await keeper.debugResume(generation: 1)
         await #expect(throws: LandInputRejection.landClosed) { try await event.value }
-        await settleScheduler()
         #expect(await keeper.currentState().events == 0, "applied after the land closed")
     }
 
@@ -321,7 +321,7 @@ struct LandKeeperDebugFreezeTests {
                 playerID: player, clientID: client, sessionID: session
             )
         }
-        #expect(await eventually { await gate.waitingCount == 1 })
+        guard try await withinDeadline("the resolver reaches its gate", { await gate.waitUntilWaiting(1) }) != nil else { return }
 
         // The resolver stays held until after the drain, so only the 100 ms timeout can end it.
         // Bounded on the drain's end event, not on elapsed time (#978): a drain that ignored its

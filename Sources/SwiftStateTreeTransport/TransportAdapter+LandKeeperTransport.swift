@@ -39,9 +39,9 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
     }
 
     /// Called by the keeper in its join, in the segment of the CanJoin decision.
-    public nonisolated func refusesResolvedJoin(playerID: PlayerID, sessionID: SessionID) -> Bool {
+    public nonisolated func refusesStaleJoin(playerID: PlayerID, sessionID: SessionID) -> Bool {
         assumeIsolated { adapter in
-            adapter.refusesResolvedJoinIsolated(playerID: playerID, sessionID: sessionID)
+            adapter.refusesStaleJoinIsolated(playerID: playerID, sessionID: sessionID)
         }
     }
 
@@ -139,3 +139,6 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
         await transport.releaseDelegate(ifIdenticalTo: self)
     }
 }
+
+/// Row c (#1269): the keeper installs this adapter's entry notice sink when it binds the adapter.
+extension TransportAdapter: KeeperEntryNoticeSinkOwner {}

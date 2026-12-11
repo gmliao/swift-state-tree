@@ -92,8 +92,7 @@ func testTransportAdapterForwardsEvents() async throws {
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: sessionID)
 
-    // Wait a bit for join to complete
-    try await Task.sleep(for: .milliseconds(10))
+    // `onMessage` returns once the join was handled: nothing to wait for.
 
     // Act: Send event
     let incrementEvent = AnyClientEvent(TestIncrementEvent())
@@ -102,16 +101,7 @@ func testTransportAdapterForwardsEvents() async throws {
 
     await adapter.onMessage(data, from: sessionID)
 
-    // Assert
-    var attempts = 0
-    while attempts < 20 {
-        let state = await keeper.currentState()
-        if state.count == 1 {
-            return
-        }
-        try await Task.sleep(for: .milliseconds(5))
-        attempts += 1
-    }
+    // Assert: the event handler ran inside `onMessage` (a tickless land).
     let state = await keeper.currentState()
     #expect(state.count == 1)
 }
@@ -161,8 +151,7 @@ func testTransportAdapterConnectionLifecycle() async throws {
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: sessionID)
 
-    // Wait a bit for join to complete
-    try await Task.sleep(for: .milliseconds(10))
+    // `onMessage` returns once the join was handled: nothing to wait for.
 
     // Assert: Player should be in state
     var state = await keeper.currentState()
@@ -279,8 +268,7 @@ func testTransportAdapterSyncNow() async throws {
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: sessionID)
 
-    // Wait a bit for join to complete
-    try await Task.sleep(for: .milliseconds(10))
+    // `onMessage` returns once the join was handled: nothing to wait for.
 
     // Act: Trigger sync
     await adapter.syncNow()
