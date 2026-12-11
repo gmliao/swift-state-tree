@@ -147,6 +147,17 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
         core.core.stats.pendingWaiters
     }
 
+    /// The core's barrier tables as they are now, with no settle first: its waiters and its
+    /// caller-cancel flags (#954 F2: `stepTicks` answers only after its own wait was withdrawn).
+    func barrierTables() async -> (waiters: Int, cancelled: Int) {
+        guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a live keeper runs its waits on its core") }
+        return await Self.barrierTables(core)
+    }
+
+    private static func barrierTables(_ core: isolated LiveLandTurns) -> (waiters: Int, cancelled: Int) {
+        (core.core.barrierWaitersForTesting, core.core.cancelledCallersForTesting)
+    }
+
     /// #954 5b-2a (Review r1 on #1263, MF3): notes `failure` in the transport's mailbox, as a
     /// transport that closes its gate does, without the submit's draining check.
     func noteTransportFailure(_ failure: LandFailure) async {

@@ -67,6 +67,25 @@ struct StepTicksTests {
         await keeper.forceShutdown()
     }
 
+    @Test("stepTicks answers only after its own wait for a join was withdrawn: a read right after it finds no waiter", arguments: [false, true])
+    func answersAfterItsWaitWasWithdrawn(tick: Bool) async throws {
+        // A wait the stepper left behind is withdrawn by a cancel hop that races the read, so one
+        // call shows it only sometimes (a few calls in a hundred when the stepper answered before
+        // withdrawing it): a thousand calls, each read at once, show it on every run. Only the
+        // waiter is read: a cancel's flag lives until its hop runs, as on every `.cancelsCall` call.
+        let keeper = await stepTicksKeeper(tick: tick)
+        var left: [String] = []
+        for n in 1...1000 {
+            try await keeper.stepTicks {
+                try await keeper.join(playerID: PlayerID("p\(n)"), clientID: ClientID("c\(n)"), sessionID: SessionID("s\(n)"))
+            }
+            let tables = await keeper.testPort.barrierTables()
+            if tables.waiters != 0 { left.append("join \(n): \(tables.waiters) waiters") }
+        }
+        #expect(left.isEmpty, "the stepper's wait was left: \(left.prefix(5))")
+        await keeper.forceShutdown()
+    }
+
     @Test("joins awaited one after another each take their own tick")
     func sequentialJoinsTakeATickEach() async throws {
         let keeper = await stepTicksKeeper(tick: true)

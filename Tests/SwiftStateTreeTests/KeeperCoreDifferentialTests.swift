@@ -1420,6 +1420,9 @@ private func coreJoin(_ pair: CoreDiffPair, _ player: String, _ client: String, 
                 session: session(player), clientID: ClientID(client), sessionID: SessionID(client), services: LandServices(), admitThroughTransport: admitThroughTransport
             )
         }
+        // The stepper's own wait was withdrawn before it answered; its cancel flag lives until
+        // the cancel's hop runs, which `expectClean` reads.
+        _ = await harness.waitForNoCancelFlags()
         if case .allow = outcome.decision { return .joined(allowed: true, admitted: outcome.admitted) }
         return .joined(allowed: false, admitted: outcome.admitted)
     } catch {
