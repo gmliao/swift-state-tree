@@ -1,0 +1,10 @@
+# commit e8aeb23db9792724a907ea6046ad92333d62e221 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+harnessJoinsArrived          files=3 hits=6
+harnessJoinsFinished         files=3 hits=5
+harnessHeldRuns              files=3 hits=5
+noteHeldRuns                 files=6 hits=15
+settle(joinsBegun            files=14 hits=18
+joinNotTaken                 files=3 hits=4
+standing().joins             files=11 hits=17
+JoinTickStepper              files=9 hits=28
+joinSteppingTicksOnTickLand  files=59 hits=224
