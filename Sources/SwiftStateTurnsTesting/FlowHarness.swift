@@ -124,8 +124,10 @@ package enum FlowHarness {
             // accepts (#1182), so a refusal claims nothing.
             let claims = supersedes?(carried)
             return decided(decision.run(&model, &frame, carried), claims: claims, hold: acquires)
-        case .prepare(_, let deadline, _, let prepare, _, let decision):
-            guard case .result(let resolved) = ctx else { return done(.request(prepare(model, frame, carried), deadline: deadline)) }
+        case .prepare(_, let deadline, _, let files, _, let decision):
+            // The harness reports the filed ask; a payload (#1321) is the worker's input and no
+            // part of the link's answer, so it isn't kept.
+            guard case .result(let resolved) = ctx else { return done(.request(files(model, frame, carried).ask, deadline: deadline)) }
             if let wrong = decision.input?.mismatch(resolved, link: index) { return done(.mismatch(wrong)) }
             return decided(decision.run(&model, &frame, resolved))
         case .gate(_, _, let resolves, _, let body):

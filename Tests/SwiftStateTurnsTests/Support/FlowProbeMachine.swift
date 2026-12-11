@@ -28,6 +28,9 @@ struct ProbeRequest: FlowValue {
     /// The worker throws a `FlowError.generationEnded` of its own (another flow's), with no
     /// refused act (#1266: an ordinary failure).
     var rethrowsGenerationEnded: Bool = false
+    /// The host's `perform` waits at "before <gate>" (opening "perform <gate>") before it calls
+    /// `flowRun`: the window between the launch and the run (#1321's R1, F1's take window).
+    var holdsBeforeRun: Bool = false
 }
 
 
