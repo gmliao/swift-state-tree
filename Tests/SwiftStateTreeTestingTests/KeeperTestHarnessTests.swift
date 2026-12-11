@@ -810,6 +810,46 @@ struct KeeperTestHarnessTests {
         try await land.finish()
     }
 
+    // MARK: Build options (#1319 H1)
+
+    /// `recording: true` builds a recording keeper: the harness-driven join is in its record,
+    /// on the tick that applied it. Without it there is no recorder (the control: a harness
+    /// that ignored the option would pass the first row by accident only if it always recorded).
+    @Test("a harness built with recording on keeps a record of what it drove; off, none", arguments: [false, true])
+    func recordingOption(recording: Bool) async throws {
+        let landID = "harness-rig:record:\(UUID().uuidString)"
+        let land = try await KeeperTestHarness(rigLand(tick: true), initialState: RigState(), landID: landID, recording: recording, hangBound: testHangBound)
+        try await land.join("p1", client: "a")
+        try await land.advance(until: "p1's load as a", within: .ticks(2)) { $0.loaded == ["p1:a=none"] }
+        let recorder = await land.keeper.getReevaluationRecorder()
+        if recording {
+            let frames = try await #require(recorder).getAllFrames()
+            let joins = frames.flatMap(\.lifecycleEvents).filter { $0.kind == "join" }
+            #expect(joins.map(\.playerID) == ["p1"], "the harness's join is recorded once: \(joins.map(\.playerID))")
+        } else {
+            #expect(recorder == nil, "a harness built without recording has a recorder")
+        }
+        try await land.finish()
+    }
+
+    /// `transport:` attaches the test's transport before the initialization: a tick land's sync
+    /// phase runs on it, and the land's end tells it. The land still settles with it attached (a
+    /// transport whose work the settle didn't see would hang the join's reply). The harness's join
+    /// is the keeper's own, not an adapter's: no in-step admission is asked of the transport
+    /// (mini-1 at 629de7b3, both join paths), so the row doesn't read one.
+    @Test("a harness built with a transport settles with it attached, runs a tick land's sync phase on it and tells it the land's end", arguments: [false, true])
+    func transportOption(tick: Bool) async throws {
+        let transport = HarnessCountingTransport()
+        let landID = "harness-rig:transport:\(UUID().uuidString)"
+        let land = try await KeeperTestHarness(rigLand(tick: tick), initialState: RigState(), landID: landID, transport: transport, hangBound: testHangBound)
+        try await land.join("p1", client: "a")
+        try await land.advance(until: "p1's load as a", within: .ticks(2)) { $0.loaded == ["p1:a=none"] }
+        if tick { #expect(transport.syncPhases > 0, "no sync phase ran on the test's transport") }
+        try await land.finish()
+        await land.keeper.forceShutdown()
+        #expect(transport.destroyed == 1, "the land's end wasn't told to the test's transport")
+    }
+
     @Test("a definition with an empty-room timer is refused by name")
     func emptyRoomTimerIsRefused() async throws {
         let definition = Land("harness-timer", using: RigState.self) {
@@ -824,5 +864,74 @@ struct KeeperTestHarnessTests {
             #expect(failure.description.contains("DestroyWhenEmpty"))
             #expect(failure.description.contains("harness-timer"))
         }
+    }
+}
+
+/// A transport that counts the sync phases and the land's end the keeper tells it of.
+private final class HarnessCountingTransport: LandKeeperTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var phases = 0
+    private var destroys = 0
+    var syncPhases: Int { lock.withLock { phases } }
+    var destroyed: Int { lock.withLock { destroys } }
+
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission {
+        InStepJoinAdmission(.notAdmitted)
+    }
+    func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
+    func onLandDestroyed() async { lock.withLock { destroys += 1 } }
+    func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
+    func runSyncPhaseInTurn<S: StateNodeProtocol>(
+        state: S,
+        events: [InTurnServerEvent],
+        includeSync: Bool,
+        recording: InTurnSyncRecording?
+    ) -> InTurnSyncOutput {
+        lock.withLock { phases += 1 }
+        return InTurnSyncOutput(includeSync ? .committed(clearDirtyFlags: true) : .notRequested)
+    }
+    func waitForWriterDrainForInTurnSync() async {}
+}
+
+// MARK: Replay (#1319 §3.3)
+
+@Suite("KeeperReplay: a record replayed through every tick it holds (#1319)", .timeLimit(.minutes(5)))
+struct KeeperReplayTests {
+    /// A live tick land run under the harness with recording on: p1 joins, two more ticks.
+    private func recordLive() async throws -> (record: any ReevaluationSource, state: RigState, ticks: Int) {
+        let landID = "harness-rig:replay:\(UUID().uuidString)"
+        let land = try await KeeperTestHarness(rigLand(tick: true), initialState: RigState(), landID: landID, recording: true, hangBound: testHangBound)
+        try await land.join("p1", client: "a")
+        try await land.advance(ticks: 2)
+        let keeper = land.keeper
+        let recorder = try #require(await keeper.getReevaluationRecorder())
+        await recorder.setMetadata(ReevaluationRecordMetadata(
+            landID: landID, landType: "harness-rig", createdAt: Date(timeIntervalSince1970: 1_800_000_000), metadata: [:],
+            landDefinitionID: "harness-rig", rngSeed: await keeper.getRngSeed()))
+        await keeper.waitForRecorderSubmissionsForTesting()
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("keeper-replay-\(UUID().uuidString).sstr").path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        try await recorder.save(to: path)
+        let state = await keeper.currentState()
+        let ticks = land.ticksStepped
+        try await land.finish()
+        return (try ReevaluationRecordFile.openSource(filePath: path), state, ticks)
+    }
+
+    @Test("replay(record:) steps every tick the record holds, and the replayed state is the live one")
+    func replayStepsTheRecord() async throws {
+        let live = try await recordLive()
+        let replay = try await KeeperReplay.replay(rigLand(tick: true), initialState: RigState(), record: live.record)
+        #expect(await replay.currentState().loaded == live.state.loaded)
+        #expect(await replay.currentState().loaded == ["p1:a=none"])
+        #expect(try await live.record.getMaxTickId() + 1 >= Int64(live.ticks), "the record holds fewer ticks than the live run stepped")
+    }
+
+    @Test("replay(record:leaving:) leaves the last ticks for the test to step")
+    func replayLeavesTicks() async throws {
+        let live = try await recordLive()
+        let held = try await KeeperReplay.replay(rigLand(tick: true), initialState: RigState(), record: live.record, leaving: 1)
+        let all = try await live.record.getMaxTickId() + 1
+        #expect(await held.debugLastCommittedTickId() == all - 2, "stepped \(all - 1) of \(all) recorded tick(s)")
     }
 }

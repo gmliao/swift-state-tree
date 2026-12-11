@@ -772,6 +772,23 @@ jobs:
         fi
         python3 scripts/check-fortesting-ratchet.py "${base[@]}"
 
+    # The tests' raw keeper calls only go down (#1319): a test builds and drives a keeper through
+    # KeeperTestHarness. Each migration lowers its files' lines in scripts/keeper-entry-baseline.txt;
+    # a deliberate raw call carries `// keeper-entry: allow <reason>`. On a pull request each file
+    # and rule above its line in the base branch's baseline prints `BASELINE RAISED` and a warning.
+    - name: Keeper entry ratchet
+      shell: bash
+      run: |
+        python3 -I scripts/lint-keeper-entry.py --self-test
+        base=()
+        if [ -n "${GITHUB_BASE_REF:-}" ]; then
+          git fetch --no-tags --depth=1 origin "$GITHUB_BASE_REF"
+          git show FETCH_HEAD:scripts/keeper-entry-baseline.txt > "$RUNNER_TEMP/keeper-entry-base.txt" 2>/dev/null \
+            || : > "$RUNNER_TEMP/keeper-entry-base.txt"
+          base=(--base-baseline "$RUNNER_TEMP/keeper-entry-base.txt")
+        fi
+        python3 -I scripts/lint-keeper-entry.py "${base[@]}"
+
     # Every reader of a prose-looking file (a .md a test or a build reads) names the exclude of
     # scripts/ci-prose-paths.txt that keeps it out of the prose set (#1061): a prose-only push
     # reuses the previous head's full run, so a file a test reads must not count as prose.

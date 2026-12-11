@@ -810,12 +810,16 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// this entry's one caller in Sources: any other would be a production path that builds a
     /// land without its eager initialization. `optOut` makes any reference to the entry name
     /// its type, even a typed `.init` without labels, so the census sees every use.
+    /// `recording`: a live record, as `enableLiveStateHashRecording`. `transport`: attached at
+    /// construction, before the initialization the harness starts (#1319 H1).
     package init(
         withoutEagerInitialization definition: LandDefinition<State>,
         optOut: KeeperEagerInitializationOptOut,
         initialState: State,
         services: LandServices = LandServices(),
-        landID: String? = nil
+        landID: String? = nil,
+        recording: Bool = false,
+        transport: LandKeeperTransport? = nil
     ) {
         self.init(
             building: definition,
@@ -826,11 +830,11 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             payloadDecoders: .jsonOnly,
             reevaluationSink: nil,
             services: services,
-            enableLiveStateHashRecording: false,
+            enableLiveStateHashRecording: recording,
             autoStartLoops: false,
             enableLoopPhaseOffset: false,
             landID: landID,
-            transport: nil,
+            transport: transport,
             logger: nil,
             startsInitialization: false
         )
