@@ -1487,6 +1487,25 @@ struct JoinStartEndTests {
         }
     }
 
+    /// `task`'s outcome, or nil when it isn't in within `deadline`: a regression can leave a
+    /// start queued behind the held owner, and the case then fails here instead of at the limit.
+    fileprivate func answer(_ task: Task<TransportAdapter.JoinResult?, any Error>, within deadline: Duration = .seconds(10)) async -> Result<TransportAdapter.JoinResult?, any Error>? {
+        let done = TestGate()
+        done.open()
+        Task {
+            _ = try? await task.value
+            await done.arrive()
+        }
+        guard await done.waitForArrivals(1, within: deadline) else { return nil }
+        return await task.result
+    }
+
+    /// Whether `outcome` is an admission refused here (nil).
+    fileprivate func refused(_ outcome: Result<TransportAdapter.JoinResult?, any Error>?) -> Bool {
+        if case .success(nil)? = outcome { return true }
+        return false
+    }
+
     /// Opens the owner's leave and waits for it.
     fileprivate func release(_ sc: RegistrationLaneDeadlineTests.Scene) async {
         sc.leaveGate.open()
@@ -1507,7 +1526,7 @@ struct JoinStartEndTests {
         #expect(lanes.land.owner != nil, "the held owner lost .membership")
         #expect(await sc.f.adapter.joinStartsEndedByExpiry == 1)
         // Answered before the owner's release: the start didn't wait for its turn.
-        if lanes.land.queue.isEmpty { #expect(try await join.value == nil) }
+        #expect(refused(await answer(join)), "the expired start didn't answer before the owner's release")
         await release(sc)
         _ = try? await join.value
         #expect(await sc.f.keeper.currentState().joins == 1, "the ended start ran a keeper join")
@@ -1534,21 +1553,20 @@ struct JoinStartEndTests {
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
 
-    @Test("R1-c: an expiry once the keeper's join started takes the cancel path: no end input, nothing ended or kept")
+    @Test("R1-c: an expiry while the keeper's join runs takes the cancel path: no end input, nothing ended or kept")
     func expiryAfterTheKeeperJoinStartedSendsNoEnd() async throws {
         let f = await RegisterSessionFixture(clock: HeldTurnClock())
-        let holds = HoldRegistry<TransportAdapterHoldPoint>()
-        let outcome = TestGate()
-        holds.on(.keeperJoinOutcome) { await outcome.arrive() }
-        await f.adapter.installHolds(holds.hook)
+        // Held at the keeper's join entry: started, not returned, so the expiry cancels it.
+        let keeperJoin = TestGate()
+        await f.keeper.installHolds(HoldRegistry.at(.join) { await keeperJoin.arrive() })
         let end = JoinAttemptEnd()
         let join = admit(f.adapter, attemptEnd: end)
-        #expect(await outcome.waitForArrivals(1))
+        #expect(await keeperJoin.waitForArrivals(1))
         #expect(end.isKeeperJoinStarted)
-        #expect(await f.adapter.answerJoinBudget(s3, finalFrame: nil, attemptEnd: end) != .ended)
+        #expect(await f.adapter.answerJoinBudget(s3, finalFrame: nil, attemptEnd: end) == .cancelled)
         #expect(await f.adapter.joinStartsEndedByExpiry == 0)
         #expect(await f.adapter.joinStartEndsKeptAfterCommit == 0, "an end input was sent once the keeper's join had started")
-        outcome.open()
+        keeperJoin.open()
         _ = try? await join.value
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
@@ -1566,9 +1584,10 @@ struct JoinStartEndTests {
         #expect(lanes.land.queue.count == 1, "the direct start left .membership's queue: \(lanes.land)")
         #expect(lanes.sessions[s3]?.queue.isEmpty == true, "the router start stayed queued on s3's lane: \(String(describing: lanes.sessions[s3]))")
         #expect(await sc.f.adapter.joinStartsEndedByExpiry == 1)
-        #expect(try await routed.value == nil)
+        #expect(refused(await answer(routed)), "the router start didn't answer before the owner's release")
         await release(sc)
-        _ = try? await direct.value
+        #expect(try await direct.value != nil, "the direct start, kept in its queue, didn't join after the owner")
+        #expect(await sc.f.keeper.currentState().joins == 2)
         #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }
 
@@ -1596,9 +1615,13 @@ struct JoinStartEndTests {
     func directDeadlineRefuses() async throws {
         let sc = try await scene()
         let start = sc.clock.now
+        let parked = sc.parks.whenParked(1)
         let join = admit(sc.f.adapter, attemptEnd: nil, joinDeadline: .now + .seconds(5))
         #expect(await sc.queued.waitForArrivals(2))
-        guard await sc.clock.waitForParked(1) else {
+        // The gate's park, as an event: it armed the deadline (a missing stamp arms none, and
+        // the case stops here rather than at the clock's hang bound).
+        let armed = sc.parksObserved ? await parked.waitForArrivals(1) && sc.parks.liveAtPark(1) == 1 : true
+        guard armed, await sc.clock.waitForParked(1) else {
             Issue.record("the direct start's gate armed no sleep")
             await release(sc)
             _ = try? await join.value
@@ -1620,8 +1643,14 @@ struct JoinStartEndTests {
     func directWithoutDeadlineWaits() async throws {
         let sc = try await scene()
         let start = sc.clock.now
+        let parked = sc.parks.whenParked(1)
         let join = admit(sc.f.adapter, attemptEnd: nil)
         #expect(await sc.queued.waitForArrivals(2))
+        // The gate's park, as an event; the deadlines live at the end of its segment.
+        if sc.parksObserved {
+            #expect(await parked.waitForArrivals(1), "the start's gate never parked")
+            #expect(sc.parks.liveAtPark(1) == 0, "an unbounded start armed a deadline")
+        }
         #expect(sc.clock.parkedSleeps == 0, "an unbounded start armed a sleep")
         sc.clock.advance(to: start + .seconds(60))
         #expect(await sc.f.adapter.membershipLanesForTesting().land.queue.count == 1, "the start left the queue")
@@ -1633,13 +1662,51 @@ struct JoinStartEndTests {
     func routerStartArmsNoDeadline() async throws {
         let sc = try await scene()
         let start = sc.clock.now
+        let parked = sc.parks.whenParked(1)
         let join = admit(sc.f.adapter, attemptEnd: JoinAttemptEnd(), joinDeadline: .now + .seconds(5))
         #expect(await sc.queued.waitForArrivals(2))
+        if sc.parksObserved {
+            #expect(await parked.waitForArrivals(1), "the router start's gate never parked")
+            #expect(sc.parks.liveAtPark(1) == 0, "a router start armed a deadline")
+        }
         #expect(sc.clock.parkedSleeps == 0, "a router start armed a sleep")
         sc.clock.advance(to: start + .seconds(60))
         #expect(await sc.f.adapter.membershipLanesForTesting().land.queue.count == 1, "the router start left the queue")
         await release(sc)
         #expect(try await join.value != nil)
+    }
+
+    @Test("R2-f: release first under a due, undelivered joinDeadline: the hand-off wins and the start is admitted")
+    func releaseFirstUnderADueJoinDeadline() async throws {
+        let sc = try await scene()
+        let entry = TestGate()
+        entry.open()
+        sc.holds.on(.joinStartEntry) { await entry.arrive() }
+        let start = sc.clock.now
+        let parked = sc.parks.whenParked(1)
+        let join = admit(sc.f.adapter, attemptEnd: nil, joinDeadline: .now + .seconds(5))
+        #expect(await sc.queued.waitForArrivals(2))
+        let armed = sc.parksObserved ? await parked.waitForArrivals(1) && sc.parks.liveAtPark(1) == 1 : true
+        guard armed, await sc.clock.waitForParked(1) else {
+            Issue.record("the start's gate armed no deadline")
+            await release(sc)
+            _ = await answer(join)
+            return
+        }
+        // Due, not delivered: the core's sleeper isn't woken.
+        sc.clock.move(to: start + .seconds(5))
+        sc.leaveGate.open()
+        // The release hands the lanes and queues the resume; the resume passes the gate.
+        #expect(await entry.waitForArrivals(1), "the start didn't pass its gate after the release")
+        if sc.parksObserved {
+            #expect(sc.parks.liveNow == 0, "the release's take left the start's deadline live")
+        }
+        // Now deliver the deadline: its wait was taken, so the wake is stale.
+        sc.clock.advance(to: start + .seconds(5))
+        #expect(try await join.value != nil)
+        #expect(await sc.f.adapter.joinStartDeadlineRefusals == 0)
+        await sc.owner.value
+        #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }
 
     @Test("R2-d: a joinDeadline already passed: admitted when both lanes are free")
@@ -1655,7 +1722,7 @@ struct JoinStartEndTests {
         let sc = try await scene()
         let join = admit(sc.f.adapter, attemptEnd: nil, joinDeadline: .now - .seconds(1))
         // Before the owner's release: refused at its filing.
-        #expect(try await join.value == nil)
+        #expect(refused(await answer(join)), "the passed deadline didn't refuse the start before the owner's release")
         #expect(await sc.f.adapter.joinStartDeadlineRefusals == 1)
         #expect(await sc.f.adapter.membershipLanesForTesting().land.queue.isEmpty)
         await release(sc)

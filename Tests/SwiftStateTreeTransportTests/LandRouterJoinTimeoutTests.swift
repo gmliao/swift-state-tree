@@ -486,13 +486,21 @@ struct LandRouterJoinTimeoutTests {
     private func queuedStartEndedByExpiry(admissionFirst: Bool) async throws {
         let h = try await TimeoutHarness.make(budget: short)
         let (owner, ownerGate, queued) = await holdMembershipOwner(h)
-        let timer = TestGate(), answered = TestGate(), admitted = TestGate()
+        let timer = TestGate(), answered = TestGate(), admitted = TestGate(), counted = TestGate()
+        let disconnect = TestGate(), leftToExpiry = TestGate()
+        counted.open()
+        leftToExpiry.open()
+        // The expiry's close makes the transport report the session's disconnect: held until the
+        // end, so the orders below are the two the case names (the handler sees its attempt).
         let registry = HoldRegistry<LandRouterHoldPoint>()
             .on(.joinBudgetExpired, arrival: 1) { await timer.arrive() }
+            .on(.joinBudgetTimeoutCounted) { await counted.arrive() }
+            .on(.disconnectEntry, arrival: 1) { await disconnect.arrive() }
+            .on(.admissionLeftToExpiry) { await leftToExpiry.arrive() }
             .on(.joinBudgetAdmissionAnswered, arrival: 1) { await answered.arrive() }
             .on(.afterAdmit, arrival: 1) { await admitted.arrive() }
         await h.router.installHolds(registry.hook)
-        defer { timer.open(); answered.open(); admitted.open(); ownerGate.open() }
+        defer { timer.open(); answered.open(); admitted.open(); ownerGate.open(); disconnect.open() }
         let session = SessionID("s-queued")
         let connection = await h.connect(session)
         let join = try h.startJoin(session, player: "p1")
@@ -500,8 +508,9 @@ struct LandRouterJoinTimeoutTests {
         #expect(await timer.waitForArrivals(1))
         timer.open()
         // The expiry ended the queued start, so its admission answers nil while the owner holds.
-        #expect(await answered.waitForArrivals(1))
-        #expect(await admitted.waitForArrivals(1), "the ended start's admission didn't answer before the owner's release")
+        // Bounded: a regression that leaves the start queued fails here, not at the limit.
+        #expect(await answered.waitForArrivals(1, within: .seconds(10)))
+        #expect(await admitted.waitForArrivals(1, within: .seconds(10)), "the ended start's admission didn't answer before the owner's release")
         #expect(await h.adapter.joinStartsEndedByExpiry == 1)
         // The ended start left the queues, so the owner goes now: the handler's undo
         // (`onDisconnect`, when it finds its attempt ended, by the expiry or by the transport's
@@ -511,17 +520,23 @@ struct LandRouterJoinTimeoutTests {
             admitted.open()
             await join.value
             answered.open()
-            // wall-clock: the expiry's last segment (the timeout counted, its last act) has no event
-            // after its hold; the attempt can end earlier (the handler, the transport's disconnect)
-            #expect(await pollUntil { h.metrics.snapshot[.admission] == 1 })
+            // The expiry's last step: the attempt can end earlier (the handler, the transport's
+            // disconnect), so the count is what is waited on.
+            #expect(await counted.waitForArrivals(1, within: .seconds(10)), "the expiry never counted the timeout")
         } else {
             answered.open()
-            // wall-clock: the expiry's last segment (the timeout counted, its last act) has no event
-            // after its hold; the attempt can end earlier (the handler, the transport's disconnect)
-            #expect(await pollUntil { h.metrics.snapshot[.admission] == 1 })
+            // The expiry's last step: the attempt can end earlier (the handler, the transport's
+            // disconnect), so the count is what is waited on.
+            #expect(await counted.waitForArrivals(1, within: .seconds(10)), "the expiry never counted the timeout")
             admitted.open()
             await join.value
         }
+        // Admission first: the handler left its answer to the expiry; expiry first: it found its
+        // attempt ended and undid the admission instead.
+        #expect(leftToExpiry.arrivalCount == (admissionFirst ? 1 : 0), "the handler took the wrong branch")
+        // The transport's close waits for the disconnect's callback: release it. The attempt has
+        // ended (its binding removed), so the router forwards nothing to the adapter.
+        disconnect.open()
         await h.expectTimedOut(connection, .admission)
         #expect(await h.players == [])
         #expect(!(await h.adapter.isJoined(sessionID: session)))
@@ -531,13 +546,11 @@ struct LandRouterJoinTimeoutTests {
 
     @Test("#1295 R1-d: a queued start ended by the expiry, the admission's nil first: one JOIN_DENIED")
     func queuedStartEndedAdmissionFirst() async throws {
-        // wall-clock: the helper polls for the expiry's count, its last act, which has no event after its hold
         try await queuedStartEndedByExpiry(admissionFirst: true)
     }
 
     @Test("#1295 R1-d: a queued start ended by the expiry, the expiry's resume first: one JOIN_DENIED")
     func queuedStartEndedExpiryFirst() async throws {
-        // wall-clock: the helper polls for the expiry's count, its last act, which has no event after its hold
         try await queuedStartEndedByExpiry(admissionFirst: false)
     }
 

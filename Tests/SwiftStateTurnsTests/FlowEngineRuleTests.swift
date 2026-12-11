@@ -2347,6 +2347,11 @@ extension FlowEngineRuleTests {
             kept.set(model.flowEnd(where: { _, name in name == "first" }, skippingCommitted: true, &turn))
         })
         #expect(kept.ids == [], "the pick with a queued resume was kept as past its commit")
+        // Kept, it runs on to its worker at g1: end the core and open g1, so it answers.
+        if !kept.ids.isEmpty {
+            await actor.send(.end)
+            actor.fixture.open("g1")
+        }
         #expect(await answer(first) == "landShuttingDown")
         #expect(await actor.reservations == 0)
         #expect(await actor.flows.isEmpty)
@@ -2359,7 +2364,10 @@ extension FlowEngineRuleTests {
         let actor = FlowProbeActor([committedBeforeJoin()])
         let first = call(actor, 1)
         try #require(await actor.fixture.reach("barrier wait #1"))
-        #expect(await endFirst(actor, skippingCommitted: true) == [])
+        let kept = await endFirst(actor, skippingCommitted: true)
+        #expect(kept == [])
+        // A pick kept before its commit stays parked: end the core, so it answers.
+        if !kept.isEmpty { await actor.send(.end) }
         #expect(await answer(first) == "landShuttingDown")
         #expect(await actor.barrierWaiters == 0, "the ended pick's wait is still registered")
         #expect(await actor.reservations == 0)
@@ -2394,7 +2402,10 @@ extension FlowEngineRuleTests {
         let firstID = try #require(await actor.flows.records.keys.first)
         let second = call(actor, 2)
         try #require(await actor.fixture.reach("barrier wait #2"))
-        #expect(await endFirst(actor, skippingCommitted: true) == [firstID])
+        let kept = await endFirst(actor, skippingCommitted: true)
+        #expect(kept == [firstID])
+        // A wrong split leaves the second parked: end the core, so it answers instead of hanging.
+        if kept != [firstID] { await actor.send(.end) }
         #expect(await answer(second) == "landShuttingDown")
         #expect(await actor.flows.records.keys.sorted() == [firstID])
         actor.fixture.open("g1")

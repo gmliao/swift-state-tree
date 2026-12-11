@@ -2944,8 +2944,10 @@ package actor TransportAdapter: TransportDelegate {
     /// `awaitJoined(sessionID:)` for that. Until the flip, the session's inbound frames are
     /// deferred, and applied in order after it (#69).
     ///
-    /// `joinDeadline` also bounds the wait for the membership order (#1295); past it, the
-    /// admission is refused (nil) and has done nothing.
+    /// `joinDeadline` also bounds the wait for the membership order (#1295): the admission is
+    /// refused (nil), having done nothing, if its deadline's wake is delivered before the order
+    /// is handed to it. A hand-off that comes first wins, even past the deadline (release
+    /// first, as a registration's `deadline:`).
     public func admitJoin(
         playerSession: PlayerSession,
         clientID: ClientID,

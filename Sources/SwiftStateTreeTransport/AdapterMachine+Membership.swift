@@ -239,11 +239,14 @@ extension AdapterMachine {
     /// start past its commit (granted and resumed) is kept and counted: its body's `isEnded`
     /// check refuses it before any keeper call.
     mutating func endQueuedJoinStart(itemKey key: UInt64, _ turn: inout Turn<AdapterMachine>) {
-        let picked = Set(membershipInstances.filter { $0.value.joinStart && $0.value.key == key }.keys)
+        // Live instances only: a start the teardown already ended can still be retiring (its
+        // worker out), and is neither this end's nor kept.
+        let picked = Set(membershipInstances.filter { $0.value.joinStart && $0.value.key == key && flowIsLive($0.key) }.keys)
         guard !picked.isEmpty else { return }
         let kept = flowEnd(where: { id, _ in picked.contains(id) }, skippingCommitted: true, &turn)
         joinStartEndsKeptAfterCommit += kept.count
-        joinStartsEndedByExpiry += picked.count - kept.count
+        // The ends that happened: `flowEnd` ends nothing on a failed or ended core.
+        joinStartsEndedByExpiry += picked.filter { !flowIsLive($0) }.count
     }
 
     mutating func endMembershipEpoch(_ turn: inout Turn<AdapterMachine>) {

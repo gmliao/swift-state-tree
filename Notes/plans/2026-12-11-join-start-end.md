@@ -114,7 +114,7 @@ A held owner ahead (s1's disconnect held at the keeper's leave), as in `Registra
 | m2 | `flowEnd` skips without returning the ID | C1 (the returned IDs), R1-b's count |
 | m3 | `flowEnd` skips every pick when `skippingCommitted` | C2, R1-a |
 | m4 | `answerJoinBudget` doesn't send the end input | R1-a |
-| m5 | the end input before `markEnded` | R1-b (a granted start whose `isEnded` reads false runs a keeper join) |
+| m5 | the end input before `markEnded` | none: equivalent on one actor, not run. `answerJoinBudget` marks and sends in one synchronous segment, the end's step reads no `isEnded`, and the body that reads it runs on the same actor, so it can't run between the two (code review) |
 | m6 | R2's budget passed for router joins too | R2-c |
 | m7 | R2's stamp not widened to join starts | R2-a |
 | m8 | R1 picks every join start of the session (rev 0's shape) | R1-f |
@@ -140,6 +140,8 @@ A held owner ahead (s1's disconnect held at the keeper's leave), as in `Registra
 ## Probes
 
 Probes: none — rev 1 changes only which instance R1 picks (one item key instead of the session's starts; the end itself is A1's, verified), adds cases R1-e, R1-f, R2-d and R2-e, which run red first, and states `joinDeadline`'s conversion through #1302's `TransportAdapter.nanoseconds` and `TurnInstant + Duration`, which #1302's tests cover (`hugeDurationClamps`, `farFutureDeadlineWaits`, `passedInstantExpiresAtFiling`).
+
+Probes: none — the code-round edit corrects m5's row (no kill claimed, an equivalent mutant on one actor) after reading `answerJoinBudget`; nothing in the design changed.
 
 Throwaway branch `probe/1295-join-start-end` (`9f442e4b`, on main `1dcf935f`, never merged). It adds `flowEnd(where:skippingCommitted:)`, roughly as §1 describes, and a probe query that ends a session's join starts not yet granted. The raw lines are in `Notes/plans/probes/2026-12-11-join-start-end/P1-P2-A1-A2-flow-end.out`, and the source and diff in `Notes/plans/probes/2026-12-11-join-start-end/P1-P2-A1-A2-flow-end.swift`.
 
