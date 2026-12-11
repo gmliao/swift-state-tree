@@ -416,6 +416,7 @@ struct IntakeAdmittedMembershipTests {
 
     @Test(
         "T2k: a frame whose sender is kicked by a keeper join under the same IDs in the freeze window isn't applied",
+        .enabled(if: KeeperJoinPath.current == .drive, "drive path only until F2: on the join flow a keeper join under the session that owns the live entry is refused alreadyJoined at its intake (#1188, the router's rule), so no same-ID kick exists; T2 (a leave and a rejoin under the same IDs in the window) and Tk (a second session's kick) are its coverage there"),
         arguments: IntakeFenceInput.allCases
     )
     func kickInFreezeWindow(_ input: IntakeFenceInput) async throws {
