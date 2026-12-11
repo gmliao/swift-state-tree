@@ -56,11 +56,12 @@ func runHashCost(roomCount: Int, playersPerRoom: Int, warmupTicks: Int, measured
             logger: benchmarkLogger
         )
         for playerIndex in 0 ..< playersPerRoom {
-            _ = try? await keeper.join(
+            // Setup, outside the measured ticks: the loops are off, so the join's tick is stepped here (#954 5c).
+            _ = try? await keeper.stepTicks { try await keeper.join(
                 playerID: PlayerID("room\(roomIndex)-player-\(playerIndex)"),
                 clientID: ClientID("room\(roomIndex)-client-\(playerIndex)"),
                 sessionID: SessionID(fixed: "room\(roomIndex)-session-\(playerIndex)")
-            )
+            ) }
         }
         keepers.append(keeper)
     }

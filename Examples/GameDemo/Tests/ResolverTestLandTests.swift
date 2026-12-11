@@ -55,7 +55,7 @@ struct ResolverTestLandTests {
             autoStartLoops: false
         )
         let player = PlayerID("p1"), client = ClientID("c1"), session = SessionID(fixed: "s1")
-        try await keeper.join(playerID: player, clientID: client, sessionID: session)
+        try await keeper.stepTicks(until: { try await keeper.join(playerID: player, clientID: client, sessionID: session) })
         func message(_ action: CallServiceAction) async -> String? {
             let envelope = ActionEnvelope(typeIdentifier: String(describing: CallServiceAction.self), payload: AnyCodable(action))
             do {
@@ -137,7 +137,7 @@ struct ResolverTestLandTests {
         let player = PlayerID("p1")
         let client = ClientID("c1")
         let session = SessionID(fixed: "s1")
-        try await keeper.join(playerID: player, clientID: client, sessionID: session)
+        try await keeper.stepTicks(until: { try await keeper.join(playerID: player, clientID: client, sessionID: session) })
 
         func send(_ action: CallServiceAction) async throws -> AnyCodable {
             let envelope = ActionEnvelope(typeIdentifier: String(describing: CallServiceAction.self), payload: AnyCodable(action))
@@ -182,7 +182,7 @@ struct ResolverTestLandTests {
         let p = PlayerID("p1"), c = ClientID("c1"), s = SessionID(fixed: "s1")
 
         let ok = keeper(join: 0, leave: 0)
-        try await ok.join(playerID: p, clientID: c, sessionID: s)
+        try await ok.stepTicks(until: { try await ok.join(playerID: p, clientID: c, sessionID: s) })
         await ok.stepTickOnce()
         try await ok.leave(playerID: p, clientID: c)
         await ok.stepTickOnce()
@@ -196,7 +196,7 @@ struct ResolverTestLandTests {
             .appendingPathComponent("ws-loadtest/tests/fixtures/resolver-failure-messages.json")
         let fixture = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: fixtureURL))
         do {
-            try await failingJoin.join(playerID: p, clientID: c, sessionID: s)
+            try await failingJoin.stepTicks(until: { try await failingJoin.join(playerID: p, clientID: c, sessionID: s) })
             Issue.record("the join should have failed")
         } catch {
             #expect("\(error)" == fixture["joinFailed"])
@@ -205,14 +205,14 @@ struct ResolverTestLandTests {
         #expect(await failingJoin.currentState().joins == 0)
 
         let failingLeave = keeper(join: 0, leave: 1)
-        try await failingLeave.join(playerID: p, clientID: c, sessionID: s)
+        try await failingLeave.stepTicks(until: { try await failingLeave.join(playerID: p, clientID: c, sessionID: s) })
         await failingLeave.stepTickOnce()
         try? await failingLeave.leave(playerID: p, clientID: c)
         await failingLeave.stepTickOnce()
         let leaveState = await failingLeave.currentState()
         #expect(leaveState.joins == 1 && leaveState.leaves == 0)
         // The player is gone anyway: a new join is a first join again.
-        try await failingLeave.join(playerID: p, clientID: c, sessionID: SessionID(fixed: "s2"))
+        try await failingLeave.stepTicks(until: { try await failingLeave.join(playerID: p, clientID: c, sessionID: SessionID(fixed: "s2")) })
         await failingLeave.stepTickOnce()
         #expect(await failingLeave.currentState().joins == 2)
     }

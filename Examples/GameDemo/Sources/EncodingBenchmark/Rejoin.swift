@@ -73,12 +73,14 @@ struct RejoiningPlayer {
         clientID = ClientID("room\(roomIndex)-client-0-r\(rejoins)")
         await room.adapter.onConnect(sessionID: sessionID, clientID: clientID, authInfo: nil as AuthenticatedInfo?)
         let playerSession = PlayerSession(playerID: "room\(roomIndex)-player-0", deviceID: "device-\(roomIndex)-0", metadata: [:])
-        guard let result = try? await room.adapter.performJoin(
+        // Outside the timed span: the loops are off, so the join's tick is stepped here (#954 5c).
+        let (clientID, sessionID) = (clientID, sessionID)
+        guard let result = try? await room.keeper.stepTicks(until: { try await room.adapter.performJoin(
             playerSession: playerSession,
             clientID: clientID,
             sessionID: sessionID,
             authInfo: nil as AuthenticatedInfo?
-        ), !result.completedInTurn else {
+        ) }), !result.completedInTurn else {
             fail("room \(roomIndex): rejoin \(rejoins) was refused or completed in a turn")
         }
         let players = await room.keeper.playerCount()
