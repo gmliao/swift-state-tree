@@ -1,103 +1,125 @@
-# #1238: the turn core delivers the flow engine's events (#954 5d)
+# #1238: one routing call for the flow engine's events (#954 5d)
 
-Status: rev 1, plan only. Issue: #1238. Umbrella: #1335 (after F3).
+Status: rev 2, plan only. Issue: #1238. Umbrella: #1335 (after F3, before F4a).
 
-## 1. What exists (read at bb9bbab7)
+Rev 2 replaces rev 1's core-level routing (option C). Review on rev 1 found two problems:
+- Routing before `handle` skips each host's per-step wrapper.
+- PR 1 didn't build, because the keeper is a framed host.
 
-`FlowHost` (`Sources/SwiftStateTurns/Flow.swift:1086`) asks each host for three builders:
+Rev 2 keeps the routing inside each host's `handle`, as one shared call (§3).
 
-- `flowResumeInput(_:)`, the input that resumes an instance after its wait's release;
-- `flowTimerInput(_:at:)`, the input of a flow timer;
-- `flowEffect(_:_:)`, the effect that runs a filed request.
+## 1. What exists (read at origin/main 8919214e; mac-mini-3's wrapper list at 9c9d3f5e)
 
-Each host turns the inputs back into engine calls in its own `handle`:
+`FlowHost` (`Sources/SwiftStateTurns/Flow.swift:1086`) asks each host for three builders. The engine uses them, and they stay:
+- `flowResumeInput(_:)`;
+- `flowTimerInput(_:at:)`;
+- `flowEffect(_:_:)`, which builds the host's `Effect`.
 
-- the keeper: `.flowStep(.resume/.timer/.result)` (`KeeperMachine.swift:892`);
-- the adapter, the same way;
-- seven test machines under `Tests/SwiftStateTurnsTests/Support/`.
+Each host forwards the inputs back by hand: `.resume` → `flowResume`, `.timer` → `flowTimer`, `.result` → `flowResult`, and `handleLateResult` → `flowLateResult`.
 
-Each host's effect worker turns `flowEffect`'s effect back into a result input. The keeper's is `LiveLandTurns.perform` (`LiveLandTurns.swift:545`).
+**Per-step wrappers.** Only the keeper and the adapter wrap their `handle` switch:
 
-None of these forwardings is pure. Each wraps the engine call in work of its own:
+- **Keeper** (`KeeperMachine.swift:800-816`; `Frame = KeeperFlowFrame`, KeeperFlows.swift:73):
+  - a prologue: `stepBaseline` at :805, and a `coreRefusal` that returns before the defer (:806-812);
+  - `defer stepEpilogue` at :816 (teardown start, wait release, join-row prune, stepped route).
+  - The three engine cases (:925-940) run inside `withFlowFrame`.
+  - `.result` also arms the empty-room check in the frame (F-c, `joinResultArmsEmptyRoom` → `scheduleDestroyIfNeeded`).
+  - Every case ends with `flowKickInputTurns` (:939).
+  - `handleLateResult` (:1458-1461) is `flowLateResult` only.
+- **Adapter** (`AdapterMachine.swift:246-306`, frameless):
+  - `checkLanesDrained` before the switch;
+  - `drainLanes` and `releaseSettledWaits` after it, with no defer;
+  - the same wrapper at :389 and :424-427.
+  - Its engine cases (:279-284) do nothing else.
+  - `handleLateResult` (:430-436) is `flowLateResult` inside the same wrapper.
+- **Test machines** (`Tests/SwiftStateTurnsTests/Support/`):
 
-- the keeper:
-  - (a) lends its frame (`withFlowFrame`);
-  - (b) after a result, arms the empty-room check (`joinResultArmsEmptyRoom`, F-c);
-  - (c) after every event, kicks input turns (`flowKickInputTurns`);
-  - (d) in `perform`, holds the join's resolve link as CanJoin's run (`harnessRun(.canJoin)`, F1 seam a).
-- `FlowProbeMachine`:
-  - wraps a resume in the host call meter;
-  - checks the caller's cancel flag in DEBUG;
-  - logs a board event after each kind (`FlowProbeMachine.swift:212-227`).
-- The late path: each host calls `flowLateResult` from `handleLateResult` (`FlowProbeMachine.swift:281`, `KeeperMachine.swift:1423`).
+| Machine | Engine cases | Late result |
+|---|---|---|
+| FlowProbeMachine | meter wrap, DEBUG cancel probe, board events (:179-270) | `flowLateResult` :281 + "late" event |
+| MeteredFlowMachine | `.resume` :85, `.result` in `HostCallMeter` + `fixture.open` (:86-90) | `flowLateResult` :102 + `fixture.open` |
+| PlainActMachine | `.result` :43, `.resume` :44 | `flowLateResult` :54 |
+| MailStepFlowMachine | `.resume` :72, `.timer` :73 | none |
+| HostWaiterMachine | `.resume` :86-87 | none |
+| FramedFlowMachine | framed (`FramedFrame`); `.result`/`.resultFailed` through `inFrame("result")` (:105-116); resume and timer map to `.end` | none |
+| NoBarrierFlowMachine | `.result` :40-41; resume and timer map to `.end` | none |
+
+`flowLateResult` isn't idempotent: it counts `lateUnmatched += 1`. A second call for the same input would miscount.
 
 ## 2. Goal and non-goals
 
-**Goal:** a host writes no engine routing. A host that forgets a case can no longer leave an instance parked with no waiter; today only a debug build finds that, with `FlowError.waitLost`.
+**Goal**: one shared call routes an engine event, inside the host's own step wrapper, so that:
+- the forwarding is written once;
+- a framed host lends its frame in one place;
+- `flowLateResult` has one caller.
 
-**Not goals:** the record format; the mailbox; the order of an engine event against the host's inputs. An engine event stays an `M.Input` on the core's queue, so its place in the record and in a replay doesn't move.
+**Not goals**:
+- core-level routing, which skips the wrappers (rev 1, NOT GO);
+- removing the builders: the engine needs `flowEffect` to build an `M.Effect`;
+- the record format, the mailbox, and the order of an engine event against the host's inputs.
 
-## 3. Options
+Every engine event stays an `M.Input` on the core's queue, as today.
 
-- **A. A core-level input wrapper** (`.host(M.Input) | .flow(FlowEvent)`). It changes every send path, the record's input type and every replay driver. Rejected: it moves the record format for a routing change.
-- **B. One builder instead of three, and the host still has one `case` that forwards.** The forgotten-case failure stays possible. Rejected.
-- **C. The core routes, and the host keeps hooks for its own work. Chosen.** The design follows.
+## 3. Design
 
-**C1. The core offers each input to the router first.** `TurnMachine` gets `mutating func routeEngineInput(_ input: Input, late: Bool, _ turn: inout Turn<Self>) -> Bool`, with a default of `false`. `TurnCore.step` and `stepStale` call it before `handle` / `handleLateResult`. On `true`, the host's handler isn't called.
+**3.1 `FlowEvent` and `flowEvent(of:)`.**
+- `package enum FlowEvent { case resume(FlowInstanceID), timer(FlowInstanceID, at: TurnInstant), result(FlowSeam, Result<any FlowValue, any Error>) }`.
+- `FlowHost` gets the requirement `static func flowEvent(of input: Input) -> FlowEvent?`, the inverse of the input builders. It has no default, so every host writes it in PR 1.
+- A host whose builders map resume or timer to another input (`.end`, `.noop`) maps that input to nil. For those hosts the input never was an engine event.
 
-**C2. The router itself is a default in `extension FlowHost`.** It reads `Self.flowEvent(of: input)`. On a value it calls `flowDeliver(event, &turn)`, then `flowStepped(event, &turn)`, and returns `true`.
+**3.2 The routing calls.** These are extension members the host calls, not requirements, so no witness rule is involved (rev 1's P1 isn't needed any more).
+- `mutating func flowRoute(_ input: Input, _ frame: inout Frame, _ turn: inout Turn<Self>) -> Bool`:
+  - it runs the event's engine entry with the host's frame;
+  - it returns `false` for a host input.
+- `mutating func flowRoute(_ input: Input, _ turn: inout Turn<Self>) -> Bool`, in `extension FlowHost where Frame == FlowNoFrame`: the frameless form.
+- `mutating func flowRouteLate(_ input: Input) -> Bool`:
+  - it calls `flowLateResult` for a result input and returns `true`;
+  - for any other input it returns `false`;
+  - it becomes `flowLateResult`'s only caller.
 
-- P1: this default is the witness for the `TurnMachine` requirement through the core's generic `M`, whether the conformances are declared together or in separate extensions.
-- A late result is different. The router runs the engine's `flowLateResult(seam)` and returns `false`, so the host's `handleLateResult` still runs for its own work. In P2 the probe machine's "late" event kept firing.
+**3.3 Where each host calls it.** Each call sits inside the host's wrapper, as a case of its switch:
+- Adapter: `case .result, .resume, .timer: _ = flowRoute(input, &turn)`, and `_ = flowRouteLate(input)` in `handleLateResult`. P3 measured this shape.
+- Keeper: the `.flowStep` case becomes `withFlowFrame(behavior, store) { m, frame in … }`. Inside the frame:
+  - `flowRoute(input, &frame, &turn)`;
+  - then, for a result, the F-c arm.
+  - After the frame, `flowKickInputTurns`, as today.
+  - The prologue, the refusal and the `stepEpilogue` defer don't move.
+- Test machines: their own work stays in their case, around the call:
+  - the meter wrap and the cancel probe around `flowRoute`;
+  - the board events after it;
+  - `FramedFlowMachine`'s `inFrame`;
+  - the late events after `flowRouteLate`.
 
-**C3. Three new `FlowHost` requirements.**
-
-- `static func flowEvent(of:) -> FlowEvent?` is the inverse of the input builders. Its default `nil` keeps a host on hand routing until it adopts.
-- `mutating func flowDeliver(_:_:)` runs one event. A host with a frame lends it here.
-- `mutating func flowStepped(_:_:)` holds the host's work after an event. Its default is empty.
-
-They are requirements, not extension-only members: an extension-only member dispatches statically, and the default router would never call a host's own version (P1).
-
-`flowDeliver`'s default exists only in `extension FlowHost where Frame == FlowNoFrame`. In the unconstrained extension, `FlowNoFrame` can't be passed as `Self.Frame` (P2's first build: `cannot convert value of type 'FlowNoFrame' to expected argument type 'Self.Frame'`). So a framed host (the keeper, `FramedFlowMachine`) has no default and doesn't compile until it writes its `flowDeliver`. That turns "a framed host forgot to lend its frame" into a compile error.
-
-**C4. `FlowEvent`** is a package enum: `.resume(FlowInstanceID)`, `.timer(FlowInstanceID, at: TurnInstant)`, `.result(FlowSeam, Result<any FlowValue, any Error>)`. After adoption, the three builders shrink to one, `static func flowEventInput(_ event: FlowEvent) -> Input`. Adoption is PR 2; the builders go in PR 3.
-
-**C5. The effect side.** `TurnActor` gets a helper for a flow host's actor: `flowPerform(_ seam:, _ call:) async -> Input`. It runs `flowRun` and builds the result input with `flowEventInput`.
-
-- The keeper's `perform` keeps its one special case, the CanJoin hold (d), around that helper.
-- The result still comes back as an input, so the record keeps it.
-
-**What the keeper's hooks hold:**
-
-| Hook | Keeper work |
-|---|---|
-| `flowDeliver` | (a) the frame |
-| `flowStepped` | (b) after `.result`, and (c) after every event |
-| `perform` | (d) |
-
-The keeper's `.flowStep` input case stays the carrier, so the core differential's route names don't move. Only its `handle` case goes.
+**3.4 Landing order.**
+- This plan doesn't touch `LiveLandTurns.perform`. Rev 1's `flowPerform` is dropped, so this plan has no overlap with #1154 PR 2's `.filing` park in perform's `.flow` branch.
+- F4a writes the leave flow's events through `flowRoute` (#1335 §3).
 
 ## 4. Pull requests
 
-1. **Core** (full track: turn core):
-   - `TurnMachine.routeEngineInput` and the `TurnCore.step` / `stepStale` calls;
-   - `FlowEvent`, and `FlowHost`'s `flowEvent(of:)` / `flowDeliver` / `flowStepped` with their defaults;
-   - `TurnActor.flowPerform`;
-   - the seven test machines move; each `handle` traps on an engine input, as `FlowProbeMachine`'s did in P2;
-   - a new row: a `FlowHost` whose `handle` has no engine case completes a flow with a resume, a timer, a request and a late result. Red first, with the router returning `false`.
-2. **The keeper and the adapter adopt** (full track: keeper).
-   - The keeper writes `flowDeliver` (a) and `flowStepped` (b, c); its `perform` keeps (d) around `flowPerform`.
-   - The adapter drops its cases.
-   - P3 runs here before the push.
-3. **Delete the three builders** (light): `flowEventInput` replaces them. A lint forbids an engine case in a `FlowHost`'s `handle`.
+1. **One PR** (full track: turn core and keeper). It contains:
+   - `FlowEvent`, the `flowEvent(of:)` requirement, `flowRoute` (both forms) and `flowRouteLate`;
+   - every host's `flowEvent(of:)`, and its engine cases and `handleLateResult` moved onto the calls (the keeper, the adapter and the seven test machines);
+   - the release-build cost check (§5).
+   - It builds at every commit, because `flowEvent(of:)` lands together with every host's implementation.
+2. **A lint** (light), which forbids, in `Sources/` and `Tests/`:
+   - a direct `flowResume(`, `flowTimer(` or `flowResult(` call outside `flowRoute`;
+   - a `flowLateResult(` call outside `flowRouteLate`;
+   - each with a twin in `TurnRulesLintTests`.
+   - Direct calls in engine tests that drive the engine without a host stay, with the lint's allow marker and a reason.
 
 ## 5. Tests
 
-- The flow suites run through the core's router unchanged (P2: 224 tests, whole `SwiftStateTurnsTests` 648).
-- The keeper: `KeeperJoinFlowTests`, `KeeperFlowFrameTests`, `KeeperCoreDifferentialTests`, `PortlessInitializeRecordTests` and the NIO differential harness, through the router (P3).
+- Every flow suite and host suite passes unchanged through the calls. P3 already shows this for the adapter.
+- New rows:
+  - a round trip for each host: `flowEvent(of: flowResumeInput(id))` is `.resume(id)` and `flowEvent(of: flowTimerInput(id, at: t))` is `.timer(id, at: t)`, or nil for a host that maps them to another input; a `.result` input maps back to its seam;
+  - a late result counts `lateUnmatched` once, through `flowRouteLate` (`lateUnmatched == 0` after a matched late result on `FlowProbeMachine`'s late rows);
+  - the keeper: a result routed in its frame arms the empty-room check, and the epilogue still runs (`KeeperJoinFlowTests`' resolver-failure row, plus the census's stepped route).
+- **Cost**: a release-build `swift run -c release` of `TurnsAdopterProbe`'s shapes, before and after, built with the same toolchain on the Mac. It is a check that the extra `flowEvent(of:)` switch costs nothing measurable on a step, not a host A/B.
 
 ## Probes
 
-- `Notes/plans/probes/2026-12-12-core-delivers-flow-events/P1-default-witness.swift`: a `FlowHost`-extension default is the witness for a `TurnMachine` requirement called through a generic core. This holds with the conformances together and when they're split across extensions. A host's own `flowDeliver` wins over the default, and a plain machine keeps `false`. Compiled and run.
-- `Notes/plans/probes/2026-12-12-core-delivers-flow-events/P2-probe-machine-routed.md`: with C1–C3 applied and `FlowProbeMachine`'s `handle` trapping on engine inputs, the flow suites pass (224) and so does all of `SwiftStateTurnsTests` (648). It also yielded C3's constrained default (first build red) and C2's late path.
-- P3 (assumption until PR 2): the keeper's recorded flow joins replay with every hash reproduced through the router. It is checked in PR 2, before its push.
+- `Notes/plans/probes/2026-12-12-core-delivers-flow-events/P1-default-witness.swift`: rev 1's question, kept as a record. Rev 2 needs no witness rule, since the routing calls are extension members the host calls.
+- `Notes/plans/probes/2026-12-12-core-delivers-flow-events/P2-probe-machine-routed.md`: rev 1's core-level routing on `FlowProbeMachine`: flow suites 224, all of `SwiftStateTurnsTests` 648. It is superseded by P3's shape, and is kept for its findings: the frameless form only compiles in the constrained extension, and `flowLateResult` belongs to one caller.
+- `Notes/plans/probes/2026-12-12-core-delivers-flow-events/P3-adapter-route.md`: rev 2's shape on the adapter, the host with a per-step wrapper. Its three cases call `flowRoute` and its late path calls `flowRouteLate`, inside `checkLanesDrained` / `drainLanes` / `releaseSettledWaits`.
+  - Green: all of `SwiftStateTreeTransportTests` (1290 tests; 4 known issues, main's own).
+  - Red variant, where `flowEvent(of:)` returns nil: 1062 failures within 600 s. So the suites exercise the route.
