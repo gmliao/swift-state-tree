@@ -5185,8 +5185,6 @@ extension KeeperModel {
         return .runOnLeaveResolvers(capture, resolverContext, ctx)
     }
 
-    /// The OnLeave resolvers failed. The player is already removed: its OnLeave is dropped (its
-    /// sequence is a gap replay steps over), and the player's game state stays behind.
     /// L2 after OnLeave's resolvers failed (#1326): the leave still applies, through the same
     /// append as a success, with no outputs and the failure. Its handler is OnLeaveFailed, or
     /// OnLeave with `ctx.resolverFailure`. A drain that started during the resolvers drops it as
@@ -6020,7 +6018,7 @@ extension KeeperModel {
         // Recorded before the handler runs (see the action case). Its outputs are projected only
         // when something reads records, as the action case's are.
         let resolverOutputsDict = behavior.recordsInputs ? lifecycleItem.heldResolverOutputs.recordedEntries : [:]
-        let recordedLifecycleEvent = ReevaluationRecordedLifecycleEvent(
+        var recordedLifecycleEvent = ReevaluationRecordedLifecycleEvent(
             kind: lifecycleItem.kind.rawValue,
             sequence: lifecycleItem.sequence,
             tickId: executingTickId,
@@ -6033,6 +6031,7 @@ extension KeeperModel {
             resolverOutputs: resolverOutputsDict,
             resolvedAtTick: lifecycleItem.resolvedAtTick
         )
+        recordedLifecycleEvent.resolverFailure = lifecycleItem.resolverFailure
         applied.recordedLifecycleEvents.append(recordedLifecycleEvent)
         applied.appliedOrder.append(recordedLifecycleEvent.sequence)
 

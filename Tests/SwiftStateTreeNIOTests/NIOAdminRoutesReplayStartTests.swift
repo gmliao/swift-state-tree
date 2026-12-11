@@ -309,7 +309,7 @@ struct NIOAdminRoutesReplayStartTests {
 
     @Test(
         "Both start routes refuse a record whose version is missing, malformed or newer than this build reads, even with a matching fingerprint and no version asked for",
-        arguments: [nil, "bogus", "3.7.1", "3.8", "4.0"] as [String?]
+        arguments: [nil, "bogus", "3.8.1", "3.9", "4.0"] as [String?]
     )
     func startRefusesAnUnreadableVersionWithAMatchingFingerprint(_ version: String?) async throws {
         let recordFileURL = try writeRecordFile(landType: "hero-defense", landDefinitionID: "hero-defense", version: version)

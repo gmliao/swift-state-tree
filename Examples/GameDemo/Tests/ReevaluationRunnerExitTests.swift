@@ -79,7 +79,7 @@ struct ReevaluationRunnerExitTests {
         let scratch = try Self.makeScratchDirectory()
         defer { try? FileManager.default.removeItem(at: scratch) }
         // 3.6 holds its payloads as trees; the others aren't versions this build reads.
-        for version in ["3.6", "3.7.bad", "x.3.7", "3.8", "4.0", nil] as [String?] {
+        for version in ["3.6", "3.8.bad", "x.3.8", "3.9", "4.0", nil] as [String?] {
             let label = version ?? "no version"
             let input = try Self.writeRecord(schemaFingerprint: nil, in: scratch, version: version)
             let outputDirectory = scratch.appendingPathComponent("out-\(UUID().uuidString)")

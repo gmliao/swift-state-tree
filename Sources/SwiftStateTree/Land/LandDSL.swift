@@ -233,7 +233,8 @@ public struct OnLeaveFailedNode<State: StateNodeProtocol>: LandNode {
 /// description is for logs. Replay runs the same handler with the recorded failure, without the
 /// resolvers.
 ///
-/// A land may declare it without OnLeave: it then runs only after a failure.
+/// Only OnLeave's resolvers can fail, so it runs only on a land whose OnLeave declares resolvers
+/// (`OnLeave(resolvers:)`); declared beside a plain OnLeave, or without one, it never runs.
 public func OnLeaveFailed<State: StateNodeProtocol>(
     fileID: String = #fileID,
     line: Int = #line,

@@ -748,21 +748,21 @@ extension LandKeeper {
 
                     let resolverOutputs = replayedResolverOutputs(recordedLifecycleEvent.resolverOutputs)
 
-                    let pendingItem = KeeperPendingItem.lifecycle(
-                        PendingLifecycleItem(
-                            sequence: recordedLifecycleEvent.sequence,
-                            kind: kind,
-                            playerID: recordedLifecycleEvent.playerID.map(PlayerID.init),
-                            clientID: recordedLifecycleEvent.clientID.map(ClientID.init),
-                            sessionID: recordedLifecycleEvent.sessionID.map { SessionID($0) },
-                            deviceID: recordedLifecycleEvent.deviceID,
-                            isGuest: recordedLifecycleEvent.isGuest,
-                            metadata: recordedLifecycleEvent.metadata,
-                            heldResolverOutputs: resolverOutputs,
-                            resolvedAtTick: recordedLifecycleEvent.resolvedAtTick
-                        )
+                    var lifecycle = PendingLifecycleItem(
+                        sequence: recordedLifecycleEvent.sequence,
+                        kind: kind,
+                        playerID: recordedLifecycleEvent.playerID.map(PlayerID.init),
+                        clientID: recordedLifecycleEvent.clientID.map(ClientID.init),
+                        sessionID: recordedLifecycleEvent.sessionID.map { SessionID($0) },
+                        deviceID: recordedLifecycleEvent.deviceID,
+                        isGuest: recordedLifecycleEvent.isGuest,
+                        metadata: recordedLifecycleEvent.metadata,
+                        heldResolverOutputs: resolverOutputs,
+                        resolvedAtTick: recordedLifecycleEvent.resolvedAtTick
                     )
-                    model.pendingItems.append(pendingItem)
+                    // The recorded failure (#1326): replay runs the handler live ran, never the resolvers.
+                    lifecycle.resolverFailure = recordedLifecycleEvent.resolverFailure
+                    model.pendingItems.append(.lifecycle(lifecycle))
                 }
             } catch {
                 behavior.logger.error("Error loading actions from ReevaluationSource", metadata: [
