@@ -6,8 +6,8 @@
 // at the tick record's step when a tick was in flight (`teardownOwedAfterTick`). Its links carry
 // the drive's segments: the begin's drops and the initialization gate, the failure notice, one
 // request per destroy handler, AfterFinalize, the transport's notice and `drainFinished`. The
-// host's half of the end (the released stand-in, `.detachTransport`, the stop callers, the
-// core's end) runs where the drive's `.drainFinished` runs it, once the instance is gone
+// host's half of the end (the released stand-in, the stop callers, the core's end) runs where
+// the drive's `.drainFinished` runs it (`drainEnded`), once the instance is gone
 // (`drainFlowEndIfDone`).
 
 import Foundation
@@ -103,7 +103,7 @@ extension KeeperModel {
     static func drainFlowDefinition(_ behavior: KeeperBehavior) -> FlowDefinition<KeeperModel> {
         flow("drain", trigger: KeeperDrainFlowStart.self)
             .apply("begin", yields: KeeperDrainProgress.self) { m, frame, start in
-                m.drainFlowBegin(behavior, &frame, start)
+                KeeperModel.drainFlowFramework(onFailedLand: frame.side.failure != nil) { m.drainFlowBegin(behavior, &frame, start) }
             }
             // A port call is a request, never a link body (rule 6). Only a failure start makes it.
             .prepare("failureNotice", resolving: KeeperDrainProgress.self, yields: KeeperDrainProgress.self,
@@ -149,7 +149,9 @@ extension KeeperModel {
                 return progress
             } validate: { _, _, _ in .accept(()) } apply: { _, _, progress, _ in progress }
             .apply("end", yields: KeeperDrainProgress.self) { m, frame, progress in
-                frame.withSideAndOutputs { side, outputs in m.drainFinished(behavior, &side, &outputs) }
+                KeeperModel.drainFlowFramework(onFailedLand: frame.side.failure != nil) {
+                    frame.withSideAndOutputs { side, outputs in m.drainFinished(behavior, &side, &outputs) }
+                }
                 // The transport goes with its last call (#346): the side keeps no port past the end.
                 frame.side.teardownPort = nil
                 frame.side.teardownRandom = nil
@@ -168,6 +170,13 @@ extension KeeperModel {
 // MARK: - The links' bodies
 
 extension KeeperModel {
+    /// A teardown link's framework part on a failed land (F5-core rule b, D27): run as the
+    /// engine's part 3, so a land handler entered from it traps in debug builds. The destroy
+    /// handlers are the land's cleanup callback and run outside it (`drainFlowApplyHandler`).
+    static func drainFlowFramework<R>(onFailedLand failed: Bool, _ body: () -> R) -> R {
+        failed ? FlowTripwire.committing(body) : body()
+    }
+
     /// The begin (the drive's `drainAfterTicks`, after the host dropped the flow items): the
     /// pending inputs are dropped, the port and the drain's one detached generator are kept for
     /// the later links, and the initialization's gate decides whether the destroy handlers run.
@@ -233,6 +242,8 @@ extension KeeperModel {
             behavior.logger.error("❌ \(kind.name) resolvers failed: the handler is skipped", metadata: ["error": .string(failure)])
             return resolved.progress
         }
+        // The destroy handler runs on a failed land too, as on the drive (LandFailureTests): the
+        // one user code a teardown link enters, outside the commit flag.
         guard let outputs = resolved.outputs, let random = frame.side.teardownRandom else { return resolved.progress }
         let ctx = makeContext(behavior, frame.side, playerID: behavior.config.systemPlayerID,
                               clientID: behavior.config.systemClientID, sessionID: behavior.config.systemSessionID,

@@ -637,6 +637,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 destroyHandlersStarted: m.destroyHandlersStarted,
                 destructionFinished: m.destructionFinished,
                 pendingInputs: m.pendingItems.count,
+                teardownOwedAfterTick: m.teardownOwedAfterTick,
                 tickLoopConfigured: tickLoopConfigured,
                 hasBoundRequester: hasBoundRequester
             )
@@ -3347,6 +3348,8 @@ struct KeeperLifecycleFlagsForTesting: Sendable, Equatable {
     var destroyHandlersStarted: Bool
     var destructionFinished: Bool
     var pendingInputs: Int
+    /// The drain flow's begin is owed to the tick in flight (F5a).
+    var teardownOwedAfterTick: Bool
     var tickLoopConfigured: Bool
     var hasBoundRequester: Bool
 }
@@ -5969,6 +5972,10 @@ extension KeeperModel {
         dropsOutputs: Bool = false,
         _ body: (inout KeeperModel, LandContext) throws -> R
     ) rethrows -> R {
+        // D27 (F5-core rule b): no land handler runs where the flow engine has armed the commit
+        // flag, such as the drain flow's links on a failed land. The destroy handlers' own apply
+        // is run outside it (`drainFlowApplyHandler`).
+        FlowTripwire.userCode("a land handler (withHandlerStep)")
         // The counter is lent to a step that passes outputs (#700 K1b-5 D15.3); a destroy
         // handler's scope drops every output and borrows nothing.
         let lease = dropsOutputs ? nil : side.sharedSequenceLease

@@ -696,8 +696,6 @@ enum KeeperOutput: Sendable {
     /// A freeze drops the fold the driver keeps (the keeper's `pendingFold = nil`, #232): the
     /// next sync iteration folds again.
     case dropFold
-    /// The drain finished (M10): the owner sets the released stand-in, then `setTransport(nil)`.
-    case detachTransport
     /// The drain's flag is set (M7): the owner holds `.drainStart`, cancels its loops, then
     /// sends `.drainStart`.
     case drainStarting
@@ -1922,8 +1920,9 @@ extension KeeperModel {
     }
 
     /// The drain's end on the host (the drive's `.drainFinished` step, after `drainFinished`; the
-    /// drain flow's end once its instance is gone, F5a): the released stand-in, the detach, the
-    /// stop callers and `.drainEnded` waits, and the core's end.
+    /// drain flow's end once its instance is gone, F5a): the released stand-in replaces the
+    /// transport, then the stop callers and `.drainEnded` waits, and the core's end. (The step
+    /// emitted a `.detachTransport` output no owner ever read, since #969; F5a removed it.)
     mutating func drainEnded(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
         drainPhase = .finished
         // The keeper's two calls after `onLandDestroyed` (M10), in this step: the released
@@ -1937,7 +1936,8 @@ extension KeeperModel {
             side.attachedSyncsInTurn = false
         }
         transportRecordsFolds = false
-        turn.emit(.detachTransport, for: .land)
+        // Tests: the drain's end, in this step (the core differential's "drain finished").
+        store.testHooks.drainEnded?()
         answerStopCallers(&turn)
         for caller in releasePlainWaits(&turn, where: { $0 == .drainEnded }) { turn.reply(to: caller, .success(.done)) }
         // The land is destroyed: the core ends here (4d-4, the owner's teardown), or at

@@ -714,7 +714,7 @@ private func reevaluationTeardownRunsNoDestroyHandler() async throws {
             lifecycleEvents: [recordedLifecycle("join", sequence: 1, tickId: 0, player: "p1")]
         ),
     ])
-    await keeper.stepTickOnce()
+    await keeper.stepTickOnce() // keeper-entry: allow a re-evaluation keeper replays its recorded tick before the teardown
     #expect(await keeper.currentState().log == ["join:p1", "tick"])
     await keeper.forceShutdown()
     #expect(keeper.isDraining)
