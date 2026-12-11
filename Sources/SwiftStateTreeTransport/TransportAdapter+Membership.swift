@@ -48,7 +48,7 @@ extension TransportAdapter {
     ///   the session only for a reserved ID or an entry that names another session; on the other
     ///   refusals the session stays connected and unregistered, and closing it is the caller's.
     @discardableResult
-    public func registerSession(
+    package func registerSession(
         sessionID: SessionID,
         clientID: ClientID,
         playerID: PlayerID,
