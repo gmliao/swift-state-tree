@@ -41,9 +41,16 @@ package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
         return config
     }
 
+    /// The adapter a test builds itself, for the settings the harness doesn't take (an encoding,
+    /// path hashes, a logger): it gets the keeper, the transport, the land's ID and the harness's
+    /// transport config, and must build its adapter over them with that config, so no environment
+    /// variable reaches it (`scripts/check-variant-test-selection.sh`).
+    package typealias AdapterFactory = @Sendable (_ keeper: LandKeeper<State>, _ transport: any Transport, _ landID: String, _ transportEnvConfig: TransportEnvConfig) -> TransportAdapter
+
     /// Builds the keeper's harness, the adapter over `transport` (a `WebSocketTransport` when
-    /// nil, with `transportEnvConfig`), and attaches it. `configure` runs on the adapter before the attachment, for the
-    /// settings a test sets there (a freeze deadline, say).
+    /// nil, with `transportEnvConfig`), and attaches it. `makeAdapter`, when given, builds the
+    /// adapter instead (`AdapterFactory`). `configure` runs on the adapter before the attachment,
+    /// for the settings a test sets there (a freeze deadline, say).
     package init(
         _ definition: LandDefinition<State>,
         initialState: State,
@@ -53,6 +60,7 @@ package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
         recording: Bool = false,
         transportEnvConfig: TransportEnvConfig = AdapterTestHarness.pinnedEnvConfig(),
         hangBound: Duration = TurnDriver.hangBound,
+        makeAdapter: AdapterFactory? = nil,
         configure: @Sendable (TransportAdapter) async -> Void = { _ in }
     ) async throws {
         let landID = landID ?? "\(definition.id):\(UUID().uuidString)"
@@ -60,7 +68,8 @@ package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
             definition, initialState: initialState, services: services, landID: landID,
             recording: recording, hangBound: hangBound)
         let transport = transport ?? WebSocketTransport()
-        let adapter = TransportAdapter(keeper: land.keeper, transport: transport, landID: landID, transportEnvConfig: transportEnvConfig)
+        let adapter = makeAdapter?(land.keeper, transport, landID, transportEnvConfig)
+            ?? TransportAdapter(keeper: land.keeper, transport: transport, landID: landID, transportEnvConfig: transportEnvConfig)
         await Self.setDelegate(adapter, on: transport)
         await configure(adapter)
         await land.keeper.setTransport(adapter)
