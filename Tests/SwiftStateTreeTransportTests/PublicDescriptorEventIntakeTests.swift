@@ -9,6 +9,7 @@
 
 import Foundation
 import Testing
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 import SwiftStateTreeMessagePack
 
@@ -93,8 +94,14 @@ private func makeKeeper(recording: Bool) async throws -> LandKeeper<PublicDescri
         landID: "public-descriptor:local"
     )
     await keeper.awaitInitialization()
-    try await keeper.join(playerID: player, clientID: client, sessionID: session)
-    await keeper.stepTickOnce()
+    // The join flow commits the join at a tick: its stepper steps it, and that tick is the one
+    // the drive path steps after its join.
+    if keeper.testPort.joinWaitsForTick {
+        _ = try await joinSteppingTicks(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
+    } else {
+        try await keeper.join(playerID: player, clientID: client, sessionID: session)
+        await keeper.stepTickOnce()
+    }
     return keeper
 }
 
