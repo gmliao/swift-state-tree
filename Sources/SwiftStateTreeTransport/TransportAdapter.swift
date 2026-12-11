@@ -2249,12 +2249,12 @@ package actor TransportAdapter: TransportDelegate {
         _ = try? await sendAndWait(.membership(item), cancellation: .ignoresCancel)
     }
 
-    /// Tests only: runs `sessionID`'s flip timeout now, as its timer would, under the ticket its
-    /// waiter was armed with (#546 B3-2c), and returns once its chain ended. False: no waiter.
-    package func fireFlipTimeoutForTesting(_ sessionID: SessionID) async -> Bool {
-        guard let ticket = joinWaiters[sessionID]?.ticket else { return false }
-        await runFlipTimeout(sessionID: sessionID, ticket: ticket)
-        return true
+    /// Tests only: `sessionID`'s flip timeout as its timer would run it, under the ticket its
+    /// current waiter was armed with (#546 B3-2c); it returns once its chain ended, and may run
+    /// after a newer admission of the session. Nil: no waiter.
+    package func flipTimeoutForTesting(_ sessionID: SessionID) -> (@Sendable () async -> Void)? {
+        guard let ticket = joinWaiters[sessionID]?.ticket else { return nil }
+        return { [weak self] in await self?.runFlipTimeout(sessionID: sessionID, ticket: ticket) }
     }
 
     /// A flip timeout's act, in its chain's last link: the timeout of the waiter it was armed for,
