@@ -46,6 +46,7 @@ Client ↔ WebSocketTransport ↔ TransportAdapter ↔ LandKeeper
 - client 在 join 完成期間送出的 frame（action、client event），不論在 JoinResponse 之前或剛收到之後，都會在 OnJoin 之後依送出順序套用。它們會等到 JoinResponse 與 firstSync 排入送出佇列後，再逐一執行；之後的 frame 排在它們後面。
   - 每個 session 最多等待 256 個 frame／256 KiB（`JOIN_DEFERRED_INBOUND_MAX`、`JOIN_DEFERRED_INBOUND_MAX_BYTES`）。join 完成前超過時，join 以 `JOIN_INBOUND_OVERFLOW` 失敗；完成後、先前的 frame 仍在套用時超過，session 會收到 `INBOUND_OVERFLOW`。兩種情況 session 都會被關閉，因為 client 遺失了自己送出的 frame：它需重新連線並再次 join。
 - 會關閉 session 的 join 錯誤（`JOIN_INBOUND_OVERFLOW`、`INBOUND_OVERFLOW`、`JOIN_EVENT_OVERFLOW`，以及逾時或失敗的 join 的 `JOIN_DENIED`）會先寫入連線再關閉，最多等待 `FINAL_FRAME_CLOSE_TIMEOUT_MS`（預設 1000）。這保證的是交付順序：已停止讀取的 client 仍可能收不到該錯誤。沒有實作 `closeSessionAfterQueuedFrames` 的自訂 `Transport` 會立即關閉，可能遺失該錯誤。
+- **已棄用（#1333）：** 不帶 `joinResponse:` builder 的 `TransportAdapter.performJoin`，以及用這種形式 join 後接著呼叫的 `TransportAdapter.syncStateForNewPlayer`。這樣的 join 不會在 turn 內完成：JoinResponse 與 firstSync 要由呼叫端自己送出。請改經 `LandRouter` join，或傳入 `joinResponse:`，讓 join 在 turn 內完成，JoinResponse 與 firstSync 隨該 turn 的 commit 送出。benchmark handle 的 `performJoin` 與 `syncStateForNewPlayer` 也一併棄用。上述入口之後都會移除。
 
 ### 連線
 

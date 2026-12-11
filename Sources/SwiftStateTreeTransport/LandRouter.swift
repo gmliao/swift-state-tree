@@ -1233,7 +1233,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // 2. Send initial state snapshot AFTER JoinResponse
             // syncStateForNewPlayer automatically manages initialSyncingPlayers via withInitialSync
             await holds.at(.sendingInitialSync)
-            await adapter.syncStateForNewPlayer(playerID: joinResult.playerID, sessionID: joinResult.sessionID)
+            await adapter.syncStateForNewPlayerNotInTurn(playerID: joinResult.playerID, sessionID: joinResult.sessionID)
 
             logger.info("Join successful: session=\(sessionID.rawValue), landID=\(landID.rawValue), playerID=\(joinResult.playerID.rawValue)")
 
