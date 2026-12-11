@@ -1,0 +1,5 @@
+# commit e8aeb23db9792724a907ea6046ad92333d62e221 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+P3: count-keyed settle after a direct join only: settled
+P3: ticket-keyed settle after the direct join: parked
+P3: ticket-keyed settle after ticket 42's join stepped: settled
+✔ Test run with 29 tests in 1 suite passed after <t>.

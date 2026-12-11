@@ -76,12 +76,16 @@ package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
     }
 
     /// Connects `session` and submits its join through the adapter, without waiting for the
-    /// reply. `session` names the client too.
-    package func begin(join player: String, session: String, verified: Bool = false) -> HarnessCall<TransportAdapter.JoinResult?> {
+    /// reply. `client` names the connection's client; `session` by default. A test that connected
+    /// the session itself (to read the adapter between the connect and the join) passes
+    /// `connect: false`.
+    package func begin(join player: String, session: String, client: String? = nil, connect: Bool = true, verified: Bool = false) -> HarnessCall<TransportAdapter.JoinResult?> {
         let adapter = adapter
         let landID = LandID(landID)
-        return land.begin(joinAs: player, client: session) { client in
-            await adapter.onConnect(sessionID: SessionID(client), clientID: ClientID(client))
+        let clientID = ClientID(client ?? session)
+        return land.begin(joinAs: player, client: session) { session in
+            let client = session
+            if connect { await adapter.onConnect(sessionID: SessionID(session), clientID: clientID) }
             // The router's JoinResponse (LandRouter's in-turn join), built by the adapter from
             // the final player ID and slot and sent at the flip, before firstSync.
             let encoding = await adapter.getMessageEncoding()
@@ -95,7 +99,7 @@ package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
             }
             return try await adapter.performJoin( // keeper-entry: allow the harness's own join
                 playerSession: PlayerSession(playerID: player, isVerified: verified),
-                clientID: ClientID(client), sessionID: SessionID(client), authInfo: nil, joinResponse: joinResponse)
+                clientID: clientID, sessionID: SessionID(session), authInfo: nil, joinResponse: joinResponse)
         }
     }
 
@@ -106,7 +110,7 @@ package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
 
     /// `begin`, then the reply.
     @discardableResult
-    package func join(_ player: String, session: String, verified: Bool = false, within bound: StepBound = .ticks(8)) async throws -> TransportAdapter.JoinResult? {
-        try await reply(of: begin(join: player, session: session, verified: verified), within: bound)
+    package func join(_ player: String, session: String, client: String? = nil, connect: Bool = true, verified: Bool = false, within bound: StepBound = .ticks(8)) async throws -> TransportAdapter.JoinResult? {
+        try await reply(of: begin(join: player, session: session, client: client, connect: connect, verified: verified), within: bound)
     }
 }

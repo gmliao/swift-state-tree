@@ -1,0 +1,21 @@
+# commit e8aeb23db9792724a907ea6046ad92333d62e221 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+run 1 (no enterStep wake):
+P1b: parked -> settled at once; released -> waiter held until the worker returned
+✔ Test "P1b: a run parked on the core's gate settles; after its release it is counted until it returns" passed after <t>.
+P1c: release-before-park and releaseAll leave parked == 0; settle answers after the returns
+✔ Test "P1c: a release before the park, and releasing every parked run, leave no credit" passed after <t>.
+✘ Test "P1a: the machine's predicate holds a quiet core's settle until a step makes it true" recorded an issue at SettleProbeTests.swift:50:6: Time limit was exceeded: 60.000 seconds
+✘ Test "P1a: the machine's predicate holds a quiet core's settle until a step makes it true" recorded an issue at SettleProbeTests.swift:60:9: Issue recorded
+✘ Test "P1a: the machine's predicate holds a quiet core's settle until a step makes it true" recorded an issue at SettleProbeTests.swift:60:9: Expectation failed: await firstOrBound(settled) == .success(true)
+✘ Test "P1a: the machine's predicate holds a quiet core's settle until a step makes it true" recorded an issue at SettleProbeTests.swift:61:9: Expectation failed: await a.waiters() == 0
+P1a: predicate false at quiet -> waiting; answered at the step that made it true
+✘ Test "P1a: the machine's predicate holds a quiet core's settle until a step makes it true" failed after <t> with 4 issues.
+✘ Test run with 16 tests in 2 suites failed after <t> with 4 issues.
+run 2 (enterStep marks dirty while a waiter is registered):
+P1a: predicate false at quiet -> waiting; answered at the step that made it true
+✔ Test "P1a: the machine's predicate holds a quiet core's settle until a step makes it true" passed after <t>.
+P1b: parked -> settled at once; released -> waiter held until the worker returned
+P1c: release-before-park and releaseAll leave parked == 0; settle answers after the returns
+✔ Test "P1b: a run parked on the core's gate settles; after its release it is counted until it returns" passed after <t>.
+✔ Test "P1c: a release before the park, and releasing every parked run, leave no credit" passed after <t>.
+✔ Test run with 651 tests in 50 suites passed after <t>.

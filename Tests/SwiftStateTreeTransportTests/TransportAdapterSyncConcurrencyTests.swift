@@ -7,6 +7,7 @@ import Foundation
 import Testing
 @testable import SwiftStateTree
 @testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
 
 // MARK: - Test State
 
@@ -39,28 +40,14 @@ struct TransportAdapterSyncConcurrencyTests {
             Rules { }
         }
 
-        let transport = WebSocketTransport()
-        let keeper = LandKeeper<SyncConcurrencyTestState>(
-            definition: definition,
-            initialState: SyncConcurrencyTestState()
-        )
-        let adapter = TransportAdapter(
-            keeper: keeper,
-            transport: transport,
-            landID: "sync-concurrency-test"
-        )
-        await keeper.setTransport(adapter)
-        await transport.setDelegate(adapter)
+        // The harness's adapter-attached form (#1319): its joins are the router's in-turn join (#1333).
+        let harness = try await AdapterTestHarness(definition, initialState: SyncConcurrencyTestState(), landID: "sync-concurrency-test")
+        let adapter = harness.adapter
+        let keeper = harness.keeper
 
         // Join a player so sync has someone to sync to
-        await adapter.onConnect(sessionID: SessionID("alice-session"), clientID: ClientID("alice-client"))
-        try await simulateRouterJoin(
-            adapter: adapter,
-            keeper: keeper,
-            sessionID: SessionID("alice-session"),
-            clientID: ClientID("alice-client"),
-            playerID: PlayerID("alice-player")
-        )
+        let aliceJoined = try #require(try await harness.join("alice-player", session: "alice-session", client: "alice-client"))
+        #expect(aliceJoined.completedInTurn, "alice's join took the not-in-turn path (#1333)")
         try await Task.sleep(for: .milliseconds(50))
 
         // Act: Start two syncNow operations concurrently
@@ -88,6 +75,7 @@ struct TransportAdapterSyncConcurrencyTests {
         // Assert: State should be consistent (no corruption from concurrent sync)
         let finalState = await keeper.currentState()
         #expect(finalState.counter == 0, "State should remain consistent, counter should be 0")
+        try await harness.land.finish()
     }
 
     @Test("a second sync request while syncNow is in progress leaves the state consistent")
@@ -104,38 +92,18 @@ struct TransportAdapterSyncConcurrencyTests {
             }
         }
 
-        let transport = WebSocketTransport()
-        let keeper = LandKeeper<SyncConcurrencyTestState>(
-            definition: definition,
-            initialState: SyncConcurrencyTestState()
-        )
-        let adapter = TransportAdapter(
-            keeper: keeper,
-            transport: transport,
-            landID: "sync-concurrency-test"
-        )
-        await keeper.setTransport(adapter)
-        await transport.setDelegate(adapter)
+        // The harness's adapter-attached form (#1319): its joins are the router's in-turn join (#1333).
+        let harness = try await AdapterTestHarness(definition, initialState: SyncConcurrencyTestState(), landID: "sync-concurrency-test")
+        let adapter = harness.adapter
+        let keeper = harness.keeper
 
         // Join two players
         // Join two players
-        await adapter.onConnect(sessionID: SessionID("alice-session"), clientID: ClientID("alice-client"))
-        try await simulateRouterJoin(
-            adapter: adapter,
-            keeper: keeper,
-            sessionID: SessionID("alice-session"),
-            clientID: ClientID("alice-client"),
-            playerID: PlayerID("alice-player")
-        )
+        let aliceJoined = try #require(try await harness.join("alice-player", session: "alice-session", client: "alice-client"))
+        #expect(aliceJoined.completedInTurn, "alice's join took the not-in-turn path (#1333)")
 
-        await adapter.onConnect(sessionID: SessionID("bob-session"), clientID: ClientID("bob-client"))
-        try await simulateRouterJoin(
-            adapter: adapter,
-            keeper: keeper,
-            sessionID: SessionID("bob-session"),
-            clientID: ClientID("bob-client"),
-            playerID: PlayerID("bob-player")
-        )
+        let bobJoined = try #require(try await harness.join("bob-player", session: "bob-session", client: "bob-client"))
+        #expect(bobJoined.completedInTurn, "bob's join took the not-in-turn path (#1333)")
 
         try await Task.sleep(for: .milliseconds(50))
 
@@ -163,6 +131,7 @@ struct TransportAdapterSyncConcurrencyTests {
         // Assert: State should be consistent (no corruption)
         let finalState = await keeper.currentState()
         #expect(finalState.players.count >= 0, "State should remain consistent")
+        try await harness.land.finish()
     }
 
     @Test("Concurrent sync requests are serialized")
@@ -179,37 +148,17 @@ struct TransportAdapterSyncConcurrencyTests {
             }
         }
 
-        let transport = WebSocketTransport()
-        let keeper = LandKeeper<SyncConcurrencyTestState>(
-            definition: definition,
-            initialState: SyncConcurrencyTestState()
-        )
-        let adapter = TransportAdapter(
-            keeper: keeper,
-            transport: transport,
-            landID: "sync-concurrency-test"
-        )
-        await keeper.setTransport(adapter)
-        await transport.setDelegate(adapter)
+        // The harness's adapter-attached form (#1319): its joins are the router's in-turn join (#1333).
+        let harness = try await AdapterTestHarness(definition, initialState: SyncConcurrencyTestState(), landID: "sync-concurrency-test")
+        let adapter = harness.adapter
+        let keeper = harness.keeper
 
         // Join two players
-        await adapter.onConnect(sessionID: SessionID("alice-session"), clientID: ClientID("alice-client"))
-        try await simulateRouterJoin(
-            adapter: adapter,
-            keeper: keeper,
-            sessionID: SessionID("alice-session"),
-            clientID: ClientID("alice-client"),
-            playerID: PlayerID("alice-player")
-        )
+        let aliceJoined = try #require(try await harness.join("alice-player", session: "alice-session", client: "alice-client"))
+        #expect(aliceJoined.completedInTurn, "alice's join took the not-in-turn path (#1333)")
 
-        await adapter.onConnect(sessionID: SessionID("bob-session"), clientID: ClientID("bob-client"))
-        try await simulateRouterJoin(
-            adapter: adapter,
-            keeper: keeper,
-            sessionID: SessionID("bob-session"),
-            clientID: ClientID("bob-client"),
-            playerID: PlayerID("bob-player")
-        )
+        let bobJoined = try #require(try await harness.join("bob-player", session: "bob-session", client: "bob-client"))
+        #expect(bobJoined.completedInTurn, "bob's join took the not-in-turn path (#1333)")
 
         try await Task.sleep(for: .milliseconds(50))
 
@@ -237,6 +186,7 @@ struct TransportAdapterSyncConcurrencyTests {
         // Assert: State should be consistent (no corruption from concurrent sync)
         let finalState = await keeper.currentState()
         #expect(finalState.players.count >= 0, "State should remain consistent")
+        try await harness.land.finish()
     }
 
     @Test("Concurrent sync operations maintain state consistency")
@@ -255,28 +205,14 @@ struct TransportAdapterSyncConcurrencyTests {
             }
         }
 
-        let transport = WebSocketTransport()
-        let keeper = LandKeeper<SyncConcurrencyTestState>(
-            definition: definition,
-            initialState: SyncConcurrencyTestState()
-        )
-        let adapter = TransportAdapter(
-            keeper: keeper,
-            transport: transport,
-            landID: "sync-concurrency-test"
-        )
-        await keeper.setTransport(adapter)
-        await transport.setDelegate(adapter)
+        // The harness's adapter-attached form (#1319): its joins are the router's in-turn join (#1333).
+        let harness = try await AdapterTestHarness(definition, initialState: SyncConcurrencyTestState(), landID: "sync-concurrency-test")
+        let adapter = harness.adapter
+        let keeper = harness.keeper
 
         // Join a player
-        await adapter.onConnect(sessionID: SessionID("alice-session"), clientID: ClientID("alice-client"))
-        try await simulateRouterJoin(
-            adapter: adapter,
-            keeper: keeper,
-            sessionID: SessionID("alice-session"),
-            clientID: ClientID("alice-client"),
-            playerID: PlayerID("alice-player")
-        )
+        let aliceJoined = try #require(try await harness.join("alice-player", session: "alice-session", client: "alice-client"))
+        #expect(aliceJoined.completedInTurn, "alice's join took the not-in-turn path (#1333)")
         try await Task.sleep(for: .milliseconds(50))
 
         // Act: Start sync, then modify state, then start another sync
@@ -318,6 +254,7 @@ struct TransportAdapterSyncConcurrencyTests {
         let finalState = await keeper.currentState()
         #expect(finalState.counter == 10, "Counter should be 10, got \(finalState.counter)")
         #expect(finalState.lastModifiedBy == "test", "lastModifiedBy should be 'test'")
+        try await harness.land.finish()
     }
 }
 

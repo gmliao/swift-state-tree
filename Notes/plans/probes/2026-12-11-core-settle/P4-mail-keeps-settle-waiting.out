@@ -1,0 +1,7 @@
+# commit e8aeb23db9792724a907ea6046ad92333d62e221 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+P1a: predicate false at quiet -> waiting; answered at the step that made it true
+P4: mail pending -> settle registered, not answered
+P4: answered after the mail stepped
+P1b: parked -> settled at once; released -> waiter held until the worker returned
+P1c: release-before-park and releaseAll leave parked == 0; settle answers after the returns
+✔ Test run with 17 tests in 2 suites passed after <t>.

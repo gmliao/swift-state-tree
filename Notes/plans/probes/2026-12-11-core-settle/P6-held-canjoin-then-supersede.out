@@ -1,0 +1,5 @@
+# commit e8aeb23db9792724a907ea6046ad92333d62e221 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+P6: one CanJoin parked as [SwiftStateTurns.TurnParkKey.filing(1)] -> settled
+P6: newer login of p1 while the first is parked: parks [SwiftStateTurns.TurnParkKey.filing(1), SwiftStateTurns.TurnParkKey.filing(2)], flows in flight 1 -> settled
+P6: after release: first refused, second joined
+P6: after both answered -> settled
