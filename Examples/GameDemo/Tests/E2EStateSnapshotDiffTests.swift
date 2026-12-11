@@ -80,11 +80,11 @@ struct E2EStateSnapshotDiffTests {
         ))
 
         // Player joins — initial position set via ctx.random (key suspect for divergence)
-        try await keeper.join(
+        try await keeper.stepTicks(until: { try await keeper.join(
             playerID: PlayerID("alice"),
             clientID: ClientID("c1"),
             sessionID: SessionID(fixed: "s1")
-        )
+        ) })
 
         // Run 35 ticks: covers monster spawning (MONSTER_SPAWN_INTERVAL_TICKS = 30)
         // and player position being recorded at tick 0
@@ -189,11 +189,11 @@ struct E2EStateSnapshotDiffTests {
             version: ReevaluationRecordVersion.current
         ))
 
-        try await keeper.join(
+        try await keeper.stepTicks(until: { try await keeper.join(
             playerID: PlayerID("charlie"),
             clientID: ClientID("c1"),
             sessionID: SessionID(fixed: "s1")
-        )
+        ) })
 
         let tickCount: Int64 = 5
         for _ in Int64(0)..<tickCount {
@@ -281,11 +281,11 @@ struct E2EStateSnapshotDiffTests {
             version: ReevaluationRecordVersion.current
         ))
 
-        try await keeper.join(
+        try await keeper.stepTicks(until: { try await keeper.join(
             playerID: PlayerID("bob"),
             clientID: ClientID("c1"),
             sessionID: SessionID(fixed: "s1")
-        )
+        ) })
         await keeper.stepTickOnce()
         try await recorder.save(to: recordingFile.path)
 

@@ -81,12 +81,12 @@ private struct FrameIdentityRun<State: StateNodeProtocol> {
     func join(_ name: String) async throws {
         let session = SessionID(fixed: "s-\(name)"), client = ClientID("c-\(name)")
         await adapter.onConnect(sessionID: session, clientID: client)
-        _ = try await adapter.performJoin(
+        _ = try await keeper.stepTicks(until: { try await adapter.performJoin(
             playerSession: PlayerSession(playerID: name),
             clientID: client,
             sessionID: session,
             authInfo: nil
-        )
+        ) })
         await adapter.syncStateForNewPlayer(playerID: PlayerID(name), sessionID: session)
         await settle()
     }

@@ -61,7 +61,7 @@ struct HeroDefenseMoveToStopTests {
         )
         let ids = (0..<players).map { (PlayerID("p\($0)"), ClientID("c\($0)"), SessionID(fixed: "s\($0)")) }
         for (player, client, session) in ids {
-            try await keeper.join(playerID: player, clientID: client, sessionID: session)
+            try await keeper.stepTicks(until: { try await keeper.join(playerID: player, clientID: client, sessionID: session) })
         }
         var random = SplitMix(state: UInt64(land) &* 0x1000_0001)
         var steps: [Step] = []
