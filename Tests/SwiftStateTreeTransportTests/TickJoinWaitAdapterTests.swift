@@ -43,11 +43,17 @@ struct TickJoinWaitAdapterTests {
         await harness.adapter.onDisconnect(sessionID: session, clientID: ClientID(session.rawValue))
         // The join's tick: the keeper sees the disconnect's cancel there, and the join is void.
         let reply = await raceDeadline(testHangBound) { try await harness.reply(of: call, within: .ticks(2)) }
+        // The voided join's caller gets no result. `reply(of:within:)` throws `HarnessFailure`
+        // when the call never ended, so that is a failure here, not a void.
         switch reply {
+        case .finished(.success(nil)):
+            break
         case .finished(.success(let result?)):
             Issue.record("the disconnected join was answered: \(result)")
-        case .finished:
-            break
+        case .finished(.failure(let failure as HarnessFailure)):
+            Issue.record("the disconnected join's call never ended: \(failure)")
+        case .finished(.failure(let error)):
+            Issue.record("the disconnected join ended with \(type(of: error)): \(error)")
         default:
             Issue.record("the disconnected join's call never ended: \(reply)")
         }
