@@ -4764,9 +4764,10 @@ package actor TransportAdapter: TransportDelegate {
     }
 
     /// Tests: an opaque token for the session's current membership ticket, nil when it has none.
-    /// Tests (#1291): registrations whose chain hasn't answered yet; every exit removes its own.
-    package func pendingRegistrationCountForTesting() -> Int {
-        pendingRegistrations.count
+    /// Tests (#1291, #546 B3-2): the chains' rendezvous on the actor whose chain hasn't answered
+    /// yet (registrations, join starts, join ends); every exit removes its own.
+    package func pendingChainRendezvousCountForTesting() -> Int {
+        pendingRegistrations.count + pendingJoinStarts.count + pendingJoinEnds.count
     }
 
     package func sessionTicketForTesting(_ sessionID: SessionID) -> SessionTicket? {

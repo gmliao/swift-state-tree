@@ -124,6 +124,8 @@ struct JoinEndChainTests {
         #expect(await f.keeper.playerCount() == 0)
         #expect(await f.adapter.staleJoinAttemptsRefused == refusedBefore + 1)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
+        #expect(await !f.adapter.joinBookkeepingForTesting(f.session).expectedAdmission, "the refused start left its record")
+        #expect(await f.adapter.pendingChainRendezvousCountForTesting() == 0)
         // Nothing half-started: no record of the attempt is left (the act writes it). A record
         // would refuse the next start of the session (one attempt per session at a time), so a
         // fresh join of the session, after the teardown, is admitted once. The teardown ended
