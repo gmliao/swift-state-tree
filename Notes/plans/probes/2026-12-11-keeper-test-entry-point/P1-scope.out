@@ -1,0 +1,23 @@
+# commit 815a13a4e5b0f4d0c2bdba3fcb341182ef95cea2 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+test files: 572
+files constructing LandKeeper directly: 187
+  by target:
+    1 SwiftStateTreeAllocationTests
+    1 SwiftStateTreeNIOTests
+    2 SwiftStateTreeTestingTests
+    89 SwiftStateTreeTests
+    94 SwiftStateTreeTransportTests
+direct .join( call lines: 856
+direct .leave( call lines: 145
+local make... helpers: 228
+local ...Fixture types: 47
+files using KeeperTestHarness: 5
+of the constructing files:
+  turn loops off: 113
+  a DestroyWhenEmpty land (the harness refuses it): 16
+  build a TransportAdapter: 93
+  attach a transport: 125
+  record: 68
+  replay: 42
+  hold or gate: 57
+  step a join tick (F1 helpers): 6

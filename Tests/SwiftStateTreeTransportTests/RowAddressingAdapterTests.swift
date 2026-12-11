@@ -15,6 +15,7 @@ import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 import SwiftStateTreeMessagePack
+import SwiftStateTreeTestSupport
 
 /// A value whose conversion throws while `failing`: a seed of its map then fails for that field.
 @PlainData
@@ -104,6 +105,13 @@ private actor RowAddressingFrames: Transport {
             return nil
         }
     }
+}
+
+private final class RowAddressingPressure: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isOn: Bool { lock.lock(); defer { lock.unlock() }; return value }
+    func set(_ on: Bool) { lock.lock(); value = on; lock.unlock() }
 }
 
 enum RowAddressingEncoding: String, CaseIterable, Sendable {
@@ -247,7 +255,7 @@ private struct RowAddressingRun {
             joinResponse: rowAddressingJoinResponse
         ) }
         _ = try #require(result)
-        await adapter.waitForOutboundIdleForTesting()
+        await settle()
         clients[name] = RowAddressingClient(session: session, hasher: hasher)
     }
 
@@ -281,7 +289,14 @@ private struct RowAddressingRun {
     func tick(_ step: @escaping (inout RowAddressingState) -> Void) async {
         script.queue(step)
         await keeper.stepTickOnce()
-        await adapter.waitForOutboundIdleForTesting()
+        await settle()
+    }
+
+    /// Waits until the tick's sync frames were enqueued and written (#1308). Outbound idle is not
+    /// enough: it returns at once while the tick's sync was deferred for back-pressure and its
+    /// frames were not enqueued yet. Quiescence also waits for the keeper's retry.
+    func settle() async {
+        #expect(await adapter.waitForSyncQuiescenceForTesting(timeout: testHangBound), "the tick's sync did not settle")
     }
 
     /// Decodes and applies the frames `name` received since the last read: their patches, in
@@ -657,6 +672,28 @@ struct RowAddressingAdapterTests {
         #expect(await run.frames.frames(for: SessionID("s-p1")).allSatisfy {
             (try? JSONDecoder().decode(TransportMessage.self, from: $0)) != nil
         }, "no state frame reached the joiner")
+    }
+
+    @Test("A tick's wait covers a deferred sync: outbound idle returns before its frames exist (#1308)")
+    func tickWaitCoversDeferredSync() async throws {
+        let initial = unitsWith(["a": RowAddressingUnit(hp: 1)])
+        var run = try await RowAddressingRun.make(encoding: .messagepack, rowAddressing: true, initial: initial)
+        try await run.join("p1")
+        _ = try await run.read("p1")
+        let pressure = RowAddressingPressure()
+        pressure.set(true)
+        await run.adapter.setWriterBackPressureOverrideForTesting { pressure.isOn }
+        let session = try #require(run.clients["p1"]).session
+        let before = await run.frames.frames(for: session).count
+        run.script.queue { $0.units["a"]?.hp = 9 }
+        await run.keeper.stepTickOnce()
+        // The old wait: the writer is empty, so it returns with the tick's frames not yet sent.
+        await run.adapter.waitForOutboundIdleForTesting()
+        #expect(await run.frames.frames(for: session).count == before, "the old wait returned before the tick's frames exist")
+        pressure.set(false)
+        await run.settle()
+        #expect(await run.frames.frames(for: session).count > before, "the settle wait delivered the deferred frames")
+        await run.adapter.setWriterBackPressureOverrideForTesting(nil)
     }
 
     @Test("A plan with a row that doesn't encode reports landFailed, never a repair (#535 D7)")

@@ -1,0 +1,37 @@
+# commit 815a13a4e5b0f4d0c2bdba3fcb341182ef95cea2 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+join( by first label:
+ 343 playerID:
+ 144 "<string literal>
+  25 session:
+  12 s1 <positional>
+  10 session <positional>
+   8 instanceId <positional>
+   7 features:
+   7 a <positional>
+   6 player:
+   5 s2 <positional>
+   5 clientB <positional>
+   4 issued <positional>
+   4 clientA <positional>
+   4 a2 <positional>
+   3 transport <positional>
+   3 p2 <positional>
+   3 p1 <positional>
+   2 s0 <positional>
+   2 requestID:
+   2 n <positional>
+   2 keeper <positional>
+   2 expired <positional>
+   2 call <positional>
+   1 forged <positional>
+   1 client <positional>
+   1 b <positional>
+leave( by first label:
+ 117 playerID:
+   9 "<string literal>
+   3 player:
+   1 session:
+   1 player <positional>
+   1 p2 <positional>
+LandKeeper's own: join(session:), join(playerID:), join(playerSession:)… and leave(playerID:)
+the harness's: join("p" …), leave("p", client:)  (a string first argument)

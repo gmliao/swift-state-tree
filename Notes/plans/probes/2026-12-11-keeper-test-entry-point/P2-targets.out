@@ -1,0 +1,13 @@
+# commit 815a13a4e5b0f4d0c2bdba3fcb341182ef95cea2 · Python 3.14.5
+SwiftStateTurnsTests: SwiftStateTurnsTesting
+SwiftStateTurnsMacrosTests: -
+SwiftStateTreeTests: SwiftStateTreeTestSupport, SwiftStateTreeTesting, SwiftStateTurnsTesting
+SwiftStateTreeAllocationTests: -
+SwiftStateTreeTransportTests: SwiftStateTreeTestSupport
+SwiftStateTreeNIOTests: SwiftStateTreeTestSupport
+SwiftStateTreeMacrosTests: -
+SwiftStateTreeTestingTests: SwiftStateTreeTestSupport, SwiftStateTreeTesting, SwiftStateTurnsTesting
+SwiftStateTreeDeterministicMathTests: -
+files with a direct .join( call: 143
+  of them constructing no LandKeeper: 39
+  of those reaching a keeper through a container or LandManager: 23

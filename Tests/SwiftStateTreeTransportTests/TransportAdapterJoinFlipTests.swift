@@ -263,6 +263,37 @@ private func registrationSignal(_ fixture: Fixture) async -> TestGate {
     return gate
 }
 
+/// The adapter core's parks, seen at each segment's end (`observeParksForTesting`): a gate's
+/// park is an event here.
+private final class ParkSignal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last = 0
+    private var waits: [(above: Int, gate: TestGate, fired: Bool)] = []
+
+    /// The parked count at the latest segment end.
+    var current: Int { lock.withLock { last } }
+
+    /// A gate that gets one arrival at the first segment end with more than `above` parked.
+    func whenAbove(_ above: Int) -> TestGate {
+        let gate = TestGate()
+        gate.open()
+        lock.withLock { waits.append((above, gate, false)) }
+        return gate
+    }
+
+    func note(_ parked: Int) {
+        var fired: [TestGate] = []
+        lock.withLock {
+            last = parked
+            for index in waits.indices where !waits[index].fired && parked > waits[index].above {
+                waits[index].fired = true
+                fired.append(waits[index].gate)
+            }
+        }
+        for gate in fired { Task { await gate.arrive() } }
+    }
+}
+
 private typealias JoinTask = Task<TransportAdapter.JoinResult, any Error>
 
 /// On the join flow a tick land's join commits at a tick and its own registration requests the
@@ -449,6 +480,121 @@ struct TransportAdapterJoinFlipTests {
         try await loopSync(fixture)
         try await waitForOutboundIdle(fixture)
         #expect(await fixture.sent.kinds(for: s1) == [])
+    }
+
+    /// The flip timeout runs on its session's lane and `.membership` (#546 B3-2c), as its queue
+    /// item did. Fired while the join's end holds both, it queues behind the end on both lanes
+    /// and parks at its `wait`. The end only registers the join: on a tick land the flip is the
+    /// next tick's. Rows: the timeout acts after the end and before that tick, and fails the
+    /// join; held past the flip, it finds nothing to time out.
+    @Test(
+        "A flip timeout fired during the join's end queues behind it on both lanes and acts after it (#546 B3-2c)",
+        arguments: [false, true]
+    )
+    func flipTimeoutWaitsForTheJoinEnd(heldPastTheFlip: Bool) async throws {
+        let fixture = try await makeFixture(tick: true)
+        // No timer: the test fires the timeout itself.
+        await fixture.adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil)
+        let endGate = TestGate()
+        let timeoutQueued = TestGate()
+        defer { endGate.open(); timeoutQueued.open() }
+        // Item 1 is the join's start, item 2 its end, item 3 the flip timeout.
+        await fixture.adapter.installHolds(
+            HoldRegistry<TransportAdapterHoldPoint>()
+                .on(.keeperJoinReturned) { await endGate.arrive() }
+                .on(.membershipQueued, arrival: 3) { await timeoutQueued.arrive() }
+                .hook
+        )
+        let parks = ParkSignal()
+        // Debug builds only: a release build has no park hook, and skips the park waits below.
+        let parksObserved = await fixture.adapter.observeParksForTesting { parked, _ in parks.note(parked) }
+        let s1 = SessionID("s1")
+        let join = startJoin(fixture, session: s1, player: PlayerID("p1"))
+        defer { join.cancel() }
+        try await requireArrival(endGate, "the join's end never reached keeperJoinReturned")
+        let fire = try #require(await fixture.adapter.flipTimeoutForTesting(s1), "the join has no flip waiter")
+        let pendingBefore = await fixture.adapter.pendingChainRendezvousCountForTesting()
+        let fired = Task { await fire() }
+        try await requireArrival(timeoutQueued, "the flip timeout never queued on its lanes")
+        // Queued behind the end on both lanes; its rendezvous pending; the join still joining.
+        let lanes = await fixture.adapter.membershipLanesForTesting()
+        #expect(lanes.sessions[s1]?.owner == 2 && lanes.sessions[s1]?.queue == [3], "\(lanes)")
+        #expect(lanes.land.owner == 2 && lanes.land.queue == [3], "\(lanes)")
+        #expect(await fixture.adapter.pendingChainRendezvousCountForTesting() == pendingBefore + 1, "the timeout acted during the end")
+        #expect(await fixture.adapter.isJoiningInTurn(s1), "the timeout failed the join during its end")
+        if heldPastTheFlip {
+            endGate.open()
+            try await stepTick(fixture)
+            try await loopSync(fixture)
+            _ = try await joinCompletion(join).get()
+            timeoutQueued.open()
+        } else {
+            // Parked at its `wait` behind the end, then released with the end.
+            let wait = parks.whenAbove(parks.current)
+            timeoutQueued.open()
+            if parksObserved { try await requireArrival(wait, "the flip timeout never parked at its wait") }
+            #expect(await fixture.adapter.pendingChainRendezvousCountForTesting() == pendingBefore + 1, "the timeout acted before the end released its lanes")
+            endGate.open()
+            let result = try await joinCompletion(join)
+            #expect(throws: JoinFlipError.timeout) { try result.get() }
+        }
+        try await requireCompletion("the flip timeout's chain never ended") { await fired.value }
+        #expect(await fixture.adapter.pendingChainRendezvousCountForTesting() == 0)
+        try await waitForOutboundIdle(fixture)
+        #expect(await fixture.sent.kinds(for: s1) == (heldPastTheFlip ? ["joinResponse", "firstSync"] : []))
+    }
+
+    /// `timeOutJoin` compares the admission's ticket (#546 B3-2c, Review S2): an older
+    /// admission's timeout that runs while a newer admission of the same session is joining
+    /// leaves the newer one alone. The newer join reconnects on the same session ID after the
+    /// older one joined and disconnected; its end holds the lanes until the old timeout queued.
+    @Test("An older admission's flip timeout doesn't fail a newer join of the same session (#546 B3-2c)")
+    func staleFlipTimeoutSparesTheNewerJoin() async throws {
+        let fixture = try await makeFixture(tick: true)
+        await fixture.adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil)
+        let firstEnd = TestGate()
+        let secondEnd = TestGate()
+        defer { firstEnd.open(); secondEnd.open() }
+        await fixture.adapter.installHolds(
+            HoldRegistry<TransportAdapterHoldPoint>()
+                .on(.keeperJoinReturned, arrival: 1) { await firstEnd.arrive() }
+                .on(.keeperJoinReturned, arrival: 2) { await secondEnd.arrive() }
+                .hook
+        )
+        let parks = ParkSignal()
+        // Debug builds only: a release build has no park hook, and skips the park waits below.
+        let parksObserved = await fixture.adapter.observeParksForTesting { parked, _ in parks.note(parked) }
+        let s1 = SessionID("s1")
+        // The older admission: its timeout captured, then joined (the tick consumes OnJoin, the
+        // registration flips it).
+        let older = startJoin(fixture, session: s1, player: PlayerID("p1"))
+        defer { older.cancel() }
+        try await requireArrival(firstEnd, "the older join's end never reached keeperJoinReturned")
+        let staleTimeout = try #require(await fixture.adapter.flipTimeoutForTesting(s1), "the older join has no flip waiter")
+        try await stepTick(fixture)
+        try await loopSync(fixture)
+        firstEnd.open()
+        _ = try await joinCompletion(older).get()
+        try await requireCompletion("the disconnect never returned") {
+            await fixture.adapter.onDisconnect(sessionID: s1, clientID: ClientID("c-s1"))
+        }
+        // The newer admission of the same session, held in its end.
+        let newer = startJoin(fixture, session: s1, player: PlayerID("p1"))
+        defer { newer.cancel() }
+        try await requireArrival(secondEnd, "the newer join's end never reached keeperJoinReturned")
+        let wait = parks.whenAbove(parks.current)
+        let fired = Task { await staleTimeout() }
+        // In a release build the timeout may queue after the end released the lanes; it still
+        // acts before the newer join's tick, which the outcome below needs.
+        if parksObserved { try await requireArrival(wait, "the stale timeout never parked behind the newer join's end") }
+        // The newer end releases the lanes before any tick: the stale timeout acts while the
+        // newer join is still joining.
+        secondEnd.open()
+        try await requireCompletion("the stale timeout's chain never ended") { await fired.value }
+        #expect(await fixture.adapter.isJoiningInTurn(s1), "the stale timeout failed the newer join")
+        try await stepTick(fixture)
+        try await loopSync(fixture)
+        _ = try await joinCompletion(newer).get()
     }
 
     @Test("Flip budget: ready joins flip first in, first out, at most the budget per commit; the tick's commit is the first")
