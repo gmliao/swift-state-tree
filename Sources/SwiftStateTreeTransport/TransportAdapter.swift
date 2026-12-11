@@ -75,8 +75,8 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// A public `registerSession` (#531), after it read the keeper's entry and before it acts
     /// on what it read.
     case registrationAfterKeeperRead
-    /// A membership item, after its place on its session's lane is taken (`enqueueMembership`),
-    /// before it waits for its turn: the event that it is queued (#531).
+    /// A membership item, after its place on its session's lane is taken (its chain's `queued`
+    /// link), before it waits for its turn: the event that it is queued (#531).
     case membershipQueued
     /// A join's start, at its chain's `start` link (#546 B3-2b), before its fenced act: the
     /// window between the item's grant and the body's first act on the adapter (#1262 round 2).
@@ -4290,93 +4290,6 @@ package actor TransportAdapter: TransportDelegate {
                 "error": .string("\(error)")
             ])
             return false
-        }
-    }
-
-    /// What a membership item is, for its lanes.
-    enum MembershipItemKind: Equatable {
-        /// A join's start (its own chain since #546 B3-2b; unused here).
-        case joinStart
-        /// A join's end (`finishJoinQueued`): its `.membership` place follows #1190's rule.
-        case joinEnd
-        /// Anything else: a disconnect, a registration, a flip timeout.
-        case other
-    }
-
-    /// Runs `operation` as a membership item of `session` (B3-1, plan §3.1.1), after the items
-    /// of the session queued ahead of it.
-    ///
-    /// Each item is a flow on the adapter's core. At its begin, in this segment, it takes its
-    /// place on its session's lane and on the land-wide `.membership` lane (in that order), and
-    /// it holds both across its body: a join's start until the keeper's join has its place in the
-    /// keeper's order, a disconnect across OnLeave, a registration across its body.
-    /// `.membership`'s queue is main's membership queue exactly: first in first out, except that
-    /// a join's end goes ahead of other sessions' starts queued after the last item it may not
-    /// pass (#1190, the maintainer's decision on #1190): an end never passes a disconnect, a
-    /// registration, another end or a start of its own session, and never runs beside a running
-    /// item. So the order is main's, #234's start order included. Later slices drop items from
-    /// `.membership`: registrations with row c's register chain, joins at B3-2.
-    ///
-    /// The place is taken in this segment (the begin is submitted before the first suspension);
-    /// the body runs in a task of its own, which the caller's cancel doesn't reach. A join start
-    /// that the teardown ends before its body starts (G1) throws `MembershipItemRefused`, and so
-    /// does any item whose flow ends unrun (the adapter's end).
-    private func enqueueMembership<T: Sendable>(
-        _ kind: MembershipItemKind = .other,
-        session: SessionID,
-        attemptEnd: JoinAttemptEnd? = nil,
-        waitBudget: Int64? = nil,
-        _ operation: @escaping @Sendable (_ grantedEpoch: UInt64) async throws -> T
-    ) async throws -> T {
-        // The intent only (#1266 intake): the machine stamps the item's ID, and the core's
-        // admission stamps a join start's epoch. The registry's key is the body's rendezvous,
-        // removed on every answer this caller gets.
-        let items = flowBehavior.membershipItems
-        let (key, box) = items.register()
-        defer { items.remove(key) }
-        var item = MembershipItem(session: session, joinStart: kind == .joinStart, joinEnd: kind == .joinEnd)
-        item.key = key
-        item.waitBudgetNanoseconds = waitBudget
-        if let attemptEnd {
-            // #1295: from this check to the begin's submit in `sendAndWait` is one segment (no
-            // await between them), and the budget's expiry runs on this actor, so it lands wholly
-            // before (the attempt is ended: no start is queued) or wholly after (the begin is in
-            // the core, and the expiry's end input, sent after it, finds it by this key).
-            if attemptEnd.isEnded { throw MembershipItemRefused.ended }
-            attemptEnd.recordMembershipItemKey(key)
-        }
-        let body: Task<T, Error> = Task {
-            // The queued hold (`.membershipQueued`) is the flow's `queued` link.
-            guard let grantedEpoch = await box.waitForTurn() else { throw MembershipItemRefused.ended }
-            do {
-                let value = try await operation(grantedEpoch)
-                box.finish()
-                return value
-            } catch {
-                box.finish()
-                throw error
-            }
-        }
-        // The flow's answer comes once the body ended, or when the flow ended without it (the
-        // admission's stamp at its begin, the teardown's sweep, the core's end).
-        var stampRefused = false
-        var deadlinePassed = false
-        do {
-            _ = try await sendAndWait(.membership(item), cancellation: .ignoresCancel)
-        } catch FlowError.generationEnded {
-            stampRefused = true
-        } catch FlowError.deadline(let link) where link == AdapterFlowBehavior.laneWaitLink {
-            // #1295 R2: the lane gate's instant passed before the commit; its exit left the lanes.
-            deadlinePassed = true
-        } catch {}
-        // Not granted by now: the flow ended without its body, which then doesn't run.
-        box.refuse()
-        do {
-            return try await body.value
-        } catch MembershipItemRefused.ended where stampRefused {
-            throw MembershipItemRefused.epochEnded
-        } catch MembershipItemRefused.ended where deadlinePassed {
-            throw MembershipItemRefused.deadlinePassed
         }
     }
 

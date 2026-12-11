@@ -153,8 +153,8 @@ final class JoinAttemptEnd: @unchecked Sendable {
 
     func markEnded() { lock.withLock { ended = true } }
 
-    /// The registry key of the attempt's membership item (#1295), set once by `enqueueMembership`
-    /// in the segment that submits the item's begin: the budget's expiry ends that item, and no
+    /// The key of the attempt's join start item (#1295), set once by `admitJoin` in the segment
+    /// that submits the start's begin (#546 B3-2b): the budget's expiry ends that item, and no
     /// other start queued under the same session ID.
     private var itemKey: UInt64?
     var membershipItemKey: UInt64? { lock.withLock { itemKey } }
