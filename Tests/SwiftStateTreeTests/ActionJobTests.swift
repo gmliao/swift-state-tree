@@ -1128,8 +1128,17 @@ private func abandonOne(_ keeper: LandKeeper<ActionJobTestState>, _ kind: Resolv
     let session = "\(kind.rawValue)-\(key)"
     switch kind {
     case .canJoin, .onJoin:
-        // The join times out in its resolvers: it throws, and the group is abandoned.
-        await #expect(throws: (any Error).self) { try await joinThroughCanJoin(keeper, player: "k\(key)", session: session) }
+        // The join times out in its resolvers: it throws, and the group is abandoned. It ends
+        // before its commit, so it waits for no tick; not through the stepper, which can't
+        // settle while the abandoned runs still hold their gates.
+        await #expect(throws: (any Error).self) {
+            try await keeper.join(
+                session: PlayerSession(playerID: "k\(key)", deviceID: "dev", metadata: [:]),
+                clientID: ClientID("c-k\(key)"),
+                sessionID: SessionID(session),
+                services: LandServices()
+            )
+        }
     case .onLeave:
         if joinedKey == nil { try await joinThroughCanJoin(keeper, player: "k\(key)", session: session) }
         // The leave's OnLeave resolvers time out: it throws, and its OnLeave is dropped.
@@ -1190,8 +1199,8 @@ struct ResolverAbandonmentTests {
     @Test("At the per-land cap, a land's next resolver action is refused; another land's runs; the land's own runs again once its groups end")
     func perLandActionCap() async throws {
         let a = await makeKindKeeper("a"), b = await makeKindKeeper("b")
-        try await a.join(playerID: p1, clientID: c1, sessionID: s1)
-        try await b.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(a) { try await a.join(playerID: p1, clientID: c1, sessionID: s1) }
+        try await joinSteppingTicksOnTickLand(b) { try await b.join(playerID: p1, clientID: c1, sessionID: s1) }
         let metrics = ResolverDeadlineMetrics()
         let stuck1 = ActionJobGates.freshKey(), stuck2 = ActionJobGates.freshKey()
         let refused = ActionJobGates.freshKey(), onB = ActionJobGates.freshKey(), after = ActionJobGates.freshKey()

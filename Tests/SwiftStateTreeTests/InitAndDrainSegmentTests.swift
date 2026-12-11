@@ -624,7 +624,9 @@ struct InitAndDrainSegmentTests {
         #expect(done.pendingInputs == 0)
         #expect(done.destructionFinished)
         // The join's tick (#954 5c), then the held one; the queued input never applies.
-        #expect(await keeper.currentState().log == ["init:1", "join:p1", "tick", "tick", "destroyWhenEmpty", "finalize:7"], "the queued input is never applied")
+        // Read first, so a failure prints the log.
+        let log = await keeper.currentState().log
+        #expect(log == ["init:1", "join:p1", "tick", "tick", "destroyWhenEmpty", "finalize:7"], "the queued input is never applied")
     }
 
     @Test("T5: held in OnDestroyWhenEmpty's resolvers, the handlers have started, nothing is pending, and the state is the one before the handler")
