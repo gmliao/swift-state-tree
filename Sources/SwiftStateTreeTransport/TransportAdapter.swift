@@ -2877,8 +2877,9 @@ package actor TransportAdapter: TransportDelegate {
     }
 
     /// A join without a JoinResponse builder: it doesn't complete in a turn, so the caller sends
-    /// the JoinResponse itself and then calls `syncStateForNewPlayer` (#1333). Only tests and the
-    /// benchmarks join this way; the router joins in turn.
+    /// the JoinResponse itself and then calls `syncStateForNewPlayer` (#1333). Tests, the
+    /// benchmarks and the adapter's own join-frame path (`finalizeJoinRequest`, through
+    /// `performJoinAnyPath`) join this way; the router joins in turn.
     @available(*, deprecated, message: "join through LandRouter, or pass joinResponse: so the join completes in a turn (#1333)")
     public func performJoin(
         playerSession: PlayerSession,
