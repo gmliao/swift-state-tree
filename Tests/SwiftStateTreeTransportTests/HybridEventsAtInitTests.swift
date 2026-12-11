@@ -10,6 +10,7 @@
 
 import Foundation
 import Testing
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 @testable import SwiftStateTreeTransport
 
@@ -33,6 +34,7 @@ func makeUntypedEmitLand() -> LandDefinition<HybridGoldenState> {
         ServerEvents { Register(HybridGoldenEvent.self) }
         Lifetime {
             Tick(every: .seconds(3600)) { state, ctx in
+                if isJoinTick(ctx) { return }
                 state.ticks += 1
                 ctx.emitAnyServerEventForTesting(
                     AnyServerEvent(
@@ -93,10 +95,12 @@ struct HybridEventsAtInitTests {
         await keeper.setTransport(adapter)
         let (session, client) = (SessionID("s1"), ClientID("c1"))
         await adapter.onConnect(sessionID: session, clientID: client)
-        let decision = try await keeper.join(
-            session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]),
-            clientID: client, sessionID: session, services: LandServices()
-        )
+        let decision = try await joinSteppingTicksOnTickLand(keeper) {
+            try await keeper.join(
+                session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]),
+                clientID: client, sessionID: session, services: LandServices()
+            )
+        }
         // The join joins as the player it requested (#1309).
         let player = PlayerID("p1")
         guard decision == .allow else { throw CancellationError() }
