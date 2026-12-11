@@ -652,32 +652,23 @@ private final class LeaveStepOnce: @unchecked Sendable {
 
 // The keeper's own leave-end barrier (`KeyedBarrierWaits`) was deleted as unreachable: a join
 // parks on a leave only when the player's leave marker is set, only a live keeper's
-// `leaveBegin` sets it, and every live keeper joins on its core. These two cases pin both halves.
+// `leaveBegin` sets it, and every live keeper joins on its core. A re-evaluation keeper takes no
+// join at all (#828). These two cases pin both halves.
 
-/// A re-evaluation keeper (no core) never opens a leave window, so its join never parks: the
-/// leave sets no marker, the count hook reads 0, and a rejoin and a takeover rejoin complete.
-@Test("A re-evaluation keeper's leave sets no leave marker, so no join parks on it", arguments: [false, true])
-private func reevaluationKeeperParksNoJoinOnALeave(withSource: Bool) async throws {
+/// A re-evaluation keeper (no core) refuses a join before any handler runs (#828): its replay
+/// applies the recorded joins on its own path. The refusal is typed, not a trap, so a test or a
+/// misrouted call gets an answer, and the land is unchanged.
+@Test("A re-evaluation keeper refuses a join, typed, and inserts nobody (#828)", arguments: [false, true])
+private func reevaluationKeeperRefusesAJoin(withSource: Bool) async throws {
     let keeper = withSource
         ? await replayKeeper(tick: true, frames: [])
         : LandKeeper(reevaluating: makeShutdownDefinition(tick: true), initialState: ShutdownTurnState(), source: nil)
-    let player = PlayerID("viewer")
-    let client = ClientID("first")
     #expect(keeper.liveTurns == nil)
-    try await keeper.join(playerID: player, clientID: client, sessionID: SessionID("first"))
-    try await keeper.leave(playerID: player, clientID: client)
+    await #expect(throws: KeeperJoinRefusal.reevaluationKeeper) {
+        try await keeper.join(playerID: PlayerID("viewer"), clientID: ClientID("first"), sessionID: SessionID("first"))
+    }
     #expect(await keeper.playerCount() == 0)
-    #expect(await keeper.leavesInFlightForTesting().isEmpty, "a re-evaluation leave opened a leave window")
-    #expect(await keeper.leaveEndWaiterCountForTesting(player) == 0)
-    // A join that found a leave in flight would throw (the driver refuses `.awaitLeave`).
-    try await keeper.join(playerID: player, clientID: ClientID("second"), sessionID: SessionID("second"))
-    // A second session of the player: the kick and its leave, then the recheck after it.
-    try await keeper.join(playerID: player, clientID: client, sessionID: SessionID("replacement"))
-    #expect(await keeper.playerCount() == 1)
-    let entry = try #require(await keeper.entrySession(for: player))
-    try await keeper.leaveEntry(playerID: player, generation: entry.generation)
-    #expect(await keeper.playerCount() == 0)
-    #expect(await keeper.leavesInFlightForTesting().isEmpty)
+    #expect(await keeper.currentState().log.isEmpty, "a handler ran for the refused join")
 }
 
 /// Every live keeper initializer assigns the core before the keeper can take a join, even with

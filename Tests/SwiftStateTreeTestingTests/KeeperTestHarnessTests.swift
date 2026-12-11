@@ -338,7 +338,7 @@ struct KeeperTestHarnessTests {
     /// older's merged run was launched but hasn't taken its parked inputs (#954 5c, F1). The
     /// harness hold widens the window; in production it is the run's task start. The older's
     /// run finds its instance ended and runs no resolver; the newer join commits.
-    @Test("a login superseded before its launched run takes its inputs ends without its resolvers; the newer login commits", .enabled(if: KeeperJoinPath.current == .flow, "the join flow's intake supersede; the drive path's order differs until F2"), arguments: [false, true])
+    @Test("a login superseded before its launched run takes its inputs ends without its resolvers; the newer login commits", arguments: [false, true])
     func supersededBeforeTheRunTakesItsInputs(tick: Bool) async throws {
         let (land, store, _) = try await rig(tick: tick)
         let finishedBefore = await land.port.standing().joinsFinished
@@ -368,7 +368,7 @@ struct KeeperTestHarnessTests {
     /// then must wait for that leave: its intake sees the leave in flight, and its OnJoin runs
     /// after the old OnLeave, reading what that OnLeave saved. The save is held on the store's
     /// gate (a real await in the resolver), never by timing.
-    @Test("a cancelled takeover's leave goes on; a new login waits for it and its OnJoin follows the old OnLeave", .enabled(if: KeeperJoinPath.current == .flow, "the join flow answers the cancel before the kick's leave ends"), arguments: [false, true])
+    @Test("a cancelled takeover's leave goes on; a new login waits for it and its OnJoin follows the old OnLeave", arguments: [false, true])
     func rejoinAfterACancelledTakeoverFollowsTheOldLeave(tick: Bool) async throws {
         let (land, store, _) = try await rig(tick: tick)
         let save = TestGate()
@@ -659,9 +659,8 @@ struct KeeperTestHarnessTests {
     /// The land is shut down while a begun join's old-session save is parked on a hold. The
     /// reply never steps a tick for it. On the join flow (#954 5c, F-b) the land's end answers
     /// the join `landShuttingDown` while the run is still parked, so the reply returns that
-    /// answer instead of waiting on the call's end. On the drive path (until F2) the reply fails
-    /// by name: the land ended with the run parked on the hold.
-    @Test("a reply awaited while the land ends with the call's run parked gets the land's answer on the join flow, fails by name on drive, with no tick stepped")
+    /// answer instead of waiting on the call's end.
+    @Test("a reply awaited while the land ends with the call's run parked gets the land's answer, with no tick stepped")
     func replyWhenTheLandEndsUnderAHold() async throws {
         let (land, _, _) = try await rig(tick: true)
         land.hold(.onLeave)
@@ -686,9 +685,7 @@ struct KeeperTestHarnessTests {
         switch await reply.value {
         case .success:
             Issue.record("the join was answered on a land shut down under its hold")
-        case .failure(let failure as HarnessFailure) where KeeperJoinPath.current == .drive:
-            #expect(failure.description.contains("the land ended with 1 run(s) on onLeave parked on a hold"), "\(failure.description)")
-        case .failure(let refusal as JoinError) where KeeperJoinPath.current == .flow:
+        case .failure(let refusal as JoinError):
             guard case .landShuttingDown = refusal else { Issue.record("the reply threw \(refusal)"); break }
         case .failure(let other):
             Issue.record("the reply threw \(other)")

@@ -658,8 +658,7 @@ struct LandRouterJoinTimeoutTests {
     /// the cancel at its input turn: the client gets JOIN_DENIED at that tick, not before, and
     /// no player is inserted.
     @Test(
-        "Tick land: a budget that runs out while the join waits for its tick answers JOIN_DENIED at that tick, not before",
-        .enabled(if: KeeperJoinPath.current == .flow, "the join flow's commit at a tick; the drive path inserts at once")
+        "Tick land: a budget that runs out while the join waits for its tick answers JOIN_DENIED at that tick, not before"
     )
     func budgetExpiryWhileWaitingForTheTick() async throws {
         let h = try await TimeoutHarness.make(budget: short, tick: true)

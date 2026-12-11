@@ -66,8 +66,10 @@ private struct FlowFrameTestAnswer: KeeperFlowAnswer {
     var keeperReply: KeeperReply { .count(count) }
 }
 
-/// A key no production step releases: no player has this ID.
-private let parkKey = KeeperBarrierKey.leaveEnd(PlayerID("keeper-flow-frame-test"), generation: Epoch(rawValue: 0))
+/// A key no production step releases for a flow: the end-of-step release frees only a flow's
+/// `.leaveEnd` waits (a leave end with no leave in flight is freed at once), so the park waits
+/// until the test's `.releaseAll` (#954 5c).
+private let parkKey = KeeperBarrierKey.drainEnded
 /// The side's value the result entry writes and the timer entry reads.
 private let sideMark = 4242
 
@@ -241,16 +243,11 @@ private func makeKeeper(_ log: FlowFrameLog, ticks: Bool = false, box: SentinelB
             Rules {}
         }
         : Land("keeper-flow-frame-test", using: KeeperFlowFrameTestState.self) { Rules {} }
-    // `.drive` (#954 5b-2b-1): the park link waits on `parkKey`, a leave end with no leave in
-    // flight, which the `.flow` path's end-of-step release frees at once (the barrier's rule).
-    // 5c, where `.flow` is the only path, gives the park a key nothing releases.
-    let keeper = KeeperJoinPath.$forNewKeepers.withValue(.drive) {
-        LandKeeper(
-            flowTesting: land,
-            initialState: KeeperFlowFrameTestState(),
-            flowDefinitions: makeDefinitions(log, box)
-        )
-    }
+    let keeper = LandKeeper(
+        flowTesting: land,
+        initialState: KeeperFlowFrameTestState(),
+        flowDefinitions: makeDefinitions(log, box)
+    )
     box.sentinel = keeper.behavior.reentrySentinel
     return keeper
 }

@@ -121,9 +121,6 @@ enum ModelHoldsLint {
         "stepSubmitting": "the turn frame, returning the submission: borrows the side for the body, the flush and the late re-entry",
         "withFlowFrame": "a flow engine entry in the turn frame (#954 plan §7.5): moves the side into the flow's frame for the entry",
         "applyLateReentryOutsideFrame": "the frame's backstop outside a frame: after a frame, after the sync handler and at a step's end; borrows the side for the failure, then for the flush (Review r1 on #997, MF1)",
-        "joinDrive": "the join's driver loop: its segments as steps, the transport's admission between two of them, its awaits as runs or waits",
-        "joinStepped": "the join's resumes after its resolvers: the next segment as a step, or the rollback and the end",
-        "finishJoin": "the join's end: the reservation's end as a step, then the reply",
         "leaveDrive": "the leave's driver: its next await as a run or a wait, or its end",
         "joinFlowBegin": "the join flow's `.join` step (#954 5b-2b): the engine's begin in the flow frame, the intake signal, then the takeovers' leaves, outside any body",
         "joinFlowDriveTakeovers": "the takeover leaves intake started (#954 5b-2b): the side's list taken, the old session's retirement as a step, each leave's driver",
@@ -143,7 +140,6 @@ enum ModelHoldsLint {
         "initializationAnswer": "a waiter's answer once the initialization ended: reads the side's failure by the model's ID, outside any body",
         "drainDrive": "the drain's driver: each request as an effect or a phase, the AfterFinalize scope opened on the side, the port read for the notify",
         "beginStopAfterInitialization": "a stop that waited for the initialization: begins after its end, as a step, outside any body",
-        "wakeCancelledLeaveWaits": "a join's caller cancelled (MF2): parked leave waits released, the cancelled ones voided through finishJoin, the rest re-parked, outside any body",
         "endCore": "the core's end (4d-4): the barrier waits answered from the side's land end and failure, outside any body, then endAll",
         "endCoreAfterInitializationIfDue": "a drain that finished during the initialization: the core's end at the initialization's end, outside any body",
         "endTick": "a tick land's tick end: the in-flight count and the work's end as steps, then the drain's and the freeze's waits",
@@ -154,7 +150,6 @@ enum ModelHoldsLint {
         "stopBegin": "the stop's first segment: the drain check and the freeze's end as steps, its waits on the model",
         "stopStartsDrain": "the forced stop on an empty land: the drain flag, the releases and the owner's drain start as a step",
         "tearDownAfterFailedInitialization": "the failed initialization's teardown in the step that failed it: the clears and the drain start as a step",
-        "releaseEndedLeaveWaits": "the barrier's leave waits (#953), released at a step's end: each released join's J2c as the join's driver",
         "handleWaitEnded": "a barrier wait that ended without a release: the join's reservation and token end as a step (#953)",
         "admitStop": "a stop after the initialization: answered at once once its flight returned, else joined, and the first begins it as a step (MF1, MF4)",
         "handleAbandoned": "a sync follow-up's request abandoned (K2-2 commit 3c): its slot or binding and its work end as a step",
@@ -1773,7 +1768,7 @@ struct ModelHoldsLintTests {
         // renamed one can't leave a stale exception.
         let frame = Set(report.holders.filter { $0.path == ModelHoldsLint.sideStoreFramePath && !$0.name.contains(" body in ") }.map(\.name))
         #expect(Set(ModelHoldsLint.sideStoreFrame.keys).isSubset(of: frame), "frame members missing: \(Set(ModelHoldsLint.sideStoreFrame.keys).subtracting(frame).sorted())")
-        #expect(ModelHoldsLint.sideStoreFrame.count == 54, "the side-store frame: \(ModelHoldsLint.sideStoreFrame.keys.sorted())")
+        #expect(ModelHoldsLint.sideStoreFrame.count == 49, "the side-store frame: \(ModelHoldsLint.sideStoreFrame.keys.sorted())")
         #expect(report.holders.contains { $0.path == drivers && $0.name == "tickStart" },
                 "holders in \(drivers): \(report.holders.filter { $0.path == drivers }.map(\.name))")
         // Each family of closure holders is found: every member that gives a closure the model

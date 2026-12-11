@@ -193,33 +193,6 @@ struct KeeperPlayerServicesTests {
         #expect(generations.services == generations.players)
     }
 
-    /// Drive path only, until F2 deletes it: the older join's entry is inserted before its OnJoin
-    /// resolver runs, so the newer join kicks it. On the join flow (#954 5c) the older join has no
-    /// entry while its merged resolver run is held; the newer login supersedes it before its
-    /// commit (JoinReplacedDuringResolveFlowTests), so no entry rolls back.
-    @Test("A newer entry keeps its services when an older join rolls back",
-          .enabled(if: KeeperJoinPath.current == .drive, "drive path only until F2: the older join's entry exists during its OnJoin resolver only there (#954 5c)"))
-    func newerEntrySurvivesOlderRollback() async throws {
-        let land = "ps-newer"
-        let gate = TestGate()
-        PlayerServicesJoinResolver.gates.withLock { $0[land] = gate }
-        defer { PlayerServicesJoinResolver.gates.withLock { $0[land] = nil }; gate.open() }
-        let keeper = await makeKeeper(land)
-        let older = Task {
-            try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: ClientID("c-old"), sessionID: SessionID("s-old"), services: services("fail")) }
-        }
-        #expect(await gate.waitForArrivals(1), "the older join's resolver is waiting")
-        // The newer join kicks the older entry and inserts its own.
-        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session, services: services("newer")) }
-        gate.open()
-        await #expect(throws: (any Error).self) { try await older.value }
-        await expectAligned(keeper, "after the older rollback")
-        #expect(await keeper.playerServiceGenerationsForTesting().services[player] != nil, "the newer entry's services stay")
-        _ = try await keeper.handleActionEnvelope(action(), playerID: player, clientID: client, sessionID: session)
-        await keeper.stepTickOnce()
-        #expect(await keeper.currentState().seen.last == "action:newer")
-    }
-
     // The production join (`join(session:…)`, through `joinReportingAdmission`), the path the
     // adapter's join takes; these tests call it directly (no transport admission).
 

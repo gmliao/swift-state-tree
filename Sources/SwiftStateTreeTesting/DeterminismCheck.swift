@@ -285,7 +285,7 @@ public enum DeterminismCheck {
             var outcomes: [Outcome] = []
             var outcomeTick = tick
             var outcomeInputs: [String] = []
-            if case .join = step.kind, keepers[0].testPort.joinWaitsForTick {
+            if case .join = step.kind, keepers[0].testPort.isTickLand {
                 // On the join flow (#954 5c) a tick land's join commits at the land's next tick:
                 // the join takes its own tick, stepped here on every keeper and recorded like any
                 // other. The script's `ticks:` counts only its `.ticks` steps.
@@ -313,9 +313,24 @@ public enum DeterminismCheck {
                 }
                 outcomeTick = tick
                 outcomeInputs = inputs
-                if waiting { try await stepTick() }
+                // A join parked on its player's leave waits for a tick too: the leave's, which
+                // steps it on to its own (#954 F2). So step until the joins are answered, the
+                // same ticks on every keeper, at most `joinTicksBound`.
+                var stepped = 0
+                while waiting, stepped < joinTicksBound {
+                    try await stepTick()
+                    stepped += 1
+                    waiting = false
+                    for (index, keeper) in keepers.enumerated() {
+                        let settled = await keeper.testPort.settle(joinsBegun: arrived[index], within: joinArrivalBound)
+                        if settled == .settled, await keeper.testPort.standing().joinsFinished <= finished[index],
+                           await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: .seconds(5)) {
+                            waiting = true
+                        }
+                    }
+                }
                 // The answer can come in a step after the tick's (the admission's drain): the
-                // keeper settles, then the count says whether the tick answered the join.
+                // keeper settles, then the count says whether the ticks answered the join.
                 for (index, keeper) in keepers.enumerated() {
                     let settled = await keeper.testPort.settle(joinsBegun: arrived[index], within: joinArrivalBound)
                     guard settled == .settled || settled == .ended,
@@ -375,6 +390,8 @@ public enum DeterminismCheck {
     /// A hang guard for a join reaching a keeper; the join's answer has no time limit: it comes
     /// at the join's tick or the check fails (`joinUnanswered`).
     private static let joinArrivalBound: Duration = .seconds(60)
+    /// The most ticks a join takes: its player's leave's, then its own.
+    private static let joinTicksBound = 2
 
     /// Applies one input and describes its outcome at intake: accepted, an action job started,
     /// a server input's outcome, or the error any input threw. A tick land acknowledges an

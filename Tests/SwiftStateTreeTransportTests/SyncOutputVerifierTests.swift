@@ -1195,11 +1195,9 @@ struct SyncOutputVerifierTests {
             if case .output(let o) = $0, o.turnKind == .tick, let id = o.observedTickId, own.contains(id) { return o } else { return nil }
         }
         #expect(outputs.count == 2, "the two ticks that synced")
-        // Each tick's event to nobody, listed by the next output. On the join flow the join's
-        // tick committed no output (its member had not flipped), so the first output lists that
-        // tick's too.
-        let first = KeeperJoinPath.current == .flow ? 2 : 1
-        #expect(outputs.map { $0.eventsNotQueued?.count } == [first, 1], "each tick's event to nobody")
+        // Each tick's event to nobody, listed by the next output. The join's tick committed no
+        // output (its member had not flipped), so the first output lists that tick's too.
+        #expect(outputs.map { $0.eventsNotQueued?.count } == [2, 1], "each tick's event to nobody")
         let sync = try await f.replay().syncOutput
         // `passed` does not vouch for events no output covers.
         #expect(sync.verdict == .partial, "\(sync.summary)")
@@ -1578,9 +1576,9 @@ struct SyncOutputVerifierOldDropTests {
         }).syncOutput
         #expect(sync.verdict == .partial, "\(sync.summary)")
         // Player 1: compared on the test's first tick, unverifiable on its second and third.
-        // Player 2: compared on all three. On the join flow player 2's join commits at a tick of
-        // its own (#954 5c), before player 2 flips: its output compares player 1 once more.
-        #expect(sync.perPlayer.compared == (KeeperJoinPath.current == .flow ? 5 : 4))
+        // Player 2: compared on all three. Player 2's join commits at a tick of its own (#954
+        // 5c), before player 2 flips: its output compares player 1 once more.
+        #expect(sync.perPlayer.compared == 5)
         #expect(sync.perPlayer.unverifiable == 2)
     }
 

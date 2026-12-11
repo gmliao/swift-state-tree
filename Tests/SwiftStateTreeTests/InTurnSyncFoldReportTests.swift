@@ -89,9 +89,6 @@ final class FoldRecordingTransport: LandKeeperTransport, @unchecked Sendable {
         case joinSyncTickNote
         /// The nth port call made during a turn body, whichever it is (`armNthCallInBody`).
         case nthCallInBody
-        /// `refusesStaleJoin`, a reporting join's stale-join refusal (#700 K1b-5b J2). The old
-        /// drive path's join body is its only caller.
-        case staleRefusal
     }
 
     private let lock = NSLock()
@@ -188,11 +185,6 @@ final class FoldRecordingTransport: LandKeeperTransport, @unchecked Sendable {
         reenter(at: .joinSyncTickNote)
     }
     func noteJoinInputsConsumed(_ results: [JoinInputResult]) { noteCall() }
-    func refusesStaleJoin(playerID: PlayerID, sessionID: SessionID) -> Bool {
-        noteCall()
-        reenter(at: .staleRefusal)
-        return false
-    }
     /// What each sync phase the keeper ran returned.
     var syncResults: [InTurnSyncResult] { lock.withLock { syncPhases } }
 
@@ -446,70 +438,6 @@ struct InTurnSyncFoldReportTests {
         // entry precedes them).
         #expect(tracker.traceForTesting == ["terminal", "turn-record"], "\(tracker.traceForTesting)")
 
-        let recorder = try #require(await keeper.getReevaluationRecorder())
-        try await recorder.save(to: path)
-        await keeper.forceShutdown()
-        let result = try await ReevaluationEngine.run(
-            definition: foldReportLandEmitting(),
-            initialState: FoldReportState(),
-            recordFilePath: path
-        )
-        #expect(result.serverEventMismatches.isEmpty, "\(result.serverEventMismatches.map(\.tickId))")
-        #expect(result.serverEventVerification == .passed)
-    }
-
-    /// A reporting join's stale-join refusal (J2) that re-enters ends the land outside any tick.
-    /// Before the first tick, its terminal entry goes into frame 0, whose handler never ran, so
-    /// the failure must end that tick's inputs; after a committed tick, the frame's handler ran.
-    /// Either way the record replays with the server events verified (#896 round 1).
-    /// Drive path only, until F2 deletes it: the join flow never calls `refusesStaleJoin`; it
-    /// refuses a stale join on keeper state (the intake's player-scope supersede and the resolve
-    /// link's `joinAttemptIsStale`, #954 G1), the only staleness authority on the flow.
-    @Test("a recorded stale-join refusal that re-enters replays as it ran, before and after the first tick",
-          .enabled(if: KeeperJoinPath.current == .drive, "drive path only until F2: the join flow never calls refusesStaleJoin"),
-          arguments: [false, true])
-    func recordedStaleRefusalReplays(afterFirstTick: Bool) async throws {
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent("stale-refusal-\(UUID().uuidString).sstr").path
-        defer { try? FileManager.default.removeItem(atPath: path) }
-        let transport = FoldRecordingTransport(records: true)
-        // Before the first tick, the land has no member (a tick land's join commits at a tick,
-        // #954 5c); after it, the fixture's join stepped its own tick, and the counts are relative.
-        let keeper = try await makeKeeper(transport, definition: foldReportLandEmitting(), recording: true, joinsPlayer: afterFirstTick)
-        let baseTicks = await keeper.currentState().ticks
-        if afterFirstTick { await keeper.stepTickOnce() }
-        transport.arm(.staleRefusal, keeper: keeper, joinsWait: false)
-
-        // The join completes at a tick (#954 5c): stepped here, until the land answers it or ends.
-        let stepper = await JoinTickStepper(keeper)
-        let join = Task {
-            try await keeper.joinReportingAdmission(
-                session: PlayerSession(playerID: "p2"),
-                clientID: ClientID("c2"),
-                sessionID: SessionID("s2"),
-                services: LandServices(),
-                admitThroughTransport: true
-            )
-        }
-        do {
-            try await stepper.step(begun: 1)
-        } catch is JoinTickStepperFailure where keeper.failure != nil {
-            // The refusal's re-entry ended the land: it doesn't settle, which is the case here.
-        }
-        var refusal: JoinError?
-        do {
-            _ = try await withinDeadline("the stale join's answer") { try await join.value }
-        } catch let error as JoinError {
-            refusal = error
-        }
-        guard case .landShuttingDown = refusal else {
-            Issue.record("the join's outcome: \(String(describing: refusal))")
-            return
-        }
-        #expect(keeper.failure?.kind == .keeperReentry)
-        #expect(keeper.failure?.position.endsInputs == (afterFirstTick ? nil : true))
-        #expect(await keeper.currentState().ticks == baseTicks + (afterFirstTick ? 1 : 0))
-
-        await keeper.waitForRecorderSubmissionsForTesting()
         let recorder = try #require(await keeper.getReevaluationRecorder())
         try await recorder.save(to: path)
         await keeper.forceShutdown()

@@ -734,63 +734,14 @@ struct KeeperTurnSkeletonTests {
         #expect(transport.closeCount == 1)
     }
 
-    /// J2's stale-join refusal (#234) goes through `callOut` (#700 K1b-5b): a re-entry at either
-    /// of its port calls ends the land in that call, and the drain check refuses the join as
-    /// shutting down before the player limit and the insert.
-    // On the core the refusal is the join step's first port call; its second is the join's
-    // report, after the refusal.
-    @Test("A re-entry at the stale-join refusal ends the land and refuses the join", arguments: [1])
-    // `.drive` only: `.flow` makes no refusal port call (G1's check is in-turn); its twin is
-    // `flowJoinFirstPortCallReentryRefusesTheJoin` (#1278).
-    func staleRefusalReentryRefusesTheJoin(at call: Int) async throws {
-        let (keeper, transport, tracker) = await KeeperJoinPath.$forNewKeepers.withValue(.drive) {
-            await attachedKeeper(.nthCallInBody, onJoin: true)
-        }
-        await keeper.awaitInitialization()
-        transport.armNthCallInBody(call)
-
-        var refusal: JoinError?
-        do {
-            _ = try await keeper.joinReportingAdmission(
-                session: PlayerSession(playerID: "p1"),
-                clientID: ClientID("c1"),
-                sessionID: SessionID("s1"),
-                services: LandServices(),
-                admitThroughTransport: true
-            )
-        } catch let error as JoinError {
-            refusal = error
-        }
-
-        #expect(transport.reenteredAtNth)
-        guard case .landShuttingDown = refusal else {
-            Issue.record("the join's outcome: \(String(describing: refusal))")
-            return
-        }
-        #expect(keeper.failure?.kind == .keeperReentry)
-        #expect(await keeper.reentryViolationsForTesting == 1)
-        #expect(await keeper.reentriesAppliedInCallForTesting == 1)
-        #expect(await keeper.lateReentriesAppliedForTesting == 0)
-        #expect(await keeper.currentState().value == 0, "no OnJoin applied")
-        // The tickless land's turn record ends after the terminal entry, as after the settle's
-        // and the sync-only turn's refusals (#896 round 1).
-        await keeper.waitForRecorderSubmissionsForTesting()
-        let fromTerminal = Array(tracker.traceForTesting.drop { $0 != "terminal" })
-        #expect(fromTerminal == ["terminal", "endTurn"], "\(tracker.traceForTesting)")
-    }
-
-    /// The `.flow` twin of `staleRefusalReentryRefusesTheJoin` (#1278, Review on Skeleton:742),
-    /// against `.drive` at the same port call. On `.flow` the stale refusal is in-turn (G1), so
-    /// the join makes no refusal port call; its first body port call is its report (probed at
-    /// 73416a33: `.flow` `noteJoinInputsConsumed(_:) callsInBody=1`, then
-    /// `hasJoinsAwaitingSync`, `runSyncPhaseInTurn`; `.drive` `refusesStaleJoin` 1, then
-    /// `noteJoinInputsConsumed` 2). A re-entry at the report fails the land in that call; the
-    /// join is answered `LandInputRejection.landClosed` on both paths (case 3's tickless row).
-    @Test("A re-entry at a join's report ends the land and answers the join landClosed, on both paths", arguments: [(KeeperJoinPath.drive, 2), (.flow, 1)])
-    func flowJoinFirstPortCallReentryRefusesTheJoin(_ path: KeeperJoinPath, _ n: Int) async throws {
-        let (keeper, transport, _) = await KeeperJoinPath.$forNewKeepers.withValue(path) {
-            await attachedKeeper(.nthCallInBody, onJoin: true)
-        }
+    /// A join's stale refusal is in-turn (G1), so the join makes no refusal port call; its first
+    /// body port call is its report (probed at 73416a33: `noteJoinInputsConsumed(_:)
+    /// callsInBody=1`, then `hasJoinsAwaitingSync`, `runSyncPhaseInTurn`). A re-entry at the
+    /// report fails the land in that call; the join is answered `LandInputRejection.landClosed`
+    /// (case 3's tickless row).
+    @Test("A re-entry at a join's report ends the land and answers the join landClosed", arguments: [1])
+    func flowJoinFirstPortCallReentryRefusesTheJoin(_ n: Int) async throws {
+        let (keeper, transport, _) = await attachedKeeper(.nthCallInBody, onJoin: true)
         await keeper.awaitInitialization()
         transport.armNthCallInBody(n)
         var answer: (any Error)?
@@ -809,7 +760,7 @@ struct KeeperTurnSkeletonTests {
         #expect(answer as? LandInputRejection == .landClosed, "the join's answer: \(String(describing: answer))")
         #expect(keeper.failure?.kind == .keeperReentry)
         #expect(await keeper.reentryViolationsForTesting == 1)
-        // The report follows the commit on both paths: OnJoin ran, and the failure's drain
+        // The report follows the commit: OnJoin ran, and the failure's drain
         // removed the player it inserted.
         #expect(await keeper.currentState().value == 1, "OnJoin ran before the report")
         #expect(await keeper.playerCount() == 0, "the drain removed the inserted player")

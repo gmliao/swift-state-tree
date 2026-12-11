@@ -122,7 +122,7 @@ extension LiveLandTurns {
 /// of the same name, as a `.join` or `.leave` call. They are `async`, so no call reaches them
 /// while a core step runs (the step holds the executor): they need no step refusal (4d-1's first
 /// deviation). The kick's leave (`leave(…, entryGeneration:)` on the keeper) has no entry here:
-/// the core's `.join` flow kicks through `joinAfterKick`.
+/// the join flow's intake link begins the kick's leave (`joinIntakeApply`).
 extension LiveLandTurns {
     /// The keeper's `ensureInitialized`: the core's `.awaitInitialized` wait (4d-4). Answered
     /// at once once the land initialized, else by the step that ends the initialization; a
@@ -160,7 +160,6 @@ extension LiveLandTurns {
         services: LandServices,
         admitThroughTransport: Bool,
         intake: KeeperJoinIntake? = nil,
-        routerAttempt: UInt64? = nil,
         attemptEnded: (@Sendable () -> Bool)? = nil,
         inserted: (@Sendable () -> Void)? = nil
     ) async throws -> KeeperJoinOutcome {
@@ -176,7 +175,7 @@ extension LiveLandTurns {
         // (#555's harness on the core, K2-3).
         await keeperHolds.holds.at(.join)
         let cancellation = KeeperCallerCancellation()
-        let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, callerCancellation: cancellation, intake: intake, attemptEnded: attemptEnded, inserted: inserted, routerAttempt: routerAttempt)
+        let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, callerCancellation: cancellation, intake: intake, attemptEnded: attemptEnded, inserted: inserted)
         let reply: KeeperReply
         do {
             reply = try await withTaskCancellationHandler {
@@ -513,6 +512,13 @@ extension LiveLandTurns {
     /// caller was cancelled. A cancelled or timed-out call is withdrawn from the core's barrier.
     func waitForWaitCountForTesting(_ kind: KeeperWaitCount, atLeast count: Int, within bound: Duration? = nil) async {
         bindOwned()
+        await waitForWaitCount(kind, atLeast: count, within: bound)
+    }
+
+    /// The wait without the owned binding, for a caller that bound the core already: the keeper's
+    /// `stepTicks` (after `startOwned`) and a test core that its harness bound (`stepTicks` on
+    /// the core).
+    func waitForWaitCount(_ kind: KeeperWaitCount, atLeast count: Int, within bound: Duration?) async {
         let call = Task { _ = try? await self.callNoted(.awaitTest(.waitCount(kind, atLeast: count)), cancellation: .cancelsCall) }
         let timer = bound.map { bound in Task { try? await safeTaskSleep(for: bound); call.cancel() } }
         defer { timer?.cancel() }

@@ -58,7 +58,6 @@ package protocol AdapterKeeperPort: LandKeeperProtocol {
         sessionID: SessionID,
         services: LandServices,
         admitThroughTransport: Bool,
-        routerAttempt: UInt64?,
         attemptEnded: (@Sendable () -> Bool)?,
         inserted: (@Sendable () -> Void)?
     ) -> KeeperJoinHandle

@@ -14,6 +14,7 @@ import SwiftStateTreeTestSupport
 struct StepTicksState: StateNodeProtocol {
     @Sync(.broadcast) var joined: [String] = []
     @Sync(.broadcast) var ticks: Int = 0
+    @Sync(.broadcast) var left: [String] = []
 }
 
 private func stepTicksLand(tick: Bool) -> LandDefinition<StepTicksState> {
@@ -21,6 +22,7 @@ private func stepTicksLand(tick: Bool) -> LandDefinition<StepTicksState> {
         return Land("step-ticks", using: StepTicksState.self) {
             Rules {
                 OnJoin { state, ctx in state.joined.append(ctx.playerID.rawValue) }
+                OnLeave { state, ctx in state.left.append(ctx.playerID.rawValue) }
             }
             Lifetime { Tick(every: .seconds(3600)) { state, _ in state.ticks += 1 } }
         }
@@ -64,6 +66,40 @@ struct StepTicksTests {
         let state = await keeper.currentState()
         #expect(state.joined == ["p1"])
         #expect(state.ticks == 1, "one tick for the join, got \(state.ticks)")
+        await keeper.forceShutdown()
+    }
+
+    @Test("stepTicks answers only after its own wait for a join was withdrawn: a read right after it finds no waiter", arguments: [false, true])
+    func answersAfterItsWaitWasWithdrawn(tick: Bool) async throws {
+        // A wait the stepper left behind is withdrawn by a cancel hop that races the read, so one
+        // call shows it only sometimes (a few calls in a hundred when the stepper answered before
+        // withdrawing it): a thousand calls, each read at once, showed it on 5 runs of 5 (fifty and a hundred, on 4). Only the
+        // waiter is read: a cancel's flag lives until its hop runs, as on every `.cancelsCall` call.
+        let keeper = await stepTicksKeeper(tick: tick)
+        var left: [String] = []
+        for n in 1...1000 {
+            try await keeper.stepTicks {
+                try await keeper.join(playerID: PlayerID("p\(n)"), clientID: ClientID("c\(n)"), sessionID: SessionID("s\(n)")) // keeper-entry: allow the row pins LandKeeper.stepTicks itself (#954 F2)
+            }
+            let tables = await keeper.testPort.barrierTables()
+            if tables.waiters != 0 { left.append("join \(n): \(tables.waiters) waiters") }
+        }
+        #expect(left.isEmpty, "the stepper's wait was left: \(left.prefix(5))")
+        await keeper.forceShutdown()
+    }
+
+    @Test("a takeover is answered: the kicked session's leave waits for a tick, and the join parked behind it counts as a join that waits for one")
+    func takeoverIsAnswered() async throws {
+        let keeper = await stepTicksKeeper(tick: true)
+        try await keeper.stepTicks {
+            try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) // keeper-entry: allow the row pins LandKeeper.stepTicks itself (#954 F2)
+        }
+        try await keeper.stepTicks(until: { // keeper-entry: allow the row pins LandKeeper.stepTicks itself (#954 F2)
+            try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c2"), sessionID: SessionID("s2")) // keeper-entry: allow the row pins LandKeeper.stepTicks itself (#954 F2)
+        }, within: .seconds(10))
+        let state = await keeper.currentState()
+        #expect(state.left == ["p1"], "the kicked session's OnLeave: \(state.left)")
+        #expect(state.joined == ["p1", "p1"], "\(state.joined)")
         await keeper.forceShutdown()
     }
 

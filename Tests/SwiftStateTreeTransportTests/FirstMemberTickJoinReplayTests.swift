@@ -43,12 +43,7 @@ struct FirstMemberTickJoinReplayTests {
         await f.adapter.installHolds(HoldRegistry.at(.joinSyncRequested) { await gate.arrive() })
         let join = Task { try await f.join(1) }
         #expect(await withinHangBound { await gate.waitForArrivals(1) }, "\(path): the join never reached its sync request")
-        if KeeperJoinPath.current == .flow {
-            try await expectBaselineIsTheShadows(f, path: path)
-        } else {
-            // On the drive path the admission isn't in a tick turn: no plan ran before the flip's.
-            #expect(await f.adapter.lastSentBroadcastSnapshotForTesting() == nil, "\(path)")
-        }
+        try await expectBaselineIsTheShadows(f, path: path)
         gate.open()
         try await join.value
         // The flip then sends nothing the baseline already holds.

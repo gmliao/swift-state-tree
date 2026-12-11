@@ -103,7 +103,7 @@ If any of the three is still reachable, the case that reaches it is the evidence
 - the entries: `players` stays on the model for now. F3 decides whether it moves with its generation counter `entryGenerations`, comparing the adapter's `Membership` shape;
 - `rejoinReservations`, `rejoinReservationEpochs`;
 - `leavesInFlight`;
-- the flow's records: `joinAttempts`, `joinAttemptNumbers`, `joinInputTurnTakesSequence`, and whatever §5 leaves of `joinIssues` and `joinAttemptMarks`;
+- the flow's records: `joinAttempts`, `joinAttemptNumbers` and `joinInputTurnTakesSequence` (F2's §5 deleted `joinIssues` and `joinAttemptMarks`);
 - the join's sync bookkeeping: `joinSyncTurnBinding`, `joinSyncTicks`, `joinSyncWaitsForCommit`, `joinSyncRequestTurnsForTesting`, `joinSyncTurnsForTesting`, `joinSyncTurnsScheduledForTesting`.
 
 `latestJoinArrivals`, `joinArrivals` and `onJoinPending` are not on the list: F2 deletes them.
@@ -124,6 +124,18 @@ Each one opens after its base merges.
 2. **F2 (light track):** the deletions of §4 and §5. It closes #828.
 3. **F3 (light track):** the `KeeperMembership` move (§6).
 
+## After F3
+
+This plan ends with F3. The rest of the keeper's paths move onto flows in the order #1335 keeps, one checkbox per step there:
+
+- the test entry point: #1319's harness API, then #1154's settle computed by the turn core, which the keeper's `stepTicks` and the core harness's stepper (F2) share;
+- the leave (F4): #1238 first (the flow engine's events routed by the core), then its own plan;
+- the drain (F5) and the initialization (F6), then #546, the model's sub-structs, and #612 (the reevaluation keeper) last.
+
+Issues F2 checked and left open go with their own step there, not with this plan: the adapter's join windows (#548, #1178) with #546, #1168 and #1322 with #1333's removal, the transport's in-turn join requirements (#740), and #1109 item 5's replay rows.
+
 ## Probes
 
 Probes: none — the load-bearing claims are call sites and data flow read at 12b115e6 and quoted with their lines in §1 and §3. §5's reachability is an argument from the intake's supersede scope that Review checks in F2, and it names the case that would disprove it.
+
+Probes: none — the F2 revision (§6's flow-records bullet and the "After F3" section) records what F2 deleted and points at #1335's order; it makes no new claim about behavior.

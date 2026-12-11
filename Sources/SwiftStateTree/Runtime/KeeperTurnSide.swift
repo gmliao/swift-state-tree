@@ -346,14 +346,6 @@ package struct KeeperTurnSide {
         transport.noteJoinInputsConsumed(results)
     }
 
-    /// The transport's refusal of a stale join at CanJoin's decision, only on the in-turn path;
-    /// off that path the transport keeps its check at the join's start alone. A port call: a
-    /// body makes it inside `callOut`.
-    func refusesStaleJoinInTurn(_ behavior: KeeperBehavior, playerID: PlayerID, sessionID: SessionID) -> Bool {
-        guard syncsInTurn(behavior), let transport = attachedTransport else { return false }
-        return transport.refusesStaleJoin(playerID: playerID, sessionID: sessionID)
-    }
-
     /// Whether the sync stream is recorded (the keeper's `recordsSyncStream`). A port call, as
     /// `syncsInTurn`.
     func recordsSyncStream(_ behavior: KeeperBehavior) -> Bool {

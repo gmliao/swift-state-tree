@@ -50,7 +50,7 @@ struct CanJoinContextState: StateNodeProtocol {
     public init() {}
 }
 
-private func makeCanJoinContextKeeper(_ landID: String, reevaluating: Bool) -> LandKeeper<CanJoinContextState> {
+private func makeCanJoinContextKeeper(_ landID: String) -> LandKeeper<CanJoinContextState> {
     let definition = Land("canjoin-context", using: CanJoinContextState.self) {
         Rules {
             CanJoin(resolvers: CanJoinContextResolver.self) { _, _, _, ctx in
@@ -65,10 +65,6 @@ private func makeCanJoinContextKeeper(_ landID: String, reevaluating: Bool) -> L
             }
         }
     }
-    if reevaluating {
-        // A viewer's join runs live on a reevaluation keeper (`joinDecide`), on its own path.
-        return LandKeeper<CanJoinContextState>(reevaluating: definition, initialState: CanJoinContextState(), source: nil, landID: landID)
-    }
     return LandKeeper<CanJoinContextState>(
         definition: definition, initialState: CanJoinContextState(), autoStartLoops: false, landID: landID
     )
@@ -76,10 +72,10 @@ private func makeCanJoinContextKeeper(_ landID: String, reevaluating: Bool) -> L
 
 @Suite("CanJoin's context is the requested player's, without its old entry (#1309)", .timeLimit(.minutes(1)))
 struct CanJoinContextTests {
-    @Test("A takeover's CanJoin and its resolver see the requested player, and not the old session's services", arguments: [false, true])
-    func takeoverSeesTheRequestedPlayerWithoutTheOldEntry(reevaluating: Bool) async throws {
+    @Test("A takeover's CanJoin and its resolver see the requested player, and not the old session's services")
+    func takeoverSeesTheRequestedPlayerWithoutTheOldEntry() async throws {
         let landID = "canjoin-context:\(UUID().uuidString)"
-        let keeper = makeCanJoinContextKeeper(landID, reevaluating: reevaluating)
+        let keeper = makeCanJoinContextKeeper(landID)
         var oldServices = LandServices()
         oldServices.register(CanJoinContextMarker(tag: "old"), as: CanJoinContextMarker.self)
         _ = try await keeper.join(
@@ -95,14 +91,12 @@ struct CanJoinContextTests {
         let seen = CanJoinContextSeen.lines(landID)
         // The first join's call carries the marker; the takeover's call doesn't, and its CanJoin,
         // its resolver and the new entry's OnJoin see none: nothing comes from the old entry.
-        // A reevaluation keeper runs CanJoin for a viewer but applies no OnJoin: its state
-        // comes from the record.
         let onJoins = ["onJoin:p1:c-old:old", "onJoin:p1:c-new:none"]
         #expect(seen.filter { !$0.hasPrefix("onJoin:") } == [
             "resolver:p1:old", "canJoin:p1:old",
             "resolver:p1:none", "canJoin:p1:none",
-        ], "reevaluating=\(reevaluating): \(seen)")
-        #expect(seen.filter { $0.hasPrefix("onJoin:") } == (reevaluating ? [] : onJoins), "reevaluating=\(reevaluating): \(seen)")
+        ], "\(seen)")
+        #expect(seen.filter { $0.hasPrefix("onJoin:") } == onJoins, "\(seen)")
         #expect(await keeper.playerCount() == 1)
         await keeper.forceShutdown()
     }

@@ -152,10 +152,9 @@ public struct OnJoinNode<State: StateNodeProtocol>: LandNode {
 /// Registers a handler called when a player joins the Land.
 ///
 /// This handler is executed after the player is added to the state. It can't throw (#586):
-/// whether a player may join is `CanJoin`'s decision, made at join intake. `OnJoin` applies in a
-/// later turn, so a `CanJoin` check on state that other inputs change can be stale by then (an
-/// in-turn join check is #588). Keep such checks out of `CanJoin`, and handle a joiner that no
-/// longer fits in `OnJoin` itself: make them a spectator, or emit an event asking them to leave.
+/// whether a player may join is `CanJoin`'s decision. `CanJoin` runs in the turn that applies the
+/// join, and `OnJoin` runs in that same turn, so a `CanJoin` check reads the state the join
+/// applies to (#588).
 ///
 /// - Parameter body: The synchronous closure to execute.
 public func OnJoin<State: StateNodeProtocol>(

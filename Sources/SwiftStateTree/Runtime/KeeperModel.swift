@@ -40,30 +40,16 @@ struct KeeperModel: FlowHost {
     /// teardown clears them all.
     var rejoinReservations: [PlayerID: Set<Epoch>] = [:]
     var rejoinReservationEpochs: EpochCounter = EpochCounter()
-    /// The latest join attempt of each player to reach its decision (J2), by arrival
-    /// (`joinArrivals`): the fencing token of #940. A kicking join that resumes after its kick's
-    /// leave and finds a later arrival here is fenced out (J2c), so the last attempt to arrive
-    /// keeps the player whichever kick returns first. Each attempt removes its own token on
-    /// every exit, so the map holds only players with an attempt in flight.
-    var latestJoinArrivals: [PlayerID: Epoch] = [:]
-    var joinArrivals: EpochCounter = EpochCounter()
     /// The players whose leave is between its entry's removal and its OnLeave input's apply or
     /// drop (#943; #1097 step 6, §4.7.1), by the leaving entry's generation: L1 sets it for
     /// every leave that queues an input, and the segment that applies or drops that input ends
-    /// it. A join of the player meanwhile waits for it (J2b's `.awaitLeave`), so the join's
+    /// it. A join of the player meanwhile waits for it (the join flow's takeover gate), so the join's
     /// resolvers start only after that OnLeave's write.
     var leavesInFlight: [PlayerID: Epoch] = [:]
     /// The join flow's attempts in flight (#954 5b-2b), by the attempt number its begin took
-    /// (`joinAttemptNumbers`): each one's requested player and D55 reservation.
+    /// (`joinAttemptNumbers`): each one's requested player.
     var joinAttempts: [UInt64: KeeperJoinAttempt] = [:]
     var joinAttemptNumbers: UInt64 = 0
-    /// D55 (#1190): per player, the join flow's issued reservations and their high mark, which
-    /// outlives an ended attempt (the maintainer's refinement, plan §7.5 case 7c).
-    var joinIssues: GenerationTable<KeeperJoinPlayerKey> = GenerationTable<KeeperJoinPlayerKey>()
-    /// G1 (plan rev 0.5.19): per player, the highest router attempt the join flow resolved to
-    /// it, D55's refinement in the router's order. Set by the resolve link's `apply`; dropped
-    /// once no live attempt older than it is left (`joinAttemptEnd`). Runtime only.
-    var joinAttemptMarks: [PlayerID: UInt64] = [:]
     /// Whether a join flow's input turn takes a record number: the land has OnJoin and is live
     /// (#954 5b-2b, case 12). Set once at the keeper's init.
     var joinInputTurnTakesSequence: Bool = true
@@ -344,12 +330,7 @@ struct KeeperBehavior: Sendable {
     /// shared drain flag and failure mailbox, and the flow callers' flags. A third stated
     /// exception to the behavior's advice, set with `sideStore`.
     var flowReads: KeeperFlowReads? = nil
-    /// Which path a live keeper's join takes (#954 5b): `KeeperJoinPath.current`, set at the
-    /// core's init (`.flow` unless `KEEPER_JOIN_PATH=drive` or a test asks for `.drive`, until
-    /// F2). The field's `.drive` default applies only to a keeper with no core (a reevaluation
-    /// keeper), whose join runs the non-core loop, never a flow.
-    var joinPath: KeeperJoinPath = .drive
-    /// The join flow's index in `flowDefinitions`, on a `.flow` keeper.
+    /// The join flow's index in `flowDefinitions`, on a live keeper.
     var joinFlowIndex: Int?
     /// The join's answers when the land's end ended its flow at a link (#1278 F-b).
     var joinLandEndAnswers: KeeperJoinLandEndAnswers?
@@ -524,15 +505,6 @@ struct KeeperPlayerEntry: Sendable {
     /// draining removes only its own entry, and an action is delivered only to the entry it was
     /// sent to (`LandKeeper.deliverResolvedAction`).
     var generation: Epoch = Epoch(rawValue: 0)
-    /// This entry's join appends an OnJoin input once its OnJoin resolvers end: set in the
-    /// insert's segment, cleared in the append's (#860). A leave that removes the entry meanwhile
-    /// (the session's own, or a newer login's kick) appends no OnLeave, and the join's append,
-    /// finding its entry gone, drops the OnJoin and throws `JoinError.superseded`: the pair is
-    /// dropped together, so a player's applied OnJoin and OnLeave inputs stay in order.
-    var onJoinPending: Bool = false
-    /// The router attempt this entry joined with, on the join flow (main's `memberJoinAttempts`,
-    /// G1); nil for a direct join and on `.drive`. Runtime only: no record, snapshot or schema.
-    var routerAttempt: UInt64? = nil
     // PlayerSession info (from join request)
     var deviceID: String?
     var isGuest: Bool

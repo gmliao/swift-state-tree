@@ -2614,16 +2614,10 @@ package actor TransportAdapter: TransportDelegate {
         initialSyncingPlayers.removeValue(forKey: playerID)
     }
 
-    /// The keeper's stale-join check at CanJoin's decision
-    /// (`LandKeeperTransport.refusesStaleJoin`, #234), on the keeper's executor.
-    ///
-    /// It holds until the keeper acts on the player: every writer of `memberJoinAttempts` and of
-    /// the player's member sessions runs in the membership queue, which the join's start
-    /// (the start chain's worker) holds until the keeper's join published its arrival token, the step
-    /// this check runs in (#1097, I1), or synchronously inside a keeper step: this join's
-    /// admission, and a kick's retirement of the old session (`retireSessionIsolated`, which
-    /// can be another join's kick when that join was made on the keeper directly). No other
-    /// adapter reaches this keeper.
+    /// The stale-join check `LandKeeperTransport.refusesStaleJoin` asks for (#234), on the
+    /// keeper's executor. Since #954 F2 the keeper no longer calls it: the join flow's intake
+    /// supersedes an older attempt of the player, and the adapter checks `staleJoinAttempt`
+    /// before the keeper's join. Kept until #740 removes the requirement.
     func refusesStaleJoinIsolated(playerID: PlayerID, sessionID: SessionID) -> Bool {
         guard let record = joinAttempts[sessionID], record.state == .started else { return false }
         // Only the stale check needs the router's attempt number; a join without one (a direct
@@ -3153,7 +3147,6 @@ package actor TransportAdapter: TransportDelegate {
             sessionID: sessionID,
             services: LandServices(),
             admitThroughTransport: true,
-            routerAttempt: joinAttempt,
             attemptEnded: attemptEnded,
             inserted: inserted
         )
@@ -3544,9 +3537,8 @@ package actor TransportAdapter: TransportDelegate {
     /// (#97): its session's disconnect already ran here, or `playerID`'s member session joined
     /// with a newer attempt. Admitting it would supersede that newer session.
     ///
-    /// Checked twice: before the keeper's join, and on the in-turn path again at CanJoin's
-    /// decision (`refusesStaleJoin`, #234), after its resolvers' await. A join that doesn't
-    /// run in the keeper's turn (no attached keeper) checks only at its start.
+    /// Checked before the keeper's join, in the membership queue's order. (Until #954 F2 the
+    /// keeper asked again at CanJoin's decision, through `refusesStaleJoin`, #234.)
     private func staleJoinAttempt(_ attempt: UInt64, sessionID: SessionID, playerID: PlayerID) -> Bool {
         if endedSessions.contains(sessionID) { return true }
         if membershipCoordinator.sessionIDs(for: playerID).contains(where: { member in

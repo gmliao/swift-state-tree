@@ -224,7 +224,7 @@ struct SyncStreamProducerTests {
                 payload: .object(["message": .string("tick-\(frame.tickId + 1)")])
             )
         }
-        #expect(expected.count == (KeeperJoinPath.current == .flow ? 2 : 1))
+        #expect(expected.count == 2)
         #expect(output.eventsHash == CanonicalSyncEvent.hash(expected))
     }
 

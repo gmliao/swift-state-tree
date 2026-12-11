@@ -325,7 +325,7 @@ struct InitAndDrainSegmentTests {
 
         gate.release()
         // On a tick land the join completes at the next tick (#954 5c), stepped here.
-        if keeper.testPort.joinWaitsForTick { try await stepper.step(begun: 1) }
+        if keeper.testPort.isTickLand { try await stepper.step(begun: 1) }
         _ = try await withinDeadline("the join's answer") { try await join.value }
         #expect(await keeper.currentState().log.first == "init:1")
         #expect(await keeper.lifecycleFlagsForTesting().didInitialize)

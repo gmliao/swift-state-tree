@@ -169,6 +169,33 @@ func detJoinGateLand(refuse: @escaping @Sendable () -> Bool) -> LandDefinition<D
     }
 }
 
+/// The leaving player's save, a resolver with no service: its output is the player's ID.
+struct DetSaveResolver: ContextResolver {
+    typealias Output = DetSaved
+
+    static func resolve(ctx: ResolverContext) async throws -> DetSaved {
+        DetSaved(player: ctx.playerID.rawValue)
+    }
+}
+
+@PlainData
+struct DetSaved: ResolverOutput {
+    let player: String
+}
+
+/// A tick land whose OnLeave has a resolver: a leave stays in flight until its input applies.
+func detLeaveResolverLand() -> LandDefinition<DetState> {
+    Land("determinism-leave-resolver", using: DetState.self) {
+        Rules {
+            OnJoin { state, ctx in state.log.append("join:\(ctx.playerID.rawValue)") }
+            OnLeave(resolvers: DetSaveResolver.self) { state, saved, _ in state.log.append("left:\(saved?.player ?? "-")") }
+        }
+        Lifetime {
+            Tick(every: .seconds(3600)) { state, _ in state.counter += 1 }
+        }
+    }
+}
+
 /// A land with `Tick(every:)` and no body: the keeper runs it tickless.
 func detBodylessTickLand() -> LandDefinition<DetState> {
     Land("determinism-bodyless-tick", using: DetState.self) {
@@ -190,14 +217,13 @@ func detTicklessLand() -> LandDefinition<DetState> {
 }
 
 /// Every input kind, then ticks; an action before ticks 0 and 2.
-/// On the join flow (#954 5c) a tick land's join takes its own tick: the ticks the joins before
-/// an input took, which move the input's tick.
-let detJoinTicks: Int64 = KeeperJoinPath.current == .flow ? 1 : 0
+/// A tick land's join takes its own tick (#954 5c): the ticks the joins before an input took,
+/// which move the input's tick.
+let detJoinTicks: Int64 = 1
 
-/// The failure text's name for a join's input on a tick land: on the join flow it is the
-/// join's own tick.
+/// The failure text's name for a join's input on a tick land: the join's own tick.
 func detJoinInput(_ player: String) -> String {
-    KeeperJoinPath.current == .flow ? #".join(""# + player + #"") (its tick)"# : #".join(""# + player + #"")"#
+    #".join(""# + player + #"") (its tick)"#
 }
 
 let detScript: [DeterminismStep] = [
@@ -223,6 +249,18 @@ struct DeterminismCheckTests {
         script.append(.ticks(595))
         try await DeterminismCheck.run(
             detLand(.none), initialState: DetState(), script: script, ticks: 600,
+            environment: emptyEnvironment
+        )
+    }
+
+    /// A tick land's rejoin behind its own leave: the join parks on the leave, whose tick steps
+    /// it on, and commits at the tick after (#954 F2: the parked join counts as waiting for a
+    /// tick). The check steps until the join is answered, the same ticks on every keeper.
+    @Test("A rejoin behind the player's own leave on a tick land takes the leave's tick and its own")
+    func rejoinBehindItsLeavePasses() async throws {
+        try await DeterminismCheck.run(
+            detLeaveResolverLand(), initialState: DetState(),
+            script: [.join("p1"), .leave("p1"), .join("p1"), .ticks(1)], ticks: 1,
             environment: emptyEnvironment
         )
     }

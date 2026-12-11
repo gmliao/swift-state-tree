@@ -23,8 +23,7 @@ let witnessJoins: [DiffStep] = [.connect("B", session: "s-b"), .join("B", player
 
 /// A disconnect of A while its join is held at a router hold, for the router rows: the router
 /// is free at the hold and nothing of A's join is queued, so the forward completes under it.
-func routerRow(_ name: String, hold: LandRouterHoldPoint, cells: DiffCellRule, joinReply: DiffOutcome,
-               joinReplyIn: @escaping @Sendable (DiffCell) -> DiffOutcome? = { _ in nil }, admitted: Bool) -> DiffScenario {
+func routerRow(_ name: String, hold: LandRouterHoldPoint, cells: DiffCellRule, joinReply: DiffOutcome, admitted: Bool) -> DiffScenario {
     DiffScenario(
         name: name,
         cells: cells,
@@ -40,7 +39,6 @@ func routerRow(_ name: String, hold: LandRouterHoldPoint, cells: DiffCellRule, j
             .disconnect("B"),
         ],
         outcomes: ["join-B": .reply, "join-A": joinReply],
-        outcomesByCell: { cell in joinReplyIn(cell).map { ["join-A": $0] } ?? [:] },
         lifecycle: ["pb": [.join, .leave]].merging(admitted ? ["pa": [.join, .leave]] : [:]) { a, _ in a }
     )
 }
@@ -130,13 +128,10 @@ let diffScenarios: [DiffScenario] = [
     ),
     // The router returns before admission: no admission, no reply.
     routerRow("disconnect-before-admit", hold: .beforeAdmit, cells: .all, joinReply: .none, admitted: false),
-    // After the router's admission step: admitted, then left. In-turn on a tickless land, the
-    // admission has flipped the join and sent its reply before the router reaches the hold; on
-    // a tick land the flip waits for the tick that applies OnJoin.
-    // On the join flow (#954 5c) a tick land's join reaches the router's `afterAdmit` only after
-    // the commit at its tick, whose reply went out before the disconnect, as on a tickless land.
-    routerRow("disconnect-after-admit", hold: .afterAdmit, cells: .all, joinReply: .none,
-              joinReplyIn: { $0.land == .tickless || KeeperJoinPath.current == .flow ? .reply : nil }, admitted: true),
+    // After the router's admission step: admitted, then left. The join reaches the router's
+    // `afterAdmit` only after its commit (at its tick on a tick land, #954 5c), whose reply went
+    // out before the disconnect.
+    routerRow("disconnect-after-admit", hold: .afterAdmit, cells: .all, joinReply: .reply, admitted: true),
     // The pre-admission case: the disconnect ends the attempt before it is queued, so the
     // queued join is refused as stale; neither OnJoin nor OnLeave runs.
     DiffScenario(

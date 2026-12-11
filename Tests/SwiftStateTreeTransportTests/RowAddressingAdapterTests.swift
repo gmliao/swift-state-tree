@@ -738,8 +738,8 @@ struct RowAddressingAdapterTests {
             await run.tick(steps[3])
             // Each arm sent what it says: row entries with the feature, none without.
             #expect(try await run.rowEntryOps().isEmpty == !on, "row entries sent: \(on)")
-            // Each join's own tick applied no step on the join flow; the drive path has none.
-            #expect(run.script.emptyTicks() == (KeeperJoinPath.current == .flow ? 2 : 0), "rows \(on)")
+            // Each join's own tick applied no step.
+            #expect(run.script.emptyTicks() == 2, "rows \(on)")
             await run.keeper.waitForRecorderSubmissionsForTesting()
             let recorder = try #require(await run.keeper.getReevaluationRecorder())
             let encoder = JSONEncoder()

@@ -30,12 +30,12 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
         return await withTaskCancellationHandler { await call.value } onCancel: { call.cancel() } ?? .hung
     }
 
-    /// A join on this land completes at the land's next tick (#954 5c): a tick land on the join
-    /// flow. A test with its loops off, or with a long interval, steps that tick itself. False on
-    /// the old drive path (`KEEPER_JOIN_PATH=drive`, until F2), which answers such a join at once.
-    package var joinWaitsForTick: Bool {
+    /// The land has a `Tick`. A join on a tick land commits at the land's next tick (#954 5c),
+    /// so a test with its loops off, or with a long interval, steps that tick itself; a tickless
+    /// land's join commits in its own step.
+    package var isTickLand: Bool {
         guard let behavior = keeper.liveTurns?.keeperBehavior else { return false }
-        return behavior.ops.tick != nil && behavior.joinPath == .flow
+        return behavior.ops.tick != nil
     }
 
     /// Returns once at least `count` joins wait for the land's next tick (their resolved input
@@ -89,15 +89,15 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
         return try await core.callNoted(.flowForTesting(.beginCalled(definition: definition, value: value)), cancellation: .ignoresCancel)
     }
 
-    /// G1 (#1278): the join flow's attempt marks, read between steps; every attempt's end prunes
-    /// them, so a land with no join in flight has none.
-    func joinAttemptMarks() async -> [PlayerID: UInt64] {
+    /// What a join holds while it runs, read between steps: the places reserved for returning
+    /// players and the attempt records. A land with no join in flight holds neither.
+    func joinHolds() async -> (reservations: Int, attempts: Int) {
         guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a live keeper runs its flows on its core") }
-        return await Self.joinAttemptMarks(core)
+        return await Self.joinHolds(core)
     }
 
-    private static func joinAttemptMarks(_ core: isolated LiveLandTurns) -> [PlayerID: UInt64] {
-        core.core.read { $0.joinAttemptMarks }
+    private static func joinHolds(_ core: isolated LiveLandTurns) -> (reservations: Int, attempts: Int) {
+        core.core.read { ($0.rejoinReservations.values.reduce(0) { $0 + $1.count }, $0.joinAttempts.count) }
     }
 
     /// #1278 F-b: the join's answer the keeper gives for `error`, a framework answer at the
@@ -145,6 +145,17 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
 
     private static func callersWaiting(_ core: isolated LiveLandTurns) -> Int {
         core.core.stats.pendingWaiters
+    }
+
+    /// The core's barrier tables as they are now, with no settle first: its waiters and its
+    /// caller-cancel flags (#954 F2: `stepTicks` answers only after its own wait was withdrawn).
+    func barrierTables() async -> (waiters: Int, cancelled: Int) {
+        guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a live keeper runs its waits on its core") }
+        return await Self.barrierTables(core)
+    }
+
+    private static func barrierTables(_ core: isolated LiveLandTurns) -> (waiters: Int, cancelled: Int) {
+        (core.core.barrierWaitersForTesting, core.core.cancelledCallersForTesting)
     }
 
     /// #954 5b-2a (Review r1 on #1263, MF3): notes `failure` in the transport's mailbox, as a

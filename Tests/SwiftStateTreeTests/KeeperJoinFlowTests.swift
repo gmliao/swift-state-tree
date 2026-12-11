@@ -1,9 +1,9 @@
 // Tests/SwiftStateTreeTests/KeeperJoinFlowTests.swift
 //
-// #954 5b-2b-1: the join as a flow (`KEEPER_JOIN_PATH=flow`), beside today's `joinDrive`
-// (`.drive`). Each case runs on both paths and names where they must agree, or, for a decided
-// differential, what each must answer (plan §7.5, rev 0.5.18). Lands are tickless unless a case
-// says otherwise: a tick land's `.flow` join is answered at its commit's input turn (§5c, D62).
+// #954 5b-2b-1: the join as a flow, a live keeper's only join path since #954 5c. The cases were
+// written against both paths (plan §7.5, rev 0.5.18); they now pin the flow's answers. Lands are
+// tickless unless a case says otherwise: a tick land's join is answered at its commit's input
+// turn (§5c, D62).
 
 import Foundation
 import Testing
@@ -86,6 +86,16 @@ struct JoinFlowClientHeldResolver: ContextResolver {
     }
 }
 
+/// An OnLeave resolver held on `JoinFlowGates.gate("<land>:leave")` (a takeover parked behind
+/// the old entry's leave).
+struct JoinFlowHeldLeaveResolver: ContextResolver {
+    typealias Output = JoinFlowResolverOutput
+    static func resolve(ctx: ResolverContext) async throws -> JoinFlowResolverOutput {
+        await JoinFlowGates.gate("\(ctx.landID):leave").arrive()
+        return JoinFlowResolverOutput(seen: ctx.playerID.rawValue)
+    }
+}
+
 /// Review's a2: an action whose resolver waits on `JoinFlowGates.gate(gate)`, so its job is in
 /// flight when a takeover's L1 cancels the entry's jobs.
 @Payload
@@ -118,7 +128,8 @@ struct JoinFlowActionResolver: Resolver {
 /// What a land under test declares.
 struct JoinFlowLandShape: Sendable {
     var maxPlayers: Int?
-    /// CanJoin: nil allows; "deny" denies (#1309: CanJoin allows or denies the requested player).
+    /// CanJoin: nil allows; "deny" denies (#1309: CanJoin allows or denies the requested player);
+    /// "oneSeat" denies once the state holds a join (#588: a check on state other inputs change).
     var canJoin: String?
     var canJoinResolver = false
     var onJoinResolver = false
@@ -128,6 +139,10 @@ struct JoinFlowLandShape: Sendable {
     var clientHeldResolver = false
     /// OnFinalize records the log it sees (`JoinFlowFinalizeSeen`, case 5).
     var recordsFinalize = false
+    /// OnLeave's resolver waits on `JoinFlowGates.gate("<land>:leave")`.
+    var heldLeaveResolver = false
+    /// A tick land (its loops off: a case steps its ticks with `stepTicks`).
+    var tick = false
 }
 
 /// The log each land's OnFinalize saw, by land ID (case 5).
@@ -147,8 +162,9 @@ private func makeJoinFlowDefinition(_ shape: JoinFlowLandShape) -> LandDefinitio
                     joinFlowDecision(shape, session)
                 }
             } else if shape.heldResolver {
-                CanJoin(resolvers: JoinFlowHeldResolver.self) { _, session, _, _ in
-                    joinFlowDecision(shape, session)
+                CanJoin(resolvers: JoinFlowHeldResolver.self) { state, session, _, _ in
+                    if shape.canJoin == "oneSeat", state.log.contains(where: { $0.hasPrefix("join:") }) { return .deny(reason: "full") }
+                    return joinFlowDecision(shape, session)
                 }
             } else if shape.canJoinResolver {
                 CanJoin(resolvers: JoinFlowCanJoinResolver.self) { _, session, _, _ in
@@ -172,8 +188,14 @@ private func makeJoinFlowDefinition(_ shape: JoinFlowLandShape) -> LandDefinitio
                 state.log.append("action")
                 return JoinFlowActionAck(done: true)
             }
-            OnLeave { state, ctx in
-                state.log.append("leave:\(ctx.playerID.rawValue):\(ctx.clientID.rawValue)")
+            if shape.heldLeaveResolver {
+                OnLeave(resolvers: JoinFlowHeldLeaveResolver.self) { state, _, ctx in
+                    state.log.append("leave:\(ctx.playerID.rawValue):\(ctx.clientID.rawValue)")
+                }
+            } else {
+                OnLeave { state, ctx in
+                    state.log.append("leave:\(ctx.playerID.rawValue):\(ctx.clientID.rawValue)")
+                }
             }
         }
         if shape.recordsFinalize {
@@ -183,6 +205,9 @@ private func makeJoinFlowDefinition(_ shape: JoinFlowLandShape) -> LandDefinitio
                 }
             }
         }
+        if shape.tick {
+            Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+        }
     }
 }
 
@@ -190,16 +215,14 @@ private func joinFlowDecision(_ shape: JoinFlowLandShape, _ session: PlayerSessi
     shape.canJoin == "deny" ? .deny(reason: "no") : .allow
 }
 
-private func makeJoinFlowKeeper(_ path: KeeperJoinPath, _ shape: JoinFlowLandShape = JoinFlowLandShape()) -> (LandKeeper<JoinFlowState>, String) {
+private func makeJoinFlowKeeper(_ shape: JoinFlowLandShape = JoinFlowLandShape()) -> (LandKeeper<JoinFlowState>, String) {
     let landID = "join-flow:\(UUID().uuidString)"
-    let keeper = KeeperJoinPath.$forNewKeepers.withValue(path) {
-        LandKeeper<JoinFlowState>(
-            definition: makeJoinFlowDefinition(shape),
-            initialState: JoinFlowState(),
-            autoStartLoops: false,
-            landID: landID
-        )
-    }
+    let keeper = LandKeeper<JoinFlowState>(
+        definition: makeJoinFlowDefinition(shape),
+        initialState: JoinFlowState(),
+        autoStartLoops: false,
+        landID: landID
+    )
     return (keeper, landID)
 }
 
@@ -246,18 +269,16 @@ private enum JoinFlowOutcome: Equatable {
     case other(String)
 }
 
-/// `attempt`: the router's attempt number the join carries (G1, plan rev 0.5.19); nil for a
-/// direct join.
-private func join(_ keeper: LandKeeper<JoinFlowState>, _ player: String, client: String, device: String? = nil, attempt: UInt64? = nil) async -> JoinFlowOutcome {
+/// A direct join of `player` from session `client`, through the keeper's admission entry.
+private func join(_ keeper: LandKeeper<JoinFlowState>, _ player: String, client: String, device: String? = nil, verified: Bool = true) async -> JoinFlowOutcome {
     do {
         let outcome = try await keeper.joinReportingAdmission(
-            session: PlayerSession(playerID: player, deviceID: device, isVerified: true),
+            session: PlayerSession(playerID: player, deviceID: device, isVerified: verified),
             clientID: ClientID(client),
             sessionID: SessionID(client),
             services: LandServices(),
             admitThroughTransport: false,
             intake: nil,
-            routerAttempt: attempt,
             attemptEnded: nil,
             inserted: nil
         )
@@ -274,40 +295,38 @@ private func join(_ keeper: LandKeeper<JoinFlowState>, _ player: String, client:
     }
 }
 
-@Suite("The join as a flow, beside joinDrive (#954 5b-2b-1)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("The join as a flow (#954 5b-2b-1)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct KeeperJoinFlowTests {
-    static let paths: [KeeperJoinPath] = [.drive, .flow]
-
-    @Test("A fresh join is admitted and runs OnJoin once, on both paths", arguments: paths)
-    func freshJoin(_ path: KeeperJoinPath) async throws {
-        let (keeper, _) = makeJoinFlowKeeper(path)
+    @Test("A fresh join is admitted and runs OnJoin once")
+    func freshJoin() async throws {
+        let (keeper, _) = makeJoinFlowKeeper()
         #expect(await join(keeper, "p1", client: "a") == .allowed("p1"))
         #expect(await keeper.playerCount() == 1)
         #expect(await keeper.currentState().log == ["join:p1:a"])
         #expect(await keeper.joinFlowRowCountForCase() == 0, "c1: the join's row ends with the join")
     }
 
-    @Test("A denied join answers the reason, inserts nobody and runs no OnJoin, on both paths", arguments: paths)
-    func deniedJoin(_ path: KeeperJoinPath) async throws {
-        let (keeper, _) = makeJoinFlowKeeper(path, JoinFlowLandShape(canJoin: "deny"))
+    @Test("A denied join answers the reason, inserts nobody and runs no OnJoin")
+    func deniedJoin() async throws {
+        let (keeper, _) = makeJoinFlowKeeper(JoinFlowLandShape(canJoin: "deny"))
         #expect(await join(keeper, "p1", client: "a") == .denied("no"))
         #expect(await keeper.playerCount() == 0)
         #expect(await keeper.currentState().log == [])
         #expect(await keeper.joinFlowRowCountForCase() == 0, "c1: a refusal ends the row")
     }
 
-    @Test("A full land refuses with roomIsFull, on both paths", arguments: paths)
-    func fullLand(_ path: KeeperJoinPath) async throws {
-        let (keeper, _) = makeJoinFlowKeeper(path, JoinFlowLandShape(maxPlayers: 1))
+    @Test("A full land refuses with roomIsFull")
+    func fullLand() async throws {
+        let (keeper, _) = makeJoinFlowKeeper(JoinFlowLandShape(maxPlayers: 1))
         #expect(await join(keeper, "p1", client: "a") == .allowed("p1"))
         #expect(await join(keeper, "p2", client: "b") == .roomIsFull)
         #expect(await keeper.playerCount() == 1)
         #expect(await keeper.joinFlowRowCountForCase() == 0)
     }
 
-    @Test("A duplicate login takes over: one leave of the old client, then the new join, on both paths (Review's a1, a3)", arguments: paths)
-    func takeover(_ path: KeeperJoinPath) async throws {
-        let (keeper, _) = makeJoinFlowKeeper(path, JoinFlowLandShape(maxPlayers: 1))
+    @Test("A duplicate login takes over: one leave of the old client, then the new join (Review's a1, a3)")
+    func takeover() async throws {
+        let (keeper, _) = makeJoinFlowKeeper(JoinFlowLandShape(maxPlayers: 1))
         #expect(await join(keeper, "p1", client: "a") == .allowed("p1"))
         #expect(await join(keeper, "p1", client: "b") == .allowed("p1"))
         #expect(await keeper.playerCount() == 1)
@@ -317,9 +336,9 @@ struct KeeperJoinFlowTests {
 
     /// Review's a3: the takeover starts one leave, and the old session's own disconnect after it
     /// adds none (its entry is the new session's by then).
-    @Test("A takeover starts exactly one leave; the old session's disconnect afterwards adds none, on both paths (Review's a3)", arguments: paths)
-    func takeoverOneLeave(_ path: KeeperJoinPath) async throws {
-        let (keeper, _) = makeJoinFlowKeeper(path)
+    @Test("A takeover starts exactly one leave; the old session's disconnect afterwards adds none (Review's a3)")
+    func takeoverOneLeave() async throws {
+        let (keeper, _) = makeJoinFlowKeeper()
         #expect(await join(keeper, "p1", client: "a") == .allowed("p1"))
         #expect(await join(keeper, "p1", client: "b") == .allowed("p1"))
         try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("a"))
@@ -328,23 +347,22 @@ struct KeeperJoinFlowTests {
         #expect(await keeper.joinFlowRowCountForCase() == 0)
     }
 
-    /// G1 (plan rev 0.5.19): an attempted join's mark goes with the last live attempt older than
-    /// it, and D55's table held no capacity: two attempted joins of different players racing the
-    /// last slot get exactly one roomIsFull.
-    @Test("Two attempted joins race the last slot: exactly one roomIsFull, and no mark is left (G1)", arguments: paths)
-    func attemptedJoinsRaceTheLastSlot(_ path: KeeperJoinPath) async throws {
-        let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(maxPlayers: 1, heldResolver: true))
+    /// G1 (plan rev 0.5.19): two attempted joins of different players racing the last slot get
+    /// exactly one roomIsFull, and neither attempt's record outlives it.
+    @Test("Two attempted joins race the last slot: exactly one roomIsFull, and no attempt is left (G1)")
+    func attemptedJoinsRaceTheLastSlot() async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(maxPlayers: 1, heldResolver: true))
         let gate = JoinFlowGates.gate(landID)
         defer { gate.open() }
-        let first = Task { await join(keeper, "p1", client: "a", attempt: 1) }
-        let second = Task { await join(keeper, "p2", client: "b", attempt: 2) }
+        let first = Task { await join(keeper, "p1", client: "a") }
+        let second = Task { await join(keeper, "p2", client: "b") }
         guard await gate.waitForArrivals(2, within: .seconds(10)) else { Issue.record("both resolvers are held: not reached"); return }
         gate.open()
         let outcomes = [await first.value, await second.value]
         #expect(outcomes.filter { $0 == .roomIsFull }.count == 1, "\(outcomes)")
         #expect(outcomes.filter { if case .allowed = $0 { true } else { false } }.count == 1, "\(outcomes)")
         #expect(await keeper.playerCount() == 1)
-        #expect(await keeper.testPort.joinAttemptMarks().isEmpty, "a mark outlived every attempt")
+        #expect(await keeper.testPort.joinHolds().attempts == 0, "an attempt outlived its join")
         #expect(await keeper.joinFlowRowCountForCase() == 0)
     }
 
@@ -353,9 +371,9 @@ struct KeeperJoinFlowTests {
     /// `cancelActionJob` (`validateDelivery`, `fillActionSlot`'s inline resume, the job task's
     /// cancel) and `scheduleDestroyIfNeeded` (staged only). This case runs the takeover with the
     /// old session's action job in flight, so the cancel path runs inside the link.
-    @Test("A takeover whose old session has an action job in flight cancels it in the intake link without a trap (Review's a2)", arguments: paths)
-    func takeoverCancelsAnActionJobWithoutATrap(_ path: KeeperJoinPath) async throws {
-        let (keeper, landID) = makeJoinFlowKeeper(path)
+    @Test("A takeover whose old session has an action job in flight cancels it in the intake link without a trap (Review's a2)")
+    func takeoverCancelsAnActionJobWithoutATrap() async throws {
+        let (keeper, landID) = makeJoinFlowKeeper()
         let gateName = "\(landID):action"
         let gate = JoinFlowGates.gate(gateName)
         defer { gate.open() }
@@ -378,12 +396,12 @@ struct KeeperJoinFlowTests {
 
     /// Review's c1: a join cancelled while its resolvers run ends with CancellationError, inserts
     /// nobody, and leaves no row.
-    @Test("A join cancelled while its resolvers run: CancellationError, nobody inserted, no row left, on both paths (Review's c1)", arguments: paths)
-    func cancelledJoinLeavesNoRow(_ path: KeeperJoinPath) async throws {
-        let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(heldResolver: true))
+    @Test("A join cancelled while its resolvers run: CancellationError, nobody inserted, no row left (Review's c1)")
+    func cancelledJoinLeavesNoRow() async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(heldResolver: true))
         let gate = JoinFlowGates.gate(landID)
         defer { gate.open() }
-        let call = Task { await join(keeper, "p1", client: "a", attempt: 1) }
+        let call = Task { await join(keeper, "p1", client: "a") }
         guard await gate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the resolver is held: not reached"); return }
         call.cancel()
         gate.open()
@@ -391,16 +409,128 @@ struct KeeperJoinFlowTests {
         #expect(await keeper.playerCount() == 0)
         #expect(await keeper.currentState().log == [])
         #expect(await keeper.joinFlowRowCountForCase() == 0)
-        #expect(await keeper.testPort.joinAttemptMarks().isEmpty, "G1's mark outlived the cancelled attempt")
+        #expect(await keeper.testPort.joinHolds().attempts == 0, "the cancelled attempt outlived it")
+    }
+
+    /// #1109 item 3: an unverified join refused at intake (the identity rule, the opt-in off)
+    /// takes nothing from the verified attempt in flight for the same player: the refusal
+    /// supersedes no instance, and the active attempt joins (the engine's rule: #1182's
+    /// `audit20RefusedClaim`).
+    @Test("An unverified join refused at intake doesn't supersede the verified attempt in flight for its player (#1109 item 3)")
+    func refusedUnverifiedJoinLeavesTheActiveAttempt() async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(heldResolver: true))
+        let gate = JoinFlowGates.gate(landID)
+        defer { gate.open() }
+        let active = Task { await join(keeper, "p1", client: "a") }
+        guard await gate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the active attempt's resolver is held: not reached"); return }
+        #expect(await join(keeper, "p1", client: "b", verified: false) == .other(String(describing: JoinError.alreadyJoined)))
+        gate.open()
+        #expect(await active.value == .allowed("p1"), "the refused join took the active attempt's place")
+        #expect(await keeper.playerCount() == 1)
+        #expect(await keeper.currentState().log == ["join:p1:a"])
+        #expect(await keeper.joinFlowRowCountForCase() == 0)
+        #expect(await keeper.testPort.joinHolds().attempts == 0)
+    }
+
+    /// M3 on #1339: the tick-wait count adds a pending leave only when a join is parked on it. A
+    /// leave whose OnLeave resolver is held, with no join behind it, is no join waiting for a
+    /// tick, so a stepper steps nothing for it.
+    @Test("A pending leave with no join parked behind it isn't counted as a join waiting for a tick (M3)")
+    func pendingLeaveAloneIsNoJoinAwaitingTick() async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(heldLeaveResolver: true, tick: true))
+        let leaveGate = JoinFlowGates.gate("\(landID):leave")
+        defer { leaveGate.open() }
+        #expect(try await keeper.stepTicks { await join(keeper, "p1", client: "a") } == .allowed("p1"))
+        let leave = Task { try? await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("a"), sessionID: SessionID("a")) } // keeper-entry: allow the row holds the keeper's own leave in its OnLeave resolver (M3)
+        guard await leaveGate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the OnLeave resolver is held: not reached"); return }
+        #expect(await keeper.leavesInFlightForTesting()[PlayerID("p1")] != nil, "the leave is in flight")
+        #expect(!(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: .milliseconds(300))), "a leave alone counted as a join waiting for a tick")
+        leaveGate.open()
+        _ = await leave.value
+        await keeper.forceShutdown()
+    }
+
+    /// A stop while a takeover is parked behind the old entry's leave (moved from the core
+    /// differential's row 1976, `stopWhileTheRejoinWaits`, #954 F2): the drain's start answers the parked join
+    /// `landShuttingDown` and frees what it held, the stop returns once the leave's resolver
+    /// ends, and that leave's OnLeave is dropped by the drain.
+    @Test("A stop while a takeover waits for the old entry's leave: the join gets landShuttingDown, holds nothing, and the leave's OnLeave is dropped (#954 F2)", arguments: [false, true])
+    func stopWhileATakeoverWaits(tick: Bool) async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(heldLeaveResolver: true, tick: tick))
+        let leaveGate = JoinFlowGates.gate("\(landID):leave")
+        defer { leaveGate.open() }
+        let first = try await keeper.stepTicks { await join(keeper, "p1", client: "a") }
+        #expect(first == .allowed("p1"))
+        let takeover = Task { await join(keeper, "p1", client: "b") }
+        guard await leaveGate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the old entry's OnLeave resolver is held: not reached"); return }
+        await keeper.waitForLeaveEndWaitersForTesting(PlayerID("p1"), count: 1)
+        #expect(await keeper.leavesInFlightForTesting()[PlayerID("p1")] != nil, "the old entry's leave is in flight")
+        #expect(await keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 1, "the takeover is parked at its gate, on the leave's end")
+
+        let stop = Task { await keeper.forceShutdown() }
+        // Answered at the drain's start, before the leave's resolver ends.
+        guard let answer = await valueWithinHangBound(takeover) else { Issue.record("the parked takeover was never answered"); return }
+        #expect(answer == .other(String(describing: JoinError.landShuttingDown)))
+        let holds = await keeper.testPort.joinHolds()
+        #expect(holds.reservations == 0 && holds.attempts == 0, "the parked join's holds outlived it: \(holds)")
+        #expect(await keeper.testPort.joinHolds().attempts == 0)
+        leaveGate.open()
+        await stop.value
+        #expect(await keeper.currentState().log == ["join:p1:a"], "the leave's OnLeave was dropped by the drain, and the takeover inserted nobody")
+        #expect(await keeper.joinFlowRowCountForCase() == 0)
+    }
+
+    /// #588: CanJoin decides in the turn that applies the join, against the state then. Two
+    /// joins whose CanJoin resolvers both ran before either applied, on a land with one seat
+    /// that CanJoin checks in state and OnJoin takes: one joins, the other is denied.
+    @Test("Two joins racing a seat that CanJoin checks in state and OnJoin takes: one joins, one is denied (#588)", arguments: [false, true])
+    func canJoinReadsTheStateItsJoinAppliesTo(tick: Bool) async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(canJoin: "oneSeat", heldResolver: true, tick: tick))
+        let gate = JoinFlowGates.gate(landID)
+        defer { gate.open() }
+        let outcomes = try await keeper.stepTicks(until: { // keeper-entry: allow the two joins race inside the keeper's own stepper (#588)
+            async let first = join(keeper, "p1", client: "a")
+            async let second = join(keeper, "p2", client: "b")
+            guard await gate.waitForArrivals(2, within: .seconds(10)) else { gate.open(); return [await first, await second] }
+            gate.open()
+            return [await first, await second]
+        }, within: .seconds(30))
+        #expect(outcomes.filter { if case .allowed = $0 { true } else { false } }.count == 1, "\(outcomes)")
+        #expect(outcomes.filter { $0 == .denied("full") }.count == 1, "\(outcomes)")
+        #expect(await keeper.playerCount() == 1)
+        let log = await keeper.currentState().log
+        #expect(log.count == 1, "\(log)")
+        #expect(await keeper.joinFlowRowCountForCase() == 0)
+    }
+
+    /// Review's S4 on #1339: a second login of the player while the first join's input turn
+    /// waits for its commit tick (no entry yet, the first attempt in flight). The newer login
+    /// supersedes the older one: the first is answered `superseded`, the second joins, OnJoin
+    /// runs once (the second's), and no reservation or attempt is left.
+    @Test("A second login while the first join waits for its commit tick supersedes it: one OnJoin, the newer session's")
+    func secondLoginWhileTheFirstWaitsForItsTick() async throws {
+        let (keeper, _) = makeJoinFlowKeeper(JoinFlowLandShape(tick: true))
+        let first = Task { await join(keeper, "p1", client: "a") }
+        #expect(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: .seconds(10)), "the first join never waited for its tick")
+        // The second's intake supersedes the first and answers it, with no tick: awaited
+        // before any tick is stepped, so the second can't become a takeover of a committed join.
+        let second = Task { await join(keeper, "p1", client: "b") }
+        let firstOutcome = await first.value
+        let secondOutcome = try await keeper.stepTicks(until: { await second.value }, within: .seconds(30)) // keeper-entry: allow the row orders a supersede before the keeper's own stepper (S4)
+        #expect([firstOutcome, secondOutcome] == [.other("superseded"), .allowed("p1")])
+        #expect(await keeper.currentState().log == ["join:p1:b"])
+        #expect(await keeper.playerCount() == 1)
+        let holds = await keeper.testPort.joinHolds()
+        #expect(holds.reservations == 0 && holds.attempts == 0, "\(holds)")
     }
 
     /// Review's c1: a drain while a join's resolvers run refuses the join and leaves no row.
-    @Test("A drain while a join's resolvers run: the join is refused, nobody inserted, no row left, on both paths (Review's c1)", arguments: paths)
-    func drainedJoinLeavesNoRow(_ path: KeeperJoinPath) async throws {
-        let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(heldResolver: true))
+    @Test("A drain while a join's resolvers run: the join is refused, nobody inserted, no row left (Review's c1)")
+    func drainedJoinLeavesNoRow() async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(heldResolver: true))
         let gate = JoinFlowGates.gate(landID)
         defer { gate.open() }
-        let call = Task { await join(keeper, "p1", client: "a", attempt: 1) }
+        let call = Task { await join(keeper, "p1", client: "a") }
         guard await gate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the resolver is held: not reached"); return }
         let stop = Task { await keeper.forceShutdown() }
         gate.open()
@@ -415,9 +545,9 @@ struct KeeperJoinFlowTests {
     /// admission re-enters the keeper, so its drain is refused and the land fails. J2, parked, is
     /// answered by the land's failure, not by its `onDrain` (`landShuttingDown`), and neither
     /// player is inserted.
-    @Test("2: a refused host drain answers a second parked join with the land's failure; its onDrain doesn't run (.flow)", arguments: [KeeperJoinPath.flow])
-    func refusedHostDrainSkipsPeerOnDrain(_ path: KeeperJoinPath) async throws {
-        let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(clientHeldResolver: true))
+    @Test("2: a refused host drain answers a second parked join with the land's failure; its onDrain doesn't run")
+    func refusedHostDrainSkipsPeerOnDrain() async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(clientHeldResolver: true))
         let gateB = JoinFlowGates.gate("\(landID):hB")
         defer { gateB.open() }
         let port = JoinFlowReentryTransport()
@@ -450,44 +580,37 @@ struct KeeperJoinFlowTests {
     }
 
     /// Case 3 (plan §7.5, amended on #1278 by Review's ruling): on a tickless land, the
-    /// admission notes a transport failure after it answers. `.flow` refuses the join at the
-    /// mailbox re-read after the admission (#161), so OnJoin doesn't run there, and answers main's
-    /// `landClosed` (#162 (6)). A differential, as #161 chose it: `.drive` runs OnJoin, and with
-    /// `.admittedCompletesInTurn` answers admitted before the land fails.
-    @Test("3: a tickless join whose admission notes a failure: landClosed on .flow; OnJoin and the in-turn success differ from .drive (#161)", arguments: [JoinAdmission.admitted, .admittedCompletesInTurn, .notAdmitted])
+    /// admission notes a transport failure after it answers. The flow refuses the join at the
+    /// mailbox re-read after the admission (#161), so OnJoin doesn't run, and answers main's
+    /// `landClosed` (#162 (6)).
+    @Test("3: a tickless join whose admission notes a failure: landClosed, and OnJoin doesn't run (#161)", arguments: [JoinAdmission.admitted, .admittedCompletesInTurn, .notAdmitted])
     func ticklessJoinReportFailureAfterAdmission(_ admission: JoinAdmission) async throws {
-        var seen: [KeeperJoinPath: String] = [:]
-        for path in Self.paths {
-            let (keeper, _) = makeJoinFlowKeeper(path)
-            let port = JoinFlowReentryTransport()
-            port.admission = admission
-            await keeper.setTransport(port)
-            port.armFailureAfterAdmission(keeper)
-            var outcome: String
-            do {
-                let answer = try await keeper.joinReportingAdmission(
-                    session: PlayerSession(playerID: "p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"),
-                    services: LandServices(), admitThroughTransport: true
-                )
-                outcome = "returned admitted \(answer.admitted)"
-            } catch { outcome = "threw \(error)" }
-            #expect(await keeper.waitForFailureForTesting(), "\(path): the land failed")
-            seen[path] = "\(outcome); OnJoin \(await keeper.currentState().log)"
-            #expect(await keeper.joinFlowRowCountForCase() == 0)
-        }
-        #expect(seen[.flow] == "threw landClosed; OnJoin []", "\(seen)")
-        let main = admission == .admittedCompletesInTurn ? "returned admitted true" : "threw landClosed"
-        #expect(seen[.drive] == "\(main); OnJoin [\"join:p1:c1\"]", "\(seen)")
+        let (keeper, _) = makeJoinFlowKeeper()
+        let port = JoinFlowReentryTransport()
+        port.admission = admission
+        await keeper.setTransport(port)
+        port.armFailureAfterAdmission(keeper)
+        var outcome: String
+        do {
+            let answer = try await keeper.joinReportingAdmission(
+                session: PlayerSession(playerID: "p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"),
+                services: LandServices(), admitThroughTransport: true
+            )
+            outcome = "returned admitted \(answer.admitted)"
+        } catch { outcome = "threw \(error)" }
+        #expect(await keeper.waitForFailureForTesting(), "the land failed")
+        #expect("\(outcome); OnJoin \(await keeper.currentState().log)" == "threw landClosed; OnJoin []")
+        #expect(await keeper.joinFlowRowCountForCase() == 0)
     }
 
     /// Case 4 (plan §7.5): a failure posted right after the batch end's mailbox read (the
     /// `flow-reply` probe runs after `answerFlowHandoffs` reads it, before the send). The join
     /// succeeds, answered once, and the failure is applied at the next boundary: the next join's
     /// step settles on it and fails the land in that step (no transport submit is sent), and that
-    /// join isn't inserted. `.flow` only: `.drive` has no flow reply.
-    @Test("4: a failure posted after the batch end's mailbox read: the join succeeds once; the next step applies the failure (.flow)", arguments: [KeeperJoinPath.flow])
-    func postAfterBatchEndReadAppliesAtNextBoundary(_ path: KeeperJoinPath) async throws {
-        let (keeper, _) = makeJoinFlowKeeper(path)
+    /// join isn't inserted.
+    @Test("4: a failure posted after the batch end's mailbox read: the join succeeds once; the next step applies the failure")
+    func postAfterBatchEndReadAppliesAtNextBoundary() async throws {
+        let (keeper, _) = makeJoinFlowKeeper()
         let replies = NSLock()
         nonisolated(unsafe) var replyCount = 0
         await keeper.setInTurnProbeForTesting { [weak keeper] probe in
@@ -522,11 +645,11 @@ struct KeeperJoinFlowTests {
         #expect(started && drained && rows == 0, "teardown started \(started), drained \(drained), rows \(rows)")
     }
 
-    /// Case 5 (plan §7.5): a re-entering admission on both paths. The join is refused, OnJoin
+    /// Case 5 (plan §7.5): a re-entering admission. The join is refused, OnJoin
     /// doesn't run, and the finalizer sees no OnJoin write.
-    @Test("5: a re-entering admission: OnJoin doesn't run, and the finalizer sees no OnJoin write, on both paths", arguments: paths)
-    func refusedAdmissionFinalizerSeesOnJoinState(_ path: KeeperJoinPath) async throws {
-        let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(recordsFinalize: true))
+    @Test("5: a re-entering admission: OnJoin doesn't run, and the finalizer sees no OnJoin write")
+    func refusedAdmissionFinalizerSeesOnJoinState() async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(recordsFinalize: true))
         let port = JoinFlowReentryTransport()
         await keeper.setTransport(port)
         port.armAdmissionReentry(keeper)
@@ -545,11 +668,10 @@ struct KeeperJoinFlowTests {
     }
 
     /// Review's Q2, closed by #1309 (decision q954ctx): CanJoin's and OnJoin's resolvers see the
-    /// requested player on both paths (the flow runs them once, merged; main runs each in its
-    /// phase), so the earlier differential is gone.
-    @Test("Q2: CanJoin's and OnJoin's resolvers see the requested player, on both paths (#1309)", arguments: paths)
-    func resolversSeeTheRequestedPlayer(_ path: KeeperJoinPath) async throws {
-        let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(canJoinResolver: true, onJoinResolver: true))
+    /// requested player (the flow runs them once, merged).
+    @Test("Q2: CanJoin's and OnJoin's resolvers see the requested player (#1309)")
+    func resolversSeeTheRequestedPlayer() async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(canJoinResolver: true, onJoinResolver: true))
         #expect(await join(keeper, "p1", client: "a") == .allowed("p1"))
         #expect(await keeper.currentState().log == ["join:p1:a"])
         #expect(JoinFlowSeen.take(landID).sorted() == ["canJoinResolver:p1", "onJoinResolver:p1"])
@@ -574,7 +696,7 @@ struct JoinFlowNumberEvent: ServerEventPayload {
 
 /// Case 12 (#954 5b-2b, Review on #1278): a tickless land without OnJoin, recording. A join, then
 /// three actions that each emit: the record's sequences, by kind.
-private func recordedSequencesWithoutOnJoin(_ path: KeeperJoinPath) async throws -> [String] {
+private func recordedSequencesWithoutOnJoin() async throws -> [String] {
     let definition = Land("join-flow-no-onjoin", using: JoinFlowState.self) {
         ServerEvents { Register(JoinFlowNumberEvent.self) }
         Rules {
@@ -586,12 +708,10 @@ private func recordedSequencesWithoutOnJoin(_ path: KeeperJoinPath) async throws
         }
     }
     let landID = "join-flow-no-onjoin:\(UUID().uuidString)"
-    let keeper = KeeperJoinPath.$forNewKeepers.withValue(path) {
-        LandKeeper<JoinFlowState>(
-            definition: definition, initialState: JoinFlowState(),
-            enableLiveStateHashRecording: true, autoStartLoops: false, landID: landID
-        )
-    }
+    let keeper = LandKeeper<JoinFlowState>(
+        definition: definition, initialState: JoinFlowState(),
+        enableLiveStateHashRecording: true, autoStartLoops: false, landID: landID
+    )
     let recorder = try #require(await keeper.getReevaluationRecorder())
     try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
     for n in 1...3 {
@@ -611,12 +731,10 @@ private func recordedSequencesWithoutOnJoin(_ path: KeeperJoinPath) async throws
 }
 
 extension KeeperJoinFlowTests {
-    @Test("Case 12: a land without OnJoin records the same sequences on both paths; the join takes no number")
+    @Test("Case 12: a land without OnJoin records the join without a number")
     func noOnJoinRecordsTheSameSequences() async throws {
-        let drive = try await recordedSequencesWithoutOnJoin(.drive)
-        let flow = try await recordedSequencesWithoutOnJoin(.flow)
-        #expect(drive == ["action:0", "action:2", "action:4", "event:1", "event:3", "event:5"])
-        #expect(flow == drive)
+        let recorded = try await recordedSequencesWithoutOnJoin()
+        #expect(recorded == ["action:0", "action:2", "action:4", "event:1", "event:3", "event:5"])
     }
 }
 
@@ -641,14 +759,12 @@ private func makeNoOnJoinTickDefinition() -> LandDefinition<JoinFlowState> {
     }
 }
 
-/// The case-12 tick land on the `.flow` path, driven through the keeper's harness: a join begun
+/// The case-12 tick land, driven through the keeper's harness: a join begun
 /// there has reached the keeper once the next settle returns, so two begins with a settle
 /// between them arrive in that order.
 private func makeNoOnJoinTickHarness() async throws -> KeeperTestHarness<JoinFlowState> {
-    try await KeeperJoinPath.$forNewKeepers.withValue(.flow) {
-        try await KeeperTestHarness(makeNoOnJoinTickDefinition(), initialState: JoinFlowState(),
-                                    landID: "join-flow-no-onjoin-tick:\(UUID().uuidString)")
-    }
+    try await KeeperTestHarness(makeNoOnJoinTickDefinition(), initialState: JoinFlowState(),
+                                landID: "join-flow-no-onjoin-tick:\(UUID().uuidString)")
 }
 
 extension KeeperJoinFlowTests {
@@ -656,9 +772,7 @@ extension KeeperJoinFlowTests {
     /// join, an action, then p2's join, all appended before one tick. The land's CanJoin reads
     /// the state in the join's input turn and admits p1 only before action 1 and p2 only after
     /// it, so both are admitted only in that order.
-    /// `.flow` only: on `.drive` a join has no pending item (CanJoin and the insert run at the
-    /// `.join` step, before the tick), so it has no place among the tick's items; case 12's parity
-    /// half is `noOnJoinRecordsTheSameSequences`.
+    /// Case 12's tickless half is `noOnJoinRecordsTheSameSequences`.
     @Test("Case 12: two joins without OnJoin, appended around an action in one tick, step in append order")
     func unnumberedJoinsStepInAppendOrder() async throws {
         let land = try await makeNoOnJoinTickHarness()
@@ -696,7 +810,7 @@ extension KeeperJoinFlowTests {
 }
 
 extension LandKeeper {
-    /// The join flow's rows in the keeper's flow reads (Review's c1): 0 on a `.drive` keeper.
+    /// The join flow's rows in the keeper's flow reads (Review's c1): 0 on a keeper with no core.
     func joinFlowRowCountForCase() async -> Int {
         liveTurns?.keeperBehavior.flowReads?.joinRowCount ?? 0
     }
@@ -722,18 +836,16 @@ private func valueWithinHangBound<T: Sendable>(_ task: Task<T, Never>) async -> 
 extension KeeperJoinFlowTests {
     @Test("F-b: the join's land-end answers by place (link and phase), tick and tickless", arguments: [false, true])
     func landEndAnswersByPlace(tick: Bool) async throws {
-        let keeper = KeeperJoinPath.$forNewKeepers.withValue(.flow) {
-            LandKeeper<JoinFlowState>(
-                definition: tick ? makeNoOnJoinTickDefinition() : makeJoinFlowDefinition(JoinFlowLandShape()),
-                initialState: JoinFlowState(), autoStartLoops: false, landID: "join-flow-fb:\(UUID().uuidString)"
-            )
-        }
+        let keeper = LandKeeper<JoinFlowState>(
+            definition: tick ? makeNoOnJoinTickDefinition() : makeJoinFlowDefinition(JoinFlowLandShape()),
+            initialState: JoinFlowState(), autoStartLoops: false, landID: "join-flow-fb:\(UUID().uuidString)"
+        )
         let port = keeper.testPort
         func answer(_ failed: Bool, _ label: String?, _ phase: FlowPlace.Phase) -> String {
             port.joinLandEndAnswer(failed: failed, at: label, phase).map { "\(type(of: $0)).\($0)" } ?? "passed through"
         }
         let shuttingDown = "JoinError.landShuttingDown"
-        // Resolvers in flight (J4; `drainStartClearsWhileOnJoinIsHeld`), either cause.
+        // Resolvers in flight, either cause.
         #expect(answer(true, "resolve", .worker) == shuttingDown)
         #expect(answer(false, "resolve", .worker) == shuttingDown)
         // A takeover wait (W5 #943, J2c's kick), and the other links.
