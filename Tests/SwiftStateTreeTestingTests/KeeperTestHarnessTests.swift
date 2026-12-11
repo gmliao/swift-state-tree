@@ -892,3 +892,46 @@ private final class HarnessCountingTransport: LandKeeperTransport, @unchecked Se
     }
     func waitForWriterDrainForInTurnSync() async {}
 }
+
+// MARK: Replay (#1319 §3.3)
+
+@Suite("KeeperReplay: a record replayed through every tick it holds (#1319)", .timeLimit(.minutes(5)))
+struct KeeperReplayTests {
+    /// A live tick land run under the harness with recording on: p1 joins, two more ticks.
+    private func recordLive() async throws -> (record: any ReevaluationSource, state: RigState, ticks: Int) {
+        let landID = "harness-rig:replay:\(UUID().uuidString)"
+        let land = try await KeeperTestHarness(rigLand(tick: true), initialState: RigState(), landID: landID, recording: true, hangBound: testHangBound)
+        try await land.join("p1", client: "a")
+        try await land.advance(ticks: 2)
+        let keeper = land.keeper
+        let recorder = try #require(await keeper.getReevaluationRecorder())
+        await recorder.setMetadata(ReevaluationRecordMetadata(
+            landID: landID, landType: "harness-rig", createdAt: Date(timeIntervalSince1970: 1_800_000_000), metadata: [:],
+            landDefinitionID: "harness-rig", rngSeed: await keeper.getRngSeed()))
+        await keeper.waitForRecorderSubmissionsForTesting()
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("keeper-replay-\(UUID().uuidString).sstr").path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        try await recorder.save(to: path)
+        let state = await keeper.currentState()
+        let ticks = land.ticksStepped
+        try await land.finish()
+        return (try ReevaluationRecordFile.openSource(filePath: path), state, ticks)
+    }
+
+    @Test("replay(record:) steps every tick the record holds, and the replayed state is the live one")
+    func replayStepsTheRecord() async throws {
+        let live = try await recordLive()
+        let replay = try await KeeperReplay.replay(rigLand(tick: true), initialState: RigState(), record: live.record)
+        #expect(await replay.currentState().loaded == live.state.loaded)
+        #expect(await replay.currentState().loaded == ["p1:a=none"])
+        #expect(try await live.record.getMaxTickId() + 1 >= Int64(live.ticks), "the record holds fewer ticks than the live run stepped")
+    }
+
+    @Test("replay(record:leaving:) leaves the last ticks for the test to step")
+    func replayLeavesTicks() async throws {
+        let live = try await recordLive()
+        let held = try await KeeperReplay.replay(rigLand(tick: true), initialState: RigState(), record: live.record, leaving: 1)
+        let all = try await live.record.getMaxTickId() + 1
+        #expect(await held.debugLastCommittedTickId() == all - 2, "stepped \(all - 1) of \(all) recorded tick(s)")
+    }
+}
