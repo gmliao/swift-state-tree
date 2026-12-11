@@ -1,6 +1,6 @@
 # Flip the keeper's join to the flow, then delete the old join path (#954 5c)
 
-**Status:** rev 0.1 (2026-12-11), open. Parent: `2026-12-05-chain-api.md` (§3.1, §7.5, rev 0.5.20).
+**Status:** rev 0.2 (2026-12-11), open. Rev 0.2 revises §4, §5 and §7 for F2 after F1 (#1314), with the line numbers read at F1's head 97412445, and adds §8 (F2's decisions for Review). Parent: `2026-12-05-chain-api.md` (§3.1, §7.5, rev 0.5.20).
 
 **Decisions this plan builds on:**
 
@@ -63,22 +63,34 @@ F1 is the only behavior change. F2 deletes code that F1 left unused on the defau
 
 ## 4. F2: the deletion
 
-Deleted, with what each protected and why nothing needs it:
+Rev 0.2: every site below with its line at F1's head 97412445. F2 re-reads them at its base before it starts. Deleted, with what each protected and why nothing needs it:
 
-- `KeeperJoinPath`, `KeeperEnvKeys.joinPath` and `behavior.joinPath`. The flow is the only path.
-- The live drive:
-  - `joinDrive`, `joinStepped`, `KeeperInput.joinStepped`, `.joinAfterKick` and the core's `.join` case's drive branch;
-  - `KeeperResolverRunKind.onJoin` and its `harnessRun` use.
-- The reevaluation join (#828): `LandKeeper.joinReportingAdmission`'s non-core loop. A reevaluation keeper refuses a join at the facade with a typed error. It doesn't trap: a test or a misrouted call gets an answer.
-- The J-stage functions, their request enum, and the state only they write:
-  - `latestJoinArrivals`, `joinArrivals`, `endJoinArrival` and `refusesSecondUnverifiedAttempt`. The flow's identity rule is `refusesUnverifiedFlowJoin` on `joinAttempts`;
-  - `KeeperPlayerEntry.onJoinPending`, which paired an OnJoin input with a leave between the insert and the OnJoin append. The flow runs OnJoin in the commit's step, so no window is left;
-  - every `ForTesting` reader of those fields.
-- Tests:
-  - the D rows;
-  - the `.drive` arguments and branches;
-  - `CanJoinContextTests`' `reevaluating: true` argument;
-  - `ShutdownTurnTests:658` ("A re-evaluation keeper's leave sets no leave marker, so no join parks on it"). Premise: the case pins that a join on a reevaluation keeper never parks on a leave marker. With no join on a reevaluation keeper, nothing reads a leave marker there, so the property has no reader; it goes. Its twin "Every live keeper initializer assigns the turn core" stays.
+- **The switch**: `KeeperEnvKeys.joinPath`, `KeeperJoinPath`, `forNewKeepers`, `current` and `fromEnvironment` (KeeperJoinFlow.swift:14–31); `KeeperModel.joinPath` (KeeperModel.swift:351) and its assignment (LandKeeper.swift:1057). Every `behavior.joinPath` branch keeps its `.flow` arm. The flow is the only path.
+- **The live drive**:
+  - `joinDrive` (KeeperMachine.swift:2957), `joinStepped` (:3210), `KeeperInput.joinStepped` (:247), `KeeperJoinStage` with `.canJoinResolvers` (:488) and `.joinAfterKick` (:505), and the core's `.join` case's drive branch;
+  - `LiveLandTurns.perform`'s two `.joinStepped` runs (LiveLandTurns.swift:557, :559) and `KeeperResolverRunKind.onJoin` (:178). `.canJoin` stays: since F1 it is the hold of the join flow's merged resolver run (seam (a), :550).
+- **The reevaluation join (#828)**: `LandKeeper.joinReportingAdmission`'s non-core loop (the `while true` at LandKeeper.swift:1620). A reevaluation keeper refuses a join at the facade with a typed error. It doesn't trap: a test or a misrouted call gets an answer.
+- **The J-stage functions, their request enum, and the state only they write**:
+  - `joinDecide` (LandKeeper.swift:7938), `joinBegin` (:8072), `joinKickCheck` (:5378), `joinAfterKick` (:5423), `joinInsert` (:5469) and `joinAfterAdmission` (:5572);
+  - `latestJoinArrivals` and `joinArrivals` (KeeperModel.swift:48–49), `endJoinArrival` (LandKeeper.swift:4792), `refusesSecondUnverifiedAttempt` (:8043) and its caller's clause (:8035). The flow's identity rule is `refusesUnverifiedFlowJoin` (KeeperJoinFlow.swift:567) on `joinAttempts`;
+  - `KeeperPlayerEntry.onJoinPending` (KeeperModel.swift:532) and its readers (LandKeeper.swift:5246, :5486). It paired an OnJoin input with a leave between the insert and the OnJoin append. The flow runs OnJoin in the commit's step, so no window is left;
+  - every `ForTesting` reader of those fields (`latestJoinArrivalsForTesting`, LandKeeper.swift:1923, and the rest a grep at F2's base finds).
+- **Test support**: `KeeperTestPort.joinWaitsForTick` (KeeperTestPort.swift:36; §8 item 1). `isJoinTick` (Tests/SwiftStateTreeTestSupport/JoinTickStepper.swift:86) loses its path clause and reads `ctx.tickId == 0`.
+- **Tests**. The inventory at 8d410acc found 129 references to `KeeperJoinPath`, `joinWaitsForTick`, `isJoinTick` and `KEEPER_JOIN_PATH` in 47 files. F2 handles them in groups:
+  - 16 rows gated to the drive path: deleted. Each one's flow coverage is named in #1314's description;
+  - the four rows pinned to `.drive` with `forNewKeepers`: below;
+  - path arguments: `KeeperJoinFlowTests.paths` (:279) becomes `.flow` only, so its 13 tests run once; `KeeperTurnSkeletonTests:789` keeps `(.flow, 1)`; `KeeperJoinFlowTests:459`'s cross-path table becomes a flow expectation;
+  - 5 rows gated to the flow: the gate goes;
+  - 32 `joinWaitsForTick` branches and 16 expectations on `KeeperJoinPath.current`: the flow's arm or value stays, the drive's goes;
+  - `CanJoinContextTests`' `reevaluating: true` argument (CanJoinContextTests.swift:53–80);
+  - `ShutdownTurnTests:659` ("A re-evaluation keeper's leave sets no leave marker, so no join parks on it"). Premise: the case pins that a join on a reevaluation keeper never parks on a leave marker. With no join on a reevaluation keeper, nothing reads a leave marker there, so the property has no reader; it goes. Its twin "Every live keeper initializer assigns the turn core" stays.
+
+**The four rows pinned to `.drive`** (F1 left them pinned; §3.4 listed the first as an R row):
+
+- **`KeeperFlowFrameTests:247` (10 tests): R.** The park link waits on a leave's end with no leave in flight, which the flow's end-of-step release frees at once. The rewrite gives the park a key the test releases (a held leave's end, or a test-only key), so the 10 cases assert what they assert today, on the flow.
+- **`KeeperTurnSkeletonTests:746`: D.** Premise: the case pins a re-entry at the drive's stale-join refusal port call. The flow makes no such port call (G1's check is in the turn). Its twin, a re-entry at the flow join's first port call (:789), stays.
+- **`AfterFinalizeRaceTests:137`: R, or D if no segment exists.** The property (#893): an AfterFinalize emit made while the actor is held in another segment is dropped and counted, not appended. The drive's held segment is CanJoin's handler after the shutdown began. On the flow the drain ends a join parked in its resolver (`landShuttingDown`), and CanJoin never runs. F2 first rewrites it with another segment that runs a land handler after a shutdown began (an action handler, or a leave's OnLeave, held at its handler). If no such segment exists, the case goes with this premise line: "no keeper segment runs a land handler after the shutdown began, so an AfterFinalize emit can't land inside one".
+- **`PortlessInitializeRecordTests:142`: R.** The format check compares with a base recorded on the drive path, where a join takes no tick. F2 records the base again on the flow, in a commit of its own with the classifier's output in the description, and drops the pin.
 
 ## 5. F2: the flow's stale checks that #1309 left without an input
 
@@ -93,6 +105,8 @@ The reachability argument: since #1309, every attempt's player is its requested 
 Kept: G1's entry check (`entry.routerAttempt > routerAttempt` from another session). The router can deliver an older attempt after a newer one committed, and that older intake then takes over the newer entry. That is main's `staleJoinAttempt` refusal, which the adapter makes first (`admitJoin`). F2 keeps the keeper's check unless the router fixture shows that the adapter's refusal always comes first. If it does, the keeper's check goes with its premise line.
 
 If any of the three is still reachable, the case that reaches it is the evidence, and the check stays.
+
+Rev 0.2, the evidence F1 adds: F1 puts a debug tripwire (`joinStaleTripwire`, KeeperJoinFlow.swift:133) on the three checks (:117, :123, :649, :654); it traps in a debug build. The full `swift test` at 8d410acc on the macOS test host, with the flow as the default, passed with no trap (4419 tests started, 4419 finished, 0 failures), and CI's E2E ran on the flow. That sweep stands beside the argument above. F2 deletes the checks and their tripwires.
 
 ## 6. F3: `KeeperMembership` (rule from F1 on)
 
@@ -113,17 +127,28 @@ Other groups seen in the model (a later list, not this plan): sync binding and f
 ## 7. Tests
 
 - F1: the full `swift test` on mini-1 at F1's head, with `.flow` as the default. The touched suites on the dev Mac. A run of the suites with `KEEPER_JOIN_PATH=drive`, to show that the old path still passes while it exists.
+  - Rev 0.2, what F1 found: the drive run at 8d410acc failed with 94 issue lines, all flow-shaped (goldens recorded on the flow, tick counts and logs that count a join's own tick, and three fixtures F1 rewrote for the flow). Review accepted them ungated: CI runs the flow, and F2 deletes the drive path. So the drive path is not green after F1, and F2 doesn't need it to be.
 - F1, seam (a): a harness-built `.flow` land parks a join in its resolvers on `.canJoin`, releases it, and the join completes with one OnJoin. Red first with the wrap removed.
-- F2: the same suites with the switch gone. The R0 rows run once each, not twice.
+- F2: the full `swift test` with the switch gone, and a grep showing no reference to `KeeperJoinPath`, `KEEPER_JOIN_PATH` or a `.drive` join path is left. The R0 rows run once each, not twice (`KeeperJoinFlowTests`' path-argument cases halve).
+- F2, `AfterFinalizeRaceTests`' rewrite (if R): red first with the dropped-emit count removed. It is F2's one mutant; the rest is light track.
+
+## 8. F2's decisions (rev 0.2), each with a recommendation
+
+1. **`joinWaitsForTick`.** With the switch gone it equals `isTickLand`. Recommendation: delete it and switch its callers to `isTickLand`. The reason a caller branches ("a join on a tick land waits for the tick") goes into `isTickLand`'s doc once, not into a second name for the same value.
+2. **The D lines.** `KeeperTurnSkeletonTests:746` is D with the premise line in §4. `AfterFinalizeRaceTests:137` is D only if the rewrite finds no segment. Recommendation: try the rewrite first.
+3. **Goldens and old records.** The differential goldens are the flow's since F1, so nothing records again there. The `.pre-flip.reeval.sstr` sync-output pairs stay: they test the replay of a record made before the flip, not the drive path. Recommendation: keep them, and say so in F2's description. Only `PortlessInitializeRecordTests`' base records again.
+4. **Track.** Light, as planned (Review and CI), with the one mutant in §7.
 
 ## Pull requests
 
 Each one opens after its base merges.
 
-1. **F1 (full track):** seam (a), the `.flow` default, the `.flow`-red fixes and the R rewrites (§3). The plan rides on it unless it lands first on its own.
-2. **F2 (light track):** the deletions of §4 and §5. It closes #828.
+1. **F1 (full track):** seam (a), the `.flow` default, the `.flow`-red fixes and the R rewrites (§3). The plan rides on it unless it lands first on its own. Shipped as #1314.
+2. **F2 (light track):** the deletions of §4 and §5, the four pinned rows' rewrites or deletions, and `PortlessInitializeRecordTests`' base recorded again (its own commit). It closes #828. Rev 0.2 rides on it unless it lands first on its own.
 3. **F3 (light track):** the `KeeperMembership` move (§6).
 
 ## Probes
 
 Probes: none — the load-bearing claims are call sites and data flow read at 12b115e6 and quoted with their lines in §1 and §3. §5's reachability is an argument from the intake's supersede scope that Review checks in F2, and it names the case that would disprove it.
+
+Probes: none — rev 0.2 maps call sites and test references read at 97412445 and quotes their lines; §5's added evidence is F1's full flow run (quoted in #1314), and the one open behavior question, whether a flow segment runs a land handler after a shutdown began, decides between the two outcomes §4 already writes for `AfterFinalizeRaceTests`.
