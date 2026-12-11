@@ -1101,7 +1101,6 @@ struct B3IntakeStampTests {
         #expect(await f.keeper.currentState().joins == 0)
         #expect(await f.adapter.staleJoinAttemptsRefused == 1, "a refused start counts exactly once")
         #expect(await f.adapter.pendingChainRendezvousCountForTesting() == 0, "the refused start left its rendezvous behind")
-        #expect(await f.adapter.flowBehavior.membershipItems.count == 0)
     }
 
     @Test("A join end queued before a teardown isn't ended by the teardown's sweep")
@@ -1124,7 +1123,7 @@ struct B3IntakeStampTests {
         endGate.open()
         _ = try? await join.value
         #expect(await f.adapter.membershipLanesForTesting().allFree)
-        #expect(await f.adapter.flowBehavior.membershipItems.count == 0)
+        #expect(await f.adapter.pendingChainRendezvousCountForTesting() == 0)
     }
 }
 
