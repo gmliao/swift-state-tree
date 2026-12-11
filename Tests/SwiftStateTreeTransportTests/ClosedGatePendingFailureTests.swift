@@ -129,6 +129,7 @@ func makeClosedGateTickLand() -> LandDefinition<UntypedPayloadState> {
         Rules {}
         Lifetime {
             Tick(every: .seconds(3600)) { state, ctx in
+                if isJoinTick(ctx) { return }
                 state.round += 1
                 ctx.emitEvent(UntypedPayloadTypedEvent(hp: 9), to: .all)
             }
