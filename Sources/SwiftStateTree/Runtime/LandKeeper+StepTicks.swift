@@ -97,21 +97,26 @@ extension LiveLandTurns {
     /// call wins, the join side's wait has ended before this returns.
     private func firstOf<T: Sendable>(_ call: Task<T, any Error>, within bound: Duration) async -> Bool {
         let once = StepTicksOnce()
-        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            once.set(continuation)
-            let joinSide = Task {
-                await self.waitForWaitCount(.joinsAwaitingTick, atLeast: 1, within: bound)
-                // Cancelled: the call answered, and its watcher answers once this wait ended.
-                if !Task.isCancelled { once.resume(false) }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                once.set(continuation)
+                let joinSide = Task {
+                    await self.waitForWaitCount(.joinsAwaitingTick, atLeast: 1, within: bound)
+                    // Cancelled: the call answered, and its watcher answers once this wait ended.
+                    if !Task.isCancelled { once.resume(false) }
+                }
+                Task {
+                    _ = try? await call.value
+                    // The join side's wait is withdrawn before the answer goes out, so a caller that
+                    // reads the core next finds no wait of the stepper's left.
+                    joinSide.cancel()
+                    await joinSide.value
+                    once.resume(true)
+                }
             }
-            Task {
-                _ = try? await call.value
-                // The join side's wait is withdrawn before the answer goes out, so a caller that
-                // reads the core next finds no wait of the stepper's left.
-                joinSide.cancel()
-                await joinSide.value
-                once.resume(true)
-            }
+        } onCancel: {
+            once.resume(false)
+            call.cancel()
         }
     }
 }
