@@ -154,8 +154,10 @@ enum KeeperWaitCount: Hashable, Sendable {
     case freezeRegistrations
     /// Joins waiting now on `player`'s leave in flight (`waitForLeaveEndWaitersForTesting`).
     case leaveEnd(PlayerID)
-    /// Join input turns waiting now in the pending inputs (`KeeperTestPort.waitForJoinsAwaitingTick`):
-    /// on a tick land a join's resolved input turn waits there for the next tick's apply (#954
+    /// Joins a tick would move on (`KeeperTestPort.waitForJoinsAwaitingTick`): join input turns
+    /// waiting now in the pending inputs, and leave inputs waiting there that a join is parked
+    /// behind (a takeover's kick, a rejoin during the leave; `joinsAwaitingTick(leaveEndWaiters:)`).
+    /// On a tick land a join's resolved input turn waits there for the next tick's apply (#954
     /// 5c). A runner that can't settle the land (it holds another input's resolver) learns that
     /// the join's tick is due.
     case joinsAwaitingTick
@@ -1376,9 +1378,10 @@ extension KeeperModel {
         for kind in kinds {
             let work = requestedSyncWork, inFlight = debugInFlightWork, drainScheduled = inputDrainScheduled
             let arrivals = withTestHooks(behavior) { ($0.initializationArrivals, $0.freezeArrivals) }
-            let initialization = (arrivals.0, didInitialize), freezes = arrivals.1, joinsAwaitingTick = pendingJoinInputTurns
+            let initialization = (arrivals.0, didInitialize), freezes = arrivals.1
             if kind == .waitCount, leaveEndWaiters == nil { leaveEndWaiters = leaveEndWaiterCounts(&turn) }
             let counts = leaveEndWaiters ?? [:]
+            let joinsAwaitingTick = joinsAwaitingTick(leaveEndWaiters: counts)
             // A flow's requests are tracked (the engine owns them), so the core's untracked count
             // misses them; a join flow's resolvers are such a request (#954 5b-2b).
             let effects = turn.untrackedEffectsInFlight + flows.inFlight.count
@@ -1686,14 +1689,25 @@ extension KeeperModel {
     func waitCountReached(_ kind: KeeperWaitCount, atLeast: Int, arrivals: (initialization: Int, freezes: Int), _ turn: inout Turn<KeeperModel>) -> Bool {
         let leaveEndWaiters = leaveEndWaiterCounts(&turn)
         return Self.waitCountReached(kind, atLeast: atLeast, initialization: (arrivals.initialization, didInitialize),
-                                     freezes: arrivals.freezes, joinsAwaitingTick: pendingJoinInputTurns, leaveEndWaiters: leaveEndWaiters)
+                                     freezes: arrivals.freezes, joinsAwaitingTick: joinsAwaitingTick(leaveEndWaiters: leaveEndWaiters), leaveEndWaiters: leaveEndWaiters)
     }
 
-    /// The join flow's input turns waiting in `pendingItems` (`KeeperWaitCount.joinsAwaitingTick`).
-    var pendingJoinInputTurns: Int {
+    /// The joins a tick would move on (`KeeperWaitCount.joinsAwaitingTick`): the join flow's input
+    /// turns waiting in `pendingItems`, and each leave input waiting there that a join is parked
+    /// behind (`leaveEndWaiters`: a takeover's kick, a rejoin during the player's leave). A tick
+    /// applies that leave, and the leave's end lets the join go on (#954 F2: without the leave's
+    /// item, `stepTicks` never stepped a takeover whose kicked leave ran OnLeave resolvers).
+    func joinsAwaitingTick(leaveEndWaiters: [PlayerID: Int]) -> Int {
         pendingItems.reduce(0) { count, item in
-            guard case let .flowInputTurn(flowItem) = item else { return count }
-            return flowInputTurnIsJoin(flowItem.engineSequence) ? count + 1 : count
+            switch item {
+            case let .flowInputTurn(flowItem):
+                return flowInputTurnIsJoin(flowItem.engineSequence) ? count + 1 : count
+            case let .lifecycle(lifecycle) where lifecycle.kind == .leave:
+                let parked = lifecycle.playerID.flatMap { leaveEndWaiters[$0] } ?? 0
+                return parked > 0 ? count + 1 : count
+            default:
+                return count
+            }
         }
     }
 

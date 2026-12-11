@@ -1588,11 +1588,8 @@ struct KeeperCoreDifferentialTests {
             // The kicking join waits for the kick's OnLeave to apply (#1097 step 6): it parks
             // behind the leave once that input is appended, and the tick that applies it lets
             // the join go on.
-            let (waits, probe) = probeEvents("join-awaits-leave")
-            await pair.harness.setProbe(probe)
             let joining = Task { await coreJoin(pair, "p1", "c2") }
-            guard await firstWithinHangBound(waits) else { Issue.record("the kicking join never waited for the kick's leave"); return }
-            await pair.harness.setProbe(nil)
+            guard await leaveEndWaitersWithinHangBound(pair, "p1") else { Issue.record("the kicking join never waited for the kick's leave"); return }
             await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
             guard let joined = await valueWithinHangBound(joining) else { Issue.record("the kicking join never returned"); return }
             again = joined
@@ -1614,11 +1611,8 @@ struct KeeperCoreDifferentialTests {
         CoreDiffLeaveGates.arm(pair.landID, coreGate)
         let coreLeft = Task { await coreLeave(pair, "p1", "c1") }
         guard await coreGate.waitUntilEntered("the core's OnLeave resolver") else { return }
-        let (waits, probe) = probeEvents("join-awaits-leave")
-        await pair.harness.setProbe(probe)
         let coreJoined = Task { await coreJoin(pair, "p1", "c2") }
-        guard await firstWithinHangBound(waits) else { Issue.record("the core's rejoin never waited in the barrier"); return }
-        await pair.harness.setProbe(nil)
+        guard await leaveEndWaitersWithinHangBound(pair, "p1") else { Issue.record("the core's rejoin never waited on the leave"); return }
         let held = await pair.harness.differentialRead().model
         #expect(held.leavesInFlight[PlayerID("p1")] != nil && held.players[PlayerID("p1")] == nil, "the leave is in flight, the rejoin not inserted")
 
@@ -2864,6 +2858,15 @@ private func coreFreeze(_ pair: CoreDiffPair, _ generation: UInt64, _ timeout: D
 }
 
 /// A probe's name as an event: yields once each time the probe opens it.
+/// Waits (bounded) until `count` joins park on `player`'s leave in flight: the join flow's
+/// takeover gate files its wait under the leave's key (`.leaveEnd`), which the core's wait count
+/// reads (#954 F2: the drive's `join-awaits-leave` probe went with the drive).
+private func leaveEndWaitersWithinHangBound(_ pair: CoreDiffPair, _ player: String, atLeast count: Int = 1) async -> Bool {
+    let harness = pair.harness
+    let waited = Task { (try? await harness.call(.awaitTest(.waitCount(.leaveEnd(PlayerID(player)), atLeast: count)))) != nil }
+    return await valueWithinHangBound(waited) == true
+}
+
 private func probeEvents(_ name: String) -> (stream: AsyncStream<Void>, probe: @Sendable (String) -> Void) {
     let (stream, continuation) = AsyncStream<Void>.makeStream()
     return (stream, { if $0 == name { continuation.yield() } })
