@@ -1,7 +1,7 @@
 // #546 B3-2a, plan `Notes/plans/2026-12-11-b3-2-join-chains.md` §3: the join's end as a chain on
-// the adapter's core. The end binds the session's membership in the commit's act, after the
-// transport mapped the player (E3), and a disconnect during the transport's await leaves the
-// keeper's entry exactly once (E1, Review 6291879680 S). Tickless lands: a join is answered in
+// the adapter's core. A disconnect during the transport's await leaves the keeper's entry
+// exactly once (E1, Review 6291879680 S). No E3: the reorder moves only `registerClient`, which
+// rewrites the client the connect already bound (`connectClient`), so nothing observes it. Tickless lands: a join is answered in
 // its own input turn on either join path, so the cases don't depend on it.
 
 import Foundation
@@ -67,31 +67,6 @@ private struct JoinEndChainFixture {
 
 @Suite("#546 B3-2a: the join's end binds at its commit, after the transport's mapping", .timeLimit(.minutes(1)))
 struct JoinEndChainTests {
-    /// E3, the plan's one behavior change: the end binds the session's client (`registerClient`,
-    /// what client-addressed sends resolve) in the bind's act, after the transport's mapping.
-    /// Before B3-2 it bound it before the transport's await. The player's session is already
-    /// in the membership from the keeper's in-step admission (`admitJoining`) on both, so the
-    /// window is the client's binding.
-    @Test("E3: at the join's transport step the session's client isn't bound yet; after the end it is")
-    func noMemberBeforeTheBind() async throws {
-        let f = await JoinEndChainFixture()
-        let gate = await f.connectAndHoldTheTransportStep()
-        defer { gate.open() }
-        let join = f.admit()
-        try #require(await gate.waitForArrivals(1), "the join's end never reached its transport step")
-        let during = await f.adapter.registeredClientIDForTesting(f.session)
-        gate.open()
-        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
-        let outcome = try await join.value
-        #expect(during == nil, "the session's client was bound before the end's bind: \(String(describing: during))")
-        #expect(outcome != nil, "the join wasn't admitted")
-        #expect(await f.adapter.membershipSessionIDs(for: f.player) == [f.session])
-        #expect(await f.adapter.registeredClientIDForTesting(f.session) == f.client)
-        #expect(await f.transport.playerSessionsForTesting(f.player) == [f.session])
-        #expect(await f.adapter.connectionGenerations[f.session] == 1)
-        #expect(await f.keeper.currentState().joins == 1)
-    }
-
     /// E1 (Review 6291879680 S): the session disconnects while the join's end awaits the
     /// transport. Whatever ends the session (its ticket, its close mark), the keeper's entry is
     /// left exactly once, and nothing of the session stays bound or mapped.

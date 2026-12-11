@@ -2165,11 +2165,6 @@ package actor TransportAdapter: TransportDelegate {
         membershipCoordinator.sessionIDs(for: playerID)
     }
 
-    /// Tests: the client the adapter's membership has bound for `sessionID` (`registerClient`).
-    func registeredClientIDForTesting(_ sessionID: SessionID) -> ClientID? {
-        membershipCoordinator.clientID(for: sessionID)
-    }
-
     // MARK: - Join Helpers (Shared Logic)
 
     /// Execute a block while marking player as initial syncing.
