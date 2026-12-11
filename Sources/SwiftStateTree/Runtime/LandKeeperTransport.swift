@@ -159,15 +159,9 @@ public protocol LandKeeperTransport: Sendable {
     /// CanJoin's resolvers: a stale join attempt that would supersede a newer session of that
     /// player (#234).
     ///
-    /// Called by the keeper under the same conditions as `admitJoiningSessionInStep`, in the segment
-    /// of the CanJoin decision, before anything acts on the player (the player limit, the kick
-    /// of its old session, the insert). `true` ends the join with nothing changed. An
-    /// implementation that is an actor enters its own isolation with `assumeIsolated`.
-    ///
-    /// The join still suspends after the check (its hold point, the kick's leave). The answer
-    /// stays valid until the join returns because its inputs don't change meanwhile: the
-    /// transport changes them only in work it serializes with this join (the adapter's
-    /// membership queue, which holds for the whole keeper join) or synchronously inside it.
+    /// No library caller since #954 F2: the join flow's intake supersedes an older attempt of the
+    /// player, and the adapter checks its attempt order before the keeper's join. The
+    /// requirement stays until #740 removes it.
     func refusesStaleJoin(playerID: PlayerID, sessionID: SessionID) -> Bool
 
     /// The join inputs (OnJoin) a keeper turn just applied, in order, each with whether its

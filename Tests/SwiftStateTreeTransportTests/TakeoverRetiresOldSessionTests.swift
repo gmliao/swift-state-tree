@@ -1482,11 +1482,6 @@ extension TakeoverRetiresOldSessionTests {
     }
 }
 
-// MARK: - The record of a voided join, and of a join that left before its admission, replays
-
-extension TakeoverRetiresOldSessionTests {
-}
-
 // MARK: - The membership queue's order: a join's end before queued join starts
 
 extension TakeoverRetiresOldSessionTests {

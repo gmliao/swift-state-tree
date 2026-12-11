@@ -89,9 +89,6 @@ final class FoldRecordingTransport: LandKeeperTransport, @unchecked Sendable {
         case joinSyncTickNote
         /// The nth port call made during a turn body, whichever it is (`armNthCallInBody`).
         case nthCallInBody
-        /// `refusesStaleJoin`, a reporting join's stale-join refusal (#700 K1b-5b J2). The old
-        /// drive path's join body is its only caller.
-        case staleRefusal
     }
 
     private let lock = NSLock()
@@ -188,11 +185,6 @@ final class FoldRecordingTransport: LandKeeperTransport, @unchecked Sendable {
         reenter(at: .joinSyncTickNote)
     }
     func noteJoinInputsConsumed(_ results: [JoinInputResult]) { noteCall() }
-    func refusesStaleJoin(playerID: PlayerID, sessionID: SessionID) -> Bool {
-        noteCall()
-        reenter(at: .staleRefusal)
-        return false
-    }
     /// What each sync phase the keeper ran returned.
     var syncResults: [InTurnSyncResult] { lock.withLock { syncPhases } }
 

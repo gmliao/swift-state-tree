@@ -225,9 +225,8 @@ struct RejoinHoldsPlaceTests {
 
     /// On the join flow (#954 5c) the kick is the intake's, and a leave whose OnLeave resolvers
     /// fail still applies (OnLeave dropped, #1326): nothing undoes the join's decision, so the
-    /// rejoin is admitted and keeps p1's place (Review on F1). The drive path failed the rejoin
-    /// and freed the place, until it is deleted.
-    @Test("control: a rejoin whose kick's OnLeave resolver fails: on the join flow it is admitted and keeps the place; on drive it fails and a later newcomer is admitted")
+    /// rejoin is admitted and keeps p1's place (Review on F1).
+    @Test("control: a rejoin whose kick's OnLeave resolver fails is admitted and keeps the place (#1326)")
     func failedKickReleasesTheHold() async throws {
         let logs = ResolverReplayLogRecords()
         let (keeper, box) = try await makeFullKeeper(logger: Logger(label: "rejoin-hold") { _ in ResolverReplayLogHandler(records: logs) })
@@ -239,25 +238,16 @@ struct RejoinHoldsPlaceTests {
         #expect(await box.gate.waitForArrivals(1))
         // Held while the kick runs.
         #expect(try await joinWhileKickHeld(keeper, "p3", client: "p3-a") == .roomIsFull)
-        if keeper.testPort.isTickLand {
-            let stepper = await JoinTickStepper(keeper)
-            box.gate.open()
-            try await stepper.step()
-            guard case let .finished(.success(failed)) = await raceDeadline(TestBounds.hang, { await rejoin.value }) else {
-                Issue.record("the rejoin was never answered"); return
-            }
-            #expect(!failed, "the rejoin failed: on the join flow the kick's leave applied, and the rejoin is admitted")
-            #expect(onLeaveDropped(logs, "p1"), "the kick's OnLeave wasn't dropped: \(logs.all.map(\.message))")
-            #expect(await keeper.playerCount() == 2)
-            #expect(try await joinSteppingTicksOnTickLand(keeper) { try await join(keeper, "p3", client: "p3-b") } == .roomIsFull, "p1's place was given away")
-            #expect(await keeper.playerCount() == 2)
-            return
-        }
+        let stepper = await JoinTickStepper(keeper)
         box.gate.open()
-        #expect(await rejoin.value, "the kick's failure reaches the rejoin")
-        // The rejoin ended without inserting: p1's place is free again, and nobody holds it.
-        #expect(await keeper.playerCount() == 1)
-        #expect(try await joinSteppingTicksOnTickLand(keeper) { try await join(keeper, "p3", client: "p3-a") } == .admitted)
+        try await stepper.step()
+        guard case let .finished(.success(failed)) = await raceDeadline(TestBounds.hang, { await rejoin.value }) else {
+            Issue.record("the rejoin was never answered"); return
+        }
+        #expect(!failed, "the rejoin failed: on the join flow the kick's leave applied, and the rejoin is admitted")
+        #expect(onLeaveDropped(logs, "p1"), "the kick's OnLeave wasn't dropped: \(logs.all.map(\.message))")
+        #expect(await keeper.playerCount() == 2)
+        #expect(try await joinSteppingTicksOnTickLand(keeper) { try await join(keeper, "p3", client: "p3-b") } == .roomIsFull, "p1's place was given away")
         #expect(await keeper.playerCount() == 2)
     }
 
@@ -281,39 +271,27 @@ struct RejoinHoldsPlaceTests {
             return
         }
         #expect(try await joinWhileKickHeld(keeper, "p3", client: "p3-a") == .roomIsFull, "p1's place was given away during the kick")
-        if keeper.testPort.isTickLand {
-            // On the join flow the kick's leave applies though its OnLeave resolvers fail (#1326),
-            // so the kick's failure doesn't fail the first login; the second arrived after it, so
-            // the first is fenced out when its kick returns (#940, as in `newerLoginWaitsForTheKick`)
-            // and the second is admitted. p1 keeps one place throughout.
-            let ended = EndedCount()
-            let firstDone = Task { () -> (superseded: Bool, seen: String) in
-                defer { ended.note() }
-                let error = await first.value
-                if case .superseded? = error as? JoinError { return (true, "superseded") }
-                return (false, error.map { "\($0)" } ?? "admitted")
-            }
-            let secondDone = Task { () throws -> Outcome in
-                defer { ended.note() }
-                return try await second.value
-            }
-            box.gate.open()
-            #expect(await stepTicks(keeper) { ended.value == 2 }, "both logins weren't answered within the ticks")
-            let firstOutcome = await firstDone.value
-            #expect(firstOutcome.superseded, "the first login: \(firstOutcome.seen), not superseded")
-            #expect(try await secondDone.value == .admitted)
-            #expect(onLeaveDropped(logs, "p1"), "the first kick's OnLeave wasn't dropped: \(logs.all.map(\.message))")
-            #expect(await keeper.playerCount() == 2)
-            #expect(try await joinSteppingTicksOnTickLand(keeper) { try await join(keeper, "p3", client: "p3-b") } == .roomIsFull)
-            return
+        // On the join flow the kick's leave applies though its OnLeave resolvers fail (#1326),
+        // so the kick's failure doesn't fail the first login; the second arrived after it, so
+        // the first is fenced out when its kick returns (#940, as in `newerLoginWaitsForTheKick`)
+        // and the second is admitted. p1 keeps one place throughout.
+        let ended = EndedCount()
+        let firstDone = Task { () -> (superseded: Bool, seen: String) in
+            defer { ended.note() }
+            let error = await first.value
+            if case .superseded? = error as? JoinError { return (true, "superseded") }
+            return (false, error.map { "\($0)" } ?? "admitted")
         }
-        let stepper = await JoinTickStepper(keeper)
+        let secondDone = Task { () throws -> Outcome in
+            defer { ended.note() }
+            return try await second.value
+        }
         box.gate.open()
-        // The first fails when the kick returns; the second goes on once the kick's leave applied
-        // and commits at a tick (#1097 step 6, #954 5c).
-        try await stepper.step(untilAnswered: 2)
-        #expect(await first.value != nil, "the first login's join failed")
-        #expect(try await second.value == .admitted)
+        #expect(await stepTicks(keeper) { ended.value == 2 }, "both logins weren't answered within the ticks")
+        let firstOutcome = await firstDone.value
+        #expect(firstOutcome.superseded, "the first login: \(firstOutcome.seen), not superseded")
+        #expect(try await secondDone.value == .admitted)
+        #expect(onLeaveDropped(logs, "p1"), "the first kick's OnLeave wasn't dropped: \(logs.all.map(\.message))")
         #expect(await keeper.playerCount() == 2)
         #expect(try await joinSteppingTicksOnTickLand(keeper) { try await join(keeper, "p3", client: "p3-b") } == .roomIsFull)
     }
@@ -338,10 +316,9 @@ struct RejoinHoldsPlaceTests {
         let stepper = await JoinTickStepper(keeper)
         box.gate.open()
         // A is answered when its kick returns; B after the kick's leave applied (#1097 step 6).
-        // On the join flow (#954 5c) one of the two joins already counts as finished before the
-        // gate opens (arrived 5, finished 4 here), so the stepper's baseline holds it: one join is
+        // One of the two joins already counts as finished before the gate opens (arrived 5, finished 4 here), so the stepper's baseline holds it: one join is
         // left to answer. The outcomes below still pin both.
-        try await stepper.step(untilAnswered: keeper.testPort.isTickLand ? 1 : 2)
+        try await stepper.step(untilAnswered: 1)
         // B arrived after A, so A is fenced out when its kick returns, and B joins (#940).
         do {
             let outcome = try await older.value
@@ -399,8 +376,8 @@ struct RejoinHoldsPlaceTests {
         #expect(await keeper.leavesInFlightForTesting().keys.map(\.rawValue) == ["p1"])
         let stepper = await JoinTickStepper(keeper)
         let rejoin = Task { try await join(keeper, "p1", client: "p1-b") }
-        // The leave's tick; on the join flow (#954 5c) the rejoin then commits at the next one.
-        let ticks = keeper.testPort.isTickLand ? 2 : 1
+        // The leave's tick, then the rejoin's own (#954 5c).
+        let ticks = 2
         #expect(try await stepper.step(begun: 1) == ticks, "the rejoin was answered without the leave's tick, or needed more than \(ticks)")
         #expect(try await rejoin.value == .admitted)
         #expect(await keeper.leavesInFlightForTesting().isEmpty)

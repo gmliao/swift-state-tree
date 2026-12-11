@@ -245,8 +245,8 @@ private struct IntakeFenceFixture {
     /// The keeper's join alone, under the fixture's IDs unless told otherwise: a change the
     /// adapter doesn't see. On the tick land it steps the ticks the join flow commits at (and a
     /// rejoin's wait for the leave's apply, #1097 step 6).
-    /// `steppingTicks`: step on either join path (a rejoin on the tick land waits for the leave's
-    /// tick on the drive path too).
+    /// `steppingTicks`: step the ticks even off the tick land's plain join (a rejoin waits for
+    /// the leave's tick).
     func keeperJoin(_ player: PlayerID? = nil, _ client: ClientID? = nil, steppingTicks: Bool = false) async throws {
         let player = player ?? self.player, client = client ?? self.client
         let keeper = keeper, session = session
@@ -447,8 +447,8 @@ struct IntakeAdmittedMembershipTests {
         arguments: IntakeFenceInput.allCases
     )
     func kickWindowOfSecondSessionJoin(_ input: IntakeFenceInput) async throws {
-        // The core runs the kicked player's OnLeave resolvers as effects (`.joinAfterKick`): the
-        // same window.
+        // The core runs the kicked player's OnLeave resolvers as effects, the join waiting at
+        // the join flow's takeover gate: the same window.
         let f = await IntakeFenceFixture(land: .resolvers)
         try await f.libraryJoin()
         let gate = TestGate()
@@ -683,8 +683,8 @@ struct IntakeAdmittedMembershipTests {
 
     // MARK: Guards
 
-    @Test("T7: a member whose join ran OnJoin resolvers (onJoinPending until its append) sends after the join: applied")
-    func onJoinPendingMemberIsApplied() async throws {
+    @Test("T7: a member whose join ran OnJoin resolvers sends after the join: applied")
+    func onJoinResolverMemberIsApplied() async throws {
         let f = await IntakeFenceFixture(land: .resolvers)
         try await f.libraryJoin()
         try await f.send(.action, amount: 7).value

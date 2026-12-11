@@ -151,8 +151,7 @@ private func erasureGoldenSummary(_ encoding: InTurnEncoding) async throws -> St
 /// The summaries recorded at main (f889bea4), before the erasure (the third join added in
 /// Review's round on #1221, recorded at main as well), then recorded again when the join flow
 /// became the default (#954 5c, F1): each join now commits at a tick of its own, so every later
-/// tick ID moves, and the script has one tick output per join more. The drive path
-/// (`KEEPER_JOIN_PATH=drive`) gives the earlier summaries until F2 removes it. A frame hash is
+/// tick ID moves, and the script has one tick output per join more. A frame hash is
 /// FNV-1a 64 of its bytes; a stream hash is the recorded canonical hash.
 private let erasureGoldens: [InTurnEncoding: String] = [
     .json: """

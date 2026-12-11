@@ -269,9 +269,8 @@ private enum JoinFlowOutcome: Equatable {
     case other(String)
 }
 
-/// `attempt`: the router's attempt number the join carries (G1, plan rev 0.5.19); nil for a
-/// direct join.
-private func join(_ keeper: LandKeeper<JoinFlowState>, _ player: String, client: String, device: String? = nil, attempt: UInt64? = nil, verified: Bool = true) async -> JoinFlowOutcome {
+/// A direct join of `player` from session `client`, through the keeper's admission entry.
+private func join(_ keeper: LandKeeper<JoinFlowState>, _ player: String, client: String, device: String? = nil, verified: Bool = true) async -> JoinFlowOutcome {
     do {
         let outcome = try await keeper.joinReportingAdmission(
             session: PlayerSession(playerID: player, deviceID: device, isVerified: verified),
@@ -280,7 +279,6 @@ private func join(_ keeper: LandKeeper<JoinFlowState>, _ player: String, client:
             services: LandServices(),
             admitThroughTransport: false,
             intake: nil,
-            routerAttempt: attempt,
             attemptEnded: nil,
             inserted: nil
         )
@@ -356,8 +354,8 @@ struct KeeperJoinFlowTests {
         let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(maxPlayers: 1, heldResolver: true))
         let gate = JoinFlowGates.gate(landID)
         defer { gate.open() }
-        let first = Task { await join(keeper, "p1", client: "a", attempt: 1) }
-        let second = Task { await join(keeper, "p2", client: "b", attempt: 2) }
+        let first = Task { await join(keeper, "p1", client: "a") }
+        let second = Task { await join(keeper, "p2", client: "b") }
         guard await gate.waitForArrivals(2, within: .seconds(10)) else { Issue.record("both resolvers are held: not reached"); return }
         gate.open()
         let outcomes = [await first.value, await second.value]
@@ -403,7 +401,7 @@ struct KeeperJoinFlowTests {
         let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(heldResolver: true))
         let gate = JoinFlowGates.gate(landID)
         defer { gate.open() }
-        let call = Task { await join(keeper, "p1", client: "a", attempt: 1) }
+        let call = Task { await join(keeper, "p1", client: "a") }
         guard await gate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the resolver is held: not reached"); return }
         call.cancel()
         gate.open()
@@ -423,9 +421,9 @@ struct KeeperJoinFlowTests {
         let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(heldResolver: true))
         let gate = JoinFlowGates.gate(landID)
         defer { gate.open() }
-        let active = Task { await join(keeper, "p1", client: "a", attempt: 1) }
+        let active = Task { await join(keeper, "p1", client: "a") }
         guard await gate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the active attempt's resolver is held: not reached"); return }
-        #expect(await join(keeper, "p1", client: "b", attempt: 2, verified: false) == .other(String(describing: JoinError.alreadyJoined)))
+        #expect(await join(keeper, "p1", client: "b", verified: false) == .other(String(describing: JoinError.alreadyJoined)))
         gate.open()
         #expect(await active.value == .allowed("p1"), "the refused join took the active attempt's place")
         #expect(await keeper.playerCount() == 1)
@@ -434,11 +432,29 @@ struct KeeperJoinFlowTests {
         #expect(await keeper.testPort.joinHolds().attempts == 0)
     }
 
+    /// M3 on #1339: the tick-wait count adds a pending leave only when a join is parked on it. A
+    /// leave whose OnLeave resolver is held, with no join behind it, is no join waiting for a
+    /// tick, so a stepper steps nothing for it.
+    @Test("A pending leave with no join parked behind it isn't counted as a join waiting for a tick (M3)")
+    func pendingLeaveAloneIsNoJoinAwaitingTick() async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(heldLeaveResolver: true, tick: true))
+        let leaveGate = JoinFlowGates.gate("\(landID):leave")
+        defer { leaveGate.open() }
+        #expect(try await keeper.stepTicks { await join(keeper, "p1", client: "a") } == .allowed("p1"))
+        let leave = Task { try? await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("a"), sessionID: SessionID("a")) }
+        guard await leaveGate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the OnLeave resolver is held: not reached"); return }
+        #expect(await keeper.leavesInFlightForTesting()[PlayerID("p1")] != nil, "the leave is in flight")
+        #expect(!(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: .milliseconds(300))), "a leave alone counted as a join waiting for a tick")
+        leaveGate.open()
+        _ = await leave.value
+        await keeper.forceShutdown()
+    }
+
     /// A stop while a takeover is parked behind the old entry's leave (moved from the core
-    /// differential's W6d row, #954 F2): the drain's start answers the parked join
+    /// differential's row 1976, `stopWhileTheRejoinWaits`, #954 F2): the drain's start answers the parked join
     /// `landShuttingDown` and frees what it held, the stop returns once the leave's resolver
     /// ends, and that leave's OnLeave is dropped by the drain.
-    @Test("A stop while a takeover waits for the old entry's leave: the join gets landShuttingDown, holds nothing, and the leave's OnLeave is dropped (#954 F2, W6d)", arguments: [false, true])
+    @Test("A stop while a takeover waits for the old entry's leave: the join gets landShuttingDown, holds nothing, and the leave's OnLeave is dropped (#954 F2)", arguments: [false, true])
     func stopWhileATakeoverWaits(tick: Bool) async throws {
         let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(heldLeaveResolver: true, tick: tick))
         let leaveGate = JoinFlowGates.gate("\(landID):leave")
@@ -496,11 +512,12 @@ struct KeeperJoinFlowTests {
         let (keeper, _) = makeJoinFlowKeeper(JoinFlowLandShape(tick: true))
         let first = Task { await join(keeper, "p1", client: "a") }
         #expect(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: .seconds(10)), "the first join never waited for its tick")
-        let outcomes = try await keeper.stepTicks(until: {
-            let second = await join(keeper, "p1", client: "b")
-            return [await first.value, second]
-        }, within: .seconds(30))
-        #expect(outcomes == [.other("superseded"), .allowed("p1")])
+        // The second's intake supersedes the first and answers it, with no tick: awaited
+        // before any tick is stepped, so the second can't become a takeover of a committed join.
+        let second = Task { await join(keeper, "p1", client: "b") }
+        let firstOutcome = await first.value
+        let secondOutcome = try await keeper.stepTicks(until: { await second.value }, within: .seconds(30))
+        #expect([firstOutcome, secondOutcome] == [.other("superseded"), .allowed("p1")])
         #expect(await keeper.currentState().log == ["join:p1:b"])
         #expect(await keeper.playerCount() == 1)
         let holds = await keeper.testPort.joinHolds()
@@ -513,7 +530,7 @@ struct KeeperJoinFlowTests {
         let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(heldResolver: true))
         let gate = JoinFlowGates.gate(landID)
         defer { gate.open() }
-        let call = Task { await join(keeper, "p1", client: "a", attempt: 1) }
+        let call = Task { await join(keeper, "p1", client: "a") }
         guard await gate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the resolver is held: not reached"); return }
         let stop = Task { await keeper.forceShutdown() }
         gate.open()
@@ -828,7 +845,7 @@ extension KeeperJoinFlowTests {
             port.joinLandEndAnswer(failed: failed, at: label, phase).map { "\(type(of: $0)).\($0)" } ?? "passed through"
         }
         let shuttingDown = "JoinError.landShuttingDown"
-        // Resolvers in flight (J4; `drainStartClearsWhileOnJoinIsHeld`), either cause.
+        // Resolvers in flight, either cause.
         #expect(answer(true, "resolve", .worker) == shuttingDown)
         #expect(answer(false, "resolve", .worker) == shuttingDown)
         // A takeover wait (W5 #943, J2c's kick), and the other links.

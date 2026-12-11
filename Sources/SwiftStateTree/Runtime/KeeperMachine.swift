@@ -2196,7 +2196,7 @@ extension KeeperModel {
             guard !side.isDraining, let attached = side.attachedTransport else { return }
             let mark = recorderSubmissionCount
             guard let awaiting = joinsAwaitingSync(behavior, &side, &outputs, transport: attached) else {
-                // A refused read ends a tickless land's turn record, as `joinDecide`'s does.
+                // A refused read ends a tickless land's turn record, as a refused join's turn does.
                 enqueueTicklessTurnEnd(behavior, side, since: mark)
                 return
             }
@@ -2226,7 +2226,7 @@ extension KeeperModel {
     /// `callOut`, so a re-entry from one ends the land here.
     mutating func requestJoinSyncTurnBody(_ behavior: KeeperBehavior, _ side: inout KeeperTurnSide, _ outputs: inout TurnOutputs) {
         guard !side.isDraining, side.failure == nil, let transport = side.attachedTransport else { return }
-        // A refused read ends a tickless land's turn record, as `joinDecide`'s refusal does.
+        // A refused read ends a tickless land's turn record, as a refused join's turn does.
         let mark = recorderSubmissionCount
         guard let awaiting = joinsAwaitingSync(behavior, &side, &outputs, transport: transport) else {
             enqueueTicklessTurnEnd(behavior, side, since: mark)
@@ -2259,7 +2259,7 @@ extension KeeperModel {
         var answer = false, folds = false
         if let port, !(port is ReleasedLandTransport) {
             // In the keeper's order: the witness, its check (a trap), then the fold flag. A
-            // refused call ends a tickless land's turn record, as `joinDecide`'s refusal does.
+            // refused call ends a tickless land's turn record, as a refused join's turn does.
             let mark = recorderSubmissionCount
             switch callOut(behavior, &side, &outputs, { _, _ in port.runsSyncPhaseInTurn(of: owner) }) {
             case .refused:

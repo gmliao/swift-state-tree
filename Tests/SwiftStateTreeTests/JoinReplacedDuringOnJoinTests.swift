@@ -8,10 +8,9 @@
 // - the join appends no OnJoin and throws `JoinError.superseded`;
 // - the leave that removed the entry (a newer login's kick, or the session's own leave) appends
 //   no OnLeave.
-// A kick's leave awaits too: a third login meanwhile finds the slot empty and inserts its own
-// entry. Each attempt takes an arrival token at its decision; a kicking join that resumes and
-// finds a later arrival is fenced out: it throws `JoinError.superseded`, and the last login to
-// arrive keeps the player (R8), whichever kick returns first (R11). A login that arrives while
+// A kick's leave awaits too. On the join flow a newer login's intake supersedes every older
+// live attempt of the player: the older one throws `JoinError.superseded`, and the last login
+// to arrive keeps the player (R8), whichever kick returns first (R11). A login that arrives while
 // a leave of its player is in flight (the entry removed, its OnLeave not yet appended) waits for
 // that leave's window to end, so its OnJoin follows the OnLeave (#943, W1-W9). The kick's leave is scoped
 // by the kicked entry's generation, so it never removes a newer entry that carries the kicked
@@ -259,8 +258,7 @@ struct JoinReplacedDuringResolveFlowTests {
         try await land.finish()
     }
 
-    /// The flow's side of KeeperPlayerServices' `newerEntrySurvivesOlderRollback` (drive only):
-    /// the superseded join leaves no services behind, and the last login's services are the
+    /// The superseded join leaves no services behind, and the last login's services are the
     /// entry's own, of the same generation as its player entry.
     @Test("F3: after the supersede, the player's services are the last login's entry's", arguments: [false, true])
     func lastLoginKeepsItsServices(tick: Bool) async throws {

@@ -659,9 +659,8 @@ struct KeeperTestHarnessTests {
     /// The land is shut down while a begun join's old-session save is parked on a hold. The
     /// reply never steps a tick for it. On the join flow (#954 5c, F-b) the land's end answers
     /// the join `landShuttingDown` while the run is still parked, so the reply returns that
-    /// answer instead of waiting on the call's end. On the drive path (until F2) the reply fails
-    /// by name: the land ended with the run parked on the hold.
-    @Test("a reply awaited while the land ends with the call's run parked gets the land's answer on the join flow, fails by name on drive, with no tick stepped")
+    /// answer instead of waiting on the call's end.
+    @Test("a reply awaited while the land ends with the call's run parked gets the land's answer, with no tick stepped")
     func replyWhenTheLandEndsUnderAHold() async throws {
         let (land, _, _) = try await rig(tick: true)
         land.hold(.onLeave)
