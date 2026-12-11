@@ -205,7 +205,10 @@ private struct RowAddressingRun {
         recording: Bool = false,
         logger: Logger? = nil,
         initial: RowAddressingState = RowAddressingState(),
-        coreClock: any TurnClock = SystemTurnClock()
+        // Held (#1369): every run tracks sync lag and its readers rarely ack, so on a wall clock a
+        // slow runner's run passes the ack timeout midway and a reader is closed. Only a row that
+        // moves the clock reaches the lag decisions.
+        coreClock: any TurnClock = HeldTurnClock()
     ) async throws -> RowAddressingRun {
         let script = RowAddressingScript()
         let frames = RowAddressingFrames()
@@ -600,6 +603,13 @@ struct RowAddressingAdapterTests {
         // a value's object in this script); the feature-off frames none.
         #expect(try await runs[1].rowEntryOps() == [6, 7, 8])
         #expect(try await runs[0].rowEntryOps() == [])
+        // No lag decision acted in either run: the held clock never passed a threshold (#1369).
+        for run in runs {
+            #expect(await run.adapter.syncLagUnresponsiveCloses == 0)
+            #expect(await run.adapter.syncLagSlowConsumerCloses == 0)
+            #expect(await run.adapter.syncLagPendingMarks == 0)
+            #expect(await run.adapter.syncLagResyncs == 0)
+        }
         // The slot of the deleted "b" was taken again, with the next generation.
         let slots = try #require(await runs[1].adapter.rowSlotsForTesting("units"))
         #expect(slots.values.contains { $0.generation > 0 }, "a slot was reused")
@@ -766,6 +776,35 @@ struct RowAddressingAdapterTests {
             #expect(await run.adapter.rowSlotsForTesting("units") == nil, "on: \(on): units not seeded")
         }
         #expect(failures.allSatisfy { $0.kind == .syncConversion && $0.field == "units" }, "\(failures)")
+    }
+
+    /// #1369: the cause of the oracle's CI failure, on a clock the test moves. Every run here
+    /// tracks sync lag (`withSyncSequence(true)`) and no reader acks. A reader's unacked firstSync
+    /// is exempt from `resyncAfter`, but not from the ack timeout (10 s): past it, the reader is
+    /// closed as unresponsive and gets no more frames. On a wall clock a slow runner gets there in
+    /// the middle of a run; the suite's runs hold their clock (`RowAddressingRun.make`), so only a
+    /// row that moves it does.
+    @Test("A reader that never acks gets no more frames once the ack timeout passes: why the suite's runs hold their clock", arguments: [false, true])
+    func unackedLagFreezesAReader(rowAddressing: Bool) async throws {
+        let clock = HeldTurnClock()
+        var run = try await RowAddressingRun.make(
+            encoding: .messagepack, rowAddressing: rowAddressing,
+            initial: unitsWith(["a": RowAddressingUnit(hp: 1)]), coreClock: clock
+        )
+        await run.adapter.setSyncLagTimerIntervalForTesting(.seconds(3600))
+        try await run.join("p1")
+        _ = try await run.read("p1")
+        // Within resyncAfter: the reader gets the step.
+        await run.tick { $0.units["a"]?.hp = 2 }
+        #expect(!(try await run.read("p1").patches.isEmpty), "a step within resyncAfter reaches the reader")
+        #expect(try run.view("p1") == (try await run.liveView()))
+        // Past the ack timeout, with no ack: the next step's plan closes the reader.
+        clock.advance(11)
+        await run.tick { $0.units["a"]?.hp = 3 }
+        let late = try await run.read("p1")
+        #expect(late.patches.isEmpty, "a reader closed as unresponsive gets no frames: \(late.patches)")
+        #expect(try run.view("p1") != (try await run.liveView()), "the reader fell behind the live state")
+        #expect(await run.adapter.syncLagUnresponsiveCloses == 1)
     }
 
     @Test("Merged frames: a lagging reader's resync sends the tables as {} plus creates; it ends at the live state with the server's slots, and the other reader is unaffected")
