@@ -1,6 +1,6 @@
 # B3-3: the flip, the initial sync and inbound on the adapter's core (#546)
 
-**Status:** rev 0.1 (2026-12-11), plan only. Rev 0.1 records Review's round on rev 0 (shape GO for B3-3c and B3-3d): Q3 decided (the mailbox read), Q1 with the maintainer (Review recommends retiring the not-in-turn path), and two notes for the pull requests (§2.3, §2.4). Rev 0: Parent: `2026-12-10-b3-membership-on-the-core.md` (rev 4), its B3-3 slice (pull request 5: inbound A15–A17 and the initial sync A20–A23), plus what `2026-12-11-b3-2-join-chains.md` §4 deferred to it: the keeper join as a request before the join's commit, with its compensation (parent §3.0 rows d and f). Read at origin/main `8e34477f`, with #1325 (B3-2c, the deletions) not yet merged. The code waits for #1314 (#954 F1, which moves a tick land's join commit to the next tick and touches the flip and registration timing) and #1325; it is based on main after both. Line numbers below are at `8e34477f` and get re-read then.
+**Status:** rev 0.2 (2026-12-11), plan only. Rev 0.2 records the maintainer's answer to Q1: retire the not-in-turn path. #1333 tracks it (deprecate the builder-less `performJoin` and `syncStateForNewPlayer`, migrate the tests, Examples and benchmarks to the router or the in-turn join in batches, then remove both and the router's not-in-turn branch; after F1, which touches the same Examples). B3-3a and B3-3b are dropped; #1322 closes by removal with #1333. B3-3c and B3-3d stay as Review GO'd them. Rev 0.1 records Review's round on rev 0 (shape GO for B3-3c and B3-3d): Q3 decided (the mailbox read), Q1 with the maintainer (Review recommends retiring the not-in-turn path), and two notes for the pull requests (§2.3, §2.4). Rev 0: Parent: `2026-12-10-b3-membership-on-the-core.md` (rev 4), its B3-3 slice (pull request 5: inbound A15–A17 and the initial sync A20–A23), plus what `2026-12-11-b3-2-join-chains.md` §4 deferred to it: the keeper join as a request before the join's commit, with its compensation (parent §3.0 rows d and f). Read at origin/main `8e34477f`, with #1325 (B3-2c, the deletions) not yet merged. The code waits for #1314 (#954 F1, which moves a tick land's join commit to the next tick and touches the flip and registration timing) and #1325; it is based on main after both. Line numbers below are at `8e34477f` and get re-read then.
 
 **Decisions this plan builds on:**
 
@@ -31,26 +31,11 @@ Frames from a joining session are deferred (`inboundAfterFlip`, TA:569) and drai
 
 ## 2. The design
 
-Four slices, each its own pull request, in this order. Each opens after its base merges (no stacks).
+Two slices, each its own pull request, in this order. Each opens after its base merges (no stacks).
 
-### 2.1 B3-3a: the fallback admission fenced (#1322), red first
+### 2.1 B3-3a, B3-3b: dropped (rev 0.2)
 
-The fallback admission (`needsEntryRead`) stays while the not-in-turn path stays (Q1). Its bind is fenced by the keeper's entry generation for the player, read in the bind's act and not across an await:
-- The keeper exposes a nonisolated read of the player's current entry issue (its D55 per-player table, under the lock that guards it; assumption A1, probe P1).
-- `joinEndBind` compares it with the generation the end admitted under. A mismatch refuses the bind: no membership, the mapping this chain inserted is undone, the stale refusal is answered, and the entry the end admitted under is left by its generation (it was replaced, so the leave is a no-op by generation).
-
-Red first: #1322's probe plan, on an unattached adapter (`TransportAdapterBenchmarkHandle` or an adapter never attached), so every admission takes the fallback: join p1 on s1, hold the end at `registrationGeneration`, take p1 over from s2 to completion, release. Expected: s1 is not bound, p1's entry stays s2's. Red on main and on #1325's head. A second row holds the end after the entry read (`joinEndAdmit`'s act) instead.
-
-### 2.2 B3-3b: the initial sync (A20–A23) fenced by the ticket
-
-For the not-in-turn path, while it stays (Q1):
-- **A20's handover** compares the session's ticket, not the player ID (TA:1944–1958 in the parent's reading; re-read at the base). `withInitialSync` captures the join's `SessionTicket` at its start and every write after an await checks it with `sessionTickets.ifCurrent` in the act's segment.
-- **A21/A22** (`_syncStateForNewPlayer`): `keeper.currentStateLocatedErased()` → guards → `runSyncPhase`, gated by the ticket, the membership re-read, the output gate and `syncPhaseCommits ==` (the commit count captured before the await), all in the segment that sends.
-- **A23**, the `initialSyncingPlayers` mark: its value is the ticket (already `[PlayerID: SessionTicket?]`, TA:518); the mark is removed only by the ticket that set it.
-
-This is still actor code with fences (the interim exception), not a chain: the initial sync is a caller-driven call with no lane of its own. Making it a chain is Q1(b).
-
-Red first: G5's reused-ID row (parent §2.3): the same session ID re-admitted for the same player between the initial sync's state read and its send; the old sync must not send. It needs a reused `SessionID`, which NIO never mints, so the row builds it by hand on the adapter.
+The maintainer retired the not-in-turn path (Q1). Rev 0.1's B3-3a (the fallback admission's bind fenced by a nonisolated keeper read, #1322) and B3-3b (A20–A23, the initial sync, fenced by the session's ticket) fenced a path that #1333 removes: once every join completes in turn, there is no fallback admission (#1322 closes by removal) and no caller-driven initial sync (A20–A23 go with `syncStateForNewPlayer`). Until #1333 lands, #1322's race stays reachable only by an unattached adapter or a keeper with `storedSyncsInTurn == false`, which no production join takes (the comment on #1322 says so). A1 and P1 (the keeper read) are moot.
 
 ### 2.3 B3-3c: the flip's work on the core, the router's task gone
 
@@ -82,8 +67,8 @@ Red first (rev 0.1, Review: the flag is read before every destructive step, so o
 
 ## 3. Questions
 
-- **Q1. The not-in-turn path: fence it (B3-3a, B3-3b), or retire it?** With the maintainer (rev 0.1). Review recommends retiring: no production join takes the path (every `LandManager` keeper is attached; the only other `storedSyncsInTurn == false` is the released stand-in, whose join is refused), so its reach is tests, the two benchmarks and LR:1214–1235; B3-3a and B3-3b are then skipped, and #1322 stays open, labelled as reaching an unattached adapter only. Rev 0 recommended: fence it in B3-3, retire it in its own change after. Retiring means every join completes in turn: `performJoin` without a JoinResponse builder builds the default frame, an adapter that joins must be attached, and `syncStateForNewPlayer` (public) is deprecated, then removed with B3-4's public changes. P2 counts what that touches: 54 `performJoin` calls without `joinResponse:` in 31 files, and 55 `syncStateForNewPlayer` calls in 32 files, Examples' benchmarks included. With the path retired, #1322 closes by removal (no fallback admission) and A20–A23 go; B3-3a and B3-3b would be skipped. That is a test-and-example migration the size of an M batch, with a public deprecation, so it shouldn't ride in a core slice.
-- **Q2 (only if Q1 is "fence"). #1322's fence: a nonisolated keeper read (§2.1), or the adapter's row c marks?** *Recommended: the keeper read.* Row c's marks (`AdapterMachine.entryMarks`) are raised by the keeper's notices, which reach an attached adapter only; #1322's reach is the unattached adapter and the keeper with `storedSyncsInTurn == false`, where no notice comes. The read needs a lock-guarded per-player issue on the keeper (A1).
+- **Q1. The not-in-turn path: fence it (B3-3a, B3-3b), or retire it?** **Decided (rev 0.2): retire it, in #1333; B3-3a and B3-3b are dropped.** Rev 0.1: with the maintainer. Review recommends retiring: no production join takes the path (every `LandManager` keeper is attached; the only other `storedSyncsInTurn == false` is the released stand-in, whose join is refused), so its reach is tests, the two benchmarks and LR:1214–1235; B3-3a and B3-3b are then skipped, and #1322 stays open, labelled as reaching an unattached adapter only. Rev 0 recommended: fence it in B3-3, retire it in its own change after. Retiring means every join completes in turn: `performJoin` without a JoinResponse builder builds the default frame, an adapter that joins must be attached, and `syncStateForNewPlayer` (public) is deprecated, then removed with B3-4's public changes. P2 counts what that touches: 54 `performJoin` calls without `joinResponse:` in 31 files, and 55 `syncStateForNewPlayer` calls in 32 files, Examples' benchmarks included. With the path retired, #1322 closes by removal (no fallback admission) and A20–A23 go; B3-3a and B3-3b would be skipped. That is a test-and-example migration the size of an M batch, with a public deprecation, so it shouldn't ride in a core slice.
+- **Q2 (only if Q1 is "fence"). Moot (rev 0.2). #1322's fence: a nonisolated keeper read (§2.1), or the adapter's row c marks?** *Recommended: the keeper read.* Row c's marks (`AdapterMachine.entryMarks`) are raised by the keeper's notices, which reach an attached adapter only; #1322's reach is the unattached adapter and the keeper with `storedSyncsInTurn == false`, where no notice comes. The read needs a lock-guarded per-player issue on the keeper (A1).
 - **Q3, decided (Review, rev 0.1): the mailbox read.** The router answers from `JoinAttemptEnd` in its own segment. The alternative was the adapter sending the flip's failure frames itself. The adapter has the JoinResponse builder but not the router's request bookkeeping (`requestID`, the refused-session set, the phase). The mailbox keeps those in the router.
 
 ## 4. Out of scope, with owners
@@ -95,19 +80,17 @@ Red first (rev 0.1, Review: the flag is read before every destructive step, so o
 
 ## 5. Assumptions
 
-- **A1.** The keeper's per-player entry issue (D55) can be read nonisolated under a lock, at the cost of one lock per bind. P1 checks where the table lives and what guards it.
+- **A1 (moot, rev 0.2: B3-3a dropped).** The keeper's per-player entry issue (D55) can be read nonisolated under a lock, at the cost of one lock per bind. P1 checks where the table lives and what guards it.
 - **A2.** The shared executor stays for live keepers (`unownedExecutor`). If a keeper and its adapter ever run on different executors, the in-step admission and bind (§2.3) need the parent's mail form (row d).
 
 ## Pull requests
 
-1. **B3-3a** (full track): #1322's fence, red first.
-2. **B3-3b** (full track): A20–A23 fenced by the ticket, red first.
-3. **B3-3c** (full track): bind in the admission step, the inbound chain, `awaitFlip` gone, red first. Sets up #1328.
-4. **B3-3d** (full track): one join chain with `keeperJoin`, `compensate` and the void flag, red first. After F1, and after B3-3c.
+1. **B3-3c** (full track): bind in the admission step, the inbound chain, `awaitFlip` gone, red first. Sets up #1328.
+2. **B3-3d** (full track): one join chain with `keeperJoin`, `compensate` and the void flag, red first. After F1, and after B3-3c.
 
-With Q1 answered "retire", 1 and 2 are replaced by the retirement's migration, and #1322 closes with it.
+B3-3a and B3-3b are dropped (Q1: retire): the retirement is #1333, its own migration after F1, and #1322 closes with it.
 
-#546 stays open. #1322 stays open until B3-3a (or the retirement) merges. #1328 stays open until B3-4.
+#546 stays open. #1322 stays open until #1333's removal merges. #1328 stays open until B3-4.
 
 ## Probes
 
@@ -118,3 +101,5 @@ Probes: none — A1 is an assumption, not yet probed: P1 (where the keeper's per
 The remaining claims are code readings at `8e34477f`, cited by line: the two paths' split at the admission (TA:2652), the in-step admission (LKT:22), the flip's readiness (TA:653) and site (TA:2404), the end chain's links and its `requestJoinSyncTurn` after the act (Flows, `joinEnd`), `awaitFlip` (LR:1570), the router's not-in-turn answer (LR:1214–1235), `storedSyncsInTurn` (KeeperMachine:2122, KeeperTurnSide:332), the inbound drain task (TA:609).
 
 Probes: none — rev 0.1 records Review's decisions and two notes for the pull requests; Review's premise for Q1 (no production join takes the not-in-turn path) is its code reading, not a new run.
+
+Probes: none — rev 0.2 records the maintainer's decision on Q1 and drops B3-3a and B3-3b; no new claim is made (P2's counts at `8e34477f` stay #1333's starting reach).
