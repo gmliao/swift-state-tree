@@ -23,6 +23,26 @@ private struct JoinEndChainConnection: WebSocketConnection {
     func close() async throws {}
 }
 
+/// The transport's delegate in place of the adapter: forwards connects and messages, and keeps
+/// each disconnect for the test to forward, so the transport's own removal of a connection and
+/// the adapter's disconnect run in the order the test picks.
+private actor DeferredDisconnectDelegate: TransportDelegate {
+    let adapter: TransportAdapter
+    private(set) var disconnects: [(SessionID, ClientID)] = []
+    init(_ adapter: TransportAdapter) { self.adapter = adapter }
+    func onConnect(sessionID: SessionID, clientID: ClientID, authInfo: AuthenticatedInfo?) async {
+        await adapter.onConnect(sessionID: sessionID, clientID: clientID, authInfo: authInfo)
+    }
+    func onDisconnect(sessionID: SessionID, clientID: ClientID) async { disconnects.append((sessionID, clientID)) }
+    func onMessage(_ message: Data, from sessionID: SessionID) async { await adapter.onMessage(message, from: sessionID) }
+    /// Forwards the kept disconnects, oldest first, as the transport would have.
+    func forward() async {
+        let kept = disconnects
+        disconnects.removeAll()
+        for (session, client) in kept { await adapter.onDisconnect(sessionID: session, clientID: client) }
+    }
+}
+
 /// An adapter over a real `WebSocketTransport`, on a tickless land that counts its OnJoin and
 /// OnLeave runs and lets a newer join of a player take over its entry.
 private struct JoinEndChainFixture {
@@ -75,23 +95,35 @@ private struct JoinEndChainFixture {
 
 @Suite("#546 B3-2a: the join's end binds at its commit, after the transport's mapping", .timeLimit(.minutes(1)))
 struct JoinEndChainTests {
-    /// E1 (Review 6291879680 S): the session disconnects while the join's end awaits the
-    /// transport. Whatever ends the session (its ticket, its close mark), the keeper's entry is
-    /// left exactly once, and nothing of the session stays bound or mapped.
+    /// E1 (Review 6291879680 S; the order forced, Codex r0 (3) on #1320): the connection goes
+    /// while the join's end awaits the transport. The transport removes it before the end asks
+    /// for the mapping, and the adapter's disconnect comes after the end. The transport refuses
+    /// the mapping; the bind still answers success (as main's registration did: the answer goes
+    /// to a closed connection), and the disconnect then leaves the keeper's entry exactly once,
+    /// with nothing of the session bound or mapped.
     @Test("E1: a disconnect during the join's transport step leaves the keeper's entry once, and nothing stays bound")
     func disconnectDuringTheTransportStep() async throws {
         let f = await JoinEndChainFixture()
         let gate = await f.connectAndHoldTheTransportStep()
         defer { gate.open() }
+        let deferred = DeferredDisconnectDelegate(f.adapter)
+        await f.transport.setDelegate(deferred)
         let join = f.admit()
         try #require(await gate.waitForArrivals(1), "the join's end never reached its transport step")
-        let disconnect = Task { [transport = f.transport, session = f.session] in
-            await transport.handleDisconnection(sessionID: session)
-        }
+        // The transport's removal, before the end's mapping; the adapter's disconnect is kept.
+        await f.transport.handleDisconnection(sessionID: f.session)
+        try #require(await f.transport.connectionGeneration(for: f.session) == nil)
+        try #require(await deferred.disconnects.count == 1)
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
-        try #require(await withinHangBound { await disconnect.value }, "the disconnect never ended")
+        let answer = await join.result
+        #expect((try? answer.get())??.playerID == f.player, "the bind answers success, as main did: \(answer)")
+        #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty, "the transport mapped a removed connection")
+        #expect(await f.adapter.connectionGenerations[f.session] == nil, "no generation for a mapping the transport refused")
+        #expect(await f.keeper.currentState().leaves == 0, "control: the disconnect hasn't reached the adapter")
 
+        let forwarded = Task { await deferred.forward() }
+        try #require(await withinHangBound { await forwarded.value }, "the disconnect never ended")
         let state = await f.keeper.currentState()
         #expect(state.joins == 1)
         #expect(state.leaves == 1, "the entry was left \(state.leaves) times")
@@ -99,6 +131,34 @@ struct JoinEndChainTests {
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
         #expect(await f.adapter.connectionGenerations[f.session] == nil)
         #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty)
+    }
+
+    /// E2 (m3 on #1320): the ID reconnects while the join's end awaits the transport. The end
+    /// asks for the mapping of the connection it accepted (generation 1) only, so the later
+    /// connection, which never joined, gets no player mapping and no generation. Red with the
+    /// end's `mapSession` unfenced (`connectionGeneration: nil`).
+    @Test("E2: a reconnect during the join's transport step: the end maps nothing onto the later connection")
+    func reconnectDuringTheTransportStep() async throws {
+        let f = await JoinEndChainFixture()
+        let gate = await f.connectAndHoldTheTransportStep()
+        defer { gate.open() }
+        let deferred = DeferredDisconnectDelegate(f.adapter)
+        await f.transport.setDelegate(deferred)
+        let join = f.admit()
+        try #require(await gate.waitForArrivals(1), "the join's end never reached its transport step")
+        await f.transport.handleDisconnection(sessionID: f.session)
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        let later = try #require(await f.transport.connectionGeneration(for: f.session))
+        try #require(later != 1, "control: the reconnect is a later connection")
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty, "the end mapped the player onto the later connection")
+        #expect(await f.adapter.connectionGenerations[f.session] != later, "the end bound the later connection's generation")
+
+        let forwarded = Task { await deferred.forward() }
+        try #require(await withinHangBound { await forwarded.value }, "the disconnect never ended")
+        let state = await f.keeper.currentState()
+        #expect(state.leaves == state.joins, "an entry of the join was left \(state.leaves) of \(state.joins) times")
     }
 
     // MARK: B3-2b, the join's start

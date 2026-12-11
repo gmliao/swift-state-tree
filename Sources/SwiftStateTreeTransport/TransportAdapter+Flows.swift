@@ -287,18 +287,17 @@ extension AdapterFlowBehavior {
     /// A membership item (B3-1, plan §3.1.1; the interim's places, Review on #1262):
     /// - `lane` and `membership`, back to back in the begin's step: the item takes, or queues for,
     ///   its session's lane and then the land-wide `.membership` lane, so both places are taken
-    ///   in enqueue order (a ticket lock's). A join start of an ended epoch is refused at the first
-    ///   (G1's intake fence).
+    ///   in enqueue order (a ticket lock's). The join start's chain shares these links; its
+    ///   `.generation` refuses a start of an ended epoch at the first (G1's intake fence).
     /// - `wait`: a gate that opens once the item owns both; each handoff releases the item's own
     ///   key, and the gate re-checks both (a release that leaves one missing re-parks).
     /// - `run`, the commit, then `body`: the worker grants the actor's body its turn and returns
     ///   when it ended, so both lanes stay held across the body.
     static func membershipItem(items: MembershipItems, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
         laneLinks(AdapterMachine.flow(AdapterFlows.membership, call: MembershipItem.self), holds: holds)
-            // The commit hands the body the model's epoch. For a join start (the one kind with a
-            // `.generation`) it is the epoch the start began under: the engine compared it up to
-            // here. Past the commit the engine compares no more, so the body compares it itself
-            // in the segment of its act (`enqueueMembership`). Other kinds carry it unused.
+            // The commit hands the body the model's epoch, which no kind here compares: a join
+            // start, the one fenced kind, runs on its own chain (`joinStart`, B3-2), whose
+            // `.generation` stamps it.
             .validate("run", yields: MembershipGrant.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { model, gated, _ in
                 MembershipGrant(key: gated.value.key, epoch: model.membershipEpoch)
             }
@@ -311,8 +310,7 @@ extension AdapterFlowBehavior {
             .onCancelled { _, _ in .refused(MembershipItemRefused.ended) }
             .onFailure { _, _, error in .failed(error) }
             .acquires(MembershipHolds.session, MembershipHolds.land)
-            // G1's intake fence (#1266): only a join start is fenced; every other kind reads nil.
-            .generation { model, item in item.joinStart ? model.membershipEpoch : nil }
+            // No `.generation`: G1's intake fence (#1266) is the join start's, on its own chain.
             .end()
     }
 
