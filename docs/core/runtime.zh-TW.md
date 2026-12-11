@@ -207,9 +207,11 @@ public func join(session: PlayerSession, ...) async throws -> JoinDecision {
     }
 
     // 2. 如果被拒絕，直接返回
-    guard case .allow(let playerID) = decision else {
+    guard decision == .allow else {
         return decision
     }
+    // 以請求的玩家加入（CanJoin 只允許或拒絕）
+    let playerID = PlayerID(session.playerID)
 
     // 3. 檢查人數上限
     if let maxPlayers = definition.config.maxPlayers {

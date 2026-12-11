@@ -86,7 +86,8 @@ The first form of #1247 refused the reserved `_system` IDs on both wire paths, o
 the request named (the token's, else the requested one). Review found three ways past it, all
 on the identity the join is admitted under rather than the one it asked for:
 
-- a CanJoin handler mapping the client's name to `_system` (`.allow(playerID:)`);
+- a CanJoin handler mapping the client's name to `_system` (`.allow(playerID:)`, removed by
+  #1309);
 - a host's `createGuestSession` returning `_system`;
 - a prebuilt `PlayerSession` passed to `performJoin` / `admitJoin`.
 

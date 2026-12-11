@@ -467,7 +467,8 @@ actor RoomInstance {
         let decision = try await dsl.canJoin(state, session, context)
 
         switch decision {
-        case .allow(let playerID):
+        case .allow:
+            let playerID = session.playerID // 以請求的玩家加入（#1309）
             // 2. 更新權威狀態
             state.addPlayer(playerID)
 
