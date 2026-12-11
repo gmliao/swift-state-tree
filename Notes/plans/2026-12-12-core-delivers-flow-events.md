@@ -68,10 +68,11 @@ Every engine event stays an `M.Input` on the core's queue, as today.
 - A host whose builders map resume or timer to another input (`.end`, `.noop`) maps that input to nil. For those hosts the input never was an engine event.
 
 **3.2 The routing calls.** These are extension members the host calls, not requirements, so no witness rule is involved (rev 1's P1 isn't needed any more).
-- `mutating func flowRoute(_ input: Input, _ frame: inout Frame, _ turn: inout Turn<Self>) -> Bool`:
-  - it runs the event's engine entry with the host's frame;
-  - it returns `false` for a host input.
-- `mutating func flowRoute(_ input: Input, _ turn: inout Turn<Self>) -> Bool`, in `extension FlowHost where Frame == FlowNoFrame`: the frameless form.
+- `mutating func flowRoute(_ input: Input, _ frame: inout Frame, _ turn: inout Turn<Self>) -> FlowEntryResult?`:
+  - it runs the event's engine entry with the host's frame and returns that entry's result;
+  - it returns `nil` for a host input.
+  - A framed host reads the result's handoffs: the keeper's frame closure returns the entry, and its step reads `result.handoffs` (KeeperMachine.swift ~:2513); `FramedFlowMachine` answers its handoffs too (Review on rev 2).
+- `mutating func flowRoute(_ input: Input, _ turn: inout Turn<Self>) -> Bool`, in `extension FlowHost where Frame == FlowNoFrame`: the frameless form. The frameless entries return nothing, so it answers only whether the input was the engine's.
 - `mutating func flowRouteLate(_ input: Input) -> Bool`:
   - it calls `flowLateResult` for a result input and returns `true`;
   - for any other input it returns `false`;
@@ -104,6 +105,7 @@ Every engine event stays an `M.Input` on the core's queue, as today.
 2. **A lint** (light), which forbids, in `Sources/` and `Tests/`:
    - a direct `flowResume(`, `flowTimer(` or `flowResult(` call outside `flowRoute`;
    - a `flowLateResult(` call outside `flowRouteLate`;
+   - a `default:` in a `FlowHost`'s `handle`. The guarantee that no engine case is forgotten is the switch's exhaustiveness, and a `default:` would hide a forgotten case;
    - each with a twin in `TurnRulesLintTests`.
    - Direct calls in engine tests that drive the engine without a host stay, with the lint's allow marker and a reason.
 
@@ -123,3 +125,6 @@ Every engine event stays an `M.Input` on the core's queue, as today.
 - `Notes/plans/probes/2026-12-12-core-delivers-flow-events/P3-adapter-route.md`: rev 2's shape on the adapter, the host with a per-step wrapper. Its three cases call `flowRoute` and its late path calls `flowRouteLate`, inside `checkLanesDrained` / `drainLanes` / `releaseSettledWaits`.
   - Green: all of `SwiftStateTreeTransportTests` (1290 tests; 4 known issues, main's own).
   - Red variant, where `flowEvent(of:)` returns nil: 1062 failures within 600 s. So the suites exercise the route.
+
+Rev 2 fold-in, after GO:
+Probes: none — wording only. The framed `flowRoute` returns the engine entries' existing `FlowEntryResult` (Flow.swift:1491), which P3's patch already discarded with `_ =`; the `default:` lint adds no design claim.
