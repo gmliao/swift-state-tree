@@ -1,0 +1,14 @@
+# commit bb9bbab75177f37249939ae4b5298154265ef411 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# swiftc -swift-version 6 P1-default-witness.swift -o p1 && ./p1
+Together
+  default flowDeliver(1)
+  handle(host("a"))
+Split
+  default flowDeliver(2)
+  handle(host("b"))
+Framed
+  framed flowDeliver(3)
+  handle(host("c"))
+Plain
+  handle(flow(4))
+  handle(host("d"))

@@ -1,0 +1,9 @@
+# commit 8919214efe8536abba11436a4a6ad4c455647722 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# swift build --build-tests (with P3-adapter-route.md's patch)
+Build complete! (171.22秒)
+# swift test --skip-build --filter 'SwiftStateTreeTransportTests'
+━ Test run with 1290 tests in 191 suites passed after 10.749 seconds with 4 known issues.
+# red variant (flowEvent(of:) returns nil): same filter, stopped at 600 s
+1062 ✘ Test lines, first:
+✘ Test "A join after the JoinResponse, before the router records the admission, is refused as already joined (#867)" recorded an issue at HandshakeFrameLimitTests.swift:767:9: Expectation failed: awai
+✘ Test "A join after the JoinResponse, before the router records the admission, is refused as already joined (#867)" recorded an issue at HandshakeFrameLimitTests.swift:771:9: Expectation failed: awai

@@ -1,0 +1,7 @@
+# commit bb9bbab75177f37249939ae4b5298154265ef411 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# swift build --build-tests (with P2-probe-machine-routed.md's patch)
+Build complete! (134.98秒)
+# swift test --skip-build --filter 'FlowBuilderTests|FlowDecidingTripwireTests|FlowGenerationTests|FlowInterleavingTests|FlowEngineRuleTests|FlowSupersedeWalkTests|FlowHarnessTests|FlowTripwireTests|FlowWaitUntilTests|FlowWitnessCapTests'
+✔ Test run with 224 tests in 10 suites passed after 0.303 seconds.
+# swift test --skip-build --filter 'SwiftStateTurnsTests'
+✔ Test run with 648 tests in 49 suites passed after 0.847 seconds.
