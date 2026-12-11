@@ -109,10 +109,17 @@ struct FlowRequestPayloadTests {
         let actor = FlowProbeActor([carryingFlow(fixture, seen)], fixture: fixture)
         // One step files the request and ends the instance: `launch` finds the request closed
         // and cancels the worker before it starts (TurnActor's launch).
+        // The flow has a caller (a nil caller is refused before link 0, `.noCaller`): the step's
+        // own input stands in, and nobody waits for its answer.
         await actor.send(.hostStep { model, turn in
-            _ = model.flowBegin(0, caller: nil, value: 2, &turn)
+            _ = model.flowBegin(0, caller: turn.input, value: 2, &turn)
+            model.log.append("filed \(model.flows.records.values.contains { $0.inFlight != nil })")
             _ = model.flowEnd(where: { _, _ in true }, &turn)
         })
+        // Fails at once, by name, if the step filed nothing.
+        let log = await actor.read { $0.log }
+        #expect(log == ["filed true"], "\(log)")
+        guard log == ["filed true"] else { return }
         guard await fixture.reach("at c2") else { return }
         guard await fixture.reach("freed 2") else { return }
         #expect(seen.all == ["run 2 payload 2 cancelled true"], "\(seen.all)")
