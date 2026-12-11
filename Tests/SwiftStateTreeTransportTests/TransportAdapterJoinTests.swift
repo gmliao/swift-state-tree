@@ -6,6 +6,7 @@ import Foundation
 import Testing
 @testable import SwiftStateTree
 @testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
 
 // MARK: - Test State
 
@@ -80,14 +81,10 @@ func testManualJoinSimulatingRouter() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<JoinTestState>(definition: definition, initialState: JoinTestState())
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "join-test"
-    )
-    await transport.setDelegate(adapter)
+    // The harness's adapter-attached form (#1319): its join is the router's in-turn join (#1333).
+    let harness = try await AdapterTestHarness(definition, initialState: JoinTestState(), landID: "join-test")
+    let adapter = harness.adapter
+    let keeper = harness.keeper
 
     let sessionID = SessionID("sess-1")
     let clientID = ClientID("cli-1")
@@ -97,7 +94,8 @@ func testManualJoinSimulatingRouter() async throws {
     await adapter.onConnect(sessionID: sessionID, clientID: clientID)
 
     // Act: Simulate Router Join
-    try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: sessionID, clientID: clientID, playerID: playerID)
+    let result = try #require(try await harness.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue, connect: false))
+    #expect(result.completedInTurn, "the join took the not-in-turn path (#1333)")
 
     // Assert: Should be joined
     let joined = await adapter.isJoined(sessionID: sessionID)
@@ -108,6 +106,7 @@ func testManualJoinSimulatingRouter() async throws {
     // Assert: Player should be in state (joined)
     let state = await keeper.currentState()
     #expect(state.players[playerID] == "Joined", "Player should be in state after join")
+    try await harness.land.finish()
 }
 
 @Test("Messages from non-joined session are rejected")
@@ -170,14 +169,10 @@ func testMessagesBeforeAndAfterJoin() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<JoinTestState>(definition: definition, initialState: JoinTestState())
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "join-test"
-    )
-    await transport.setDelegate(adapter)
+    // The harness's adapter-attached form (#1319): its join is the router's in-turn join (#1333).
+    let harness = try await AdapterTestHarness(definition, initialState: JoinTestState(), landID: "join-test")
+    let adapter = harness.adapter
+    let keeper = harness.keeper
 
     let sessionID = SessionID("sess-1")
     let clientID = ClientID("cli-1")
@@ -198,7 +193,8 @@ func testMessagesBeforeAndAfterJoin() async throws {
     #expect(state.ticks == 0, "State should not change before join")
 
     // Act: Join (Simulate Router)
-    try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: sessionID, clientID: clientID, playerID: playerID)
+    let result = try #require(try await harness.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue, connect: false))
+    #expect(result.completedInTurn, "the join took the not-in-turn path (#1333)")
 
     // Assert: Should be joined
     let joined = await adapter.isJoined(sessionID: sessionID)
@@ -214,6 +210,7 @@ func testMessagesBeforeAndAfterJoin() async throws {
 
     state = await keeper.currentState()
     #expect(state.ticks == 1, "State should change after join")
+    try await harness.land.finish()
 }
 
 // NOTE: Duplicate login tests are removed as duplicate handling is strictly a Router/Keeper responsibility now,

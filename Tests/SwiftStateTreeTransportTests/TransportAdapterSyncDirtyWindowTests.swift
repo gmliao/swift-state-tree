@@ -19,6 +19,7 @@ import Foundation
 import Testing
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
 
 // MARK: - Test state and action
 
@@ -163,6 +164,8 @@ private struct DirtyWindowClientView: Equatable, CustomStringConvertible {
 // MARK: - Fixture
 
 private struct DirtyWindowFixture {
+    /// The harness's adapter-attached form (#1319): its join is the router's in-turn join (#1333).
+    let harness: AdapterTestHarness<DirtyWindowTestState>
     let keeper: LandKeeper<DirtyWindowTestState>
     let adapter: TransportAdapter
     let transport: DirtyWindowTransport
@@ -172,27 +175,13 @@ private struct DirtyWindowFixture {
 
     static func make(envConfig: TransportEnvConfig) async throws -> DirtyWindowFixture {
         let transport = DirtyWindowTransport()
-        let keeper = LandKeeper<DirtyWindowTestState>(
-            definition: makeDirtyWindowLand(),
-            initialState: DirtyWindowTestState()
-        )
-        let adapter = TransportAdapter(
-            keeper: keeper,
-            transport: transport,
-            landID: "dirty-window-test",
-            transportEnvConfig: envConfig
-        )
-        await transport.setDelegate(adapter)
-        let fixture = DirtyWindowFixture(keeper: keeper, adapter: adapter, transport: transport)
-        await adapter.onConnect(sessionID: fixture.session, clientID: fixture.client)
-        try await simulateRouterJoin(
-            adapter: adapter,
-            keeper: keeper,
-            sessionID: fixture.session,
-            clientID: fixture.client,
-            playerID: fixture.player
-        )
-        // simulateRouterJoin awaits the initial sync, so the player is already syncable here.
+        let harness = try await AdapterTestHarness(
+            makeDirtyWindowLand(), initialState: DirtyWindowTestState(), transport: transport,
+            landID: "dirty-window-test", transportEnvConfig: envConfig)
+        let fixture = DirtyWindowFixture(harness: harness, keeper: harness.keeper, adapter: harness.adapter, transport: transport)
+        let joined = try #require(try await harness.join(fixture.player.rawValue, session: fixture.session.rawValue, client: fixture.client.rawValue))
+        #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+        // The in-turn join sent its firstSync at the flip, so the player is already syncable here.
         return fixture
     }
 
@@ -274,5 +263,6 @@ struct TransportAdapterSyncDirtyWindowTests {
         let client = await f.clientView(from: f.initialView)
         let server = await f.serverView()
         #expect(client == server, "client \(client) must equal server \(server)")
+        try await f.harness.land.finish()
     }
 }

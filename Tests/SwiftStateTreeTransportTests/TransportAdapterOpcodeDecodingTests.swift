@@ -6,6 +6,7 @@ import Foundation
 import Testing
 @testable import SwiftStateTree
 @testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
 
 @Payload
 struct OpcodeDecodingTestAction: ActionPayload {
@@ -50,17 +51,9 @@ struct TransportAdapterOpcodeDecodingTests {
             }
         }
         
-        let transport = WebSocketTransport()
-        let keeper = LandKeeper<OpcodeDecodingTestState>(
-            definition: definition,
-            initialState: OpcodeDecodingTestState()
-        )
-        let adapter = TransportAdapter(
-            keeper: keeper,
-            transport: transport,
-            landID: "opcode-test"
-        )
-        await transport.setDelegate(adapter)
+        // The harness's adapter-attached form (#1319): its join is the router's in-turn join (#1333).
+        let harness = try await AdapterTestHarness(definition, initialState: OpcodeDecodingTestState(), landID: "opcode-test")
+        let adapter = harness.adapter
         
         let sessionID = SessionID("sess-1")
         let clientID = ClientID("cli-1")
@@ -68,7 +61,8 @@ struct TransportAdapterOpcodeDecodingTests {
         
         // Connect and join
         await adapter.onConnect(sessionID: sessionID, clientID: clientID)
-        try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: sessionID, clientID: clientID, playerID: playerID)
+        let joined = try #require(try await harness.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue, connect: false))
+        #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
         
         // Create opcode array format action message
         // [101, requestID, typeIdentifier, payload(object)]
@@ -89,11 +83,13 @@ struct TransportAdapterOpcodeDecodingTests {
         await adapter.onMessage(actionData, from: sessionID)
         
         // Wait a bit for processing
-        try await Task.sleep(nanoseconds: 100_000_000) // 0.1 seconds
+        // The session's inbound drain dispatched the frame; the read settles the keeper.
+        await adapter.waitForInboundDrainForTesting(sessionID)
         
         // Verify action was processed
-        let state = await keeper.currentState()
+        let state = try await harness.land.state
         #expect(state.lastAction == "Hello from opcode array", "Action should be processed from opcode array format")
+        try await harness.land.finish()
     }
     
     @Test("TransportAdapter decodes opcode array format event from client")
@@ -112,17 +108,9 @@ struct TransportAdapterOpcodeDecodingTests {
             }
         }
         
-        let transport = WebSocketTransport()
-        let keeper = LandKeeper<OpcodeDecodingTestState>(
-            definition: definition,
-            initialState: OpcodeDecodingTestState()
-        )
-        let adapter = TransportAdapter(
-            keeper: keeper,
-            transport: transport,
-            landID: "opcode-event-test"
-        )
-        await transport.setDelegate(adapter)
+        // The harness's adapter-attached form (#1319): its join is the router's in-turn join (#1333).
+        let harness = try await AdapterTestHarness(definition, initialState: OpcodeDecodingTestState(), landID: "opcode-event-test")
+        let adapter = harness.adapter
         
         let sessionID = SessionID("sess-1")
         let clientID = ClientID("cli-1")
@@ -130,7 +118,8 @@ struct TransportAdapterOpcodeDecodingTests {
         
         // Connect and join
         await adapter.onConnect(sessionID: sessionID, clientID: clientID)
-        try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: sessionID, clientID: clientID, playerID: playerID)
+        let joined = try #require(try await harness.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue, connect: false))
+        #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
         
         // Create opcode array format event message
         // [103, direction(0=client), type, payload, rawBody?]
@@ -148,11 +137,13 @@ struct TransportAdapterOpcodeDecodingTests {
         await adapter.onMessage(eventData, from: sessionID)
         
         // Wait a bit for processing
-        try await Task.sleep(nanoseconds: 100_000_000) // 0.1 seconds
+        // The session's inbound drain dispatched the frame; the read settles the keeper.
+        await adapter.waitForInboundDrainForTesting(sessionID)
         
         // Verify event was processed
-        let state = await keeper.currentState()
+        let state = try await harness.land.state
         #expect(state.ticks == 1, "Event should be processed from opcode array format")
+        try await harness.land.finish()
     }
     
     @Test("TransportAdapter handles mixed JSON and opcode array formats")
@@ -169,17 +160,9 @@ struct TransportAdapterOpcodeDecodingTests {
             }
         }
         
-        let transport = WebSocketTransport()
-        let keeper = LandKeeper<OpcodeDecodingTestState>(
-            definition: definition,
-            initialState: OpcodeDecodingTestState()
-        )
-        let adapter = TransportAdapter(
-            keeper: keeper,
-            transport: transport,
-            landID: "mixed-format-test"
-        )
-        await transport.setDelegate(adapter)
+        // The harness's adapter-attached form (#1319): its join is the router's in-turn join (#1333).
+        let harness = try await AdapterTestHarness(definition, initialState: OpcodeDecodingTestState(), landID: "mixed-format-test")
+        let adapter = harness.adapter
         
         let sessionID = SessionID("sess-1")
         let clientID = ClientID("cli-1")
@@ -187,7 +170,8 @@ struct TransportAdapterOpcodeDecodingTests {
         
         // Connect and join
         await adapter.onConnect(sessionID: sessionID, clientID: clientID)
-        try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: sessionID, clientID: clientID, playerID: playerID)
+        let joined = try #require(try await harness.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue, connect: false))
+        #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
         
         // Test 1: Send JSON format action
         let jsonActionPayload = OpcodeDecodingTestAction(message: "JSON format")
@@ -201,9 +185,10 @@ struct TransportAdapterOpcodeDecodingTests {
         let jsonData = try JSONEncoder().encode(jsonAction)
         await adapter.onMessage(jsonData, from: sessionID)
         
-        try await Task.sleep(nanoseconds: 50_000_000) // 0.05 seconds
+        // The session's inbound drain dispatched the frame; the read settles the keeper.
+        await adapter.waitForInboundDrainForTesting(sessionID)
         
-        var state = await keeper.currentState()
+        var state = try await harness.land.state
         #expect(state.lastAction == "JSON format", "JSON format action should be processed")
         
         // Test 2: Send opcode array format action
@@ -221,9 +206,11 @@ struct TransportAdapterOpcodeDecodingTests {
         let opcodeData = try JSONSerialization.data(withJSONObject: opcodeArray)
         await adapter.onMessage(opcodeData, from: sessionID)
         
-        try await Task.sleep(nanoseconds: 50_000_000) // 0.05 seconds
+        // The session's inbound drain dispatched the frame; the read settles the keeper.
+        await adapter.waitForInboundDrainForTesting(sessionID)
         
-        state = await keeper.currentState()
+        state = try await harness.land.state
         #expect(state.lastAction == "Opcode array format", "Opcode array format action should be processed")
+        try await harness.land.finish()
     }
 }
