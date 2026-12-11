@@ -709,18 +709,28 @@ final class DiffRun: @unchecked Sendable {
     /// stepped. Which comes first isn't a race: the other can't happen without a step.
     private func stepATickJoinPast(_ hold: DiffHold, gate: TestGate, count: Int) async throws {
         guard keeper.testPort.isTickLand,
-              let name = pendingTickJoins.first(where: { !$0.value.ticked })?.key else { return }
-        let (events, continuation) = AsyncStream<Bool>.makeStream()
-        let due = Task { [keeper] in
-            if await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: diffWaitBound) { continuation.yield(true) }
+              let name = pendingTickJoins.first(where: { !$0.value.ticked })?.key,
+              let player = pendingTickJoins[name]?.player else { return }
+        // A join parked on its player's leave waits for that leave's tick first (#954 F2),
+        // stepped here as `joinWaitsForItsTick` does; then the join's own.
+        var leaveTicks = 0
+        while true {
+            let (events, continuation) = AsyncStream<Bool>.makeStream()
+            let due = Task { [keeper] in
+                if await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: diffWaitBound) { continuation.yield(true) }
+            }
+            let reached = Task { if await gate.waitForArrivals(count) { continuation.yield(false) } }
+            defer { due.cancel(); reached.cancel() }
+            let joinFirst = try await bounded("\(hold), or \(name)'s join waiting for its tick") { () -> Bool in
+                for await event in events { return event }
+                return false
+            }
+            guard joinFirst, gate.arrivalCount < count else { return }
+            guard await keeper.leaveEndWaiterCountForTesting(PlayerID(player)) > 0 else { break }
+            guard leaveTicks < 1 else { throw DiffRunFailure("\(name)'s join still waited after its player's leave's tick") }
+            try await stepTick()
+            leaveTicks += 1
         }
-        let reached = Task { if await gate.waitForArrivals(count) { continuation.yield(false) } }
-        defer { due.cancel(); reached.cancel() }
-        let joinFirst = try await bounded("\(hold), or \(name)'s join waiting for its tick") { () -> Bool in
-            for await event in events { return event }
-            return false
-        }
-        guard joinFirst, gate.arrivalCount < count else { return }
         try await drainWriter(.tick)
         await keeper.stepTickOnce()
         pendingTickJoins[name]?.ticked = true
@@ -756,6 +766,9 @@ final class DiffRun: @unchecked Sendable {
                 return .ended
             }
             switch event {
+            // Since F2 a join parked on its player's leave counts as waiting for a tick (the
+            // leave's tick steps it on): that tick is the leave's, not the join's.
+            case .due where await keeper.leaveEndWaiterCountForTesting(PlayerID(player)) > 0: try await stepTick()
             case .due: return true
             case .ended: return false
             case .leave: try await stepTick()
