@@ -89,7 +89,7 @@ final class FoldRecordingTransport: LandKeeperTransport, @unchecked Sendable {
         case joinSyncTickNote
         /// The nth port call made during a turn body, whichever it is (`armNthCallInBody`).
         case nthCallInBody
-        /// `refusesResolvedJoin`, a reporting join's stale-join refusal (#700 K1b-5b J2).
+        /// `refusesStaleJoin`, a reporting join's stale-join refusal (#700 K1b-5b J2).
         case staleRefusal
     }
 
@@ -187,7 +187,7 @@ final class FoldRecordingTransport: LandKeeperTransport, @unchecked Sendable {
         reenter(at: .joinSyncTickNote)
     }
     func noteJoinInputsConsumed(_ results: [JoinInputResult]) { noteCall() }
-    func refusesResolvedJoin(playerID: PlayerID, sessionID: SessionID) -> Bool {
+    func refusesStaleJoin(playerID: PlayerID, sessionID: SessionID) -> Bool {
         noteCall()
         reenter(at: .staleRefusal)
         return false

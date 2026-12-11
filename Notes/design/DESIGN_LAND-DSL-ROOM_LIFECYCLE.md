@@ -37,7 +37,7 @@
 3. 驗證通過後將 `JoinRequest(session, roomId)` 送至 **LandKeeper**。
 4. **LandKeeper** 選定目標房間實例（Room instance）。
 5. 呼叫 Room DSL 的 `CanJoin(state, session, ctx)`（`async throws`）：
-   - 若允許 → 生成 `JoinDecision.allow(playerID: ...)`
+   - 若允許 → 回傳 `JoinDecision.allow`（玩家以請求的 `session.playerID` 加入；CanJoin 只決定允許或拒絕，不改變玩家，#1309）
    - 若拒絕 → 丟出 `JoinError` 或回傳 deny
 6. 若允許：
    - Land 核心將玩家加入 `RoomState`（權威狀態）。
@@ -138,8 +138,8 @@ Land("BattleRoom") {
             throw JoinError.banned
         }
 
-        // 通過：決定此玩家在房間中的 PlayerID
-        return .allow(playerID: PlayerID(profile.id))
+        // 通過：玩家以請求的 PlayerID 加入（CanJoin 不改變玩家，#1309）
+        return .allow
     }
 
     // 玩家真正加入後（權威狀態已寫入）
@@ -467,7 +467,8 @@ actor RoomInstance {
         let decision = try await dsl.canJoin(state, session, context)
 
         switch decision {
-        case .allow(let playerID):
+        case .allow:
+            let playerID = session.playerID // 以請求的玩家加入（#1309）
             // 2. 更新權威狀態
             state.addPlayer(playerID)
 

@@ -106,7 +106,7 @@ private func retireLand(manualTick: Bool = false, deny: Bool = false, cancelOnJo
             if cancelCanJoin {
                 // CanJoin's resolver fails with a cancellation of its own (not for a session
                 // whose ID starts with "pass").
-                CanJoin(resolvers: CancelOnJoin.self) { _, session, _, _ in .allow(playerID: PlayerID(session.playerID)) }
+                CanJoin(resolvers: CancelOnJoin.self) { _, session, _, _ in .allow }
             }
             if cancelOnJoin {
                 // OnJoin's resolver waits on the session's gate, then fails with a
@@ -1296,7 +1296,7 @@ extension TakeoverRetiresOldSessionTests {
                 Rules {
                     CanJoin { _, session, _ in
                         if session.isVerified { throw RetireJoinRefused() }
-                        return .allow(playerID: PlayerID(session.playerID))
+                        return .allow
                     }
                     OnJoin { state, _ in state.count += 1 }
                 }
@@ -1337,50 +1337,6 @@ extension TakeoverRetiresOldSessionTests {
         await keeper.forceShutdown()
     }
 
-    @Test("A live attempt that names a player keeps the player's slot when the player's member disconnects")
-    func mappedRecordAtDisconnectTail() async throws {
-        let keeper = LandKeeper(
-            definition: Land("slot", using: RouterTestState.self) {
-                Rules {
-                    CanJoin { _, session, _ in
-                        .allow(playerID: PlayerID(session.playerID == "p" && session.isVerified ? "q" : session.playerID))
-                    }
-                    OnJoin(resolvers: RetireLoadResolver.self) { _, _, _ in }
-                    OnLeave { _, _ in }
-                }
-            },
-            initialState: RouterTestState(), autoStartLoops: false
-        )
-        let adapter = TransportAdapter(keeper: keeper, transport: WebSocketTransport(), landID: "slot")
-        await keeper.setTransport(adapter)
-        await keeper.awaitInitialization()
-        let p = PlayerID("p"), q = PlayerID("q"), old = SessionID("slot-incumbent")
-        let other = SessionID("held-r4-mapping-\(UUID())"), client = ClientID("c")
-        let onJoin = RetireHeldLoads.gate(for: other)
-        defer { onJoin.open() }
-        _ = try #require(try await adapter.admitJoin(
-            playerSession: PlayerSession(playerID: p.rawValue, isVerified: false),
-            clientID: client, sessionID: old, authInfo: nil
-        ))
-        let pending = Task { try await adapter.admitJoin(
-            playerSession: PlayerSession(playerID: p.rawValue, isVerified: true),
-            clientID: ClientID("new"), sessionID: other, authInfo: nil
-        ) }
-        try #require(await onJoin.waitForArrivals(1))
-        try #require(await adapter.joinBookkeepingForTesting(other).expectedAdmission)
-        try #require(await keeper.entrySession(for: q)?.sessionID == other)
-        try #require(await adapter.membershipSessionIDs(for: p) == [old])
-        try #require(await adapter.getPlayerSlot(for: p) != nil)
-        // The disconnect doesn't wait behind the held join any more.
-        let disconnect = Task { await adapter.onDisconnect(sessionID: old, clientID: client) }
-        #expect(await withinHangBound { await disconnect.value }, "the member's disconnect waited behind the held join")
-        #expect(await adapter.joinBookkeepingForTesting(other).expectedAdmission, "the other attempt is still live in state 1")
-        #expect(await adapter.membershipSessionIDs(for: p).isEmpty)
-        #expect(await adapter.getPlayerSlot(for: p) != nil, "the live attempt still names p as its requested player")
-        onJoin.open()
-        #expect(try await pending.value?.playerID == q)
-        await keeper.forceShutdown()
-    }
 }
 
 private struct SlowLeaveResolver: ContextResolver {
@@ -1405,59 +1361,6 @@ private actor JoinErrorConnection: WebSocketConnection {
 // MARK: - Review round 0 on #1190
 
 extension TakeoverRetiresOldSessionTests {
-    /// A land whose CanJoin maps a verified "p" to "q", with a tick, so a takeover of "q" waits
-    /// for the kicked entry's leave.
-    private func mappingTickLand() async -> (LandKeeper<RouterTestState>, TransportAdapter) {
-        let keeper = LandKeeper(
-            definition: Land("slot", using: RouterTestState.self) {
-                Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
-                Rules {
-                    CanJoin { _, session, _ in
-                        .allow(playerID: PlayerID(session.playerID == "p" && session.isVerified ? "q" : session.playerID))
-                    }
-                    OnJoin { _, _ in }
-                    OnLeave { _, _ in }
-                }
-            },
-            initialState: RouterTestState(), autoStartLoops: false
-        )
-        let adapter = TransportAdapter(keeper: keeper, transport: WebSocketTransport(), landID: "slot")
-        await keeper.setTransport(adapter)
-        await keeper.awaitInitialization()
-        return (keeper, adapter)
-    }
-
-    /// A join with no router attempt number names its resolved player on its record too: the
-    /// kick keeps that player's slot for the join in flight, and the join's end releases it.
-    @Test("A direct takeover of a mapped player that is voided while parked: the mapped player's slot is kept while the join is in flight, and released at its end")
-    func mappedDirectTakeoverVoidedReleasesTheResolvedSlot() async throws {
-        let (keeper, adapter) = await mappingTickLand()
-        let p = PlayerID("p"), q = PlayerID("q")
-        let old = SessionID("mapped-incumbent"), new = SessionID("mapped-takeover"), newClient = ClientID("new")
-        _ = try await adapter.admitJoin(playerSession: PlayerSession(playerID: "q", isVerified: true),
-                                        clientID: ClientID("old"), sessionID: old, authInfo: nil)
-        await keeper.stepTickOnce()
-        try #require(await adapter.membershipSessionIDs(for: q) == [old])
-        try #require(await adapter.getPlayerSlot(for: q) != nil)
-        await adapter.onConnect(sessionID: new, clientID: newClient)
-        // No attempt number: a direct join.
-        let takeover = Task { try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p", isVerified: true),
-                                                          clientID: newClient, sessionID: new, authInfo: nil) }
-        try #require(await withinHangBound { await keeper.waitForLeaveEndWaitersForTesting(q, count: 1) }, "the takeover never waited for the kick's leave")
-        // The kick retired the old session; the join in flight keeps the slot of the player
-        // CanJoin resolved it to.
-        #expect(await adapter.membershipSessionIDs(for: q).isEmpty)
-        #expect(await adapter.getPlayerSlot(for: q) != nil, "the resolved player's slot went while its takeover was in flight")
-        await adapter.onDisconnect(sessionID: new, clientID: newClient)
-        #expect(await withinHangBound { _ = await takeover.result }, "the voided takeover waited for the tick")
-        #expect(try await takeover.value == nil)
-        await keeper.stepTickOnce()
-        #expect(await keeper.playerCount() == 0)
-        #expect(await adapter.getPlayerSlot(for: q) == nil, "the resolved player's slot outlived the voided takeover")
-        #expect(await adapter.getPlayerSlot(for: p) == nil)
-        #expect(await !adapter.joinBookkeepingForTesting(new).expectedAdmission)
-        await keeper.forceShutdown()
-    }
 
     /// A disconnect between the keeper's admission and the join's end item: the record stops
     /// being live at the disconnect, not at the end item, so an older attempt of the player
@@ -1841,7 +1744,7 @@ extension TakeoverRetiresOldSessionTests {
             definition: Land("retire", using: RouterTestState.self) {
                 Rules {
                     CanJoin(resolvers: RetireLoadResolver.self) { _, session, _, _ in
-                        .allow(playerID: PlayerID(session.playerID))
+                        .allow
                     }
                     OnJoin { state, ctx in state.players[ctx.playerID] = ctx.sessionID.rawValue }
                 }

@@ -337,7 +337,7 @@ final class TurnSkeletonReenteringTransport: LandKeeperSettlePort, @unchecked Se
         if lock.withLock({ reportWaits }) { _ = teardownStarted.wait(timeout: .now() + .milliseconds(500)) }
         lock.withLock { portOrder.append("joinReport") }
     }
-    func refusesResolvedJoin(playerID: PlayerID, sessionID: SessionID) -> Bool {
+    func refusesStaleJoin(playerID: PlayerID, sessionID: SessionID) -> Bool {
         noteCall()
         return false
     }

@@ -48,7 +48,11 @@ func simulateRouterJoin<State: StateNodeProtocol>(
         services: LandServices()
     )
     
-    guard case .allow(let finalPlayerID) = decision else {
+    // The join joins as the player it requested (#1309).
+
+    let finalPlayerID = PlayerID(playerSession.playerID)
+
+    guard decision == .allow else {
         throw NSError(domain: "TestError", code: 1, userInfo: [NSLocalizedDescriptionKey: "Join denied"])
     }
     

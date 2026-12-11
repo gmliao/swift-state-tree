@@ -102,7 +102,7 @@ Handler bodies don't throw; an input that can be refused uses `validate` and `ap
 ```swift
 Rules {
     CanJoin { state, session, ctx in
-        .allow(playerID: PlayerID(session.playerID))
+        .allow
     }
 
     OnJoin { state, ctx in

@@ -207,9 +207,11 @@ public func join(session: PlayerSession, ...) async throws -> JoinDecision {
     }
 
     // 2. If denied, return directly
-    guard case .allow(let playerID) = decision else {
+    guard decision == .allow else {
         return decision
     }
+    // The join joins as the player it requested (CanJoin allows or denies)
+    let playerID = PlayerID(session.playerID)
 
     // 3. Check player limit
     if let maxPlayers = definition.config.maxPlayers {

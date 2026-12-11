@@ -44,7 +44,7 @@ let onceAfterFinalizeLog = OnceLog()
 // Two helpers per node, A before B, with values that tell them apart: the kept one is A's.
 @OnceDSL func accessControlA() -> OnceRules { AccessControl { MaxPlayers(4) } }
 @OnceDSL func accessControlB() -> OnceRules { AccessControl { MaxPlayers(8) } }
-@OnceDSL func canJoinA() -> OnceRules { CanJoin { _, session, _ in .allow(playerID: PlayerID(session.playerID)) } }
+@OnceDSL func canJoinA() -> OnceRules { CanJoin { _, session, _ in .allow } }
 @OnceDSL func canJoinB() -> OnceRules { CanJoin { _, _, _ in .deny(reason: "B") } }
 @OnceDSL func onJoinA() -> OnceRules { OnJoin { state, _ in state.count += 1 } }
 @OnceDSL func onJoinB() -> OnceRules { OnJoin { state, _ in state.count += 2 } }

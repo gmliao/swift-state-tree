@@ -590,7 +590,7 @@ private func reuseRouter(authenticating: Bool) async throws -> (WebSocketTranspo
                 Rules {
                     CanJoin { _, session, ctx in
                         ReuseAdmissions.note(ctx.landID, session)
-                        return .allow(playerID: PlayerID(session.playerID))
+                        return .allow
                     }
                     OnJoin { state, ctx in state.players[ctx.playerID] = ctx.sessionID.rawValue }
                     OnLeave { state, ctx in state.players.removeValue(forKey: ctx.playerID) }

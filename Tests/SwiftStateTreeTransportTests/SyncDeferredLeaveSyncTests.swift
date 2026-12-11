@@ -66,7 +66,9 @@ private extension DirtyIdentityRun {
             sessionID: session,
             services: LandServices()
         )
-        guard case .allow(let joined) = decision else {
+        // The join joins as the player it requested (#1309).
+        let joined = player
+        guard decision == .allow else {
             Issue.record("join of p4 denied")
             return
         }

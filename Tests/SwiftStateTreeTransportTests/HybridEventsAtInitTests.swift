@@ -97,7 +97,9 @@ struct HybridEventsAtInitTests {
             session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]),
             clientID: client, sessionID: session, services: LandServices()
         )
-        guard case .allow(let player) = decision else { throw CancellationError() }
+        // The join joins as the player it requested (#1309).
+        let player = PlayerID("p1")
+        guard decision == .allow else { throw CancellationError() }
         await adapter.registerSession(sessionID: session, clientID: client, playerID: player, authInfo: nil)
         _ = await adapter.allocatePlayerSlot(accountKey: player.rawValue, for: player)
         await adapter.syncStateForNewPlayer(playerID: player, sessionID: session)

@@ -66,7 +66,7 @@ private func markerLand() -> LandDefinition<MarkerState> {
             // the context's override: the merge's other half.
             CanJoin { _, session, ctx in
                 ctx.services.get(MarkerStats.self)?.note()
-                return .allow(playerID: PlayerID(session.playerID))
+                return .allow
             }
             OnJoin { state, ctx in
                 state.priceAtJoin = ctx.services.get(MarkerPrice.self)?.value ?? -1
