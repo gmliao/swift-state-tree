@@ -1,5 +1,6 @@
 // The keeper's join as a flow (#954 step 5b-2b, chain-api plan §3.1 and §7.5): behind the
-// `KeeperJoinPath` switch, default `.drive` (today's `joinDrive`). This file holds the switch,
+// `KeeperJoinPath` switch, default `.flow` since 5c; `KEEPER_JOIN_PATH=drive` selects the old
+// `joinDrive` until F2 deletes it. This file holds the switch,
 // D55's per-player table and the join attempts' records the flow's links read.
 
 import Foundation

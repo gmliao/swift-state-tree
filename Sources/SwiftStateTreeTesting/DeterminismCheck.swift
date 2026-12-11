@@ -307,6 +307,7 @@ public enum DeterminismCheck {
                     case false?: break
                     case nil:
                         for join in joins { join.cancel() }
+                        for join in joins { _ = await join.value }
                         throw DeterminismFailure.landFailed(run: labels[index], reason: "the join of \(step.description) neither ended nor waited for its tick")
                     }
                 }
@@ -319,7 +320,9 @@ public enum DeterminismCheck {
                     let settled = await keeper.testPort.settle(joinsBegun: arrived[index], within: joinArrivalBound)
                     guard settled == .settled || settled == .ended,
                           await keeper.testPort.standing().joinsFinished > finished[index] else {
+                        // Cancelled and awaited, so no join task outlives the check.
                         for join in joins { join.cancel() }
+                        for join in joins { _ = await join.value }
                         throw DeterminismFailure.joinUnanswered(run: labels[index], step: step.description)
                     }
                 }

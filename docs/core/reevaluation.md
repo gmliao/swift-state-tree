@@ -327,7 +327,7 @@ import SwiftStateTreeTesting
 }
 ```
 
-The script is a list of steps: `.join`, `.leave`, `.action`, `.event`, `.serverInput` and `.ticks(n)`. The steps between two `.ticks` steps apply before the next tick. `ticks:` repeats the total of the `.ticks` steps, so a script edit that drops one fails instead of checking less. A join takes its own tick, because a join on a tick land commits at a tick (#954): the check steps that tick after the join, compares it like any other, and doesn't count it in `ticks:`.
+The script is a list of steps: `.join`, `.leave`, `.action`, `.event`, `.serverInput` and `.ticks(n)`. The steps between two `.ticks` steps apply before the next tick. `ticks:` repeats the total of the `.ticks` steps, so a script edit that drops one fails instead of checking less. On a land with a `Tick`, a join takes its own tick, because a join there commits at a tick (#954): the check steps that tick after the join, compares it like any other, and doesn't count it in `ticks:`.
 
 **How it compares.** Two keepers, A and B, take the script side by side. After every tick, the check compares their full state snapshots: every `@Sync` field. It also compares each input's outcome when it is taken in: accepted, refused, or the type of the error it threw. An action with resolvers counts as accepted when its resolvers start. After each action, the check waits until every keeper's resolvers have finished, so the action applies at the same tick everywhere, and every keeper takes in the next action with the same jobs pending. A NaN compares equal to NaN. A third keeper, C, then runs the script alone and is compared with A. Every keeper has the same land ID, so `ctx.random` gives each the same numbers. `sessions:` repeats all of this.
 

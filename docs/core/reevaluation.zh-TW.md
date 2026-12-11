@@ -327,7 +327,7 @@ import SwiftStateTreeTesting
 }
 ```
 
-腳本是一串步驟：`.join`、`.leave`、`.action`、`.event`、`.serverInput` 與 `.ticks(n)`。兩個 `.ticks` 步驟之間的步驟，會在下一個 tick 之前套用。`ticks:` 再寫一次所有 `.ticks` 步驟的總和，所以修改腳本時漏掉一個 `.ticks`，測試會失敗，而不是少檢查一段。join 會佔用自己的一個 tick，因為 tick land 上的 join 在某個 tick 才提交（#954）：檢查會在 join 之後推進這個 tick，像其他 tick 一樣比對，但不算進 `ticks:`。
+腳本是一串步驟：`.join`、`.leave`、`.action`、`.event`、`.serverInput` 與 `.ticks(n)`。兩個 `.ticks` 步驟之間的步驟，會在下一個 tick 之前套用。`ticks:` 再寫一次所有 `.ticks` 步驟的總和，所以修改腳本時漏掉一個 `.ticks`，測試會失敗，而不是少檢查一段。在有 `Tick` 的 land 上，join 會佔用自己的一個 tick，因為那裡的 join 在某個 tick 才提交（#954）：檢查會在 join 之後推進這個 tick，像其他 tick 一樣比對，但不算進 `ticks:`。
 
 **怎麼比較。** 兩個 keeper（A 與 B）並排執行腳本。每個 tick 之後，檢查會比較兩者完整的 state snapshot：每個 `@Sync` 欄位。它也會比較每個輸入被接收時的結果：被接受、被拒絕，或它 throw 的錯誤的型別。帶 resolver 的 action 在 resolver 開始時就算被接受。每個 action 之後，檢查會等所有 keeper 的 resolver 都完成，讓這個 action 在每個 keeper 都於同一個 tick 套用，而且每個 keeper 接收下一個 action 時，待完成的 job 都相同。NaN 與 NaN 比較時視為相等。接著第三個 keeper（C）單獨執行腳本，並與 A 比較。每個 keeper 的 land ID 都相同，所以 `ctx.random` 給每個 keeper 的數字也相同。`sessions:` 會把以上整個過程重複執行。
 
