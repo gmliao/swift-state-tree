@@ -8,6 +8,7 @@ import Foundation
 import Testing
 @testable import SwiftStateTree
 @testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
 
 @StateNodeBuilder
 private struct EquivState: StateNodeProtocol {
@@ -33,13 +34,16 @@ private struct EquivStepEvent: ClientEventPayload {
 }
 
 private struct Harness {
-    let keeper: LandKeeper<EquivState>
-    let adapter: TransportAdapter
+    let rig: AdapterTestHarness<EquivState>
     let transport: SessionRecordingTransport
     var views: [SessionID: SnapshotClientView] = [:]
     var cumulativeBytes = 0
 
-    init(strategy: SyncStrategy, useSnapshotForSync: Bool, landID: String) {
+    var keeper: LandKeeper<EquivState> { rig.keeper }
+    var adapter: TransportAdapter { rig.adapter }
+
+    /// The harness's adapter-attached form (#1319): its join is the router's in-turn join (#1333).
+    static func make(strategy: SyncStrategy, useSnapshotForSync: Bool, landID: String) async throws -> Harness {
         let definition = Land(landID, using: EquivState.self) {
             ClientEvents { Register(EquivStepEvent.self) }
             Rules {
@@ -59,28 +63,23 @@ private struct Harness {
                 }
             }
         }
-        transport = SessionRecordingTransport()
-        keeper = LandKeeper<EquivState>(definition: definition, initialState: EquivState())
-        adapter = TransportAdapter(
-            keeper: keeper,
-            transport: transport,
-            landID: landID,
-            transportEnvConfig: TransportEnvConfig(
-                enableDirtyTracking: true,
-                useSnapshotForSync: useSnapshotForSync,
-                syncStrategy: strategy,
-                profilingConfig: nil
-            )
-        )
+        // The strategy and the snapshot path are what this test compares; the two environment
+        // flags stay pinned as the harness pins them.
+        let pinned = AdapterTestHarness<EquivState>.pinnedEnvConfig()
+        var config = TransportEnvConfig(
+            enableDirtyTracking: true, useSnapshotForSync: useSnapshotForSync, syncStrategy: strategy, profilingConfig: nil)
+        config.useSyncTables = pinned.useSyncTables
+        config.typedLeafValues = pinned.typedLeafValues
+        let transport = SessionRecordingTransport()
+        let rig = try await AdapterTestHarness(
+            definition, initialState: EquivState(), transport: transport, landID: landID, transportEnvConfig: config)
+        return Harness(rig: rig, transport: transport)
     }
 
-    func start() async { await transport.setDelegate(adapter) }
-
     mutating func join(_ n: Int) async throws {
-        let s = SessionID("s\(n)"); let c = ClientID("c\(n)"); let p = PlayerID("p\(n)")
-        await adapter.onConnect(sessionID: s, clientID: c)
-        try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: s, clientID: c, playerID: p)
-        views[s] = SnapshotClientView()
+        let joined = try #require(try await rig.join("p\(n)", session: "s\(n)", client: "c\(n)"))
+        #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+        views[SessionID("s\(n)")] = SnapshotClientView()
     }
 
     func leave(_ n: Int) async {
@@ -92,19 +91,16 @@ private struct Harness {
             AnyClientEvent(EquivStepEvent(addMonster: add ?? 0, removeMonster: remove ?? 0, item: item ?? "", clearInventory: clearInventory)),
             playerID: PlayerID("p\(n)"), clientID: ClientID("c\(n)"), sessionID: SessionID("s\(n)")
         )
-        // `LandKeeper.handleClientEvent` on a tickless land (no `Lifetime { Tick(...) }` handler)
-        // processes the event on a detached, un-awaited `Task` and returns immediately — see
-        // `LandKeeper.handleClientEvent`'s `if definition.lifetimeHandlers.tickHandler == nil { Task { ... } }`
-        // branch. Without waiting here, a `syncNow()` called right after `step()` can race ahead of
-        // the mutation and observe stale (non-dirty) state, silently dropping that round's diff under
-        // the delta strategy. This mirrors the wait used after `handleClientEvent` elsewhere in the
-        // suite (e.g. `Tests/SwiftStateTreeTests/ActionEventSyncTests.swift`).
-        try await Task.sleep(for: .milliseconds(50))
+        // The event is applied in a later step of the keeper: a settled read waits for it, so a
+        // `syncNow()` right after `step()` sees the mutation (with no wait, the delta strategy
+        // could drop that round's diff).
+        _ = try await rig.land.state
     }
 
     /// Drain everything the transport has sent so far into the client views.
     mutating func drain() async throws {
-        try await Task.sleep(for: .milliseconds(100))
+        // The sync's frames are written by the adapter's outbound writer.
+        await adapter.waitForOutboundIdleForTesting()
         for session in views.keys {
             for update in decodeStateUpdates(await transport.messages(for: session)) {
                 switch update {
@@ -141,9 +137,8 @@ private func checkpoint(_ label: String, delta: inout Harness, full: inout Harne
 
 @Test("delta and full-snapshot rebuild identical client views after every sync", arguments: [true, false])
 func testStrategiesAreEquivalent(useSnapshotForSync: Bool) async throws {
-    var delta = Harness(strategy: .delta, useSnapshotForSync: useSnapshotForSync, landID: "equiv-delta-\(useSnapshotForSync)")
-    var full = Harness(strategy: .fullSnapshot, useSnapshotForSync: useSnapshotForSync, landID: "equiv-full-\(useSnapshotForSync)")
-    await delta.start(); await full.start()
+    var delta = try await Harness.make(strategy: .delta, useSnapshotForSync: useSnapshotForSync, landID: "equiv-delta-\(useSnapshotForSync)")
+    var full = try await Harness.make(strategy: .fullSnapshot, useSnapshotForSync: useSnapshotForSync, landID: "equiv-full-\(useSnapshotForSync)")
 
     // Script: same sequence applied to both harnesses.
     for n in 1...3 { try await delta.join(n); try await full.join(n) }
@@ -193,4 +188,5 @@ func testStrategiesAreEquivalent(useSnapshotForSync: Bool) async throws {
     // Sanity: delta never sends more than full over the whole script.
     #expect(delta.cumulativeBytes <= full.cumulativeBytes,
             "delta sent \(delta.cumulativeBytes) B, full sent \(full.cumulativeBytes) B")
+    try await delta.rig.land.finish(); try await full.rig.land.finish()
 }
