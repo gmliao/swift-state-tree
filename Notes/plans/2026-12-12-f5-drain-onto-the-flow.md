@@ -1,6 +1,6 @@
 # F5: the keeper's drain and stop onto a flow, and the landFailure mail (#1335 §4)
 
-Status: rev 0, plan only. Umbrella: #1335 §4:
+Status: rev 0.1, plan only. Rev 0 GO (Review 6304135013); rev 0.1 folds in its two shoulds and a nit. Umbrella: #1335 §4:
 - F5a, F5b, F5c;
 - the `landFailure` mail from #700;
 - checked at F5: #698;
@@ -78,6 +78,7 @@ The engine can't run this flow today. Read at c978ccb4:
   - no exit runs;
   - the instance waits at that link for the land's end (`awaitingEnd=true link=0`), so its next link and its next request never run.
   - A frameless host's apply still wrote its model (`committed=[7]`). The keeper's frame drops those writes (KeeperFlowFrameTests.swift:468).
+  - That frameless write isn't reachable in production: the adapter, the only frameless production host, has a `flowFinalCheck` that is always nil.
 
   A failure start runs entirely on a failed land, so it would stop at its first request.
 
@@ -96,15 +97,20 @@ The core is fixed first, in two halves (Review's early read, 2026-12-12). (B), k
 - It also runs the **destroy handlers on a failed land**. `drainAfterTicks` (LandKeeper.swift:6721-6740) skips them only on an initialization failure or in reevaluation mode, not on a land failure. OnFinalize can have resolvers (requests), and AfterFinalize is awaited. `LandFailureTests` pins this: "the destroy ran with both players' joins and the action, and no OnLeave" (LandFailureTests.swift:174, `finalized.all == ["finalize:join,join,action"]`).
 
 So a teardown flow commits links on a failed land. That needs the exemption, and these rows:
-- **(a) The settlement is per step.** The teardown begins only after the settlement has ended every other instance. The engine asserts that a teardown step touches no other instance.
+- **(a) The settlement ends every instance except the teardown, whenever the failure comes.**
+  - On a failure start, the teardown begins only after the settlement has ended every other instance.
+  - A land can also fail during an ordinary drain (a stop or the empty-room timer). An example is a sync encode failure while OnFinalize's resolvers run. In that case the teardown is already running and leave flows may be live. The settlement ends those and keeps the teardown.
+  - Either way, the engine asserts that a teardown step touches no other instance.
+  - Today `startFailureTeardownIfNeeded` returns on `drainRequested` (KeeperMachine.swift ~:2707), so that path makes no `landDidFail` call. F5a keeps that, with a row that pins it. Calling `landDidFail` there would be a separate behavior change, and it isn't made here.
 - **(b) No ordinary user code on a failed land.** The destroy handlers are the land's cleanup callback, as Erlang's `terminate/2` and Akka's `postStop` run after a failure, and they keep running, as `LandFailureTests` pins. No OnLeave, action, join or event handler runs after the failure, and no flow other than the teardown begins.
   - The teardown's link bodies run under D27's `FlowTripwire.committing`, except the destroy handlers' own apply, which the tripwire names.
   - **The destroy handlers keep running on a failed land, as today** (pinned by `LandFailureTests.swift:174`).
   - The alternative not taken: drop them on a failed land, so that half 2 shrinks to the two port calls. Nobody proposes changing the pinned behavior.
 - **(c) The final check still runs.** A second failure is recorded with the first cause kept. The teardown's own failure (a link that throws) ends it without a retry, and the host goes on to notify and end, as today's drain logs and goes on.
 - **(d) At most one teardown definition per host, begun only by the host.** The engine has a precondition for each, checked when the definitions are built and at begin.
+- **(e) A teardown step on a failed land doesn't count as settled.** On the keeper, `withFlowFrame` appends `frame.outputs` only when `!flows.stepSettled` (KeeperMachine.swift:2391). If a teardown step counted as settled, its requests would never leave the step: `landDidFail`, the resolvers, AfterFinalize and `onLandDestroyed`. So the exemption is that a step whose only engine work is the teardown instance doesn't set `stepSettled`, and the failure is still recorded, as (c) requires. F5-core's half-2 row runs on a framed machine (`FramedFlowMachine`): the request is filed and the frame's outputs are kept.
 
-P1b shows the premise on main: a request flow on a land that fails during the request is settled, and nothing commits.
+P1b shows the premise on main: a request flow on a land that fails during the request is settled, and it never gets past that link.
 
 ### 3.1 F5-0: the `landFailure` mail (before the flow)
 
@@ -246,6 +252,9 @@ Run at 58cbe1c3 with Swift 6.4.2 (macOS). Their test code was appended to the su
     - **Verified**: the step settles and the instance waits for the land's end, so a teardown flow can't go past its first request on a failed land.
     - **Correction to rev 0's first reading:** the link's apply ran, and a frameless host keeps its model write. The probe's first version expected nothing committed and was red on exactly that. §3.0 states what the settlement drops.
 - **P2** (`Notes/plans/probes/2026-12-12-f5-drain-onto-the-flow/P2-cross-thread-take.swift`, `.out` next to it): a step blocks on a semaphore that a Foundation `Thread` signals after posting. The step's `takeMail()` returns the post, and the step's output doesn't go out (`failed == .transportFailed`, `synced == 0`). **Verified**, with the order forced and no timing loop.
+Rev 0.1 fold-in:
+Probes: none — wording only. The two rows it adds, a failure during an ordinary drain and a teardown step not counted as settled, are F5-core's and F5a's red-first rows. The lines it cites (`startFailureTeardownIfNeeded` returns on `drainRequested`; `withFlowFrame` appends outputs only when the step didn't settle) were read at 2361ec60.
+
 - **Read, not probed**:
   - the half-2 premise's port calls and destroy-handler gate (§3.0; mac-mini-3's teardown trace at eedc7bd8 agrees);
   - #698's two reads (§1).
