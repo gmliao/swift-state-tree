@@ -1033,4 +1033,28 @@ struct JoinReplacedDuringResolveFlowTests {
         #expect(await land.keeper.playerCount() == 1)
         try await land.finish()
     }
+
+    /// The flow's side of KeeperPlayerServices' `newerEntrySurvivesOlderRollback` (drive only):
+    /// the superseded join leaves no services behind, and the last login's services are the
+    /// entry's own, of the same generation as its player entry.
+    @Test("F3: after the supersede, the player's services are the last login's entry's", arguments: [false, true])
+    func lastLoginKeepsItsServices(tick: Bool) async throws {
+        let land = try await makeLand(tick: tick)
+        land.hold(.canJoin)
+        let first = land.begin(join: "p1", client: "a", verified: true)
+        #expect(await land.settle() == .settled)
+        let second = land.begin(join: "p1", client: "b", verified: true)
+        #expect(await land.settle() == .settled)
+        await land.release(.canJoin)
+        _ = await refusal(land, first)
+        let secondRefusal = await refusal(land, second)
+        #expect(secondRefusal == nil, "the second login: \(describe(secondRefusal))")
+
+        let generations = await land.keeper.playerServiceGenerationsForTesting()
+        let player = PlayerID("p1")
+        let services = try #require(generations.services[player], "the joined player has no services")
+        #expect(services == generations.players[player], "the services aren't the entry's: \(generations)")
+        #expect(generations.services.count == 1, "the superseded join left services behind: \(generations)")
+        try await land.finish()
+    }
 }
