@@ -1,6 +1,6 @@
 # One test entry point for a keeper (#1319)
 
-Rev 0, plan only. It follows #1136's harness plan (`2026-12-08-keeper-test-harness.md`, rev 5.1): `KeeperTestHarness` is that plan's harness. This plan makes the harness the one way a test builds and drives a keeper, and holds the tests to it with a lint whose allowance list only shrinks. Work starts after #1314 (#954 F1) merges, so the migration doesn't collide with F1's test edits.
+Rev 0.1, plan only. Rev 0.1 records Review's answers to Q1 and Q3, Main's to Q2, and adds a worker rule for joins under a hold (§5). Rev 0: It follows #1136's harness plan (`2026-12-08-keeper-test-harness.md`, rev 5.1): `KeeperTestHarness` is that plan's harness. This plan makes the harness the one way a test builds and drives a keeper, and holds the tests to it with a lint whose allowance list only shrinks. Work starts after #1314 (#954 F1) merges, so the migration doesn't collide with F1's test edits.
 
 ## 1. Problem and decision
 
@@ -64,7 +64,7 @@ There are 93 files that build a `TransportAdapter` over the keeper. The harness'
 
 It lives in `SwiftStateTreeTestSupport`, which already depends on `SwiftStateTreeTransport`, and gains a dependency on `SwiftStateTreeTesting`. Transport, NIO and allocation tests then reach the harness through `SwiftStateTreeTestSupport` (P2: they already depend on it).
 
-The router-driven fixtures (`LandManager`, `LandRouter`) keep their own builders. Their keepers aren't built by the test, and their joins go through the router. They get one helper that steps a routed join's tick on the land the router made, the form F1 wrote as `routedJoinOnRetireTickLand`, and their `join` calls go on the allowance list until a router harness exists (Q3).
+The router-driven fixtures (`LandManager`, `LandRouter`) keep their own builders. Their keepers aren't built by the test, and their joins go through the router. They get one helper that steps a routed join's tick on the land the router made, the form F1 wrote as `routedJoinOnRetireTickLand` (Q3). A routed join is sent through the transport and isn't a keeper `join(playerID:` or `join(session:` call, so the lint's label rules don't count it, and it needs no allowance.
 
 ### 3.3 Replay
 
@@ -85,6 +85,7 @@ A reevaluation keeper has no turn core until #612, so `replay` drives the existi
 - `keeper-init`: `LandKeeper(` or `LandKeeper<…>(`.
 - `keeper-join`: a `.join(` whose first argument label is `playerID:`, `session:` or `playerSession:`.
 - `keeper-leave`: a `.leave(` whose first argument label is `playerID:`.
+- `keeper-tick`: a `stepTickOnce(` call (Q1, Review: yes). The harness's own file is exempt. The loop tests that step a tick themselves carry an allow marker.
 
 The probe P3 (`P3-call-labels.sh`) shows that the first label separates the keeper's calls from the others. At 815a13a4, 343 `join(playerID:` and 25 `join(session:` lines are the keeper's. The 144 calls with a string first argument are the harness's and the adapter fixtures'. The rest are other APIs (`join(features:`, `join(requestID:`, positional joins of strings and paths). On the leave side, 117 `leave(playerID:` lines are the keeper's. So a regex on the label is enough, and no SwiftSyntax reader is needed. A hit in a string literal raises a count by one; the self-test pins that limit.
 
@@ -120,6 +121,7 @@ The batches follow P1's per-target counts, split by area:
 - **Mechanical only.** A fixture's `LandKeeper(…)` becomes a harness init, a `keeper.join(…)` becomes `land.join(…)`, and an `if tick { stepTickOnce() }` after a join goes.
 - **Tick-numbered tests.** A test that asserts tick-numbered output (a tick id, a frame index, a count of syncs) is rewritten in the explicit form: `begin`, then `advance(ticks:)`, then the reply (#1136 plan §9). It is listed in the pull request's body.
 - **Tests that pin an internal.** A test that pins an internal rather than a visible property isn't rewritten silently. It stays raw with an allow marker, and the pull request's body lists it for Review (the issue's rule).
+- **A join under a hold or a gate.** A join made while one of the test's holds or gates is held uses the harness's `begin`, then the reply once the hold is released. Otherwise it stays raw and is listed. A mechanical swap to `land.join` waits for a settle that the held hold prevents, so it deadlocks and fails at the hang bound. P1 counts 57 constructing files that hold or gate, most of them in M1. (Review on #1323.)
 - **No loosening.** No expectation is loosened, replay-equality ones included. A test that only passes with a looser expectation is listed, not changed.
 
 ## 6. Order
@@ -138,11 +140,13 @@ The end state is #1136's: direct `LandKeeper(…)`, `join`, `leave` and `stepTic
 
 ## 8. Questions
 
-- **Q1 (Review).** Should the lint also count `stepTickOnce(`? #1136's end state names it, and the issue's three rules don't. Counting it from H1 costs nothing (it only goes down). Recommended: yes.
-- **Q2 (maintainer).** The 16 `DestroyWhenEmpty` files. One option: the harness drives the empty-room timer as a step (a manual timer, as the tick). The other: they stay raw. The first is more work in H1; the second leaves 16 files on the list. Recommended: raw in H1, with a follow-up issue for the manual timer.
-- **Q3 (Review).** The router-driven fixtures (M5). One option: a router harness (a `LandManager` and `LandRouter` built by the harness, joins stepped on the land the router makes). The other: the one helper of §3.2, with their `join` calls allow-listed. Recommended: the helper now, and a router harness only if M5 shows more than a handful of fixtures.
+- **Q1, decided (Review, rev 0.1): yes.** The lint counts `stepTickOnce(` from H1 (`keeper-tick`, §4).
+- **Q2, decided (Main, rev 0.1): as recommended.** The 16 `DestroyWhenEmpty` files stay raw in H1, with allow markers, and a follow-up issue covers a manual empty-room timer in the harness.
+- **Q3, decided (Review, rev 0.1): the helper now.** A router harness comes only if M5 finds more than five fixtures that step routed ticks themselves. Router joins don't match the keeper-label rules, so they need no allow-listing (§3.2).
 
 ## 9. Probes
+
+Probes: none — rev 0.1 records decisions and a worker rule; the counts it cites are P1's.
 
 - `Notes/plans/probes/2026-12-11-keeper-test-entry-point/P1-scope.sh` (`P1-scope.out`): the scope at 815a13a4. 572 test files; 187 construct `LandKeeper`; 856 join and 145 leave lines; and what the constructing files use that the harness lacks.
 - `Notes/plans/probes/2026-12-11-keeper-test-entry-point/P2-targets.py` (`P2-targets.out`): only two test targets can import `SwiftStateTreeTesting`, while the Transport, NIO and allocation tests can import `SwiftStateTreeTestSupport`. 39 files join without constructing a keeper, 23 of them through a `LandManager` or a container.
