@@ -323,7 +323,7 @@ struct LandRandomStepTests {
         let keeper = LandKeeper<LandRandomState>(definition: definition, initialState: LandRandomState(), services: landServices, autoStartLoops: false, landID: "land-random:resolver")
         await keeper.awaitInitialization()
         #expect(await keeper.getRngSeed() == 42, "a caller-registered service gives the land its seed")
-        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session, services: playerServices) }
+        try await joinSteppingTicksOnTickLand(keeper) { [playerServices] in try await keeper.join(playerID: player, clientID: client, sessionID: session, services: playerServices) }
 
         #expect(LandRandomResolverProbe.sawRandom() == [false])
         #expect(await keeper.currentState().draws == expectedDraws(seed: 42, count: 1), "the handler draws from the land's generator, seeded 42")
