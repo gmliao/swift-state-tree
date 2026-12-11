@@ -197,8 +197,38 @@ package struct FlowCall: Sendable {
     package let definition: Int
     package let link: Int
     package let ask: any FlowValue
+    /// The worker's input by value (#1321): what the link's `prepare` built in the turn besides
+    /// its ask, handed to `run` on its `FlowWorker`. `Sendable`, not plain: it lives with the
+    /// request (the host's effect, then the worker's task) and never in the record or the
+    /// model, so a later step that ends the instance can't take it from the worker. nil: the
+    /// link carries none.
+    package let payload: (any Sendable)?
     let owner: FlowSetToken?
     let name: String
+}
+
+/// What a `.prepare` link's turn side files (#1321): the request's ask (plain, as every ask) and
+/// its worker's input by value, if any (`FlowCall.payload`).
+package struct FlowFiling: Sendable {
+    package let ask: any FlowValue
+    package let payload: (any Sendable)?
+
+    package init(_ ask: any FlowValue, payload: (any Sendable)? = nil) {
+        self.ask = ask
+        self.payload = payload
+    }
+}
+
+/// A typed link's filing (#1321): the ask and the worker's input by value, which `run` gets as
+/// its second argument. The payload is `Sendable` and needn't be plain.
+package struct FlowAsk<Ask: FlowValue, Payload: Sendable>: Sendable {
+    package let ask: Ask
+    package let payload: Payload
+
+    package init(_ ask: Ask, payload: Payload) {
+        self.ask = ask
+        self.payload = payload
+    }
 }
 
 /// What a request's `run` gets besides its ask (5d-pre item 4): the host's behavior (its
@@ -207,7 +237,17 @@ package struct FlowCall: Sendable {
 /// that moved on, so a worker kept past its request acts on nothing.
 package struct FlowWorker<M: FlowHost>: Sendable {
     package let behavior: M.Behavior
+    /// The request's payload (#1321, `FlowCall.payload`): nil when its link carries none. A
+    /// typed link's `run` gets it cast back as its second argument, and a worker without it
+    /// (`withoutPayload()`): a worker may be kept past its request, and a kept copy must not
+    /// keep the payload alive. The payload lives as long as the run's own reference to it.
+    package let payload: (any Sendable)?
     package var seam: FlowSeam { fence.seam }
+
+    /// This worker without its payload: what a typed `run` is handed (#1321).
+    func withoutPayload() -> FlowWorker<M> {
+        FlowWorker(behavior: behavior, payload: nil, fence: fence)
+    }
     let fence: FlowFence<M.FlowAccess>
 
     /// The fenced act (D20): `body` runs only while the seam is current. On `false` the worker
@@ -399,7 +439,7 @@ package enum FlowLink<M: FlowHost>: Sendable {
         String,
         deadline: Duration?,
         runsIn: FlowRunsIn,
-        prepare: @Sendable (M, borrowing M.Frame, any FlowValue) -> any FlowValue,
+        files: @Sendable (M, borrowing M.Frame, any FlowValue) -> FlowFiling,
         run: FlowRun<M>,
         decision: FlowDecision<M>
     )
@@ -438,6 +478,21 @@ package enum FlowLink<M: FlowHost>: Sendable {
     }
 }
 
+extension FlowLink {
+    /// A hand-built `.prepare` whose turn side returns the ask alone (no payload, #1321).
+    package static func prepare(
+        _ name: String,
+        deadline: Duration?,
+        runsIn: FlowRunsIn,
+        prepare: @escaping @Sendable (M, borrowing M.Frame, any FlowValue) -> any FlowValue,
+        run: @escaping FlowRun<M>,
+        decision: FlowDecision<M>
+    ) -> Self {
+        .prepare(name, deadline: deadline, runsIn: runsIn, files: { host, frame, value in FlowFiling(prepare(host, frame, value)) },
+                 run: run, decision: decision)
+    }
+}
+
 /// A frameless host's links (plan §7.5): the same links, with closures that take the model alone.
 extension FlowLink where M.Frame == FlowNoFrame {
     package static func apply(_ name: String, apply: @escaping @Sendable (inout M, any FlowValue) -> any FlowValue) -> Self {
@@ -452,7 +507,7 @@ extension FlowLink where M.Frame == FlowNoFrame {
         run: @escaping FlowRun<M>,
         decision: FlowDecision<M>
     ) -> Self {
-        .prepare(name, deadline: deadline, runsIn: runsIn, prepare: { host, _, value in prepare(host, value) },
+        .prepare(name, deadline: deadline, runsIn: runsIn, files: { host, _, value in FlowFiling(prepare(host, value)) },
                  run: run, decision: decision)
     }
 
@@ -2176,7 +2231,7 @@ extension FlowHost {
                     parkAtGate(&record, id, key, .until(instant), &staging, &turn)
                     return
                 case .request(let ask, let deadline):
-                    stageRequest(&record, id, ask, deadline, &staging, &turn)
+                    stageRequest(&record, id, FlowFiling(ask), deadline, &staging, &turn)
                     return
                 case .after(let delay):
                     stageTimer(&record, id, delay, &staging, &turn)
@@ -2185,9 +2240,9 @@ extension FlowHost {
             case .after(_, let delay):
                 stageTimer(&record, id, delay, &staging, &turn)
                 return
-            case .prepare(_, let deadline, _, let prepare, _, _):
+            case .prepare(_, let deadline, _, let files, _, _):
                 FlowTripwire.userCode("a link's prepare")
-                stageRequest(&record, id, prepare(self, frame, record.value), deadline, &staging, &turn)
+                stageRequest(&record, id, files(self, frame, record.value), deadline, &staging, &turn)
                 return
             }
         }
@@ -2195,12 +2250,14 @@ extension FlowHost {
     }
 
     /// A link's or a gate's request: filed at the commit (MF-3), its deadline from part 1's sample.
-    mutating func stageRequest(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, _ ask: any FlowValue,
+    mutating func stageRequest(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, _ filing: FlowFiling,
                                _ deadline: Duration?, _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
         // The filed request is data (5d-pre item 4): which link of which definition, and its
-        // ask. The worker finds the link's `run` in the host's definitions.
+        // ask. The worker finds the link's `run` in the host's definitions. Its payload (#1321)
+        // rides in the call, never in the record.
         let declared = Self.flowDefinitions(turn.behavior)[record.definition]
-        let request = FlowCall(definition: record.definition, link: record.link, ask: ask, owner: declared.owner, name: declared.name)
+        let request = FlowCall(definition: record.definition, link: record.link, ask: filing.ask, payload: filing.payload,
+                               owner: declared.owner, name: declared.name)
         if rule(.stageUntilCommit) {
             // D27: the deadline's base is the batch's clock sample, taken here, before
             // the check; the commit's `request` reads it cached.
@@ -2914,7 +2971,7 @@ extension TurnActor where M: FlowHost, Self: FlowFenceHost, Self.Access == M.Flo
         guard let run = definitions[call.definition].run(at: call.link) else {
             fatalError("flowRun: flow \(call.name) has no request at link \(call.link)")
         }
-        let worker = FlowWorker<M>(behavior: behavior, fence: FlowFence(host: self, seam: seam))
+        let worker = FlowWorker<M>(behavior: behavior, payload: call.payload, fence: FlowFence(host: self, seam: seam))
         let result: Result<any FlowValue, any Error>
         do { result = .success(try await run(call.ask, worker)) } catch { result = .failure(error) }
         // #1266: an act refused for a moved generation makes the completion that refusal, so the

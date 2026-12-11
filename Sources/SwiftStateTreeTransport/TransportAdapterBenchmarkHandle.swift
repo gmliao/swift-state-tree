@@ -83,13 +83,14 @@ public struct TransportAdapterBenchmarkHandle<State: StateNodeProtocol>: Sendabl
     }
 
     /// `nil` when the join was denied.
+    @available(*, deprecated, message: "a builder-less join doesn't complete in a turn; #1333 moves the benchmarks to the in-turn join")
     nonisolated(nonsending) public func performJoin(
         playerSession: PlayerSession,
         clientID: ClientID,
         sessionID: SessionID,
         authInfo: AuthenticatedInfo?
     ) async throws -> Joined? {
-        guard let result = try await adapter.performJoin(
+        guard let result = try await adapter.performJoinAnyPath(
             playerSession: playerSession, clientID: clientID, sessionID: sessionID, authInfo: authInfo
         ) else { return nil }
         return Joined(
@@ -98,8 +99,9 @@ public struct TransportAdapterBenchmarkHandle<State: StateNodeProtocol>: Sendabl
         )
     }
 
+    @available(*, deprecated, message: "goes with the builder-less performJoin (#1333)")
     nonisolated(nonsending) public func syncStateForNewPlayer(playerID: PlayerID, sessionID: SessionID) async {
-        await adapter.syncStateForNewPlayer(playerID: playerID, sessionID: sessionID)
+        await adapter.syncStateForNewPlayerNotInTurn(playerID: playerID, sessionID: sessionID)
     }
 
     nonisolated(nonsending) public func syncNow() async {
