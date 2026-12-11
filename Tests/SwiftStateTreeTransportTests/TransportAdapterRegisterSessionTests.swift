@@ -1534,6 +1534,25 @@ struct JoinStartEndTests {
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
 
+    @Test("R1-c: an expiry once the keeper's join started takes the cancel path: no end input, nothing ended or kept")
+    func expiryAfterTheKeeperJoinStartedSendsNoEnd() async throws {
+        let f = await RegisterSessionFixture(clock: HeldTurnClock())
+        let holds = HoldRegistry<TransportAdapterHoldPoint>()
+        let outcome = TestGate()
+        holds.on(.keeperJoinOutcome) { await outcome.arrive() }
+        await f.adapter.installHolds(holds.hook)
+        let end = JoinAttemptEnd()
+        let join = admit(f.adapter, attemptEnd: end)
+        #expect(await outcome.waitForArrivals(1))
+        #expect(end.isKeeperJoinStarted)
+        #expect(await f.adapter.answerJoinBudget(s3, finalFrame: nil, attemptEnd: end) != .ended)
+        #expect(await f.adapter.joinStartsEndedByExpiry == 0)
+        #expect(await f.adapter.joinStartEndsKeptAfterCommit == 0, "an end input was sent once the keeper's join had started")
+        outcome.open()
+        _ = try? await join.value
+        #expect(await f.adapter.membershipLanesForTesting().allFree)
+    }
+
     @Test("R1-f: two starts of one session ID; the router attempt's expiry ends only its own")
     func expiryEndsOnlyItsOwnAttempt() async throws {
         let sc = try await scene()

@@ -2333,6 +2333,27 @@ extension FlowEngineRuleTests {
         await actor.send(.end)
     }
 
+    @Test("#1295 C5: a pick released at its gate, its resume queued, ends before the resume: the stale resume is a no-op")
+    func flowEndSkippingEndsAPickWhoseResumeIsQueued() async throws {
+        // R1-e's window in the core: the release that hands the pick its lane queues its resume,
+        // and an end in the same step (as an expiry stepped before the resume) still finds it
+        // before its commit.
+        let actor = FlowProbeActor([committedBeforeJoin()])
+        let first = call(actor, 1)
+        try #require(await actor.fixture.reach("barrier wait #1"))
+        let kept = KeptIDs()
+        await actor.send(.hostStep { model, turn in
+            model.flowRelease(where: { $0 == "leave" }, &turn)
+            kept.set(model.flowEnd(where: { _, name in name == "first" }, skippingCommitted: true, &turn))
+        })
+        #expect(kept.ids == [], "the pick with a queued resume was kept as past its commit")
+        #expect(await answer(first) == "landShuttingDown")
+        #expect(await actor.reservations == 0)
+        #expect(await actor.flows.isEmpty)
+        #expect(await actor.committed == [], "the stale resume ran the gate and the commit")
+        await actor.send(.end)
+    }
+
     @Test("#1295 C2: skippingCommitted still ends a pick before its commit, its wait taken")
     func flowEndSkippingEndsAPickBeforeCommit() async throws {
         let actor = FlowProbeActor([committedBeforeJoin()])
