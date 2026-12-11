@@ -261,15 +261,21 @@ struct VerifierFixture {
     /// fixture is the same in a run with `USE_SYNC_TABLES=false`. `rowAddressing` is the only
     /// knob: with it on, row addressing is in effect (the caller asserts it). `perPlayerTables`
     /// sets `PER_PLAYER_SYNC_TABLES` (#514); nil takes the environment's.
-    static func makeThroughRouter(encoding: InTurnEncoding, rowAddressing: Bool, perPlayerTables: Bool? = nil) async -> VerifierFixture {
+    static func makeThroughRouter(
+        encoding: InTurnEncoding,
+        rowAddressing: Bool,
+        perPlayerTables: Bool? = nil,
+        syncTables: Bool = true,
+        snapshotForSync: Bool = false
+    ) async -> VerifierFixture {
         let keeper = LandKeeper<VerifierState>(
             definition: makeVerifierLand(),
             initialState: VerifierState(),
             enableLiveStateHashRecording: true,
             autoStartLoops: false
         )
-        var env = TransportEnvConfig(enableDirtyTracking: true, useSnapshotForSync: false, syncStrategy: .delta, profilingConfig: nil)
-        env.useSyncTables = true
+        var env = TransportEnvConfig(enableDirtyTracking: true, useSnapshotForSync: snapshotForSync, syncStrategy: .delta, profilingConfig: nil)
+        env.useSyncTables = syncTables
         if let perPlayerTables { env.perPlayerSyncTables = perPlayerTables }
         let transport = VerifierTransport()
         let adapter = TransportAdapter(

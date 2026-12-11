@@ -5715,7 +5715,18 @@ package actor TransportAdapter: TransportDelegate {
         let baseline: SyncEngine.DiffBaseline = fullSnapshot ? .empty : .cached
         let extractAll = fullSnapshot
         var drops = ExtractionDrops()
-        let (requestedBroadcastMode, requestedPerPlayerMode) = computeSyncModes(for: state, extractAll: extractAll)
+        let (cadenceBroadcastMode, requestedPerPlayerMode) = computeSyncModes(for: state, extractAll: extractAll)
+        // An unseeded broadcast baseline is seeded whole, whatever the plan's dirty fields: the
+        // first diff seeds it from this plan's extraction, and a dirty-only extraction would
+        // leave the fields never marked dirty out of a baseline that then looks seeded, so a
+        // later plan would send them as new. Replay's verifier extracts every field
+        // (`SyncOutputVerifier.output`), so this keeps live and replay on one baseline (#954 5c:
+        // a first member admitted in a tick turn makes the tick's dirty plan the land's first).
+        // Keyed on the baseline's own state, never on members or recipients: a plan with
+        // members can have no recipient (joining sessions, sync lag). The snapshot-only
+        // extraction takes the same rule (`extractSyncSnapshots`' `seedsBroadcast`).
+        let broadcastSeeded = broadcastTables?.isSeeded ?? (syncEngine.cachedBroadcastSnapshot != nil)
+        let requestedBroadcastMode: SnapshotMode = broadcastSeeded ? cadenceBroadcastMode : .all
         // `extractSyncSnapshots` may extract with a different mode than requested
         // when `useSnapshotForSync` is enabled: it derives a single combined dirty-field mode from
         // `state.getDirtyFields()` rather than reusing `requestedBroadcastMode`/`requestedPerPlayerMode`
@@ -5730,7 +5741,7 @@ package actor TransportAdapter: TransportDelegate {
         var tablesBroadcastDiff: [StatePatch]?
         if let broadcastTables {
             let fields = modesBesideTables(
-                for: state, extractAll: extractAll, broadcastMode: requestedBroadcastMode, perPlayerMode: requestedPerPlayerMode
+                for: state, extractAll: extractAll, seedsBroadcast: !broadcastSeeded, broadcastMode: requestedBroadcastMode, perPlayerMode: requestedPerPlayerMode
             ).broadcast.fields
             // The same fields today's extraction would take, so the seed and the diff match it.
             tablesBroadcastDiff = broadcastTables.planDiff(erased: state, fields: fields, drops: &drops, into: &plan.stagedTables)
@@ -5741,6 +5752,7 @@ package actor TransportAdapter: TransportDelegate {
             broadcastMode: requestedBroadcastMode,
             perPlayerMode: requestedPerPlayerMode,
             extractAll: extractAll,
+            seedsBroadcast: !broadcastSeeded,
             drops: &drops
         )
         // The per-player tables (#514) keep today's branch: the one-pass extraction when it is
@@ -6203,12 +6215,14 @@ package actor TransportAdapter: TransportDelegate {
     private func modesBesideTables(
         for state: any StateNodeProtocol,
         extractAll: Bool,
+        seedsBroadcast: Bool,
         broadcastMode: SnapshotMode,
         perPlayerMode: SnapshotMode
     ) -> (broadcast: SnapshotMode, perPlayer: SnapshotMode) {
-        // The dirty fields are read only when the one-pass extraction uses them, as before.
+        // The dirty fields are read only when the one-pass extraction uses them, as before. A
+        // plan that seeds the broadcast baseline takes every field (`planSyncPhase`).
         guard useSnapshotForSync else { return (broadcastMode, perPlayerMode) }
-        return SyncPlanning.onePassModes(dirtyFields: dirtyFieldsToDiff(state, extractAll: extractAll))
+        return SyncPlanning.onePassModes(dirtyFields: dirtyFieldsToDiff(state, extractAll: extractAll || seedsBroadcast))
     }
 
     private func extractSyncSnapshots(
@@ -6217,6 +6231,7 @@ package actor TransportAdapter: TransportDelegate {
         broadcastMode: SnapshotMode,
         perPlayerMode: SnapshotMode,
         extractAll: Bool,
+        seedsBroadcast: Bool = false,
         drops: inout ExtractionDrops
     ) -> (
         broadcastSnapshot: StateSnapshot,
@@ -6232,7 +6247,7 @@ package actor TransportAdapter: TransportDelegate {
             // The broadcast diff already ran on the tables (its drops are in `drops`). The
             // per-player fields stay on today's path and must come out as it extracts them.
             let (broadcast, perPlayer) = modesBesideTables(
-                for: state, extractAll: extractAll, broadcastMode: broadcastMode, perPlayerMode: perPlayerMode
+                for: state, extractAll: extractAll, seedsBroadcast: seedsBroadcast, broadcastMode: broadcastMode, perPlayerMode: perPlayerMode
             )
             if perPlayerTables != nil {
                 // The per-player fields are diffed on the per-player tables (#514), with this mode.
@@ -6292,7 +6307,9 @@ package actor TransportAdapter: TransportDelegate {
 
         perPlayerExtractionsForTesting += 1
         if useSnapshotForSync {
-            let fullMode: SnapshotMode = (!extractAll && enableDirtyTracking && planIsDirty(state))
+            // One mode for both scopes here: a plan that seeds the broadcast baseline extracts
+            // every field (see `planSyncPhase`'s `broadcastSeeded`).
+            let fullMode: SnapshotMode = (!extractAll && !seedsBroadcast && enableDirtyTracking && planIsDirty(state))
                 ? .dirtyTracking(planDirtyFields(of: state))
                 : .all
             let extracted = syncEngine.extractWithSnapshotForSync(
