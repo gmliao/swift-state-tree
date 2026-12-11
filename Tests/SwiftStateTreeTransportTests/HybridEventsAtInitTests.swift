@@ -70,7 +70,7 @@ struct HybridEventsAtInitTests {
     /// after the join.
     static func make(
         _ config: TransportEncodingConfig,
-        definition: LandDefinition<HybridGoldenState> = makeHybridGoldenLand()
+        definition: LandDefinition<HybridGoldenState> = makeHybridGoldenLand(skipsJoinTick: true)
     ) async throws -> Fixture {
         let keeper = LandKeeper<HybridGoldenState>(
             definition: definition,
