@@ -42,6 +42,18 @@ struct AdapterTestHarnessTests {
         try await harness.land.finish()
     }
 
+    /// The harness's join is the router's in-turn join (a JoinResponse builder, #1333): it
+    /// completes in the keeper's step, with the JoinResponse and firstSync at the flip. A join
+    /// without a builder takes the not-in-turn path the maintainer retired, which the M batches
+    /// must not move tests onto.
+    @Test("the harness's join through the adapter completes in turn, with a JoinResponse", arguments: [false, true])
+    func joinCompletesInTurn(tick: Bool) async throws {
+        let harness = try await AdapterTestHarness(adapterHarnessLand(tick: tick), initialState: AdapterHarnessState(), hangBound: testHangBound)
+        let result = try #require(try await harness.join("p1", session: "s1"), "the adapter's join returned no result")
+        #expect(result.completedInTurn, "the harness's join took the not-in-turn path (#1333)")
+        try await harness.land.finish()
+    }
+
     @Test("two sessions' joins through the adapter, begun together, are both answered", arguments: [false, true])
     func twoJoinsBegunTogether(tick: Bool) async throws {
         let harness = try await AdapterTestHarness(adapterHarnessLand(tick: tick), initialState: AdapterHarnessState(), hangBound: testHangBound)
