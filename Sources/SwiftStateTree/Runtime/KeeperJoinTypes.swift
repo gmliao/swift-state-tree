@@ -4,6 +4,13 @@
 
 import Foundation
 
+/// A join a keeper refuses before any of its handlers runs.
+package enum KeeperJoinRefusal: Error, Equatable, Sendable {
+    /// The keeper is a re-evaluation keeper (#828): it takes no join, and its replay applies the
+    /// recorded joins on its own path.
+    case reevaluationKeeper
+}
+
 /// The reporting join's call.
 struct KeeperJoinCall: Sendable {
     let session: PlayerSession

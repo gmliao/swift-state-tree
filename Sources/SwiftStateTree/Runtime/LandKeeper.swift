@@ -1175,16 +1175,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         resumeInitializationWaitWatchers { $0.id == id }
     }
 
-    /// `ensureInitialized` for a join: a failed initialization is a retryable
-    /// `JoinError.landShuttingDown` (JOIN_DENIED, "retry the join"), as for a land closing. The
-    /// land is being torn down, so a retry gets a new one.
-    private func ensureInitializedForJoin() async throws {
-        do {
-            try await ensureInitialized()
-        } catch {
-            throw JoinError.landShuttingDown
-        }
-    }
 
 
 
@@ -1602,75 +1592,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     ) async throws -> KeeperJoinOutcome {
         // The core path (4d-5 step 3a): the facade twin answers.
         if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, routerAttempt: routerAttempt, attemptEnded: attemptEnded, inserted: inserted) }
-        try await ensureInitializedForJoin()
-        let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded, inserted: inserted)
-        var request = try withTurn { m, side, outputs in try m.joinBegin(behavior, &side, &outputs, call) }
-        // The attempt's rejoin reservation, ended on every exit (the insert ends it too), and its
-        // arrival token, removed on every exit if no later attempt replaced it.
-        var reserved: (epoch: Epoch, playerID: PlayerID)?
-        var arrived: (arrival: Epoch, playerID: PlayerID)?
-        defer {
-            if reserved != nil || arrived != nil {
-                withTurn { m, _, _ in
-                    if let reserved { m.endRejoinReservation(reserved.epoch, of: reserved.playerID) }
-                    if let arrived { m.endJoinArrival(arrived.arrival, of: arrived.playerID) }
-                }
-            }
-        }
-        while true {
-            switch request {
-            case let .runCanJoinResolvers(resolverContext, landContext):
-                let ctx = try await ResolverExecutor.executeResolvers(
-                    executors: definition.lifetimeHandlers.canJoinResolverExecutors,
-                    resolverContext: resolverContext,
-                    landContext: landContext,
-                    abandonment: resolverAbandonment(.canJoin)
-                )
-                request = try withTurn { m, side, outputs in try m.joinDecide(behavior, &side, &outputs, call, canJoinContext: ctx) }
-            case let .holdThenKickCheck(decided):
-                // J2 took the reservation and the arrival in the segment that just ended: no
-                // suspension since.
-                reserved = decided.reservation.map { ($0, decided.playerID) }
-                arrived = (decided.arrival, decided.playerID)
-                await holds.at(.join)
-                request = try withTurn { m, side, outputs in try m.joinKickCheck(behavior, &side, &outputs, decided) }
-            case .awaitLeave:
-                // Unreachable off the core: only a live keeper sets a leave marker
-                // (`leaveBegin` returns before it in reevaluation mode), and a live keeper joins
-                // on its core. Refused rather than parked, since nothing here would release it;
-                // a throw, not a trap, so the regression case records it as a failure.
-                throw JoinError.custom("Unexpected leave in flight during re-evaluation")
-            case let .kick(decided, oldClientID, oldSessionID, kickedGeneration):
-                // Kick old connection by calling leave
-                // This will call OnLeave handler and clean up state
-                try await leave(playerID: decided.playerID, clientID: oldClientID, sessionID: oldSessionID, entryGeneration: kickedGeneration)
-                request = try withTurn { m, side, outputs in
-                    try m.joinAfterKick(behavior, &side, &outputs, decided, kickedGeneration: kickedGeneration)
-                }
-            case let .admit(decided, joinSequence, entryGeneration):
-                // Only a re-evaluation keeper joins here, and it has no transport (decision A):
-                // nothing admits the session. A live join admits in its step on the core (K2-3).
-                let admission = JoinAdmission.notAdmitted
-                guard let joinSequence else {
-                    // J3b: no OnJoin input.
-                    return KeeperJoinOutcome.inserted(entryGeneration: entryGeneration, admitted: admission.isAdmitted)
-                }
-                request = withTurn { m, side, outputs in
-                    m.joinAfterAdmission(behavior, &side, &outputs, decided, sequence: joinSequence, entryGeneration: entryGeneration, admission: admission)
-                }
-            case .runOnJoinResolvers, .awaitInputTurn:
-                // Only a live join has an OnJoin input, and a live keeper's join runs on its core;
-                // a re-evaluation keeper's join has none (K2-3).
-                preconditionFailure("LandKeeper: a re-evaluation keeper's join has no OnJoin input")
-            case let .done(outcome):
-                return outcome
-            }
-        }
+        // A re-evaluation keeper takes no join (#828): its replay applies the recorded joins on
+        // its own path, and only the replay runner builds one.
+        throw KeeperJoinRefusal.reevaluationKeeper
     }
-
-
-
-
 
     /// Whether the transport has joins that wait for a committed sync phase, read in a turn.
     private var transportHasJoinsAwaitingSync: Bool {
