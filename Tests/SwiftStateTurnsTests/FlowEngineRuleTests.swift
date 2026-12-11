@@ -2705,6 +2705,32 @@ extension FlowEngineRuleTests {
         await actor.send(.end)
     }
 
+    @Test("F5-core: a teardown on a live land whose step's final check fails commits the step and records that failure, so a later ordinary flow is refused")
+    func aTeardownStepThatFailsRecordsTheFailure() async throws {
+        let fixture = Fixture()
+        let actor = FlowProbeActor([teardownFlow([join(), insert]), definition([insert])], fixture: fixture)
+        defer { fixture.open("g7") }
+        // Begun by a drain on a live land: no failure is recorded yet.
+        await actor.send(.hostStep { m, turn in m.flowBeginTeardown(0, value: 7, &turn) })
+        try #require(await fixture.reach("at g7"))
+        #expect(await actor.flows.landFailure == nil)
+        // The result's step finds a new failure in its final check: this step is the only place
+        // it is recorded.
+        actor.board.failOnce("found in the teardown's step")
+        fixture.open("g7")
+        #expect(await quiesces(actor))
+        #expect(await actor.committed == [7, 7], "the teardown's step settled")
+        #expect(await actor.flows.isEmpty)
+        #expect(await actor.flows.landFailure == "found in the teardown's step", "the failure found in the teardown's step was lost")
+        // The land is failed now: an ordinary flow afterwards commits nothing.
+        let ordinary = call(actor, 8, definition: 1)
+        #expect(await quiesces(actor))
+        #expect(await actor.committed == [7, 7], "an ordinary flow committed after the failure")
+        await actor.send(.end)
+        let ordinaryAnswer = await answer(ordinary)
+        #expect(ordinaryAnswer.contains("landFailed"), "\(ordinaryAnswer)")
+    }
+
     @Test("F5-core: a failure while the teardown runs leaves it running; a later failure keeps the first cause")
     func aFailureDuringTheTeardownLeavesItRunning() async throws {
         let fixture = Fixture()

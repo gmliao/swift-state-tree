@@ -2553,7 +2553,6 @@ extension FlowHost {
     func teardownStepCommits(_ staging: FlowStaging<Self>) -> Bool {
         let touched = staging.touched
         let teardowns = touched.filter { id in
-            if staging.teardown == id { return true }
             if let record = staging.writes[id] ?? flows.records[id] { return record.isTeardown }
             return staging.removed.contains { $0.0 == id && $0.1.isTeardown }
         }
