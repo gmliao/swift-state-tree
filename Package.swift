@@ -379,7 +379,11 @@ let package = Package(
         // imports no test framework: a failure is a thrown error, which fails a test in either.
         .target(
             name: "SwiftStateTreeTesting",
-            dependencies: ["SwiftStateTree", "SwiftStateTurnsTesting"],
+            dependencies: [
+                "SwiftStateTree",
+                "SwiftStateTurnsTesting",
+                .product(name: "Logging", package: "swift-log"),
+            ],
             path: "Sources/SwiftStateTreeTesting"
         ),
         // 🧪 The turn driver (#1136): the loop, the bounds and the messages a test harness over a

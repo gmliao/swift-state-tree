@@ -12,6 +12,7 @@
 // test orders such an input itself, with the keeper's holds, before it settles.
 
 import Foundation
+import Logging
 import Synchronization
 import SwiftStateTree
 import SwiftStateTurnsTesting
@@ -62,6 +63,7 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
     /// - Parameters:
     ///   - recording: builds a recording keeper (its record through `keeper`'s recorder).
     ///   - transport: the test's own transport, attached before the initialization.
+    ///   - logger: the keeper's logger, for a test that reads what the land logs.
     /// - Throws: `HarnessFailure` for a definition the first version refuses, and for a land
     ///   whose initialization failed.
     package init(
@@ -71,6 +73,7 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         landID: String? = nil,
         recording: Bool = false,
         transport: (any LandKeeperTransport)? = nil,
+        logger: Logger? = nil,
         hangBound: Duration = TurnDriver.hangBound
     ) async throws {
         // The empty-room timer is a task on a wall-clock sleep. One that fired between a settle
