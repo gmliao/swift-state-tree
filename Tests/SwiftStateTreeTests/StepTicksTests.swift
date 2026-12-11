@@ -79,7 +79,7 @@ struct StepTicksTests {
         var left: [String] = []
         for n in 1...1000 {
             try await keeper.stepTicks {
-                try await keeper.join(playerID: PlayerID("p\(n)"), clientID: ClientID("c\(n)"), sessionID: SessionID("s\(n)"))
+                try await keeper.join(playerID: PlayerID("p\(n)"), clientID: ClientID("c\(n)"), sessionID: SessionID("s\(n)")) // keeper-entry: allow the row pins LandKeeper.stepTicks itself (#954 F2)
             }
             let tables = await keeper.testPort.barrierTables()
             if tables.waiters != 0 { left.append("join \(n): \(tables.waiters) waiters") }
@@ -92,10 +92,10 @@ struct StepTicksTests {
     func takeoverIsAnswered() async throws {
         let keeper = await stepTicksKeeper(tick: true)
         try await keeper.stepTicks {
-            try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+            try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) // keeper-entry: allow the row pins LandKeeper.stepTicks itself (#954 F2)
         }
-        try await keeper.stepTicks(until: {
-            try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c2"), sessionID: SessionID("s2"))
+        try await keeper.stepTicks(until: { // keeper-entry: allow the row pins LandKeeper.stepTicks itself (#954 F2)
+            try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c2"), sessionID: SessionID("s2")) // keeper-entry: allow the row pins LandKeeper.stepTicks itself (#954 F2)
         }, within: .seconds(10))
         let state = await keeper.currentState()
         #expect(state.left == ["p1"], "the kicked session's OnLeave: \(state.left)")

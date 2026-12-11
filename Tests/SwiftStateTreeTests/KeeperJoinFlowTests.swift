@@ -441,7 +441,7 @@ struct KeeperJoinFlowTests {
         let leaveGate = JoinFlowGates.gate("\(landID):leave")
         defer { leaveGate.open() }
         #expect(try await keeper.stepTicks { await join(keeper, "p1", client: "a") } == .allowed("p1"))
-        let leave = Task { try? await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("a"), sessionID: SessionID("a")) }
+        let leave = Task { try? await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("a"), sessionID: SessionID("a")) } // keeper-entry: allow the row holds the keeper's own leave in its OnLeave resolver (M3)
         guard await leaveGate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the OnLeave resolver is held: not reached"); return }
         #expect(await keeper.leavesInFlightForTesting()[PlayerID("p1")] != nil, "the leave is in flight")
         #expect(!(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: .milliseconds(300))), "a leave alone counted as a join waiting for a tick")
@@ -488,7 +488,7 @@ struct KeeperJoinFlowTests {
         let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(canJoin: "oneSeat", heldResolver: true, tick: tick))
         let gate = JoinFlowGates.gate(landID)
         defer { gate.open() }
-        let outcomes = try await keeper.stepTicks(until: {
+        let outcomes = try await keeper.stepTicks(until: { // keeper-entry: allow the two joins race inside the keeper's own stepper (#588)
             async let first = join(keeper, "p1", client: "a")
             async let second = join(keeper, "p2", client: "b")
             guard await gate.waitForArrivals(2, within: .seconds(10)) else { gate.open(); return [await first, await second] }
@@ -516,7 +516,7 @@ struct KeeperJoinFlowTests {
         // before any tick is stepped, so the second can't become a takeover of a committed join.
         let second = Task { await join(keeper, "p1", client: "b") }
         let firstOutcome = await first.value
-        let secondOutcome = try await keeper.stepTicks(until: { await second.value }, within: .seconds(30))
+        let secondOutcome = try await keeper.stepTicks(until: { await second.value }, within: .seconds(30)) // keeper-entry: allow the row orders a supersede before the keeper's own stepper (S4)
         #expect([firstOutcome, secondOutcome] == [.other("superseded"), .allowed("p1")])
         #expect(await keeper.currentState().log == ["join:p1:b"])
         #expect(await keeper.playerCount() == 1)
