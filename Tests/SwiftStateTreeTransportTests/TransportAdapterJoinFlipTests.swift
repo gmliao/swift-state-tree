@@ -488,7 +488,8 @@ struct TransportAdapterJoinFlipTests {
                 .hook
         )
         let parks = ParkSignal()
-        try #require(await fixture.adapter.observeParksForTesting { parked, _ in parks.note(parked) }, "debug builds only")
+        // Debug builds only: a release build has no park hook, and skips the park waits below.
+        let parksObserved = await fixture.adapter.observeParksForTesting { parked, _ in parks.note(parked) }
         let s1 = SessionID("s1")
         let join = startJoin(fixture, session: s1, player: PlayerID("p1"))
         defer { join.cancel() }
@@ -513,7 +514,7 @@ struct TransportAdapterJoinFlipTests {
             // Parked at its `wait` behind the end, then released with the end.
             let wait = parks.whenAbove(parks.current)
             timeoutQueued.open()
-            try await requireArrival(wait, "the flip timeout never parked at its wait")
+            if parksObserved { try await requireArrival(wait, "the flip timeout never parked at its wait") }
             #expect(await fixture.adapter.pendingChainRendezvousCountForTesting() == pendingBefore + 1, "the timeout acted before the end released its lanes")
             endGate.open()
             let result = try await joinCompletion(join)
@@ -543,7 +544,8 @@ struct TransportAdapterJoinFlipTests {
                 .hook
         )
         let parks = ParkSignal()
-        try #require(await fixture.adapter.observeParksForTesting { parked, _ in parks.note(parked) }, "debug builds only")
+        // Debug builds only: a release build has no park hook, and skips the park waits below.
+        let parksObserved = await fixture.adapter.observeParksForTesting { parked, _ in parks.note(parked) }
         let s1 = SessionID("s1")
         // The older admission: its timeout captured, then joined (the tick consumes OnJoin, the
         // registration flips it).
@@ -564,7 +566,9 @@ struct TransportAdapterJoinFlipTests {
         try await requireArrival(secondEnd, "the newer join's end never reached keeperJoinReturned")
         let wait = parks.whenAbove(parks.current)
         let fired = Task { await staleTimeout() }
-        try await requireArrival(wait, "the stale timeout never parked behind the newer join's end")
+        // In a release build the timeout may queue after the end released the lanes; it still
+        // acts before the newer join's tick, which the outcome below needs.
+        if parksObserved { try await requireArrival(wait, "the stale timeout never parked behind the newer join's end") }
         // The newer end releases the lanes before any tick: the stale timeout acts while the
         // newer join is still joining.
         secondEnd.open()
