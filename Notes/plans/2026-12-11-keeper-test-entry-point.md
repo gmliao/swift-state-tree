@@ -61,7 +61,7 @@ Everything below goes through `KeeperTestHarness` in `SwiftStateTreeTesting`. Ea
 
 ### 3.2 The adapter-attached form
 
-There are 93 files that build a `TransportAdapter` over the keeper. The harness's form for them builds the keeper, an adapter over a `WebSocketTransport`, and the attachment (`keeper.setTransport(adapter)`) in that order. It exposes `adapter` and `transport`, and joins through the adapter (`admitJoin`), stepping the keeper's tick the same way.
+There are 93 files that build a `TransportAdapter` over the keeper. The harness's form for them builds the keeper, an adapter over a `WebSocketTransport`, and the attachment (`keeper.setTransport(adapter)`) in that order. It exposes `adapter` and `transport`, and joins through the adapter (`admitJoin`), stepping the keeper's tick the same way. It doesn't pass the adapter's hold points through (`installHolds` on the adapter): they stay raw and listed, under §3.1's rule for the keeper's, until a batch's first user adds one with its settle rule (rev 0.2).
 
 It lives in `SwiftStateTreeTestSupport`, which already depends on `SwiftStateTreeTransport`, and gains a dependency on `SwiftStateTreeTesting`. Transport, NIO and allocation tests then reach the harness through `SwiftStateTreeTestSupport` (P2: they already depend on it).
 
@@ -150,6 +150,8 @@ The end state is #1136's: direct `LandKeeper(…)`, `join`, `leave` and `stepTic
 Probes: none — rev 0.1 records decisions and a worker rule; the counts it cites are P1's.
 
 Probes: none — rev 0.2 records Review's decision to defer the keeper hold pass-through to M1; no new claim.
+
+Probes: none — rev 0.2's §3.2 note says the adapter-attached form (d72a6a3e) passes no adapter hold through; read from its source, no new claim.
 
 - `Notes/plans/probes/2026-12-11-keeper-test-entry-point/P1-scope.sh` (`P1-scope.out`): the scope at 815a13a4. 572 test files; 187 construct `LandKeeper`; 856 join and 145 leave lines; and what the constructing files use that the harness lacks.
 - `Notes/plans/probes/2026-12-11-keeper-test-entry-point/P2-targets.py` (`P2-targets.out`): only two test targets can import `SwiftStateTreeTesting`, while the Transport, NIO and allocation tests can import `SwiftStateTreeTestSupport`. 39 files join without constructing a keeper, 23 of them through a `LandManager` or a container.
