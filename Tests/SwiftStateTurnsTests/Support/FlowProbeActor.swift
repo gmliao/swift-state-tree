@@ -202,6 +202,10 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
                 _ = await fixture.waitUnlessCancelled(request.gate)
                 return .result(seam, .success(request.value))
             }
+            if let request = call.ask as? ProbeRequest, request.holdsBeforeRun {
+                fixture.open("perform " + request.gate)
+                _ = await fixture.waitUnlessCancelled("before " + request.gate)
+            }
             let result = await flowRun(seam, call, behavior: behavior)
             if case .failure(let error) = result, error is ProbeNoResult { return nil }
             if let request = call.ask as? ProbeRequest, request.hostDropsResult { return nil }
