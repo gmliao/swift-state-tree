@@ -4609,7 +4609,8 @@ package actor TransportAdapter: TransportDelegate {
     /// Off until a test opts in, so a debug server keeps no key per join.
     private var capturesJoinCommits = false
 
-    /// Tests only: how many joiners each sync commit that flipped any flipped, in order.
+    /// Tests only: how many joiners each sync commit that flipped any flipped, in order. Kept
+    /// only after `captureJoinCommitsForTesting()`, as the join commits above.
     private(set) var flipsPerCommitForTesting: [Int] = []
 
     /// Recorded in the commit's segment, so a test reads it at any later checkpoint.
@@ -5632,7 +5633,7 @@ package actor TransportAdapter: TransportDelegate {
             joinWaiters[flip.sessionID]?.resolve(.success(()))
         }
         #if DEBUG
-        if inTurnJoinFlips > flipsBefore { flipsPerCommitForTesting.append(inTurnJoinFlips - flipsBefore) }
+        if capturesJoinCommits, inTurnJoinFlips > flipsBefore { flipsPerCommitForTesting.append(inTurnJoinFlips - flipsBefore) }
         #endif
         pendingEventManager.removeConsumed(
             targeted: plan.consumedEvents.targeted,

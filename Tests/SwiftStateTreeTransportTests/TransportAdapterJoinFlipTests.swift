@@ -457,6 +457,7 @@ struct TransportAdapterJoinFlipTests {
         let registered = await registrationSignal(fixture)
         await fixture.adapter.setJoinFlipLimitsForTesting(timeout: nil, budget: 2)
         let held = await holdFlipsOnJoinFlow(fixture)
+        await fixture.adapter.captureJoinCommitsForTesting()
         let sessions = (1...5).map { SessionID("s\($0)") }
         var joins: [JoinTask] = []
         defer { joins.forEach { $0.cancel() } }
