@@ -6,8 +6,8 @@ import SwiftStateTurns
 // the machine's file, which holds its steps and so starts no task and shares nothing
 // (lint-turns' machine-file rule).
 
-/// What is written from outside the core: the land's failure mailbox (#732's
-/// `LandFailureMailbox`) and the `.ignoresCancel` callers' set-once cancel flags.
+/// What is written from outside the core: the land's failure (the keeper's noted failure,
+/// `KeeperNotedFailure`) and the `.ignoresCancel` callers' set-once cancel flags.
 final class ProbeBoard: @unchecked Sendable {
     private let lock = NSLock()
     private var failure: String?
@@ -15,6 +15,12 @@ final class ProbeBoard: @unchecked Sendable {
     private var onceFailure: String?
     private var cancelled: Set<InputID> = []
     private var flagReads = 0
+    private var takesMail = false
+    /// The host takes `.fail` mail before its final check (#1335 F5-0's row).
+    var takesFailureMail: Bool {
+        get { lock.withLock { takesMail } }
+        set { lock.withLock { takesMail = newValue } }
+    }
     private var onEvent: (@Sendable (String) -> Void)?
     /// Counts the host predicates a probe step reads (#1213's D48 cases).
     let meter = HostCallMeter()

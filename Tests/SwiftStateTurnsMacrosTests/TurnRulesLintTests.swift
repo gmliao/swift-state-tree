@@ -98,7 +98,7 @@ enum TurnRulesLint {
     /// until the list is lowered in the same change.
     static let allowMarkers: [Listed] = [
         Listed(path: "Tests/SwiftStateTurnsTests/Support/DemoActor.swift", count: 6, reason: "the runtime stops (reentry, a replaced core, a class machine and its checks)"),
-        Listed(path: "Tests/SwiftStateTreeTests/KeeperJoinFlowTests.swift", count: 1, reason: "a join admission re-enters its keeper, which the sentinel refuses, for the refused drain and the finalizer case of the join flow (#954 5b-2b-1, cases 2 and 5)"),
+        Listed(path: "Tests/SwiftStateTreeTests/KeeperJoinFlowTests.swift", count: 2, reason: "a join admission re-enters its keeper, which the sentinel refuses, for the refused drain and the finalizer case of the join flow (#954 5b-2b-1, cases 2 and 5), and refuses a nested query in a keeper step (#1335 F5-0)"),
         Listed(path: "Tests/SwiftStateTreeTests/KeeperReentryTrapTests.swift", count: 1, reason: "a handler that re-enters its keeper, to show the exclusivity trap of the model access (LandKeeper.withHandlerStep)"),
         Listed(path: "Tests/SwiftStateTreeTests/DecimalRegistrationTests.swift", count: 1, reason: "a Decimal in state for the registration walk (#597), which keeps guarding hand-written witnesses"),
         Listed(path: "Tests/SwiftStateTreeTests/KeeperTurnSkeletonTests.swift", count: 5, reason: "the keeper refuses a synchronous re-entry from a transport or a staged effect during a turn body, its backstop applies one (and refuses the intake whose input it dropped), and an attach from the callback is refused (#700)"),

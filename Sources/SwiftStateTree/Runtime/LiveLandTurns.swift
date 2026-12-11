@@ -207,6 +207,8 @@ final class LiveLandTurnsReference: @unchecked Sendable {
 actor LiveLandTurns: TurnActor {
     typealias M = KeeperModel
     let core: TurnCore<KeeperModel>
+    /// The core's mailbox (#1335 F5-0): the `landFailure` mail, posted from any thread.
+    nonisolated let mailbox: TurnMailbox<KeeperMail>?
     let store: KeeperSideStore
     /// The core's behavior (the machine's, fixed at init), for the facade's reads that need it.
     nonisolated let keeperBehavior: KeeperBehavior
@@ -256,6 +258,7 @@ actor LiveLandTurns: TurnActor {
         self.sentinel = behavior.reentrySentinel
         self.core = TurnCore(machine: model, behavior: behavior, queueLimit: LandTurnCoreLimits.queueLimit,
                             maxReleasesPerBatch: LandTurnCoreLimits.maxReleasesPerBatch, clock: clock)
+        self.mailbox = core.mailbox
     }
 
     /// A core a live keeper builds in its init (4d-5 step 3a): no owner yet (the keeper fills

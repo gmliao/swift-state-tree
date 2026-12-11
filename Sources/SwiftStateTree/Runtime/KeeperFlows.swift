@@ -104,13 +104,13 @@ extension KeeperModel {
         behavior.flowReads?.callerFlag(caller) ?? false
     }
 
-    /// The land's failure mailbox (#732's `LandFailureMailbox`) and the drain flag's failure:
+    /// The land's failure mailbox (#732's `KeeperNotedFailure`) and the drain flag's failure:
     /// a failed land commits nothing (§4.8).
     func flowFinalCheck(_ behavior: KeeperBehavior) -> String? {
         guard let reads = behavior.flowReads else { return nil }
         // The drain flag first: once set it is the land's cause, and a later post to the mailbox
         // doesn't replace it (Review r1 on #1263, MF3).
-        return (reads.drainFlag.failure ?? reads.transportFailure.failure).map { "\($0)" }
+        return (reads.drainFlag.failure ?? reads.notedFailure.failure).map { "\($0)" }
     }
 
     /// The join flow's reservation (#954 5b-2b), released on every exit of its instance: the
@@ -183,7 +183,7 @@ extension KeeperModel {
             send(refusal.caller, Self.flowHandoffReply(refusal))
         }
         guard !handoffs.isEmpty else { return }
-        let closed = side.failure != nil || side.sharedTransportFailure.failure != nil
+        let closed = side.failure != nil || side.sharedNotedFailure.failure != nil
             || behavior.reentrySentinel.reentryFailure != nil
         for handoff in handoffs {
             side.probe?("flow-reply \(handoff.caller)")
@@ -212,13 +212,13 @@ extension KeeperModel {
 /// (its drain flag and failure mailbox), and the flow callers' set-once flags by input.
 final class KeeperFlowReads: @unchecked Sendable {
     let drainFlag: KeeperDrainFlag
-    let transportFailure: LandFailureMailbox
+    let notedFailure: KeeperNotedFailure
     private let lock = NSLock()
     private var callerFlags: [InputID: @Sendable () -> Bool] = [:]
 
-    init(drainFlag: KeeperDrainFlag, transportFailure: LandFailureMailbox) {
+    init(drainFlag: KeeperDrainFlag, transportFailure: KeeperNotedFailure) {
         self.drainFlag = drainFlag
-        self.transportFailure = transportFailure
+        self.notedFailure = transportFailure
     }
 
     /// Registers `caller`'s flag (the flow's begin), or removes it with nil (its end).

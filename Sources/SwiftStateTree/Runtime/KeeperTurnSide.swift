@@ -161,7 +161,12 @@ package struct KeeperTurnSide {
     /// step's contexts (#700 K1b-5 D15.3).
     let sharedSequenceLease: KeeperSequenceLease
     let sharedDrainFlag: KeeperDrainFlag
-    let sharedTransportFailure: LandFailureMailbox
+    let sharedNotedFailure: KeeperNotedFailure
+    /// The step's take of the core's `landFailure` mail (#1335 F5-0, plan §3.1), lent for a body's
+    /// span by `withFailureTake`: it takes the mailbox and notes each failure into
+    /// `sharedNotedFailure`. Nil outside such a span and on the actor path, whose writers note the
+    /// box directly. Not plain: a step-scoped closure, never kept past its body.
+    var failureTake: KeeperFailureTake?
     /// The attached transport: the keeper sets it with its own at both of its assignments.
     /// Every write also goes to `sharedAttachedGate` (K2-2 commit 4, plan §14.2), in the same
     /// statement, so no writer can miss the copy.
@@ -288,7 +293,7 @@ package struct KeeperTurnSide {
         collector: KeeperOutputCollector,
         sequenceLease: KeeperSequenceLease,
         drainFlag: KeeperDrainFlag,
-        transportFailure: LandFailureMailbox,
+        transportFailure: KeeperNotedFailure,
         transport: (any LandKeeperTransport)?,
         replay: ReplayFields? = nil
     ) {
@@ -305,7 +310,7 @@ package struct KeeperTurnSide {
         self.sharedCollector = collector
         self.sharedSequenceLease = sequenceLease
         self.sharedDrainFlag = drainFlag
-        self.sharedTransportFailure = transportFailure
+        self.sharedNotedFailure = transportFailure
         self.sharedAttachedGate = KeeperAttachedGate(transport)
         self.attachedTransport = transport
     }
@@ -525,4 +530,27 @@ final class KeeperSequenceLease: @unchecked Sendable {
 /// and the keeper's async entries read it.
 final class KeeperDrainHandle: @unchecked Sendable {
     var task: Task<Void, Never>?
+}
+
+extension KeeperTurnSide {
+    /// Takes the core's `landFailure` mail now, if a step lent its take (F5-0): a failure posted
+    /// from another thread while this body runs is noted before the reader reads the box.
+    func takeFailureMail() { failureTake?.call() }
+
+    /// Runs `body` with `take` lent as the step's failure take (F5-0, plan §3.1). The take
+    /// captures the step's `&turn`; it never outlives `body`.
+    mutating func withFailureTake<R>(_ take: () -> Void, _ body: (inout KeeperTurnSide) -> R) -> R {
+        withoutActuallyEscaping(take) { lent in
+            let previous = failureTake
+            failureTake = KeeperFailureTake(call: lent)
+            defer { failureTake = previous }
+            return body(&self)
+        }
+    }
+}
+
+/// A step's lent failure take (F5-0): a closure over the step's `&turn`, held only while the
+/// step's body runs on the core's executor, and never sent anywhere.
+struct KeeperFailureTake: @unchecked Sendable {
+    let call: () -> Void
 }

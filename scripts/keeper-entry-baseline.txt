@@ -69,7 +69,7 @@
 1 keeper-init Tests/SwiftStateTreeTests/InitAndDrainSegmentTests.swift
 4 keeper-join Tests/SwiftStateTreeTests/InitAndDrainSegmentTests.swift
 3 keeper-leave Tests/SwiftStateTreeTests/InitAndDrainSegmentTests.swift
-2 keeper-tick Tests/SwiftStateTreeTests/InitAndDrainSegmentTests.swift
+1 keeper-tick Tests/SwiftStateTreeTests/InitAndDrainSegmentTests.swift
 2 keeper-init Tests/SwiftStateTreeTests/InitializeResolverFailureTests.swift
 1 keeper-join Tests/SwiftStateTreeTests/InitializeResolverFailureTests.swift
 1 keeper-leave Tests/SwiftStateTreeTests/InitializeResolverFailureTests.swift
