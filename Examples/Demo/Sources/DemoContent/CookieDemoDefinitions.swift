@@ -176,8 +176,7 @@ public enum CookieGame {
 
                 CanJoin { _, session, _ in
                     // maxPlayers is automatically checked by LandKeeper before this handler is called
-                    let playerID = PlayerID(session.playerID)
-                    return .allow(playerID: playerID)
+                    .allow
                 }
 
                 OnJoin { state, ctx in

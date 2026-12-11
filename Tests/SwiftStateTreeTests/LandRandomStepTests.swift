@@ -336,7 +336,7 @@ struct LandRandomStepTests {
             Rules {
                 CanJoin { _, session, ctx in
                     log.add("canJoin", draw(ctx))
-                    return .allow(playerID: PlayerID(session.playerID))
+                    return .allow
                 }
             }
             Lifetime {
@@ -375,7 +375,7 @@ struct LandRandomStepTests {
                     CanJoin(resolvers: LandRandomGatedResolver.self) { _, session, output, ctx in
                         log.add("resolver", output?.value ?? -1)
                         log.add("canJoin", draw(ctx))
-                        return .allow(playerID: PlayerID(session.playerID))
+                        return .allow
                     }
                 }
                 Lifetime {

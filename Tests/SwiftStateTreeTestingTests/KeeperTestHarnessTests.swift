@@ -168,7 +168,7 @@ func rigLand(tick: Bool) -> LandDefinition<RigState> {
     Land("harness-rig", using: RigState.self) {
         Rules {
             CanJoin(resolvers: RigAdmitResolver.self) { _, session, _, _ in
-                .allow(playerID: PlayerID(session.playerID))
+                .allow
             }
             HandleAction(RigPing.self).prepare { _, action, _ in RigDeadlineProbe(land: action.land) } apply: { _, _, _, _ in
                 DetAck(count: 0, at: 0)
@@ -636,11 +636,10 @@ struct KeeperTestHarnessTests {
         let result: Result<JoinDecision, any Error>
         do { result = .success(try await land.reply(of: completed, within: .ticks(0))) } catch { result = .failure(error) }
         await land.release(.onLeave)
-        guard case .success(.allow(let player)) = result else {
+        guard case .success(.allow) = result else {
             Issue.record("a hold on another call masked the already available reply: \(result)")
             return
         }
-        #expect(player == PlayerID("p1"))
         #expect(await rejoin.ended.wait(giveUp: rigGiveUp))
     }
 

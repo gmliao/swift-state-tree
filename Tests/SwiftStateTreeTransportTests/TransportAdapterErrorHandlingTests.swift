@@ -34,7 +34,7 @@ func testJoinFailureRollback() async throws {
                 if state.players.count >= state.maxPlayers {
                     return .deny(reason: "Room is full")
                 }
-                return .allow(playerID: PlayerID(session.playerID))
+                return .allow
             }
 
             OnJoin { state, ctx in

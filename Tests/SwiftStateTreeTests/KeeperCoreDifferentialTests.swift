@@ -423,12 +423,12 @@ func coreDiffDefinition(_ shape: CoreDiffShape) -> LandDefinition<CoreDiffState>
             if shape.joinResolvers {
                 CanJoin(resolvers: CoreDiffJoinResolver.self) { _, session, _, ctx in
                     CoreDiffCanJoinCalls.note(ctx.landID)
-                    return .allow(playerID: PlayerID(session.playerID))
+                    return .allow
                 }
                 OnJoin(resolvers: CoreDiffJoinResolver.self) { state, _, ctx in state.log.append("join:\(ctx.playerID.rawValue)") }
             } else {
                 CanJoin { _, session, _ in
-                    session.playerID == "denied" ? .deny(reason: "denied") : .allow(playerID: PlayerID(session.playerID))
+                    session.playerID == "denied" ? .deny(reason: "denied") : .allow
                 }
                 OnJoin { state, ctx in
                     state.log.append("join:\(ctx.playerID.rawValue)")

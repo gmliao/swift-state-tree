@@ -235,7 +235,9 @@ struct TransportAdapterSyncBackPressureTests {
             sessionID: sessionB,
             services: LandServices()
         )
-        guard case .allow(let joined) = decision else { Issue.record("join denied"); return }
+        // The join joins as the player it requested (#1309).
+        let joined = playerB
+        guard decision == .allow else { Issue.record("join denied"); return }
         await f.adapter.registerSession(sessionID: sessionB, clientID: clientB, playerID: joined, authInfo: nil)
         _ = await f.adapter.allocatePlayerSlot(accountKey: joined.rawValue, for: joined)
         let skippedBefore = await f.adapter.syncSkipCounts().outboundBacklog

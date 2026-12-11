@@ -52,7 +52,7 @@ package struct KeeperJoinOutcome: Sendable {
     /// (`LandKeeperTransport.admitJoiningSessionInStep` admitted it). When `false`, the caller
     /// admits it after the join returns, so a session is admitted exactly once.
     package let admitted: Bool
-    /// The transport refused the join for the player CanJoin resolved, before anything
+    /// The transport refused the join as stale at CanJoin's decision, before anything
     /// acted on it (`LandKeeperTransport.refusesResolvedJoin`, #234): nothing changed.
     /// Never set by `decision`, the land's own answer.
     package private(set) var refusedStale = false

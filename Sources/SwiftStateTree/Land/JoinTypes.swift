@@ -5,10 +5,11 @@ import Foundation
 /// Decision returned by the CanJoin handler.
 ///
 /// The CanJoin handler validates whether a player should be allowed to join the Land.
-/// It can either allow the join (with a specific PlayerID) or deny it.
-public enum JoinDecision: Sendable {
-    /// Allow the player to join with the specified PlayerID.
-    case allow(playerID: PlayerID)
+/// It allows or denies the join; an allowed join joins as the player the session requested
+/// (`PlayerSession.playerID`). CanJoin doesn't choose another player (#1309).
+public enum JoinDecision: Sendable, Equatable {
+    /// Allow the session's player to join.
+    case allow
     /// Deny the join request with an optional reason.
     case deny(reason: String?)
 }
@@ -75,8 +76,8 @@ public enum JoinError: Error, Sendable {
     case landShuttingDown
     /// Another session holds the player (#1097 step 6): a join whose session isn't verified
     /// (`PlayerSession.isVerified`), on a land without `AccessControlConfig.unverifiedTakeover`,
-    /// for a player who has an entry or an active join attempt. Checked on the player the
-    /// session names and again on the player CanJoin accepted. Nothing was displaced. On the
+    /// for a player who has an entry or an active join attempt. Checked at the join's intake and
+    /// again at CanJoin's decision, after its resolvers. Nothing was displaced. On the
     /// wire the session gets `JOIN_ALREADY_JOINED`.
     case alreadyJoined
     /// A newer join of the same player took the player first (#860). Two stages refuse a join

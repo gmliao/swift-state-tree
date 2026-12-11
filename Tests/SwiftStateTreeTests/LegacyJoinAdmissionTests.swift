@@ -19,16 +19,14 @@ struct LegacyJoinState: StateNodeProtocol {
     public init() {}
 }
 
-/// A land that records its joins and leaves. CanJoin denies `banned` with a reason and maps
-/// `alias` to `mapped`.
+/// A land that records its joins and leaves. CanJoin denies `banned` with a reason.
 private func makeLegacyJoinDefinition(maxPlayers: Int) -> LandDefinition<LegacyJoinState> {
     Land("legacy-join-admission", using: LegacyJoinState.self) {
         AccessControl { MaxPlayers(maxPlayers) }
         Rules {
             CanJoin { _, session, _ in
                 if session.playerID == "banned" { return .deny(reason: "banned by CanJoin") }
-                if session.playerID == "alias" { return .allow(playerID: PlayerID("mapped")) }
-                return .allow(playerID: PlayerID(session.playerID))
+                return .allow
             }
             OnJoin { state, ctx in
                 state.log.append("join:\(ctx.playerID.rawValue):\(ctx.clientID.rawValue)")
@@ -79,19 +77,6 @@ struct LegacyJoinAdmissionTests {
         }
         #expect(await keeper.playerCount() == 1)
         #expect(await keeper.currentState().log == ["join:p1:c1"])
-        await keeper.forceShutdown()
-    }
-
-    @Test("J3: the player ID CanJoin maps to is the one admitted")
-    func mappedPlayerIDIsAdmitted() async throws {
-        let keeper = makeLegacyJoinKeeper()
-        try await legacyJoin(keeper, "alias", client: "c1")
-        #expect(await keeper.playerCount() == 1)
-        #expect(await keeper.currentState().log == ["join:mapped:c1"])
-        // The entry is the mapped player's: its leave runs, the original ID's would find none.
-        try await keeper.leave(playerID: PlayerID("mapped"), clientID: ClientID("c1"), sessionID: SessionID("c1"))
-        #expect(await keeper.playerCount() == 0)
-        #expect(await keeper.currentState().log == ["join:mapped:c1", "leave:mapped:c1"])
         await keeper.forceShutdown()
     }
 

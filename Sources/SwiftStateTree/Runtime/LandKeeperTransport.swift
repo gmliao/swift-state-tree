@@ -155,8 +155,9 @@ public protocol LandKeeperTransport: Sendable {
     /// session when it admits the new one.
     func retireSessionInStep(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, joiningSessionID: SessionID, recordsSyncStream: Bool) -> InStepSessionRetirement
 
-    /// Whether the transport refuses this join for `playerID`, the player CanJoin resolved: a
-    /// stale join attempt that would supersede a newer session of that player (#234).
+    /// Whether the transport refuses this join for `playerID`, the player it joins as, after
+    /// CanJoin's resolvers: a stale join attempt that would supersede a newer session of that
+    /// player (#234).
     ///
     /// Called by the keeper under the same conditions as `admitJoiningSessionInStep`, in the segment
     /// of the CanJoin decision, before anything acts on the player (the player limit, the kick

@@ -258,7 +258,7 @@ func testCanJoinAllows() async throws {
                 guard state.players.count < 2 else {
                     throw JoinError.roomIsFull
                 }
-                return .allow(playerID: PlayerID(session.playerID))
+                return .allow
             }
             
             OnJoin { state, ctx in
@@ -281,7 +281,11 @@ func testCanJoinAllows() async throws {
         services: LandServices()
     )
     
-    guard case .allow(let playerID) = decision1 else {
+    // The join joins as the player it requested (#1309).
+    
+    let playerID = PlayerID(session1.playerID)
+    
+    guard decision1 == .allow else {
         Issue.record("Expected join to be allowed")
         return
     }
@@ -303,7 +307,7 @@ func testCanJoinDenies() async throws {
                 guard state.players.count < 1 else {
                     throw JoinError.roomIsFull
                 }
-                return .allow(playerID: PlayerID(session.playerID))
+                return .allow
             }
             
             OnJoin { state, ctx in
@@ -1133,7 +1137,7 @@ func testCanJoinWithResolver() async throws {
                     throw JoinError.custom("Level too low")
                 }
                 
-                return .allow(playerID: PlayerID(session.playerID))
+                return .allow
             }
             
             OnJoin { state, ctx in
@@ -1156,7 +1160,11 @@ func testCanJoinWithResolver() async throws {
         services: LandServices()
     )
     
-    guard case .allow(let playerID) = decision else {
+    // The join joins as the player it requested (#1309).
+    
+    let playerID = PlayerID(session.playerID)
+    
+    guard decision == .allow else {
         Issue.record("Expected join to be allowed")
         return
     }

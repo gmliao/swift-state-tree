@@ -49,7 +49,7 @@ private func lookupLand(afterFinalizeGate: TestGate? = nil) -> LandDefinition<Ro
     Land("router-lookup", using: RouterLookupState.self) {
         Rules {
             CanJoin { _, session, _ in
-                .allow(playerID: PlayerID(session.playerID))
+                .allow
             }
             OnJoin { state, ctx in
                 state.players.append(ctx.playerID.rawValue)

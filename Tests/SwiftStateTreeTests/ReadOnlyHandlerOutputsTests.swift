@@ -43,7 +43,7 @@ private func readOnlyOutputsLand(tick: Bool) -> LandDefinition<ReadOnlyOutputsSt
                 ctx.emitEvent(ReadOnlyOutputsEvent(from: "canJoin"), to: .all)
                 ctx.requestSyncNow()
                 if session.playerID == "refused" { throw JoinError.roomIsFull }
-                return .allow(playerID: PlayerID(session.playerID))
+                return .allow
             }
             OnJoin { _, ctx in
                 ctx.emitEvent(ReadOnlyOutputsEvent(from: "onJoin"), to: .all)

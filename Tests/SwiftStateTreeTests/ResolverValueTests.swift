@@ -471,7 +471,7 @@ struct ResolverValueTests {
         let definition = Land("resolver-shared-output-join", using: ResolverValueState.self) {
             Rules {
                 CanJoin(resolvers: (LegacyShared.self, LegacySharedResolver.self)) { _, session, _, _ in
-                    .allow(playerID: PlayerID(session.playerID))
+                    .allow
                 }
                 OnJoin(resolvers: (LegacyShared.self, LegacySharedResolver.self)) { _, _, _ in }
                 OnLeave(resolvers: (LegacyShared.self, LegacySharedResolver.self)) { _, _, _ in }
