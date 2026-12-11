@@ -546,6 +546,14 @@ extension FlowDefinition {
     func run(at index: Int) -> FlowRun<M>? { links.indices.contains(index) ? links[index].run : nil }
 }
 
+/// How far `runsDuringDrain(_:)` carries a flow through a drain (F5-core).
+package enum FlowDrainScope: Sendable {
+    /// The begin only: a later seam exits with `onDrain` (the leave, the stop).
+    case begin
+    /// Every seam: the flow that carries the drain itself.
+    case everySeam
+}
+
 package struct FlowDefinition<M: FlowHost>: Sendable {
     // Every part a flow's author writes is fixed once built (`let`), so a definition can't be
     // edited in place (its `call` or `hasCaller` cleared, its links swapped). That is all `let`
@@ -573,8 +581,20 @@ package struct FlowDefinition<M: FlowHost>: Sendable {
     /// - true: refused whether or not it has a caller; the drain answers a cancelled caller too.
     /// - false: never refused at the begin. The framework's flows that must run during a drain
     ///   (the leave, the drain, the stop) declare it (`runsDuringDrain()`).
-    /// Only the begin reads this: a later seam of the flow still checks the drain (§4.2 check 2).
+    /// Only the begin reads this: a later seam of the flow still checks the drain (§4.2 check 2),
+    /// unless `passesDrainSeams`.
     package let refusesDuringDrain: Bool?
+    /// Whether every seam of the flow skips the drain check (§4.2 check 2), not only its begin
+    /// (F5-core, `runsDuringDrain(.everySeam)`). For the flow that carries the drain itself: its
+    /// links run on a draining land by design. Implies `refusesDuringDrain == false`. The leave
+    /// and the stop keep the begin-only form, so they still stop at a later seam.
+    package let passesDrainSeams: Bool
+    /// The host's teardown (F5-core, `.teardown()`): the flow that carries the land's end,
+    /// begun only by the host (`flowBeginTeardown`), at most one definition per host and one
+    /// instance at a time. A recorded land failure doesn't halt it: its events still step and
+    /// its steps commit, so its requests (a port call, a destroy handler's resolvers) leave the
+    /// step on a failed land. Every other instance still settles. Implies `passesDrainSeams`.
+    package let isTeardown: Bool
     /// The link that carries `commits: .cancelContract`: past it the caller's cancel isn't read.
     package let commitLink: Int?
     /// What the flow's links acquire (`acquires:`), as declared. The engine releases what an
@@ -605,6 +625,8 @@ package struct FlowDefinition<M: FlowHost>: Sendable {
         call: FlowTypeCheck? = nil,
         hasCaller: Bool? = nil,
         refusesDuringDrain: Bool? = nil,
+        passesDrainSeams: Bool = false,
+        isTeardown: Bool = false,
         commitLink: Int? = nil,
         acquires: [String] = [],
         repliesThroughHost: Bool = false,
@@ -620,7 +642,13 @@ package struct FlowDefinition<M: FlowHost>: Sendable {
         self.links = links
         self.call = call
         self.hasCaller = hasCaller
+        precondition(!passesDrainSeams || refusesDuringDrain == false,
+                     "flow \(name): a flow that passes the drain's seams runs its begin during a drain too")
         self.refusesDuringDrain = refusesDuringDrain
+        precondition(!isTeardown || passesDrainSeams,
+                     "flow \(name): a teardown passes the drain's seams (`runsDuringDrain(.everySeam)`)")
+        self.passesDrainSeams = passesDrainSeams
+        self.isTeardown = isTeardown
         self.commitLink = commitLink
         self.acquires = acquires
         self.repliesThroughHost = repliesThroughHost
@@ -895,6 +923,11 @@ package struct FlowRecord<M: FlowHost>: Sendable {
     /// The host's generation at the begin (#1266), when the definition declares a source.
     package var beganUnder: UInt64?
     package var scope: FlowScope?
+    /// The definition's `passesDrainSeams`, copied at the begin so a seam's drain check reads no
+    /// host definition (F5-core).
+    package var passesDrainSeams = false
+    /// The definition's `isTeardown`, copied at the begin (F5-core).
+    package var isTeardown = false
     /// The current gate's runs.
     package var runs: Int = 0
     package var inFlight: RequestID?
@@ -1205,6 +1238,8 @@ package struct FlowStaging<M: FlowHost> {
     /// `exit` may hand off.
     var commitStepRefusals: Set<FlowInstanceID> = []
     var begun: [FlowInstanceID] = []
+    /// The teardown this step began (F5-core): its record is in no table until the commit.
+    var teardown: FlowInstanceID?
     var writes: [FlowInstanceID: FlowRecord<M>] = [:]
     /// The instances this step ended, in order, each with its record: written by `remove`
     /// alone.
@@ -1219,6 +1254,29 @@ package struct FlowStaging<M: FlowHost> {
         if removed.count == 1 { removedIDs.insert(removed[0].0) }
         if !removed.isEmpty { removedIDs.insert(id) }
         removed.append((id, record))
+    }
+
+    /// Every instance this step touched (F5-core): what it began, wrote, ended, filed or
+    /// consumed.
+    var touched: Set<FlowInstanceID> {
+        var ids = Set(begun)
+        ids.formUnion(writes.keys)
+        ids.formUnion(removed.map(\.0))
+        ids.formUnion(requests.map(\.0))
+        ids.formUnion(waits.map(\.0))
+        ids.formUnion(rewaits)
+        ids.formUnion(timers.map(\.0))
+        ids.formUnion(consumedTimers)
+        ids.formUnion(claims.map(\.1))
+        ids.formUnion(provisionalAcquires.map(\.0))
+        ids.formUnion(inputTurns.map(\.1))
+        ids.formUnion(consumedRequests.map(\.1))
+        ids.formUnion(consumedInputTurns.map(\.1))
+        ids.formUnion(consumedResumes)
+        ids.formUnion(consumedWaits)
+        ids.formUnion(droppedInputTurns)
+        if let teardown { ids.insert(teardown) }
+        return ids
     }
 
     /// How many instances the set holds: none until the step's second exit.
@@ -1376,6 +1434,11 @@ extension FlowHost {
 
     /// Rev 0.3.5 MF-1 (fail-stop): a failure is recorded, so this ordinary entry settles its
     /// event and runs no link. `resume`: the entry is a queued resume (the mutant checks only those).
+    /// The teardown's own events aren't halted (F5-core): its steps run on a failed land.
+    func halted(resume: Bool, _ record: FlowRecord<Self>) -> Bool {
+        !record.isTeardown && halted(resume: resume)
+    }
+
     func halted(resume: Bool) -> Bool {
         guard rule(.failStop), flows.landFailure != nil else { return false }
         return resume || !mutant(.failStopResumesOnly)
@@ -1430,6 +1493,27 @@ extension FlowHost {
     /// definition's `call` ends the instance here with `FlowError.mismatch`.
     @discardableResult
     package mutating func flowBegin(_ definition: Int, caller: InputID?, value: any FlowValue, _ frame: inout Frame, _ turn: inout Turn<Self>) -> FlowEntryResult {
+        beginInstance(definition, caller: caller, value: value, teardown: false, &frame, &turn)
+    }
+
+    /// Begins the host's teardown (F5-core): `definition` must be the host's one `.teardown()`
+    /// flow, and no teardown instance may be live. It has no caller, so only the host begins it.
+    /// Unlike `flowBegin`, a recorded land failure doesn't halt it: on a failed land it begins
+    /// and its steps commit.
+    @discardableResult
+    package mutating func flowBeginTeardown(_ definition: Int, value: any FlowValue, _ frame: inout Frame, _ turn: inout Turn<Self>) -> FlowEntryResult {
+        let definitions = Self.flowDefinitions(turn.behavior)
+        precondition(definitions.indices.contains(definition) && definitions[definition].isTeardown,
+                     "#954 flow engine: flowBeginTeardown(\(definition)) names no teardown flow")
+        precondition(definitions.lazy.filter(\.isTeardown).count == 1,
+                     "#954 flow engine: a host declares at most one teardown flow")
+        precondition(!flows.records.values.contains { $0.isTeardown },
+                     "#954 flow engine: a teardown began while another is live")
+        return beginInstance(definition, caller: nil, value: value, teardown: true, &frame, &turn)
+    }
+
+    private mutating func beginInstance(_ definition: Int, caller: InputID?, value: any FlowValue, teardown: Bool,
+                                        _ frame: inout Frame, _ turn: inout Turn<Self>) -> FlowEntryResult {
         flows.stepSettled = false
         var staging = FlowStaging<Self>()
         staging.returnsHandoffs = true
@@ -1442,7 +1526,12 @@ extension FlowHost {
         // of that definition in the same step reads the source then.
         let admitted = turn.admission?.tag == definition ? turn.admission : nil
         if admitted != nil { turn.admission = nil }
-        if halted(resume: false) {
+        if teardown {
+            // The teardown's begin: no other instance is touched in its step (F5-core, rule a).
+            record.isTeardown = true
+            staging.teardown = id
+        }
+        if !teardown, halted(resume: false) {
             exit(record, id, landFailedExit, &staging, &turn)
             finishStep(&staging, &turn)
             return FlowEntryResult(handoffs: staging.handoffs, begun: id)
@@ -1457,6 +1546,7 @@ extension FlowHost {
         // The value is the host's, paired with the definition by an index: checked before any
         // link reads it.
         let declared = Self.flowDefinitions(turn.behavior)[definition]
+        record.passesDrainSeams = declared.passesDrainSeams
         var wrong: FlowError? = declared.call?.mismatch(value, link: 0)
         // The origin, next to the value: a caller's flow needs its caller before link 0 runs,
         // and a trigger's flow answers nobody.
@@ -1516,7 +1606,8 @@ extension FlowHost {
     /// end takes the waits). A release that matches nothing is still a step: its final check
     /// runs, and a debug build's lost-wait check with it.
     package mutating func flowRelease(where matches: (BarrierKey) -> Bool, _ turn: inout Turn<Self>) {
-        // Fail-stop: a recorded failure releases nothing, whatever the check reads now.
+        // Fail-stop: a recorded failure releases nothing, whatever the check reads now. The
+        // teardown parks on no key: it has no caller (`parkAtGate`), so nothing here is its.
         if rule(.failStop), flows.landFailure != nil, !mutant(.releaseTrustsCheck) { return }
         var staging = FlowStaging<Self>()
         staging.isRelease = true
@@ -1586,7 +1677,7 @@ extension FlowHost {
     /// Part 1 of a resume's or a timer's step: the seam, then the links.
     mutating func wakeStep(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, byTimer: Bool,
                            _ frame: inout Frame, _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
-        if halted(resume: true) {
+        if halted(resume: true, record) {
             exit(record, id, landFailedExit, &staging, &turn)
         } else if let failed = record.waitFailed {
             record.waitFailed = nil
@@ -1683,7 +1774,7 @@ extension FlowHost {
         record.inFlight = nil
         // D48: the event is consumed first; a recorded failure then ends the step before the
         // host's definitions are read.
-        if halted(resume: false) {
+        if halted(resume: false, record) {
             exit(record, seam.instance, landFailedExit, &staging, &turn, at: FlowPlace(link: record.link, phase: .worker))
             finishStep(&staging, &turn)
             return FlowEntryResult(handoffs: staging.handoffs)
@@ -1760,7 +1851,7 @@ extension FlowHost {
         staging.returnsHandoffs = true
         staging.consumedInputTurns.append((sequence, id))
         record.inputTurn = nil
-        if halted(resume: false) {
+        if halted(resume: false, record) {
             exit(record, id, landFailedExit, &staging, &turn, at: FlowPlace(link: record.link, phase: .pendingInputTurn))
             finishStep(&staging, &turn)
             return FlowEntryResult(handoffs: staging.handoffs)
@@ -1842,7 +1933,7 @@ extension FlowHost {
         witness(.retiredBy, "\(request) abandonment")
         // D48: the request is retired and its event consumed; a recorded failure then runs no
         // seam (the drain predicate, the caller's flag) and reads no definition.
-        if halted(resume: false) {
+        if halted(resume: false, record) {
             exit(record, seam.instance, landFailedExit, &staging, &turn)
             finishStep(&staging, &turn)
             return true
@@ -1936,7 +2027,7 @@ extension FlowHost {
             }
             var staging = FlowStaging<Self>()
             staging.consumedWaits.append(instance)
-            if halted(resume: false) {
+            if halted(resume: false, parked) {
                 // D48: the wait is consumed and no seam runs (the drain predicate, the caller's
                 // flag and the exit bodies are the host's): the settlement parks the instance
                 // for the land's end. A timed-out caller is answered the failure there; a
@@ -1965,6 +2056,10 @@ extension FlowHost {
     /// points (an input and a mail) come here; MF-4: the inputs the land still holds for
     /// `.inputTurn` links drop first, each in its own step.
     package mutating func flowEndAll(_ turn: inout Turn<Self>) {
+        // F5-core: the land's end follows its teardown. An end with the teardown live would
+        // answer it `onDrain` and skip what is left of it (the transport's notice).
+        precondition(!flows.records.values.contains { $0.isTeardown },
+                     "#954 flow engine: the land ended with its teardown live")
         // The host's check before the walk (Review r1 on #1263, MF3): a land that failed outside
         // an entry's check takes the failed-land exits, so no `onDrain` (host code) runs on it.
         noteHostFailure(turn.behavior)
@@ -2122,7 +2217,8 @@ extension FlowHost {
         // answer, before the drain's and the other seams' exit bodies, up to its commit. Past
         // it, a result ends only when its own act was refused (`flowRun`'s completion).
         if let stale = staleGeneration(record, turn.behavior) { return .framework(stale) }
-        if flowIsDraining(turn.behavior) { return .drain }
+        // F5-core: the flow that carries the drain passes every seam's drain check.
+        if !record.passesDrainSeams, flowIsDraining(turn.behavior) { return .drain }
         if let scope = record.scope, flows.latest[scope] != id { return .superseded }
         switch order {
         case .cancelFirst:
@@ -2438,16 +2534,29 @@ extension FlowHost {
         // reads now.
         let recordedAfterWalk = rule(.failStop) && !trustsCheck ? flows.landFailure : nil
         let failure = recordedAfterWalk ?? (checks ? flowFinalCheck(turn.behavior) : nil)
+        // D48's one exception (F5-core): on a failed land, a step whose staging touched the
+        // host's teardown instance and no other commits instead of settling, whatever its entry
+        // (a release that takes the teardown's wait is a host input's step). The failure is
+        // still recorded, first cause kept, and every other step's writes still drop. A step
+        // that touched the teardown and another instance is a host's mistake.
+        let teardownCommits = failure != nil && teardownStepCommits(staging)
         // The host reads it after the entry returns (plan §7.5): a settled step's links wrote
         // the host's frame too, and the host drops those writes. Each entry runs one
-        // `finishStep`, and every entry that takes a frame clears it first.
-        flows.stepSettled = failure != nil
+        // `finishStep`, and every entry that takes a frame clears it first. A teardown's step
+        // isn't settled, so its frame's outputs (its requests) leave the step.
+        flows.stepSettled = failure != nil && !teardownCommits
         // Part 3, from the check to the end of the commit or the settlement: user code traps
         // (D27's tripwire, #1239).
         FlowTripwire.committing {
-            if let failure {
+            if let failure, !teardownCommits {
                 settle(&staging, failure, &turn)
             } else {
+                if let failure {
+                    recordFailure(failure)
+                    #if DEBUG
+                    stopLostWaitCheck(&turn)
+                    #endif
+                }
                 // D27: the commit runs no injected code. It files its waits without their
                 // diagnostic and reads no clock (part 1 took the sample); the witness counts a
                 // commit that did.
@@ -2461,6 +2570,21 @@ extension FlowHost {
         let reports = flows.waitsToReport
         flows.waitsToReport = 0
         for _ in 0..<reports { turn.core.onDiagnostic?(.barrierWait) }
+    }
+
+    /// Whether a step on a failed land commits (F5-core): it touched the teardown instance and
+    /// no other. Stops the process when it touched both.
+    func teardownStepCommits(_ staging: FlowStaging<Self>) -> Bool {
+        let touched = staging.touched
+        let teardowns = touched.filter { id in
+            if staging.teardown == id { return true }
+            if let record = staging.writes[id] ?? flows.records[id] { return record.isTeardown }
+            return staging.removed.contains { $0.0 == id && $0.1.isTeardown }
+        }
+        guard !teardowns.isEmpty else { return false }
+        precondition(teardowns.count == touched.count,
+                     "#954 flow engine: a step on a failed land touched the teardown and \(touched.count - teardowns.count) other instance(s) (F5-core, rule a)")
+        return true
     }
 
     #if DEBUG
@@ -3134,6 +3258,12 @@ extension FlowHost where Frame == FlowNoFrame {
     package mutating func flowBegin(_ definition: Int, caller: InputID?, value: any FlowValue, _ turn: inout Turn<Self>) -> FlowEntryResult {
         var frame = FlowNoFrame()
         return flowBegin(definition, caller: caller, value: value, &frame, &turn)
+    }
+
+    @discardableResult
+    package mutating func flowBeginTeardown(_ definition: Int, value: any FlowValue, _ turn: inout Turn<Self>) -> FlowEntryResult {
+        var frame = FlowNoFrame()
+        return flowBeginTeardown(definition, value: value, &frame, &turn)
     }
 
     package mutating func flowInputTurn(_ sequence: UInt64, _ turn: inout Turn<Self>) {

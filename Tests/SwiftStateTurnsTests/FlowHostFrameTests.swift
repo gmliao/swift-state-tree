@@ -222,3 +222,23 @@ struct FlowHostFrameTests {
         #expect(run.frame.log == ["earlier", "applied 3 after 1"])
     }
 }
+
+extension FlowHostFrameTests {
+    @Test("F5-core: a framed host's teardown on a failed land files its request and keeps its frame writes; an ordinary entry still settles")
+    func aTeardownKeepsItsFrameOnAFailedLand() async throws {
+        let actor = FramedFlowActor()
+        await actor.send(.failChecks)
+        await actor.send(.beginTeardown(value: 3))
+        #expect(await actor.stepSettled == false, "the teardown's begin settled")
+        // The request left the step.
+        try #require(await actor.fixture.reach("framed request"))
+        actor.fixture.open("framed result")
+        #expect(await actor.waitForQuiescence(.requests))
+        // An ordinary begin on the failed land settles.
+        _ = try? await actor.sendAndWait(.begin(0, value: 1), cancellation: .ignoresCancel)
+        #expect(await actor.settledEntries == ["begin"])
+        // The ask was 3 * 100 + the log's count (0); the teardown's result and commit wrote the frame.
+        #expect(await actor.frame.log == ["resolved 300", "committed 300"])
+        await actor.send(.end)
+    }
+}

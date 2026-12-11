@@ -357,6 +357,18 @@ struct FlowBuilderTests {
             .runsDuringDrain()
             .end()
         #expect(runs.definition.refusesDuringDrain == false)
+        #expect(!runs.definition.passesDrainSeams, "the begin-only form passed a later seam")
+        let everySeam = FlowProbeMachine.flow("TriggerLink", trigger: Int.self)
+            .after("wait", delay: .seconds(1))
+            .apply("write", yields: Int.self) { _, value in value }
+            .onDrain { _, _ in .done(0) }
+            .unsuperseded()
+            .uncancellable()
+            .onFailure { _, _, error in .failed(error) }
+            .runsDuringDrain(.everySeam)
+            .end()
+        #expect(everySeam.definition.refusesDuringDrain == false)
+        #expect(everySeam.definition.passesDrainSeams)
     }
 
     @Test("A flow's label check: each label names one link")
