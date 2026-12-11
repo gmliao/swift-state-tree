@@ -655,6 +655,7 @@ public actor TransportProfilingActor {
             "resolverInitFailures": resolvers.initFailures - lastResolverDeadlines.initFailures,
             "abandonedResolvers": resolvers.abandoned,
             "onLeaveDropped": resolvers.onLeaveDropped - lastResolverDeadlines.onLeaveDropped,
+            "onLeaveResolverFailures": resolvers.onLeaveResolverFailures - lastResolverDeadlines.onLeaveResolverFailures,
             "abandonedActions": resolvers.abandonedActions,
             "actionInFlightLimitRejections": resolvers.inFlightLimitRejections - lastResolverDeadlines.inFlightLimitRejections,
             "actionAbandonedLimitRejections": resolvers.abandonedLimitRejections - lastResolverDeadlines.abandonedLimitRejections,
