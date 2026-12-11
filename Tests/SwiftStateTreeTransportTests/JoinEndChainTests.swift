@@ -55,7 +55,7 @@ private struct JoinEndChainFixture {
         return gate
     }
 
-    func admit() -> Task<JoinResult?, any Error> {
+    func admit() -> Task<TransportAdapter.JoinResult?, any Error> {
         Task { [adapter, player, session, client] in
             try await adapter.admitJoin(
                 playerSession: PlayerSession(playerID: player.rawValue), clientID: client, sessionID: session,
