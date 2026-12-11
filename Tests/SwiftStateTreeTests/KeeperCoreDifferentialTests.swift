@@ -1800,7 +1800,7 @@ struct KeeperCoreDifferentialTests {
         #expect(liveModel.diffState.log.contains("leave:p1"), "the live keeper on the core applies the kick's OnLeave: \(liveModel.diffState.log)")
     }
 
-    @Test("MF2 (e): a join cancelled while its OnJoin resolver runs (after the insert) completes with the real result, on the test core and on a live keeper (4d-5) under a resolver deadline, as by default")
+    @Test("MF2 (e): a join cancelled while its OnJoin resolver runs (after the insert) completes with the real result, on the test core and on a live keeper (4d-5)")
     func joinCancelledDuringOnJoinCompletesOnALiveKeeper() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: true, leaveResolver: false), "mf2-div-e")
         let canJoinGate = WatermarkGate(), onJoinGate = WatermarkGate()
