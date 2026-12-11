@@ -392,18 +392,22 @@ extension Flow {
 
     /// A typed `run` that takes its link's payload (#1321), erased for the engine. The payload is
     /// the one its link's `prepare` built, so a missing or mistyped one is an engine invariant
-    /// broken; it stops the process by name, like `flowRun`'s other invariants.
+    /// broken; it stops the process by name, like `flowRun`'s other invariants. A payload is
+    /// never nil on the wire: an optional `Payload` that is nil is carried as `Optional.none`
+    /// inside the existential, so a lost payload (the existential itself nil) still stops here.
+    /// The run gets the worker without its payload (`withoutPayload()`), so a worker it keeps
+    /// past its request doesn't keep the payload alive.
     func eraseRun<Ask: FlowValue, Payload: Sendable, Resolved: FlowValue>(
         _ label: String, _ run: @escaping @Sendable (Ask, Payload, FlowWorker<M>) async throws -> Resolved
     ) -> FlowRun<M> {
         let mismatch = parts.mismatch(label, Ask.self)
         let name = parts.name
         return { ask, worker in
-            guard let payload = worker.payload as? Payload else {
+            guard let carried = worker.payload, let payload = carried as? Payload else {
                 let found = worker.payload.map { "\(type(of: $0))" } ?? "nil"
                 fatalError("flow \(name) link \(label): its request's payload is \(found), not \(Payload.self)")
             }
-            return try await run(flowCast(ask, mismatch), payload, worker)
+            return try await run(flowCast(ask, mismatch), payload, worker.withoutPayload())
         }
     }
 

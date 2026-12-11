@@ -238,9 +238,16 @@ package struct FlowAsk<Ask: FlowValue, Payload: Sendable>: Sendable {
 package struct FlowWorker<M: FlowHost>: Sendable {
     package let behavior: M.Behavior
     /// The request's payload (#1321, `FlowCall.payload`): nil when its link carries none. A
-    /// typed link's `run` gets it cast back as its second argument.
+    /// typed link's `run` gets it cast back as its second argument, and a worker without it
+    /// (`withoutPayload()`): a worker may be kept past its request, and a kept copy must not
+    /// keep the payload alive. The payload lives as long as the run's own reference to it.
     package let payload: (any Sendable)?
     package var seam: FlowSeam { fence.seam }
+
+    /// This worker without its payload: what a typed `run` is handed (#1321).
+    func withoutPayload() -> FlowWorker<M> {
+        FlowWorker(behavior: behavior, payload: nil, fence: fence)
+    }
     let fence: FlowFence<M.FlowAccess>
 
     /// The fenced act (D20): `body` runs only while the seam is current. On `false` the worker
