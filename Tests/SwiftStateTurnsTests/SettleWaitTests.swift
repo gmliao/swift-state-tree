@@ -1,0 +1,249 @@
+import Foundation
+import SwiftStateTurns
+import Testing
+
+// #1154 (plan D1, D2): a settle wait whose check decides the whole answer in one read, and
+// workers parked on a test gate by identity. The machine is `CountMachine`
+// (UntrackedEffectCountMachines.swift).
+
+/// A `CountMachine` actor whose workers park on the core's test gate. A label "p<n>" is an
+/// untracked run parked as `.untracked(n)`, "f<n>" a tracked request's worker parked as
+/// `.filing(n)`. Both park under owner 1, open "resumed <label>" once let go, then wait at
+/// "finish <label>". Any other label works as `countPerform`.
+actor SettleActor: TurnActor {
+    let core: TurnCore<CountMachine>
+    nonisolated let fixture: Fixture
+
+    init(fixture: Fixture) {
+        self.fixture = fixture
+        core = TurnCore(CountMachine(), queueLimit: 64, maxReleasesPerBatch: 16, clock: TestClock(fixture: fixture))
+        // Registrations of both waits open "registered #n".
+        core.hooks.onQuiescenceRegistrationForTesting = { fixture.openCounted("registered") }
+    }
+
+    @concurrent nonisolated func perform(_ effect: CountEffect) async -> CountInput? {
+        guard case let .work(label, returns, chain) = effect, let kind = label.first, kind == "p" || kind == "f",
+              let n = UInt64(label.dropFirst()) else {
+            return await countPerform(effect, fixture)
+        }
+        await parkTraced(kind == "p" ? .untracked(n) : .filing(n), label)
+        fixture.open("resumed \(label)")
+        await fixture.wait("finish \(label)")
+        return returns ? .done(label, chain: chain) : nil
+    }
+
+    /// Opens "parked <label>" in the actor segment that parks it: no call of the test's runs
+    /// between the two.
+    func parkTraced(_ key: TurnParkKey, _ label: String) async {
+        fixture.open("parked \(label)")
+        await parkWorker(key, owner: 1)
+    }
+
+    func flush(_ outputs: consuming [String]) {}
+    func go(_ input: CountInput) async { await send(input) }
+    func effects() -> Int { pendingWork(.effects) }
+    func parked() -> Int { parkedWorkersForTesting }
+    func settleWaiters() -> Int { settleWaitersForTesting }
+    func quiescenceWaiters() -> Int { core.quiescenceWaitersForTesting }
+    func lines() -> [String] { core.read { $0.log } }
+    func settle(_ check: @escaping @Sendable (TurnSettleView<CountMachine>) -> String?) async -> String? { await waitForSettle(check) }
+    func quietOnEffects() async -> Bool { await waitForQuiescence(.effects) }
+    func release(_ key: TurnParkKey) { releaseParked(key) }
+    func release(owner: UInt64) { releaseOwner(owner) }
+}
+
+/// A `MailCountMachine` actor (a core with a mailbox): an untracked worker that returns nil
+/// is no mailbox entry and runs no segment, so its nil return is the only re-check there.
+actor MailSettleActor: TurnActor {
+    let core: TurnCore<MailCountMachine>
+    nonisolated let mailbox: TurnMailbox<String>?
+    nonisolated let fixture: Fixture
+
+    init(fixture: Fixture) {
+        self.fixture = fixture
+        let core = TurnCore(MailCountMachine(), queueLimit: 64, maxReleasesPerBatch: 16, clock: TestClock(fixture: fixture))
+        self.core = core
+        self.mailbox = core.mailbox
+        core.hooks.onQuiescenceRegistrationForTesting = { fixture.openCounted("registered") }
+        core.onDiagnostic = { event in fixture.observe(event) }
+    }
+
+    @concurrent nonisolated func perform(_ effect: CountEffect) async -> CountInput? { await countPerform(effect, fixture) }
+    func flush(_ outputs: consuming [String]) {}
+    func go(_ input: CountInput) async { await send(input) }
+    func settle(_ check: @escaping @Sendable (TurnSettleView<MailCountMachine>) -> String?) async -> String? { await waitForSettle(check) }
+}
+
+/// The check the rows share: settled once no untracked effect is in flight unparked.
+private let settledWhenUnparkedRunsAreDone: @Sendable (TurnSettleView<CountMachine>) -> String? = { view in
+    view.untrackedEffects - view.parkedUntracked == 0 ? "settled" : nil
+}
+
+// The time limit sits well above the shared hang bound (60 s), so a regression fails at the
+// named expectation first, not at the limit.
+@Suite("A settle wait in the core, with workers parked by identity (#1154)", .timeLimit(.minutes(3)))
+struct SettleWaitTests {
+    @Test("a check that waits on the model is answered by a step that only changed the model")
+    func answeredByAModelOnlyStep() async {
+        let f = Fixture()
+        let a = SettleActor(fixture: f)
+        let settled = Task { await a.settle { view in view.machine.log.contains { $0.hasPrefix("count") } ? "settled" : nil } }
+        defer { settled.cancel() }
+        guard await f.reach("registered #1") else { return }
+        #expect(await a.settleWaiters() == 1, "a quiet core answered a check that is still nil")
+        // `.read` appends a line and makes no products: no segment runs for it.
+        await a.go(.read(running: nil))
+        #expect(await answer(of: settled) == .some("settled"))
+        #expect(await a.settleWaiters() == 0)
+    }
+
+    @Test("a terminal answer wins over work in flight: the check decides in one read")
+    func terminalAnswerWinsOverWorkInFlight() async {
+        let f = Fixture()
+        let a = SettleActor(fixture: f)
+        defer { f.open("release a") }
+        await a.go(.run("a", returns: false, chain: false))
+        guard await f.reach("entered a") else { return }
+        let outcome = Task {
+            await a.settle { view in
+                if view.machine.log.contains(where: { $0.hasPrefix("count") }) { return "stopped" }
+                return settledWhenUnparkedRunsAreDone(view)
+            }
+        }
+        defer { outcome.cancel() }
+        guard await f.reach("registered #1") else { return }
+        await a.go(.read(running: nil))
+        #expect(await answer(of: outcome) == .some("stopped"), "the run in flight held a terminal answer")
+        #expect(await a.effects() == 1)
+    }
+
+    @Test("a real end answers a registered settle while an untracked worker is still held")
+    func endAllAnswersWithWorkerHeld() async {
+        let f = Fixture()
+        let a = SettleActor(fixture: f)
+        defer { f.open("release a") }
+        await a.go(.start("k"))
+        await a.go(.run("a", returns: false, chain: false))
+        guard await f.reach("entered a") else { return }
+        let ended = Task {
+            await a.settle { view in
+                if !view.isLive("k") { return "ended" }
+                return settledWhenUnparkedRunsAreDone(view)
+            }
+        }
+        defer { ended.cancel() }
+        guard await f.reach("registered #1") else { return }
+        await a.go(.endAll)
+        #expect(await answer(of: ended) == .some("ended"), "the end's step didn't re-check the settle")
+        #expect(await a.effects() == 1, "the worker was let go before the answer")
+    }
+
+    @Test("on a core with a mailbox, an untracked worker's nil return answers a registered settle")
+    func nilReturnOnAMailboxCoreAnswers() async {
+        let f = Fixture()
+        let a = MailSettleActor(fixture: f)
+        defer { f.open("release a") }
+        await a.go(.run("a", returns: false, chain: false))
+        guard await f.reach("entered a") else { return }
+        let settled = Task { await a.settle { view in view.untrackedEffects == 0 ? "settled" : nil } }
+        defer { settled.cancel() }
+        guard await f.reach("registered #1") else { return }
+        // The worker returns nil: no mailbox entry, no segment; only its nil return re-checks.
+        f.open("release a")
+        #expect(await answer(of: settled) == .some("settled"), "the nil return didn't re-check the settle")
+    }
+
+    @Test("an untracked run parked on the gate is credited; once released it counts until its worker returns")
+    func parkedRunIsCreditedUntilReleased() async {
+        let f = Fixture()
+        let a = SettleActor(fixture: f)
+        defer { f.open("finish p1") }
+        await a.go(.run("p1", returns: false, chain: false))
+        guard await f.reach("parked p1") else { return }
+        #expect(await a.parked() == 1, "the park left no record")
+        #expect(await answer(of: Task { await a.settle(settledWhenUnparkedRunsAreDone) }) == .some("settled"))
+        // The park is retired before the worker resumes, in the release's entry.
+        await a.release(.untracked(1))
+        #expect(await a.parked() == 0)
+        guard await f.reach("resumed p1") else { return }
+        let after = Task { await a.settle(settledWhenUnparkedRunsAreDone) }
+        defer { after.cancel() }
+        guard await f.reach("registered #1") else { return }
+        #expect(await a.settleWaiters() == 1, "a released run still out was read as parked")
+        f.open("finish p1")
+        #expect(await answer(of: after) == .some("settled"))
+    }
+
+    @Test("a tracked worker parks by its filing, and the park itself re-checks a registered settle")
+    func trackedWorkerParksByFiling() async {
+        let f = Fixture()
+        let a = SettleActor(fixture: f)
+        defer { f.open("finish f7") }
+        await a.go(.start("k"))
+        let settled = Task { await a.settle { view in view.isParked(.filing(7)) ? "settled" : nil } }
+        defer { settled.cancel() }
+        guard await f.reach("registered #1") else { return }
+        await a.go(.request("f7", returns: false))
+        #expect(await answer(of: settled) == .some("settled"), "the park didn't answer the settle it satisfied")
+        await a.release(.filing(7))
+        #expect(await a.parked() == 0)
+    }
+
+    @Test("a release before its park, and an owner released for good, leave nothing parked")
+    func releasesBeforeTheParkLeaveNothing() async {
+        let f = Fixture()
+        let a = SettleActor(fixture: f)
+        defer { for l in ["p6", "p7", "p8", "p9"] { f.open("finish \(l)") } }
+        // Released before it parked: the park returns at once.
+        await a.release(.untracked(9))
+        await a.go(.run("p9", returns: false, chain: false))
+        guard await f.reach("resumed p9") else { return }
+        #expect(await a.parked() == 0)
+        // The owner is released with p6 and p7 parked; p8 parks for that owner later and returns
+        // at once.
+        await a.go(.run("p6", returns: false, chain: false))
+        await a.go(.run("p7", returns: false, chain: false))
+        guard await f.reach("parked p6"), await f.reach("parked p7") else { return }
+        #expect(await a.parked() == 2)
+        await a.release(owner: 1)
+        guard await f.reach("resumed p6"), await f.reach("resumed p7") else { return }
+        await a.go(.run("p8", returns: false, chain: false))
+        guard await f.reach("resumed p8") else { return }
+        #expect(await a.parked() == 0, "a park after its owner's release stayed parked")
+    }
+
+    @Test("a cancelled settle returns nil and leaves no waiter")
+    func cancelledSettleReturnsNil() async {
+        let f = Fixture()
+        let a = SettleActor(fixture: f)
+        let settled = Task { await a.settle { _ in nil } }
+        guard await f.reach("registered #1") else { settled.cancel(); return }
+        settled.cancel()
+        #expect(await answer(of: settled) == .some(nil))
+        #expect(await a.settleWaiters() == 0)
+    }
+
+    @Test("waitForQuiescence keeps its meaning: a parked run is still an effect in flight")
+    func quiescenceWaiterGetsNoParkedCredit() async {
+        let f = Fixture()
+        let a = SettleActor(fixture: f)
+        defer { f.open("finish p1") }
+        await a.go(.run("p1", returns: false, chain: false))
+        guard await f.reach("parked p1") else { return }
+        let quiet = Task { await a.quietOnEffects() }
+        defer { quiet.cancel() }
+        guard await f.reach("registered #1") else { return }
+        #expect(await a.quiescenceWaiters() == 1, "the legacy waiter took the park as quiet")
+        await a.release(.untracked(1))
+        guard await f.reach("resumed p1") else { return }
+        #expect(await a.quiescenceWaiters() == 1)
+        f.open("finish p1")
+        #expect(await answer(of: quiet) == .some(true))
+    }
+}
+
+/// A settle task's answer, or nil (an issue recorded) when it never ended within the hang bound.
+private func answer<T: Sendable>(of task: Task<T, Never>, sourceLocation: SourceLocation = #_sourceLocation) async -> T? {
+    guard case let .success(value)? = await firstOrBound(task, sourceLocation: sourceLocation) else { return nil }
+    return .some(value)
+}

@@ -39,6 +39,7 @@
 90 Sources/SwiftStateTreeTransport/TransportAdapter.swift
 13 Sources/SwiftStateTreeTransport/WebSocketTransport.swift
 8 Sources/SwiftStateTurns/Barrier.swift
+2 Sources/SwiftStateTurns/SettleWait.swift
 1 Sources/SwiftStateTurns/TurnActor.swift
 12 Sources/SwiftStateTurns/TurnCore.swift
 4 Sources/SwiftStateTurns/TurnMailbox.swift

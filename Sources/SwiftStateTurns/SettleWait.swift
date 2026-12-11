@@ -1,0 +1,147 @@
+// Sources/SwiftStateTurns/SettleWait.swift
+//
+// A test harness's settle, computed in the core (#1154, `Notes/plans/2026-12-11-core-settle.md`
+// D1, D2): a settle wait whose check decides the whole answer in one read, and workers parked on
+// a test gate by identity. Kept apart from `waitForQuiescence`, whose public semantics don't
+// change: its waiters get no parked credit and no new wake.
+
+/// What a worker parked on a test gate is: a tracked request's worker, named by the machine's
+/// own identity for it (a flow's filing, `FlowSeam.filing`), or an untracked effect's run.
+@usableFromInline package enum TurnParkKey: Hashable, Sendable {
+    case filing(UInt64)
+    case untracked(UInt64)
+}
+
+/// What a settle check reads, in the segment that checks: the machine, the core's live keys,
+/// the untracked effects in flight, and the workers parked on a test gate.
+@usableFromInline package struct TurnSettleView<M: TurnMachine> {
+    @usableFromInline let core: TurnCore<M>
+
+    @usableFromInline init(core: TurnCore<M>) { self.core = core }
+
+    /// The machine as it stands. A copy: the check reads it, never writes it.
+    package var machine: M { core.machine }
+    package func isLive(_ key: M.Key) -> Bool { core.rt.live[key] != nil }
+    /// Untracked effects (`Turn.run`) in flight, parked ones included.
+    package var untrackedEffects: Int { core.rt.untrackedEffects }
+    /// Of those, the ones parked on a test gate.
+    package var parkedUntracked: Int { core.parkedUntracked }
+    package func isParked(_ key: TurnParkKey) -> Bool { core.parked[key] != nil }
+}
+
+/// A settle caller. `tryAnswer` runs the caller's check and, when it has an answer, resumes the
+/// caller with it and returns true; the answer is computed and resumed in one segment.
+@usableFromInline
+struct SettleWaiter<M: TurnMachine> {
+    @usableFromInline let tryAnswer: (TurnSettleView<M>) -> Bool
+    @usableFromInline let cancel: () -> Void
+}
+
+/// A parked worker: its gate's owner, and its continuation.
+@usableFromInline
+struct ParkedWorker {
+    @usableFromInline let owner: UInt64
+    @usableFromInline let continuation: CheckedContinuation<Void, Never>
+}
+
+extension TurnCore {
+    /// Re-checks every settle waiter, in the order they registered. Called where the state a
+    /// check reads can have changed: each segment's end, an untracked worker's nil return, a
+    /// step that left no products (`leaveStep`), and each park and release.
+    @usableFromInline func checkSettleWaiters() {
+        if settleWaiters.isEmpty { return }
+        let view = TurnSettleView(core: self)
+        for id in settleWaiters.keys.sorted() {
+            if let waiter = settleWaiters[id], waiter.tryAnswer(view) { settleWaiters.removeValue(forKey: id) }
+        }
+    }
+}
+
+extension TurnActor {
+    /// Tests: waits until `check` has an answer, and returns it; nil when the calling task is
+    /// cancelled first. `check` decides the whole answer in one read of the view (a terminal
+    /// outcome first, then the counts), and nil keeps waiting. It runs at once, then at each
+    /// re-check (`checkSettleWaiters`), on the actor, and the caller is resumed in the segment
+    /// whose check answered.
+    package func waitForSettle<O: Sendable>(_ check: @escaping (TurnSettleView<M>) -> O?) async -> O? {
+        let core = self.core
+        if let answer = check(TurnSettleView(core: core)) { return answer }
+        core.nextQuiescenceWaiter &+= 1
+        let id = core.nextQuiescenceWaiter
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<O?, Never>) in
+                self.registerSettle(id, check, continuation)
+            }
+        } onCancel: {
+            Task { await self.settleCancelled(id) }
+        }
+    }
+
+    /// Registers a settle waiter, unless the caller is cancelled already or the check answers
+    /// now (the state may have moved since `waitForSettle`'s first check).
+    func registerSettle<O: Sendable>(_ id: UInt64, _ check: @escaping (TurnSettleView<M>) -> O?, _ continuation: CheckedContinuation<O?, Never>) {
+        let core = self.core
+        if Task.isCancelled { continuation.resume(returning: nil); return }
+        if let answer = check(TurnSettleView(core: core)) { continuation.resume(returning: answer); return }
+        core.hooks.onQuiescenceRegistrationForTesting?()
+        core.settleWaiters[id] = SettleWaiter(
+            tryAnswer: { view in
+                guard let answer = check(view) else { return false }
+                continuation.resume(returning: answer)
+                return true
+            },
+            cancel: { continuation.resume(returning: nil) })
+    }
+
+    func settleCancelled(_ id: UInt64) {
+        core.settleWaiters.removeValue(forKey: id)?.cancel()
+    }
+
+    /// Tests: parks the calling worker on a test gate until `releaseParked(key)` or
+    /// `releaseOwner(owner)`. The park, the settle waiters' re-check and the continuation are
+    /// one entry. A park whose release came first, or whose owner was released, returns at once.
+    package func parkWorker(_ key: TurnParkKey, owner: UInt64) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            self.registerPark(key, owner: owner, continuation)
+        }
+    }
+
+    func registerPark(_ key: TurnParkKey, owner: UInt64, _ continuation: CheckedContinuation<Void, Never>) {
+        let core = self.core
+        if core.releasedOwners.contains(owner) || core.releasedBeforePark.remove(key) != nil {
+            continuation.resume()
+            return
+        }
+        precondition(core.parked[key] == nil, "\(key) is parked twice")
+        core.parked[key] = ParkedWorker(owner: owner, continuation: continuation)
+        if case .untracked = key { core.parkedUntracked += 1 }
+        core.checkSettleWaiters()
+    }
+
+    /// Tests: lets `key`'s worker go. Its park is retired, then the worker resumed, in one entry,
+    /// so no settle check reads a released worker as parked. A key not parked yet is kept, and
+    /// its park returns at once.
+    package func releaseParked(_ key: TurnParkKey) {
+        let core = self.core
+        guard let worker = core.parked.removeValue(forKey: key) else {
+            core.releasedBeforePark.insert(key)
+            return
+        }
+        if case .untracked = key { core.parkedUntracked -= 1 }
+        worker.continuation.resume()
+        core.checkSettleWaiters()
+    }
+
+    /// Tests: lets every worker `owner` parked go, and every one it parks from now on (a gate
+    /// owner that is gone, such as a dropped harness, can't release a late park).
+    package func releaseOwner(_ owner: UInt64) {
+        let core = self.core
+        core.releasedOwners.insert(owner)
+        let keys = core.parked.compactMap { $0.value.owner == owner ? $0.key : nil }
+        for key in keys { releaseParked(key) }
+    }
+
+    /// Tests: the workers parked now, and the settle waiters registered now.
+    package var parkedWorkersForTesting: Int { core.parked.count }
+    package var settleWaitersForTesting: Int { core.settleWaiters.count }
+}

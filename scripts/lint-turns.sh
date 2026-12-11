@@ -181,6 +181,7 @@ Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift 4 existing at #1
 Sources/SwiftStateTreeTransport/TransportAdapter+Profiling.swift 2 existing at #1253
 Sources/SwiftStateTreeTransport/TransportAdapter.swift 15 existing at #1253
 Sources/SwiftStateTreeTransport/WebSocketTransport.swift 6 existing at #1253
+Sources/SwiftStateTurns/SettleWait.swift 1 a cancelled settle wait hops onto the actor to withdraw its waiter, as a cancelled quiescence wait does (#1154; a test-harness wait)
 Sources/SwiftStateTurns/TurnActor.swift 9 existing at #1253
 Sources/SwiftStateTurnsTesting/TurnDriver.swift 1 existing at #1253
 Sources/TurnsBench/FollowUpBenchActor.swift 1 existing at #1253

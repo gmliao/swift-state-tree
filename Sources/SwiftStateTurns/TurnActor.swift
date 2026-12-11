@@ -478,6 +478,7 @@ extension TurnActor {
                 if id == nil { untrackedEffectReturned() }
                 core.onDiagnostic?(.idleCompletion)
                 if id == nil, !core.quiescenceWaiters.isEmpty { settleQuiescence() }
+                if id == nil, !core.settleWaiters.isEmpty { core.checkSettleWaiters() }
                 return
             }
             beginEntry()
@@ -1089,6 +1090,7 @@ extension TurnActor {
         // Checked here, not in the call: an empty check inline costs a load, a call per segment
         // costs the whole frame.
         if !core.quiescenceWaiters.isEmpty { settleQuiescence() }
+        if !core.settleWaiters.isEmpty { core.checkSettleWaiters() }
         // A replay's served `now` ends with the segment it stands for.
         if TurnCore<M>.usesMailbox { core.productsNow = nil }
         core.rt.dirty = false
