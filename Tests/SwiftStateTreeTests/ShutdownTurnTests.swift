@@ -219,12 +219,12 @@ private func makeKeeper(
     return keeper
 }
 
-/// Joins `players`; a tick land applies their OnJoin in a tick.
+/// Joins `players`; a tick land applies each join, and its OnJoin, in a tick (#954 5c), stepped
+/// here.
 private func join(_ keeper: LandKeeper<ShutdownTurnState>, _ path: ShutdownPath, _ players: [(PlayerID, ClientID, SessionID)]) async throws {
     for (player, client, session) in players {
-        try await keeper.join(playerID: player, clientID: client, sessionID: session)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
     }
-    if path == .tick { await keeper.stepTickOnce() }
 }
 
 private func saveRecord(_ keeper: LandKeeper<ShutdownTurnState>, name: String) async throws -> String {

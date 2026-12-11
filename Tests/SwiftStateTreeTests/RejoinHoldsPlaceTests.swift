@@ -116,8 +116,8 @@ private func makeFullKeeper(withLeaveResolver: Bool = true) async throws -> (Lan
         autoStartLoops: false,
         landID: landID
     )
-    #expect(try await join(keeper, "p1", client: "p1-a") == .admitted)
-    #expect(try await join(keeper, "p2", client: "p2-a") == .admitted)
+    #expect(try await joinSteppingTicksOnTickLand(keeper) { try await join(keeper, "p1", client: "p1-a") } == .admitted)
+    #expect(try await joinSteppingTicksOnTickLand(keeper) { try await join(keeper, "p2", client: "p2-a") } == .admitted)
     await keeper.stepTickOnce()
     return (keeper, RejoinBoxes.box(for: landID))
 }
@@ -194,7 +194,7 @@ struct RejoinHoldsPlaceTests {
         #expect(await rejoin.value, "the kick's failure reaches the rejoin")
         // The rejoin ended without inserting: p1's place is free again, and nobody holds it.
         #expect(await keeper.playerCount() == 1)
-        #expect(try await join(keeper, "p3", client: "p3-a") == .admitted)
+        #expect(try await joinSteppingTicksOnTickLand(keeper) { try await join(keeper, "p3", client: "p3-a") } == .admitted)
         #expect(await keeper.playerCount() == 2)
     }
 
@@ -256,7 +256,7 @@ struct RejoinHoldsPlaceTests {
         // B leaves: both p1 logins have ended, and no reservation is left behind.
         try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("p1-c"), sessionID: SessionID("p1-c"))
         #expect(await keeper.playerCount() == 1)
-        #expect(try await join(keeper, "p3", client: "p3-b") == .admitted, "a p1 login's reservation still holds p1's place")
+        #expect(try await joinSteppingTicksOnTickLand(keeper) { try await join(keeper, "p3", client: "p3-b") } == .admitted, "a p1 login's reservation still holds p1's place")
         #expect(await keeper.playerCount() == 2)
     }
 
@@ -321,7 +321,7 @@ struct RejoinHoldsPlaceTests {
         // p1 leaves (its OnLeave passes the open gate): nobody holds its place any more.
         try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("p1-b"), sessionID: SessionID("p1-b"))
         #expect(await keeper.playerCount() == 1)
-        #expect(try await join(keeper, "p3", client: "p3-a") == .admitted)
+        #expect(try await joinSteppingTicksOnTickLand(keeper) { try await join(keeper, "p3", client: "p3-a") } == .admitted)
         #expect(await keeper.playerCount() == 2)
     }
 
