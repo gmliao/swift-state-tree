@@ -3760,6 +3760,10 @@ extension KeeperCoreDifferentialTests {
         _ = await coreJoin(pair, "p1", "c1")
         _ = await coreJoin(pair, "p2", "c2")
         await pair.expectClean("after the joins")
+        // The joins' ticks (the stepper's, #954 F2) take their own records: wait for each, so the
+        // gate holds the next tick's record and the count below is that tick's alone.
+        let joinTicks = await pair.harness.steppedCount("tickDue")
+        guard await pair.harness.waitForInputs(named: "tickRecordTaken", count: joinTicks) else { return }
         let coreHold = WatermarkGate()
         defer { coreHold.release() }
 
@@ -3777,7 +3781,7 @@ extension KeeperCoreDifferentialTests {
         coreHold.release()
         // The tick's end moves the stop on in its own step: read right after it, so a stop left
         // waiting fails here, not at the hang bound (mutant m5 at db097c23).
-        guard await pair.harness.waitForInputs(named: "tickRecordTaken", count: 1) else { return }
+        guard await pair.harness.waitForInputs(named: "tickRecordTaken", count: joinTicks + 1) else { return }
         #expect(await pair.harness.differentialRead().model.stopPhase != .waitingForTick, "the tick's end didn't move the stop on")
         guard let coreLeft = await valueWithinHangBound(coreLeaveTask) else {
             Issue.record("the leave never returned"); return
