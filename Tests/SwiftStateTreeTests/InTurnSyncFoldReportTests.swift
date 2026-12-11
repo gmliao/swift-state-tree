@@ -427,6 +427,8 @@ struct InTurnSyncFoldReportTests {
         defer { try? FileManager.default.removeItem(atPath: path) }
         let transport = FoldRecordingTransport(records: true)
         let keeper = try await makeKeeper(transport, definition: foldReportLandEmitting(), recording: true)
+        // The fixture's join stepped its own tick (#954 5c): the ticks are relative to it.
+        let baseTicks = await keeper.currentState().ticks
         // One ordinary tick first, so the record has a handler's event to compare.
         await keeper.stepTickOnce()
         transport.arm(reentry, keeper: keeper, joinsWait: reentry != .foldNote)
@@ -437,7 +439,7 @@ struct InTurnSyncFoldReportTests {
 
         #expect(keeper.failure?.kind == .keeperReentry)
         #expect((keeper.failure?.position.endsInputs == true) == (reentry == .foldNote))
-        #expect(await keeper.currentState().ticks == (reentry == .foldNote ? 1 : 2))
+        #expect(await keeper.currentState().ticks == baseTicks + (reentry == .foldNote ? 1 : 2))
         await keeper.waitForRecorderSubmissionsForTesting()
         // The terminal entry, then the tick's own record (no sync phase ran, so no sync-stream
         // entry precedes them).
