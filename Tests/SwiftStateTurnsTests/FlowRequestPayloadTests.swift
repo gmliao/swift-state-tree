@@ -229,10 +229,13 @@ struct FlowRequestPayloadTests {
         guard await fixture.reach("at c13") else { return }
         fixture.open("c13")
         #expect(await answer(task) == "success 13")
+        // Checked first, so a kept worker that carries the payload fails at once, not at the bound.
+        let carries = try #require(kept.worker, "the run kept no worker").payload != nil
+        #expect(!carries, "the kept worker carries the payload")
+        guard !carries else { return }
         actor.calls.removeAll()
         await fixture.reach("freed 13")
-        let worker = try #require(kept.worker, "the run kept no worker")
-        #expect(worker.payload == nil, "the kept worker carries the payload")
+        #expect(kept.worker != nil)
     }
 
     @Test("R2: the payload is released after its request's deadline abandons it")
