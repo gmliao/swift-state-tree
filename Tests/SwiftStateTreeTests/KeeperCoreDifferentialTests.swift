@@ -1805,6 +1805,12 @@ struct KeeperCoreDifferentialTests {
         // A live keeper, which runs on the core (4d-5), answers as the test core. Its core has no
         // test hooks, so the case can't wait for the cancel's wake to step; the join completes
         // whether the wake steps before OnJoin's resolver ends or after.
+        // Drive path only, until F2 deletes it: on the join flow (#954 5c) CanJoin's and OnJoin's
+        // resolvers run as one merged run before the commit, so a cancel during OnJoin's resolver
+        // is a cancel before the commit and answers CancellationError; nothing waits after the
+        // commit point. KeeperJoinFlowTests' "A join cancelled while its resolvers run:
+        // CancellationError, nobody inserted, no row left" covers the flow's side.
+        guard KeeperJoinPath.current == .drive else { return }
         let live = await LiveCoreKeeper.make(CoreDiffShape(tick: false, joinResolvers: true, leaveResolver: false), "mf2-div-e")
         let liveCanJoinGate = WatermarkGate(), liveOnJoinGate = WatermarkGate()
         defer { liveCanJoinGate.release(); liveOnJoinGate.release() }

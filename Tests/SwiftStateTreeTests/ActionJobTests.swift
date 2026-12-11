@@ -1235,14 +1235,18 @@ struct ResolverAbandonmentTests {
         // The leave's setup join runs outside the 10 ms scope: under load its ungated resolvers
         // could miss that deadline and be abandoned as another kind (#1089 r1, S-5).
         let joinedKey = kind == .onLeave ? try await joinForAbandonedLeave(keeper) : nil
-        // Only the stage under test gets the 10 ms deadline: the join's other, ungated stage
-        // (CanJoin for `.onJoin`, OnJoin for `.canJoin`) keeps the long one, so under load it
-        // can't be abandoned as another kind either (#1090).
-        let gate = try await withLimits(inFlight: 0, abandoned: 0, abandonedPerLand: 1, kindDeadlines: [kind: .milliseconds(10)], metrics: metrics) {
+        // Only the stage under test gets the 10 ms deadline (#1090). On the join flow, CanJoin's
+        // and OnJoin's resolvers run as one merged group under CanJoin's deadline (#954 plan
+        // F-d), so the `.onJoin` case sets CanJoin's: its CanJoin resolver is ungated and
+        // finishes, its OnJoin resolver is gated, and the group counts as `.onJoin` when it is
+        // abandoned after CanJoin's resolvers finished.
+        let deadlineKind: ResolverAbandonment.Kind = kind == .onJoin ? .canJoin : kind
+        let gate = try await withLimits(inFlight: 0, abandoned: 0, abandonedPerLand: 1, kindDeadlines: [deadlineKind: .milliseconds(10)], metrics: metrics) {
             try await abandonOne(keeper, kind, joinedKey: joinedKey)
         }
         defer { gate.release() }
         try await expectAbandoned(keeper, kind, 1)
+        if kind == .onJoin { #expect(keeper.abandonmentCounter.count(.canJoin) == 0, "the merged group counts once, as OnJoin's") }
         #expect(keeper.abandonmentCounter.count(.action) == 0)
         let action = ActionJobGates.freshKey()
         try await withLimits(inFlight: 0, abandoned: 0, abandonedPerLand: 1, metrics: metrics) {
