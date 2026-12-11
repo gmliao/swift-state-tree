@@ -153,9 +153,17 @@ struct JoinEndChainTests {
         #expect(state.joins == 1)
         #expect(state.leaves == 1, "the entry was left \(state.leaves) times")
         #expect(await f.keeper.playerCount() == 0, "the keeper still holds the entry")
-        #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
         #expect(await f.adapter.connectionGenerations[f.session] == nil)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
+        // The session's membership binding is the admission's, and what ended the admission owns
+        // it: after a teardown, the transport's stop disconnects every session, and that
+        // disconnect clears it. It must not leave the entry a second time.
+        try #require(await withinHangBound { [transport = f.transport, session = f.session] in
+            await transport.handleDisconnection(sessionID: session)
+        }, "the disconnect never ended")
+        let members = await f.adapter.membershipSessionIDs(for: f.player)
+        #expect(members.isEmpty, "the session is still bound after its disconnect: \(members)")
+        #expect(await f.keeper.currentState().leaves == 1, "the disconnect left the entry again")
     }
 
     // MARK: Review's rows on B3-2a: the end's leave is keyed by the entry's generation, and its
