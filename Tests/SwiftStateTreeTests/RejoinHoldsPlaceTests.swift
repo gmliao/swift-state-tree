@@ -173,10 +173,10 @@ private func joinWhileKickHeld(_ keeper: LandKeeper<RejoinState>, _ player: Stri
     return outcome
 }
 
-/// The OnLeave-dropped log line of `player` (#1326): a kick whose OnLeave resolvers fail still
-/// applies its leave.
-private func onLeaveDropped(_ logs: ResolverReplayLogRecords, _ player: String) -> Bool {
-    logs.all.contains { $0.message == "OnLeave dropped: its resolvers failed" && $0.metadata["playerID"] == .string(player) }
+/// The log line of `player`'s leave whose OnLeave resolvers failed (#1326): the leave applies
+/// with the failure, and OnLeave runs with `ctx.resolverFailure`.
+private func onLeaveRanWithFailure(_ logs: ResolverReplayLogRecords, _ player: String) -> Bool {
+    logs.all.contains { $0.message == "OnLeave resolvers failed: the leave applies with the failure" && $0.metadata["playerID"] == .string(player) }
 }
 
 @Suite("A duplicate login holds its player's place across the kick (#852)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
@@ -237,7 +237,7 @@ struct RejoinHoldsPlaceTests {
     }
 
     /// On the join flow (#954 5c) the kick is the intake's, and a leave whose OnLeave resolvers
-    /// fail still applies (OnLeave dropped, #1326): nothing undoes the join's decision, so the
+    /// fail still applies (OnLeave runs with the failure, #1326): nothing undoes the join's decision, so the
     /// rejoin is admitted and keeps p1's place (Review on F1).
     @Test("control: a rejoin whose kick's OnLeave resolver fails is admitted and keeps the place (#1326)")
     func failedKickReleasesTheHold() async throws {
@@ -253,7 +253,7 @@ struct RejoinHoldsPlaceTests {
         let failed: Bool
         do { _ = try await land.reply(of: rejoin); failed = false } catch { failed = true }
         #expect(!failed, "the rejoin failed: on the join flow the kick's leave applied, and the rejoin is admitted")
-        #expect(onLeaveDropped(logs, "p1"), "the kick's OnLeave wasn't dropped: \(logs.all.map(\.message))")
+        #expect(onLeaveRanWithFailure(logs, "p1"), "the kick's leave didn't apply with the failure: \(logs.all.map(\.message))")
         #expect(await land.keeper.playerCount() == 2)
         #expect(try await join(land, "p3", client: "p3-b") == .roomIsFull, "p1's place was given away")
         #expect(await land.keeper.playerCount() == 2)
@@ -287,7 +287,7 @@ struct RejoinHoldsPlaceTests {
             // expected
         }
         #expect(try await outcome(land, second) == .admitted)
-        #expect(onLeaveDropped(logs, "p1"), "the first kick's OnLeave wasn't dropped: \(logs.all.map(\.message))")
+        #expect(onLeaveRanWithFailure(logs, "p1"), "the first kick's leave didn't apply with the failure: \(logs.all.map(\.message))")
         #expect(await land.keeper.playerCount() == 2)
         #expect(try await join(land, "p3", client: "p3-b") == .roomIsFull)
         try await land.finish()

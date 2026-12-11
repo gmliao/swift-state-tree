@@ -1746,10 +1746,11 @@ struct KeeperCoreDifferentialTests {
 
     /// The flow's contract (#954 F2, a named behavior change): the takeover gate waits for the
     /// leave's end, applied or dropped, and a leave whose resolvers failed has already removed
-    /// the entry at L1 and drops its OnLeave, as a plain leave does. So the new session joins.
-    /// The drive failed the join with the leave's error, because the kick's continuation handed
-    /// that error to the joiner. #1326's decision on a dropped OnLeave will change this row.
-    @Test("A kick whose OnLeave resolver throws: the new session joins, the old one is retired, its OnLeave is dropped, and no reservation or attempt is left (#954 F2; #1326)", arguments: [false, true])
+    /// the entry at L1, and since #1326 its OnLeave runs with the failure (no OnLeaveFailed on
+    /// this land), as a plain leave's does. So the new session joins, after the old entry's
+    /// OnLeave. The drive failed the join with the leave's error, because the kick's continuation
+    /// handed that error to the joiner.
+    @Test("A kick whose OnLeave resolver throws: the new session joins after the old entry's OnLeave ran with the failure, the old one is retired, and no reservation or attempt is left (#954 F2; #1326)", arguments: [false, true])
     func kickWithFailingLeave(tick: Bool) async {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: tick, joinResolvers: false, leaveResolver: true), "kick-fails")
         _ = await coreJoin(pair, "p1", "c1")
@@ -1761,7 +1762,8 @@ struct KeeperCoreDifferentialTests {
         await pair.expectKicked()
         let digest = await pair.digest()
         #expect(digest.log.filter { $0 == "join:p1" }.count == 2, "the new session's OnJoin ran: \(digest.log)")
-        #expect(!digest.log.contains("leave:p1"), "the old entry's OnLeave was dropped: \(digest.log)")
+        let leaveAt = digest.log.firstIndex(of: "leave:p1"), joinAt = digest.log.lastIndex(of: "join:p1")
+        #expect(leaveAt != nil && joinAt != nil && leaveAt! < joinAt!, "the old entry's OnLeave ran before the new session's OnJoin: \(digest.log)")
         #expect(digest.reservations.values.allSatisfy { $0 == 0 }, "the reservation ended: \(digest.reservations)")
         #expect(await pair.harness.differentialRead().model.membership.joinAttempts.isEmpty, "no join attempt is left")
     }

@@ -1141,10 +1141,9 @@ private func abandonOne(_ keeper: LandKeeper<ActionJobTestState>, _ kind: Resolv
         }
     case .onLeave:
         if joinedKey == nil { try await joinThroughCanJoin(keeper, player: "k\(key)", session: session) }
-        // The leave's OnLeave resolvers time out: it throws, and its OnLeave is dropped.
-        await #expect(throws: (any Error).self) {
-            try await keeper.leave(playerID: PlayerID("k\(key)"), clientID: ClientID("c-k\(key)"), sessionID: SessionID(session))
-        }
+        // The leave's OnLeave resolvers time out and the group is abandoned; the leave applies
+        // with the failure (#1326). Its reply isn't this row's subject (a maintainer item).
+        _ = try? await keeper.leave(playerID: PlayerID("k\(key)"), clientID: ClientID("c-k\(key)"), sessionID: SessionID(session))
     case .action, .onInitialize:
         Issue.record("abandonOne covers the join and leave kinds")
     }

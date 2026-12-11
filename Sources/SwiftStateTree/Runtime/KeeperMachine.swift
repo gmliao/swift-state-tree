@@ -919,8 +919,10 @@ extension KeeperModel {
         case let .leaveStepped(capture, continuation, result):
             switch result {
             case let .failure(error):
-                step(behavior, store) { m, side, outputs in m.leaveResolversFailed(behavior, &side, &outputs, capture, error: error) }
-                continueAfterLeave(behavior, store, &turn, .failure(error), continuation)
+                // #1326: the leave applies with the failure, and answers as an applied leave does
+                // (plan §3.1 item 7, the proposal; the maintainer's choice is open).
+                let request = step(behavior, store) { m, side, outputs in m.leaveResolversFailed(behavior, &side, &outputs, capture, error: error) }
+                leaveDrive(behavior, store, &turn, request, continuation)
             case let .success(resolverOutputs):
                 let request = step(behavior, store) { m, side, outputs in
                     // The resolvers' outputs, and the tick they finished at.

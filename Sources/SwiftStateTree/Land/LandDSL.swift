@@ -207,6 +207,41 @@ public func OnLeave<State: StateNodeProtocol>(
     OnLeaveNode(handler: body, site: "\(fileID):\(line)")  // Single-expression: omit return
 }
 
+/// The handler that runs instead of OnLeave when OnLeave's resolvers fail (#1326).
+public struct OnLeaveFailedNode<State: StateNodeProtocol>: LandNode {
+    /// Its body as a lifecycle entry, which reads the failure from the context.
+    package let entry: any StagedEntry
+    /// Where it was declared (`fileID:line`), for the once-per-land check (#796).
+    package let site: String?
+
+    package init(handler: @escaping @Sendable (inout State, ResolverFailure, LandContext) -> Void, site: String?) {
+        self.entry = TypedEntry<State, NoEntryInput, Void, Void, Void>(lifecycle: { state, ctx in
+            guard let failure = ctx.resolverFailure else {
+                preconditionFailure("OnLeaveFailed ran without a resolver failure")
+            }
+            handler(&state, failure, ctx)
+        })
+        self.site = site
+    }
+}
+
+/// Registers a handler that runs instead of OnLeave when OnLeave's resolvers fail (#1326): a
+/// resolver throws, or the resolver deadline passes.
+///
+/// The player is removed either way. Without this handler, OnLeave runs with no resolver outputs
+/// and `ctx.resolverFailure` set. Branch on `failure.code` (`"threw"` or `"timeout"`); the
+/// description is for logs. Replay runs the same handler with the recorded failure, without the
+/// resolvers.
+///
+/// A land may declare it without OnLeave: it then runs only after a failure.
+public func OnLeaveFailed<State: StateNodeProtocol>(
+    fileID: String = #fileID,
+    line: Int = #line,
+    _ body: @escaping @Sendable (inout State, ResolverFailure, LandContext) -> Void
+) -> OnLeaveFailedNode<State> {
+    OnLeaveFailedNode(handler: body, site: "\(fileID):\(line)")
+}
+
 public struct CanJoinNode<State: StateNodeProtocol>: LandNode {
     /// The decision, run through the node's entry.
     public var handler: @Sendable (State, PlayerSession, LandContext) throws -> JoinDecision {
@@ -870,6 +905,7 @@ public enum LandDSL<State: StateNodeProtocol, Services: Sendable> {
     public static func buildExpression(_ node: CanJoinNode<State>) -> [LandNode] { [node] }
     public static func buildExpression(_ node: OnJoinNode<State>) -> [LandNode] { [node] }
     public static func buildExpression(_ node: OnLeaveNode<State>) -> [LandNode] { [node] }
+    public static func buildExpression(_ node: OnLeaveFailedNode<State>) -> [LandNode] { [node] }
     public static func buildExpression(_ node: LifetimeNode<State>) -> [LandNode] { [node] }
     /// A `Lifetime` block, typed by the land's services (#769).
     public static func buildExpression(_ node: ResolvingNode<LifetimeNode<State>, Services>) -> [LandNode] { [node.node] }
