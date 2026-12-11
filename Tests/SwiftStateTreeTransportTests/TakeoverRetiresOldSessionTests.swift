@@ -1355,10 +1355,12 @@ extension TakeoverRetiresOldSessionTests {
         await keeper.setTransport(adapter)
         await keeper.awaitInitialization()
         let id = SessionID("still-joining"), p = PlayerID("p"), client = ClientID("c")
-        let first = try #require(try await adapter.admitJoin(
-            playerSession: PlayerSession(playerID: "p", isVerified: false), clientID: client,
-            sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }
-        ))
+        let first = try #require(try await joinSteppingTicksOnTickLand(keeper) {
+            try await adapter.admitJoin(
+                playerSession: PlayerSession(playerID: "p", isVerified: false), clientID: client,
+                sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }
+            )
+        })
         try #require(first.completedInTurn)
         try #require(await adapter.isJoining(id))
         let g = try #require(await keeper.entrySession(for: p)?.generation)
@@ -1366,6 +1368,7 @@ extension TakeoverRetiresOldSessionTests {
         let intake = TestGate()
         defer { intake.open() }
         await keeper.installHolds { point in if point == .join { await intake.arrive() } }
+        let stepper = await joinTickStepper(keeper)
         let rejoin = Task { try await adapter.admitJoin(
             playerSession: PlayerSession(playerID: "p", isVerified: true),
             clientID: client, sessionID: id, authInfo: nil
@@ -1374,6 +1377,8 @@ extension TakeoverRetiresOldSessionTests {
         try #require(await adapter.joinBookkeepingForTesting(id).expectedAdmission)
         try #require(await adapter.getPlayerSlot(for: p) != nil)
         intake.open()
+        // On the join flow the refusal is answered at the tick the join would commit at.
+        try await stepper?.step(untilAnswered: 1, begun: 1)
         guard case .failure = await rejoin.result else {
             Issue.record("the second CanJoin should fail before the insert")
             return
