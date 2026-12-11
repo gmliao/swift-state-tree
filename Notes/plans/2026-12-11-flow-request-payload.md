@@ -1,6 +1,6 @@
 # A flow request that carries its worker's non-plain input by value (#1321)
 
-**Status:** rev 0 (2026-12-11), plan only. Read at origin/main `8e34477f` for SwiftStateTurns, and at F1's head `aeb5dcc3` (#1314, `feat/954-flip-join-flow`) for the join flow's workaround. The code lands after #1314 merges, since the workaround it deletes is F1's.
+**Status:** rev 0.1 (2026-12-11). Rev 0.1 folds Review's GO on rev 0 (Q1 and Q2 as recommended): S1 and S2 widen R1 and R2, the type invariant gets a named failure, the payload rides on `FlowWorker` rather than a new `FlowRun` parameter (§2, so gates and the hosts' `flowRun` calls don't change), and PR 2 is sequenced after F2. Rev 0: Read at origin/main `8e34477f` for SwiftStateTurns, and at F1's head `aeb5dcc3` (#1314, `feat/954-flip-join-flow`) for the join flow's workaround. The code lands after #1314 merges, since the workaround it deletes is F1's.
 
 ## 1. The gap, and the premise questioned
 
@@ -38,7 +38,8 @@ extension Flow {
 
 The same overload for the commit link's `prepare` (`commits:`). The engine side:
 - `FlowCall` gains `payload: (any Sendable)?`. `stageRequest` takes it from the untyped link's `prepare`, which now returns `(any FlowValue, (any Sendable)?)`. The existing overloads pass nil.
-- `FlowRun` gains the payload: `@Sendable (any FlowValue, (any Sendable)?, FlowWorker<M>) async throws -> any FlowValue`. The typed overload casts it back (`payload as! Payload`, an engine invariant: the link that filed it built it).
+- The worker gets it on its handle: `FlowWorker.payload: (any Sendable)?`, set by `flowRun` from the call (rev 0.1: rev 0 added it to `FlowRun`'s parameters, which every gate and every host's `flowRun` call would have had to change; the worker is already the run's one per-request handle). The typed overload's erased `run` casts it back; a mismatch is an engine invariant broken, and fails by name like `flowRun`'s other invariants: `fatalError("flow \(name) link \(link): its request's payload is \(type(of:)), not \(Payload.self)")`.
+- `FlowLink.prepare`'s turn-side closure returns a `FlowFiling` (the ask and an optional payload) under the label `files:`; static `FlowLink.prepare(…, prepare:)` factories keep today's hand-built links (an ask, no payload) compiling unchanged.
 - **Its lifetime is the request's:** held by the effect from filing to launch, by the worker's task while it runs, dropped when the task ends (a result, a failure, a cancel). A filing the ended core refuses (`closeUnfiled`) or a staged request a failed check drops never launches; its `FlowCall` goes with the staging. Nothing in the record, the model, the mailbox or a replay holds it.
 - **Not offered in this change:** a payload on a gate's `.request(any FlowValue, deadline:)`. No gate needs one; it is the same change if one does.
 
@@ -54,8 +55,8 @@ The ask stays `FlowValue: PlainData`, so whatever a record, a log or a different
 
 A small frameless `FlowHost` in `Tests/SwiftStateTurnsTests/Support` (like `FramedFlowMachine`): one flow, intake → a `prepare` carrying a payload class instance (it counts its deinits) → commit; a second input that supersedes the instance; a hold in the host's `perform` before `run` (a `TestGate`), so the test orders "filed, superseded, then the worker starts". Each wait bounded.
 
-- **R1. The payload reaches a worker whose instance ended before it started.** File, hold the worker before `run`, supersede the instance in a later step (its prune runs), release. The worker's `run` gets the payload by value, and its result is dropped as stale; no trap, the caller answered `.superseded` once.
-- **R2. The payload is released with its request.** A weak reference to the payload is nil after: the worker's result (the normal path), the request's deadline (abandonment), and the core's end with the request staged but not filed (`closeUnfiled`). Each read after the worker's end, bounded.
+- **R1. The payload reaches a worker whose instance ended before it started.** File, hold the worker before `run`, supersede the instance in a later step (its prune runs), release. The worker's `run` gets the payload by value, and its result is dropped as stale; no trap, the caller answered `.superseded` once. Rev 0.1 (Review S1): the run records whether its first `Task.isCancelled` check read true, and the row expects true and no work body run, so §5's claim (an ended instance's worker runs no resolver) is pinned at the core, not only on F1's keeper rows. A second variant ends the instance before the launch (`launch` cancels a worker whose request is already closed, TurnActor.swift:1264), so the task starts cancelled: same expectations.
+- **R2. The payload is released with its request.** A weak reference to the payload is nil after: the worker's result (the normal path), the request's deadline (abandonment), the launch-cancelled worker (R1's second variant), the core's end with the request staged but not filed (`closeUnfiled`), and (rev 0.1, Review S2) the core's end with the effect filed but never launched (in the step's outbox when the core ends, distinct from `closeUnfiled`). Each read after the worker's end, bounded.
 - **R3. One payload per filing.** A gate re-runs the `prepare` link (two filings, `maxRuns: 2`): two payloads built, each worker sees its own.
 - **R4. The record holds no payload.** The test machine's model compare (its differential read) is equal with and without a payload on the request (the record has `inFlight` only).
 - **R5. The ask is unchanged.** A recorded or logged ask (the host's witness of the filed request) is the plain ask alone.
@@ -77,10 +78,14 @@ In `KeeperJoinFlow.swift` (at #1314's merge):
 ## Pull requests
 
 1. **SwiftStateTurns** (full track, turn core): the carrying `prepare`, `FlowCall.payload`, `FlowRun`'s payload, R1–R5 red first, P1 as must-not-compile rows.
-2. **SwiftStateTree** (after #1314 and PR 1 merge): §5's migration of the join flow, with F1's rows as the regression set.
+2. **SwiftStateTree** (light-plus track, after #1314, PR 1 and F2): §5's migration of the join flow, with F1's rows as the regression set and one mutant (drop the `Task.isCancelled` check: an ended join runs its resolvers). It touches the join rows F2's deletions touch (`pruneJoinRows`, `KeeperJoinCallRow`), so it goes after F2, not beside it (Review, rev 0.1).
+
+PR 1's mutants (Review, rev 0.1), on the cloud: drop the payload from `FlowCall` (R1 fails to compile or goes red); release the payload before the worker runs (R1 red); keep the payload on the record (R4 red). Codex reviews PR 1 on the dev Mac.
 
 #1321 stays open until PR 2 merges.
 
 ## Probes
 
 Probes: none — P2 is a code reading at origin/main `8e34477f` (the lines are cited in §1 and §3), and the F1 workaround is read at `aeb5dcc3`; P1 (compile, `-emit-sil`) and P3 (the trap reproduced at the core level) run with PR 1, on CI or the cloud, since the Mac slot is held.
+
+Probes: none — rev 0.1 folds Review's round (S1, S2, two nits) and moves the payload onto `FlowWorker`, read at `8e34477f`: `FlowWorker` is built in one place, `flowRun` (Flow.swift:2917), and `FlowCall` in one, `stageRequest` (:2203).
