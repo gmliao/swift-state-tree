@@ -78,7 +78,7 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// A membership item, after its place on its session's lane is taken (`enqueueMembership`),
     /// before it waits for its turn: the event that it is queued (#531).
     case membershipQueued
-    /// A join's start, at the entry of its body (`startJoinQueued`), before its epoch check: the
+    /// A join's start, at its chain's `start` link (#546 B3-2b), before its fenced act: the
     /// window between the item's grant and the body's first act on the adapter (#1262 round 2).
     case joinStartEntry
     /// A registration (#531), before it records the session's connection generation (and, with
@@ -2297,7 +2297,7 @@ package actor TransportAdapter: TransportDelegate {
         // queued while thousands of the land's sessions end.
         attemptEnd.markEnded()
         // #1295: the attempt's start, if it was queued, ends now (its places freed) unless it is
-        // past its commit, where `startJoinQueued`'s `isEnded` refuses it. After the mark, in this
+        // past its commit, where `joinStartAct`'s `isEnded` refuses it. After the mark, in this
         // segment: every order against the grant ends the same way.
         if let key = attemptEnd.membershipItemKey { _ = coreSend("answerJoinBudget", .endQueuedJoinStart(itemKey: key)) }
         if let finalFrame {
@@ -2591,7 +2591,7 @@ package actor TransportAdapter: TransportDelegate {
     ///
     /// It holds until the keeper acts on the player: every writer of `memberJoinAttempts` and of
     /// the player's member sessions runs in the membership queue, which the join's start
-    /// (`startJoinQueued`) holds until the keeper's join published its arrival token, the step
+    /// (the start chain's worker) holds until the keeper's join published its arrival token, the step
     /// this check runs in (#1097, I1), or synchronously inside a keeper step: this join's
     /// admission, and a kick's retirement of the old session (`retireSessionIsolated`, which
     /// can be another join's kick when that join was made on the keeper directly). No other
@@ -2932,63 +2932,109 @@ package actor TransportAdapter: TransportDelegate {
         // 1. Start, on the session's lane and `.membership`: the checks, the attempt's record,
         //    and the keeper's join up to its intake. It also starts the attempt's completion. A
         //    start the teardown ended before it ran answers no join (G1).
-        let completion: Task<JoinResult?, any Error>?
-        // The fencing token (G1): the core stamps the start's epoch at its admission (the
-        // membership flow's `.generation`, #1266), and the commit hands it to the body as
-        // `grantedEpoch`, which the body compares in the segment of its act.
-        do {
-            completion = try await enqueueMembership(.joinStart, session: sessionID, attemptEnd: attemptEnd, waitBudget: waitBudget) { grantedEpoch in
-                await self.startJoinQueued(
-                    grantedEpoch: grantedEpoch,
-                    playerSession: playerSession,
-                    clientID: clientID,
-                    sessionID: sessionID,
-                    authInfo: authInfo,
-                    connectionGeneration: connectionGeneration,
-                    joinResponse: joinResponse,
-                    joinAttempt: joinAttempt,
-                    joinDeadline: joinDeadline,
-                    attemptEnd: attemptEnd
-                )
+        // The start's chain on the adapter's core (#546 B3-2b, `AdapterFlows.joinStart`), begun in
+        // this segment, so its places on the session's lane and `.membership` are taken here. The
+        // core stamps the start's epoch at its admission (the flow's `.generation`, #1266), and
+        // the start's act is fenced by it, past the commit too (G1): a teardown before the act
+        // refuses it. What isn't a flow value waits here, under a key the actor mints.
+        nextJoinStartKey += 1
+        let key = nextJoinStartKey
+        pendingJoinStarts[key] = PendingJoinStart(
+            playerSession: playerSession, clientID: clientID, authInfo: authInfo,
+            connectionGeneration: connectionGeneration, joinResponse: joinResponse, joinAttempt: joinAttempt,
+            joinDeadline: joinDeadline, attemptEnd: attemptEnd
+        )
+        defer { pendingJoinStarts.removeValue(forKey: key) }
+        var item = MembershipItem(session: sessionID, joinStart: true, joinEnd: false)
+        item.key = key
+        item.waitBudgetNanoseconds = waitBudget
+        if let attemptEnd {
+            // #1295: from this check to the begin's submit in `sendAndWait` is one segment (no
+            // await between them), and the budget's expiry runs on this actor, so it lands wholly
+            // before (the attempt is ended: no start is queued) or wholly after (the begin is in
+            // the core, and the expiry's end input, sent after it, finds it by this key).
+            if attemptEnd.isEnded {
+                staleJoinAttemptsRefused += 1
+                return nil
             }
-        } catch MembershipItemRefused.deadlinePassed {
+            attemptEnd.recordMembershipItemKey(key)
+        }
+        do {
+            _ = try await sendAndWait(.membership(item), cancellation: .ignoresCancel)
+        } catch FlowError.deadline(let link) where link == AdapterFlowBehavior.laneWaitLink {
+            // #1295 R2: the lane gate's instant passed before the commit; its exit left the lanes.
             joinStartDeadlineRefusals += 1
             return nil
-        } catch is MembershipItemRefused {
-            staleJoinAttemptsRefused += 1
+        } catch {}
+        let started = pendingJoinStarts[key]
+        guard let completion = started?.completion else {
+            // Refused: by the start's own checks (counted there), or ended before its act ran
+            // (the teardown's stamp or sweep, its act refused by the moved epoch, the core's
+            // end): the stale refusal.
+            if started?.refusedByCheck != true { staleJoinAttemptsRefused += 1 }
             return nil
         }
-        guard let completion else { return nil }
         // 2 and 3 are the adapter's: the wait outside the queue and the end item run in the
         // attempt's completion task, whatever becomes of this caller. A caller's cancel isn't
         // forwarded to the join, as it never was while the join ran inside a queue item.
         return try await completion.value
     }
 
-    /// The join's start, one item of the membership queue: returns once the keeper's join has
-    /// taken its place in the keeper's order. Nil: refused here, as a stale attempt. Otherwise
-    /// the attempt's completion: the keeper's outcome, then the end item's answer.
-    private func startJoinQueued(
-        grantedEpoch: UInt64,
+    /// A join start's data on the actor while its chain runs (#546 B3-2b), by the item's key:
+    /// the request, and what the start's act made.
+    struct PendingJoinStart {
+        let playerSession: PlayerSession
+        let clientID: ClientID
+        let authInfo: AuthenticatedInfo?
+        let connectionGeneration: UInt64?
+        let joinResponse: (@Sendable (PlayerID, Int32) -> Data?)?
+        let joinAttempt: UInt64?
+        let joinDeadline: ContinuousClock.Instant?
+        let attemptEnd: JoinAttemptEnd?
+        /// The attempt's completion, created by the act.
+        var completion: Task<JoinResult?, any Error>?
+        /// The act refused the start by its checks (and counted it).
+        var refusedByCheck = false
+    }
+
+    private var pendingJoinStarts: [UInt64: PendingJoinStart] = [:]
+    /// The last join start key minted (`pendingJoinStarts`); actor-local, a rendezvous only, and
+    /// unique among starts, which the budget's expiry finds by it.
+    private var nextJoinStartKey: UInt64 = 0
+
+    /// The join's start, the start chain's one fenced act (#546 B3-2b): the checks, the attempt's
+    /// record, the keeper's join and the attempt's completion. The act is fenced by the start's
+    /// epoch, so a teardown before it refuses it. Nil: refused here, as a stale attempt. Otherwise
+    /// the keeper join's handle, whose intake the worker awaits.
+    func joinStartAct(_ item: MembershipItem) -> KeeperJoinHandle? {
+        guard let key = item.key, let request = pendingJoinStarts[key] else { return nil }
+        let sessionID = item.session
+        let playerSession = request.playerSession, clientID = request.clientID, authInfo = request.authInfo
+        let connectionGeneration = request.connectionGeneration, joinResponse = request.joinResponse
+        let joinAttempt = request.joinAttempt, joinDeadline = request.joinDeadline, attemptEnd = request.attemptEnd
+        guard let handle = makeJoinStart(
+            sessionID: sessionID, playerSession: playerSession, clientID: clientID, authInfo: authInfo,
+            connectionGeneration: connectionGeneration, joinResponse: joinResponse, joinAttempt: joinAttempt,
+            joinDeadline: joinDeadline, attemptEnd: attemptEnd, key: key
+        ) else {
+            pendingJoinStarts[key]?.refusedByCheck = true
+            return nil
+        }
+        return handle
+    }
+
+    private func makeJoinStart(
+        sessionID: SessionID,
         playerSession: PlayerSession,
         clientID: ClientID,
-        sessionID: SessionID,
         authInfo: AuthenticatedInfo?,
         connectionGeneration: UInt64?,
         joinResponse: (@Sendable (PlayerID, Int32) -> Data?)?,
         joinAttempt: UInt64?,
         joinDeadline: ContinuousClock.Instant?,
-        attemptEnd: JoinAttemptEnd?
-    ) async -> Task<JoinResult?, any Error>? {
-        await holds.at(.joinStartEntry)
-        // The fencing token (G1, Review on #1262): the operation is a nonisolated closure, so
-        // the hop onto the adapter here is a suspension after the item's grant, and a teardown
-        // can run in it. Checked in this function's first segment on the adapter, before the
-        // attempt's record or the keeper's join.
-        if core.read({ $0.membershipEpoch }) != grantedEpoch {
-            staleJoinAttemptsRefused += 1
-            return nil
-        }
+        attemptEnd: JoinAttemptEnd?,
+        key: UInt64
+    ) -> KeeperJoinHandle? {
         // A router join that is stale here, in the membership queue's order, isn't admitted:
         // its keeper join would supersede the player's newer session (#97). Checked before the
         // keeper's join, which already changes the keeper's players. So is one whose attempt
@@ -3064,9 +3110,8 @@ package actor TransportAdapter: TransportDelegate {
             await self.holds.at(.keeperJoinOutcome)
             return try await self.endJoin(ended, clientID: clientID, sessionID: sessionID, playerID: PlayerID(playerSession.playerID))
         }
-        // The item ends when the join has its place in the keeper's order.
-        await handle.waitForIntake()
-        return completion
+        pendingJoinStarts[key]?.completion = completion
+        return handle
     }
 
     /// A join's end, waiting on the actor while its chain runs (#546 B3-2a): the keeper's
@@ -4215,7 +4260,7 @@ package actor TransportAdapter: TransportDelegate {
 
     /// What a membership item is, for its lanes.
     enum MembershipItemKind: Equatable {
-        /// A join's start (`startJoinQueued`).
+        /// A join's start (its own chain since #546 B3-2b; unused here).
         case joinStart
         /// A join's end (`finishJoinQueued`): its `.membership` place follows #1190's rule.
         case joinEnd
@@ -4265,19 +4310,9 @@ package actor TransportAdapter: TransportDelegate {
             if attemptEnd.isEnded { throw MembershipItemRefused.ended }
             attemptEnd.recordMembershipItemKey(key)
         }
-        let joinStart = item.joinStart
         let body: Task<T, Error> = Task {
             // The queued hold (`.membershipQueued`) is the flow's `queued` link.
             guard let grantedEpoch = await box.waitForTurn() else { throw MembershipItemRefused.ended }
-            // An early check of the fence (G1): past its commit the engine compares the epoch no
-            // more, so a teardown between the commit and here ended the epoch the join start
-            // began under (the commit handed it). The operation hops onto the adapter after
-            // this, so the check that guards the body's acts is `startJoinQueued`'s first, in the
-            // segment of its act.
-            if joinStart, core.read({ $0.membershipEpoch }) != grantedEpoch {
-                box.finish()
-                throw MembershipItemRefused.epochEnded
-            }
             do {
                 let value = try await operation(grantedEpoch)
                 box.finish()

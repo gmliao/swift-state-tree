@@ -24,6 +24,8 @@ package enum AdapterFlows {
     /// A join's end (#546 B3-2a): its lanes, `decide`, `transport`, then `bind`, the commit and
     /// the last link.
     package static let joinEnd = "joinEnd"
+    /// A join's start (#546 B3-2b): its lanes, then `run`, the commit, and `start`, the last link.
+    package static let joinStart = "joinStart"
 }
 
 /// A sync ticket is a flow's value: the repair carries it across its delay.
@@ -67,6 +69,11 @@ package struct AdapterAccess {
     /// whether the transport's mapping must be undone.
     package func registerBind(_ plan: RegisterPlan) -> Bool {
         adapter.assumeIsolated { $0.registerBind(plan) }
+    }
+
+    /// A join start's checks, record, keeper join and completion (`joinStartAct`, #546 B3-2b).
+    package func joinStartAct(_ item: MembershipItem) -> KeeperJoinHandle? {
+        adapter.assumeIsolated { $0.joinStartAct(item) }
     }
 
     /// A join end's checks up to its registration (`joinEndDecide`, #546 B3-2a).
@@ -170,6 +177,7 @@ package final class AdapterFlowBehavior: Sendable {
     let disconnectStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let registerStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let joinEndStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
+    let joinStartStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let holds = AdapterHoldBox()
     /// The membership items' boxes, which their flows' last worker reaches.
     let membershipItems = MembershipItems()
@@ -199,9 +207,11 @@ package final class AdapterFlowBehavior: Sendable {
         disconnectStart = set.add(Self.disconnect(keeper: keeper, holds: holds))
         registerStart = set.add(Self.register(keeper: keeper, transport: transport, holds: holds, notices: entryNoticeSink))
         joinEndStart = set.add(Self.joinEnd(keeper: keeper, transport: transport, holds: holds))
+        joinStartStart = set.add(Self.joinStart(holds: holds))
         definitions = set.definitions
         precondition(membershipItemStart.index == Self.membershipItemIndex && disconnectStart.index == Self.disconnectIndex
-                     && registerStart.index == Self.registerIndex && joinEndStart.index == Self.joinEndIndex,
+                     && registerStart.index == Self.registerIndex && joinEndStart.index == Self.joinEndIndex
+                     && joinStartStart.index == Self.joinStartIndex,
                      "AdapterFlowBehavior: the membership starts' indices moved; update membershipStartIndex")
     }
 
@@ -209,12 +219,14 @@ package final class AdapterFlowBehavior: Sendable {
     private static let disconnectIndex = 3
     private static let registerIndex = 4
     private static let joinEndIndex = 5
+    private static let joinStartIndex = 6
 
     /// The definition a membership input begins (#1266): the one choice the admission's stamp
     /// (`AdapterMachine.flowBeginTarget`) and the begin (`membershipStart(for:)`) both make, so
     /// the stamp's tag can't drift from the definition begun.
     static func membershipStartIndex(for item: MembershipItem) -> Int {
-        item.disconnect ? disconnectIndex : item.register ? registerIndex : item.joinEnd ? joinEndIndex : membershipItemIndex
+        item.disconnect ? disconnectIndex : item.register ? registerIndex : item.joinEnd ? joinEndIndex
+            : item.joinStart ? joinStartIndex : membershipItemIndex
     }
 
     /// The start `item` begins: the definition `membershipStartIndex(for:)` names.
@@ -223,6 +235,7 @@ package final class AdapterFlowBehavior: Sendable {
         case Self.disconnectIndex: disconnectStart
         case Self.registerIndex: registerStart
         case Self.joinEndIndex: joinEndStart
+        case Self.joinStartIndex: joinStartStart
         default: membershipItemStart
         }
     }
@@ -488,6 +501,39 @@ extension AdapterFlowBehavior {
             .onCancelled { _, _ in .refused(MembershipItemRefused.ended) }
             .onFailure { _, _, error in .failed(error) }
             .acquires(MembershipHolds.session, MembershipHolds.land)
+            .end()
+    }
+
+    /// A join's start (#546 B3-2b, plan §2.1): its lanes (stamped with the membership epoch,
+    /// #1266: a start of an ended epoch is refused at its begin, and the teardown's sweep ends a
+    /// start before its commit), then `run`, the commit, and `start`, the last link: its worker holds at
+    /// `.joinStartEntry`, then runs one fenced act with the start's checks, the attempt's record,
+    /// the keeper's join and the attempt's completion (`joinStartAct`). The act is fenced by the
+    /// epoch past the commit too (G1): a teardown before it refuses it, and nothing was started.
+    /// With a handle, the worker awaits the keeper join's intake, so both lanes stay held until
+    /// the join has its place in the keeper's order.
+    static func joinStart(holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
+        laneLinks(AdapterMachine.flow(AdapterFlows.joinStart, call: MembershipItem.self), holds: holds)
+            // The commit, before the worker, as the membership item's `run` is: a start at its
+            // entry hold is past it, so the budget's expiry keeps it (#1295 R1-b) and its act's
+            // `isEnded` refuses it.
+            .validate("run", yields: MembershipItem.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, gated, _ in
+                gated.value
+            }
+            .prepare("start", resolving: Bool.self, yields: Bool.self) { _, item in item } run: { item, worker in
+                await holds.at(.joinStartEntry)
+                guard let started = await worker.act({ access in access.joinStartAct(item) }), let handle = started else { return false }
+                await handle.waitForIntake()
+                return true
+            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, started, _ in started }
+            .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
+            .unsuperseded()
+            // Its caller ignores cancellation (`admitJoin`).
+            .onCancelled { _, _ in .refused(MembershipItemRefused.ended) }
+            .onFailure { _, _, error in .failed(error) }
+            .acquires(MembershipHolds.session, MembershipHolds.land)
+            // G1's intake fence (#1266): the start's epoch.
+            .generation { model, _ in model.membershipEpoch }
             .end()
     }
 

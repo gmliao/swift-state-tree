@@ -52,7 +52,7 @@ package struct AdapterMachine: FlowHost {
         case membershipTeardown
         /// A router join's budget expired with its start not yet started (#1295): the start whose
         /// item has `itemKey` ends if it is still before its commit (it leaves its queues, and its
-        /// caller is refused); one past its commit is kept, and `startJoinQueued`'s `isEnded`
+        /// caller is refused); one past its commit is kept, and `joinStartAct`'s `isEnded`
         /// check refuses it.
         case endQueuedJoinStart(itemKey: UInt64)
         /// Tests: answers once no flow is live (`.backgroundIdle`).
