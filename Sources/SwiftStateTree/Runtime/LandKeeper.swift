@@ -5123,8 +5123,8 @@ extension KeeperModel {
     /// A join between its intake and its commit or end: a player not yet in `players` on its
     /// way into the room, so the empty-room timer doesn't drain while one is live (#954 5c).
     /// Read from the join flow's own attempt records (`joinAttempts`), which every exit of a
-    /// join instance ends (`flowReleaseAcquired`); the `.drive` path, until F2, keeps no such
-    /// record and inserts at once on a tick land.
+    /// join instance ends (`flowReleaseAcquired`). The `.drive` path keeps no such record: it
+    /// keeps its pre-existing window during CanJoin's resolvers until F2 deletes it.
     var hasJoinInFlight: Bool { !joinAttempts.isEmpty }
 
     /// A firing of the empty-room timer was ignored because a leave was in flight, a join was
