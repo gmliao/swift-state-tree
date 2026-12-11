@@ -1362,7 +1362,12 @@ extension TakeoverRetiresOldSessionTests {
             )
         })
         try #require(first.completedInTurn)
-        try #require(await adapter.isJoining(id))
+        // On the drive path the join returns before the land's next tick, so its session is
+        // still joining (unflipped) here. On the join flow it commits at that tick, whose sync
+        // phase flips it: the rejoin then fails against a flipped admission, which it must not
+        // undo either.
+        let joiningBefore = await adapter.isJoining(id)
+        if !keeper.testPort.joinWaitsForTick { try #require(joiningBefore) }
         let g = try #require(await keeper.entrySession(for: p)?.generation)
         let admittedTicket = try #require(await adapter.sessionTicketForTesting(id))
         let intake = TestGate()
@@ -1384,7 +1389,7 @@ extension TakeoverRetiresOldSessionTests {
             return
         }
         #expect(await keeper.entrySession(for: p)?.generation == g)
-        #expect(await adapter.isJoining(id), "the failed rejoin undid the earlier attempt's admission (#1188)")
+        #expect(await adapter.isJoining(id) == joiningBefore, "the failed rejoin undid the earlier attempt's admission (#1188)")
         #expect(await adapter.sessionTicketForTesting(id) == admittedTicket)
         #expect(await adapter.membershipSessionIDs(for: p) == [id])
         #expect(await adapter.getPlayerSlot(for: p) != nil, "the earlier admission's slot was released")
