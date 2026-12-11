@@ -1,6 +1,6 @@
 # F5: the keeper's drain and stop onto a flow, and the landFailure mail (#1335 §4)
 
-Status: rev 0.2, with F5-core's code. Rev 0 GO (Review 6304135013); rev 0.1 folded in its two shoulds and a nit. Rev 0.2, from Review's early read on F5-core: the teardown never waits on a key, so the host begins it once no tick is in flight; the commit rule keys on what a step touched, not on its entry; and `flowEndAll` refuses a live teardown. Umbrella: #1335 §4:
+Status: rev 0.2, with F5-core's code. Rev 0 GO (Review 6304135013); rev 0.1 folded in its two shoulds and a nit. Rev 0.2, from Review's early read on F5-core: the teardown never waits on a key, so the host begins it once no tick is in flight; the commit rule keys on what a step touched, not on its entry; and `flowEndAll` refuses a live teardown. Rev 0.3 (F5-0's take shape, before its code): where a mid-step reader takes the mail, the set-once `notedFailure` its readers share, the final check's take (a core gap), in-step writers that don't post, exactly one consumer per failure, #999's row, and the replay row dropped. Umbrella: #1335 §4:
 - F5a, F5b, F5c;
 - the `landFailure` mail from #700;
 - checked at F5: #698;
@@ -120,9 +120,35 @@ P1b shows the premise on main: a request flow on a land that fails during the re
 - `KeeperModel.Mail = KeeperMail`, with one case: `landFailure(LandFailure)`.
 - **Writers** post. `notePendingFailure` and the adapter's `closeAndNoteOutsideTurn` call `post(.landFailure(f))`, nonisolated and without an await. The awaited `submitLandFailure` hop goes, because the post wakes the core. The first failure wins, as the set-once box does: the handler ignores a second one.
 - **Step-boundary readers**: `handleMail(.landFailure)` runs `applyPendingTransportFailure`'s body, as a control step. That replaces its four call sites at the step boundaries.
-- **Mid-step readers** call `turn.takeMail()`. A failure taken there is applied in that segment, so `applyInputs` stops between inputs as it does today.
-  - Each reader names its take in the census.
-  - The take is recorded by step and take index, so a replay sees it at the same place.
+- **Mid-step readers take through the step.** Today's box is readable from anywhere at any time; a mail is seen only by a take, and `turn.takeMail()` needs the turn, which most readers don't hold: they run inside `step(behavior, store) { m, side, outputs in … }` bodies or engine closures. Read at f282e8b3, the readers are:
+  - `applyInputs` (LandKeeper.swift :6459, :6464, :6474) and `finishApply` / `applyPendingTransportFailure` (:5318, :5325);
+  - `runTurnOutputs` (:5846), `settleBody` (:7427), `syncOnlyTurnBody` (KeeperModel+Drivers.swift :144), and `applyReentryFailure` (:5357), which reads the box as the first cause;
+  - engine closures with no turn: `KeeperFlowReads.closed` (KeeperFlows.swift :186), `joinFlowDrain` (KeeperJoinFlow.swift :698, :707), and the flow-settle precondition (KeeperMachine.swift :2391);
+  - the engine's final fail-stop check, `flowFinalCheck` (KeeperFlows.swift :101), which sees only `behavior.flowReads`: no side and no turn. The engine calls it from `finishStep` (Flow.swift :2512, which holds `turn`) and from `noteHostFailure` (:1450);
+  - the debug mirror (KeeperSideStore.swift :163).
+- **The shape**:
+  - `step(behavior, store, body)` (KeeperMachine.swift :2338, through `stepSubmitting`; 47 call sites) holds no turn, and it doesn't change (the smaller diff, Review's preference). Only the readers' call sites change: each builds a non-escaping `takeFailure: () -> Void` from the `&turn` its handler holds, and passes it into the body's call. That is how the same bodies get `flowInputTurn` and `sendFlowReply` today (KeeperMachine.swift :1129, :2485-2486, :2524, :2809: step bodies whose nested closures capture `&turn` while the step borrows the model). The closure calls `turn.takeMail()` and notes each `.landFailure` into the noted failure (a).
+  - **F5-0's first red-first row** pins that shape at compile and run time: a reader's `takeFailure`, built from `&turn` while the step borrows the model `inout`, takes a failure posted from another thread mid-body. **Fallback** if exclusivity refuses it: one take before the body (at the call site, before `step`), plus the final check's take (below). A post during the body is then seen only at the final check, which still stops the commit (D27).
+  - The readers in the first two groups call `takeFailure()` where they read the box today, then read the noted failure.
+  - The engine closures and the debug mirror never take. They read the noted failure only: what this step or an earlier one took.
+  - Each take site is named in the census.
+- **The final check takes too (core gap).** The engine's last read before a commit is where a cross-thread post must still stop the commit (D27, P2). `flowFinalCheck` gets the turn: the engine passes `&turn` from `finishStep`, and from `noteHostFailure` where its caller holds one. The keeper's check takes the mail there before it reads the noted failure. This is a `SwiftStateTurns` change, with its own row on `FlowProbeMachine`: a failure posted from another thread after part 1 settles the step. `noteHostFailure`'s callers all hold `inout Turn<Self>` (read at 8b175d06: `flowEndAll` Flow.swift :2041, `flowEndStale` :2111, `exit` :2408; `finishStep` :2512). One exception to the take: a mail's own step has no take (Turn.swift `takeMail`'s doc), and `flowEndAll(_ mail:)` (:2127) enters the engine from a mail step. There the engine passes no take, and the check reads the noted failure only; the mail being stepped is the land's cause, and a post during it steps at the next check.
+- **(a) The noted failure.** It lives where every reader reaches it, the side and `behavior.flowReads` alike: a set-once field on `KeeperFlowReads` (`notedFailure`), which replaces the box. The first failure noted stays, and a later one is logged and dropped, as the box does today. Only the core's own takes write it: `handleMail(.landFailure)`, the step's `takeFailure`, and the final check's take, all on the core. The one non-core writer is `noteReentry` on the actor path (c), which has no core mailbox. Anything may read it. Nothing reads the mailbox except those takers. It differs from today's box in who writes it: a writer outside the keeper posts mail and never touches it.
+- **(b) One consumer per failure, and the first cause.**
+  - The mailbox hands each mail to exactly one taker: a step's take or the boundary's `handleMail`, never both, because the take removes it.
+  - Whichever takes it notes it in the noted failure. The land fails on the noted failure at that reader (`failLand`), in the same segment, as today.
+  - A take whose reader only refuses (`joinFlowDrain`) leaves the apply to the step's end. The `step` wrapper ends with a backstop: a noted failure on a land not yet failed is applied there, before the step's outputs go out, as `withFlowFrame` applies one after a settled flow step today.
+  - "First cause" in `applyReentryFailure`: take first, then the noted failure if there is one, else the sentinel's. That is today's `sharedTransportFailure.failure ?? reported`.
+- **(c) Writers inside a step don't post.** Two writers run inside a turn today:
+  - `refuseNestedQuery` (LandKeeper.swift :2752), live, when a nested call arrives during a core step;
+  - `noteReentry` (:2594), on the actor path.
+  
+  Their cause is the sentinel's, and the step already fails on it through `applyReentryFailure`. A post from there would hand the same cause to a second consumer at the next boundary. So:
+  - `refuseNestedQuery` decides from the refusal itself, in the core's synchronous `refuseNestedQuery` that records it: that call returns whether the refusal landed in a step the sentinel will fail (it counted into the running step's sentinel). It posts only when it didn't. No second read of `isStepping` after the refusal: a check-then-act there could give the cause two consumers;
+  - `noteReentry` runs only on the actor path, which has no core mailbox. It notes into `notedFailure` directly, in its own turn, as it notes into the box today.
+  
+  A row pins it: a nested query refused during a core step fails the land once, and no mail is left in the mailbox after that step.
+- **#999.** A tick land had nothing to apply a failure during its initialization: `.landFailure` queued a pending item for a tick, and no tick starts before the initialization ends. The mail steps the core whatever the tick, and `handleMail` fails the land there. `failLand` cancels OnInitialize's resolver run whatever the tick (`side.initializeResolversTask?.cancel()`, LandKeeper.swift :5415, read at 8b175d06; its await returns, and the initialization ends with the failure, #955). So the mail's `handleMail` → `failLand` ends the wait; the row below confirms it, red first.
 - **The core's end on a mail**: `flowEndAll(_ mail:)` must not end the core while a teardown is live. A failure during an ordinary drain finds the teardown running, so the mail's step records the failure and leaves the end to the teardown's end. Otherwise it trips F5-core's precondition that no teardown is live at `flowEndAll`. A row pins it: a failure mail while the teardown runs, then the teardown finishes and the core ends once.
 - **Deleted**: `LandFailureMailbox`, `pendingTransportFailure`, `sharedTransportFailure`, and the mailbox field in `KeeperFlowReads`.
 - **The record**: unchanged. The land failure is still recorded in the tick frame (`ReevaluationTickFrame.landFailure`, 3.4). The core's mail record is the core's own, so the keeper's record format doesn't move.
@@ -242,7 +268,15 @@ Mac-mini-3's teardown trace (at eedc7bd8) names the rows that pin today's teardo
 - a failure posted from another thread while `applyInputs` runs stops the step's later inputs (`ClosedGatePendingFailureTests`' rows, through the mail);
 - a failure posted between steps is handled before the next step (a `HoldPoints` hold at the post);
 - a second failure is ignored;
-- a replay of a run with a mid-step take reproduces it.
+- first: the take's shape (§3.1): a `takeFailure` built from `&turn` inside a step body takes a failure posted from another thread mid-body (else the fallback);
+- #999: a tick land with the init deadline off, whose OnInitialize resolver never returns, fails during the initialization; the join waiting for it is answered and the land fails (red on main: the failure waits for a tick that never starts);
+- a reader that only refuses (a join at its drain) takes a failure posted mid-step, and the step's end backstop fails the land before the step's outputs go out;
+- a failure posted mid-step and a re-entry refused in the same step: the land fails on the posted failure (the first cause);
+- a nested query refused during a core step fails the land once and leaves no mail (§3.1 (c));
+- on `FlowProbeMachine`: a failure posted from another thread after part 1 is taken by the final check and settles the step (the core gap);
+- after #1352 merges (a follow-up row in F5-0's PR, which branches from main): a failure mail while the teardown runs; the teardown finishes and the core ends once (§3.1, the core's end on a mail).
+
+**Dropped from F5-0**: "a replay of a run with a mid-step take reproduces it". It is unreachable: no keeper code records the core's mail (no `onMailTaken` or `mailReplay` outside `SwiftStateTurns`, read at f282e8b3), and the keeper's record keeps the failure in the tick frame (§3.1, the record). The core's own mail-replay rows cover the take's record. Review decides.
 
 **F5a**:
 - every drain row runs on both paths: DrainTurnTests, InitAndDrainSegmentTests, ShutdownTurnTests, GracefulShutdownTests, the EmptyRoomTimer suites, LandFailureTests, and KeeperCoreDifferentialTests' drain cells;
@@ -265,6 +299,9 @@ Run at 58cbe1c3 with Swift 6.4.2 (macOS). Their test code was appended to the su
     - **Verified**: the step settles and the instance waits for the land's end, so a teardown flow can't go past its first request on a failed land.
     - **Correction to rev 0's first reading:** the link's apply ran, and a frameless host keeps its model write. The probe's first version expected nothing committed and was red on exactly that. §3.0 states what the settlement drops.
 - **P2** (`Notes/plans/probes/2026-12-12-f5-drain-onto-the-flow/P2-cross-thread-take.swift`, `.out` next to it): a step blocks on a semaphore that a Foundation `Thread` signals after posting. The step's `takeMail()` returns the post, and the step's output doesn't go out (`failed == .transportFailed`, `synced == 0`). **Verified**, with the order forced and no timing loop.
+Rev 0.3 (F5-0's take shape):
+Probes: none — the reader census is read at f282e8b3 (sites listed in §3.1; mac-mini-3's census at cc5bda14 adds `flowFinalCheck` and the two in-step writers); P2 already verifies a cross-thread post seen by a step's `takeMail()`. Fold-in after Review's GO (6306827445): the three claims rev 0.3 left as assumptions are settled by reading. (1) `takeFailure` from `&turn` inside a step body: today's step bodies already capture `&turn` in nested closures (KeeperMachine.swift :1129, :2485-2486, :2524, :2809), and it stays F5-0's first red-first row, with a named fallback. (2) #999's cancel: `failLand` cancels the resolver run on any land (LandKeeper.swift :5415). (3) `noteHostFailure`'s callers hold the turn (Flow.swift :2041, :2111, :2408), with the mail-step exception named.
+
 Rev 0.2.1 (F5-0's note on the core's end on a mail):
 Probes: none — wording only. The precondition it names is F5-core's (`flowEndAll` with a live teardown, red in #1352), and the row is F5-0's red-first case.
 
