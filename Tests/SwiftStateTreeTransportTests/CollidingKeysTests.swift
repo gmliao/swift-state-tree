@@ -5,6 +5,8 @@ import Foundation
 import Testing
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
+import SwiftStateTurnsTesting
 
 /// A key whose string form is constant: any two distinct keys collide.
 @PlainData
@@ -92,22 +94,28 @@ struct CollidingKeysTests {
             }
         }
         let transport = CollidingKeysTransport()
-        let keeper = LandKeeper<CollidingKeysState>(definition: definition, initialState: CollidingKeysState())
-        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "colliding-keys-test")
-        await transport.setDelegate(adapter)
-        await keeper.setTransport(adapter)
-        let session = SessionID("s1"), client = ClientID("c1")
-        await adapter.onConnect(sessionID: session, clientID: client)
-        try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: PlayerID("p1"))
-        // The join completed at the first tick (#954 5c), before the adapter registered its
-        // session: that tick's sync had no one to send to, and its tick body added the first key.
-        // With the keys set at the join, the next tick's sync is the first to convert them.
-        if atJoin { await keeper.stepTickOnce() }
-        if !atJoin {
+        // The harness's adapter-attached form (#1319): its join is the router's in-turn join
+        // (#1333), which sends the joiner's firstSync at the flip, inside the join's own turn.
+        let harness = try await AdapterTestHarness(
+            definition, initialState: CollidingKeysState(), transport: transport, landID: "colliding-keys-test")
+        let keeper = harness.keeper
+        let adapter = harness.adapter
+        if atJoin {
+            // The flip's firstSync is the first conversion of the keys OnJoin set: the land fails
+            // inside the join's turn, so the join is answered that the land closed.
+            await #expect(throws: LandInputRejection.landClosed) {
+                try await harness.join("p1", session: "s1", client: "c1")
+            }
+        } else {
+            let joined = try #require(try await harness.join("p1", session: "s1", client: "c1"))
+            #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+            // The join's own tick added the first key; one key converts.
             #expect(keeper.failure == nil, "one key converts")
             // The first view left the writer: the next tick's sync isn't deferred behind it.
             await adapter.waitForOutboundIdleForTesting()
-            await keeper.stepTickOnce()  // a second key with the same string
+            // A second key with the same string: the tick's sync ends the land, so the settle
+            // after it finds the land ended.
+            await #expect(throws: HarnessFailure.self) { try await harness.land.advance(ticks: 1) }
         }
         try #require(await keeper.waitForFailureForTesting(), "the land failed")
         await keeper.waitUntilDrained()
@@ -115,5 +123,6 @@ struct CollidingKeysTests {
         #expect(keeper.failure?.field == "byCode")
         #expect(keeper.failure?.detail.contains("collidingKeys") == true, "\(String(describing: keeper.failure))")
         #expect(await transport.closes == [SessionClose.Code.landFailed])
+        try await harness.land.finish()
     }
 }
