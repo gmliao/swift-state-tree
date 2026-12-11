@@ -162,15 +162,44 @@ struct ReadOnlyHandlerOutputsTests {
         #expect(run.keeper.readOnlyHandlerOutputsDropped.count == 8)
         #expect(run.keeper.destroyHandlerOutputsDropped.count == 0)
         #expect(run.keeper.lateStepOutputs.count == 0)
-        // Every number the run took is in the record, with no gap where a dropped output was: the
-        // two joins, the action, and the events of OnJoin (twice), the action and, on a tick
-        // land, the two ticks. The tick land's is P-K2E-1's after-picture in the PR.
+        // A dropped output takes no number: the record holds the two joins, the action, and the
+        // events of OnJoin (twice), the action and, on a tick land, the two ticks, each with its
+        // own number. Eight dropped outputs with numbers would leave eight holes. The one hole
+        // allowed is a refused join's (`refusedJoinMayLeaveOneHole`). The tick land's is
+        // P-K2E-1's after-picture in the PR.
         let frames = await run.recorder.getAllFrames()
         let sequences = frames.flatMap { frame in
             frame.lifecycleEvents.map(\.sequence) + frame.actions.map(\.sequence) + frame.serverEvents.map(\.sequence)
         }.sorted()
-        #expect(sequences == Array(0..<(tick ? 8 : 6)), "\(sequences)")
-        #expect(frames.flatMap(\.serverEvents).count == (tick ? 5 : 3))
+        // On a tick land each of the three joins (the refused one too) is answered at a tick of
+        // its own (#954 5c), whose handler emits: three more events and numbers.
+        #expect(sequences.count == (tick ? 11 : 6), "\(sequences)")
+        #expect(Set(sequences).count == sequences.count, "a number recorded twice: \(sequences)")
+        #expect(recordHoles(sequences).count <= 1, "\(sequences)")
+        #expect(frames.flatMap(\.serverEvents).count == (tick ? 8 : 3))
+        await run.keeper.forceShutdown()
+    }
+
+    /// On the join flow a join on a land with OnJoin takes its number when its resolve result
+    /// is appended; CanJoin refuses later, in the input turn, and records nothing. Its number
+    /// stays unused: sequences order inputs, they don't count them (as for a rejected input,
+    /// and #860's dropped OnJoin). The drive path runs CanJoin before numbering: no hole.
+    @Test("a refused join may leave one hole in the record's sequences, at its own number", arguments: [true, false])
+    func refusedJoinMayLeaveOneHole(tick: Bool) async throws {
+        let run = try await runReadOnlyOutputs(tick: tick)
+        let frames = await run.recorder.getAllFrames()
+        let sequences = frames.flatMap { frame in
+            frame.lifecycleEvents.map(\.sequence) + frame.actions.map(\.sequence) + frame.serverEvents.map(\.sequence)
+        }.sorted()
+        let action = try #require(frames.flatMap(\.actions).map(\.sequence).first)
+        let holes = recordHoles(sequences)
+        // The refused join is the input right before the action.
+        #expect(holes.allSatisfy { $0 == action - 1 }, "holes \(holes), action \(action)")
+        if KeeperJoinPath.current == .drive {
+            #expect(holes.isEmpty, "\(holes)")
+        } else if !tick {
+            #expect(holes == [action - 1], "the tickless join flow numbers the refused join: \(sequences)")
+        }
         await run.keeper.forceShutdown()
     }
 
@@ -188,7 +217,8 @@ struct ReadOnlyHandlerOutputsTests {
         for tickId in 0...(try await source.getMaxTickId()) {
             recordedEvents += try await source.getServerEvents(for: tickId).count
         }
-        #expect(recordedEvents == (tick ? 5 : 3))
+        // The three joins' ticks' events on a tick land (#954 5c).
+        #expect(recordedEvents == (tick ? 8 : 3))
         let result = try await ReevaluationEngine.run(
             definition: readOnlyOutputsLand(tick: tick),
             initialState: ReadOnlyOutputsState(),
@@ -197,4 +227,11 @@ struct ReadOnlyHandlerOutputsTests {
         #expect(result.serverEventMismatches.isEmpty, "\(result.serverEventMismatches.map(\.tickId))")
         #expect(result.serverEventVerification == .passed)
     }
+}
+
+/// The numbers below the highest recorded one that no entry holds.
+private func recordHoles(_ sorted: [Int64]) -> [Int64] {
+    guard let last = sorted.last else { return [] }
+    let present = Set(sorted)
+    return (0..<last).filter { !present.contains($0) }
 }
