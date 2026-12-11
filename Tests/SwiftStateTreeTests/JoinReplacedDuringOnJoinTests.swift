@@ -983,8 +983,7 @@ private func refusal(_ land: KeeperTestHarness<ReplacedJoinState>, _ call: Harne
 /// earlier join applies no OnJoin and throws `JoinError.superseded`, the last to arrive keeps
 /// the player (R8), and the player's OnJoin and OnLeave still alternate.
 @Suite("A join superseded during its merged resolver run, on the join flow (#860, #954 5c)", .timeLimit(.minutes(1)),
-       .enabled(if: KeeperJoinPath.current == .flow, "the join flow's cases"),
-       .disabled("KeeperJoinFlow.swift:545 fatal error on a second login during a held merged run; Code-1, #954 F1"))
+       .enabled(if: KeeperJoinPath.current == .flow, "the join flow's cases"))
 struct JoinReplacedDuringResolveFlowTests {
     private func makeLand(tick: Bool) async throws -> KeeperTestHarness<ReplacedJoinState> {
         try await KeeperTestHarness(makeDefinition(tick: tick), initialState: ReplacedJoinState(),
