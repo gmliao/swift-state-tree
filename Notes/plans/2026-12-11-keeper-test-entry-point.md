@@ -1,6 +1,6 @@
 # One test entry point for a keeper (#1319)
 
-Rev 0.1, plan only. Rev 0.1 records Review's answers to Q1 and Q3, Main's to Q2, and adds a worker rule for joins under a hold (§5). Rev 0: It follows #1136's harness plan (`2026-12-08-keeper-test-harness.md`, rev 5.1): `KeeperTestHarness` is that plan's harness. This plan makes the harness the one way a test builds and drives a keeper, and holds the tests to it with a lint whose allowance list only shrinks. Work starts after #1314 (#954 F1) merges, so the migration doesn't collide with F1's test edits.
+Rev 0.2. Rev 0.2 (Review, during H1): keeper hold points stay raw in H1, and a per-point harness hold comes with M1's first user (§3.1, §5). Rev 0.1 records Review's answers to Q1 and Q3, Main's to Q2, and adds a worker rule for joins under a hold (§5). Rev 0: It follows #1136's harness plan (`2026-12-08-keeper-test-harness.md`, rev 5.1): `KeeperTestHarness` is that plan's harness. This plan makes the harness the one way a test builds and drives a keeper, and holds the tests to it with a lint whose allowance list only shrinks. Work starts after #1314 (#954 F1) merges, so the migration doesn't collide with F1's test edits.
 
 ## 1. Problem and decision
 
@@ -56,7 +56,8 @@ Everything below goes through `KeeperTestHarness` in `SwiftStateTreeTesting`. Ea
   - `landID:` and `services:`, which the init already has.
 - **Join and leave.** `join` and `leave` exist. Each decides from the keeper whether a tick has to be stepped (a tick land on the join flow: `KeeperTestPort.joinWaitsForTick`). They settle before each step and bound every wait (`within:`, the hang bound). This is `JoinTickStepper`'s rule moved into the harness. The F1 helpers become thin wrappers over it, then go.
 - **Tick.** `advance(ticks:)` and `advance(until:)` exist. A test never calls `stepTickOnce`.
-- **Holds.** The harness's resolver holds exist. Add a pass-through for the keeper's hold points (`installHolds`) and the adapter's (§3.2), so a held test still drives the land through the harness.
+- **Holds.** The harness's resolver holds exist. Keeper hold points (`installHolds`) stay raw and listed in H1: a per-point harness hold, with its settle rule, comes with M1's first user, and `LandKeeperHoldPoint` stays internal until then (rev 0.2, Review). Without a caller, a rule for when a parked point is at rest could make the settle return early, the worst harness bug.
+- **M1 design note for those holds.** `hold(_ point:)` and `release(_ point:)` on the harness, over a `package` `LandKeeperHoldPoint` reached through `KeeperTestPort`, parked like the resolver holds. Each point arrives with the first test that needs it, with its settle rule and a red-first row (the land settles at rest with that point parked; release, then settle). The points without a rule are refused by name. `.join` stays raw: it fires before the join arrives, so the settle can't count it at rest; a held join uses `begin` (§5).
 
 ### 3.2 The adapter-attached form
 
@@ -121,7 +122,7 @@ The batches follow P1's per-target counts, split by area:
 - **Mechanical only.** A fixture's `LandKeeper(…)` becomes a harness init, a `keeper.join(…)` becomes `land.join(…)`, and an `if tick { stepTickOnce() }` after a join goes.
 - **Tick-numbered tests.** A test that asserts tick-numbered output (a tick id, a frame index, a count of syncs) is rewritten in the explicit form: `begin`, then `advance(ticks:)`, then the reply (#1136 plan §9). It is listed in the pull request's body.
 - **Tests that pin an internal.** A test that pins an internal rather than a visible property isn't rewritten silently. It stays raw with an allow marker, and the pull request's body lists it for Review (the issue's rule).
-- **A join under a hold or a gate.** A join made while one of the test's holds or gates is held uses the harness's `begin`, then the reply once the hold is released. Otherwise it stays raw and is listed. A mechanical swap to `land.join` waits for a settle that the held hold prevents, so it deadlocks and fails at the hang bound. P1 counts 57 constructing files that hold or gate, most of them in M1. (Review on #1323.)
+- **A join under a hold or a gate.** Keeper hold points have no harness form until a batch adds one per point (§3.1's M1 note). A join made while one of the test's holds or gates is held uses the harness's `begin`, then the reply once the hold is released. Otherwise it stays raw and is listed. A mechanical swap to `land.join` waits for a settle that the held hold prevents, so it deadlocks and fails at the hang bound. P1 counts 57 constructing files that hold or gate, most of them in M1. (Review on #1323.)
 - **No loosening.** No expectation is loosened, replay-equality ones included. A test that only passes with a looser expectation is listed, not changed.
 
 ## 6. Order
@@ -147,6 +148,8 @@ The end state is #1136's: direct `LandKeeper(…)`, `join`, `leave` and `stepTic
 ## 9. Probes
 
 Probes: none — rev 0.1 records decisions and a worker rule; the counts it cites are P1's.
+
+Probes: none — rev 0.2 records Review's decision to defer the keeper hold pass-through to M1; no new claim.
 
 - `Notes/plans/probes/2026-12-11-keeper-test-entry-point/P1-scope.sh` (`P1-scope.out`): the scope at 815a13a4. 572 test files; 187 construct `LandKeeper`; 856 join and 145 leave lines; and what the constructing files use that the harness lacks.
 - `Notes/plans/probes/2026-12-11-keeper-test-entry-point/P2-targets.py` (`P2-targets.out`): only two test targets can import `SwiftStateTreeTesting`, while the Transport, NIO and allocation tests can import `SwiftStateTreeTestSupport`. 39 files join without constructing a keeper, 23 of them through a `LandManager` or a container.
