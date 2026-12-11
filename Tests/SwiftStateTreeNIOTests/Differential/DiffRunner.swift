@@ -183,6 +183,9 @@ final class DiffRun: @unchecked Sendable {
     private(set) var attemptOrder: [String] = []
     private var ingress: [String: Task<Void, Never>] = [:]
     private var spawned: [Task<Void, Never>] = []
+    /// Joins started on a land whose joins commit at a tick: the player, and the keeper's join
+    /// counts before the start (`stepTheJoinsTick`).
+    private var pendingTickJoins: [String: (player: String, arrived: Int, finished: Int, ticked: Bool)] = [:]
     /// Answers of actions whose job outlived their turn (`held`): the barrier waits for them.
     private(set) var pendingAnswers = 0
     /// Notes taken since the last capture.
@@ -358,12 +361,18 @@ final class DiffRun: @unchecked Sendable {
             attemptOrder.append(name)
 
         case .join(let name, let player):
-            try startJoin(name, player: player)
-            try await stepTicksForAWaitingJoin(name, player: player)
+            try await startJoinCountingTicks(name, player: player)
+            if keeper.testPort.joinWaitsForTick {
+                try await stepTheJoinsTick(name)
+            } else {
+                try await stepTicksForAWaitingJoin(name, player: player)
+            }
             try await settleJoin(name)
 
         case .refusedJoin(let name, let player):
-            try startJoin(name, player: player)
+            try await startJoinCountingTicks(name, player: player)
+            // On the join flow a CanJoin refusal is answered at the join's tick, as a commit.
+            if keeper.testPort.joinWaitsForTick { try await stepTheJoinsTick(name) }
             try await awaitIngress(name)
             // The handshake's refusal is JSON in every encoding: an error or a failed join reply.
             let requestID = "join-\(name)"
@@ -381,9 +390,10 @@ final class DiffRun: @unchecked Sendable {
             guard refused else { throw DiffRunFailure("\(name)'s join got no refusal") }
 
         case .startJoin(let name, let player):
-            try startJoin(name, player: player)
+            try await startJoinCountingTicks(name, player: player)
 
         case .awaitJoin(let name):
+            if keeper.testPort.joinWaitsForTick { try await stepTheJoinsTick(name) }
             try await settleJoin(name)
 
         case .awaitIngress(let name):
@@ -520,6 +530,7 @@ final class DiffRun: @unchecked Sendable {
 
         case .reach(let hold, let count):
             guard let gate = holds.gate(hold) else { throw DiffRunFailure("\(hold) is neither armed nor observed") }
+            try await stepATickJoinPast(hold, gate: gate, count: count)
             let reached = try await bounded("\(hold)") { await gate.waitForArrivals(count) }
             guard reached else { throw DiffRunFailure("\(hold) wasn't reached \(count) time(s) (the reach rule)") }
 
@@ -652,11 +663,98 @@ final class DiffRun: @unchecked Sendable {
         throw DiffRunFailure("\(name)'s join still waited for a leave after 4 ticks")
     }
 
+    /// Starts `name`'s join; on a land whose joins commit at a tick, notes where the keeper's
+    /// join counts stood, for `stepTheJoinsTick`.
+    private func startJoinCountingTicks(_ name: String, player: String) async throws {
+        if keeper.testPort.joinWaitsForTick {
+            let standing = await keeper.testPort.standing()
+            pendingTickJoins[name] = (player, standing.joinsArrived, standing.joinsFinished, false)
+        }
+        try startJoin(name, player: player)
+    }
+
+    /// On the join flow (#954 5c) a tick land's join commits at the land's next tick. The loops
+    /// are off, so each side steps that tick itself: once the join reached the keeper, one tick
+    /// for its player's leave when it waits for one (a takeover), then exactly one tick for the
+    /// join, which answers it. No loop and no wait for time: a join not answered at its tick is
+    /// a failure that names the step. Not the keeper's settle wait: a scenario may hold another
+    /// input's resolver across the join.
+    private func stepTheJoinsTick(_ name: String) async throws {
+        guard let pending = pendingTickJoins.removeValue(forKey: name) else {
+            throw DiffRunFailure("\(name)'s join was awaited, but never started")
+        }
+        if pending.ticked { return try await expectAnswered(name, after: pending.finished) }
+        // A join a hold or a disconnect ended before the keeper never arrives: its frame ends
+        // instead, and there is no tick to step.
+        guard try await joinArrives(name, after: pending.arrived) else { return }
+        try await stepTicks(forJoinOf: pending.player)
+        try await expectAnswered(name, after: pending.finished)
+    }
+
+    /// A scenario's hold that a tick land's join passes only after its commit (the router's
+    /// `afterAdmit`, the adapter's `keeperJoinReturned`) is reached after the join's tick: when
+    /// the started join reaches the keeper before the hold is reached, step its tick here, once.
+    /// A hold before the keeper is reached first, with the join held at it, so nothing is
+    /// stepped. Which comes first isn't a race: the other can't happen without a step.
+    private func stepATickJoinPast(_ hold: DiffHold, gate: TestGate, count: Int) async throws {
+        guard keeper.testPort.joinWaitsForTick,
+              let (name, pending) = pendingTickJoins.first(where: { !$0.value.ticked }) else { return }
+        let (events, continuation) = AsyncStream<Bool>.makeStream()
+        let arrival = Task { [keeper] in
+            if await keeper.testPort.waitForJoinsArrived(atLeast: pending.arrived + 1, within: diffWaitBound) { continuation.yield(true) }
+        }
+        let reached = Task { if await gate.waitForArrivals(count) { continuation.yield(false) } }
+        defer { arrival.cancel(); reached.cancel() }
+        let joinFirst = try await bounded("\(hold), or \(name)'s join at the keeper") { () -> Bool in
+            for await event in events { return event }
+            return false
+        }
+        guard joinFirst, gate.arrivalCount < count else { return }
+        try await stepTicks(forJoinOf: pending.player)
+        pendingTickJoins[name]?.ticked = true
+    }
+
+    /// Whether `name`'s join reached the keeper (true) or its frame ended first (false).
+    private func joinArrives(_ name: String, after arrived: Int) async throws -> Bool {
+        let (events, continuation) = AsyncStream<Bool>.makeStream()
+        let arrival = Task { [keeper] in
+            if await keeper.testPort.waitForJoinsArrived(atLeast: arrived + 1, within: diffWaitBound) { continuation.yield(true) }
+        }
+        let ended = Task { [ingress = ingress[name]] in
+            if let ingress { await ingress.value; continuation.yield(false) }
+        }
+        defer { arrival.cancel(); ended.cancel() }
+        return try await bounded("\(name)'s join at the keeper, or its frame's end") { () -> Bool in
+            for await event in events { return event }
+            return false
+        }
+    }
+
+    /// One tick for the player's leave when the join waits for one (a takeover), then exactly
+    /// one tick for the join.
+    private func stepTicks(forJoinOf player: String) async throws {
+        if await keeper.leaveEndWaiterCountForTesting(PlayerID(player)) > 0 {
+            try await stepTick()
+        }
+        try await stepTick()
+    }
+
+    private func expectAnswered(_ name: String, after finished: Int) async throws {
+        guard await keeper.testPort.standing().joinsFinished > finished else {
+            throw DiffRunFailure("the join of \(name) wasn't answered at its tick")
+        }
+    }
+
     /// A join's ingress has returned (the router spawns the in-turn flip wait and returns), the
     /// inputs it submitted are applied, and its flip has settled.
     private func settleJoin(_ name: String) async throws {
         try await awaitIngress(name)
-        try await applyInputs()
+        if keeper.testPort.joinWaitsForTick {
+            // The join's tick (`stepTheJoinsTick`) applied it: no second tick, only the cycle.
+            try await sync()
+        } else {
+            try await applyInputs()
+        }
         try await bounded("no pending flip after \(name)'s join") { [router] in
             await router.waitForNoPendingFlipForTesting()
         }
