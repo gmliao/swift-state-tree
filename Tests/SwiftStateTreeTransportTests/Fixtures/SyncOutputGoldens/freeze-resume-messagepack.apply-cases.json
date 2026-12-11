@@ -2,84 +2,6 @@
   {
     "after" : {
       "board" : {
-        "init" : 1
-      },
-      "box" : 0,
-      "fragile" : 0,
-      "ticks" : 0
-    },
-    "before" : {
-
-    },
-    "patches" : [
-      {
-        "op" : "replace",
-        "path" : "\/board",
-        "value" : {
-          "init" : 1
-        }
-      },
-      {
-        "op" : "replace",
-        "path" : "\/box",
-        "value" : 0
-      },
-      {
-        "op" : "replace",
-        "path" : "\/fragile",
-        "value" : 0
-      },
-      {
-        "op" : "replace",
-        "path" : "\/ticks",
-        "value" : 0
-      }
-    ],
-    "scope" : "seed (player p1)",
-    "streamIndex" : 0
-  },
-  {
-    "after" : {
-      "board" : {
-        "init" : 1
-      },
-      "box" : 0,
-      "fragile" : 0,
-      "ticks" : 0
-    },
-    "before" : {
-
-    },
-    "patches" : [
-      {
-        "op" : "replace",
-        "path" : "\/board",
-        "value" : {
-          "init" : 1
-        }
-      },
-      {
-        "op" : "replace",
-        "path" : "\/box",
-        "value" : 0
-      },
-      {
-        "op" : "replace",
-        "path" : "\/fragile",
-        "value" : 0
-      },
-      {
-        "op" : "replace",
-        "path" : "\/ticks",
-        "value" : 0
-      }
-    ],
-    "scope" : "seed (player p2)",
-    "streamIndex" : 1
-  },
-  {
-    "after" : {
-      "board" : {
         "init" : 1,
         "t1" : 1
       },
@@ -88,18 +10,26 @@
       "ticks" : 1
     },
     "before" : {
-      "board" : {
-        "init" : 1
-      },
-      "box" : 0,
-      "fragile" : 0,
-      "ticks" : 0
+
     },
     "patches" : [
       {
         "op" : "replace",
-        "path" : "\/board\/t1",
-        "value" : 1
+        "path" : "\/board",
+        "value" : {
+          "init" : 1,
+          "t1" : 1
+        }
+      },
+      {
+        "op" : "replace",
+        "path" : "\/box",
+        "value" : 0
+      },
+      {
+        "op" : "replace",
+        "path" : "\/fragile",
+        "value" : 0
       },
       {
         "op" : "replace",
@@ -107,34 +37,8 @@
         "value" : 1
       }
     ],
-    "scope" : "broadcast",
-    "streamIndex" : 2
-  },
-  {
-    "after" : {
-
-    },
-    "before" : {
-
-    },
-    "patches" : [
-
-    ],
-    "scope" : "per-player (player p1)",
-    "streamIndex" : 2
-  },
-  {
-    "after" : {
-
-    },
-    "before" : {
-
-    },
-    "patches" : [
-
-    ],
-    "scope" : "per-player (player p2)",
-    "streamIndex" : 2
+    "scope" : "seed (player p1)",
+    "streamIndex" : 0
   },
   {
     "after" : {
@@ -169,7 +73,7 @@
       }
     ],
     "scope" : "broadcast",
-    "streamIndex" : 3
+    "streamIndex" : 1
   },
   {
     "after" : {
@@ -182,20 +86,7 @@
 
     ],
     "scope" : "per-player (player p1)",
-    "streamIndex" : 3
-  },
-  {
-    "after" : {
-
-    },
-    "before" : {
-
-    },
-    "patches" : [
-
-    ],
-    "scope" : "per-player (player p2)",
-    "streamIndex" : 3
+    "streamIndex" : 1
   },
   {
     "after" : {
@@ -209,46 +100,36 @@
       "ticks" : 2
     },
     "before" : {
-      "board" : {
-        "init" : 1,
-        "t1" : 1,
-        "t2" : 2
+
+    },
+    "patches" : [
+      {
+        "op" : "replace",
+        "path" : "\/board",
+        "value" : {
+          "init" : 1,
+          "t1" : 1,
+          "t2" : 2
+        }
       },
-      "box" : 0,
-      "fragile" : 0,
-      "ticks" : 2
-    },
-    "patches" : [
-
+      {
+        "op" : "replace",
+        "path" : "\/box",
+        "value" : 0
+      },
+      {
+        "op" : "replace",
+        "path" : "\/fragile",
+        "value" : 0
+      },
+      {
+        "op" : "replace",
+        "path" : "\/ticks",
+        "value" : 2
+      }
     ],
-    "scope" : "broadcast",
-    "streamIndex" : 4
-  },
-  {
-    "after" : {
-
-    },
-    "before" : {
-
-    },
-    "patches" : [
-
-    ],
-    "scope" : "per-player (player p1)",
-    "streamIndex" : 4
-  },
-  {
-    "after" : {
-
-    },
-    "before" : {
-
-    },
-    "patches" : [
-
-    ],
-    "scope" : "per-player (player p2)",
-    "streamIndex" : 4
+    "scope" : "seed (player p2)",
+    "streamIndex" : 2
   },
   {
     "after" : {
@@ -285,49 +166,33 @@
       }
     ],
     "scope" : "broadcast",
-    "streamIndex" : 5
+    "streamIndex" : 3
   },
   {
     "after" : {
-      "scores" : {
-        "p1" : 5
-      }
+
     },
     "before" : {
 
     },
     "patches" : [
-      {
-        "op" : "replace",
-        "path" : "\/scores",
-        "value" : {
-          "p1" : 5
-        }
-      }
+
     ],
     "scope" : "per-player (player p1)",
-    "streamIndex" : 5
+    "streamIndex" : 3
   },
   {
     "after" : {
-      "scores" : {
-        "p2" : 7
-      }
+
     },
     "before" : {
 
     },
     "patches" : [
-      {
-        "op" : "replace",
-        "path" : "\/scores",
-        "value" : {
-          "p2" : 7
-        }
-      }
+
     ],
     "scope" : "per-player (player p2)",
-    "streamIndex" : 5
+    "streamIndex" : 3
   },
   {
     "after" : {
@@ -366,7 +231,216 @@
       }
     ],
     "scope" : "broadcast",
+    "streamIndex" : 4
+  },
+  {
+    "after" : {
+
+    },
+    "before" : {
+
+    },
+    "patches" : [
+
+    ],
+    "scope" : "per-player (player p1)",
+    "streamIndex" : 4
+  },
+  {
+    "after" : {
+
+    },
+    "before" : {
+
+    },
+    "patches" : [
+
+    ],
+    "scope" : "per-player (player p2)",
+    "streamIndex" : 4
+  },
+  {
+    "after" : {
+      "board" : {
+        "init" : 1,
+        "t1" : 1,
+        "t2" : 2,
+        "t3" : 3,
+        "t4" : 4
+      },
+      "box" : 0,
+      "fragile" : 0,
+      "ticks" : 4
+    },
+    "before" : {
+      "board" : {
+        "init" : 1,
+        "t1" : 1,
+        "t2" : 2,
+        "t3" : 3,
+        "t4" : 4
+      },
+      "box" : 0,
+      "fragile" : 0,
+      "ticks" : 4
+    },
+    "patches" : [
+
+    ],
+    "scope" : "broadcast",
+    "streamIndex" : 5
+  },
+  {
+    "after" : {
+
+    },
+    "before" : {
+
+    },
+    "patches" : [
+
+    ],
+    "scope" : "per-player (player p1)",
+    "streamIndex" : 5
+  },
+  {
+    "after" : {
+
+    },
+    "before" : {
+
+    },
+    "patches" : [
+
+    ],
+    "scope" : "per-player (player p2)",
+    "streamIndex" : 5
+  },
+  {
+    "after" : {
+      "board" : {
+        "init" : 1,
+        "t1" : 1,
+        "t2" : 2,
+        "t3" : 3,
+        "t4" : 4,
+        "t5" : 5
+      },
+      "box" : 0,
+      "fragile" : 0,
+      "ticks" : 5
+    },
+    "before" : {
+      "board" : {
+        "init" : 1,
+        "t1" : 1,
+        "t2" : 2,
+        "t3" : 3,
+        "t4" : 4
+      },
+      "box" : 0,
+      "fragile" : 0,
+      "ticks" : 4
+    },
+    "patches" : [
+      {
+        "op" : "replace",
+        "path" : "\/board\/t5",
+        "value" : 5
+      },
+      {
+        "op" : "replace",
+        "path" : "\/ticks",
+        "value" : 5
+      }
+    ],
+    "scope" : "broadcast",
     "streamIndex" : 6
+  },
+  {
+    "after" : {
+      "scores" : {
+        "p1" : 5
+      }
+    },
+    "before" : {
+
+    },
+    "patches" : [
+      {
+        "op" : "replace",
+        "path" : "\/scores",
+        "value" : {
+          "p1" : 5
+        }
+      }
+    ],
+    "scope" : "per-player (player p1)",
+    "streamIndex" : 6
+  },
+  {
+    "after" : {
+      "scores" : {
+        "p2" : 7
+      }
+    },
+    "before" : {
+
+    },
+    "patches" : [
+      {
+        "op" : "replace",
+        "path" : "\/scores",
+        "value" : {
+          "p2" : 7
+        }
+      }
+    ],
+    "scope" : "per-player (player p2)",
+    "streamIndex" : 6
+  },
+  {
+    "after" : {
+      "board" : {
+        "init" : 1,
+        "t1" : 1,
+        "t2" : 2,
+        "t3" : 3,
+        "t4" : 4,
+        "t5" : 5,
+        "t6" : 6
+      },
+      "box" : 0,
+      "fragile" : 0,
+      "ticks" : 6
+    },
+    "before" : {
+      "board" : {
+        "init" : 1,
+        "t1" : 1,
+        "t2" : 2,
+        "t3" : 3,
+        "t4" : 4,
+        "t5" : 5
+      },
+      "box" : 0,
+      "fragile" : 0,
+      "ticks" : 5
+    },
+    "patches" : [
+      {
+        "op" : "replace",
+        "path" : "\/board\/t6",
+        "value" : 6
+      },
+      {
+        "op" : "replace",
+        "path" : "\/ticks",
+        "value" : 6
+      }
+    ],
+    "scope" : "broadcast",
+    "streamIndex" : 7
   },
   {
     "after" : {
@@ -383,7 +457,7 @@
 
     ],
     "scope" : "per-player (player p1)",
-    "streamIndex" : 6
+    "streamIndex" : 7
   },
   {
     "after" : {
@@ -400,6 +474,6 @@
 
     ],
     "scope" : "per-player (player p2)",
-    "streamIndex" : 6
+    "streamIndex" : 7
   }
 ]

@@ -149,56 +149,65 @@ private func erasureGoldenSummary(_ encoding: InTurnEncoding) async throws -> St
 }
 
 /// The summaries recorded at main (f889bea4), before the erasure (the third join added in
-/// Review's round on #1221, recorded at main as well). A frame hash is FNV-1a 64 of
-/// its bytes; a stream hash is the recorded canonical hash.
+/// Review's round on #1221, recorded at main as well), then recorded again when the join flow
+/// became the default (#954 5c, F1): each join now commits at a tick of its own, so every later
+/// tick ID moves, and the script has one tick output per join more. The drive path
+/// (`KEEPER_JOIN_PATH=drive`) gives the earlier summaries until F2 removes it. A frame hash is
+/// FNV-1a 64 of its bytes; a stream hash is the recorded canonical hash.
 private let erasureGoldens: [InTurnEncoding: String] = [
     .json: """
-    session(s1) first eyJwYXRjaGVzIjpbeyJvcCI6InJlcGxhY2UiLCJwYXRoIjoiXC9ib2FyZCIsInZhbHVlIjp7fX0seyJvcCI6InJlcGxhY2UiLCJwYXRoIjoiXC90aWNrcyIsInZhbHVlIjowfV0sInR5cGUiOiJmaXJzdFN5bmMifQ==
-    session(s1) frames fb0232cb00c175e a4be83c1758e48ae 7e3863cd470a614e 85da07dc30f2bd09 a2134b848c017b43 3e10c38094efa1c8 e5b837e21c755097 6d60fb4ecf97104b fc1ac2a842b6c7c7
-    session(s2) first eyJwYXRjaGVzIjpbeyJvcCI6InJlcGxhY2UiLCJwYXRoIjoiXC9ib2FyZCIsInZhbHVlIjp7InQxIjoxMH19LHsib3AiOiJyZXBsYWNlIiwicGF0aCI6IlwvdGlja3MiLCJ2YWx1ZSI6MX1dLCJ0eXBlIjoiZmlyc3RTeW5jIn0=
-    session(s2) frames b850fad775d7d3ff 85da07dc30f2bd09 467d166a2d43cc4c 3e10c38094efa1c8 a84ff1c676a7f2b8
-    session(s3) first eyJwYXRjaGVzIjpbeyJvcCI6InJlcGxhY2UiLCJwYXRoIjoiXC9ib2FyZCIsInZhbHVlIjp7InQyIjoyMH19LHsib3AiOiJyZXBsYWNlIiwicGF0aCI6Ilwvc2NvcmVzIiwidmFsdWUiOnsicDMiOjEwOH19LHsib3AiOiJyZXBsYWNlIiwicGF0aCI6IlwvdGlja3MiLCJ2YWx1ZSI6Mn1dLCJ0eXBlIjoiZmlyc3RTeW5jIn0=
-    session(s3) frames 164e495c9d022e7 3e10c38094efa1c8 69b6730c30b45118 6d60fb4ecf97104b a46512ae7802248b
-    marker 0 seed p1 rejoin=false view=11745387599983309741
-    output 1 tick tick=0 b=6067600221051977385 pp=10178290116380971827 [] ev=-
-    marker 2 seed p2 rejoin=false view=7040779061175708990
-    output 3 tick tick=1 b=6714640560502661672 pp=13718974757809302471 [] ev=-
-    marker 4 seed p3 rejoin=false view=4720440625853238327
-    output 5 tick tick=2 b=15278617989882485065 pp=5224409839948429317 [] ev=-
-    marker 6 clear p2 rejoin=false view=-
-    output 7 tick tick=3 b=12920855434423160498 pp=801365513948124308 [] ev=-
+    session(s1) first eyJwYXRjaGVzIjpbeyJvcCI6InJlcGxhY2UiLCJwYXRoIjoiXC9ib2FyZCIsInZhbHVlIjp7InQxIjoxMH19LHsib3AiOiJyZXBsYWNlIiwicGF0aCI6Ilwvc2NvcmVzIiwidmFsdWUiOnsicDEiOjZ9fSx7Im9wIjoicmVwbGFjZSIsInBhdGgiOiJcL3RpY2tzIiwidmFsdWUiOjF9XSwidHlwZSI6ImZpcnN0U3luYyJ9
+    session(s1) frames a0f9f51ce1a40ce5 85da07dc30f2bd09 a2134b848c017b43 3e10c38094efa1c8 e5b837e21c755097 6d60fb4ecf97104b fc1ac2a842b6c7c7 62f2c3ce47f13662 8f6fff40485d3193 3a0fb1f161d4d24d aae947b520355a85 931b242610b1056c 34e5c6b1968906b7
+    session(s2) first eyJwYXRjaGVzIjpbeyJvcCI6InJlcGxhY2UiLCJwYXRoIjoiXC9ib2FyZCIsInZhbHVlIjp7InQzIjozMH19LHsib3AiOiJyZXBsYWNlIiwicGF0aCI6Ilwvc2NvcmVzIiwidmFsdWUiOnsicDIiOjExfX0seyJvcCI6InJlcGxhY2UiLCJwYXRoIjoiXC90aWNrcyIsInZhbHVlIjozfV0sInR5cGUiOiJmaXJzdFN5bmMifQ==
+    session(s2) frames dccf80064667512a 6d60fb4ecf97104b 5085ad3b37e61ec8 62f2c3ce47f13662 ed96f98bc8cc2d79 3a0fb1f161d4d24d b1fd7c856af510db
+    session(s3) first eyJwYXRjaGVzIjpbeyJvcCI6InJlcGxhY2UiLCJwYXRoIjoiXC9ib2FyZCIsInZhbHVlIjp7InQ1Ijo1MH19LHsib3AiOiJyZXBsYWNlIiwicGF0aCI6Ilwvc2NvcmVzIiwidmFsdWUiOnsicDMiOjIwfX0seyJvcCI6InJlcGxhY2UiLCJwYXRoIjoiXC90aWNrcyIsInZhbHVlIjo1fV0sInR5cGUiOiJmaXJzdFN5bmMifQ==
+    session(s3) frames 6d542833bac084f5 3a0fb1f161d4d24d 1bf3b819ba37bc5a 931b242610b1056c aedc16cd1453d1aa
+    marker 0 seed p1 rejoin=false view=6207491294624392621
+    output 1 tick tick=1 b=6714640560502661672 pp=10399490964012439009 [] ev=-
+    output 2 tick tick=2 b=15278617989882485065 pp=9878140197817277167 [] ev=-
+    marker 3 seed p2 rejoin=false view=1277246104719059031
+    output 4 tick tick=3 b=12920855434423160498 pp=464679474215127792 [] ev=-
+    output 5 tick tick=4 b=8708153770112146311 pp=6118569347528272634 [] ev=-
+    marker 6 seed p3 rejoin=false view=7164343699541886597
+    output 7 tick tick=5 b=9000522155285719668 pp=10223700645667070295 [] ev=-
+    marker 8 clear p2 rejoin=false view=-
+    output 9 tick tick=6 b=14761023785395863317 pp=2267975565664074439 [] ev=-
     """,
     .opcodeJsonArray: """
-    session(s1) first WzEsWyJcL2JvYXJkIiwxLHt9XSxbIlwvdGlja3MiLDEsMF1d
-    session(s1) frames 297e79cd9063e52 a4be83c1758e48ae a36e228133028c19 85da07dc30f2bd09 b04849cdd0ffc3d2 3e10c38094efa1c8 8cbd7dcabdf28b1c 6d60fb4ecf97104b 285cb1b0192f954c
-    session(s2) first WzEsWyJcL2JvYXJkIiwxLHsidDEiOjEwfV0sWyJcL3RpY2tzIiwxLDFdXQ==
-    session(s2) frames 7ef5a19f86bea617 85da07dc30f2bd09 12de130692662411 3e10c38094efa1c8 586eedf74e6bd331
-    session(s3) first WzEsWyJcL2JvYXJkIiwxLHsidDIiOjIwfV0sWyJcL3Njb3JlcyIsMSx7InAzIjoxMDh9XSxbIlwvdGlja3MiLDEsMl1d
-    session(s3) frames 15a0c0278a2bdda7 3e10c38094efa1c8 ffecd3acb539205d 6d60fb4ecf97104b b8faa29b5931e7dc
-    marker 0 seed p1 rejoin=false view=11745387599983309741
-    output 1 tick tick=0 b=6067600221051977385 pp=10178290116380971827 [] ev=-
-    marker 2 seed p2 rejoin=false view=7040779061175708990
-    output 3 tick tick=1 b=6714640560502661672 pp=13718974757809302471 [] ev=-
-    marker 4 seed p3 rejoin=false view=4720440625853238327
-    output 5 tick tick=2 b=15278617989882485065 pp=5224409839948429317 [] ev=-
-    marker 6 clear p2 rejoin=false view=-
-    output 7 tick tick=3 b=12920855434423160498 pp=801365513948124308 [] ev=-
+    session(s1) first WzEsWyJcL2JvYXJkIiwxLHsidDEiOjEwfV0sWyJcL3Njb3JlcyIsMSx7InAxIjo2fV0sWyJcL3RpY2tzIiwxLDFdXQ==
+    session(s1) frames 57d0c00b40243bfd 85da07dc30f2bd09 b04849cdd0ffc3d2 3e10c38094efa1c8 8cbd7dcabdf28b1c 6d60fb4ecf97104b 285cb1b0192f954c 62f2c3ce47f13662 4011b23b28b8f004 3a0fb1f161d4d24d c6a49b400b51fe52 931b242610b1056c 606c5588bc167010
+    session(s2) first WzEsWyJcL2JvYXJkIiwxLHsidDMiOjMwfV0sWyJcL3Njb3JlcyIsMSx7InAyIjoxMX1dLFsiXC90aWNrcyIsMSwzXV0=
+    session(s2) frames f427a4c17278118a 6d60fb4ecf97104b 225f55329e3a899 62f2c3ce47f13662 329baf853fd34aee 3a0fb1f161d4d24d 7f593695913f9b50
+    session(s3) first WzEsWyJcL2JvYXJkIiwxLHsidDUiOjUwfV0sWyJcL3Njb3JlcyIsMSx7InAzIjoyMH1dLFsiXC90aWNrcyIsMSw1XV0=
+    session(s3) frames c4f2ddd8c710d78d 3a0fb1f161d4d24d b17a0791f92a3e03 931b242610b1056c 3d2bcc48e3e00e43
+    marker 0 seed p1 rejoin=false view=6207491294624392621
+    output 1 tick tick=1 b=6714640560502661672 pp=10399490964012439009 [] ev=-
+    output 2 tick tick=2 b=15278617989882485065 pp=9878140197817277167 [] ev=-
+    marker 3 seed p2 rejoin=false view=1277246104719059031
+    output 4 tick tick=3 b=12920855434423160498 pp=464679474215127792 [] ev=-
+    output 5 tick tick=4 b=8708153770112146311 pp=6118569347528272634 [] ev=-
+    marker 6 seed p3 rejoin=false view=7164343699541886597
+    output 7 tick tick=5 b=9000522155285719668 pp=10223700645667070295 [] ev=-
+    marker 8 clear p2 rejoin=false view=-
+    output 9 tick tick=6 b=14761023785395863317 pp=2267975565664074439 [] ev=-
     """,
     .messagepack: """
-    session(s1) first kwGTpi9ib2FyZAGAk6YvdGlja3MBAA==
-    session(s1) frames f3ca66da8b473e3b dac159f1c28989d8 4e606249fa814e24 d7523d4facfc256e 477c58fc74ec056d 9fa5c35b90197598 477c55fc74ec0054 c7e91e3246b1e332 477c51fc74ebf988
-    session(s2) first kwGTpi9ib2FyZAGBonQxCpOmL3RpY2tzAQE=
-    session(s2) frames 8bf1e8814fac73a d7523d4facfc256e 4e5d0149fa7e737a 9fa5c35b90197598 6171ecfc839e1e39
-    session(s3) first lAGTpi9ib2FyZAGBonQyFJOnL3Njb3JlcwGBonAzbJOmL3RpY2tzAQI=
-    session(s3) frames bd141995e12da492 9fa5c35b90197598 58cf44fc7ebbf1c5 c7e91e3246b1e332 58cf5cfc7ebc1a8d
-    marker 0 seed p1 rejoin=false view=11745387599983309741
-    output 1 tick tick=0 b=6067600221051977385 pp=11258208009451592157 [] ev=3812113697992478541
-    marker 2 seed p2 rejoin=false view=7040779061175708990
-    output 3 tick tick=1 b=6714640560502661672 pp=13269042966120755690 [] ev=8395083349718530928
-    marker 4 seed p3 rejoin=false view=4720440625853238327
-    output 5 tick tick=2 b=15278617989882485065 pp=1940437057035092832 [] ev=180819243611982435
-    marker 6 clear p2 rejoin=false view=-
-    output 7 tick tick=3 b=12920855434423160498 pp=8196213078657227087 [] ev=10048879229861660146
+    session(s1) first lAGTpi9ib2FyZAGBonQxCpOnL3Njb3JlcwGBonAxBpOmL3RpY2tzAQE=
+    session(s1) frames 5d8efa7f0585acd8 e6e25587afa9f770 477c58fc74ec056d 9fa5c35b90197598 477c55fc74ec0054 c7e91e3246b1e332 477c51fc74ebf988 c4da8092186c0ee4 477c3cfc74ebd5d9 11d6056e7d33f2be 477c46fc74ebe6d7 15af03d0dc23fd60 477c6ffc74ec2c82
+    session(s2) first lAGTpi9ib2FyZAGBonQzHpOnL3Njb3JlcwGBonAyC5OmL3RpY2tzAQM=
+    session(s2) frames b503a46f24a3d108 c7e91e3246b1e332 617208fc839e4dcd c4da8092186c0ee4 6171fafc839e3603 11d6056e7d33f2be 6171cefc839deb3f
+    session(s3) first lAGTpi9ib2FyZAGBonQ1MpOnL3Njb3JlcwGBonAzFJOmL3RpY2tzAQU=
+    session(s3) frames 6877b7a19059bc6c 11d6056e7d33f2be 58cf2cfc7ebbc8fd 15af03d0dc23fd60 58cf3afc7ebbe0c7
+    marker 0 seed p1 rejoin=false view=6207491294624392621
+    output 1 tick tick=1 b=6714640560502661672 pp=15416584634071741452 [] ev=9789357452047743463
+    output 2 tick tick=2 b=15278617989882485065 pp=14727732021009985815 [] ev=9237333404715345576
+    marker 3 seed p2 rejoin=false view=1277246104719059031
+    output 4 tick tick=3 b=12920855434423160498 pp=16438795650194952715 [] ev=2413134650579571844
+    output 5 tick tick=4 b=8708153770112146311 pp=12952841869340779673 [] ev=12281194636829249555
+    marker 6 seed p3 rejoin=false view=7164343699541886597
+    output 7 tick tick=5 b=9000522155285719668 pp=2537205782433943657 [] ev=960807339752702841
+    marker 8 clear p2 rejoin=false view=-
+    output 9 tick tick=6 b=14761023785395863317 pp=11395760379563136317 [] ev=7751768557941120978
     """,
 ]
 
