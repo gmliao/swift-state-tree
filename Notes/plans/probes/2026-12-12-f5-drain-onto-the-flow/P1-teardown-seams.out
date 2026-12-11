@@ -1,0 +1,9 @@
+# commit 58cbe1c3c523dc6fe38a88b5b08da061e26e2e27 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# appended to Tests/SwiftStateTurnsTests/FlowEngineRuleTests.swift; swift test --skip-build --filter 'f5Probe|F5ProbeCrossThreadTake'
+◇ Test "F5 P1b: a land that fails while a flow's request runs settles the flow at its result" started.
+◇ Test "F5 P1a: a runsDuringDrain flow's request result on a draining land exits with onDrain" started.
+F5-P1a committed=[] exits=["f1 drain"]
+F5-P1b committed=[7] exits=[] landFailure=Optional("land failed") settlements=1 records=[f1: "awaitingEnd=true link=0"]
+✔ Test "F5 P1b: a land that fails while a flow's request runs settles the flow at its result" passed after 0.002 seconds.
+✔ Test "F5 P1a: a runsDuringDrain flow's request result on a draining land exits with onDrain" passed after 0.002 seconds.
+✔ Test run with 3 tests in 2 suites passed after 0.003 seconds.
