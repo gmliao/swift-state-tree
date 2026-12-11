@@ -38,12 +38,15 @@ struct HybridGoldenEvent: ServerEventPayload {
 }
 
 /// Each tick emits to everyone, to nobody (never queued) and to one player, and requests a sync.
-func makeHybridGoldenLand() -> LandDefinition<HybridGoldenState> {
+/// `skipsJoinTick`: the tick body returns at the land's first tick, where a fixture's joins
+/// complete (#954 5c), so the fixture's own ticks are the ones that act. The checked-in record
+/// was made before the flip, with no such tick, so its replay uses the land as it was.
+func makeHybridGoldenLand(skipsJoinTick: Bool = false) -> LandDefinition<HybridGoldenState> {
     Land("hybrid-event-frames", using: HybridGoldenState.self) {
         ServerEvents { Register(HybridGoldenEvent.self) }
         Lifetime {
             Tick(every: .seconds(3600)) { state, ctx in
-                if isJoinTick(ctx) { return }
+                if skipsJoinTick, isJoinTick(ctx) { return }
                 state.ticks += 1
                 ctx.emitEvent(HybridGoldenEvent(message: "all", n: state.ticks), to: .all)
                 ctx.emitEvent(HybridGoldenEvent(message: "nobody", n: state.ticks), to: .players([]))
@@ -103,7 +106,7 @@ struct HybridEventFrameGoldenTests {
     /// With `saveRecordTo`, the land's record is saved there as well.
     static func record(_ cell: HybridGoldenCell, saveRecordTo recordPath: String? = nil) async throws -> AnyCodable {
         let keeper = LandKeeper<HybridGoldenState>(
-            definition: makeHybridGoldenLand(),
+            definition: makeHybridGoldenLand(skipsJoinTick: true),
             initialState: HybridGoldenState(),
             enableLiveStateHashRecording: true,
             autoStartLoops: false

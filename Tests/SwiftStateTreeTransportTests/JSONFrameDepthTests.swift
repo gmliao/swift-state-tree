@@ -7,6 +7,7 @@
 
 import Foundation
 import Testing
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 @testable import SwiftStateTreeTransport
 
