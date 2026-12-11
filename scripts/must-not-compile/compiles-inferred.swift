@@ -8,7 +8,7 @@ let compilesInferred = Land("snippet-inferred", using: SnippetState.self) {
     ClientEvents { Register(SnippetEvent.self) }
     Rules {
         CanJoin { state, session, _ in
-            state.total < 4 ? .allow(playerID: PlayerID(session.playerID)) : .deny(reason: "full")
+            state.total < 4 ? .allow : .deny(reason: "full")
         }
         OnJoin { state, _ in state.total += 1 }
         OnLeave { state, _ in state.total -= 1 }

@@ -245,7 +245,7 @@ public struct CanJoinNode<State: StateNodeProtocol>: LandNode {
 /// It receives a read-only view of the state and can use resolvers to load data.
 ///
 /// If the handler throws an error or returns `.deny`, the join is rejected.
-/// If it returns `.allow(playerID)`, the player is added to the Land with that PlayerID.
+/// If it returns `.allow`, the session's player (`PlayerSession.playerID`) is added to the Land.
 ///
 /// Example:
 /// ```swift
@@ -254,7 +254,7 @@ public struct CanJoinNode<State: StateNodeProtocol>: LandNode {
 ///     guard state.players.count < 8 else {
 ///         throw JoinError.roomIsFull
 ///     }
-///     return .allow(playerID: PlayerID(session.playerID))
+///     return .allow
 /// }
 /// ```
 ///
@@ -265,7 +265,7 @@ public struct CanJoinNode<State: StateNodeProtocol>: LandNode {
 ///     guard let profile, profile.level >= 5 else {
 ///         throw JoinError.levelTooLow(required: 5)
 ///     }
-///     return .allow(playerID: PlayerID(session.playerID))
+///     return .allow
 /// }
 /// ```
 ///

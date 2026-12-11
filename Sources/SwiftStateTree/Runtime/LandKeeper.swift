@@ -1486,8 +1486,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// `join(session:clientID:sessionID:services:)` with a `PlayerSession` of that player ID (no
     /// device ID, not a guest, no metadata). A denial throws `JoinError.custom` with CanJoin's
     /// reason; a join past the player limit throws `JoinError.roomIsFull`. The player admitted is
-    /// the one CanJoin's `.allow(playerID:)` names, which can differ from `playerID`; this method
-    /// returns nothing, so a caller that needs the decision (the admitted ID) uses
+    /// `playerID` (CanJoin allows or denies, #1309); a caller that needs the decision uses
     /// `join(session:clientID:sessionID:services:)`.
     ///
     /// - Parameters:
@@ -1641,7 +1640,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 let admission = JoinAdmission.notAdmitted
                 guard let joinSequence else {
                     // J3b: no OnJoin input.
-                    return KeeperJoinOutcome.inserted(decided.decision, entryGeneration: entryGeneration, admitted: admission.isAdmitted)
+                    return KeeperJoinOutcome.inserted(entryGeneration: entryGeneration, admitted: admission.isAdmitted)
                 }
                 request = withTurn { m, side, outputs in
                     m.joinAfterAdmission(behavior, &side, &outputs, decided, sequence: joinSequence, entryGeneration: entryGeneration, admission: admission)
@@ -4171,12 +4170,13 @@ extension KeeperModel {
         isGuest: Bool? = nil,
         metadata: [String: String] = [:],
         tickId: Int64? = nil,
-        resolverOutputs: [String: HeldResolverOutput] = [:]
+        resolverOutputs: [String: HeldResolverOutput] = [:],
+        readsEntry: Bool = true
     ) -> LandContext {
         let ops = behavior.ops
         let baseServices = servicesOverride ?? LandServices()
         // One lookup of the entry: its services are the table's only for its generation.
-        let playerSession = players[playerID]
+        let playerSession = readsEntry ? players[playerID] : nil
         let playerServices = playerSession.flatMap { side.currentPlayerServices(of: playerID, entry: $0) }
         // A `DeterministicRngService` registered in an override or in a player's services is
         // removed too, so no context or resolver reaches an RNG instance: handlers draw from the
@@ -5475,7 +5475,7 @@ extension KeeperModel {
         guard isFirst, behavior.ops.onJoin != nil, behavior.config.mode != .reevaluation else {
             // No OnJoin input: admitted in the same segment as the insert.
             guard decided.call.admitThroughTransport else {
-                return .done(.inserted(decided.decision, entryGeneration: entryGeneration, admitted: false))
+                return .done(.inserted(entryGeneration: entryGeneration, admitted: false))
             }
             return .admit(decided, joinSequence: nil, entryGeneration: entryGeneration)
         }
@@ -5534,7 +5534,7 @@ extension KeeperModel {
         entryGeneration: Epoch,
         admission: JoinAdmission
     ) -> KeeperJoinRequest {
-        let outcome = KeeperJoinOutcome.inserted(decided.decision, entryGeneration: entryGeneration, admitted: admission.isAdmitted)
+        let outcome = KeeperJoinOutcome.inserted(entryGeneration: entryGeneration, admitted: admission.isAdmitted)
         // If there's no tick handler, process lifecycle immediately (backward-compatible mode)
         guard behavior.ops.tick == nil else { return .done(outcome) }
         if admission == .admittedCompletesInTurn {
@@ -7875,7 +7875,7 @@ extension KeeperModel {
         _ call: KeeperJoinCall,
         canJoinContext: LandContext?
     ) throws -> KeeperJoinRequest {
-        var decision: JoinDecision = .allow(playerID: PlayerID(call.session.playerID))
+        var decision: JoinDecision = .allow
         if let canJoinEntry = behavior.ops.canJoin, let ctx = canJoinContext {
             // Execute handler synchronously (resolvers already executed above). CanJoin isn't
             // repeated from the record (a viewer joining a reevaluation keeper runs it live), so
@@ -7886,18 +7886,20 @@ extension KeeperModel {
         }
 
         // If denied, return early
-        guard case let .allow(playerID) = decision else {
+        guard decision == .allow else {
             return .done(.notInserted(decision))
         }
+        // The join joins as the player it requested (#1309).
+        let playerID = PlayerID(call.session.playerID)
 
-        // A stale join attempt is refused by the player CanJoin resolved, in this segment,
+        // A stale join attempt is refused by its player, in this segment,
         // before the player limit, the kick of its old session and the insert (#234). A
         // refused call out ended the land: the drain check below refuses the join.
         if call.admitThroughTransport {
             // Before a tick land's first tick, `failLand` ends frame 0's inputs itself (#901).
             let mark = recorderSubmissionCount
             switch callOut(behavior, &side, &outputs, { _, side in
-                side.refusesResolvedJoinInTurn(behavior, playerID: playerID, sessionID: call.sessionID)
+                side.refusesStaleJoinInTurn(behavior, playerID: playerID, sessionID: call.sessionID)
             }) {
             case .answered(true):
                 return .done(.notInserted(decision, refusedStale: true))
@@ -7913,15 +7915,14 @@ extension KeeperModel {
         // A destroyed land refuses a late join as shutting down (retryable elsewhere), not as full.
         guard !side.isDraining else { throw JoinError.landShuttingDown }
 
-        // Eligibility again, where it is used: on the player CanJoin accepted, in the segment
-        // that publishes the token and picks the kick target. CanJoin may have mapped the
-        // session to another player, and its resolvers are an await: the player's entry or
+        // Eligibility again, where it is used: in the segment that publishes the token and
+        // picks the kick target. CanJoin's resolvers are an await: the player's entry or
         // another attempt may have appeared since intake.
         if refusesUnverifiedJoin(behavior, call, of: playerID) {
             throw JoinError.alreadyJoined
         }
 
-        // Check maxPlayers limit after CanJoin handler (using the playerID returned by CanJoin)
+        // Check maxPlayers limit after CanJoin handler
         // Skip check if player is already in the room (reconnection scenario)
         // A player whose old session is being kicked has no entry for a while, but still has a reservation.
         let isReconnection = players[playerID] != nil || !(rejoinReservations[playerID]?.isEmpty ?? true)
@@ -7951,7 +7952,7 @@ extension KeeperModel {
         latestJoinArrivals[playerID] = arrival
         // The join has its place in the keeper's order (#1097, I1).
         call.intake?.fire()
-        return .holdThenKickCheck(KeeperJoinDecided(call: call, decision: decision, playerID: playerID, reservation: reservation, arrival: arrival))
+        return .holdThenKickCheck(KeeperJoinDecided(call: call, playerID: playerID, reservation: reservation, arrival: arrival))
     }
 
     /// Who may take a player another session holds (#1097 step 6, §4.7.3). A session that isn't
@@ -7959,8 +7960,8 @@ extension KeeperModel {
     /// - has an entry (a join by name doesn't push a player out), or
     /// - has an active join attempt (`refusesSecondUnverifiedAttempt`).
     ///
-    /// One function for both sites, so they can't drift: intake calls it with the player the
-    /// session names, the decision with the player CanJoin accepted. A verified join isn't
+    /// One function for both sites, so they can't drift: intake and the decision call it with
+    /// the player the session names, on either side of CanJoin's resolvers. A verified join isn't
     /// refused: it takes over, and supersedes an active attempt by newest-wins.
     func refusesUnverifiedJoin(_ behavior: KeeperBehavior, _ call: KeeperJoinCall, of playerID: PlayerID) -> Bool {
         guard !call.session.isVerified, !behavior.ops.config.unverifiedTakeover else { return false }
@@ -7976,9 +7977,13 @@ extension KeeperModel {
         latestJoinArrivals[playerID] != nil
     }
 
-    /// CanJoin's context, under a temporary player ID. A core's J2 builds it again with the
-    /// resolvers' outputs (#700 K2-1), since only the outputs come back from the effect; the one
-    /// difference, the tick its emits are keyed on, is the read-only scope's to drop.
+    /// CanJoin's context, under the player the join requested (#1309: CanJoin and its resolvers
+    /// see the player that joins): `PlayerSession.playerID`, verified or not as the session's
+    /// `isVerified` says. It reads no keeper session entry of that player (`players[id]`, the
+    /// keeper's membership record, not the land's game state): a returning player's entry is
+    /// its old session's, whose services and device must not stand in for the joining call's. A core's J2 builds it again with the resolvers' outputs (#700 K2-1), since only
+    /// the outputs come back from the effect; the one difference, the tick its emits are keyed
+    /// on, is the read-only scope's to drop.
     func canJoinContext(
         _ behavior: KeeperBehavior,
         _ side: KeeperTurnSide,
@@ -7986,11 +7991,12 @@ extension KeeperModel {
         resolverOutputs: [String: HeldResolverOutput] = [:]
     ) -> LandContext {
         makeContext(behavior, side,
-            playerID: PlayerID("_pending"), // Temporary ID for validation
+            playerID: PlayerID(call.session.playerID),
             clientID: call.clientID,
             sessionID: call.sessionID,
             servicesOverride: call.services,
-            resolverOutputs: resolverOutputs
+            resolverOutputs: resolverOutputs,
+            readsEntry: false
         )
     }
 

@@ -2972,7 +2972,7 @@ extension KeeperModel {
                 }
                 guard let joinSequence else {
                     // J3b: no OnJoin input.
-                    finishJoin(behavior, store, &turn, .success(.inserted(made.decision, entryGeneration: entryGeneration, admitted: admission.isAdmitted)), decided: decided, caller: caller)
+                    finishJoin(behavior, store, &turn, .success(.inserted(entryGeneration: entryGeneration, admitted: admission.isAdmitted)), decided: decided, caller: caller)
                     return
                 }
                 // An admission that completes in the turn schedules the input drain in the step
@@ -3153,12 +3153,9 @@ extension KeeperModel {
                     // reservation taken yet.
                     if call.callerCancelled { throw CancellationError() }
                     // Rebuilt after the resolvers (only their outputs come back, plan §4.3); the
-                    // keeper reuses J1's. The two read the model in two places only:
-                    // `players["_pending"]` (CanJoin's placeholder ID: it differs only if a
-                    // player of that literal ID joined or left meanwhile) and
+                    // keeper reuses J1's. The two read the model in one place only:
                     // `lastCommittedTickId` for the emit closures, whose outputs CanJoin's scope
-                    // drops (K2-E2). K2-2 carries J1's plain values in the stage if that
-                    // placeholder lookup is kept.
+                    // drops (K2-E2). CanJoin's context reads no player entry (#1309).
                     let ctx = m.canJoinContext(behavior, side, call, resolverOutputs: resolverOutputs)
                     return try m.joinDecide(behavior, &side, &outputs, call, canJoinContext: ctx)
                 }

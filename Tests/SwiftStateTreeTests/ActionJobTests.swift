@@ -1070,7 +1070,7 @@ private func makeKindKeeper(_ name: String) async -> LandKeeper<ActionJobTestSta
                 return ActionJobAck(ok: true)
             }
             CanJoin(resolvers: KindCanJoinResolver.self) { _, session, _, _ in
-                .allow(playerID: PlayerID(session.playerID))
+                .allow
             }
             OnJoin(resolvers: KindOnJoinResolver.self) { _, _, _ in }
             OnLeave(resolvers: KindOnLeaveResolver.self) { _, _, _ in }

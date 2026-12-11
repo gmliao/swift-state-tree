@@ -119,19 +119,14 @@ struct TakeoverFailingLoadResolver: ContextResolver {
 
 /// Lands that say nothing about takeovers (no `UnverifiedTakeover`), for the default and for the
 /// decision's check. Tickless.
-/// - `alias`: CanJoin maps a session named "alias-<p>" to the player "<p>".
 /// - `admitResolver`: CanJoin has a resolver, so the decision runs after an await.
 /// - `failingLoad`: OnJoin's resolver fails for the client "bad".
-func takeoverDefaultLand(alias: Bool = false, admitResolver: Bool = false, failingLoad: Bool = false) -> LandDefinition<TakeoverState> {
+func takeoverDefaultLand(admitResolver: Bool = false, failingLoad: Bool = false) -> LandDefinition<TakeoverState> {
     Land("takeover-step6-default", using: TakeoverState.self) {
         Rules {
             if admitResolver {
                 CanJoin(resolvers: TakeoverAdmitResolver.self) { _, session, _, _ in
-                    .allow(playerID: PlayerID(session.playerID))
-                }
-            } else if alias {
-                CanJoin { _, session, _ in
-                    .allow(playerID: PlayerID(session.playerID.hasPrefix("alias-") ? String(session.playerID.dropFirst(6)) : session.playerID))
+                    .allow
                 }
             }
             if failingLoad {
@@ -313,21 +308,6 @@ struct JoinTakeoverStep6Tests {
         await refusedAlreadyJoined("p1 as b") { try await land.join("p1", client: "b") }
         #expect(TakeoverGates.admitRunCount(landID) == 1, "the refused join ran CanJoin's resolver")
         #expect(try await land.state.left.isEmpty)
-        try await land.finish()
-    }
-
-    /// Intake sees only the name the session gives. The decision checks the player CanJoin
-    /// accepted, in the segment that would kick.
-    @Test("a CanJoin that maps an unverified session to a joined player doesn't push that player out")
-    func mappedJoinIsRefusedAtTheDecision() async throws {
-        let land = try await KeeperTestHarness(takeoverDefaultLand(alias: true), initialState: TakeoverState(), landID: "takeover-alias:\(UUID().uuidString)")
-        try await land.join("p1", client: "a", verified: true)
-        await refusedAlreadyJoined("alias-p1 as b") { try await land.join("alias-p1", client: "b") }
-        #expect(try await land.state.left.isEmpty, "p1's session was kicked")
-        #expect(await land.keeper.playerCount() == 1)
-        // A verified session mapped to the player takes over, as before.
-        try await land.join("alias-p1", client: "c", verified: true)
-        #expect(try await land.state.left.count == 1)
         try await land.finish()
     }
 

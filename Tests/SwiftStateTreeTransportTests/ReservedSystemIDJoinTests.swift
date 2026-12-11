@@ -153,13 +153,12 @@ struct ReservedSystemIDJoinTests {
 
 // MARK: - The identity the join is admitted under (#1247 review M1)
 
-/// A land whose CanJoin maps a name the client sends to the player it admits: "alias" maps to
-/// the reserved player.
-private func remappingLand(_ id: String) -> LandDefinition<RouterTestState> {
+/// A land whose CanJoin allows every join (#1309: it doesn't choose the player).
+private func allowingLand(_ id: String) -> LandDefinition<RouterTestState> {
     Land(id, using: RouterTestState.self) {
         Rules {
             CanJoin { _, session, _ in
-                .allow(playerID: PlayerID(session.playerID == "alias" ? reserved : session.playerID))
+                .allow
             }
             OnJoin { state, ctx in
                 state.players[ctx.playerID] = "Joined"
@@ -168,11 +167,11 @@ private func remappingLand(_ id: String) -> LandDefinition<RouterTestState> {
     }
 }
 
-private func remappingLegacyAdapter(
+private func allowingLegacyAdapter(
     createGuestSession: (@Sendable (SessionID, ClientID) -> PlayerSession)? = nil
 ) async -> (TransportAdapter, LandKeeper<RouterTestState>, WebSocketTransport) {
     let transport = WebSocketTransport()
-    let keeper = LandKeeper<RouterTestState>(definition: remappingLand("reserved-legacy"), initialState: RouterTestState())
+    let keeper = LandKeeper<RouterTestState>(definition: allowingLand("reserved-legacy"), initialState: RouterTestState())
     let adapter = TransportAdapter(
         keeper: keeper, transport: transport, landID: "reserved-legacy",
         createGuestSession: createGuestSession, enableLegacyJoin: true
@@ -180,28 +179,6 @@ private func remappingLegacyAdapter(
     await keeper.setTransport(adapter)
     await transport.setDelegate(adapter)
     return (adapter, keeper, transport)
-}
-
-private func remappingRouter() async throws -> (WebSocketTransport, LandRouter<RouterTestState>, LandManager<RouterTestState>) {
-    let transport = WebSocketTransport()
-    let definition = remappingLand("basic-test")
-    let registry = try LandTypeRegistry<RouterTestState>(
-        landFactory: { _, _ in definition },
-        initialStateFactory: { _, _ in RouterTestState() }
-    )
-    let manager = LandManager<RouterTestState>(
-        landFactory: { _ in definition },
-        initialStateFactory: { _ in RouterTestState() },
-        transport: transport
-    )
-    let router = LandRouter<RouterTestState>(
-        landManager: manager,
-        landTypeRegistry: registry,
-        transport: transport,
-        allowAutoCreateOnJoin: true
-    )
-    await transport.setDelegate(router)
-    return (transport, router, manager)
 }
 
 /// The reply's error message.
@@ -215,44 +192,10 @@ private let reservedPlayerMessage = "playerID \"_system\" is reserved for the se
 
 @Suite("A join admitted under the reserved player is refused, wherever the player comes from (#1062, #1247 review)", .timeLimit(.minutes(1)))
 struct ReservedSystemIDAdmissionTests {
-    @Test("Legacy join: CanJoin mapping the client's name to _system is refused with JOIN_DENIED, and nothing joins")
-    func legacyCanJoinRemap() async throws {
-        let (adapter, keeper, transport) = await remappingLegacyAdapter()
-        let session = SessionID("s-remap")
-        let connection = PathIndexReplyConnection()
-        await transport.handleConnection(sessionID: session, connection: connection, authInfo: nil)
-        await transport.handleIncomingMessage(sessionID: session, data: legacyJoin(playerID: "alias"))
-
-        let reply = await connection.firstMessage()
-        #expect(replyCode(reply) == ErrorCode.joinDenied.rawValue, "the join's reply is \(replyCode(reply))")
-        #expect(replyMessage(reply) == reservedPlayerMessage)
-        #expect(await adapter.isJoined(sessionID: session) == false)
-        let players = await keeper.currentState().players
-        #expect(players.isEmpty, "players: \(players)")
-        #expect(await adapter.getSessions(for: LandContext.systemPlayerID).isEmpty)
-    }
-
-    @Test("Router join: CanJoin mapping the client's name to _system is refused with JOIN_DENIED, and nothing joins")
-    func routerCanJoinRemap() async throws {
-        let (transport, router, manager) = try await remappingRouter()
-        let session = SessionID("s-remap-router")
-        let connection = PathIndexReplyConnection()
-        await transport.handleConnection(sessionID: session, connection: connection, authInfo: nil)
-        await transport.handleIncomingMessage(sessionID: session, data: routerJoin(playerID: "alias"))
-
-        let reply = await connection.firstMessage()
-        #expect(replyCode(reply) == ErrorCode.joinDenied.rawValue, "the join's reply is \(replyCode(reply))")
-        #expect(replyMessage(reply) == reservedPlayerMessage)
-        #expect(await router.getBoundLandID(for: session) == nil)
-        for landID in await manager.listLands() {
-            let container = try #require(await manager.getLand(landID: landID))
-            #expect(await container.keeper.currentState().players.isEmpty, "a player joined \(landID)")
-        }
-    }
 
     @Test("Legacy join: a host guest factory that names _system is refused with JOIN_DENIED, and nothing joins")
     func guestFactory() async throws {
-        let (adapter, keeper, transport) = await remappingLegacyAdapter(createGuestSession: { _, clientID in
+        let (adapter, keeper, transport) = await allowingLegacyAdapter(createGuestSession: { _, clientID in
             PlayerSession(playerID: reserved, deviceID: clientID.rawValue, isGuest: true)
         })
         let session = SessionID("s-guest")
@@ -272,7 +215,7 @@ struct ReservedSystemIDAdmissionTests {
 
     @Test("performJoin with a prebuilt _system session throws JOIN_DENIED's error, and nothing joins")
     func prebuiltSession() async throws {
-        let (adapter, keeper, transport) = await remappingLegacyAdapter()
+        let (adapter, keeper, transport) = await allowingLegacyAdapter()
         let session = SessionID("s-prebuilt")
         let client = ClientID("c-prebuilt")
         await transport.setClientIDSupplierForTesting { _ in client }

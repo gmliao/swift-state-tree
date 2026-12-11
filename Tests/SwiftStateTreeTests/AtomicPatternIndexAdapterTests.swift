@@ -161,7 +161,9 @@ struct AtomicPatternIndexAdapterTests {
             session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]),
             clientID: client, sessionID: session, services: LandServices()
         )
-        guard case .allow(let player) = decision else {
+        // The join joins as the player it requested (#1309).
+        let player = PlayerID("p1")
+        guard decision == .allow else {
             Issue.record("the join was denied")
             return
         }

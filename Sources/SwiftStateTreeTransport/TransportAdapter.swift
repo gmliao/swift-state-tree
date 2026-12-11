@@ -791,13 +791,8 @@ package actor TransportAdapter: TransportDelegate {
         /// The connection the start was given. A close or a disconnect of another connection
         /// under the same session ID isn't this attempt's.
         let connectionGeneration: UInt64?
-        /// The player the join names, and the one CanJoin resolved it to, once the keeper
-        /// asked with it and the attempt wasn't stale by it (#234).
+        /// The player the join names: the one it joins as (CanJoin allows or denies, #1309).
         let requestedPlayer: PlayerID
-        var resolvedPlayer: PlayerID?
-        /// Set when the player CanJoin resolved is a reserved system ID (#1062): the keeper
-        /// changed nothing, and the join's end answers with this refusal (`JOIN_DENIED`).
-        var reservedRefusal: String?
         var state: State = .started
         /// The session's disconnect ran before the join's end item, in either state.
         var left = false
@@ -811,7 +806,7 @@ package actor TransportAdapter: TransportDelegate {
         /// nor closed.
         var isLive: Bool { !left && !closed }
         /// The players whose slot this attempt keeps while it is live.
-        func names(_ playerID: PlayerID) -> Bool { requestedPlayer == playerID || resolvedPlayer == playerID }
+        func names(_ playerID: PlayerID) -> Bool { requestedPlayer == playerID }
     }
 
     /// Admissions made by the keeper's in-turn callback (tests only).
@@ -2638,8 +2633,8 @@ package actor TransportAdapter: TransportDelegate {
         initialSyncingPlayers.removeValue(forKey: playerID)
     }
 
-    /// The keeper's stale-join check by the player CanJoin resolved
-    /// (`LandKeeperTransport.refusesResolvedJoin`, #234), on the keeper's executor.
+    /// The keeper's stale-join check at CanJoin's decision
+    /// (`LandKeeperTransport.refusesStaleJoin`, #234), on the keeper's executor.
     ///
     /// It holds until the keeper acts on the player: every writer of `memberJoinAttempts` and of
     /// the player's member sessions runs in the membership queue, which the join's start
@@ -2648,25 +2643,13 @@ package actor TransportAdapter: TransportDelegate {
     /// admission, and a kick's retirement of the old session (`retireSessionIsolated`, which
     /// can be another join's kick when that join was made on the keeper directly). No other
     /// adapter reaches this keeper.
-    func refusesResolvedJoinIsolated(playerID: PlayerID, sessionID: SessionID) -> Bool {
+    func refusesStaleJoinIsolated(playerID: PlayerID, sessionID: SessionID) -> Bool {
         guard let record = joinAttempts[sessionID], record.state == .started else { return false }
         // Only the stale check needs the router's attempt number; a join without one (a direct
-        // `admitJoin`) names its resolved player on the record all the same.
+        // `admitJoin`) isn't stale by it.
         if let attempt = record.attempt, staleJoinAttempt(attempt, sessionID: sessionID, playerID: playerID) { return true }
-        // The player CanJoin admits under may be mapped from what the client sent: no member is
-        // the system player (#1062). Refused before any kick or insert; the join's end answers
-        // it. The session and client IDs were checked when the join started (`admitJoin`).
-        if let message = Self.reservedSystemIDRejection(playerID: playerID.rawValue, sessionID: sessionID, clientID: nil) {
-            logger.warning("Join refused: CanJoin admitted it under an ID reserved for the server", metadata: [
-                "sessionID": .string(sessionID.rawValue),
-                "requestedPlayerID": .string(record.requestedPlayer.rawValue),
-                "reason": .string(message),
-            ])
-            joinAttempts[sessionID]?.reservedRefusal = message
-            return true
-        }
-        // Written only for an attempt that goes on: from here it keeps this player's slot.
-        joinAttempts[sessionID]?.resolvedPlayer = playerID
+        // The player is the one the join requested (#1309), whose reserved-ID check ran when
+        // the join started (`admitJoin`, #1062).
         return false
     }
 
@@ -2752,8 +2735,6 @@ package actor TransportAdapter: TransportDelegate {
     ///   (the token's when there is one, else the requested one), the session and the client;
     /// - `admitJoin`, before the keeper's join: the session a host built (its own
     ///   `createGuestSession`, a prebuilt `PlayerSession`);
-    /// - `refusesResolvedJoinIsolated`, in the keeper's admission: the player CanJoin resolved,
-    ///   which a land may map from what the client sent (`clientID` nil: checked at the start);
     /// - `registerSession`, which closes the session instead.
     static func reservedSystemIDRejection(playerID: String?, sessionID: SessionID, clientID: ClientID?) -> String? {
         if playerID == LandContext.systemPlayerID.rawValue {
@@ -3138,7 +3119,6 @@ package actor TransportAdapter: TransportDelegate {
         defer {
             joinAttempts.removeValue(forKey: sessionID)
             releasePlayerSlotIfUnused(record.requestedPlayer)
-            if let resolved = record.resolvedPlayer, resolved != record.requestedPlayer { releasePlayerSlotIfUnused(resolved) }
         }
         let authInfo = record.authInfo
         let connectionGeneration = record.connectionGeneration
@@ -3177,25 +3157,24 @@ package actor TransportAdapter: TransportDelegate {
             if joiningSessions[sessionID] == nil, membershipCoordinator.playerID(for: sessionID) == nil {
                 memberJoinAttempts.removeValue(forKey: sessionID)
             }
-            if case .allow(let playerID) = outcome.decision, let entryGeneration = outcome.entryGeneration {
-                await leaveEntryLogged(playerID: playerID, generation: entryGeneration, sessionID: sessionID)
+            if outcome.decision == .allow, let entryGeneration = outcome.entryGeneration {
+                await leaveEntryLogged(playerID: record.requestedPlayer, generation: entryGeneration, sessionID: sessionID)
             }
             staleJoinAttemptsRefused += 1
             return nil
         }
 
-        // Stale by the player CanJoin resolved (#234): the keeper changed nothing, and nothing
+        // Stale at CanJoin's decision (#234): the keeper changed nothing, and nothing
         // was admitted. Answered as the stale refusal above.
         if outcome.refusedStale {
             memberJoinAttempts.removeValue(forKey: sessionID)
-            // Refused by the reserved player CanJoin resolved (#1062): answered, not stale.
-            if let message = record.reservedRefusal { throw JoinError.custom(message) }
             staleJoinAttemptsRefused += 1
             return nil
         }
 
         switch outcome.decision {
-        case .allow(let playerID):
+        case .allow:
+            let playerID = record.requestedPlayer
             // An allowed join that wasn't refused as stale inserted an entry: its outcome carries
             // the entry's generation (`KeeperJoinOutcome.inserted`), the session's sender ticket.
             guard let entryGeneration = outcome.entryGeneration else {
@@ -3376,10 +3355,9 @@ package actor TransportAdapter: TransportDelegate {
     /// (#97): its session's disconnect already ran here, or `playerID`'s member session joined
     /// with a newer attempt. Admitting it would supersede that newer session.
     ///
-    /// Checked twice. Before the keeper's join, `playerID` is the requested one. On the in-turn
-    /// path the keeper asks again with the player CanJoin resolved (`refusesResolvedJoin`,
-    /// #234), so a land that maps players in `CanJoin` is covered too. A join that doesn't run
-    /// in the keeper's turn (no attached keeper) checks only the requested player.
+    /// Checked twice: before the keeper's join, and on the in-turn path again at CanJoin's
+    /// decision (`refusesStaleJoin`, #234), after its resolvers' await. A join that doesn't
+    /// run in the keeper's turn (no attached keeper) checks only at its start.
     private func staleJoinAttempt(_ attempt: UInt64, sessionID: SessionID, playerID: PlayerID) -> Bool {
         if endedSessions.contains(sessionID) { return true }
         if membershipCoordinator.sessionIDs(for: playerID).contains(where: { member in

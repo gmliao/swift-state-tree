@@ -146,11 +146,7 @@ private struct AttemptHarness {
             AccessControl { UnverifiedTakeover() }  // these tests take over by name, without a token (#1097 step 6)
             Rules {
                 CanJoin { _, session, _ in
-                    if session.playerID == "deny" { return .deny(reason: "denied") }
-                    // A mapped player (#234): "alias-<p>" joins as <p>.
-                    let requested = session.playerID
-                    let prefix = "alias-"
-                    return .allow(playerID: PlayerID(requested.hasPrefix(prefix) ? String(requested.dropFirst(prefix.count)) : requested))
+                    session.playerID == "deny" ? .deny(reason: "denied") : .allow
                 }
                 OnJoin { state, ctx in
                     state.players.append(ctx.playerID.rawValue)
@@ -579,46 +575,6 @@ struct LandRouterJoinAttemptTests {
         #expect(!(await secondConnection.closed))
         #expect(await firstConnection.waitForErrorCodes([ErrorCode.joinDenied.rawValue]))
         #expect(await h.router.getBoundLandID(for: first) == nil)
-        #expect(await h.keeper.playerCount() == 1)
-    }
-
-    @Test(
-        "A mapped player: an older attempt for an alias, admitted after the player's newer session, is refused by the resolved player (#234)"
-    )
-    func mappedOlderAttemptAfterNewerAdmission() async throws {
-        let h = try await AttemptHarness.make()
-        let r = try await h.olderAttemptAfterNewer(firstPlayer: "alias-p1", secondPlayer: "p1", tag: "mapped")
-        #expect(await h.adapter.staleJoinAttemptsRefused == 1)
-        #expect(await h.adapter.isJoined(sessionID: r.second), "newest wins: the older attempt doesn't supersede it")
-        #expect(await h.adapter.supersededSessionCount == 0)
-        await h.transport.awaitPendingClose(for: r.second, adapter: h.adapter) { _ = await r.secondConnection.waitUntilClosed() }
-        #expect(!(await r.secondConnection.closed))
-        #expect(await h.leaves == 0, "the keeper didn't kick the newer session")
-        #expect(await r.firstConnection.waitForErrorCodes([ErrorCode.joinDenied.rawValue]))
-        #expect(await h.router.getBoundLandID(for: r.first) == nil)
-        #expect(await h.players == ["p1"])
-        #expect(await h.keeper.playerCount() == 1)
-    }
-
-    @Test("A mapped player: a newer attempt for an alias supersedes the player's older session (#234)")
-    func mappedNewerAttemptSupersedes() async throws {
-        let h = try await AttemptHarness.make()
-        let older = SessionID("s-older-mapped")
-        let olderConnection = await h.connect(older)
-        await h.router.onMessage(try h.joinFrame("join-older", player: "p1"), from: older)
-        #expect(await olderConnection.waitForJoinResponse())
-        #expect(await h.adapter.isJoined(sessionID: older))
-
-        let newer = SessionID("s-newer-mapped")
-        let newerConnection = await h.connect(newer)
-        await h.router.onMessage(try h.joinFrame("join-newer", player: "alias-p1"), from: newer)
-        #expect(await newerConnection.waitForJoinResponse())
-        #expect(await h.adapter.isJoined(sessionID: newer))
-        #expect(await h.adapter.staleJoinAttemptsRefused == 0)
-        #expect(await h.adapter.isJoined(sessionID: older) == false, "the older session is superseded")
-        await h.transport.awaitPendingClose(for: newer, adapter: h.adapter) { _ = await newerConnection.waitUntilClosed() }
-        #expect(!(await newerConnection.closed))
-        #expect(await h.players == ["p1"])
         #expect(await h.keeper.playerCount() == 1)
     }
 }
