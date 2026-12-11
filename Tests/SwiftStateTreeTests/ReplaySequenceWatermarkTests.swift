@@ -877,8 +877,8 @@ struct ReplaySequenceWatermarkTests {
         let path = tempRecordPath("mid-tick-input")
         defer { try? FileManager.default.removeItem(atPath: path) }
 
+        // The join's tick is tick 0 (#954 5c), the tick the test stepped here before.
         try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
-        await keeper.stepTickOnce()
 
         // Tick 1's turn is held at its record (after the tick handler and its outputs); an
         // action arrives then.

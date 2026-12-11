@@ -427,10 +427,15 @@ struct ActionJobTests {
         let oldSequence = try await submitPending(keeper, old)
         let otherSequence = try await submitPending(keeper, other, player: p2, client: c2, session: s2)
         guard await ActionJobGates.gate(old).waitUntilEntered() else { return }
+        guard await ActionJobGates.gate(other).waitUntilEntered() else { return }
 
         // Same player, client and session again: only the entry's generation tells them apart.
         try await keeper.leave(playerID: p1, clientID: c1, sessionID: s1)
+        // The rejoin completes at a tick (#954 5c). The two resolvers parked on their gates are
+        // told to the stepper as held runs, so it can settle and step while they hold.
+        #expect(await keeper.testPort.noteHeldRuns(2))
         try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
+        #expect(await keeper.testPort.noteHeldRuns(-2))
         let newerSequence = try await submitPending(keeper, newer)
 
         // Rejected while its resolver still holds (its gate is released only at the end).
@@ -476,7 +481,7 @@ struct ActionJobTests {
     @Test("A resolver-free action is handled through; a tickless land's action with resolvers is a job answered with the handler's response")
     func otherActionsCompleteInSubmit() async throws {
         let tick = await makeKeeper()
-        try await tick.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(tick) { try await tick.join(playerID: p1, clientID: c1, sessionID: s1) }
         guard case .completed(let ack) = try await tick.submitAction(plain(5), playerID: p1, clientID: c1, sessionID: s1) else {
             Issue.record("Expected a resolver-free action to complete in submit")
             return
