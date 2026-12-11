@@ -30,12 +30,12 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
         return await withTaskCancellationHandler { await call.value } onCancel: { call.cancel() } ?? .hung
     }
 
-    /// A join on this land completes at the land's next tick (#954 5c): a tick land on the join
-    /// flow. A test with its loops off, or with a long interval, steps that tick itself. False on
-    /// the old drive path (`KEEPER_JOIN_PATH=drive`, until F2), which answers such a join at once.
-    package var joinWaitsForTick: Bool {
+    /// The land has a `Tick`. A join on a tick land commits at the land's next tick (#954 5c),
+    /// so a test with its loops off, or with a long interval, steps that tick itself; a tickless
+    /// land's join commits in its own step.
+    package var isTickLand: Bool {
         guard let behavior = keeper.liveTurns?.keeperBehavior else { return false }
-        return behavior.ops.tick != nil && behavior.joinPath == .flow
+        return behavior.ops.tick != nil
     }
 
     /// Returns once at least `count` joins wait for the land's next tick (their resolved input

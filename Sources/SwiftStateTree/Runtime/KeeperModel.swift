@@ -40,13 +40,6 @@ struct KeeperModel: FlowHost {
     /// teardown clears them all.
     var rejoinReservations: [PlayerID: Set<Epoch>] = [:]
     var rejoinReservationEpochs: EpochCounter = EpochCounter()
-    /// The latest join attempt of each player to reach its decision (J2), by arrival
-    /// (`joinArrivals`): the fencing token of #940. A kicking join that resumes after its kick's
-    /// leave and finds a later arrival here is fenced out (J2c), so the last attempt to arrive
-    /// keeps the player whichever kick returns first. Each attempt removes its own token on
-    /// every exit, so the map holds only players with an attempt in flight.
-    var latestJoinArrivals: [PlayerID: Epoch] = [:]
-    var joinArrivals: EpochCounter = EpochCounter()
     /// The players whose leave is between its entry's removal and its OnLeave input's apply or
     /// drop (#943; #1097 step 6, §4.7.1), by the leaving entry's generation: L1 sets it for
     /// every leave that queues an input, and the segment that applies or drops that input ends
@@ -344,12 +337,7 @@ struct KeeperBehavior: Sendable {
     /// shared drain flag and failure mailbox, and the flow callers' flags. A third stated
     /// exception to the behavior's advice, set with `sideStore`.
     var flowReads: KeeperFlowReads? = nil
-    /// Which path a live keeper's join takes (#954 5b): `KeeperJoinPath.current`, set at the
-    /// core's init (`.flow` unless `KEEPER_JOIN_PATH=drive` or a test asks for `.drive`, until
-    /// F2). The field's `.drive` default applies only to a keeper with no core (a reevaluation
-    /// keeper), whose join runs the non-core loop, never a flow.
-    var joinPath: KeeperJoinPath = .drive
-    /// The join flow's index in `flowDefinitions`, on a `.flow` keeper.
+    /// The join flow's index in `flowDefinitions`, on a live keeper.
     var joinFlowIndex: Int?
     /// The join's answers when the land's end ended its flow at a link (#1278 F-b).
     var joinLandEndAnswers: KeeperJoinLandEndAnswers?
@@ -524,14 +512,8 @@ struct KeeperPlayerEntry: Sendable {
     /// draining removes only its own entry, and an action is delivered only to the entry it was
     /// sent to (`LandKeeper.deliverResolvedAction`).
     var generation: Epoch = Epoch(rawValue: 0)
-    /// This entry's join appends an OnJoin input once its OnJoin resolvers end: set in the
-    /// insert's segment, cleared in the append's (#860). A leave that removes the entry meanwhile
-    /// (the session's own, or a newer login's kick) appends no OnLeave, and the join's append,
-    /// finding its entry gone, drops the OnJoin and throws `JoinError.superseded`: the pair is
-    /// dropped together, so a player's applied OnJoin and OnLeave inputs stay in order.
-    var onJoinPending: Bool = false
     /// The router attempt this entry joined with, on the join flow (main's `memberJoinAttempts`,
-    /// G1); nil for a direct join and on `.drive`. Runtime only: no record, snapshot or schema.
+    /// G1); nil for a direct join. Runtime only: no record, snapshot or schema.
     var routerAttempt: UInt64? = nil
     // PlayerSession info (from join request)
     var deviceID: String?

@@ -300,7 +300,7 @@ private typealias JoinTask = Task<TransportAdapter.JoinResult, any Error>
 /// sync turn that flips it (#954 5c), so a test that keeps the flip for a later point holds
 /// flips until then (`releaseFlips`). The drive path flips at the next tick's sync phase.
 private func holdFlipsOnJoinFlow(_ fixture: Fixture) async -> Bool {
-    let flow = fixture.keeper.testPort.joinWaitsForTick
+    let flow = fixture.keeper.testPort.isTickLand
     if flow { await fixture.adapter.setJoinFlipHeldForTesting(true) }
     return flow
 }
@@ -449,7 +449,7 @@ struct TransportAdapterJoinFlipTests {
         #expect(!(await fixture.adapter.isJoiningInTurn(s1)), "flipped by the tick turn itself")
         // On the join flow the consuming tick commits the join, and the registration after that
         // turn requests the sync-only turn that flips it: not a join sync tick (#954 5c).
-        let joinSyncTick = fixture.keeper.testPort.joinWaitsForTick ? 0 : 1
+        let joinSyncTick = fixture.keeper.testPort.isTickLand ? 0 : 1
         #expect(await fixture.keeper.joinSyncTicks == joinTicksBefore + joinSyncTick, "counted as a join sync tick on the drive path")
         _ = try await joinCompletion(second, "the second join never finished").get()
         try await waitForOutboundIdle(fixture)

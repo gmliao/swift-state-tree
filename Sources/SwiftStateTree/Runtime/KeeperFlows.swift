@@ -1,6 +1,5 @@
 // The keeper as a flow host (#954 step 5b): the engine's requirements on `KeeperModel`. The join
-// flow (plan §3.1) is declared on it behind `KeeperJoinPath`; this file is the plumbing every
-// keeper flow shares.
+// flow (plan §3.1) is declared on it; this file is the plumbing every keeper flow shares.
 
 import Foundation
 import SwiftStateTurns

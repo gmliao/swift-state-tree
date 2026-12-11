@@ -285,7 +285,7 @@ public enum DeterminismCheck {
             var outcomes: [Outcome] = []
             var outcomeTick = tick
             var outcomeInputs: [String] = []
-            if case .join = step.kind, keepers[0].testPort.joinWaitsForTick {
+            if case .join = step.kind, keepers[0].testPort.isTickLand {
                 // On the join flow (#954 5c) a tick land's join commits at the land's next tick:
                 // the join takes its own tick, stepped here on every keeper and recorded like any
                 // other. The script's `ticks:` counts only its `.ticks` steps.

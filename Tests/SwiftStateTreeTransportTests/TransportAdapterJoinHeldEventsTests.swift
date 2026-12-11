@@ -261,7 +261,7 @@ private func joinInTurnUnstepped(_ fixture: Fixture, session: SessionID, player:
 private func beginTwoJoins(
     _ fixture: Fixture, _ a: (SessionID, PlayerID), _ b: (SessionID, PlayerID), failSecond: Bool = false
 ) async -> (first: Task<Void, any Error>, second: Task<Void, any Error>) {
-    let flow = fixture.keeper.testPort.joinWaitsForTick
+    let flow = fixture.keeper.testPort.isTickLand
     let arrived = await fixture.keeper.testPort.standing().joinsArrived
     let first = Task { try await joinInTurnUnstepped(fixture, session: a.0, player: a.1) }
     if flow {
@@ -366,7 +366,7 @@ struct TransportAdapterJoinHeldEventsTests {
         try await joinMember(fixture)
         await fixture.adapter.setJoinFlipLimitsForTesting(timeout: nil, budget: 1)
         let s1 = SessionID("s1"), s2 = SessionID("s2")
-        let flow = fixture.keeper.testPort.joinWaitsForTick
+        let flow = fixture.keeper.testPort.isTickLand
         let requests = TestGate()
         if flow { await fixture.installHolds(parkingSyncRequestsAfterFirst: requests) }
         let (first, second) = await beginTwoJoins(fixture, (s1, PlayerID("p1")), (s2, PlayerID("p2")))
@@ -397,7 +397,7 @@ struct TransportAdapterJoinHeldEventsTests {
         try await joinMember(fixture)
         await fixture.adapter.setJoinFlipLimitsForTesting(timeout: nil, budget: 1)
         let s1 = SessionID("s1"), s2 = SessionID("s2")
-        let flow = fixture.keeper.testPort.joinWaitsForTick
+        let flow = fixture.keeper.testPort.isTickLand
         let requests = TestGate()
         if flow { await fixture.installHolds(parkingSyncRequestsAfterFirst: requests) }
         let (first, second) = await beginTwoJoins(fixture, (s1, PlayerID("p1")), (s2, PlayerID("p2")), failSecond: true)
@@ -476,7 +476,7 @@ struct TransportAdapterJoinHeldEventsTests {
         // events before either joiner is registered, and each joiner flips in a later sync
         // turn. So the flips are held, OnJoin's 3 fit a bound of 3, and a 4th event for
         // "many" goes over it in the one sync commit that flips "ok".
-        let flow = fixture.keeper.testPort.joinWaitsForTick
+        let flow = fixture.keeper.testPort.isTickLand
         await fixture.adapter.setHeldEventsLimitForTesting(count: flow ? 3 : 2, bytes: 1 << 20)
         if flow { await fixture.adapter.setJoinFlipHeldForTesting(true) }
         let sMany = SessionID("s-many"), sOK = SessionID("s-ok")

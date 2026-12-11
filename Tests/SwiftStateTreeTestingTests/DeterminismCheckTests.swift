@@ -190,14 +190,13 @@ func detTicklessLand() -> LandDefinition<DetState> {
 }
 
 /// Every input kind, then ticks; an action before ticks 0 and 2.
-/// On the join flow (#954 5c) a tick land's join takes its own tick: the ticks the joins before
-/// an input took, which move the input's tick.
-let detJoinTicks: Int64 = KeeperJoinPath.current == .flow ? 1 : 0
+/// A tick land's join takes its own tick (#954 5c): the ticks the joins before an input took,
+/// which move the input's tick.
+let detJoinTicks: Int64 = 1
 
-/// The failure text's name for a join's input on a tick land: on the join flow it is the
-/// join's own tick.
+/// The failure text's name for a join's input on a tick land: the join's own tick.
 func detJoinInput(_ player: String) -> String {
-    KeeperJoinPath.current == .flow ? #".join(""# + player + #"") (its tick)"# : #".join(""# + player + #"")"#
+    #".join(""# + player + #"") (its tick)"#
 }
 
 let detScript: [DeterminismStep] = [

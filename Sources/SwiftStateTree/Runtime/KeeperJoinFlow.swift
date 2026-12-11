@@ -1,36 +1,18 @@
-// The keeper's join as a flow (#954 step 5b-2b, chain-api plan §3.1 and §7.5): behind the
-// `KeeperJoinPath` switch, default `.flow` since 5c; `KEEPER_JOIN_PATH=drive` selects the old
-// `joinDrive` until F2 deletes it. This file holds the switch,
-// D55's per-player table and the join attempts' records the flow's links read.
+// The keeper's join as a flow (#954 step 5b-2b, chain-api plan §3.1 and §7.5), the only join
+// path of a live keeper since 5c. This file holds D55's per-player table and the join attempts'
+// records the flow's links read.
 
 import Foundation
 import SwiftStateTurns
 
-/// The keeper's environment keys that aren't part of the public `EnvKeys` list: debug and test
-/// switches only.
-enum KeeperEnvKeys {
-    /// `flow` (default) or `drive`: which path a live keeper's join takes (#954 5b). A debug and
-    /// test switch until the old path is deleted (5c, F2); never set it in production.
-    static let joinPath = "KEEPER_JOIN_PATH"
-}
-
-/// Which path a live keeper's join takes (#954 5b): today's hand-driven segments, or the join
-/// flow. Fixed at the keeper's init.
-package enum KeeperJoinPath: String, Sendable {
-    case drive
-    case flow
-
-    /// The path a keeper built in this task takes, over the environment's (tests: one keeper per
-    /// path in one process, as `TickLoopClock.forNewKeepers` picks a clock). Nil: the environment.
-    @TaskLocal package static var forNewKeepers: KeeperJoinPath?
-
-    /// The path a new live keeper takes: the task's choice, else the environment's.
-    package static var current: KeeperJoinPath { forNewKeepers ?? fromEnvironment() }
-
-    /// The process's choice: `KEEPER_JOIN_PATH`, `.flow` when unset or unknown (#954 5c, F1).
-    static func fromEnvironment(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> KeeperJoinPath {
-        let raw = EnvHelpers.getEnvString(key: KeeperEnvKeys.joinPath, defaultValue: KeeperJoinPath.flow.rawValue, environment: environment)
-        return KeeperJoinPath(rawValue: raw.lowercased()) ?? .flow
+extension KeeperBehavior {
+    /// Declares the join flow, the only join path of a core (#954 5c). Called with the behavior's
+    /// store and reads set (plan rev 0.5.8): the link bodies capture this copy.
+    mutating func declareJoinFlow() {
+        let index = flowDefinitions.count
+        joinFlowIndex = index
+        flowDefinitions.append(KeeperModel.joinFlowDefinition(self))
+        joinLandEndAnswers = KeeperJoinLandEndAnswers(flowDefinitions[index], isTickless: isTickless)
     }
 }
 

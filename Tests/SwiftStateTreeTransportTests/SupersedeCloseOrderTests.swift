@@ -369,7 +369,7 @@ struct SupersedeCloseOrderTests {
     /// (#954 5c) the keeper refuses a join under the session that owns the live entry
     /// (alreadyJoined, #1188, the router's rule), so without generations the second join is
     /// refused there instead.
-    @Test("A second join by a connection that reuses a member's session ID closes nothing: refused with connection generations, a same-session rejoin without them (refused by the keeper on the join flow)", arguments: [true, false])
+    @Test("A second join by a connection that reuses a member's session ID closes nothing: refused with connection generations, a same-session rejoin without them (refused by the keeper)", arguments: [true, false])
     func reusedSessionIDKeepsTheJoiningConnection(generations: Bool) async throws {
         let definition = Land("supersede-close-order", using: RegisterSessionTestState.self) { Rules {} }
         let transport = OrderedCloseRecordingTransport()
@@ -377,7 +377,6 @@ struct SupersedeCloseOrderTests {
         let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "supersede-close-order")
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
-        let flow = KeeperJoinPath.current == .flow
         var joined: [Bool] = []
         for (client, generation) in [(ca, UInt64(5)), (ca2, UInt64(6))] {
             await adapter.onConnect(sessionID: a, clientID: client)
@@ -387,11 +386,11 @@ struct SupersedeCloseOrderTests {
                     clientID: client, sessionID: a, authInfo: nil, connectionGeneration: generations ? generation : nil
                 )
                 joined.append(result != nil)
-            } catch JoinError.alreadyJoined where flow && !generations && client == ca2 {
+            } catch JoinError.alreadyJoined where !generations && client == ca2 {
                 joined.append(false)
             }
         }
-        #expect(joined == [true, !generations && !flow], "the two joins ended as \(joined)")
+        #expect(joined == [true, false], "the two joins ended as \(joined)")
         #expect(await adapter.staleJoinAttemptsRefused == (generations ? 1 : 0))
         await adapter.waitForDetachedClosesForTesting()
         await adapter.waitForOutboundIdleForTesting()
@@ -407,9 +406,9 @@ struct SupersedeCloseOrderTests {
 
     /// A session that joins again under its own ID through the keeper (a server-made rejoin, with
     /// no admission in flight at the adapter): the kick's entry and the joining entry are the
-    /// same session, so there is no old session to retire, and its socket stays open. On the
-    /// join flow the keeper refuses that rejoin; the socket stays open just the same.
-    @Test("A session's own rejoin through the keeper doesn't close its socket (refused alreadyJoined on the join flow)")
+    /// same session, so there is no old session to retire. The keeper refuses that rejoin
+    /// (alreadyJoined, #1188, the router's rule), and the socket stays open.
+    @Test("A session's own rejoin through the keeper doesn't close its socket (refused alreadyJoined)")
     func sameSessionRejoinThroughTheKeeperKeepsItsSocket() async throws {
         let definition = Land("supersede-close-order", using: RegisterSessionTestState.self) { Rules {} }
         let transport = OrderedCloseRecordingTransport()
@@ -423,17 +422,10 @@ struct SupersedeCloseOrderTests {
         await adapter.registerSession(sessionID: a, clientID: ca, playerID: PlayerID("p1"), authInfo: nil, connectionGeneration: 5)
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [a])
 
-        if KeeperJoinPath.current == .flow {
-            // On the join flow (#954 5c) the keeper refuses a join under the session that owns the
-            // live entry (alreadyJoined, #1188, the router's rule): nothing to retire, nothing
-            // closed.
-            do {
-                _ = try await keeper.join(session: session, clientID: ca, sessionID: a, services: LandServices())
-                Issue.record("the same-session rejoin wasn't refused on the join flow")
-            } catch JoinError.alreadyJoined {
-            }
-        } else {
+        do {
             _ = try await keeper.join(session: session, clientID: ca, sessionID: a, services: LandServices())
+            Issue.record("the same-session rejoin wasn't refused")
+        } catch JoinError.alreadyJoined {
         }
         await adapter.waitForOutboundIdleForTesting()
         await adapter.waitForDetachedClosesForTesting()

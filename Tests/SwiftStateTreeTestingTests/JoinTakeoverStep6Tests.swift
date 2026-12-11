@@ -292,7 +292,7 @@ struct JoinTakeoverStep6Tests {
     /// new one's CanJoin, which then reads the state after the old OnLeave (#1097 step 6). A
     /// refusal there leaves the player with no session; a land that must keep the running
     /// session refuses the second device before the join reaches it.
-    @Test("a verified takeover that CanJoin refuses leaves the player with no session, after the old OnLeave", .enabled(if: KeeperJoinPath.current == .flow, "the drive path runs CanJoin before the kick, and its refusal keeps the old session; F2 deletes it"), arguments: [false, true])
+    @Test("a verified takeover that CanJoin refuses leaves the player with no session, after the old OnLeave", arguments: [false, true])
     func takeoverRefusedInCanJoinLeavesNoSession(tick: Bool) async throws {
         let land = try await KeeperTestHarness(
             takeoverLandRefusingInCanJoin(tick: tick), initialState: TakeoverState(),
@@ -371,56 +371,36 @@ struct JoinTakeoverStep6Tests {
         }
         #expect(await gate.waitForArrivals(1), "the unverified join never reached its CanJoin resolver")
         #expect(await keeper.playerCount() == 0)
-        if KeeperJoinPath.current == .flow {
-            // On the join flow (#954 5c) the held join's claim is taken at its intake (Review on
-            // F1). A later unverified join of p1 is refused alreadyJoined, and the held one joins;
-            // a verified join still takes the name, and the claim ends superseded. Nobody is
-            // kicked either way.
-            if interveningVerified {
-                _ = try await keeper.join(session: PlayerSession(playerID: "p1", isVerified: true), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
-                gate.open()
-                do {
-                    _ = try await unverified.value
-                    Issue.record("the unverified join took over the verified player")
-                } catch JoinError.superseded {
-                } catch {
-                    Issue.record("the held claim ended with \(error), not superseded")
-                }
-            } else {
-                await refusedAlreadyJoined("p1 as a, during the held claim") {
-                    _ = try await keeper.join(session: PlayerSession(playerID: "p1"), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
-                }
-                gate.open()
-                guard case .allow = try await unverified.value else {
-                    Issue.record("the held unverified join wasn't admitted"); await keeper.forceShutdown(); return
-                }
+        // The held join's claim (#954 5c) is taken at its intake (Review on
+        // F1). A later unverified join of p1 is refused alreadyJoined, and the held one joins;
+        // a verified join still takes the name, and the claim ends superseded. Nobody is
+        // kicked either way.
+        if interveningVerified {
+            _ = try await keeper.join(session: PlayerSession(playerID: "p1", isVerified: true), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
+            gate.open()
+            do {
+                _ = try await unverified.value
+                Issue.record("the unverified join took over the verified player")
+            } catch JoinError.superseded {
+            } catch {
+                Issue.record("the held claim ended with \(error), not superseded")
             }
-            let state = await keeper.currentState()
-            #expect(state.left.isEmpty, "a session was kicked")
-            #expect(state.joined.map { String($0.prefix(1)) } == [interveningVerified ? "a" : "h"])
-            await keeper.forceShutdown()
-            return
-        }
-        // The player joins meanwhile, by a server-named join or by name: the held join's token
-        // isn't published yet, so either is let in, and its attempt has ended by the release.
-        _ = try await keeper.join(session: PlayerSession(playerID: "p1", isVerified: interveningVerified), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
-        #expect(await keeper.latestJoinArrivalsForTesting().isEmpty)
-        gate.open()
-        do {
-            _ = try await unverified.value
-            Issue.record("the unverified join took over the player who joined meanwhile")
-        } catch JoinError.alreadyJoined {
-        } catch {
-            Issue.record("refused with \(error)")
+        } else {
+            await refusedAlreadyJoined("p1 as a, during the held claim") {
+                _ = try await keeper.join(session: PlayerSession(playerID: "p1"), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
+            }
+            gate.open()
+            guard case .allow = try await unverified.value else {
+                Issue.record("the held unverified join wasn't admitted"); await keeper.forceShutdown(); return
+            }
         }
         let state = await keeper.currentState()
-        #expect(state.left.isEmpty, "p1's session was kicked")
-        #expect(state.joined.map { String($0.prefix(1)) } == ["a"])
-        // A keeper built by hand is ended by hand (the harness's `finish` does it elsewhere).
+        #expect(state.left.isEmpty, "a session was kicked")
+        #expect(state.joined.map { String($0.prefix(1)) } == [interveningVerified ? "a" : "h"])
         await keeper.forceShutdown()
     }
 
-    /// The arrival token is what refuses now, so one left behind would refuse that player's
+    /// The attempt's claim is what refuses now, so one left behind would refuse that player's
     /// unverified joins for the land's life.
     @Test("a claim ends with its attempt: after an unverified join fails past its decision, a later one joins")
     func aFailedAttemptLeavesNoClaim() async throws {
@@ -432,7 +412,6 @@ struct JoinTakeoverStep6Tests {
             // The resolver's failure, as the keeper wraps it.
             #expect("\(error)".contains("TakeoverJoinFailed"), "failed with \(error)")
         }
-        #expect(await land.keeper.latestJoinArrivalsForTesting().isEmpty)
         guard case .allow = try await land.join("p1", client: "d") else {
             Issue.record("the later join was denied")
             return
@@ -623,7 +602,7 @@ struct JoinTakeoverStep6Tests {
         guard let (keeper, rejoin) = try await soleTakeoverWaitingForItsTick() else { return }
         #expect(!keeper.isDraining, "the timer destroyed the land during a takeover")
         // The leave's tick; on the join flow the takeover then commits at a tick of its own.
-        if keeper.testPort.joinWaitsForTick {
+        if keeper.testPort.isTickLand {
             #expect(await stepTicks(keeper, until: rejoin), "the takeover wasn't answered within the ticks")
         } else {
             await keeper.stepTickOnce()
@@ -748,7 +727,7 @@ struct JoinTakeoverStep6Tests {
         _ = try await rejoin.value
         // The leave's tick; on the join flow (#954 5c) the rejoin commits, its OnJoin applied, at
         // the next one. On drive its OnJoin is the next tick's.
-        let flow = keeper.testPort.joinWaitsForTick
+        let flow = keeper.testPort.isTickLand
         #expect(ticks == (flow ? 2 : 1), "the rejoin was answered after \(ticks) tick(s): it waits for the one that applies the leave")
         #expect(await keeper.currentState().joined.count == (flow ? 2 : 1), "the new OnJoin applied in the leave's tick")
         await keeper.stepTickOnce()

@@ -415,27 +415,6 @@ struct IntakeAdmittedMembershipTests {
     }
 
     @Test(
-        "T2k: a frame whose sender is kicked by a keeper join under the same IDs in the freeze window isn't applied",
-        .enabled(if: KeeperJoinPath.current == .drive, "drive path only until F2: on the join flow a keeper join under the session that owns the live entry is refused alreadyJoined at its intake (#1188, the router's rule), so no same-ID kick exists; T2 (a leave and a rejoin under the same IDs in the window) and Tk (a second session's kick) are its coverage there"),
-        arguments: IntakeFenceInput.allCases
-    )
-    func kickInFreezeWindow(_ input: IntakeFenceInput) async throws {
-        let f = await IntakeFenceFixture()
-        try await f.libraryJoin()
-        defer { f.resumeOnExit() }
-        let sender = try await f.sendHeldInFreeze(input, amount: 7)
-        // The entry exists: this join kicks it (a leave) and inserts a new one.
-        try await f.keeperJoin()
-        #expect(await f.generation != nil, "control: the kicking join inserted an entry")
-        await f.release(sender)
-
-        let state = await f.state
-        #expect(state.total == 0, "the kicked membership's frame isn't applied as the new one's")
-        #expect(state.log == ["join", "leave", "join"])
-        #expect(f.refusals == ["replaced"])
-    }
-
-    @Test(
         "T4c: a frame held at the routing call (a real suspension) whose sender's keeper entry ends there isn't applied",
         arguments: IntakeFenceInput.allCases
     )
@@ -661,44 +640,6 @@ struct IntakeAdmittedMembershipTests {
         try await keeper.handleClientEvent(event, playerID: playerID, clientID: clientID, sessionID: SessionID("s-other"), ticket: .unfenced)
         #expect(await f.state.total == 7)
         #expect(f.refusals == ["left"], "the exemption passed the unfenced input")
-    }
-
-    @Test(
-        "T8d: a ticketed action of the system player whose entry ends during its resolvers is refused at delivery: actionTicket keeps the generation",
-        .enabled(if: KeeperJoinPath.current == .drive, "drive path only: on the join flow the system player never gets an entry (KeeperJoinFlow's check 4, #1062), so no ticketed system action reaches delivery; the flow's refusal of that join is its coverage, with ReservedSystemIDJoinTests at the adapter")
-    )
-    func systemSenderTicketReachesDelivery() async throws {
-        let f = await IntakeFenceFixture(land: .resolvers)
-        let system = LandContext.systemPlayerID
-        try await f.keeperJoin(system)
-        let generation = try #require(await f.generation(of: system))
-        let key = "\(f.landID)-action"
-        let gate = TestGate()
-        IntakeFenceGateResolver.gates.withLock { $0[key] = gate }
-        defer {
-            gate.open()
-            _ = IntakeFenceGateResolver.gates.withLock { $0.removeValue(forKey: key) }
-        }
-        let keeper = f.keeper, client = f.client, session = f.session
-        let envelope = ActionEnvelope(
-            typeIdentifier: String(describing: IntakeFenceResolved.self),
-            payload: AnyCodable(IntakeFenceResolved(amount: 7, key: key))
-        )
-        let submission = try await keeper.submitAction(envelope, playerID: system, clientID: client, sessionID: session, ticket: .entry(generation))
-        guard case .pending(let sequence) = submission else {
-            Issue.record("control: an action with resolvers runs as a job (\(submission))")
-            return
-        }
-        #expect(await gate.waitForArrivals(1), "control: the action's resolver holds")
-        // The leave cancels the job by its ticket and checks its delivery then
-        // (`cancelActionJobs`): refused before the resolver returns.
-        try await f.keeperLeave(system)
-        #expect(f.probes.events.filter { $0.hasPrefix("delivery ") } == ["delivery refused"])
-        gate.open()
-        await #expect(throws: LandInputRejection.senderSuperseded) {
-            _ = try await keeper.awaitActionResult(sequence: sequence)
-        }
-        #expect(await f.state.total == 0)
     }
 
     @Test("T6t: the public registerSession binds the entry's generation, and a rebind to a player with no entry is unfenced")

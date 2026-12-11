@@ -197,9 +197,7 @@ struct ReadOnlyHandlerOutputsTests {
         // input right before the action; on a tick land a tick can take a number in between.
         #expect(holes.count <= 1, "holes \(holes), action \(action)")
         #expect(holes.allSatisfy { $0 < action }, "holes \(holes), action \(action)")
-        if KeeperJoinPath.current == .drive {
-            #expect(holes.isEmpty, "\(holes)")
-        } else if !tick {
+        if !tick {
             #expect(holes == [action - 1], "the tickless join flow numbers the refused join: \(sequences)")
         }
         await run.keeper.forceShutdown()

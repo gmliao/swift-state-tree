@@ -101,7 +101,7 @@ struct EmptyRoomTimerJoinInFlightTests {
         defer { holds.first.open(); holds.later.open() }
         let timer = try await emptyRoomWithTimer(keeper)
         let join = await beginJoin(keeper, "p1")
-        guard keeper.testPort.joinWaitsForTick else {
+        guard keeper.testPort.isTickLand else {
             // The drive path inserted p1 at once, which cancelled the timer: no firing comes.
             try await join.value
             #expect(!keeper.isDraining)
@@ -134,7 +134,7 @@ struct EmptyRoomTimerJoinInFlightTests {
         if case .timedOut = await raceDeadline(.seconds(10), { await timer.value }) {
             Issue.record("the timer never ended")
         }
-        guard keeper.testPort.joinWaitsForTick else {
+        guard keeper.testPort.isTickLand else {
             // The drive path refused the join at once: nothing was in flight at the firing.
             #expect(keeper.isDraining)
             await #expect(throws: (any Error).self) { try await join.value }

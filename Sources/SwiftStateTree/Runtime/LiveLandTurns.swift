@@ -175,7 +175,7 @@ final class LiveLandTurnsKeeperHolds: @unchecked Sendable {
 
 /// A resolver run a test harness can hold, by its handler's kind (#1136).
 package enum KeeperResolverRunKind: Hashable, Sendable {
-    case canJoin, onJoin, onLeave
+    case canJoin, onLeave
 }
 
 /// What an attached test harness gives the keeper (#1136).
@@ -550,16 +550,6 @@ actor LiveLandTurns: TurnActor {
                 result = .flowStep(.result(seam, await harnessRun(.canJoin) { await self.flowRun(seam, call, behavior: behavior) }))
             } else {
                 result = .flowStep(.result(seam, await flowRun(seam, call, behavior: behavior)))
-            }
-        case let .join(request, stage, caller):
-            switch request {
-            case let .runCanJoinResolvers(resolverContext, landContext):
-                result = .joinStepped(stage, caller: caller, await harnessRun(.canJoin) { await Self.resolve(handlers.canJoinResolverExecutors, resolverContext, landContext, .canJoin, counter) })
-            case let .runOnJoinResolvers(_, _, resolverContext, landContext):
-                result = .joinStepped(stage, caller: caller, await harnessRun(.onJoin) { await Self.resolve(handlers.onJoinResolverExecutors, resolverContext, landContext, .onJoin, counter) })
-            default:
-                assertionFailure("LiveLandTurns: a join effect that isn't a resolver run: \(request)")
-                result = nil
             }
         case let .leave(request, continuation):
             guard case let .runOnLeaveResolvers(capture, resolverContext, landContext) = request else {

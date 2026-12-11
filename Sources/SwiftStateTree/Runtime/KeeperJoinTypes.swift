@@ -46,15 +46,6 @@ struct KeeperJoinCall: Sendable {
     var callerCancelled: Bool { callerCancellation?.isSet == true || attemptEnded?() == true }
 }
 
-/// What the reporting join carries from J2's decision on.
-struct KeeperJoinDecided: Sendable {
-    let call: KeeperJoinCall
-    let playerID: PlayerID
-    let reservation: Epoch?
-    /// The attempt's fencing token, taken at J2 (`latestJoinArrivals`).
-    let arrival: Epoch
-}
-
 /// What `joinReportingAdmission` did.
 package struct KeeperJoinOutcome: Sendable {
     package let decision: JoinDecision

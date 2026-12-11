@@ -363,7 +363,7 @@ final class DiffRun: @unchecked Sendable {
 
         case .join(let name, let player):
             try await startJoinCountingTicks(name, player: player)
-            if keeper.testPort.joinWaitsForTick {
+            if keeper.testPort.isTickLand {
                 try await stepTheJoinsTick(name)
             } else {
                 try await stepTicksForAWaitingJoin(name, player: player)
@@ -373,7 +373,7 @@ final class DiffRun: @unchecked Sendable {
         case .refusedJoin(let name, let player):
             try await startJoinCountingTicks(name, player: player)
             // On the join flow a CanJoin refusal is answered at the join's tick, as a commit.
-            if keeper.testPort.joinWaitsForTick { try await stepTheJoinsTick(name) }
+            if keeper.testPort.isTickLand { try await stepTheJoinsTick(name) }
             try await awaitIngress(name)
             // The handshake's refusal is JSON in every encoding: an error or a failed join reply.
             let requestID = "join-\(name)"
@@ -394,7 +394,7 @@ final class DiffRun: @unchecked Sendable {
             try await startJoinCountingTicks(name, player: player)
 
         case .awaitJoin(let name):
-            if keeper.testPort.joinWaitsForTick { try await stepTheJoinsTick(name) }
+            if keeper.testPort.isTickLand { try await stepTheJoinsTick(name) }
             try await settleJoin(name)
 
         case .awaitIngress(let name):
@@ -667,7 +667,7 @@ final class DiffRun: @unchecked Sendable {
     /// Starts `name`'s join; on a land whose joins commit at a tick, notes where the keeper's
     /// join counts stood, for `stepTheJoinsTick`.
     private func startJoinCountingTicks(_ name: String, player: String) async throws {
-        if keeper.testPort.joinWaitsForTick {
+        if keeper.testPort.isTickLand {
             let standing = await keeper.testPort.standing()
             pendingTickJoins[name] = (player, standing.joinsArrived, standing.joinsFinished, false)
         }
@@ -708,7 +708,7 @@ final class DiffRun: @unchecked Sendable {
     /// once. A hold before the keeper is reached first, with the join held at it, so nothing is
     /// stepped. Which comes first isn't a race: the other can't happen without a step.
     private func stepATickJoinPast(_ hold: DiffHold, gate: TestGate, count: Int) async throws {
-        guard keeper.testPort.joinWaitsForTick,
+        guard keeper.testPort.isTickLand,
               let name = pendingTickJoins.first(where: { !$0.value.ticked })?.key else { return }
         let (events, continuation) = AsyncStream<Bool>.makeStream()
         let due = Task { [keeper] in
@@ -774,7 +774,7 @@ final class DiffRun: @unchecked Sendable {
     /// inputs it submitted are applied, and its flip has settled.
     private func settleJoin(_ name: String) async throws {
         try await awaitIngress(name)
-        if keeper.testPort.joinWaitsForTick {
+        if keeper.testPort.isTickLand {
             // The join's tick (`stepTheJoinsTick`) applied it: no second tick, only the cycle.
             try await sync()
         } else {

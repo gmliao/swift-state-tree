@@ -1054,16 +1054,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             var coreBehavior = behavior
             coreBehavior.sideStore = store
             coreBehavior.flowReads = KeeperFlowReads(drainFlag: drainFlag, transportFailure: pendingTransportFailure)
-            coreBehavior.joinPath = KeeperJoinPath.current
-            if coreBehavior.joinPath == .flow {
-                // Built from the behavior with its store and reads set (plan rev 0.5.8): the link
-                // bodies capture this copy.
-                coreBehavior.joinFlowIndex = coreBehavior.flowDefinitions.count
-                coreBehavior.flowDefinitions.append(KeeperModel.joinFlowDefinition(coreBehavior))
-                coreBehavior.joinLandEndAnswers = KeeperJoinLandEndAnswers(coreBehavior.flowDefinitions[coreBehavior.joinFlowIndex!], isTickless: coreBehavior.isTickless)
-            }
+            coreBehavior.declareJoinFlow()
             // A join's input turn takes a record number only when it will be OnJoin's (#954
-            // 5b-2b, case 12): a land without OnJoin records nothing for a join, as on `.drive`.
+            // 5b-2b, case 12): a land without OnJoin records nothing for a join.
             self.model.joinInputTurnTakesSequence = coreBehavior.ops.onJoin != nil && coreBehavior.config.mode != .reevaluation
             let liveTurns = LiveLandTurns(owned: model, behavior: coreBehavior, store: store, executorHost: executorHost)
             coreReference.core = liveTurns
@@ -1759,6 +1752,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         var twin = behavior
         twin.sideStore = store
         twin.flowReads = KeeperFlowReads(drainFlag: side.sharedDrainFlag, transportFailure: side.sharedTransportFailure)
+        // The twin's joins run the join flow too, as every core's do (#954 5c, F2).
+        twin.declareJoinFlow()
         return (twinModel, twin, store, self)
     }
 
@@ -1842,11 +1837,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Test hook: the jobs still running and the slots not yet read.
     package func actionJobCountsForTesting() -> (jobs: Int, slots: Int, started: Int) {
         modelCounter("actionJobCountsForTesting", refused: (0, 0, 0)) { ($0.actionJobs.count, $0.actionSlots.count, $0.actionJobsStarted) }
-    }
-
-    /// Test hook: the players with a join attempt in flight, by their latest arrival token.
-    package func latestJoinArrivalsForTesting() -> [PlayerID: Epoch] {
-        modelCounter("latestJoinArrivalsForTesting", refused: [:]) { $0.latestJoinArrivals }
     }
 
     /// Test hook: the players with a leave in flight, by the leaving entry's generation (#943).
@@ -3384,23 +3374,6 @@ package enum LandSettleTurnOutcome<State: StateNodeProtocol>: Sendable {
     }
 }
 
-/// What a join carries from its insert to its OnJoin append (J3 → J4).
-struct KeeperOnJoinCapture: Sendable {
-    let playerID: PlayerID
-    let clientID: ClientID
-    let sessionID: SessionID
-    let services: LandServices
-    /// The identity the OnJoin input gets.
-    let deviceID: String?
-    let isGuest: Bool
-    let metadata: [String: String]
-    /// Whether the resolvers' context gets the identity too (the reporting join's does).
-    let contextCarriesIdentity: Bool
-    let entryGeneration: Epoch
-    let sequence: Int64
-    let resolvedAtTick: Int64
-}
-
 /// The drain's requests (#700 K2-1b): each segment returns the await it needs.
 enum KeeperDrainRequest: Sendable {
     case waitForTick
@@ -3476,27 +3449,6 @@ struct KeeperInitializeResolving: Sendable {
     /// even if a resolver never does; a failure before the start starts no task. The side
     /// holds it until the resolvers' segment.
     let cancellation: KeeperInitializeResolversTask
-}
-
-/// The reporting join's requests (#700 K1b-5b §4.1): each segment returns the await it needs.
-enum KeeperJoinRequest: Sendable {
-    case runCanJoinResolvers(ResolverContext, LandContext)
-    /// J2 decided and reserved: the driver ends the reservation on every exit, runs the
-    /// `.join` hold, then J2b.
-    case holdThenKickCheck(KeeperJoinDecided)
-    /// The old session's leave (§4.3's flow), of the entry with `kickedGeneration`; J2c
-    /// follows it.
-    case kick(KeeperJoinDecided, oldClientID: ClientID, oldSessionID: SessionID?, kickedGeneration: Epoch)
-    /// A leave of the player is in flight (#943), of the entry with `leavingGeneration`: the
-    /// join waits for its window to end, then runs J2c, as after its own kick.
-    case awaitLeave(KeeperJoinDecided, leavingGeneration: Epoch)
-    /// The transport's admission, between two segments; `joinSequence` is nil without an
-    /// OnJoin input (J3a), else the appended input's (J4). `entryGeneration` is the inserted
-    /// entry's, which the admission publishes with the session's binding (#1055).
-    case admit(KeeperJoinDecided, joinSequence: Int64?, entryGeneration: Epoch)
-    case runOnJoinResolvers(KeeperJoinDecided, KeeperOnJoinCapture, ResolverContext, LandContext)
-    case awaitInputTurn(KeeperJoinOutcome, sequence: Int64)
-    case done(KeeperJoinOutcome)
 }
 
 /// Where a failure is read from, for the miss's log.
@@ -4712,12 +4664,6 @@ extension KeeperModel {
         return (hash, snapshot)
     }
 
-    /// Removes one attempt's arrival token if it is still the player's latest; a later attempt's
-    /// token stays.
-    mutating func endJoinArrival(_ arrival: Epoch, of playerID: PlayerID) {
-        if latestJoinArrivals[playerID] == arrival { latestJoinArrivals[playerID] = nil }
-    }
-
     /// Ends the leave of the entry with `generation` (#943), in the segment that ends its window
     /// (the OnLeave input's apply, its drop, its resolvers' failure; #1097 step 6, §4.7.1). The
     /// joins that wait for it are parked in the core's barrier and released by the step's
@@ -5166,14 +5112,6 @@ extension KeeperModel {
         // Its pending actions can't be delivered any more (the ticket names this entry).
         cancelActionJobs(behavior, &side, &outputs, ofEntryGeneration: session.generation)
 
-        // The entry's OnJoin hasn't been appended (its resolvers still run): no OnLeave either,
-        // decided before a sequence is taken. The join's append drops its OnJoin (#860).
-        if session.onJoinPending {
-            behavior.logger.info("Player \(playerID.rawValue) left before its OnJoin was appended: OnJoin and OnLeave are both dropped")
-            scheduleDestroyIfNeeded(behavior, &side, &outputs)
-            return .done
-        }
-
         // In reevaluation mode, replay viewers never ran OnJoin so skip OnLeave (no game state to clean).
         guard behavior.ops.onLeave != nil, behavior.config.mode != .reevaluation else {
             scheduleDestroyIfNeeded(behavior, &side, &outputs)
@@ -5296,81 +5234,6 @@ extension KeeperModel {
         return .done
     }
 
-    /// J2b: the kick target, after the hold, which is an await: a later attempt of the player
-    /// may have reached J2, and even inserted, since this join's J2. So the fence comes first,
-    /// as at J2c: with a later token, this join throws `.superseded` before it picks a kick
-    /// target or inserts. Without a kick target it goes on to J3 in this segment.
-    mutating func joinKickCheck(
-        _ behavior: KeeperBehavior,
-        _ side: inout KeeperTurnSide,
-        _ outputs: inout TurnOutputs,
-        _ decided: KeeperJoinDecided
-    ) throws -> KeeperJoinRequest {
-        // A drain clears `players` in the segment that sets the flag, so this is reached only
-        // through a test's flag (`markDrainingForTesting`); the join isn't inserted then either.
-        guard !side.isDraining else { throw JoinError.landShuttingDown }
-        guard latestJoinArrivals[decided.playerID] == decided.arrival else {
-            behavior.logger.info("Join of player \(decided.playerID.rawValue) superseded before its kick check by a later join: the later join keeps the player")
-            throw JoinError.superseded
-        }
-        // A leave of the player is in flight: its entry is gone, but its OnLeave isn't appended
-        // yet. The join waits for it, then re-checks at J2c (#943). Keyed on the leave's marker,
-        // not on `players`, which no longer lists the leaving entry.
-        if let leavingGeneration = leavesInFlight[decided.playerID] {
-            return .awaitLeave(decided, leavingGeneration: leavingGeneration)
-        }
-        // Check for duplicate playerID login (Kick Old strategy)
-        if let existingSession = players[decided.playerID], let oldClientID = existingSession.clientID {
-            behavior.logger.info("Duplicate playerID login detected: \(decided.playerID.rawValue), kicking old client: \(oldClientID.rawValue)")
-            return .kick(decided, oldClientID: oldClientID, oldSessionID: existingSession.lastSessionID, kickedGeneration: existingSession.generation)
-        }
-        return try joinInsert(behavior, &side, &outputs, decided)
-    }
-
-    /// J2c: after the kick's leave, which awaited. Other joins of the player may have run
-    /// meanwhile, so the checks follow, in this order:
-    /// - **The drain.** A land that is ending answers `landShuttingDown`, as at J2b and the
-    ///   append.
-    /// - **The fence.** A later attempt reached J2 (`latestJoinArrivals` holds another token, or
-    ///   none: a later attempt that ended removed its own): this join throws `.superseded`, the
-    ///   way a stale fencing token is refused (Kleppmann 2016, "How to do distributed locking";
-    ///   ZooKeeper's zxid epochs). The token is the attempt's arrival, not the slot's entry: the
-    ///   slot can be empty while a later attempt waits in its own kick (#940). So the last
-    ///   attempt to arrive keeps the player, whichever kick returns first.
-    /// - **A leave in flight** (#943): the join waits for it (`.awaitLeave`) and runs J2c again
-    ///   when it ends, at J2b's decision and here, after the kick or a wait: each is an acting
-    ///   segment that would insert.
-    /// - **The slot, by identity** (the kicked entry's generation), not by key. Every insert is
-    ///   behind the fence (J2b and here), so while this join holds the latest token no other
-    ///   attempt inserts, and the kick's leave removed the kicked entry: another entry there is
-    ///   a broken invariant. It is refused, never taken over, since taking it over would keep
-    ///   its join's pending OnJoin (#860).
-    mutating func joinAfterKick(
-        _ behavior: KeeperBehavior,
-        _ side: inout KeeperTurnSide,
-        _ outputs: inout TurnOutputs,
-        _ decided: KeeperJoinDecided,
-        kickedGeneration: Epoch
-    ) throws -> KeeperJoinRequest {
-        // A drain answers first, as at J2b and the append: the land is ending, not superseded.
-        guard !side.isDraining else { throw JoinError.landShuttingDown }
-        guard latestJoinArrivals[decided.playerID] == decided.arrival else {
-            behavior.logger.info("Join of player \(decided.playerID.rawValue) superseded during its kick by a later join: the later join keeps the player")
-            throw JoinError.superseded
-        }
-        // A leave of the player is in flight (#943): the player's own leave can start between
-        // J2b's kick decision and the kick's leave, which then finds no entry and returns at
-        // once. The join waits for that leave, as at J2b, and comes back here when it ends.
-        if let leavingGeneration = leavesInFlight[decided.playerID] {
-            return .awaitLeave(decided, leavingGeneration: leavingGeneration)
-        }
-        if let entry = players[decided.playerID], entry.generation != kickedGeneration {
-            assertionFailure("Player \(decided.playerID.rawValue)'s slot holds an entry inserted while this join held the latest token")
-            throw JoinError.superseded
-        }
-        return try joinInsert(behavior, &side, &outputs, decided)
-    }
-
     /// J3: the insert, after the kick if there was one, the reservation's end, and the OnJoin
     /// request. Without an OnJoin input the admission follows (J3a).
     /// Row c (#1269): a binding change installs the bound adapter's entry notice sink, if the
@@ -5389,233 +5252,6 @@ extension KeeperModel {
     func noteEntriesCleared(_ behavior: KeeperBehavior) {
         guard behavior.config.mode == .live else { return }
         behavior.entryNotices.post(.cleared)
-    }
-
-    mutating func joinInsert(
-        _ behavior: KeeperBehavior,
-        _ side: inout KeeperTurnSide,
-        _ outputs: inout TurnOutputs,
-        _ decided: KeeperJoinDecided
-    ) throws -> KeeperJoinRequest {
-        let playerID = decided.playerID
-        let session = decided.call.session
-        // Proceed with join
-        var playerSession = players[playerID] ?? KeeperPlayerEntry(
-            deviceID: session.deviceID,
-            isGuest: session.isGuest,
-            metadata: session.metadata
-        )
-        // An entry whose OnJoin is still pending never joined: this join runs its own OnJoin,
-        // and the flag isn't carried over (#860). J2c kicks such an entry before this point, or
-        // refuses this join when a later attempt arrived.
-        let isFirst = playerSession.clientID == nil || playerSession.onJoinPending
-        playerSession.onJoinPending = false
-
-        playerSession.clientID = decided.call.clientID
-        playerSession.lastSessionID = decided.call.sessionID
-        // Update deviceID, isGuest, and metadata if provided (for reconnection scenarios)
-        if let deviceID = session.deviceID {
-            playerSession.deviceID = deviceID
-        }
-        playerSession.isGuest = session.isGuest
-        if !session.metadata.isEmpty {
-            playerSession.metadata = session.metadata
-        }
-        // Checked in the same synchronous segment as the insert: a destruction that started
-        // during this join's awaits must not get a player after it stopped the loops.
-        guard !side.isDraining else { throw JoinError.landShuttingDown }
-        let entryGeneration = entryGenerations.next()
-        playerSession.generation = entryGeneration
-        players[playerID] = playerSession
-        side.playerServices[playerID] = (generation: entryGeneration, services: decided.call.services)
-        // Row c's notice, in the step of the insert (#546): posted to the adapter's sink.
-        behavior.entryNotices.post(.inserted(playerID, entryGeneration))
-        // The join's commit point, marked once, in the segment of the insert (#1097, I1): a
-        // cancel that is answered without this mark voided the join before its own insert. (A
-        // takeover voided while it waited for the old entry's leave has applied its kick: that
-        // OnLeave stays.)
-        decided.call.inserted?()
-        if let reservation = decided.reservation { endRejoinReservation(reservation, of: playerID) }
-
-        side.cancelDestroy()
-
-        // In reevaluation mode, replay viewers are observers: add to players for sync but skip OnJoin
-        // so they are not added to game state (which would create an extra player in the replay).
-        guard isFirst, behavior.ops.onJoin != nil, behavior.config.mode != .reevaluation else {
-            // No OnJoin input: admitted in the same segment as the insert.
-            guard decided.call.admitThroughTransport else {
-                return .done(.inserted(entryGeneration: entryGeneration, admitted: false))
-            }
-            return .admit(decided, joinSequence: nil, entryGeneration: entryGeneration)
-        }
-
-        let capture = KeeperOnJoinCapture(
-            playerID: playerID,
-            clientID: decided.call.clientID,
-            sessionID: decided.call.sessionID,
-            services: decided.call.services,
-            deviceID: session.deviceID,
-            isGuest: session.isGuest,
-            metadata: session.metadata,
-            contextCarriesIdentity: true,
-            entryGeneration: entryGeneration,
-            // Allocate sequence number (shared across Action + ClientEvent + ServerEvent + Lifecycle)
-            sequence: sequence.take(),
-            // Snapshot tick at request time; update after resolver completion for async determinism.
-            resolvedAtTick: lastCommittedTickId
-        )
-        // Execute resolvers in parallel if any are declared
-        if let (resolverContext, landContext) = onJoinResolverRequest(behavior, &side, &outputs, capture) {
-            // Its OnJoin input comes after an await: a leave of this entry before then appends no
-            // OnLeave (`onJoinPending`, #860). A join without resolvers appends in this segment.
-            players[playerID]?.onJoinPending = true
-            return .runOnJoinResolvers(decided, capture, resolverContext, landContext)
-        }
-        return try joinAppend(behavior, &side, &outputs, decided, capture, resolverOutputs: [:], resolvedAtTick: capture.resolvedAtTick)
-    }
-
-    /// J4: the OnJoin append, then the admission (or, when the transport doesn't admit, J4b in
-    /// this segment).
-    mutating func joinAppend(
-        _ behavior: KeeperBehavior,
-        _ side: inout KeeperTurnSide,
-        _ outputs: inout TurnOutputs,
-        _ decided: KeeperJoinDecided,
-        _ capture: KeeperOnJoinCapture,
-        resolverOutputs: [String: HeldResolverOutput],
-        resolvedAtTick: Int64
-    ) throws -> KeeperJoinRequest {
-        try appendOnJoin(behavior, &side, &outputs, capture, resolverOutputs: resolverOutputs, resolvedAtTick: resolvedAtTick)
-        // Admitted in the same segment as the append, before the OnJoin turn can run.
-        guard decided.call.admitThroughTransport else {
-            return joinAfterAdmission(behavior, &side, &outputs, decided, sequence: capture.sequence, entryGeneration: capture.entryGeneration, admission: .notAdmitted)
-        }
-        return .admit(decided, joinSequence: capture.sequence, entryGeneration: capture.entryGeneration)
-    }
-
-    /// J4b: after the admission of a join with an OnJoin input.
-    mutating func joinAfterAdmission(
-        _ behavior: KeeperBehavior,
-        _ side: inout KeeperTurnSide,
-        _ outputs: inout TurnOutputs,
-        _ decided: KeeperJoinDecided,
-        sequence: Int64,
-        entryGeneration: Epoch,
-        admission: JoinAdmission
-    ) -> KeeperJoinRequest {
-        let outcome = KeeperJoinOutcome.inserted(entryGeneration: entryGeneration, admitted: admission.isAdmitted)
-        // If there's no tick handler, process lifecycle immediately (backward-compatible mode)
-        guard behavior.ops.tick == nil else { return .done(outcome) }
-        if admission == .admittedCompletesInTurn {
-            // Admitted in the turn: the transport completes the join when a turn consumes
-            // the input (`noteJoinInputsConsumed`) and a sync phase commits for it. Nobody
-            // awaits the input turn here, so it is scheduled in this segment.
-            scheduleInputDrain(side, &outputs)
-            return .done(outcome)
-        }
-        return .awaitInputTurn(outcome, sequence: sequence)
-    }
-
-    /// The OnJoin input's append (J4), with the drain check in the same segment.
-    fileprivate mutating func appendOnJoin(
-        _ behavior: KeeperBehavior,
-        _ side: inout KeeperTurnSide,
-        _ outputs: inout TurnOutputs,
-        _ capture: KeeperOnJoinCapture,
-        resolverOutputs: [String: HeldResolverOutput],
-        resolvedAtTick: Int64
-    ) throws {
-        // Same synchronous segment as the append: a drain that started during the resolvers
-        // must not get an OnJoin input after it took the pending inputs. The entry this join
-        // inserted is already gone: every drain start clears `players` and the player services
-        // first (the shutdown turn, `failLand`, `shutdownIfIdle` on an empty land, the failed
-        // initialization's teardown).
-        guard !side.isDraining else {
-            // Every drain start clears players in the segment that sets the flag, the test hook
-            // `markDrainingForTesting` included.
-            assert(players[capture.playerID]?.generation != capture.entryGeneration,
-                   "a drain start clears players before a resolved join's append runs")
-            // Actions submitted for this entry during the resolvers can't be delivered, as after
-            // a leave (their tickets name the entry).
-            cancelActionJobs(behavior, &side, &outputs, ofEntryGeneration: capture.entryGeneration)
-            throw JoinError.landShuttingDown
-        }
-        // Same segment as the append: a newer join of the player replaced this entry, or a leave
-        // removed it, during the resolvers. That leave appended no OnLeave (`onJoinPending`), so
-        // this OnJoin is dropped too and the join had no effect (#860). Its sequence is a gap
-        // replay steps over.
-        guard players[capture.playerID]?.generation == capture.entryGeneration else {
-            throw JoinError.superseded
-        }
-        players[capture.playerID]?.onJoinPending = false
-
-        let pendingItem = KeeperPendingItem.lifecycle(
-            PendingLifecycleItem(
-                sequence: capture.sequence,
-                kind: .join,
-                playerID: capture.playerID,
-                clientID: capture.clientID,
-                sessionID: capture.sessionID,
-                deviceID: capture.deviceID,
-                isGuest: capture.isGuest,
-                metadata: capture.metadata,
-                heldResolverOutputs: resolverOutputs,
-                resolvedAtTick: resolvedAtTick
-            )
-        )
-        pendingItems.append(pendingItem)
-    }
-
-    /// The OnJoin resolvers failed: the rollback of the entry, if it is still this join's.
-    mutating func onJoinResolversFailed(
-        _ behavior: KeeperBehavior,
-        _ side: inout KeeperTurnSide,
-        _ outputs: inout TurnOutputs,
-        _ capture: KeeperOnJoinCapture
-    ) {
-        if players[capture.playerID]?.generation == capture.entryGeneration {
-            players.removeValue(forKey: capture.playerID)
-            side.removePlayerServices(of: capture.playerID, generation: capture.entryGeneration)
-            behavior.entryNotices.post(.removed(capture.playerID, capture.entryGeneration))
-            scheduleDestroyIfNeeded(behavior, &side, &outputs)
-        }
-        // Actions submitted for this entry during the resolvers can't be delivered, as after a
-        // leave: their jobs release their slots now, not when their resolvers end. A leave or a
-        // kick that removed the entry first already cancelled them, so this finds none then.
-        cancelActionJobs(behavior, &side, &outputs, ofEntryGeneration: capture.entryGeneration)
-    }
-
-    /// The OnJoin resolvers' request, nil when the land declares none.
-    fileprivate mutating func onJoinResolverRequest(
-        _ behavior: KeeperBehavior,
-        _ side: inout KeeperTurnSide,
-        _ outputs: inout TurnOutputs,
-        _ capture: KeeperOnJoinCapture
-    ) -> (ResolverContext, LandContext)? {
-        guard !behavior.ops.onJoinResolverExecutors.isEmpty else { return nil }
-        let ctx = capture.contextCarriesIdentity
-            ? makeContext(behavior, side,
-                playerID: capture.playerID,
-                clientID: capture.clientID,
-                sessionID: capture.sessionID,
-                servicesOverride: capture.services,
-                deviceID: capture.deviceID,
-                isGuest: capture.isGuest,
-                metadata: capture.metadata
-            )
-            : makeContext(behavior, side,
-                playerID: capture.playerID,
-                clientID: capture.clientID,
-                sessionID: capture.sessionID,
-                servicesOverride: capture.services
-            )
-        let resolverContext = ResolverContext(
-            landContext: ctx,
-            actionPayload: nil,
-            eventPayload: nil,
-            currentState: state
-        )
-        return (resolverContext, ctx)
     }
 
     /// Numbers and records one marker: `make` gets its `streamIndex`. A seed goes into the frame
@@ -7855,175 +7491,6 @@ extension KeeperModel {
         enqueueTicklessTurnEnd(behavior, side, since: mark)
         side.probe?("turn-end")
         return outcome
-    }
-
-    /// J2: CanJoin, the stale-join refusal (#234), the drain refusal, the player limit counting
-    /// rejoin reservations, and the reservation (#852). `canJoinContext` is nil when the land
-    /// has no CanJoin.
-    mutating func joinDecide(
-        _ behavior: KeeperBehavior,
-        _ side: inout KeeperTurnSide,
-        _ outputs: inout TurnOutputs,
-        _ call: KeeperJoinCall,
-        canJoinContext: LandContext?
-    ) throws -> KeeperJoinRequest {
-        var decision: JoinDecision = .allow
-        if let canJoinEntry = behavior.ops.canJoin, let ctx = canJoinContext {
-            // Execute handler synchronously (resolvers already executed above). CanJoin isn't
-            // repeated from the record (a viewer joining a reevaluation keeper runs it live), so
-            // its draws come from a copy of the land's generator, never written back.
-            let (scoped, scope) = side.openStepScope(ctx, random: detachedRandom(behavior), droppingInto: side.sharedReadOnlyHandlerOutputsDropped)
-            defer { scope.close() }
-            decision = try canJoinEntry.decide(state, call.session, scoped)
-        }
-
-        // If denied, return early
-        guard decision == .allow else {
-            return .done(.notInserted(decision))
-        }
-        // The join joins as the player it requested (#1309).
-        let playerID = PlayerID(call.session.playerID)
-
-        // A stale join attempt is refused by its player, in this segment,
-        // before the player limit, the kick of its old session and the insert (#234). A
-        // refused call out ended the land: the drain check below refuses the join.
-        if call.admitThroughTransport {
-            // Before a tick land's first tick, `failLand` ends frame 0's inputs itself (#901).
-            let mark = recorderSubmissionCount
-            switch callOut(behavior, &side, &outputs, { _, side in
-                side.refusesStaleJoinInTurn(behavior, playerID: playerID, sessionID: call.sessionID)
-            }) {
-            case .answered(true):
-                return .done(.notInserted(decision, refusedStale: true))
-            case .answered(false):
-                break
-            case .refused:
-                // A tickless land's turn record ends here, as after the settle's and the
-                // sync-only turn's refusals.
-                enqueueTicklessTurnEnd(behavior, side, since: mark)
-            }
-        }
-
-        // A destroyed land refuses a late join as shutting down (retryable elsewhere), not as full.
-        guard !side.isDraining else { throw JoinError.landShuttingDown }
-
-        // Eligibility again, where it is used: in the segment that publishes the token and
-        // picks the kick target. CanJoin's resolvers are an await: the player's entry or
-        // another attempt may have appeared since intake.
-        if refusesUnverifiedJoin(behavior, call, of: playerID) {
-            throw JoinError.alreadyJoined
-        }
-
-        // Check maxPlayers limit after CanJoin handler
-        // Skip check if player is already in the room (reconnection scenario)
-        // A player whose old session is being kicked has no entry for a while, but still has a reservation.
-        let isReconnection = players[playerID] != nil || !(rejoinReservations[playerID]?.isEmpty ?? true)
-
-        if let maxPlayers = behavior.ops.config.maxPlayers, !isReconnection {
-            // Reserved places count too: their owners are about to come back with a new connection.
-            let reservedPlaces = rejoinReservations.reduce(0) { $0 + ($1.value.isEmpty || players[$1.key] != nil ? 0 : 1) }
-            let currentPlayerCount = players.count + reservedPlaces
-            guard currentPlayerCount < maxPlayers else {
-                behavior.logger.info("Join rejected: room is full", metadata: [
-                    "currentPlayers": .stringConvertible(currentPlayerCount),
-                    "maxPlayers": .stringConvertible(maxPlayers),
-                ])
-                throw JoinError.roomIsFull
-            }
-        }
-
-        // Reserve the returning player's place until its entry is back or this join fails. Each
-        // attempt ends only its own reservation, at the insert and on every other exit.
-        // A join that will wait for the player's leave in flight (#943) holds a place too, so a
-        // newcomer can't take it while it waits; the cap above still applied to it.
-        let reservation = (isReconnection || leavesInFlight[playerID] != nil) ? rejoinReservationEpochs.next() : nil
-        if let reservation { rejoinReservations[playerID, default: []].insert(reservation) }
-        // The attempt's fencing token: every attempt that reaches this point is a later arrival
-        // than every one before it (#940).
-        let arrival = joinArrivals.next()
-        latestJoinArrivals[playerID] = arrival
-        // The join has its place in the keeper's order (#1097, I1).
-        call.intake?.fire()
-        return .holdThenKickCheck(KeeperJoinDecided(call: call, playerID: playerID, reservation: reservation, arrival: arrival))
-    }
-
-    /// Who may take a player another session holds (#1097 step 6, §4.7.3). A session that isn't
-    /// verified, on a land that didn't opt in, is refused when `playerID`:
-    /// - has an entry (a join by name doesn't push a player out), or
-    /// - has an active join attempt (`refusesSecondUnverifiedAttempt`).
-    ///
-    /// One function for both sites, so they can't drift: intake and the decision call it with
-    /// the player the session names, on either side of CanJoin's resolvers. A verified join isn't
-    /// refused: it takes over, and supersedes an active attempt by newest-wins.
-    func refusesUnverifiedJoin(_ behavior: KeeperBehavior, _ call: KeeperJoinCall, of playerID: PlayerID) -> Bool {
-        guard !call.session.isVerified, !behavior.ops.config.unverifiedTakeover else { return false }
-        return players[playerID] != nil || refusesSecondUnverifiedAttempt(for: playerID)
-    }
-
-    /// The first unverified attempt keeps its claim (decided on #1097): `playerID` has an
-    /// active join attempt, one that published its arrival token and hasn't ended. Every exit
-    /// of an attempt ends its token (`endJoinArrival`), so the claim ends with the attempt.
-    /// The one switch for this rule: returning false gives back newest-wins among unverified
-    /// joins.
-    func refusesSecondUnverifiedAttempt(for playerID: PlayerID) -> Bool {
-        latestJoinArrivals[playerID] != nil
-    }
-
-    /// CanJoin's context, under the player the join requested (#1309: CanJoin and its resolvers
-    /// see the player that joins): `PlayerSession.playerID`, verified or not as the session's
-    /// `isVerified` says. It reads no keeper session entry of that player (`players[id]`, the
-    /// keeper's membership record, not the land's game state): a returning player's entry is
-    /// its old session's, whose services and device must not stand in for the joining call's.
-    /// A core's J2 builds it again with the resolvers' outputs (#700 K2-1), since only the
-    /// outputs come back from the effect; the one difference, the tick its emits are keyed
-    /// on, is the read-only scope's to drop.
-    func canJoinContext(
-        _ behavior: KeeperBehavior,
-        _ side: KeeperTurnSide,
-        _ call: KeeperJoinCall,
-        resolverOutputs: [String: HeldResolverOutput] = [:]
-    ) -> LandContext {
-        makeContext(behavior, side,
-            playerID: PlayerID(call.session.playerID),
-            clientID: call.clientID,
-            sessionID: call.sessionID,
-            servicesOverride: call.services,
-            resolverOutputs: resolverOutputs,
-            readsEntry: false
-        )
-    }
-
-    /// J1: the CanJoin request. Without resolvers it goes on to J2 in this segment.
-    mutating func joinBegin(
-        _ behavior: KeeperBehavior,
-        _ side: inout KeeperTurnSide,
-        _ outputs: inout TurnOutputs,
-        _ call: KeeperJoinCall
-    ) throws -> KeeperJoinRequest {
-        // Eligibility, at intake (#1097 step 6, §4.7.3), on the player the session names: before
-        // any resolver, before the arrival token and before anything is displaced. An early
-        // refusal that saves CanJoin and its resolvers; the decision's check is the one that
-        // guards the act.
-        if refusesUnverifiedJoin(behavior, call, of: PlayerID(call.session.playerID)) {
-            throw JoinError.alreadyJoined
-        }
-        // Call CanJoin handler if defined
-        guard behavior.ops.canJoin != nil else {
-            return try joinDecide(behavior, &side, &outputs, call, canJoinContext: nil)
-        }
-        let ctx = canJoinContext(behavior, side, call)
-
-        // Execute resolvers in parallel if any are declared
-        guard !behavior.ops.canJoinResolverExecutors.isEmpty else {
-            return try joinDecide(behavior, &side, &outputs, call, canJoinContext: ctx)
-        }
-        let resolverContext = ResolverContext(
-            landContext: ctx,
-            actionPayload: nil,
-            eventPayload: nil,
-            currentState: state
-        )
-        return .runCanJoinResolvers(resolverContext, ctx)
     }
 
     /// A tickless land applies server inputs in an input turn, as it does client events: the

@@ -1649,7 +1649,7 @@ struct KeeperCoreDifferentialTests {
         let after = await pair.harness.differentialRead().model
         #expect(after.players[PlayerID("p1")] == nil, "a join cancelled before the insert inserted its player: \(after.players.keys)")
         #expect(after.pendingItems.isEmpty && !after.diffState.log.contains("join:p1"), "a voided join left an OnJoin: pending \(after.pendingItems.count), log \(after.diffState.log)")
-        #expect(after.latestJoinArrivals.isEmpty, "the voided join's token outlived it: \(after.latestJoinArrivals)")
+        #expect(after.joinAttempts.isEmpty, "the voided join's attempt outlived it: \(after.joinAttempts.keys)")
         // Voided before J2: CanJoin's handler never ran (Review r8 on #1004, m5a).
         #expect(CoreDiffCanJoinCalls.count(pair.landID) == canJoinCalls, "J2 ran for a cancelled caller: CanJoin called \(CoreDiffCanJoinCalls.count(pair.landID) - canJoinCalls) time(s)")
     }
@@ -1774,30 +1774,22 @@ struct KeeperCoreDifferentialTests {
         let liveJoin = live.joinTask("p1", "c2")
         guard await liveGate.waitUntilEntered("the live keeper's kick OnLeave resolver") else { return }
         liveJoin.cancel()
-        if KeeperJoinPath.current == .flow {
-            // The join flow answers a cancel during its takeover wait at once (#954 5c): the
-            // kick's leave goes on without it. Held here, its OnLeave hasn't applied yet; the
-            // release lets it apply, and the read waits for the keeper's work to end.
-            guard let liveAnswer = await resultWithinHangBound(liveJoin) else { Issue.record("the live keeper's join never ended"); return }
-            let during = await live.read().model
-            #expect(isCancellation(liveAnswer) && during.players[PlayerID("p1")] == nil, "the live keeper voids it: \(liveAnswer), players \(during.players.keys)")
-            #expect(!during.diffState.log.contains("leave:p1"), "control: the kick's OnLeave resolver is still held: \(during.diffState.log)")
-            liveGate.release()
-            // Settled, not only idle of effects: on a tickless land the resolver's end appends
-            // the OnLeave input, and a drain in a later step applies it (the in-flight-work wait
-            // alone returned between the two under load).
-            let arrived = await live.keeper.testPort.standing().joinsArrived
-            #expect(await live.keeper.testPort.settle(joinsBegun: arrived, within: testHangBound) == .settled, "the kick's leave never ended")
-            let after = await live.read().model
-            #expect(after.diffState.log.contains("leave:p1"), "the live keeper on the core applies the kick's OnLeave: \(after.diffState.log)")
-            #expect(after.players[PlayerID("p1")] == nil)
-            return
-        }
-        liveGate.release()
+        // The join flow answers a cancel during its takeover wait at once (#954 5c): the
+        // kick's leave goes on without it. Held here, its OnLeave hasn't applied yet; the
+        // release lets it apply, and the read waits for the keeper's work to end.
         guard let liveAnswer = await resultWithinHangBound(liveJoin) else { Issue.record("the live keeper's join never ended"); return }
-        let liveModel = await live.read().model
-        #expect(isCancellation(liveAnswer) && liveModel.players[PlayerID("p1")] == nil, "the live keeper voids it: \(liveAnswer), players \(liveModel.players.keys)")
-        #expect(liveModel.diffState.log.contains("leave:p1"), "the live keeper on the core applies the kick's OnLeave: \(liveModel.diffState.log)")
+        let during = await live.read().model
+        #expect(isCancellation(liveAnswer) && during.players[PlayerID("p1")] == nil, "the live keeper voids it: \(liveAnswer), players \(during.players.keys)")
+        #expect(!during.diffState.log.contains("leave:p1"), "control: the kick's OnLeave resolver is still held: \(during.diffState.log)")
+        liveGate.release()
+        // Settled, not only idle of effects: on a tickless land the resolver's end appends
+        // the OnLeave input, and a drain in a later step applies it (the in-flight-work wait
+        // alone returned between the two under load).
+        let arrived = await live.keeper.testPort.standing().joinsArrived
+        #expect(await live.keeper.testPort.settle(joinsBegun: arrived, within: testHangBound) == .settled, "the kick's leave never ended")
+        let after = await live.read().model
+        #expect(after.diffState.log.contains("leave:p1"), "the live keeper on the core applies the kick's OnLeave: \(after.diffState.log)")
+        #expect(after.players[PlayerID("p1")] == nil)
     }
 
     @Test("MF2 (e): a join cancelled while its OnJoin resolver runs (after the insert) completes with the real result, on the test core and on a live keeper (4d-5)")
@@ -1821,30 +1813,6 @@ struct KeeperCoreDifferentialTests {
         let core = await pair.harness.differentialRead().model
         #expect((try? answer.get()) != nil && core.players[PlayerID("p1")] != nil && core.diffState.log.contains("join:p1"),
                 "the core completes: \(answer), players \(core.players.keys), log \(core.diffState.log)")
-        // A live keeper, which runs on the core (4d-5), answers as the test core. Its core has no
-        // test hooks, so the case can't wait for the cancel's wake to step; the join completes
-        // whether the wake steps before OnJoin's resolver ends or after.
-        // Drive path only, until F2 deletes it: on the join flow (#954 5c) CanJoin's and OnJoin's
-        // resolvers run as one merged run before the commit, so a cancel during OnJoin's resolver
-        // is a cancel before the commit and answers CancellationError; nothing waits after the
-        // commit point. KeeperJoinFlowTests' "A join cancelled while its resolvers run:
-        // CancellationError, nobody inserted, no row left" covers the flow's side.
-        guard KeeperJoinPath.current == .drive else { return }
-        let live = await LiveCoreKeeper.make(CoreDiffShape(tick: false, joinResolvers: true, leaveResolver: false), "mf2-div-e")
-        let liveCanJoinGate = WatermarkGate(), liveOnJoinGate = WatermarkGate()
-        defer { liveCanJoinGate.release(); liveOnJoinGate.release() }
-        CoreDiffJoinGates.arm(live.landID, liveCanJoinGate)
-        let liveJoin = live.joinTask("p1", "c1")
-        guard await liveCanJoinGate.waitUntilEntered("the live keeper's CanJoin resolver") else { return }
-        CoreDiffJoinGates.arm(live.landID, liveOnJoinGate)
-        liveCanJoinGate.release()
-        guard await liveOnJoinGate.waitUntilEntered("the live keeper's OnJoin resolver") else { return }
-        liveJoin.cancel()
-        liveOnJoinGate.release()
-        guard let liveAnswer = await resultWithinHangBound(liveJoin) else { Issue.record("the live keeper's join never ended"); return }
-        let liveModel = await live.read().model
-        #expect((try? liveAnswer.get()) != nil && liveModel.players[PlayerID("p1")] != nil && liveModel.diffState.log.contains("join:p1"),
-                "the live keeper on the core completes: \(liveAnswer), players \(liveModel.players.keys), log \(liveModel.diffState.log)")
     }
 
     @Test("The join's cancel contract, before the insert: a cancel wins over a CanJoin resolver's error. A join cancelled while its CanJoin resolver runs, whose resolver then throws, answers CancellationError (Codex on #1004, C2)")
@@ -1864,7 +1832,7 @@ struct KeeperCoreDifferentialTests {
         guard let answer = await resultWithinHangBound(joined) else { Issue.record("the cancelled join never ended"); return }
         #expect(isCancellation(answer), "a cancelled join whose CanJoin resolver threw: \(answer)")
         let after = await pair.harness.differentialRead().model
-        #expect(after.players.isEmpty && after.latestJoinArrivals.isEmpty, "players \(after.players.keys), tokens \(after.latestJoinArrivals)")
+        #expect(after.players.isEmpty && after.joinAttempts.isEmpty, "players \(after.players.keys), attempts \(after.joinAttempts.keys)")
     }
 
     @Test("The join's cancel contract, before the insert: a cancel wins over the kick's error. A join cancelled while its kick's OnLeave resolver runs, whose resolver then throws, answers CancellationError (Codex on #1004, C2)")
@@ -1885,7 +1853,7 @@ struct KeeperCoreDifferentialTests {
         guard let answer = await resultWithinHangBound(joined) else { Issue.record("the cancelled join never ended"); return }
         #expect(isCancellation(answer), "a cancelled join whose kick's OnLeave resolver threw: \(answer)")
         let after = await pair.harness.differentialRead().model
-        #expect(after.players[PlayerID("p1")] == nil && after.latestJoinArrivals.isEmpty, "players \(after.players.keys), tokens \(after.latestJoinArrivals)")
+        #expect(after.players[PlayerID("p1")] == nil && after.joinAttempts.isEmpty, "players \(after.players.keys), attempts \(after.joinAttempts.keys)")
     }
 
     @Test("The join's cancel contract, the barrier's release: a facade rejoin whose caller is cancelled inside the step that ends the player's leave is released with only its flag set (the core ignores the caller's cancel, and the wake hasn't stepped), so the release voids it (Codex on #1004: the release's flag read, m6d)")
@@ -1914,7 +1882,7 @@ struct KeeperCoreDifferentialTests {
         // The release, not the wake, voided it: the wake steps after and finds nothing parked.
         guard await pair.harness.waitForInputs(named: "joinCallerCancelled", count: wakes + 1) else { return }
         let after = await pair.harness.differentialRead().model
-        #expect(after.players.isEmpty && after.latestJoinArrivals.isEmpty, "players \(after.players.keys), tokens \(after.latestJoinArrivals)")
+        #expect(after.players.isEmpty && after.joinAttempts.isEmpty, "players \(after.players.keys), attempts \(after.joinAttempts.keys)")
         #expect(after.diffState.log.filter { $0 == "join:p1" }.count == 1, "the voided rejoin applied an OnJoin: \(after.diffState.log)")
     }
 
@@ -1928,7 +1896,7 @@ struct KeeperCoreDifferentialTests {
         guard let answer = await resultWithinHangBound(joined) else { Issue.record("the cancelled join never ended"); return }
         #expect(isCancellation(answer), "the join cancelled before it stepped: \(answer)")
         let after = await pair.harness.differentialRead().model
-        #expect(after.players.isEmpty && after.latestJoinArrivals.isEmpty, "players \(after.players.keys), tokens \(after.latestJoinArrivals)")
+        #expect(after.players.isEmpty && after.joinAttempts.isEmpty, "players \(after.players.keys), attempts \(after.joinAttempts.keys)")
         #expect(CoreDiffCanJoinCalls.count(pair.landID) == 0, "CanJoin ran for a join cancelled before its step")
         // Voided at the `.join` step, before J1: no CanJoin resolver started. Without that check
         // the resolver's completion step would void it with the same answer (Review r9, m6b).
@@ -1993,7 +1961,7 @@ struct KeeperCoreDifferentialTests {
         guard let answer = await resultWithinHangBound(joined) else { Issue.record("the cancelled rejoin never ended"); return }
         guard case let .failure(error) = answer, error is CancellationError else { Issue.record("the cancelled rejoin: \(answer)"); return }
         let after = await pair.harness.differentialRead().model
-        #expect(after.latestJoinArrivals.isEmpty, "the rejoin's token outlived its join: \(after.latestJoinArrivals)")
+        #expect(after.joinAttempts.isEmpty, "the rejoin's attempt outlived its join: \(after.joinAttempts.keys)")
         #expect(after.rejoinReservations[PlayerID("p1")]?.isEmpty ?? true, "the rejoin's reservation outlived its join: \(after.rejoinReservations)")
 
         gate.release()
@@ -2061,7 +2029,7 @@ struct KeeperCoreDifferentialTests {
         let barrier = await pair.harness.barrierTables()
         #expect(barrier.waiters == 0 && barrier.cancelled == 0, "barrier \(barrier)", sourceLocation: sourceLocation)
         let model = await pair.harness.differentialRead().model
-        #expect(model.latestJoinArrivals.isEmpty, "the rejoin's token outlived its join: \(model.latestJoinArrivals)", sourceLocation: sourceLocation)
+        #expect(model.joinAttempts.isEmpty, "the rejoin's attempt outlived its join: \(model.joinAttempts.keys)", sourceLocation: sourceLocation)
         #expect(model.rejoinReservations.values.allSatisfy { $0.isEmpty }, "the rejoin's reservation outlived its join: \(model.rejoinReservations)", sourceLocation: sourceLocation)
     }
 
@@ -2116,7 +2084,7 @@ struct KeeperCoreDifferentialTests {
         guard let answer = await resultWithinHangBound(joined) else { Issue.record("the parked rejoin never ended"); return }
         guard case let .failure(error) = answer, "\(error)" == "\(JoinError.landShuttingDown)" else { Issue.record("the parked rejoin: \(answer)"); return }
         let after = await pair.harness.differentialRead().model
-        #expect(after.latestJoinArrivals.isEmpty, "the rejoin's token outlived its join: \(after.latestJoinArrivals)")
+        #expect(after.joinAttempts.isEmpty, "the rejoin's attempt outlived its join: \(after.joinAttempts.keys)")
         #expect(after.rejoinReservations[PlayerID("p1")]?.isEmpty ?? true, "the rejoin's reservation outlived its join: \(after.rejoinReservations)")
         // The leave's resolver still runs. Its caller isn't answered on this core: the test ended
         // it with no drain, and the leave's input turn can't run on an ended core. Through a
@@ -2147,7 +2115,7 @@ struct KeeperCoreDifferentialTests {
         let barrier = await pair.harness.barrierTables()
         #expect(barrier.waiters == 0, "a wait was registered: \(barrier)")
         let model = await pair.harness.differentialRead().model
-        #expect(model.latestJoinArrivals.isEmpty && model.rejoinReservations.values.allSatisfy { $0.isEmpty }, "the join's token or reservation outlived it")
+        #expect(model.joinAttempts.isEmpty && model.rejoinReservations.values.allSatisfy { $0.isEmpty }, "the join's attempt or reservation outlived it")
         // The leave's caller isn't answered on this undrained, ended core (as b6's).
         _ = left
     }
@@ -2174,7 +2142,7 @@ struct KeeperCoreDifferentialTests {
         let barrier = await pair.harness.barrierTables()
         #expect(barrier.waiters == 0 && barrier.cancelled == 0, "barrier \(barrier)")
         let model = await pair.harness.differentialRead().model
-        #expect(model.latestJoinArrivals.isEmpty, "the rejoin's token outlived its join: \(model.latestJoinArrivals)")
+        #expect(model.joinAttempts.isEmpty, "the rejoin's attempt outlived its join: \(model.joinAttempts.keys)")
         #expect(model.rejoinReservations.values.allSatisfy { $0.isEmpty }, "the rejoin's reservation outlived its join: \(model.rejoinReservations)")
         #expect(model.leavesInFlight[PlayerID("p1")] != nil, "the leave is still in flight, so the join reached the barrier")
         leaveGate.release()

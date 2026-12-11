@@ -427,70 +427,6 @@ struct ResolverDeadlineTests {
         #expect(await keeper.playerCount() == 1)
     }
 
-    /// The core's join contract (plan §15, divergence (e), flipped at 4d-5): after the insert the
-    /// join runs to completion, and a caller's cancel doesn't reach OnJoin's resolvers. A
-    /// resolver that only ends when cancelled therefore runs to its deadline, which rolls the
-    /// entry back, as any resolver timeout does.
-    /// Drive path only, until F2 deletes it: on the join flow (#954 5c) CanJoin's and OnJoin's
-    /// resolvers run as one merged run before the commit, so no entry exists while OnJoin's
-    /// resolver runs; the flow's side is in KeeperJoinFlowTests and JoinReplacedDuringResolveFlowTests.
-    @Test("Cancelling the caller after the insert doesn't cancel its OnJoin resolver: the resolver's deadline ends it, and the entry rolls back",
-          .enabled(if: KeeperJoinPath.current == .drive, "drive path only until F2: OnJoin's resolver runs after the insert only there (#954 5c)"))
-    func callerCancellation() async throws {
-        let keeper = makeKeeper()
-        let metrics = ResolverDeadlineMetrics()
-        let key = DeliveryGates.freshKey()
-        let gate = DeliveryGates.gate(key)
-        defer { gate.release() }
-        let joining = Task {
-            // Short enough to wait out; the gate, not this deadline, orders the cancel first.
-            try await withDeadline(.seconds(2), metrics: metrics) { try await join(keeper, "gatesleep-\(key)") }
-        }
-        // Inserted, and its OnJoin resolver held at the gate (Review r1 on #1074): the cancel
-        // lands before the resolver's sleep, which a cancel that reached it would end at once.
-        guard await gate.waitUntilEntered() else { return }
-        #expect(await keeper.playerCount() == 1, "the join inserted before its resolver")
-        joining.cancel()
-        #expect(metrics.snapshot.timeouts == 0, "the deadline fired before the cancel: the case proves nothing")
-        gate.release()
-        _ = try await withinDeadline("the join returns at its resolver's deadline") { () async -> Void in
-            _ = await joining.result
-        }
-        await #expect(throws: ResolverExecutionError.self) { try await joining.value }
-        #expect(await keeper.playerCount() == 0, "the timeout rolled the entry back")
-        #expect(metrics.snapshot.timeouts == 1, "the deadline ended the resolver, not the cancel")
-        try await expectAbandoned(keeper, .onJoin, 0)
-        #expect(metrics.snapshot.abandoned == 0)
-    }
-
-    /// The same contract with a resolver held at its gate: the cancel neither ends the join nor
-    /// abandons the resolver; the join completes once the resolver does.
-    /// Drive path only, until F2 deletes it: on the join flow (#954 5c) CanJoin's and OnJoin's
-    /// resolvers run as one merged run before the commit, so no entry exists while OnJoin's
-    /// resolver runs; the flow's side is in KeeperJoinFlowTests and JoinReplacedDuringResolveFlowTests.
-    @Test("Cancelling the caller of a held OnJoin resolver after the insert: the join completes when the resolver does, nothing abandoned or timed out",
-          .enabled(if: KeeperJoinPath.current == .drive, "drive path only until F2: OnJoin's resolver runs after the insert only there (#954 5c)"))
-    func callerCancellationWithStuckResolver() async throws {
-        let keeper = makeKeeper()
-        let metrics = ResolverDeadlineMetrics()
-        let key = DeliveryGates.freshKey()
-        let gate = DeliveryGates.gate(key)
-        defer { gate.release() }
-        let joining = Task {
-            try await withDeadline(generous, metrics: metrics) { try await join(keeper, "stuck-\(key)") }
-        }
-        guard await gate.waitUntilEntered() else { return }
-        joining.cancel()
-        gate.release()
-        // Well before the 30 s deadline.
-        _ = try await withinDeadline("the cancelled join returns", deadline: .seconds(10)) { () async -> Void in
-            _ = await joining.result
-        }
-        try await joining.value
-        #expect(await keeper.playerCount() == 1, "the join completed after the insert")
-        #expect(metrics.snapshot == .init(timeouts: 0, abandoned: 0, onLeaveDropped: 0))
-    }
-
     @Test("A caller cancelled before its resolvers start: the call throws CancellationError, it doesn't hang")
     func callerCancelledBeforeTheRace() async throws {
         let keeper = makeKeeper()
@@ -613,41 +549,6 @@ struct ResolverDeadlineTests {
         await keeper.waitUntilDrained()
     }
 
-
-    /// Join A is held in its OnJoin resolver, after its insert, while join B replaces its entry;
-    /// then A's resolver fails. The hold forces the order: a caller's cancel doesn't reach A's
-    /// resolver on the core (plan section 15, divergence (e)), and a short deadline would race B.
-    /// Drive path only, until F2 deletes it: on the join flow (#954 5c) CanJoin's and OnJoin's
-    /// resolvers run as one merged run before the commit, so no entry exists while OnJoin's
-    /// resolver runs; the flow's side is in KeeperJoinFlowTests and JoinReplacedDuringResolveFlowTests.
-    @Test("A join that fails after a newer join of the player replaced its entry leaves the newer player alone",
-          .enabled(if: KeeperJoinPath.current == .drive, "drive path only until F2: OnJoin's resolver runs after the insert only there (#954 5c)"))
-    func failureAfterReplacement() async throws {
-        let keeper = makeKeeper()
-        let metrics = ResolverDeadlineMetrics()
-        let player = PlayerID("p-7")
-        let key = DeliveryGates.freshKey()
-        let gate = DeliveryGates.gate(key)
-        defer { gate.release() }
-        let joinA = Task {
-            try await withDeadline(generous, metrics: metrics) {
-                try await keeper.join(playerID: player, clientID: ClientID("gatefail-\(key)"), sessionID: SessionID("s-7a"))
-            }
-        }
-        guard await gate.waitUntilEntered("join A is in its resolver") else { return }
-        // Join B kicks A's entry and inserts its own.
-        try await withDeadline(generous, metrics: metrics) {
-            try await keeper.join(playerID: player, clientID: ClientID("c-7b"), sessionID: SessionID("s-7b"))
-        }
-        gate.release()
-        _ = try await withinDeadline("join A fails once released") { () async -> Void in
-            _ = await joinA.result
-        }
-        await #expect(throws: ResolverExecutionError.self) { try await joinA.value }
-        #expect(await keeper.playerCount() == 1, "B's entry is not A's to remove")
-        #expect(await keeper.currentState().log.last == "join:p-7")
-        #expect(metrics.snapshot.timeouts == 0, "A failed on its own, not at a deadline")
-    }
 
     @Test("An OnInitialize resolver stuck past the init deadline: the waiting join gets landShuttingDown, later calls fail, the land is torn down without its destroy handlers")
     func stuckInitialization() async throws {

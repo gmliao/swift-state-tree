@@ -127,7 +127,11 @@ struct PortlessInitializeRecordTests {
         #expect(result.initialize == .passed)
     }
 
-    @Test("The scenario recorded now decodes as the record made before L2d-2", arguments: [false, true])
+    // Tickless only. On a tick land the join commits at a tick of its own (#954 5c), which
+    // shifts every later frame by design, so the tick scenario recorded now can't equal its
+    // base. The base stays as it is: the fixtures are never regenerated (their README), and
+    // `baseRecordReplays` keeps replaying it; `newRecordReplays` covers the record made now.
+    @Test("The scenario recorded now decodes as the record made before L2d-2, on a tickless land", arguments: [false])
     func decodedAsBase(tick: Bool) async throws {
         let base = try PortlessInitializeScenario.decodedFrames(
             atPath: ReplayCompatibilityRecordTests.path(PortlessInitializeScenario.name(tick: tick))
@@ -135,13 +139,7 @@ struct PortlessInitializeRecordTests {
         let path = FileManager.default.temporaryDirectory
             .appendingPathComponent("portless-initialize-now-\(UUID().uuidString).sstr").path
         defer { try? FileManager.default.removeItem(atPath: path) }
-        // The base was recorded where a join takes no tick. On the join flow a tick land's join
-        // commits at a tick of its own (#954 5c), which shifts every later frame, so the format
-        // check records on the path the base was made on; `newRecordReplays` covers the flow's
-        // own record, and `baseRecordReplays` the base.
-        try await KeeperJoinPath.$forNewKeepers.withValue(.drive) {
-            try await PortlessInitializeScenario.record(tick: tick, to: path)
-        }
+        try await PortlessInitializeScenario.record(tick: tick, to: path)
         let now = try PortlessInitializeScenario.decodedFrames(atPath: path)
         #expect(now.count == base.count)
         for (index, pair) in zip(now, base).enumerated() {

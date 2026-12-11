@@ -372,7 +372,7 @@ struct MonitorTicketTests {
         let join = Task {
             try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
         }
-        if keeper.testPort.joinWaitsForTick {
+        if keeper.testPort.isTickLand {
             #expect(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: .seconds(10)), "the join never waited for its tick")
         } else {
             try await join.value
