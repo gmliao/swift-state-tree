@@ -1,0 +1,7 @@
+# commit 58cbe1c3c523dc6fe38a88b5b08da061e26e2e27 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# appended to Tests/SwiftStateTurnsTests/ConceptsTests.swift (with import Foundation)
+◇ Suite "F5 P2: a cross-thread post seen by a mid-step take" started.
+◇ Test "a post from another thread during a step is taken by that step" started.
+✔ Test "a post from another thread during a step is taken by that step" passed after 0.001 seconds.
+✔ Suite "F5 P2: a cross-thread post seen by a mid-step take" passed after 0.001 seconds.
+✔ Test run with 3 tests in 2 suites passed after 0.003 seconds.
