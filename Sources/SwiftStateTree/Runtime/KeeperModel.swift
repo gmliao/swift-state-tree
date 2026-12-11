@@ -505,9 +505,6 @@ struct KeeperPlayerEntry: Sendable {
     /// draining removes only its own entry, and an action is delivered only to the entry it was
     /// sent to (`LandKeeper.deliverResolvedAction`).
     var generation: Epoch = Epoch(rawValue: 0)
-    /// The router attempt this entry joined with, on the join flow (main's `memberJoinAttempts`,
-    /// G1); nil for a direct join. Runtime only: no record, snapshot or schema.
-    var routerAttempt: UInt64? = nil
     // PlayerSession info (from join request)
     var deviceID: String?
     var isGuest: Bool

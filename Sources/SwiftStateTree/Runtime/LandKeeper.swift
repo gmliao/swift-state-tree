@@ -1550,7 +1550,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// keeper, nothing is admitted here (`admitted == false`).
     /// `joinReportingAdmission` as a handle (#1097, I1). Synchronous: the join's task exists
     /// when this returns, so its caller can record the handle before any await. The task
-    /// fires the intake signal when the join publishes its arrival token, and on every return
+    /// fires the intake signal when the join flow begins (the `.join` step), and on every return
     /// and throw, so `waitForIntake()` can't outlast the join.
     package nonisolated func makeJoin(
         session: PlayerSession,
@@ -1558,14 +1558,13 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         sessionID: SessionID,
         services: LandServices,
         admitThroughTransport: Bool,
-        routerAttempt: UInt64? = nil,
         attemptEnded: (@Sendable () -> Bool)? = nil,
         inserted: (@Sendable () -> Void)? = nil
     ) -> KeeperJoinHandle {
         let intake = KeeperJoinIntake()
         let task = Task {
             defer { intake.fire() }
-            return try await self.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, routerAttempt: routerAttempt, attemptEnded: attemptEnded, inserted: inserted)
+            return try await self.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded, inserted: inserted)
         }
         return KeeperJoinHandle(task: task, intake: intake)
     }
@@ -1587,12 +1586,11 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         services: LandServices,
         admitThroughTransport: Bool,
         intake: KeeperJoinIntake?,
-        routerAttempt: UInt64? = nil,
         attemptEnded: (@Sendable () -> Bool)?,
         inserted: (@Sendable () -> Void)?
     ) async throws -> KeeperJoinOutcome {
         // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, routerAttempt: routerAttempt, attemptEnded: attemptEnded, inserted: inserted) }
+        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded, inserted: inserted) }
         // A re-evaluation keeper takes no join (#828): its replay applies the recorded joins on
         // its own path, and only the replay runner builds one.
         throw KeeperJoinRefusal.reevaluationKeeper

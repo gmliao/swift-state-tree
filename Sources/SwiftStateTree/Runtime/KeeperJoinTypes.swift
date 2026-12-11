@@ -21,13 +21,13 @@ struct KeeperJoinCall: Sendable {
     let services: LandServices
     let admitThroughTransport: Bool
     /// The core's join: its caller's cancel, set once by the facade's `onCancel` (MF2 on #1004).
-    /// Every step before the insert reads it and voids the join; after the insert the join runs
-    /// to completion. Nil on the keeper's path, which reads `Task.isCancelled` (it diverges at
-    /// the kick and after the insert until 4d-5, plan §15).
+    /// The join flow reads it at each seam before the commit (the caller's flag) and voids the
+    /// join; after the commit the join runs to completion. Nil for a call that can't be
+    /// cancelled.
     var callerCancellation: KeeperCallerCancellation? = nil
-    /// Fired in the step that publishes the attempt's arrival token (`joinDecide`), the join's
-    /// place in the keeper's order (#1097, I1). A join that ends before that step never fires
-    /// it; `KeeperJoinHandle` fires it when the join ends.
+    /// Fired in the step that begins the join flow (the `.join` step), the join's place in the
+    /// keeper's order (#1097, I1). A join that ends before that step never fires it;
+    /// `KeeperJoinHandle` fires it when the join ends.
     var intake: KeeperJoinIntake? = nil
 
     /// The attempt ended outside the keeper (#1097, I1): its connection dropped, or its budget
@@ -37,10 +37,6 @@ struct KeeperJoinCall: Sendable {
     /// Called once, in the segment of the insert: the caller's mark that the join passed its
     /// commit point. A reference beside the call, as the intake signal is.
     var inserted: (@Sendable () -> Void)? = nil
-    /// The router's attempt number (`LandRouter`'s, assigned before the land lookup): the
-    /// request order the join flow's stale check reads (#234, plan rev 0.5.19 G1). Nil for a
-    /// direct join.
-    var routerAttempt: UInt64? = nil
 
     /// The caller cancelled, or the attempt ended elsewhere (the core's join only).
     var callerCancelled: Bool { callerCancellation?.isSet == true || attemptEnded?() == true }
