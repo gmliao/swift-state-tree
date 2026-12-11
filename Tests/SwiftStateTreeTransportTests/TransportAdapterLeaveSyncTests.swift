@@ -4,6 +4,7 @@ import Testing
 import Foundation
 @testable import SwiftStateTree
 @testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
 
 /// Test state with broadcast fields
 @StateNodeBuilder
@@ -52,19 +53,10 @@ func testPlayerLeaveTriggersSync() async throws {
         }
     }
     
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<LeaveSyncTestState>(
-        definition: definition,
-        initialState: LeaveSyncTestState()
-    )
-    
-    let transportAdapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "leave-sync-test"
-    )
-    
-    await transport.setDelegate(transportAdapter)
+    // The harness's adapter-attached form (#1319): its joins are the router's in-turn join
+    // (#1333), and its state reads are at a settled point.
+    let harness = try await AdapterTestHarness(definition, initialState: LeaveSyncTestState(), landID: "leave-sync-test")
+    let transportAdapter = harness.adapter
     
     // Connect and join two players
     let aliceSession = SessionID("alice-session")
@@ -74,44 +66,30 @@ func testPlayerLeaveTriggersSync() async throws {
     await transportAdapter.onConnect(sessionID: bobSession, clientID: ClientID("bob-client"))
     
     // Simulate routers handling joins
-    try await simulateRouterJoin(
-        adapter: transportAdapter,
-        keeper: keeper,
-        sessionID: aliceSession,
-        clientID: ClientID("alice-client"),
-        playerID: PlayerID(aliceSession.rawValue)
-    )
+    let aliceJoined = try #require(try await harness.join(aliceSession.rawValue, session: aliceSession.rawValue, client: "alice-client", connect: false))
+    #expect(aliceJoined.completedInTurn, "alice's join took the not-in-turn path (#1333)")
     
-    try await simulateRouterJoin(
-        adapter: transportAdapter,
-        keeper: keeper,
-        sessionID: bobSession,
-        clientID: ClientID("bob-client"),
-        playerID: PlayerID(bobSession.rawValue)
-    )
-    
-    // Wait a bit for join to complete
-    try await Task.sleep(for: .milliseconds(100))
+    let bobJoined = try #require(try await harness.join(bobSession.rawValue, session: bobSession.rawValue, client: "bob-client", connect: false))
+    #expect(bobJoined.completedInTurn, "bob's join took the not-in-turn path (#1333)")
     
     // Verify both players are in state
     // Note: playerID is generated from sessionID if not provided
     let alicePlayerID = PlayerID(aliceSession.rawValue)
     let bobPlayerID = PlayerID(bobSession.rawValue)
-    let stateAfterJoin = await keeper.currentState()
+    let stateAfterJoin = try await harness.land.state
     #expect(stateAfterJoin.players[alicePlayerID] == "Guest", "Alice should be in state")
     #expect(stateAfterJoin.players[bobPlayerID] == "Guest", "Bob should be in state")
     
     // Alice disconnects (triggers leave)
     await transportAdapter.onDisconnect(sessionID: aliceSession, clientID: ClientID("alice-client"))
     
-    // Wait a bit for sync to complete
-    try await Task.sleep(for: .milliseconds(100))
-    
     // Verify Alice was removed from state
-    let stateAfterLeave = await keeper.currentState()
+    let stateAfterLeave = try await harness.land.state
     #expect(stateAfterLeave.players[alicePlayerID] == nil, "Alice should be removed from state")
     #expect(stateAfterLeave.players[bobPlayerID] == "Guest", "Bob should still be in state")
     
+    try await harness.land.finish()
+
     // Verify state is dirty (was modified by OnLeave)
     // This confirms that syncBroadcastOnly was called
     // Note: We can't easily capture the actual sent messages without mocking transport,
@@ -136,19 +114,10 @@ func testMultiplePlayersLeave() async throws {
         }
     }
     
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<LeaveSyncTestState>(
-        definition: definition,
-        initialState: LeaveSyncTestState()
-    )
-    
-    let transportAdapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "leave-sync-test"
-    )
-    
-    await transport.setDelegate(transportAdapter)
+    // The harness's adapter-attached form (#1319): its joins are the router's in-turn join
+    // (#1333), and its state reads are at a settled point.
+    let harness = try await AdapterTestHarness(definition, initialState: LeaveSyncTestState(), landID: "leave-sync-test")
+    let transportAdapter = harness.adapter
     
     // Connect and join three players
     let aliceSession = SessionID("alice-session")
@@ -160,31 +129,14 @@ func testMultiplePlayersLeave() async throws {
     await transportAdapter.onConnect(sessionID: charlieSession, clientID: ClientID("charlie-client"))
     
     // Simulate routers handling joins
-    try await simulateRouterJoin(
-        adapter: transportAdapter,
-        keeper: keeper,
-        sessionID: aliceSession,
-        clientID: ClientID("alice-client"),
-        playerID: PlayerID(aliceSession.rawValue)
-    )
+    let aliceJoined = try #require(try await harness.join(aliceSession.rawValue, session: aliceSession.rawValue, client: "alice-client", connect: false))
+    #expect(aliceJoined.completedInTurn, "alice's join took the not-in-turn path (#1333)")
     
-    try await simulateRouterJoin(
-        adapter: transportAdapter,
-        keeper: keeper,
-        sessionID: bobSession,
-        clientID: ClientID("bob-client"),
-        playerID: PlayerID(bobSession.rawValue)
-    )
+    let bobJoined = try #require(try await harness.join(bobSession.rawValue, session: bobSession.rawValue, client: "bob-client", connect: false))
+    #expect(bobJoined.completedInTurn, "bob's join took the not-in-turn path (#1333)")
     
-    try await simulateRouterJoin(
-        adapter: transportAdapter,
-        keeper: keeper,
-        sessionID: charlieSession,
-        clientID: ClientID("charlie-client"),
-        playerID: PlayerID(charlieSession.rawValue)
-    )
-    
-    try await Task.sleep(for: .milliseconds(100))
+    let charlieJoined = try #require(try await harness.join(charlieSession.rawValue, session: charlieSession.rawValue, client: "charlie-client", connect: false))
+    #expect(charlieJoined.completedInTurn, "charlie's join took the not-in-turn path (#1333)")
     
     // Note: playerID is generated from sessionID if not provided
     let alicePlayerID = PlayerID(aliceSession.rawValue)
@@ -193,29 +145,28 @@ func testMultiplePlayersLeave() async throws {
     
     // Alice leaves
     await transportAdapter.onDisconnect(sessionID: aliceSession, clientID: ClientID("alice-client"))
-    try await Task.sleep(for: .milliseconds(100))
     
     // Verify Alice was removed from state
-    let stateAfterAliceLeave = await keeper.currentState()
+    let stateAfterAliceLeave = try await harness.land.state
     #expect(stateAfterAliceLeave.players[alicePlayerID] == nil)
     #expect(stateAfterAliceLeave.players[bobPlayerID] == "Guest")
     #expect(stateAfterAliceLeave.players[charliePlayerID] == "Guest")
     
     // Bob leaves
     await transportAdapter.onDisconnect(sessionID: bobSession, clientID: ClientID("bob-client"))
-    try await Task.sleep(for: .milliseconds(100))
     
     // Verify Bob was removed from state
-    let stateAfterBobLeave = await keeper.currentState()
+    let stateAfterBobLeave = try await harness.land.state
     #expect(stateAfterBobLeave.players[alicePlayerID] == nil)
     #expect(stateAfterBobLeave.players[bobPlayerID] == nil)
     #expect(stateAfterBobLeave.players[charliePlayerID] == "Guest")
     
     // Verify final state
-    let finalState = await keeper.currentState()
+    let finalState = try await harness.land.state
     #expect(finalState.players[alicePlayerID] == nil)
     #expect(finalState.players[bobPlayerID] == nil)
     #expect(finalState.players[charliePlayerID] == "Guest")
+    try await harness.land.finish()
 }
 
 

@@ -4,6 +4,7 @@ import Foundation
 import Testing
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
 
 @StateNodeBuilder
 private struct StrategyTestState: StateNodeProtocol {
@@ -58,20 +59,18 @@ func testFullSnapshotSendsEverySync(useSnapshotForSync: Bool) async throws {
         }
     }
     let transport = SessionRecordingTransport()
-    let keeper = LandKeeper<StrategyTestState>(definition: definition, initialState: StrategyTestState())
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "strategy-test",
-        transportEnvConfig: makeEnvConfig(strategy: .fullSnapshot, useSnapshotForSync: useSnapshotForSync)
-    )
-    await transport.setDelegate(adapter)
+    // The harness's adapter-attached form (#1319): its join is the router's in-turn join (#1333).
+    let harness = try await AdapterTestHarness(
+        definition, initialState: StrategyTestState(), transport: transport, landID: "strategy-test",
+        transportEnvConfig: makeEnvConfig(strategy: .fullSnapshot, useSnapshotForSync: useSnapshotForSync))
+    let adapter = harness.adapter
 
     let session = SessionID("s1")
     let client = ClientID("c1")
     let player = PlayerID("p1")
     await adapter.onConnect(sessionID: session, clientID: client)
-    try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: player)
+    let joined = try #require(try await harness.join(player.rawValue, session: session.rawValue, client: client.rawValue, connect: false))
+    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
     try await Task.sleep(for: .milliseconds(100))
     await transport.clear()
 
@@ -96,6 +95,7 @@ func testFullSnapshotSendsEverySync(useSnapshotForSync: Bool) async throws {
         #expect(paths.contains("/scores"))
         #expect(patches.allSatisfy { if case .set = $0.operation { return true } else { return false } })
     }
+    try await harness.land.finish()
 }
 
 @Test("delta strategy (default) sends nothing when nothing changed", arguments: [true, false])
@@ -108,19 +108,17 @@ func testDeltaSendsNothingWhenUnchanged(useSnapshotForSync: Bool) async throws {
         }
     }
     let transport = SessionRecordingTransport()
-    let keeper = LandKeeper<StrategyTestState>(definition: definition, initialState: StrategyTestState())
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "strategy-test-delta",
-        transportEnvConfig: makeEnvConfig(strategy: .delta, useSnapshotForSync: useSnapshotForSync)
-    )
-    await transport.setDelegate(adapter)
+    // The harness's adapter-attached form (#1319): its join is the router's in-turn join (#1333).
+    let harness = try await AdapterTestHarness(
+        definition, initialState: StrategyTestState(), transport: transport, landID: "strategy-test-delta",
+        transportEnvConfig: makeEnvConfig(strategy: .delta, useSnapshotForSync: useSnapshotForSync))
+    let adapter = harness.adapter
 
     let session = SessionID("s1")
     let client = ClientID("c1")
     await adapter.onConnect(sessionID: session, clientID: client)
-    try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: PlayerID("p1"))
+    let joined = try #require(try await harness.join("p1", session: session.rawValue, client: client.rawValue, connect: false))
+    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
     try await Task.sleep(for: .milliseconds(100))
     // First regular sync after join may emit firstSync bookkeeping; drain it.
     await adapter.syncNow()
@@ -133,4 +131,5 @@ func testDeltaSendsNothingWhenUnchanged(useSnapshotForSync: Bool) async throws {
     try await Task.sleep(for: .milliseconds(100))
     let updates = decodeStateUpdates(await transport.messages(for: session))
     #expect(updates.isEmpty, "delta must not send when unchanged; got \(updates)")
+    try await harness.land.finish()
 }
