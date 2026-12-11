@@ -4609,6 +4609,9 @@ package actor TransportAdapter: TransportDelegate {
     /// Off until a test opts in, so a debug server keeps no key per join.
     private var capturesJoinCommits = false
 
+    /// Tests only: how many joiners each sync commit that flipped any flipped, in order.
+    private(set) var flipsPerCommitForTesting: [Int] = []
+
     /// Recorded in the commit's segment, so a test reads it at any later checkpoint.
     private func noteJoinCommitForTesting(_ sessionID: SessionID, flipped: Bool) {
         guard capturesJoinCommits else { return }
@@ -5600,6 +5603,7 @@ package actor TransportAdapter: TransportDelegate {
         // flip's held events follow its firstSync in this element.
         var frames = plan.frames.map { sessionFrame($0.data, kind: $0.kind, to: $0.sessionID) }
         var drainsToStart: [(sessionID: SessionID, ticket: SessionTicket)] = []
+        let flipsBefore = inTurnJoinFlips
         for flip in plan.flips where joiningSessions[flip.sessionID]?.ticket == flip.ticket {
             guard let joining = joiningSessions.removeValue(forKey: flip.sessionID) else { continue }
             noteSessionJoined(flip.sessionID, playerID: joining.playerID)
@@ -5627,6 +5631,9 @@ package actor TransportAdapter: TransportDelegate {
             joining.inTurn?.attemptEnd?.markFlipped()
             joinWaiters[flip.sessionID]?.resolve(.success(()))
         }
+        #if DEBUG
+        if inTurnJoinFlips > flipsBefore { flipsPerCommitForTesting.append(inTurnJoinFlips - flipsBefore) }
+        #endif
         pendingEventManager.removeConsumed(
             targeted: plan.consumedEvents.targeted,
             broadcast: plan.consumedEvents.broadcast
