@@ -144,7 +144,8 @@ struct HandlerServiceMarkerTests {
         defer { try? FileManager.default.removeItem(atPath: path) }
         #expect(live.priceAtJoin == 3)
         #expect(live.bothInValidate == 5)
-        #expect(live.ticks == 2)
+        // The join's tick (#954 5c), then the two the run steps.
+        #expect(live.ticks == 3)
         // CanJoin, OnJoin, the action and two ticks.
         #expect(stats.calls == 5)
     }
@@ -231,7 +232,8 @@ struct SinkRegisteredTypeTests {
         let liveSink = MarkerPureSub()
         let (path, live) = try await recordLive(stats: MarkerStats(), baseSink: liveSink)
         defer { try? FileManager.default.removeItem(atPath: path) }
-        #expect(liveSink.calls == 2, "live, both ticks call it")
+        // The join's tick (#954 5c), then the two the run steps.
+        #expect(liveSink.calls == 3, "live, every tick calls it")
 
         let replaySink = MarkerPureSub()
         let replay = LandKeeper<MarkerState>(

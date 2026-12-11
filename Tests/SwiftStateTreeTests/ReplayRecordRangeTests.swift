@@ -84,10 +84,9 @@ private func recordedRun(quiet: Bool = false) async throws -> [String: Any] {
         version: ReevaluationRecordVersion.current,
         schemaFingerprint: try ReevaluationSchemaFingerprint.compute(for: definition)
     ))
-    // Tick 0 has no input; tick 1 applies an action that emits, before its tick handler emits twice.
-    // A tick land's join completes at its next tick (#954 5c).
+    // Tick 0 applies the join (a tick land's join completes at its next tick, #954 5c); tick 1
+    // applies an action that emits, before its tick handler emits twice.
     try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
-    await keeper.stepTickOnce()
     _ = try await keeper.handleActionEnvelope(
         ActionEnvelope(typeIdentifier: String(describing: RangeTestAction.self), payload: AnyCodable(RangeTestAction())),
         playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")

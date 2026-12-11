@@ -544,7 +544,8 @@ struct DrainTurnTests {
 
         let log = await keeper.currentState().log
         #expect(log.last == "finalize")
-        #expect(log.filter { $0 == "tick" }.count == 3)
+        // The two joins' ticks (#954 5c), the setup tick, then A and B.
+        #expect(log.filter { $0 == "tick" }.count == 5)
         #expect(log.filter { $0 == "finalize" }.count == 1)
     }
 

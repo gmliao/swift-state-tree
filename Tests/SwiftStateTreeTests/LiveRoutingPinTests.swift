@@ -217,7 +217,8 @@ struct LiveRoutingPinTests {
         await keeper.stepTickOnce()
         #expect(probe.all.first == "turn-begin", "a tick turn")
         #expect(probe.all.contains("turn-end"))
-        #expect(await keeper.currentState().ticks == 1)
+        // The join's tick (#954 5c), then this one.
+        #expect(await keeper.currentState().ticks == 2)
         #expect(await keeper.emittedEventTicksForTesting() == [])
         let syncRequestTicks = await keeper.syncRequestTicksForTesting()
         #expect(syncRequestTicks == [], "every turn took its request, OnInitialize's too")

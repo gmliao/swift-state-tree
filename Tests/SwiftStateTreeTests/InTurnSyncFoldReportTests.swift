@@ -351,22 +351,26 @@ struct InTurnSyncFoldReportTests {
         return keeper
     }
 
-    /// The keeper initializes, and starts its loops, on the first join; the fold needs the tick
-    /// task. Waits for the initialization, then for the tick loop's first sleep, after which the
-    /// loop no longer writes the tick deadline the tests set (`FirstTickSleepSignal`).
+    /// The keeper initializes, and starts its loops, at `awaitInitialization`; the fold needs the
+    /// tick task. Waits for the initialization, then for the tick loop's first sleep, after which
+    /// the loop no longer writes the tick deadline the tests set (`FirstTickSleepSignal`). Then
+    /// the player joins: a tick land's join completes at its next tick (#954 5c), stepped here,
+    /// since the land's own tick is an hour away.
     private static func waitForLoops(
         _ keeper: LandKeeper<FoldReportState>,
         _ signal: FirstTickSleepSignal
     ) async throws {
-        try await keeper.join(
-            playerID: PlayerID("fold-player"),
-            clientID: ClientID("fold-client"),
-            sessionID: SessionID("fold-session")
-        )
         await keeper.awaitInitialization()
         try #require(await keeper.appliedTickPhaseOffset != nil, "the keeper's tick loop did not start")
         try #require(await keeper.appliedSyncPhaseOffset != nil, "the keeper's sync loop did not start")
         try #require(await withinHangBound { await signal.waitUntilReached() }, "the tick loop never reached its first sleep")
+        try await joinSteppingTicksOnTickLand(keeper) {
+            try await keeper.join(
+                playerID: PlayerID("fold-player"),
+                clientID: ClientID("fold-client"),
+                sessionID: SessionID("fold-session")
+            )
+        }
     }
 
     /// The folded sync, on the core: one `.syncDue` 1 ms before a tick deadline, so the keeper's

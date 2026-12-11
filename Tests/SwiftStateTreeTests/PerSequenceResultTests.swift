@@ -360,7 +360,8 @@ struct PerSequenceResultTests {
 
         let state = await keeper.currentState()
         #expect(state.total == 6)
-        #expect(state.log == ["join:p1", "tick", "plain:2", "plain:4", "tick", "tick"])
+        // The join's tick (#954 5c) logs first, then the setup tick's.
+        #expect(state.log == ["join:p1", "tick", "tick", "plain:2", "plain:4", "tick", "tick"])
     }
 
     @Test("Legacy and in-turn give the same outcomes and state for the same tickless inputs")
