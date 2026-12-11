@@ -244,8 +244,9 @@ func tickLandReplayKeepsExactServerEvents() async throws {
         initialState: RecordLogNumberState(),
         recordFilePath: path
     )
-    #expect(result.maxTickId == 2)
-    #expect(result.recordedStateHashes.count == 3)
+    // The join's tick (#954 5c), then the run's.
+    #expect(result.maxTickId == 3)
+    #expect(result.recordedStateHashes.count == 4)
     #expect(result.tickHashes.filter { result.recordedStateHashes[$0.key] != nil } == result.recordedStateHashes)
     #expect(result.serverEventVerification == .passed)
 }

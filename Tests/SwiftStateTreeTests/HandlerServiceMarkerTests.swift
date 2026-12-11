@@ -135,6 +135,14 @@ private func recordLive(
     return (path, await keeper.currentState())
 }
 
+/// Steps a replaying keeper through every tick its record holds, ticks 0 through the record's
+/// last.
+private func stepRecordedTicks(_ replay: LandKeeper<MarkerState>, _ source: any ReevaluationSource) async throws {
+    let last = try await source.getMaxTickId()
+    guard last >= 0 else { return }
+    for _ in 0...last { await replay.stepTickOnce() }
+}
+
 @Suite("A handler's services are pure services and sinks; replay drops the sinks (#855)")
 struct HandlerServiceMarkerTests {
     @Test("Live, handlers reach the pure service and the sink; validate reads the both-markers service")
@@ -146,8 +154,8 @@ struct HandlerServiceMarkerTests {
         #expect(live.bothInValidate == 5)
         // The join's tick (#954 5c), then the two the run steps.
         #expect(live.ticks == 3)
-        // CanJoin, OnJoin, the action and two ticks.
-        #expect(stats.calls == 5)
+        // CanJoin, OnJoin, the action, the join's tick (#954 5c) and two ticks.
+        #expect(stats.calls == 6)
     }
 
     @Test("Replayed, the sink is never called, and the pure and both-markers reads match the live run")
@@ -157,12 +165,13 @@ struct HandlerServiceMarkerTests {
         defer { try? FileManager.default.removeItem(atPath: path) }
 
         let replayStats = MarkerStats()
+        let source = try ReevaluationRecordFile.openSource(filePath: path)
         let replay = LandKeeper<MarkerState>(
             reevaluating: markerLand(), initialState: MarkerState(),
-            source: try ReevaluationRecordFile.openSource(filePath: path),
+            source: source,
             services: markerServices(replayStats))
-        await replay.stepTickOnce()
-        await replay.stepTickOnce()
+        // As many ticks as the record holds (the join's tick included, #954 5c).
+        try await stepRecordedTicks(replay, source)
         let replayed = await replay.currentState()
 
         #expect(replayed.priceAtJoin == live.priceAtJoin)
@@ -236,12 +245,13 @@ struct SinkRegisteredTypeTests {
         #expect(liveSink.calls == 3, "live, every tick calls it")
 
         let replaySink = MarkerPureSub()
+        let source = try ReevaluationRecordFile.openSource(filePath: path)
         let replay = LandKeeper<MarkerState>(
             reevaluating: markerLand(), initialState: MarkerState(),
-            source: try ReevaluationRecordFile.openSource(filePath: path),
+            source: source,
             services: markerServices(MarkerStats(), baseSink: replaySink))
-        await replay.stepTickOnce()
-        await replay.stepTickOnce()
+        // As many ticks as the record holds (the join's tick included, #954 5c).
+        try await stepRecordedTicks(replay, source)
 
         #expect(await replay.currentState().ticks == live.ticks)
         #expect(replaySink.calls == 0, "a replaying keeper drops a service whose registered type is a sink")

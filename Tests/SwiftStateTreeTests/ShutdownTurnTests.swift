@@ -375,7 +375,8 @@ struct ShutdownTurnTests {
         try await join(keeper, .tick, [(p1, c1, s1)])
         await keeper.forceShutdown()
         do {
-            try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
+            // Not through the stepper: the land ends, it doesn't settle, and the join is refused.
+            try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
             Issue.record("Expected landShuttingDown")
         } catch let error as JoinError {
             guard case .landShuttingDown = error else {

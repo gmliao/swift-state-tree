@@ -425,7 +425,8 @@ struct DrainTurnTests {
 
         let state = await keeper.currentState()
         #expect(state.total == 0)
-        #expect(state.log == ["join", "tick", "finalize"])
+        // The join's tick (#954 5c), then the setup tick.
+        #expect(state.log == ["join", "tick", "tick", "finalize"])
     }
 
     /// #1167: a leave in flight holds the room as a player would. The timer p2's leave armed

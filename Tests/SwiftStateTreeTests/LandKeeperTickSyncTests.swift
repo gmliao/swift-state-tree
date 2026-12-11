@@ -101,8 +101,9 @@ func testTickUpdatesBroadcastFields() async throws {
 
     // Verify state was updated
     let finalState = await keeper.currentState()
-    #expect(finalState.ticks == 3, "Ticks should have incremented")
-    #expect(finalState.gameTime == 3, "Game time should have incremented")
+    // The two joins' ticks (#954 5c), then the three stepped here.
+    #expect(finalState.ticks == 5, "Ticks should have incremented")
+    #expect(finalState.gameTime == 5, "Game time should have incremented")
     
     // Now manually test sync to verify broadcast fields are the same
     // First, populate cache for both players

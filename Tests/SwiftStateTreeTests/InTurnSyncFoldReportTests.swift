@@ -318,7 +318,8 @@ struct InTurnSyncFoldReportTests {
         _ transport: FoldRecordingTransport,
         onJoin: Bool = false,
         definition: LandDefinition<FoldReportState>? = nil,
-        recording: Bool = false
+        recording: Bool = false,
+        joinsPlayer: Bool = true
     ) async throws -> LandKeeper<FoldReportState> {
         let signal = FirstTickSleepSignal()
         let definition = definition ?? (onJoin ? foldReportLandWithOnJoin() : foldReportLand())
@@ -347,7 +348,7 @@ struct InTurnSyncFoldReportTests {
             ))
         }
         #expect(await keeper.isUsingInTurnSync())
-        try await Self.waitForLoops(keeper, signal)
+        try await Self.waitForLoops(keeper, signal, joinsPlayer: joinsPlayer)
         return keeper
     }
 
@@ -358,12 +359,14 @@ struct InTurnSyncFoldReportTests {
     /// since the land's own tick is an hour away.
     private static func waitForLoops(
         _ keeper: LandKeeper<FoldReportState>,
-        _ signal: FirstTickSleepSignal
+        _ signal: FirstTickSleepSignal,
+        joinsPlayer: Bool = true
     ) async throws {
         await keeper.awaitInitialization()
         try #require(await keeper.appliedTickPhaseOffset != nil, "the keeper's tick loop did not start")
         try #require(await keeper.appliedSyncPhaseOffset != nil, "the keeper's sync loop did not start")
         try #require(await withinHangBound { await signal.waitUntilReached() }, "the tick loop never reached its first sleep")
+        guard joinsPlayer else { return }
         try await joinSteppingTicksOnTickLand(keeper) {
             try await keeper.join(
                 playerID: PlayerID("fold-player"),

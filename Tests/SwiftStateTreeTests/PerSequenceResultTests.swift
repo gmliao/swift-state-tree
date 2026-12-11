@@ -416,7 +416,8 @@ struct PerSequenceResultTests {
         )
         try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         await keeper.stepTickOnce()
-        // One tick's pass: OnJoin, an action, a throwing action, OnLeave, an action.
+        // p2's join commits at its own tick (#954 5c), the frame before the pass; then one tick's
+        // pass: an action, a throwing action, OnLeave, an action.
         try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
         _ = try await send(keeper, PerSequencePlainAction(amount: 2))
         _ = try await send(keeper, PerSequenceThrowingAction(amount: 1, tag: "w"))
@@ -425,7 +426,7 @@ struct PerSequenceResultTests {
         await keeper.stepTickOnce()
         await keeper.stepTickOnce()
         #expect(await keeper.currentState().log
-            == ["join:p1", "tick", "join:p2", "plain:2", "leave:p2", "plain:4", "tick", "tick"])
+            == ["join:p1", "tick", "tick", "join:p2", "tick", "plain:2", "leave:p2", "plain:4", "tick", "tick"])
 
         let recorder = try #require(await keeper.getReevaluationRecorder())
         let frames = await recorder.getAllFrames()
@@ -434,13 +435,18 @@ struct PerSequenceResultTests {
         }
         // Every input recorded once, in order, the failed one included; nothing again later.
         #expect(inputSequences == Array(Set(inputSequences)).sorted())
-        let passFrame = try #require(frames.first { !$0.actions.isEmpty })
+        let passIndex = try #require(frames.firstIndex { !$0.actions.isEmpty })
+        let passFrame = frames[passIndex]
+        // p2's join is recorded in the frame of its own tick, the one before the pass.
+        let joinFrame = try #require(passIndex > 0 ? frames[passIndex - 1] : nil, "no frame before the pass")
+        #expect(joinFrame.lifecycleEvents.map(\.kind) == ["join"], "p2's join isn't in the frame before the pass")
+        #expect(joinFrame.tickId + 1 == passFrame.tickId)
         #expect(passFrame.actions.map(\.typeIdentifier) == [
             String(describing: PerSequencePlainAction.self),
             String(describing: PerSequenceThrowingAction.self),
             String(describing: PerSequencePlainAction.self),
         ])
-        #expect(passFrame.lifecycleEvents.map(\.kind) == ["join", "leave"])
+        #expect(passFrame.lifecycleEvents.map(\.kind) == ["leave"])
         // The plain actions' events go out; the refused input emitted none.
         #expect(passFrame.serverEvents.count == 2)
         #expect(passFrame.serverEvents.map(\.sequence) == passFrame.serverEvents.map(\.sequence).sorted())

@@ -240,7 +240,8 @@ struct LiveRoutingPinTests {
         // A turn with no port skips its output step; its apply step still reads the mailbox.
         if tick {
             await keeper.stepTickOnce()
-            #expect(await keeper.currentState().ticks == 1, "the tick handler of the failed turn never ran")
+            // The join's tick and the stepped one (#954 5c); the failed turn's handler never ran.
+            #expect(await keeper.currentState().ticks == 2, "the tick handler of the failed turn never ran")
         } else {
             _ = try? await keeper.handleActionEnvelope(envelope("a"), playerID: p1, clientID: c1, sessionID: s1)
         }
