@@ -335,6 +335,26 @@ jobs:
         exit "$failed"
       timeout-minutes: 10
 
+    # SwiftStateTreeTests pinned to one CPU (#1235). A test that needs several tasks to progress at
+    # once (a held side, a releasing side, a deadline timer) can pass on this runner's CPUs and
+    # fail on one; #1077 found 37 such tests. On Linux `taskset -c 0` time-slices the
+    # cooperative pool's threads on one CPU rather than giving a one-thread pool, so it catches a
+    # test that starves without a free CPU, not one that needs a second pool thread. It doesn't
+    # fail the job (`continue-on-error`) until it has stayed green for a while; its outcome is in
+    # the summary, and a failure leaves a warning on the run.
+    - name: Tests, one CPU (non-blocking)
+      id: one_cpu
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      continue-on-error: true
+      shell: bash
+      run: |
+        set -o pipefail
+        log="$RUNNER_TEMP/one-cpu.log"
+        taskset -c 0 swift test --skip-build --filter 'SwiftStateTreeTests\.' 2>&1 | tee "$log" \
+          || { echo "::warning title=Tests, one CPU::SwiftStateTreeTests failed on one CPU (non-blocking, #1235)"; exit 1; }
+        scripts/check-test-run.sh "$log" "Tests, one CPU"
+      timeout-minutes: 15
+
     # One check stands for every variant, so the run's summary names each one's outcome and its
     # closing line.
     - name: Summary
@@ -346,6 +366,7 @@ jobs:
         TABLES_OFF_OUTCOME: ${{ steps.sync_tables_off.outcome }}
         PER_PLAYER_OFF_OUTCOME: ${{ steps.per_player_off.outcome }}
         DETERMINISM_TRACE_OUTCOME: ${{ steps.determinism_trace.outcome }}
+        ONE_CPU_OUTCOME: ${{ steps.one_cpu.outcome }}
       run: |
         row() {
           local result
@@ -376,6 +397,7 @@ jobs:
           row "Run wall-clock tests: turn core stops (#1076)" "$(invocation wall-clock-fairness)" wall-clock-fairness
           row "Run wall-clock tests: worker chain stop (#1074)" "$(invocation wall-clock-launch-yield)" wall-clock-launch-yield
           row "Determinism trace across processes (compare)" "$DETERMINISM_TRACE_OUTCOME" determinism-compare
+          row "Tests, one CPU (non-blocking, #1235)" "$ONE_CPU_OUTCOME" one-cpu
         } >> "$GITHUB_STEP_SUMMARY"
 
   # The handler bodies that must not compile (#586), apart from the build job: its own builds take
