@@ -86,6 +86,16 @@ struct JoinFlowClientHeldResolver: ContextResolver {
     }
 }
 
+/// An OnLeave resolver held on `JoinFlowGates.gate("<land>:leave")` (a takeover parked behind
+/// the old entry's leave).
+struct JoinFlowHeldLeaveResolver: ContextResolver {
+    typealias Output = JoinFlowResolverOutput
+    static func resolve(ctx: ResolverContext) async throws -> JoinFlowResolverOutput {
+        await JoinFlowGates.gate("\(ctx.landID):leave").arrive()
+        return JoinFlowResolverOutput(seen: ctx.playerID.rawValue)
+    }
+}
+
 /// Review's a2: an action whose resolver waits on `JoinFlowGates.gate(gate)`, so its job is in
 /// flight when a takeover's L1 cancels the entry's jobs.
 @Payload
@@ -128,6 +138,10 @@ struct JoinFlowLandShape: Sendable {
     var clientHeldResolver = false
     /// OnFinalize records the log it sees (`JoinFlowFinalizeSeen`, case 5).
     var recordsFinalize = false
+    /// OnLeave's resolver waits on `JoinFlowGates.gate("<land>:leave")`.
+    var heldLeaveResolver = false
+    /// A tick land (its loops off: a case steps its ticks with `stepTicks`).
+    var tick = false
 }
 
 /// The log each land's OnFinalize saw, by land ID (case 5).
@@ -172,8 +186,14 @@ private func makeJoinFlowDefinition(_ shape: JoinFlowLandShape) -> LandDefinitio
                 state.log.append("action")
                 return JoinFlowActionAck(done: true)
             }
-            OnLeave { state, ctx in
-                state.log.append("leave:\(ctx.playerID.rawValue):\(ctx.clientID.rawValue)")
+            if shape.heldLeaveResolver {
+                OnLeave(resolvers: JoinFlowHeldLeaveResolver.self) { state, _, ctx in
+                    state.log.append("leave:\(ctx.playerID.rawValue):\(ctx.clientID.rawValue)")
+                }
+            } else {
+                OnLeave { state, ctx in
+                    state.log.append("leave:\(ctx.playerID.rawValue):\(ctx.clientID.rawValue)")
+                }
             }
         }
         if shape.recordsFinalize {
@@ -182,6 +202,9 @@ private func makeJoinFlowDefinition(_ shape: JoinFlowLandShape) -> LandDefinitio
                     JoinFlowFinalizeSeen.note(ctx.landID, state.log)
                 }
             }
+        }
+        if shape.tick {
+            Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
         }
     }
 }
@@ -246,10 +269,10 @@ private enum JoinFlowOutcome: Equatable {
 
 /// `attempt`: the router's attempt number the join carries (G1, plan rev 0.5.19); nil for a
 /// direct join.
-private func join(_ keeper: LandKeeper<JoinFlowState>, _ player: String, client: String, device: String? = nil, attempt: UInt64? = nil) async -> JoinFlowOutcome {
+private func join(_ keeper: LandKeeper<JoinFlowState>, _ player: String, client: String, device: String? = nil, attempt: UInt64? = nil, verified: Bool = true) async -> JoinFlowOutcome {
     do {
         let outcome = try await keeper.joinReportingAdmission(
-            session: PlayerSession(playerID: player, deviceID: device, isVerified: true),
+            session: PlayerSession(playerID: player, deviceID: device, isVerified: verified),
             clientID: ClientID(client),
             sessionID: SessionID(client),
             services: LandServices(),
@@ -388,6 +411,56 @@ struct KeeperJoinFlowTests {
         #expect(await keeper.currentState().log == [])
         #expect(await keeper.joinFlowRowCountForCase() == 0)
         #expect(await keeper.testPort.joinAttemptMarks().isEmpty, "G1's mark outlived the cancelled attempt")
+    }
+
+    /// #1109 item 3: an unverified join refused at intake (the identity rule, the opt-in off)
+    /// takes nothing from the verified attempt in flight for the same player: the refusal
+    /// supersedes no instance, and the active attempt joins (the engine's rule: #1182's
+    /// `audit20RefusedClaim`).
+    @Test("An unverified join refused at intake doesn't supersede the verified attempt in flight for its player (#1109 item 3)")
+    func refusedUnverifiedJoinLeavesTheActiveAttempt() async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(heldResolver: true))
+        let gate = JoinFlowGates.gate(landID)
+        defer { gate.open() }
+        let active = Task { await join(keeper, "p1", client: "a", attempt: 1) }
+        guard await gate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the active attempt's resolver is held: not reached"); return }
+        #expect(await join(keeper, "p1", client: "b", attempt: 2, verified: false) == .other(String(describing: JoinError.alreadyJoined)))
+        gate.open()
+        #expect(await active.value == .allowed("p1"), "the refused join took the active attempt's place")
+        #expect(await keeper.playerCount() == 1)
+        #expect(await keeper.currentState().log == ["join:p1:a"])
+        #expect(await keeper.joinFlowRowCountForCase() == 0)
+        #expect(await keeper.testPort.joinAttemptMarks().isEmpty)
+    }
+
+    /// A stop while a takeover is parked behind the old entry's leave (moved from the core
+    /// differential's W6d row, #954 F2): the drain's start answers the parked join
+    /// `landShuttingDown` and frees what it held, the stop returns once the leave's resolver
+    /// ends, and that leave's OnLeave is dropped by the drain.
+    @Test("A stop while a takeover waits for the old entry's leave: the join gets landShuttingDown, holds nothing, and the leave's OnLeave is dropped (#954 F2, W6d)", arguments: [false, true])
+    func stopWhileATakeoverWaits(tick: Bool) async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(heldLeaveResolver: true, tick: tick))
+        let leaveGate = JoinFlowGates.gate("\(landID):leave")
+        defer { leaveGate.open() }
+        let first = try await keeper.stepTicks { await join(keeper, "p1", client: "a") }
+        #expect(first == .allowed("p1"))
+        let takeover = Task { await join(keeper, "p1", client: "b") }
+        guard await leaveGate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the old entry's OnLeave resolver is held: not reached"); return }
+        await keeper.waitForLeaveEndWaitersForTesting(PlayerID("p1"), count: 1)
+        #expect(await keeper.leavesInFlightForTesting()[PlayerID("p1")] != nil, "the old entry's leave is in flight")
+        #expect(await keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 1, "the takeover is parked at its gate, on the leave's end")
+
+        let stop = Task { await keeper.forceShutdown() }
+        // Answered at the drain's start, before the leave's resolver ends.
+        guard let answer = await valueWithinHangBound(takeover) else { Issue.record("the parked takeover was never answered"); return }
+        #expect(answer == .other(String(describing: JoinError.landShuttingDown)))
+        let holds = await keeper.testPort.joinHolds()
+        #expect(holds.reservations == 0 && holds.attempts == 0, "the parked join's holds outlived it: \(holds)")
+        #expect(await keeper.testPort.joinAttemptMarks().isEmpty)
+        leaveGate.open()
+        await stop.value
+        #expect(await keeper.currentState().log == ["join:p1:a"], "the leave's OnLeave was dropped by the drain, and the takeover inserted nobody")
+        #expect(await keeper.joinFlowRowCountForCase() == 0)
     }
 
     /// Review's c1: a drain while a join's resolvers run refuses the join and leaves no row.

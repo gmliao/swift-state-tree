@@ -100,6 +100,17 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
         core.core.read { $0.joinAttemptMarks }
     }
 
+    /// What a join holds while it runs, read between steps: the places reserved for returning
+    /// players and the attempt records. A land with no join in flight holds neither.
+    func joinHolds() async -> (reservations: Int, attempts: Int) {
+        guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a live keeper runs its flows on its core") }
+        return await Self.joinHolds(core)
+    }
+
+    private static func joinHolds(_ core: isolated LiveLandTurns) -> (reservations: Int, attempts: Int) {
+        core.core.read { ($0.rejoinReservations.values.reduce(0) { $0 + $1.count }, $0.joinAttempts.count) }
+    }
+
     /// #1278 F-b: the join's answer the keeper gives for `error`, a framework answer at the
     /// labelled link (nil: no place) in `phase`; nil when the keeper passes `error` through.
     func joinLandEndAnswer(failed: Bool, at label: String?, _ phase: FlowPlace.Phase) -> (any Error)? {
