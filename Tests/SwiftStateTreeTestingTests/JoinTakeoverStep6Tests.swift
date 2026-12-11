@@ -324,6 +324,36 @@ struct JoinTakeoverStep6Tests {
         }
         #expect(await gate.waitForArrivals(1), "the unverified join never reached its CanJoin resolver")
         #expect(await keeper.playerCount() == 0)
+        if KeeperJoinPath.current == .flow {
+            // On the join flow (#954 5c) the held join's claim is taken at its intake (Review on
+            // F1). A later unverified join of p1 is refused alreadyJoined, and the held one joins;
+            // a verified join still takes the name, and the claim ends superseded. Nobody is
+            // kicked either way.
+            if interveningVerified {
+                _ = try await keeper.join(session: PlayerSession(playerID: "p1", isVerified: true), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
+                gate.open()
+                do {
+                    _ = try await unverified.value
+                    Issue.record("the unverified join took over the verified player")
+                } catch JoinError.superseded {
+                } catch {
+                    Issue.record("the held claim ended with \(error), not superseded")
+                }
+            } else {
+                await refusedAlreadyJoined("p1 as a, during the held claim") {
+                    _ = try await keeper.join(session: PlayerSession(playerID: "p1"), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
+                }
+                gate.open()
+                guard case .allow = try await unverified.value else {
+                    Issue.record("the held unverified join wasn't admitted"); await keeper.forceShutdown(); return
+                }
+            }
+            let state = await keeper.currentState()
+            #expect(state.left.isEmpty, "a session was kicked")
+            #expect(state.joined.map { String($0.prefix(1)) } == [interveningVerified ? "a" : "h"])
+            await keeper.forceShutdown()
+            return
+        }
         // The player joins meanwhile, by a server-named join or by name: the held join's token
         // isn't published yet, so either is let in, and its attempt has ended by the release.
         _ = try await keeper.join(session: PlayerSession(playerID: "p1", isVerified: interveningVerified), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
