@@ -273,13 +273,13 @@ private func startJoin(_ fixture: Fixture, session: SessionID, player: PlayerID)
         try await requireCompletion("session \(session.rawValue) never connected") {
             await fixture.adapter.onConnect(sessionID: session, clientID: client)
         }
-        let result = try await fixture.adapter.performJoin(
+        let result = try await joinSteppingTicksOnTickLand(fixture.keeper) { try await fixture.adapter.performJoin(
             playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
             clientID: client,
             sessionID: session,
             authInfo: nil,
             joinResponse: joinResponseBuilder
-        )
+        ) }
         return try #require(result, "session \(session.rawValue) got no join result")
     }
 }

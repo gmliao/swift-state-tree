@@ -10,6 +10,7 @@
 
 import Foundation
 import Testing
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 
@@ -154,12 +155,12 @@ private struct Fixture {
 
     func join(_ session: SessionID, _ client: ClientID, as player: String) async throws {
         await adapter.onConnect(sessionID: session, clientID: client)
-        let result = try await adapter.performJoin(
+        let result = try await joinSteppingTicksOnTickLand(keeper) { try await adapter.performJoin(
             playerSession: PlayerSession(playerID: player, deviceID: "dev", metadata: [:]),
             clientID: client,
             sessionID: session,
             authInfo: nil
-        )
+        ) }
         let joined = try #require(result)
         await adapter.syncStateForNewPlayer(playerID: joined.playerID, sessionID: session)
     }

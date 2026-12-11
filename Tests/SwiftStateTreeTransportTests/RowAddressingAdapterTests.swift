@@ -11,6 +11,7 @@
 import Foundation
 import Logging
 import Testing
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 import SwiftStateTreeMessagePack
@@ -221,13 +222,14 @@ private struct RowAddressingRun {
         let session = SessionID("s-\(name)")
         let client = ClientID("c-\(name)")
         await adapter.onConnect(sessionID: session, clientID: client)
-        let result = try await adapter.performJoin(
+        let adapter = self.adapter
+        let result = try await joinSteppingTicksOnTickLand(keeper) { try await adapter.performJoin(
             playerSession: PlayerSession(playerID: name, deviceID: "dev", metadata: [:]),
             clientID: client,
             sessionID: session,
             authInfo: nil,
             joinResponse: rowAddressingJoinResponse
-        )
+        ) }
         _ = try #require(result)
         await adapter.waitForOutboundIdleForTesting()
         clients[name] = RowAddressingClient(session: session, hasher: hasher)

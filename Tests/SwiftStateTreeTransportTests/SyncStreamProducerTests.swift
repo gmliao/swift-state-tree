@@ -5,6 +5,7 @@
 
 import Foundation
 import Testing
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 
@@ -213,12 +214,12 @@ struct SyncStreamProducerTests {
         await f.tick()
         let newer = SessionID("sst-session-2"), newerClient = ClientID("sst-client-2")
         await f.adapter.onConnect(sessionID: newer, clientID: newerClient)
-        let joined = try #require(try await f.adapter.performJoin(
+        let joined = try #require(try await joinSteppingTicksOnTickLand(f.keeper) { try await f.adapter.performJoin(
             playerSession: PlayerSession(playerID: f.player.rawValue, deviceID: "dev-2", metadata: [:]),
             clientID: newerClient,
             sessionID: newer,
             authInfo: nil
-        ))
+        ) })
         await f.adapter.syncStateForNewPlayer(playerID: joined.playerID, sessionID: newer)
         let found = markers(try await f.stream())
         #expect(found.map(\.kind) == [.seed, .clear, .seed])

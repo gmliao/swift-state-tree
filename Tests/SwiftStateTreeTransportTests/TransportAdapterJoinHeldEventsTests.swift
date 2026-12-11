@@ -220,13 +220,13 @@ private let joinResponseBuilder: @Sendable (PlayerID, Int32) -> Data? = { player
 private func joinInTurn(_ fixture: Fixture, session: SessionID, player: PlayerID) async throws {
     let client = ClientID("c-\(session.rawValue)")
     await fixture.adapter.onConnect(sessionID: session, clientID: client)
-    _ = try await fixture.adapter.performJoin(
+    _ = try await joinSteppingTicksOnTickLand(fixture.keeper) { try await fixture.adapter.performJoin(
         playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
         clientID: client,
         sessionID: session,
         authInfo: nil,
         joinResponse: joinResponseBuilder
-    )
+    ) }
 }
 
 /// A joined member, so later joins have another recipient in their plans.

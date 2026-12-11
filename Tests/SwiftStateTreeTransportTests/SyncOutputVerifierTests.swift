@@ -305,7 +305,7 @@ struct VerifierFixture {
         await adapter.onConnect(sessionID: SessionID("s\(n)"), clientID: ClientID("c\(n)"))
         if throughRouter {
             // The same join metadata in every run: records keep it.
-            let result = try await adapter.performJoin(
+            let result = try await joinSteppingTicksOnTickLand(keeper) { try await adapter.performJoin(
                 playerSession: PlayerSession(playerID: Self.player(n).rawValue, deviceID: "dev", metadata: [:]),
                 clientID: ClientID("c\(n)"),
                 sessionID: SessionID("s\(n)"),
@@ -317,7 +317,7 @@ struct VerifierFixture {
                         requestID: "r-\(playerID.rawValue)", success: true, playerID: playerID.rawValue, playerSlot: slot, encoding: "json"
                     ))
                 }
-            )
+            ) }
             _ = try #require(result)
             await adapter.waitForOutboundIdleForTesting()
             return
