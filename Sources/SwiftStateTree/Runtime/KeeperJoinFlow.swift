@@ -24,7 +24,7 @@ package enum KeeperJoinPath: String, Sendable {
     @TaskLocal package static var forNewKeepers: KeeperJoinPath?
 
     /// The path a new live keeper takes: the task's choice, else the environment's.
-    static var current: KeeperJoinPath { forNewKeepers ?? fromEnvironment() }
+    package static var current: KeeperJoinPath { forNewKeepers ?? fromEnvironment() }
 
     /// The process's choice: `KEEPER_JOIN_PATH`, `.flow` when unset or unknown (#954 5c, F1).
     static func fromEnvironment(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> KeeperJoinPath {
