@@ -1,0 +1,78 @@
+// Tests/SwiftStateTreeTestSupport/AdapterTestHarness.swift
+//
+// The keeper's test harness with a transport adapter attached (#1319 §3.2): the form for a test
+// that builds a `TransportAdapter` over its keeper. It builds the keeper through
+// `KeeperTestHarness` (loops off, initialization awaited, resolver deadlines off), then the
+// adapter over the test's transport, then attaches it (`keeper.setTransport(adapter)`), in that
+// order. A join goes through the adapter (`onConnect`, then `performJoin`) and is stepped as the
+// harness steps its own: settle, check, step, until the join's call ended.
+
+import Foundation
+import SwiftStateTree
+import SwiftStateTreeTesting
+import SwiftStateTreeTransport
+import SwiftStateTurnsTesting
+
+package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
+    /// The keeper's harness: ticks, state reads, resolver holds, leave, finish.
+    package let land: KeeperTestHarness<State>
+    package let adapter: TransportAdapter
+    package let transport: any Transport
+
+    package var keeper: LandKeeper<State> { land.keeper }
+
+    /// Builds the keeper's harness, the adapter over `transport` (a `WebSocketTransport` when
+    /// nil), and attaches it. `configure` runs on the adapter before the attachment, for the
+    /// settings a test sets there (a freeze deadline, say).
+    package init(
+        _ definition: LandDefinition<State>,
+        initialState: State,
+        transport: (any Transport)? = nil,
+        landID: String? = nil,
+        services: LandServices = LandServices(),
+        recording: Bool = false,
+        hangBound: Duration = TurnDriver.hangBound,
+        configure: @Sendable (TransportAdapter) async -> Void = { _ in }
+    ) async throws {
+        let landID = landID ?? "\(definition.id):\(UUID().uuidString)"
+        let land = try await KeeperTestHarness(
+            definition, initialState: initialState, services: services, landID: landID,
+            recording: recording, hangBound: hangBound)
+        let transport = transport ?? WebSocketTransport()
+        let adapter = TransportAdapter(keeper: land.keeper, transport: transport, landID: landID)
+        await Self.setDelegate(adapter, on: transport)
+        await configure(adapter)
+        await land.keeper.setTransport(adapter)
+        self.land = land
+        self.adapter = adapter
+        self.transport = transport
+    }
+
+    /// The transport's delegate, set on the transport's own executor.
+    private static func setDelegate(_ adapter: TransportAdapter, on transport: isolated (any Transport)) {
+        transport.delegate = adapter
+    }
+
+    /// Connects `session` and submits its join through the adapter, without waiting for the
+    /// reply. `session` names the client too.
+    package func begin(join player: String, session: String, verified: Bool = false) -> HarnessCall<TransportAdapter.JoinResult?> {
+        let adapter = adapter
+        return land.begin(joinAs: player, client: session) { client in
+            await adapter.onConnect(sessionID: SessionID(client), clientID: ClientID(client))
+            return try await adapter.performJoin(
+                playerSession: PlayerSession(playerID: player, isVerified: verified),
+                clientID: ClientID(client), sessionID: SessionID(client), authInfo: nil)
+        }
+    }
+
+    /// The join's reply: settle, check, step, until its call ended.
+    package func reply(of call: HarnessCall<TransportAdapter.JoinResult?>, within bound: StepBound = .ticks(8)) async throws -> TransportAdapter.JoinResult? {
+        try await land.reply(of: call, within: bound)
+    }
+
+    /// `begin`, then the reply.
+    @discardableResult
+    package func join(_ player: String, session: String, verified: Bool = false, within bound: StepBound = .ticks(8)) async throws -> TransportAdapter.JoinResult? {
+        try await reply(of: begin(join: player, session: session, verified: verified), within: bound)
+    }
+}

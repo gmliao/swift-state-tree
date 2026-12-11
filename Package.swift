@@ -294,6 +294,9 @@ let package = Package(
                 "SwiftStateTree",
                 "SwiftStateTreeTransport",
                 "SwiftStateTreeMessagePack",
+                // The adapter-attached harness (#1319 §3.2) is built over the keeper's.
+                "SwiftStateTreeTesting",
+                "SwiftStateTurnsTesting",
             ],
             path: "Tests/SwiftStateTreeTestSupport"
         ),
@@ -319,6 +322,8 @@ let package = Package(
             name: "SwiftStateTreeTransportTests",
             dependencies: [
                 "SwiftStateTreeTestSupport",
+                "SwiftStateTreeTesting",
+                "SwiftStateTurnsTesting",
                 "SwiftStateTreeTransport",
                 "SwiftStateTree",
                 "SwiftStateTreeMessagePack",
