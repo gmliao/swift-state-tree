@@ -17,6 +17,7 @@ tags:
   - precondition
 related:
   - "#954"
+  - "#1321"
 ---
 
 # A launched task reads a side table after the step that launched it
@@ -52,7 +53,8 @@ end hook that cleans up "rows of ended joins" doesn't know a launched task still
 ## Lesson
 
 When a step hands work to a task through shared storage, the storage's cleanup must know about
-tasks that were launched but haven't read yet. Prefer passing the data in the request; when it
-can't go there (not plain data), make the reader's take the one place that ends the entry, and
-give the cleanup a tombstone instead of a delete. A test holds the task before its read (a hold
+tasks that were launched but haven't read yet. Prefer passing the data in the request: that is the
+preferred shape, and #1321 asks the turn core for a request payload that isn't plain data, after
+which this workaround goes. Until then, when it can't go there, make the reader's take the one
+place that ends the entry, and give the cleanup a tombstone instead of a delete. A test holds the task before its read (a hold
 at the effect's start) and ends the owner in between.
