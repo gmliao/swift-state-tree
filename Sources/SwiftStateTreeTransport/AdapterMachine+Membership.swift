@@ -112,6 +112,47 @@ package struct RegisterPlan: FlowValue, Equatable {
     }
 }
 
+/// A join end's way through its chain (#546 B3-2a, plan §2.2), decided by its `decide` link
+/// (`TransportAdapter.joinEndDecide`) and carried to its bind. What isn't a flow value (the
+/// keeper's outcome, the admission's ticket, the answer) stays on the actor, by `key`.
+@PlainData
+package struct JoinEndPlan: FlowValue, Equatable {
+    /// The end's key on the actor (`pendingJoinEnds`); 0 names none.
+    package var key: UInt64
+    package var sessionID: SessionID
+    package var playerID: PlayerID
+    /// Whether the end goes on to the transport and the bind; false: it was answered at its
+    /// decision (refused, denied, stale, or failed).
+    package var proceeds: Bool = false
+    /// A join the keeper didn't admit in its step: the worker reads the keeper's entry before
+    /// the admission's act (`joinEndAdmit`).
+    package var needsEntryRead: Bool = false
+    /// The entry generation the keeper's outcome carries (the session's sender ticket).
+    package var entryGeneration: Epoch? = nil
+    /// An entry the end leaves after its act (`leaveEntryLogged`): a stale or ended admission.
+    package var leaveGeneration: Epoch? = nil
+    /// Admitted in the keeper's turn: flipped by a sync after the bind (`requestJoinSyncTurn`).
+    package var completesInTurn: Bool = false
+    /// The session's slot, from its admission.
+    package var slot: Int32 = 0
+    /// The connection generation the attempt was accepted for; nil: the live one.
+    package var acceptedGeneration: UInt64? = nil
+    /// Whether the transport was asked (a `WebSocketTransport`).
+    package var transportAsked: Bool = false
+    /// The transport's answer: the mapped connection's generation; nil when it refused or
+    /// wasn't asked.
+    package var acceptedByTransport: UInt64? = nil
+    /// The generation this end's own mapping was inserted under, only when it inserted it: the
+    /// one mapping the chain may undo.
+    package var mappedGeneration: UInt64? = nil
+
+    package init(key: UInt64, sessionID: SessionID, playerID: PlayerID) {
+        self.key = key
+        self.sessionID = sessionID
+        self.playerID = playerID
+    }
+}
+
 /// What a membership item's commit link hands its body: the rendezvous key and the model's epoch
 /// at the commit. For a join start it is the epoch the start began under (the engine compared it
 /// up to the commit); other kinds carry it unused.
