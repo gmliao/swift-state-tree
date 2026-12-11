@@ -63,7 +63,7 @@ On a land with a `Tick`, step 2's write and step 4's write happen in different t
 
 The same order holds without a takeover. A player who leaves and joins again before that leave's `OnLeave` has applied (a reconnect within one tick) waits for it: the `OnLeave` applies in one tick and the new `OnJoin` in the next. The other players see a leave and then a join here too.
 
-While a join waits in step 3 for the tick that applies step 2's write, the land's other joins, leaves and disconnects wait behind it. Limit: on a land with a slow tick, a takeover or such a reconnect delays them by up to one tick interval, after `OnLeave`'s resolvers have finished.
+While a join waits in step 3 for the tick that applies step 2's write, the land's other joins, leaves and disconnects don't wait behind it. Another player's join commits at the land's next tick, as any join on a land with a `Tick` does, and a joined player's disconnect runs its leave. Only a later join of the same player waits: behind the leave, then for its own tick.
 
 A land that wants to keep a player's data across a takeover has two ways:
 
