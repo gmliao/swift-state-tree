@@ -1054,6 +1054,17 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             var coreBehavior = behavior
             coreBehavior.sideStore = store
             coreBehavior.flowReads = KeeperFlowReads(drainFlag: drainFlag, transportFailure: pendingTransportFailure)
+            coreBehavior.joinPath = KeeperJoinPath.current
+            if coreBehavior.joinPath == .flow {
+                // Built from the behavior with its store and reads set (plan rev 0.5.8): the link
+                // bodies capture this copy.
+                coreBehavior.joinFlowIndex = coreBehavior.flowDefinitions.count
+                coreBehavior.flowDefinitions.append(KeeperModel.joinFlowDefinition(coreBehavior))
+                coreBehavior.joinLandEndAnswers = KeeperJoinLandEndAnswers(coreBehavior.flowDefinitions[coreBehavior.joinFlowIndex!], isTickless: coreBehavior.isTickless)
+            }
+            // A join's input turn takes a record number only when it will be OnJoin's (#954
+            // 5b-2b, case 12): a land without OnJoin records nothing for a join, as on `.drive`.
+            self.model.joinInputTurnTakesSequence = coreBehavior.ops.onJoin != nil && coreBehavior.config.mode != .reevaluation
             let liveTurns = LiveLandTurns(owned: model, behavior: coreBehavior, store: store, executorHost: executorHost)
             coreReference.core = liveTurns
             self.liveTurns = liveTurns
@@ -1556,13 +1567,14 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         sessionID: SessionID,
         services: LandServices,
         admitThroughTransport: Bool,
+        routerAttempt: UInt64? = nil,
         attemptEnded: (@Sendable () -> Bool)? = nil,
         inserted: (@Sendable () -> Void)? = nil
     ) -> KeeperJoinHandle {
         let intake = KeeperJoinIntake()
         let task = Task {
             defer { intake.fire() }
-            return try await self.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded, inserted: inserted)
+            return try await self.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, routerAttempt: routerAttempt, attemptEnded: attemptEnded, inserted: inserted)
         }
         return KeeperJoinHandle(task: task, intake: intake)
     }
@@ -1584,11 +1596,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         services: LandServices,
         admitThroughTransport: Bool,
         intake: KeeperJoinIntake?,
+        routerAttempt: UInt64? = nil,
         attemptEnded: (@Sendable () -> Bool)?,
         inserted: (@Sendable () -> Void)?
     ) async throws -> KeeperJoinOutcome {
         // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded, inserted: inserted) }
+        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, routerAttempt: routerAttempt, attemptEnded: attemptEnded, inserted: inserted) }
         try await ensureInitializedForJoin()
         let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded, inserted: inserted)
         var request = try withTurn { m, side, outputs in try m.joinBegin(behavior, &side, &outputs, call) }
@@ -3091,9 +3104,16 @@ package enum KeeperPendingItem: Sendable {
 /// keeper's sequence taken when it was appended.
 @PlainData
 package struct KeeperPendingFlowInputTurnItem: Sendable {
+    /// The item's identity in the pending list. Its record number when `numbered`; otherwise
+    /// `-(engineSequence + 1)`, unique and never recorded (#954 5b-2b, case 12).
     package let sequence: Int64
     package let engineSequence: UInt64
     package let resolvedAtTick: Int64
+    /// Whether the item took a record number (`sequence`): a join's does when the land has
+    /// OnJoin, whose input it becomes.
+    package var numbered: Bool = true
+    /// An unnumbered item's place: after the number last taken before it was appended.
+    package var orderAfter: Int64 = 0
 }
 
 /// A transport-reported failure (#535), queued as a turn input so it is applied in a turn.
@@ -3649,6 +3669,9 @@ struct KeeperInputApplication {
     /// The flow items' commit answers (#954 5b-2a), for the turn body to send last
     /// (`answerFlowHandoffs`), once the turn has decided whether it ended the land.
     var flowHandoffs: [FlowHandoff] = []
+    /// The join drains' refusals (#954 5b-2b, plan §7.5): `landShuttingDown`, sent as they are,
+    /// since the land's failure they answer is the batch end's own.
+    var flowRefusals: [FlowHandoff] = []
 }
 
 /// What a tick turn leaves for the work after it (the recorder).
@@ -3848,6 +3871,13 @@ extension KeeperPendingItem {
         case let .landFailure(item): return item.sequence
         case let .flowInputTurn(item): return item.sequence
         }
+    }
+
+    /// Where the item runs among its tick's items: its sequence, or for an unnumbered flow item
+    /// the number before it, ranked after that number's own item, then by engine order.
+    var orderKey: (Int64, Int, UInt64) {
+        if case let .flowInputTurn(item) = self, !item.numbered { return (item.orderAfter, 1, item.engineSequence) }
+        return (sequence, 0, 0)
     }
 
     /// Whether this is the forced shutdown's input (#382).
@@ -4639,7 +4669,8 @@ extension KeeperModel {
     }
 
     /// The pending items ready to execute (`resolvedAtTick < nextTickId`), in execution order:
-    /// by `resolvedAtTick`, then by sequence.
+    /// by `resolvedAtTick`, then by sequence. An unnumbered flow item (#954 5b-2b, case 12)
+    /// goes right after the number taken last before its append, in append order.
     func readyPendingItemsInOrder() -> [KeeperPendingItem] {
         pendingItems
             .filter { $0.resolvedAtTick < nextTickId }
@@ -4647,7 +4678,7 @@ extension KeeperModel {
                 if lhs.resolvedAtTick != rhs.resolvedAtTick {
                     return lhs.resolvedAtTick < rhs.resolvedAtTick
                 }
-                return lhs.sequence < rhs.sequence
+                return lhs.orderKey < rhs.orderKey
             }
     }
 
@@ -6378,7 +6409,7 @@ extension KeeperModel {
     /// Applies a lifecycle input: recorded, then its handler. It can't fail: OnJoin and OnLeave
     /// don't throw (#586), and a replayed OnInitialize whose `validate` throws writes nothing and
     /// is noted for the initialize check (#593).
-    fileprivate mutating func applyLifecycleItem(_ behavior: KeeperBehavior, _ side: inout KeeperTurnSide, _ lifecycleItem: PendingLifecycleItem, executingTickId: Int64, into applied: inout KeeperAppliedInputs) {
+    mutating func applyLifecycleItem(_ behavior: KeeperBehavior, _ side: inout KeeperTurnSide, _ lifecycleItem: PendingLifecycleItem, executingTickId: Int64, into applied: inout KeeperAppliedInputs) {
         // A leave's input ends its window in the segment that applies or skips it (#1097 step 6,
         // §4.7.1): the joins waiting for it resume after this segment, so after its write. One
         // leave is in flight per player, so the open marker is this item's.
@@ -6757,6 +6788,10 @@ extension KeeperModel {
         var flowHandoffs: [FlowHandoff] = []
         // A flow item whose step settled ends the batch there (#954 plan §7.5, MF2).
         var flowSettled = false
+        // A join's drain found the land failing (#954 5b-2b): the batch ends at its item, and its
+        // caller's refusal is sent as it is.
+        var joinDrainRefused = false
+        var flowRefusals: [FlowHandoff] = []
         for (index, item) in items.enumerated() {
             if case let .landFailure(failureItem) = item {
                 consumed = index + 1
@@ -6775,9 +6810,18 @@ extension KeeperModel {
                 switch disposition {
                 case .committed(let handoffs):
                     outputs.append(frame.outputs)
-                    flowHandoffs += handoffs
                     outcomes[item.sequence] = .success(.none)
-                    continue
+                    // The join's drain, per handoff, in this step (plan §7.5 item 4).
+                    for handoff in handoffs {
+                        switch joinFlowDrain(behavior, &side, handoff, itemSequence: item.sequence, executingTickId: executingTickId, applied: &applied, joinResults: &joinResults) {
+                        case let .answer(answered): flowHandoffs.append(answered)
+                        case let .refused(answered):
+                            flowRefusals.append(answered)
+                            joinDrainRefused = true
+                        }
+                    }
+                    guard joinDrainRefused else { continue }
+                    consumed = index + 1
                 case .settled:
                     // The final check saw the land's failure, so the rest of the batch would be
                     // refused: it ends here, and the failure is applied after the loop.
@@ -6828,6 +6872,16 @@ extension KeeperModel {
         // a failure item or a shutdown, never both: each ends it.)
         if let appliedFailure {
             failLand(behavior, &side, &outputs, side.sharedTransportFailure.failure ?? appliedFailure, endsInputs: true, appliedInputs: !applied.appliedOrder.isEmpty)
+        } else if joinDrainRefused {
+            // The admission re-entered (the sentinel posted it) or the mailbox holds a failure:
+            // applied after the prefix, as the settle's (plan §7.5 item 5).
+            if side.failure == nil {
+                if let cause = side.sharedTransportFailure.failure {
+                    failLand(behavior, &side, &outputs, cause, endsInputs: true, appliedInputs: !applied.appliedOrder.isEmpty)
+                } else {
+                    _ = applyReentryFailure(behavior, &side, &outputs, endsInputs: true, appliedInputs: !applied.appliedOrder.isEmpty)
+                }
+            }
         } else if flowSettled {
             // The settle's cause is the land's first typed failure: the final check reads the
             // drain flag, then the mailbox, both set-once (the engine records a failure only
@@ -6842,7 +6896,7 @@ extension KeeperModel {
         // transport, which only marks the joins consumed.
         reportJoins(&self, &side, &outputs, joinResults)
         if appliedShutdown { completeShutdownTurn(behavior, &side) }
-        return KeeperInputApplication(applied: applied, outcomes: outcomes, failureCount: failureCount, consumed: consumed, flowHandoffs: flowHandoffs)
+        return KeeperInputApplication(applied: applied, outcomes: outcomes, failureCount: failureCount, consumed: consumed, flowHandoffs: flowHandoffs, flowRefusals: flowRefusals)
     }
 
     /// `runTickTurn`'s body, on the model the turn holds (#700 K1b-5a step 2). The tick handler
@@ -6879,7 +6933,7 @@ extension KeeperModel {
         }, flowInputTurn: flowInputTurn)
         let applied = application.applied
         // Last, on every return path: by then the turn has decided whether it ended the land.
-        defer { answerFlowHandoffs(behavior, side, application.flowHandoffs, sendFlowReply) }
+        defer { answerFlowHandoffs(behavior, side, application.flowHandoffs, refusals: application.flowRefusals, sendFlowReply) }
         // A failure a transport noted outside the turn ends this tick's inputs here, before the
         // handler (#704), as a failure item in the batch does: the record then matches what replay
         // does at a failure that ended a tick's inputs, which skips the handler.
@@ -7681,7 +7735,7 @@ extension KeeperModel {
         )
         let applied = application.applied
         // Last: after the output step and the stored refusal, where `endedInTurn` is decided.
-        defer { answerFlowHandoffs(behavior, side, application.flowHandoffs, sendFlowReply) }
+        defer { answerFlowHandoffs(behavior, side, application.flowHandoffs, refusals: application.flowRefusals, sendFlowReply) }
         // Numbered in the segment that applied it, before this turn's sync phase reads (#563).
         let passOrdinal = takePassOrdinal(behavior, applied: applied)
         // After the ordinal is taken, so a failure noted outside the turn names this pass (#704).
@@ -7981,8 +8035,9 @@ extension KeeperModel {
     /// see the player that joins): `PlayerSession.playerID`, verified or not as the session's
     /// `isVerified` says. It reads no keeper session entry of that player (`players[id]`, the
     /// keeper's membership record, not the land's game state): a returning player's entry is
-    /// its old session's, whose services and device must not stand in for the joining call's. A core's J2 builds it again with the resolvers' outputs (#700 K2-1), since only
-    /// the outputs come back from the effect; the one difference, the tick its emits are keyed
+    /// its old session's, whose services and device must not stand in for the joining call's.
+    /// A core's J2 builds it again with the resolvers' outputs (#700 K2-1), since only the
+    /// outputs come back from the effect; the one difference, the tick its emits are keyed
     /// on, is the read-only scope's to drop.
     func canJoinContext(
         _ behavior: KeeperBehavior,

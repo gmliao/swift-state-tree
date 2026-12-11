@@ -36,6 +36,28 @@ struct GenerationReservationTests {
         #expect(table.reservationCounts == (outstanding: 0, marks: 0))
     }
 
+    @Test("canIssue answers as issue(_:reserved:) would, and changes nothing (#954 D55)")
+    func canIssueAgreesWithIssue() throws {
+        var table = GenerationTable<String>()
+        let older = table.reserve()
+        let newer = table.reserve()
+        #expect(table.canIssue("p", reserved: older))
+        #expect(table.canIssue("p", reserved: newer))
+        // The newer is issued; the older can't be any more, also after p's generation ends.
+        _ = try #require(ticket(table.issue("p", reserved: newer)))
+        #expect(!table.canIssue("p", reserved: newer), "an issued reservation has ended")
+        table.end("p")
+        #expect(!table.canIssue("p", reserved: older))
+        #expect(table.canIssue("q", reserved: older), "another key is free")
+        #expect(table.reservationCounts == (outstanding: 1, marks: 1), "the check ended nothing")
+        #expect(table.issue("p", reserved: older) == .superseded)
+        // A withdrawn reservation can't be issued.
+        let third = table.reserve()
+        table.withdraw(third)
+        #expect(!table.canIssue("r", reserved: third))
+        #expect(table.issue("r", reserved: third) == .superseded)
+    }
+
     @Test("A superseded issue leaves the current ticket alone, also one renewed from it")
     func supersededLeavesCurrentAlone() throws {
         var table = GenerationTable<String>()

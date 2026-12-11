@@ -805,6 +805,10 @@ extension KeeperModel {
             updateDebugMirror(store.debugMirror, syncsInTurn: store.withSide { $0.syncsInTurn(behavior) })
             return
         }
+        // Every step that got past the refusal ends in its epilogue, whatever way its case exits
+        // (#1278: a `.join` case that returned early skipped `endOfStep`, so a land failed in that
+        // step never started its teardown). A `defer`, so no early return can skip it.
+        defer { stepEpilogue(behavior, store, &turn, since: stepBaseline, route: input.routeName) }
         switch input {
         case let .tickDue(fold, foldStart, epoch):
             // A tick from a loop the drain or a restart replaced: no step, no work (M5).
@@ -897,16 +901,32 @@ extension KeeperModel {
         case let .join(call):
             let caller = turn.input
             withTestHooks(behavior) { $0.harnessJoinsArrived += 1 }
-            joinDrive(behavior, store, &turn, call: call, caller: caller, decided: nil) { m, side, outputs in
-                // Cancelled while queued or during the initialization's wait: void (MF2).
-                if call.callerCancelled { throw CancellationError() }
-                return try m.joinBegin(behavior, &side, &outputs, call)
+            if behavior.joinPath == .flow {
+                // Every join is a call (Review's c2 on 5b-2b-1): its caller keys the flow's row.
+                // No early return: the step ends in `stepEpilogue` as every input's does, so its
+                // `endOfStep` (the failure's teardown, the row prune) runs after the begin.
+                guard let caller else { preconditionFailure("#954: a join flow begins only from a call") }
+                joinFlowBegin(behavior, store, &turn, call, caller: caller)
+            } else {
+                joinDrive(behavior, store, &turn, call: call, caller: caller, decided: nil) { m, side, outputs in
+                    // Cancelled while queued or during the initialization's wait: void (MF2).
+                    if call.callerCancelled { throw CancellationError() }
+                    return try m.joinBegin(behavior, &side, &outputs, call)
+                }
             }
         case let .flowStep(step):
             switch step {
             case let .resume(id): withFlowFrame(behavior, store) { m, frame in m.flowResume(id, &frame, &turn) }
             case let .timer(id, at): withFlowFrame(behavior, store) { m, frame in m.flowTimer(id, at: at, &frame, &turn) }
-            case let .result(seam, result): withFlowFrame(behavior, store) { m, frame in m.flowResult(seam, result, &frame, &turn) }
+            case let .result(seam, result):
+                withFlowFrame(behavior, store) { m, frame in
+                    let entry = m.flowResult(seam, result, &frame, &turn)
+                    // F-c: a join its resolvers' failure ended arms the empty-room check.
+                    if m.joinResultArmsEmptyRoom(seam, result) {
+                        frame.withSideAndOutputs { side, outputs in m.scheduleDestroyIfNeeded(behavior, &side, &outputs) }
+                    }
+                    return entry
+                }
             }
             flowKickInputTurns(behavior, &turn)
         case let .joinStepped(stage, caller, result):
@@ -914,6 +934,7 @@ extension KeeperModel {
         case let .leave(who):
             let caller = turn.input
             let request = step(behavior, store) { m, side, outputs in
+                if behavior.joinPath == .flow, let sessionID = who.sessionID { m.joinAttemptsNoteLeave(of: who.playerID, sessionID: sessionID) }
                 // A leave of one entry, by its generation (`leaveEntry`): the entry's own IDs
                 // are used, and an entry of another generation is left alone.
                 if case .entry(let generation) = who.ticket {
@@ -1032,6 +1053,11 @@ extension KeeperModel {
                 store.testHooks.initializationArrivals += 1
             }
         case .joinCallerCancelled:
+            if behavior.joinPath == .flow {
+                // D39: the engine ends each flagged join's instance through its own seam exit.
+                let flagged = flows.records.sorted { $0.key.raw < $1.key.raw }.compactMap(\.value.caller).filter { flowCallerFlag($0, behavior) }
+                for caller in flagged { flowCallerWake(caller, &turn) }
+            }
             wakeCancelledLeaveWaits(behavior, store, &turn)
         case let .awaitTest(wait):
             awaitTest(wait, behavior, &turn)
@@ -1224,7 +1250,6 @@ extension KeeperModel {
             // `KeeperInputRoutes.deferred` names where each of these is routed.
             preconditionFailure("K2-1: \(input.routeName) is routed in \(KeeperInputRoutes.deferred[input.route] ?? "an unnamed PR")")
         }
-        stepEpilogue(behavior, store, &turn, since: stepBaseline, route: input.routeName)
     }
 
     /// A step's tail (#953 W7, §2.1): `endOfStep`, the stepped-input hook, then the debug
@@ -1350,7 +1375,7 @@ extension KeeperModel {
         case let .settled(joinsBegun):
             // A frozen land answers at once, as frozen: it holds its intakes until a resume.
             debugFrozen || Self.isSettled(joinsBegun: joinsBegun, arrived: withTestHooks(behavior) { $0.harnessJoinsArrived }, drainScheduled: inputDrainScheduled,
-                           syncWork: requestedSyncWork, effects: turn.untrackedEffectsInFlight, held: withTestHooks(behavior) { $0.harnessHeldRuns },
+                           syncWork: requestedSyncWork, effects: turn.untrackedEffectsInFlight + flows.inFlight.count, held: withTestHooks(behavior) { $0.harnessHeldRuns },
                            teardownPending: drainRequested && drainPhase == .notStarted)
         case .harnessNote: true
         case let .waitCount(kind, atLeast):
@@ -1386,7 +1411,9 @@ extension KeeperModel {
             let initialization = (arrivals.0, didInitialize), freezes = arrivals.1
             if kind == .waitCount, leaveEndWaiters == nil { leaveEndWaiters = leaveEndWaiterCounts(&turn) }
             let counts = leaveEndWaiters ?? [:]
-            let effects = turn.untrackedEffectsInFlight
+            // A flow's requests are tracked (the engine owns them), so the core's untracked count
+            // misses them; a join flow's resolvers are such a request (#954 5b-2b).
+            let effects = turn.untrackedEffectsInFlight + flows.inFlight.count
             let harness = withTestHooks(behavior) { (arrived: $0.harnessJoinsArrived, held: $0.harnessHeldRuns) }
             let teardownPending = drainRequested && drainPhase == .notStarted
             let frozen = debugFrozen
@@ -1439,6 +1466,21 @@ extension KeeperModel {
             startFailureTeardownIfNeeded(behavior, store, &turn)
             resumeStopAfterShutdownTurn(behavior, store, &turn)
         } while releaseEndedLeaveWaits(behavior, store, &turn)
+        if behavior.joinPath == .flow {
+            // The join flows' takeover waits (#954 5b-2b): the same predicate as the host's own
+            // leave waits; each released instance resumes in a later step.
+            if !flows.records.isEmpty {
+                let inFlight = leavesInFlight
+                flowRelease(where: { key in
+                    if case let .leaveEnd(player, generation) = key { inFlight[player] != generation } else { false }
+                }, &turn)
+            }
+            // The one end hook of the join rows (c1): an attempt with no record left.
+            let attempts = joinAttempts
+            let ended = behavior.flowReads?.pruneJoinRows(live: { attempts[$0] != nil }) ?? 0
+            // A harness counts finished joins as `finishJoin` counts them on `.drive`.
+            if ended > 0 { withTestHooks(behavior) { $0.harnessJoinsFinished += ended } }
+        }
         answerDroppedCoreInputWaits(behavior, store, &turn)
         let closesIntake = makeStagedSyncFollowUps(behavior, store, &turn)
         // After every place in the step that ends a follow-up's work, the staging included (a
@@ -2434,9 +2476,19 @@ extension KeeperModel {
             m.flowFrameLent = false
             side = frame.held.take()!
             if !m.flows.stepSettled { outputs.append(frame.outputs) }
-            // No keeper definition replies through its host yet: the join's (5b-2) brings the
-            // host's drain that answers a handoff.
-            precondition(result.handoffs.isEmpty, "#954: a keeper flow handed off a reply, and no keeper drain answers it yet")
+            // The step whose final check settles applies the failure, as `applyInputs` does
+            // (Review's ruling on #1278 case 4, fail-stop): the land fails where the failure is
+            // detected, not at the step a later submit wakes, which may never come. After the
+            // staging is dropped, so failLand's resumes go into this step's outputs.
+            if m.flows.stepSettled, side.failure == nil {
+                guard let cause = side.sharedTransportFailure.failure else {
+                    preconditionFailure("#954: a flow step settled with no failure in the mailbox or the drain flag")
+                }
+                m.failLand(behavior, &side, &outputs, cause, endsInputs: true, appliedInputs: false)
+            }
+            // A handoff comes only from a commit, and the join's commit runs in its input turn
+            // (`applyInputs`, whose drain answers it): no entry outside a batch hands one off.
+            precondition(result.handoffs.isEmpty, "#954: a keeper flow handed off a reply outside applyInputs' flow item")
         }
     }
 
@@ -3453,6 +3505,49 @@ extension KeeperModel {
             }
             guard !dropped.isEmpty else { return }
             for wait in dropped { answerCoreInputWait(behavior, store, &turn, wait, .failure(LandInputRejection.landClosed)) }
+        }
+    }
+}
+
+// MARK: - The `.join` step under `.flow`
+
+extension KeeperModel {
+    /// The `.join` step on the flow path: the call's row and flag, the engine's begin (intake runs
+    /// in this step, D51), the intake signal, then every takeover leave intake started, whatever
+    /// the begin's outcome (Review's a1: an applied L1 always gets its OnLeave).
+    mutating func joinFlowBegin(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, _ call: KeeperJoinCall, caller: InputID) {
+        guard let reads = behavior.flowReads, let index = behavior.joinFlowIndex else {
+            preconditionFailure("#954: a flow-path keeper declares its join flow and its reads")
+        }
+        joinAttemptNumbers += 1
+        let flowCall = KeeperJoinFlowCall(attempt: joinAttemptNumbers, caller: caller, call)
+        reads.registerJoin(caller, KeeperJoinCallRow(attempt: flowCall.attempt, services: call.services, inserted: call.inserted, resolverInputs: nil),
+                           cancelled: { call.callerCancelled })
+        withFlowFrame(behavior, store) { m, frame in m.flowBegin(index, caller: caller, value: flowCall, &frame, &turn) }
+        // The join has its place in the keeper's order (#1097, I1; D51): intake ran or the begin
+        // ended it, in this step.
+        call.intake?.fire()
+        joinFlowDriveTakeovers(behavior, store, &turn)
+        flowKickInputTurns(behavior, &turn)
+    }
+
+    /// The takeovers' leaves intake started (L1 on the frame's side): the old session's
+    /// retirement at the transport (a port call, so here and not in the link, rule 6), then the
+    /// leave's OnLeave, answered to no one; the join's gate waits for its end.
+    mutating func joinFlowDriveTakeovers(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
+        let takeovers: [KeeperJoinTakeover] = store.withSide { side in
+            defer { side.joinTakeovers = [] }
+            return side.joinTakeovers
+        }
+        for takeover in takeovers {
+            if let old = takeover.oldSessionID, old != takeover.joiningSessionID {
+                step(behavior, store) { m, side, outputs in
+                    guard m.players[takeover.player] == nil else { return }
+                    m.retireKickedSessionBody(behavior, &side, &outputs, playerID: takeover.player, sessionID: old,
+                                              joiningSessionID: takeover.joiningSessionID, entryGeneration: takeover.generation)
+                }
+            }
+            leaveDrive(behavior, store, &turn, takeover.request, .reply(nil))
         }
     }
 }

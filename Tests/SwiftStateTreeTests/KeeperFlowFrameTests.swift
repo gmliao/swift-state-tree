@@ -241,11 +241,16 @@ private func makeKeeper(_ log: FlowFrameLog, ticks: Bool = false, box: SentinelB
             Rules {}
         }
         : Land("keeper-flow-frame-test", using: KeeperFlowFrameTestState.self) { Rules {} }
-    let keeper = LandKeeper(
-        flowTesting: land,
-        initialState: KeeperFlowFrameTestState(),
-        flowDefinitions: makeDefinitions(log, box)
-    )
+    // `.drive` (#954 5b-2b-1): the park link waits on `parkKey`, a leave end with no leave in
+    // flight, which the `.flow` path's end-of-step release frees at once (the barrier's rule).
+    // 5c, where `.flow` is the only path, gives the park a key nothing releases.
+    let keeper = KeeperJoinPath.$forNewKeepers.withValue(.drive) {
+        LandKeeper(
+            flowTesting: land,
+            initialState: KeeperFlowFrameTestState(),
+            flowDefinitions: makeDefinitions(log, box)
+        )
+    }
     box.sentinel = keeper.behavior.reentrySentinel
     return keeper
 }
@@ -333,7 +338,7 @@ struct KeeperFlowFrameTests {
         #expect(waiting == 0, "the land's end didn't answer the settled flow's caller")
         #expect(await keeper.testPort.flowFrameLent() == false)
         guard waiting == 0 else { return }
-        await #expect(throws: FlowError.landFailed("\(mailboxFailure)")) { _ = try await call.value }
+        await #expect(throws: FlowError.landFailed("\(mailboxFailure)", at: FlowPlace(link: 0, phase: .running))) { _ = try await call.value }
     }
 
     @Test("On a tick land the flow item waits for the tick, whose batch runs it and answers its handoff (16a, the tick driver)")
@@ -414,8 +419,8 @@ struct KeeperFlowFrameTests {
         #expect(probes.count(prefix: "flow-reply ") == 1)
         guard waiting == 0 else { return }
         await #expect(throws: LandInputRejection.landClosed) { _ = try await first.value }
-        await #expect(throws: FlowError.landFailed("\(mailboxFailure)")) { _ = try await settles.value }
-        await #expect(throws: FlowError.landFailed("\(mailboxFailure)")) { _ = try await behind.value }
+        await #expect(throws: FlowError.landFailed("\(mailboxFailure)", at: FlowPlace(link: 0, phase: .running))) { _ = try await settles.value }
+        await #expect(throws: FlowError.landFailed("\(mailboxFailure)", at: FlowPlace(link: 0, phase: .pendingInputTurn))) { _ = try await behind.value }
     }
 
     @Test("A forced shutdown of a tick land drops a pending flow item in the engine's step before the destroy handlers (MF1)")
@@ -431,7 +436,7 @@ struct KeeperFlowFrameTests {
         #expect(waiting == 0)
         #expect(log.all == ["request ran"], "the dropped item ran")
         guard waiting == 0 else { return }
-        await #expect(throws: FlowError.landClosed) { _ = try await call.value }
+        await #expect(throws: FlowError.landClosed(at: FlowPlace(link: 0, phase: .pendingInputTurn))) { _ = try await call.value }
     }
 
     @Test("A keeper that failed outside a flow entry ends its parked flow with the failed-land exit and the first cause; no onDrain runs (MF3)")
@@ -458,7 +463,7 @@ struct KeeperFlowFrameTests {
         #expect(waiting == 0)
         #expect(!log.all.contains("onDrain ran"), "the end ran onDrain on a failed land")
         guard waiting == 0 else { return }
-        await #expect(throws: FlowError.landFailed("\(first)")) { _ = try await call.value }
+        await #expect(throws: FlowError.landFailed("\(first)", at: FlowPlace(link: 2, phase: .wait))) { _ = try await call.value }
     }
 }
 
@@ -489,7 +494,7 @@ extension KeeperFlowFrameTests {
         await keeper.waitUntilDrained()
         #expect(await keeper.testPort.flowCallersWaiting() == 0)
         #expect(!log.all.contains("onDrain ran"))
-        await #expect(throws: FlowError.landFailed("\(cause)")) { _ = try await call.value }
+        await #expect(throws: FlowError.landFailed("\(cause)", at: FlowPlace(link: 0, phase: .running))) { _ = try await call.value }
     }
 }
 

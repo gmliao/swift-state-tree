@@ -89,6 +89,9 @@ package struct KeeperTurnSide {
     /// A core's steps waiting for an input turn (#700 K2-1): `inputTurnWaiters` for a flow that
     /// can't await. Empty on the keeper's own side (`actionTableViolations`).
     var coreInputReplies = KeeperCoreInputReplies()
+    /// The takeovers' leaves the join flow's intake started in this step (#954 5b-2b): the
+    /// `.join` step drives each after the engine's entry returns.
+    var joinTakeovers: [KeeperJoinTakeover] = []
     /// Tickless inputs waiting for `debugResume()`.
     var debugHeldInputs: [CheckedContinuation<Void, Never>] = []
     /// The replay fields (D17): set on a re-evaluation keeper, nil on a live one, so a body's

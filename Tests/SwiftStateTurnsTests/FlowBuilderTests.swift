@@ -586,7 +586,7 @@ struct FlowBuilderTests {
         #expect(record?.timerAt == nil, "the record names a timer that already fired")
         #expect(record?.awaitingEnd == true)
         await actor.send(.end)
-        #expect(await answer(task) == "\(FlowError.landFailed("timer closed"))")
+        #expect(await answer(task) == "\(FlowError.landFailed("timer closed", at: FlowPlace(link: 1, phase: .running)))")
         #expect(await actor.flows.isEmpty)
     }
 

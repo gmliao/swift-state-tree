@@ -194,7 +194,7 @@ public enum ResolverExecutor {
                     let timedOut = ResolverExecutionError.timedOut(names: stillRunning, after: deadline)
                     guard race.settle(.failure(timedOut), onWin: {
                         countTimeout(metrics)
-                        abandonment.noteBegan()
+                        abandonment.noteBegan(stillRunning: stillRunning)
                     }) else { return }
                     work.cancel()
                     // The abandoned gauges come down when the group's task ends, which a
@@ -209,8 +209,10 @@ public enum ResolverExecutor {
             // Settled before the group is cancelled: a group that honours the cancellation
             // would otherwise finish first, with its resolver's error instead.
             // Abandoned, not timed out: no timeout is counted.
+            // Read before `settle` takes the race's lock (its `onWin` runs under it).
+            let stillRunning = race.stillRunning
             let won = race.settle(.failure(CancellationError()), onWin: {
-                abandonment.noteBegan()
+                abandonment.noteBegan(stillRunning: stillRunning)
             })
             work.cancel()
             guard won else { return }

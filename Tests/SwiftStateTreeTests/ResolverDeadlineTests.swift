@@ -108,6 +108,26 @@ private func makeDeadlineDefinition(destroyWhenEmpty: Bool) -> LandDefinition<De
     }
 }
 
+/// A resolver that returns at once (F-d's OnJoin half).
+struct DeadlineQuickResolver: ContextResolver {
+    typealias Output = DeadlineResolverOutput
+    static func resolve(ctx: ResolverContext) async throws -> DeadlineResolverOutput {
+        DeadlineResolverOutput(value: 1)
+    }
+}
+
+/// Tickless; CanJoin's resolver is the deadline one, OnJoin's returns at once (F-d).
+private func makeCanJoinStuckDefinition() -> LandDefinition<DeadlineTestState> {
+    Land("deadline-test-canjoin", using: DeadlineTestState.self) {
+        Rules {
+            CanJoin(resolvers: DeadlineJoinResolver.self) { _, _, _, _ in .allow }
+            OnJoin(resolvers: DeadlineQuickResolver.self) { state, _, ctx in
+                state.log.append("join:\(ctx.playerID.rawValue)")
+            }
+        }
+    }
+}
+
 /// Tickless, OnJoin and OnLeave with resolvers, destroyed 600 s after it empties: long enough
 /// that no timer fires before a case reads it.
 private func makeLongTimerDeadlineDefinition() -> LandDefinition<DeadlineTestState> {
@@ -292,6 +312,33 @@ struct ResolverDeadlineTests {
         #expect(metrics.snapshot.abandoned == 0)
         #expect(await keeper.playerCount() == 1)
         #expect(await keeper.currentState().log == ["join:p-1"])
+    }
+
+    /// F-d (#1278): a join's abandonment counts in the phase main would be in. Here CanJoin's
+    /// resolver is the stuck one, so it is CanJoin's on both paths (on `.flow` the merged group
+    /// still has a CanJoin-declared resolver running); `stuckOnJoinResolver` is OnJoin's half.
+    @Test("A CanJoin resolver stuck past the deadline counts as an abandoned CanJoin group (F-d)")
+    func stuckCanJoinResolverCountsAsCanJoin() async throws {
+        let keeper = LandKeeper<DeadlineTestState>(
+            definition: makeCanJoinStuckDefinition(), initialState: DeadlineTestState(), autoStartLoops: false
+        )
+        let metrics = ResolverDeadlineMetrics()
+        let key = DeliveryGates.freshKey()
+        let gate = DeliveryGates.gate(key)
+        defer { gate.release() }
+        await withDeadline(short, metrics: metrics) {
+            do {
+                try await keeper.join(playerID: PlayerID("p"), clientID: ClientID("gatefail-\(key)"), sessionID: SessionID("s-p"))
+                Issue.record("Expected a resolver timeout")
+            } catch {
+                #expect(isTimeout(error, naming: "DeadlineJoinResolver"), "\(error)")
+            }
+        }
+        #expect(await keeper.playerCount() == 0)
+        #expect(metrics.snapshot == .init(timeouts: 1, abandoned: 1, onLeaveDropped: 0, abandonedCanJoin: 1))
+        try await expectAbandoned(keeper, .canJoin, 1)
+        gate.release()
+        try await expectAbandoned(keeper, .canJoin, 0)
     }
 
     @Test("A timed-out resolver that honours cancellation is cancelled: the abandoned gauge comes down without a release")

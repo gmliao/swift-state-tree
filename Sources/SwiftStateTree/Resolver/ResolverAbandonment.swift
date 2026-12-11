@@ -47,8 +47,14 @@ package final class ResolverAbandonment: @unchecked Sendable {
     }
 
     /// `nil` for a group no land owns (the public `ResolverExecutor.executeResolvers`): it moves
-    /// only the generic gauge.
+    /// only the generic gauge. The group's declared kind: its deadline's.
     package let kind: Kind?
+    /// A join flow's merged CanJoin/OnJoin group (#954, F-d): the CanJoin-declared resolvers'
+    /// names. An abandonment counts as `.canJoin` while one of them is still running, as main's
+    /// CanJoin phase, else as `.onJoin`; nil keeps `kind`.
+    private let canJoinNames: Set<String>?
+    /// The kind the abandonment counted, decided once in `noteBegan`; `noteEnded` reverses it.
+    private var countedKind: Kind?
     private let lock = NSLock()
     private var state = State.running
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -61,25 +67,37 @@ package final class ResolverAbandonment: @unchecked Sendable {
         kind: Kind?,
         counter: LandAbandonmentCounter?,
         metrics: ResolverDeadlineMetrics,
+        canJoinNames: Set<String>? = nil,
         onEnded: (@Sendable () -> Void)? = nil
     ) {
         self.kind = kind
+        self.canJoinNames = canJoinNames
         self.counter = counter
         self.metrics = metrics
         self.onEnded = onEnded
     }
 
     /// The caller stopped waiting while the group runs. Called inside the race's lock, when the
-    /// deadline or the cancellation wins it.
+    /// deadline or the cancellation wins it. `stillRunning`: the group's resolvers not yet
+    /// finished, read before the race's lock was taken.
     @discardableResult
-    func noteBegan() -> Began {
+    func noteBegan(stillRunning: [String] = []) -> Began {
         lock.withLock {
             guard state == .running else { return .none }
             state = .abandoned
-            metrics.noteAbandonedBegan(kind)
-            if let kind { counter?.increment(kind) }
+            let counted = countedKind(stillRunning)
+            countedKind = counted
+            metrics.noteAbandonedBegan(counted)
+            if let counted { counter?.increment(counted) }
             return .began
         }
+    }
+
+    /// The kind an abandonment counts as: the declared one, or for a merged join group the phase
+    /// main would be in (F-d).
+    private func countedKind(_ stillRunning: [String]) -> Kind? {
+        guard let canJoinNames else { return kind }
+        return stillRunning.contains(where: canJoinNames.contains) ? .canJoin : .onJoin
     }
 
     /// The abandoned group's task ended. The gauges come down only from `.abandoned`, so a
@@ -89,8 +107,8 @@ package final class ResolverAbandonment: @unchecked Sendable {
         let toResume = lock.withLock { () -> [CheckedContinuation<Void, Never>]? in
             guard state == .abandoned else { return nil }
             state = .ended
-            metrics.noteAbandonedEnded(kind)
-            if let kind { counter?.decrement(kind) }
+            metrics.noteAbandonedEnded(countedKind)
+            if let countedKind { counter?.decrement(countedKind) }
             defer { waiters = [] }
             return waiters
         }

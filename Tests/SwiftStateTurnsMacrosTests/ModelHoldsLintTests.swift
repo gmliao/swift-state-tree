@@ -125,6 +125,8 @@ enum ModelHoldsLint {
         "joinStepped": "the join's resumes after its resolvers: the next segment as a step, or the rollback and the end",
         "finishJoin": "the join's end: the reservation's end as a step, then the reply",
         "leaveDrive": "the leave's driver: its next await as a run or a wait, or its end",
+        "joinFlowBegin": "the join flow's `.join` step (#954 5b-2b): the engine's begin in the flow frame, the intake signal, then the takeovers' leaves, outside any body",
+        "joinFlowDriveTakeovers": "the takeover leaves intake started (#954 5b-2b): the side's list taken, the old session's retirement as a step, each leave's driver",
         "continueAfterLeave": "a leave's end: the reply, or the kicking join's J3 and the rest of the join",
         "awaitCoreInputTurn": "a flow's input-turn wait: kept on the side, with the drain's schedule",
         "answerCoreInputWaits": "the recorded turn's waits, answered in batch order",
@@ -727,12 +729,16 @@ final class MemberGraph {
                 out.append(ModelHolder(name: "\(giver) body in \(member.key.name)", path: member.path, line: line,
                                        holdNames: index.map { [closureParameterName(closure, at: $0)] } ?? [],
                                        body: Syntax(closure), converter: member.converter, scope: member.scope,
-                                       isCallOut: giver == "callOut", owner: member.key.owner))
+                                       isCallOut: keeperCallOutNames.contains(giver), owner: member.key.owner))
             }
         }
         return out.sorted { ($0.path, $0.line) < ($1.path, $1.line) }
     }
 }
+
+/// The keeper's call-outs: `callOut`, and the join drain's `callOutReporting` (#954 5b-2b),
+/// which reports a re-entry instead of applying it and flushes nothing.
+private let keeperCallOutNames: Set<String> = ["callOut", "callOutReporting"]
 
 private func closureParameterName(_ closure: ClosureExprSyntax, at index: Int) -> String {
     switch closure.signature?.parameterClause {
@@ -972,15 +978,15 @@ final class UseVisitor: SyntaxVisitor {
     /// or `m.callOut(…)` on the hold: the model's call-out (#700 K1b-5's move puts it there).
     private func isKeeperCallOut(_ node: FunctionCallExprSyntax) -> Bool {
         if let member = node.calledExpression.as(MemberAccessExprSyntax.self),
-           member.declName.baseName.text == "callOut",
+           keeperCallOutNames.contains(member.declName.baseName.text),
            let base = member.base?.as(DeclReferenceExprSyntax.self), holdNames.contains(base.baseName.text) {
             // The hold's own name: `Shadowing` counts the hold's parameter as a binding, so it
             // isn't asked. A local that rebinds the hold's name isn't seen (a limit).
             return true
         }
-        guard calleeName(node.calledExpression) == "callOut", graph.byName["callOut"] != nil else { return false }
+        guard let name = calleeName(node.calledExpression), keeperCallOutNames.contains(name), graph.byName[name] != nil else { return false }
         if let reference = node.calledExpression.as(DeclReferenceExprSyntax.self) {
-            return !Shadowing.binds("callOut", above: Syntax(reference), within: root)
+            return !Shadowing.binds(name, above: Syntax(reference), within: root)
         }
         return true
     }
@@ -1767,7 +1773,7 @@ struct ModelHoldsLintTests {
         // renamed one can't leave a stale exception.
         let frame = Set(report.holders.filter { $0.path == ModelHoldsLint.sideStoreFramePath && !$0.name.contains(" body in ") }.map(\.name))
         #expect(Set(ModelHoldsLint.sideStoreFrame.keys).isSubset(of: frame), "frame members missing: \(Set(ModelHoldsLint.sideStoreFrame.keys).subtracting(frame).sorted())")
-        #expect(ModelHoldsLint.sideStoreFrame.count == 52, "the side-store frame: \(ModelHoldsLint.sideStoreFrame.keys.sorted())")
+        #expect(ModelHoldsLint.sideStoreFrame.count == 54, "the side-store frame: \(ModelHoldsLint.sideStoreFrame.keys.sorted())")
         #expect(report.holders.contains { $0.path == drivers && $0.name == "tickStart" },
                 "holders in \(drivers): \(report.holders.filter { $0.path == drivers }.map(\.name))")
         // Each family of closure holders is found: every member that gives a closure the model

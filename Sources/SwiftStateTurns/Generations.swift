@@ -202,6 +202,15 @@ package struct GenerationTable<Key: Hashable & Sendable>: Sendable {
         return .current(Ticket(key: key, epoch: epoch))
     }
 
+    /// Whether `issue(key, reserved: reservation)` would return `.current`, without issuing or
+    /// ending anything: a check that runs where the table can't be written (a flow link's
+    /// `validate`, #954 D55), with the issue in the `apply` after it, in the same segment.
+    package func canIssue(_ key: Key, reserved reservation: Reservation<Key>) -> Bool {
+        guard outstanding.contains(reservation.epoch) else { return false }
+        if let latest = marks[key], latest > reservation.epoch { return false }
+        return true
+    }
+
     /// The current ticket of `key`, if it has one.
     package func ticket(for key: Key) -> Ticket<Key>? {
         current[key].map { Ticket(key: key, epoch: $0) }

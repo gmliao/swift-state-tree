@@ -135,6 +135,10 @@ enum KeeperCensus {
             // host's reads outside a step frame.
             "behavior.flowDefinitions": .behavior,
             "behavior.flowReads": .behavior,
+            // #954 5b-2b: the join path switch and the join flow's index.
+            "behavior.joinPath": .behavior,
+            "behavior.joinFlowIndex": .behavior,
+            "behavior.joinLandEndAnswers": .behavior,
             // #546 row c (#1269): the entry notices' sink slot, a set-once, lock-guarded
             // reference (a listed exception below).
             "behavior.entryNotices": .behavior,
@@ -187,6 +191,8 @@ enum KeeperCensus {
             "turnSide.debugHeldInputs": .replaced(by: "K7"),
             "turnSide.inputTurnWaiters": .replaced(by: "K2"),
             "turnSide.coreInputReplies": .replaced(by: "K2"),
+            // #954 5b-2b: the takeovers' leaves intake started, driven by the `.join` step.
+            "turnSide.joinTakeovers": .replaced(by: "K2"),
             "turnSide.shutdownTurnWaiters": .replaced(by: "K2"),
             "turnSide.sharedAbandonmentCounter": .outside(.resolverAbandonment),
             "turnSide.serverInputs": .replaced(by: "K2"),
@@ -261,6 +267,12 @@ enum KeeperCensus {
             "model.joinArrivals": .model,
             "model.latestJoinArrivals": .model,
             "model.leavesInFlight": .model,
+            // #954 5b-2b: the join flow's attempts and D55's table.
+            "model.joinAttempts": .model,
+            "model.joinAttemptNumbers": .model,
+            "model.joinIssues": .model,
+            "model.joinAttemptMarks": .model,
+            "model.joinInputTurnTakesSequence": .model,
             "model.rejoinReservationEpochs": .model,
             "model.rejoinReservations": .model,
             "model.requestedSyncTurnsForTesting": .model,
@@ -353,6 +365,7 @@ extension KeeperCensus {
         "turnSide.failures": "the effect and the reply carry the failure (§4.3); the table only when nobody waits; while its record is in flight, model.inFlightRecordResults owns it (K22-Q5)",
         "turnSide.debugDrainWaiters": ".freeze's sendAndWait reply",
         "turnSide.inputTurnWaiters": "sendAndWait replies, answered in .recordTaken's step",
+        "turnSide.joinTakeovers": "the join flow's takeover leaves (#954 5b-2b), filled by intake on the frame's side and drained by the `.join` step in the same step; it goes with the side store (#700)",
         "turnSide.coreInputReplies": "the core's waits, slot replies, job lane, refusals and held intakes, on the side until commit 4; the results ride .awaitRecordTaken and .recordTaken (§16 item 15)",
         "turnSide.debugHeldInputs": "the intake's own step is the barrier: coreInputReplies.heldWhileFrozen, stepped again at the thaw or the drain",
         "turnSide.shutdownTurnWaiters": ".shutdown's sendAndWait reply",

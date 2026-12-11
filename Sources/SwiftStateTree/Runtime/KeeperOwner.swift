@@ -9,6 +9,7 @@
 // checks them.
 
 import Foundation
+import SwiftStateTurns
 
 /// The owner of a land's state behind the `LandKeeper` facade (K2 plan §3). `.live` holds the
 /// turn core. The replay owner (`.replay`, which keeps today's bodies until #612) is added with
@@ -159,6 +160,7 @@ extension LiveLandTurns {
         services: LandServices,
         admitThroughTransport: Bool,
         intake: KeeperJoinIntake? = nil,
+        routerAttempt: UInt64? = nil,
         attemptEnded: (@Sendable () -> Bool)? = nil,
         inserted: (@Sendable () -> Void)? = nil
     ) async throws -> KeeperJoinOutcome {
@@ -174,7 +176,7 @@ extension LiveLandTurns {
         // (#555's harness on the core, K2-3).
         await keeperHolds.holds.at(.join)
         let cancellation = KeeperCallerCancellation()
-        let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, callerCancellation: cancellation, intake: intake, attemptEnded: attemptEnded, inserted: inserted)
+        let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, callerCancellation: cancellation, intake: intake, attemptEnded: attemptEnded, inserted: inserted, routerAttempt: routerAttempt)
         let reply: KeeperReply
         do {
             reply = try await withTaskCancellationHandler {
@@ -193,6 +195,10 @@ extension LiveLandTurns {
             // stepped can get it, and its step counted it already.
             await noteJoinNotTakenForHarness()
             throw error
+        } catch let error as FlowError {
+            // The join flow's framework answer at the land's end (#1278 F-b): main's answer at
+            // the link the instance was at.
+            throw keeperBehavior.joinLandEndAnswers?.answer(error) ?? error
         }
         guard case let .join(result) = reply else {
             preconditionFailure("LiveLandTurns: .join answers .join")

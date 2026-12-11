@@ -3102,6 +3102,7 @@ package actor TransportAdapter: TransportDelegate {
             sessionID: sessionID,
             services: LandServices(),
             admitThroughTransport: true,
+            routerAttempt: joinAttempt,
             attemptEnded: attemptEnded,
             inserted: inserted
         )

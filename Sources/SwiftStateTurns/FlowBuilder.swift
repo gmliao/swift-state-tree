@@ -546,7 +546,7 @@ extension FlowEnding where Superseded == NoSupersededExit {
         var parts = parts
         parts.unsuperseded = true
         // Never run: with no scope the seam's fence check has nothing to read.
-        parts.onSuperseded = { _, _ in .failed(FlowError.landClosed) }
+        parts.onSuperseded = { _, _ in .failed(FlowError.landClosed(at: nil)) }
         return .init(parts: parts)
     }
 }

@@ -929,7 +929,13 @@ struct JoinReplacedDuringOnJoinTests {
         #expect(await f.keeper.playerServiceGenerationsForTesting().services.isEmpty, "\(start): services left at the drain start")
 
         gate.release()
-        _ = await joinA.value
+        // The join's answer, tick and tickless, both causes (#1278 F-b): main tells a join whose
+        // OnJoin resolvers run when the land ends that the land shuts down. The row that showed
+        // a link index alone isn't the place (`FlowPlace`).
+        let answerA = await joinA.value
+        var shuttingDown = false
+        if case .landShuttingDown? = answerA as? JoinError { shuttingDown = true }
+        #expect(shuttingDown, "tick=\(tick) \(start): A's join \(describe(answerA))")
         await stop?.value
         #expect(await f.keeper.playerCount() == 0)
     }
