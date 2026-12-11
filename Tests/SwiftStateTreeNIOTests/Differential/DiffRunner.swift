@@ -684,59 +684,65 @@ final class DiffRun: @unchecked Sendable {
             throw DiffRunFailure("\(name)'s join was awaited, but never started")
         }
         if pending.ticked { return try await expectAnswered(name, after: pending.finished) }
-        // A join a hold or a disconnect ended before the keeper never arrives: its frame ends
-        // instead, and there is no tick to step.
-        guard try await joinArrives(name, after: pending.arrived) else { return }
-        try await stepTicks(forJoinOf: pending.player)
+        // A join a hold or a disconnect ended before the keeper never waits for a tick: its
+        // frame ends instead, and there is no tick to step.
+        guard try await joinWaitsForItsTick(name, player: pending.player) else { return }
+        try await stepTick()
         try await expectAnswered(name, after: pending.finished)
     }
 
     /// A scenario's hold that a tick land's join passes only after its commit (the router's
     /// `afterAdmit`, the adapter's `keeperJoinReturned`) is reached after the join's tick: when
-    /// the started join reaches the keeper before the hold is reached, step its tick here, once.
-    /// A hold before the keeper is reached first, with the join held at it, so nothing is
+    /// the started join waits for its tick before the hold is reached, step that tick here,
+    /// once. A hold before the keeper is reached first, with the join held at it, so nothing is
     /// stepped. Which comes first isn't a race: the other can't happen without a step.
     private func stepATickJoinPast(_ hold: DiffHold, gate: TestGate, count: Int) async throws {
         guard keeper.testPort.joinWaitsForTick,
               let (name, pending) = pendingTickJoins.first(where: { !$0.value.ticked }) else { return }
         let (events, continuation) = AsyncStream<Bool>.makeStream()
-        let arrival = Task { [keeper] in
-            if await keeper.testPort.waitForJoinsArrived(atLeast: pending.arrived + 1, within: diffWaitBound) { continuation.yield(true) }
+        let due = Task { [keeper] in
+            if await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: diffWaitBound) { continuation.yield(true) }
         }
         let reached = Task { if await gate.waitForArrivals(count) { continuation.yield(false) } }
-        defer { arrival.cancel(); reached.cancel() }
-        let joinFirst = try await bounded("\(hold), or \(name)'s join at the keeper") { () -> Bool in
+        defer { due.cancel(); reached.cancel() }
+        let joinFirst = try await bounded("\(hold), or \(name)'s join waiting for its tick") { () -> Bool in
             for await event in events { return event }
             return false
         }
         guard joinFirst, gate.arrivalCount < count else { return }
-        try await stepTicks(forJoinOf: pending.player)
+        try await stepTick()
         pendingTickJoins[name]?.ticked = true
     }
 
-    /// Whether `name`'s join reached the keeper (true) or its frame ended first (false).
-    private func joinArrives(_ name: String, after arrived: Int) async throws -> Bool {
-        let (events, continuation) = AsyncStream<Bool>.makeStream()
-        let arrival = Task { [keeper] in
-            if await keeper.testPort.waitForJoinsArrived(atLeast: arrived + 1, within: diffWaitBound) { continuation.yield(true) }
-        }
-        let ended = Task { [ingress = ingress[name]] in
-            if let ingress { await ingress.value; continuation.yield(false) }
-        }
-        defer { arrival.cancel(); ended.cancel() }
-        return try await bounded("\(name)'s join at the keeper, or its frame's end") { () -> Bool in
-            for await event in events { return event }
-            return false
-        }
-    }
+    private enum JoinTickEvent { case due, leave, ended }
 
-    /// One tick for the player's leave when the join waits for one (a takeover), then exactly
-    /// one tick for the join.
-    private func stepTicks(forJoinOf player: String) async throws {
-        if await keeper.leaveEndWaiterCountForTesting(PlayerID(player)) > 0 {
-            try await stepTick()
+    /// Whether `name`'s join waits for its tick (true) or its frame ended first (false). A join
+    /// that waits for its player's leave (a takeover) gets that leave's tick stepped first.
+    private func joinWaitsForItsTick(_ name: String, player: String) async throws -> Bool {
+        for _ in 0 ..< 2 {
+            let (events, continuation) = AsyncStream<JoinTickEvent>.makeStream()
+            let due = Task { [keeper] in
+                if await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: diffWaitBound) { continuation.yield(.due) }
+            }
+            let leave = Task { [keeper] in
+                await keeper.waitForLeaveEndWaitersForTesting(PlayerID(player), count: 1)
+                if !Task.isCancelled { continuation.yield(.leave) }
+            }
+            let ended = Task { [ingress = ingress[name]] in
+                if let ingress { await ingress.value; continuation.yield(.ended) }
+            }
+            defer { due.cancel(); leave.cancel(); ended.cancel() }
+            let event = try await bounded("\(name)'s join waiting for its tick, or its frame's end") { () -> JoinTickEvent in
+                for await event in events { return event }
+                return .ended
+            }
+            switch event {
+            case .due: return true
+            case .ended: return false
+            case .leave: try await stepTick()
+            }
         }
-        try await stepTick()
+        throw DiffRunFailure("\(name)'s join still waited after its player's leave's tick")
     }
 
     private func expectAnswered(_ name: String, after finished: Int) async throws {

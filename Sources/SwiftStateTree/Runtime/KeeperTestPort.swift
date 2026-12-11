@@ -38,13 +38,15 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
         return behavior.ops.tick != nil && behavior.joinPath == .flow
     }
 
-    /// Returns once `count` joins have arrived at the core since its start
-    /// (`standing().joinsArrived`), or when `bound` runs out (false). Unlike `settle`, it doesn't
-    /// wait for the land's other work: a runner holding another input's resolver can use it.
-    package func waitForJoinsArrived(atLeast count: Int, within bound: Duration) async -> Bool {
+    /// Returns once at least `count` joins wait for the land's next tick (their resolved input
+    /// turns are pending, #954 5c), or when `bound` runs out (false). Unlike `settle`, it doesn't
+    /// wait for the land's other work: a runner holding another input's resolver can use it. An
+    /// ended core answers at once (true): the caller's next check finds the join unanswered.
+    package func waitForJoinsAwaitingTick(atLeast count: Int, within bound: Duration) async -> Bool {
         guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a test harness drives a live keeper") }
-        await core.waitForWaitCountForTesting(.joinsArrived, atLeast: count, within: bound)
-        return await core.standingForHarness().joinsArrived >= count
+        let start = ContinuousClock.now
+        await core.waitForWaitCountForTesting(.joinsAwaitingTick, atLeast: count, within: bound)
+        return ContinuousClock.now - start < bound
     }
 
     /// Where the land stands, read between steps.
