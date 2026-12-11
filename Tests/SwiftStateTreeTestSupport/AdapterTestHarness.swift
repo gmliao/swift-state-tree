@@ -4,8 +4,11 @@
 // that builds a `TransportAdapter` over its keeper. It builds the keeper through
 // `KeeperTestHarness` (loops off, initialization awaited, resolver deadlines off), then the
 // adapter over the test's transport, then attaches it (`keeper.setTransport(adapter)`), in that
-// order. A join goes through the adapter (`onConnect`, then `performJoin`) and is stepped as the
-// harness steps its own: settle, check, step, until the join's call ended.
+// order. A join goes through the adapter (`onConnect`, then `performJoin` with a JoinResponse
+// builder: the router's in-turn join, admitted in the keeper's step with its JoinResponse and
+// firstSync at the flip) and is stepped as the harness steps its own: settle, check, step, until
+// the join's call ended. The builder-less, not-in-turn join is retired (#1333): a test of that path
+// itself keeps a raw call marked `// keeper-entry: allow #1333`.
 
 import Foundation
 import SwiftStateTree
@@ -18,6 +21,8 @@ package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
     package let land: KeeperTestHarness<State>
     package let adapter: TransportAdapter
     package let transport: any Transport
+    /// The land's ID, as the JoinResponse names it.
+    package let landID: String
 
     package var keeper: LandKeeper<State> { land.keeper }
 
@@ -62,6 +67,7 @@ package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
         self.land = land
         self.adapter = adapter
         self.transport = transport
+        self.landID = landID
     }
 
     /// The transport's delegate, set on the transport's own executor.
@@ -73,11 +79,23 @@ package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
     /// reply. `session` names the client too.
     package func begin(join player: String, session: String, verified: Bool = false) -> HarnessCall<TransportAdapter.JoinResult?> {
         let adapter = adapter
+        let landID = LandID(landID)
         return land.begin(joinAs: player, client: session) { client in
             await adapter.onConnect(sessionID: SessionID(client), clientID: ClientID(client))
-            return try await adapter.performJoin(
+            // The router's JoinResponse (LandRouter's in-turn join), built by the adapter from
+            // the final player ID and slot and sent at the flip, before firstSync.
+            let encoding = await adapter.getMessageEncoding()
+            let features = adapter.stateUpdateFeatures
+            let joinResponse: @Sendable (PlayerID, Int32) -> Data? = { playerID, playerSlot in
+                try? TransportEncodingConfig.json.makeMessageEncoder().encode(TransportMessage.joinResponse(
+                    requestID: "harness-\(client)", success: true, landType: landID.landType,
+                    landInstanceId: landID.instanceId, landID: landID.rawValue, playerID: playerID.rawValue,
+                    playerSlot: playerSlot, encoding: encoding, reason: nil,
+                    stateUpdateFeatures: features.isEmpty ? nil : features))
+            }
+            return try await adapter.performJoin( // keeper-entry: allow the harness's own join
                 playerSession: PlayerSession(playerID: player, isVerified: verified),
-                clientID: ClientID(client), sessionID: SessionID(client), authInfo: nil)
+                clientID: ClientID(client), sessionID: SessionID(client), authInfo: nil, joinResponse: joinResponse)
         }
     }
 
