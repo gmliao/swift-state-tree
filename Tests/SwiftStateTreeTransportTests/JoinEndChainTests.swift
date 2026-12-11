@@ -124,6 +124,15 @@ struct JoinEndChainTests {
         #expect(await f.keeper.playerCount() == 0)
         #expect(await f.adapter.staleJoinAttemptsRefused == refusedBefore + 1)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
+        // Nothing half-started: no record of the attempt is left (the act writes it). A record
+        // would refuse the next start of the session (one attempt per session at a time), so a
+        // fresh join of the session, after the teardown, is admitted once. The teardown ended
+        // the epoch the first start began under, not the next one's.
+        entry.open()
+        let again = f.admit()
+        try #require(await withinHangBound { _ = await again.result }, "the second start never ended")
+        #expect(try await again.value != nil, "a record of the refused start blocked the next one")
+        #expect(await f.keeper.currentState().joins == 1)
     }
 
     /// S2: the teardown comes after the start's act and after the keeper's in-step admission,
