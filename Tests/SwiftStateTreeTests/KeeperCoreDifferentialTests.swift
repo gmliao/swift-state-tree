@@ -1774,6 +1774,21 @@ struct KeeperCoreDifferentialTests {
         let liveJoin = live.joinTask("p1", "c2")
         guard await liveGate.waitUntilEntered("the live keeper's kick OnLeave resolver") else { return }
         liveJoin.cancel()
+        if KeeperJoinPath.current == .flow {
+            // The join flow answers a cancel during its takeover wait at once (#954 5c): the
+            // kick's leave goes on without it. Held here, its OnLeave hasn't applied yet; the
+            // release lets it apply, and the read waits for the keeper's work to end.
+            guard let liveAnswer = await resultWithinHangBound(liveJoin) else { Issue.record("the live keeper's join never ended"); return }
+            let during = await live.read().model
+            #expect(isCancellation(liveAnswer) && during.players[PlayerID("p1")] == nil, "the live keeper voids it: \(liveAnswer), players \(during.players.keys)")
+            #expect(!during.diffState.log.contains("leave:p1"), "control: the kick's OnLeave resolver is still held: \(during.diffState.log)")
+            liveGate.release()
+            #expect(await withinHangBound { await live.keeper.waitForInFlightWorkForTesting() }, "the kick's leave never ended")
+            let after = await live.read().model
+            #expect(after.diffState.log.contains("leave:p1"), "the live keeper on the core applies the kick's OnLeave: \(after.diffState.log)")
+            #expect(after.players[PlayerID("p1")] == nil)
+            return
+        }
         liveGate.release()
         guard let liveAnswer = await resultWithinHangBound(liveJoin) else { Issue.record("the live keeper's join never ended"); return }
         let liveModel = await live.read().model
