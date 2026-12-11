@@ -96,7 +96,7 @@ extension TransportAdapter {
 }
 
 /// What `TransportAdapter.registerSession` did (#546).
-public enum SessionRegistrationOutcome: Sendable, Equatable {
+package enum SessionRegistrationOutcome: Sendable, Equatable {
     /// The session is the player's: bound, and mapped at the transport.
     case registered
     /// Nothing was bound; the reason says whether the adapter closed the session.
@@ -104,7 +104,7 @@ public enum SessionRegistrationOutcome: Sendable, Equatable {
 }
 
 /// Why `TransportAdapter.registerSession` bound nothing (#546).
-public enum SessionRegistrationRefusal: Sendable, Equatable {
+package enum SessionRegistrationRefusal: Sendable, Equatable {
     /// An ID reserved for the server (#1062). The adapter closed the session.
     case reservedID
     /// The keeper's entry for the player names another session or client (#531). The adapter
