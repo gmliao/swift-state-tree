@@ -27,8 +27,9 @@ extension LandKeeper {
     ///
     /// A tick is stepped only when a join waits for one: its input turn is pending, the keeper's
     /// `joinsAwaitingTick` count. Nothing is stepped after a delay. On a tickless land a join is answered in its own step, so nothing is
-    /// stepped for it. The count is the keeper's test-port wait (`KeeperTestPort`), which this
-    /// public method reads, so that wait stays in the library's runtime, not only its tests.
+    /// stepped for it. The count is the core's test wait (`waitForWaitCountForTesting`,
+    /// `KeeperWaitCount.joinsAwaitingTick`), which this public method reads, so that wait stays in
+    /// the library's runtime, not only its tests.
     ///
     /// - Parameters:
     ///   - operation: the call to run, as a child task.
@@ -43,10 +44,28 @@ extension LandKeeper {
         maxTicks: Int = 16,
         within deadline: Duration = .seconds(30)
     ) async throws -> T {
-        let call = Task { try await operation() }
         // A keeper with no core (a re-evaluation keeper) has no tick to step.
-        guard liveTurns != nil else { return try await withTaskCancellationHandler { try await call.value } onCancel: { call.cancel() } }
-        let port = testPort
+        guard let liveTurns else {
+            let call = Task { try await operation() }
+            return try await withTaskCancellationHandler { try await call.value } onCancel: { call.cancel() }
+        }
+        await liveTurns.startOwned()
+        return try await liveTurns.stepTicks(until: operation, maxTicks: maxTicks, within: deadline)
+    }
+}
+
+extension LiveLandTurns {
+    /// `LandKeeper.stepTicks(until:maxTicks:within:)` on the core: the keeper's public method and
+    /// a test that drives a core directly (the core differential's harness) share this one
+    /// stepper. Steps `.tickDue` only when a join waits for its tick (`joinsAwaitingTick`). It
+    /// binds nothing: the caller bound the core (the keeper's `startOwned`, a test harness's own
+    /// binding).
+    package func stepTicks<T: Sendable>(
+        until operation: @escaping @Sendable () async throws -> T,
+        maxTicks: Int = 16,
+        within deadline: Duration = .seconds(30)
+    ) async throws -> T {
+        let call = Task { try await operation() }
         let end = ContinuousClock.now + deadline
         var ticks = 0
         while true {
@@ -55,7 +74,7 @@ extension LandKeeper {
                 call.cancel()
                 throw ManualTickError.notAnswered(afterTicks: ticks)
             }
-            let answered = await Self.firstOf(call, port, within: remaining)
+            let answered = await firstOf(call, within: remaining)
             if answered { return try await call.value }
             // Neither: the deadline ran out with no join waiting, or a join waits for its tick.
             guard ContinuousClock.now < end else {
@@ -74,19 +93,24 @@ extension LandKeeper {
 
     /// True once `call` has ended, false once a join waits for a tick or `bound` ran out,
     /// whichever comes first. A `Task`'s value can't be cancelled, so the call's side is a
-    /// watcher that outlives the race when the join side wins; it ends with the call.
-    private static func firstOf<T: Sendable>(_ call: Task<T, any Error>, _ port: KeeperTestPort<State>, within bound: Duration) async -> Bool {
+    /// watcher that outlives the race when the join side wins; it ends with the call. When the
+    /// call wins, the join side's wait has ended before this returns.
+    private func firstOf<T: Sendable>(_ call: Task<T, any Error>, within bound: Duration) async -> Bool {
         let once = StepTicksOnce()
         return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             once.set(continuation)
             let joinSide = Task {
-                _ = await port.waitForJoinsAwaitingTick(atLeast: 1, within: bound)
-                once.resume(false)
+                await self.waitForWaitCount(.joinsAwaitingTick, atLeast: 1, within: bound)
+                // Cancelled: the call answered, and its watcher answers once this wait ended.
+                if !Task.isCancelled { once.resume(false) }
             }
             Task {
                 _ = try? await call.value
-                once.resume(true)
+                // The join side's wait is withdrawn before the answer goes out, so a caller that
+                // reads the core next finds no wait of the stepper's left.
                 joinSide.cancel()
+                await joinSide.value
+                once.resume(true)
             }
         }
     }

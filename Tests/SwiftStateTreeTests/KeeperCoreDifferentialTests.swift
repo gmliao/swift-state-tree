@@ -1412,9 +1412,14 @@ private func readHoldingFailureTeardown<R>(
 /// The core's join, through the facade's entry (K2-2 commit 4d-2).
 private func coreJoin(_ pair: CoreDiffPair, _ player: String, _ client: String, admitThroughTransport: Bool = false) async -> CoreDiffJoinResult {
     do {
-        let outcome = try await pair.harness.joinReportingAdmission(
-            session: session(player), clientID: ClientID(client), sessionID: SessionID(client), services: LandServices(), admitThroughTransport: admitThroughTransport
-        )
+        // A tick land's join commits at the core's next tick (#954 5c), which this test core
+        // doesn't run by itself: the core's stepper steps it when the join waits for it.
+        let harness = pair.harness
+        let outcome = try await harness.stepTicks {
+            try await harness.joinReportingAdmission(
+                session: session(player), clientID: ClientID(client), sessionID: SessionID(client), services: LandServices(), admitThroughTransport: admitThroughTransport
+            )
+        }
         if case .allow = outcome.decision { return .joined(allowed: true, admitted: outcome.admitted) }
         return .joined(allowed: false, admitted: outcome.admitted)
     } catch {

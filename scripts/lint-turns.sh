@@ -151,7 +151,7 @@ TASK_COUNTS='
 Sources/SwiftStateTree/Resolver/ResolverExecutor.swift 4 existing at #1253
 Sources/SwiftStateTree/Runtime/KeeperOwner.swift 5 existing at #1253
 Sources/SwiftStateTree/Runtime/KeeperTestPort.swift 2 existing at #1253
-Sources/SwiftStateTree/Runtime/LandKeeper+StepTicks.swift 3 stepTicks drives a loops-off land from outside the keeper: the call, the join wait and the call watcher touch no keeper state (#954 5c)
+Sources/SwiftStateTree/Runtime/LandKeeper+StepTicks.swift 4 stepTicks drives a loops-off land from outside the keeper: the call, the join wait and the call watcher touch no keeper state (#954 5c)
 Sources/SwiftStateTree/Runtime/KeeperTurnSide.swift 1 existing at #1253
 Sources/SwiftStateTree/Runtime/LandKeeper+ReplayLegacy.swift 2 existing at #1253
 Sources/SwiftStateTree/Runtime/LandKeeper.swift 19 existing at #1253

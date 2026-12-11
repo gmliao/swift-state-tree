@@ -513,6 +513,13 @@ extension LiveLandTurns {
     /// caller was cancelled. A cancelled or timed-out call is withdrawn from the core's barrier.
     func waitForWaitCountForTesting(_ kind: KeeperWaitCount, atLeast count: Int, within bound: Duration? = nil) async {
         bindOwned()
+        await waitForWaitCount(kind, atLeast: count, within: bound)
+    }
+
+    /// The wait without the owned binding, for a caller that bound the core already: the keeper's
+    /// `stepTicks` (after `startOwned`) and a test core that its harness bound (`stepTicks` on
+    /// the core).
+    func waitForWaitCount(_ kind: KeeperWaitCount, atLeast count: Int, within bound: Duration?) async {
         let call = Task { _ = try? await self.callNoted(.awaitTest(.waitCount(kind, atLeast: count)), cancellation: .cancelsCall) }
         let timer = bound.map { bound in Task { try? await safeTaskSleep(for: bound); call.cancel() } }
         defer { timer?.cancel() }
