@@ -2685,6 +2685,26 @@ extension FlowEngineRuleTests {
         #expect(await answer(ordinary).contains("landFailed"))
     }
 
+    @Test("F5-core: a teardown request that fails on a failed land takes its exit once: the step commits, no later link runs, and the end passes")
+    func aTeardownRequestFailureEndsItOnce() async throws {
+        let fixture = Fixture()
+        let actor = FlowProbeActor([teardownFlow([join(fails: true), insert])], fixture: fixture)
+        defer { fixture.open("g7") }
+        await failAndRecord(actor, "land failed")
+        await actor.send(.hostStep { m, turn in m.flowBeginTeardown(0, value: 7, &turn) })
+        try #require(await fixture.reach("at g7"))
+        fixture.open("g7")
+        #expect(await quiesces(actor))
+        #expect(await actor.committed.isEmpty, "a link ran after the teardown's request failed")
+        #expect(await actor.flows.isEmpty, "the failed teardown wasn't ended: its step settled")
+        #if DEBUG
+        let exits = await actor.flows.exitLog
+        #expect(exits == ["f1 framework(landFailed)"], "\(exits)")
+        #endif
+        // The end's precondition (no live teardown) holds.
+        await actor.send(.end)
+    }
+
     @Test("F5-core: a failure while the teardown runs leaves it running; a later failure keeps the first cause")
     func aFailureDuringTheTeardownLeavesItRunning() async throws {
         let fixture = Fixture()

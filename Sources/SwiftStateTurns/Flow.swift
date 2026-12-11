@@ -1257,7 +1257,8 @@ package struct FlowStaging<M: FlowHost> {
     }
 
     /// Every instance this step touched (F5-core): what it began, wrote, ended, filed or
-    /// consumed.
+    /// consumed. A release's taken waits are registrations, not instances, and a reply names a
+    /// caller; neither is here, so rule (a)'s assert guards a host's mistake, not every path.
     var touched: Set<FlowInstanceID> {
         var ids = Set(begun)
         ids.formUnion(writes.keys)
@@ -1275,6 +1276,7 @@ package struct FlowStaging<M: FlowHost> {
         ids.formUnion(consumedResumes)
         ids.formUnion(consumedWaits)
         ids.formUnion(droppedInputTurns)
+        ids.formUnion(commitStepRefusals)
         if let teardown { ids.insert(teardown) }
         return ids
     }

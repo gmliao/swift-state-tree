@@ -123,6 +123,7 @@ P1b shows the premise on main: a request flow on a land that fails during the re
 - **Mid-step readers** call `turn.takeMail()`. A failure taken there is applied in that segment, so `applyInputs` stops between inputs as it does today.
   - Each reader names its take in the census.
   - The take is recorded by step and take index, so a replay sees it at the same place.
+- **The core's end on a mail**: `flowEndAll(_ mail:)` must not end the core while a teardown is live. A failure during an ordinary drain finds the teardown running, so the mail's step records the failure and leaves the end to the teardown's end. Otherwise it trips F5-core's precondition that no teardown is live at `flowEndAll`. A row pins it: a failure mail while the teardown runs, then the teardown finishes and the core ends once.
 - **Deleted**: `LandFailureMailbox`, `pendingTransportFailure`, `sharedTransportFailure`, and the mailbox field in `KeeperFlowReads`.
 - **The record**: unchanged. The land failure is still recorded in the tick frame (`ReevaluationTickFrame.landFailure`, 3.4). The core's mail record is the core's own, so the keeper's record format doesn't move.
 
@@ -264,6 +265,9 @@ Run at 58cbe1c3 with Swift 6.4.2 (macOS). Their test code was appended to the su
     - **Verified**: the step settles and the instance waits for the land's end, so a teardown flow can't go past its first request on a failed land.
     - **Correction to rev 0's first reading:** the link's apply ran, and a frameless host keeps its model write. The probe's first version expected nothing committed and was red on exactly that. §3.0 states what the settlement drops.
 - **P2** (`Notes/plans/probes/2026-12-12-f5-drain-onto-the-flow/P2-cross-thread-take.swift`, `.out` next to it): a step blocks on a semaphore that a Foundation `Thread` signals after posting. The step's `takeMail()` returns the post, and the step's output doesn't go out (`failed == .transportFailed`, `synced == 0`). **Verified**, with the order forced and no timing loop.
+Rev 0.2.1 (F5-0's note on the core's end on a mail):
+Probes: none — wording only. The precondition it names is F5-core's (`flowEndAll` with a live teardown, red in #1352), and the row is F5-0's red-first case.
+
 Rev 0.2:
 Probes: none — the facts it rests on are read (`parkAtGate` needs a caller, Flow.swift ~:2651), and F5-core's own rows (FlowEngineRuleTests' teardown rows, FlowHostFrameTests' framed teardown row) are red first in the PR that carries this revision.
 
