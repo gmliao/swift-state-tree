@@ -1213,9 +1213,6 @@ extension KeeperModel {
             case .notStarted, .waitingForTick, .awaitingShutdownTurn, .draining, .ended:
                 preconditionFailure("the shutdown record was taken in phase \(stopPhase)")
             }
-        default:
-            // `KeeperInputRoutes.deferred` names where each of these is routed.
-            preconditionFailure("K2-1: \(input.routeName) is routed in \(KeeperInputRoutes.deferred[input.route] ?? "an unnamed PR")")
         }
     }
 
