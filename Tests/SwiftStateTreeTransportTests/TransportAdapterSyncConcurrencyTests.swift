@@ -48,7 +48,6 @@ struct TransportAdapterSyncConcurrencyTests {
         // Join a player so sync has someone to sync to
         let aliceJoined = try #require(try await harness.join("alice-player", session: "alice-session", client: "alice-client"))
         #expect(aliceJoined.completedInTurn, "alice's join took the not-in-turn path (#1333)")
-        try await Task.sleep(for: .milliseconds(50))
 
         // Act: Start two syncNow operations concurrently
         // Each runs as its own sync-only keeper turn: the keeper serializes them
@@ -105,8 +104,6 @@ struct TransportAdapterSyncConcurrencyTests {
         let bobJoined = try #require(try await harness.join("bob-player", session: "bob-session", client: "bob-client"))
         #expect(bobJoined.completedInTurn, "bob's join took the not-in-turn path (#1333)")
 
-        try await Task.sleep(for: .milliseconds(50))
-
         // Act: start syncNow, then a second sync request while it may still run
         let syncNowTask = Task {
             await adapter.syncNow()
@@ -160,8 +157,6 @@ struct TransportAdapterSyncConcurrencyTests {
         let bobJoined = try #require(try await harness.join("bob-player", session: "bob-session", client: "bob-client"))
         #expect(bobJoined.completedInTurn, "bob's join took the not-in-turn path (#1333)")
 
-        try await Task.sleep(for: .milliseconds(50))
-
         // Act: start two sync requests concurrently
         let sync1Task = Task {
             await adapter.syncNow()
@@ -213,7 +208,6 @@ struct TransportAdapterSyncConcurrencyTests {
         // Join a player
         let aliceJoined = try #require(try await harness.join("alice-player", session: "alice-session", client: "alice-client"))
         #expect(aliceJoined.completedInTurn, "alice's join took the not-in-turn path (#1333)")
-        try await Task.sleep(for: .milliseconds(50))
 
         // Act: Start sync, then modify state, then start another sync
         let sync1Task = Task {
