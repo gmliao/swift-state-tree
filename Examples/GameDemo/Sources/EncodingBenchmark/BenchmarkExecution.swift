@@ -326,12 +326,12 @@ enum BenchmarkRunner {
                 deviceID: "device-\(roomIndex)-\(playerIndex)",
                 metadata: [:]
             )
-            if let result = try? await adapter.performJoin(
+            if let result = try? await keeper.stepTicks(until: { try await adapter.performJoin(
                 playerSession: playerSession,
                 clientID: clientID,
                 sessionID: sessionID,
                 authInfo: nil as AuthenticatedInfo?
-            ) {
+            ) }) {
                 await adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
             }
         }
@@ -529,12 +529,12 @@ enum BenchmarkRunner {
                     deviceID: "device-\(roomIndex)-\(playerIndex)",
                     metadata: [:]
                 )
-                if let result = try? await room.adapter.performJoin(
+                if let result = try? await room.keeper.stepTicks(until: { try await room.adapter.performJoin(
                     playerSession: playerSession,
                     clientID: clientID,
                     sessionID: sessionID,
                     authInfo: nil as AuthenticatedInfo?
-                ) {
+                ) }) {
                     await room.adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
                 }
             }
@@ -724,12 +724,12 @@ enum BenchmarkRunner {
                     deviceID: "device-\(roomIndex)-\(playerIndex)",
                     metadata: [:]
                 )
-                if let result = try? await room.adapter.performJoin(
+                if let result = try? await room.keeper.stepTicks(until: { try await room.adapter.performJoin(
                     playerSession: playerSession,
                     clientID: clientID,
                     sessionID: sessionID,
                     authInfo: nil as AuthenticatedInfo?
-                ) {
+                ) }) {
                     await room.adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
                 }
             }
@@ -920,12 +920,12 @@ enum BenchmarkRunner {
                 deviceID: "device-\(roomIndex)-\(playerIndex)",
                 metadata: [:]
             )
-            if let result = try? await adapter.performJoin(
+            if let result = try? await keeper.stepTicks(until: { try await adapter.performJoin(
                 playerSession: playerSession,
                 clientID: clientID,
                 sessionID: sessionID,
                 authInfo: nil as AuthenticatedInfo?
-            ) {
+            ) }) {
                 await adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
             }
         }
@@ -1153,12 +1153,12 @@ enum BenchmarkRunner {
             deviceID: "device-\(index)",
             metadata: [:]
         )
-        if let result = try? await adapter.performJoin(
+        if let result = try? await keeper.stepTicks(until: { try await adapter.performJoin(
             playerSession: playerSession,
             clientID: clientID,
             sessionID: sessionID,
             authInfo: nil as AuthenticatedInfo?
-        ) {
+        ) }) {
             await adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
         }
     }
