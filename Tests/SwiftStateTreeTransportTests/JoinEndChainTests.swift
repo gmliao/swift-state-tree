@@ -158,9 +158,9 @@ struct JoinEndChainTests {
         // The session's membership binding is the admission's, and what ended the admission owns
         // it: after a teardown, the transport's stop disconnects every session, and that
         // disconnect clears it. It must not leave the entry a second time.
-        try #require(await withinHangBound { [transport = f.transport, session = f.session] in
-            await transport.handleDisconnection(sessionID: session)
-        }, "the disconnect never ended")
+        let transport = f.transport, session = f.session
+        let disconnected = await withinHangBound { await transport.handleDisconnection(sessionID: session) }
+        try #require(disconnected, "the disconnect never ended")
         let members = await f.adapter.membershipSessionIDs(for: f.player)
         #expect(members.isEmpty, "the session is still bound after its disconnect: \(members)")
         #expect(await f.keeper.currentState().leaves == 1, "the disconnect left the entry again")

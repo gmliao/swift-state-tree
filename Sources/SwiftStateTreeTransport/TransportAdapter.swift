@@ -799,6 +799,10 @@ package actor TransportAdapter: TransportDelegate {
         /// The keeper's join returned, with its outcome or its failure; only the end item is
         /// left. From here a cancel changes nothing.
         var keeperReturned = false
+        /// The key of the join end that owns this record (`endJoin`), set when the end is begun:
+        /// its removal compares it, so an end never removes another attempt's record by the
+        /// session's ID alone.
+        var endKey: UInt64? = nil
         /// A close outside the membership queue ended this connection.
         var closed = false
 
@@ -3096,6 +3100,7 @@ package actor TransportAdapter: TransportDelegate {
         nextJoinEndKey += 1
         let key = nextJoinEndKey
         pendingJoinEnds[key] = PendingJoinEnd(ended: ended, clientID: clientID)
+        joinAttempts[sessionID]?.endKey = key
         var item = MembershipItem(session: sessionID, joinStart: false, joinEnd: true)
         item.key = key
         item.playerID = playerID
@@ -3111,14 +3116,15 @@ package actor TransportAdapter: TransportDelegate {
         let pending = pendingJoinEnds.removeValue(forKey: key)
         // A chain that ended before its last act (the core's end) left the record: removed here,
         // as the end item's exit removed it.
-        if pending?.finished != true { finishJoinRecord(sessionID) }
+        if pending?.finished != true { finishJoinRecord(sessionID, endKey: key) }
         guard let answer = pending?.answer else { throw MembershipItemRefused.ended }
         return try answer.get()
     }
 
-    /// The end's record goes, and the slot its player may hold is released.
-    private func finishJoinRecord(_ sessionID: SessionID) {
-        guard let record = joinAttempts.removeValue(forKey: sessionID) else { return }
+    /// The end's record goes, and the slot its player may hold is released: only the record of
+    /// the end with `endKey`.
+    private func finishJoinRecord(_ sessionID: SessionID, endKey: UInt64) {
+        guard joinAttempts[sessionID]?.endKey == endKey, let record = joinAttempts.removeValue(forKey: sessionID) else { return }
         releasePlayerSlotIfUnused(record.requestedPlayer)
     }
 
@@ -3397,7 +3403,7 @@ package actor TransportAdapter: TransportDelegate {
     /// that reached its bind.
     func joinEndFinish(_ plan: JoinEndPlan) {
         if pendingJoinEnds[plan.key] != nil { pendingJoinEnds[plan.key]?.finished = true }
-        finishJoinRecord(plan.sessionID)
+        finishJoinRecord(plan.sessionID, endKey: plan.key)
     }
 
     /// A keeper leave of an entry a join's end leaves, by its generation; a failure of OnLeave is
