@@ -333,11 +333,23 @@ public final class TurnCore<M: TurnMachine> {
     #endif
     @usableFromInline var settleWaiters: [UInt64: SettleWaiter<M>] = [:]
     /// Workers parked on a test gate (`parkWorker`), by identity.
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
     @usableFromInline var parked: [TurnParkKey: ParkedWorker] = [:]
     /// Of those, the untracked runs (`TurnParkKey.untracked`).
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
     @usableFromInline var parkedUntracked = 0
     /// Releases that came before their park, and gate owners released for good.
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
     @usableFromInline var releasedBeforePark: Set<TurnParkKey> = []
+    #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
+    @exclusivity(unchecked)
+    #endif
     @usableFromInline var releasedOwners: Set<UInt64> = []
     /// Tests: how many quiescence waiters are registered.
     package var quiescenceWaitersForTesting: Int { quiescenceWaiters.count }
@@ -668,6 +680,9 @@ public final class TurnCore<M: TurnMachine> {
 
     @inlinable func leaveStep() {
         borrows = 0
+        // A step that changed only the model runs no segment: its settle waiters are re-checked
+        // here, and only they (#1154; no segment, no release budget).
+        if !settleWaiters.isEmpty, !rt.dirty { checkSettleWaiters() }
         #if DEBUG
         stepCase = nil
         if rt.flowDeciding { flowDecidingTrap("leaving the step") }
