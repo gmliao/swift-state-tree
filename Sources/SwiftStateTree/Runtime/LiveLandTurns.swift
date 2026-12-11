@@ -543,7 +543,14 @@ actor LiveLandTurns: TurnActor {
         let result: KeeperInput?
         switch effect {
         case let .flow(seam, call):
-            result = .flowStep(.result(seam, await flowRun(seam, call, behavior: keeperBehavior)))
+            let behavior = keeperBehavior
+            if call.definition == behavior.joinFlowIndex, call.link == behavior.joinLandEndAnswers?.links["resolve"] {
+                // The join flow's merged resolvers (#954 5c, F1 seam a): a harness holds them as
+                // CanJoin's run, the group's deadline kind (F-d).
+                result = .flowStep(.result(seam, await harnessRun(.canJoin) { await self.flowRun(seam, call, behavior: behavior) }))
+            } else {
+                result = .flowStep(.result(seam, await flowRun(seam, call, behavior: behavior)))
+            }
         case let .join(request, stage, caller):
             switch request {
             case let .runCanJoinResolvers(resolverContext, landContext):

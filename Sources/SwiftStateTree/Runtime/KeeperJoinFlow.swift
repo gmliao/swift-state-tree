@@ -8,8 +8,8 @@ import SwiftStateTurns
 /// The keeper's environment keys that aren't part of the public `EnvKeys` list: debug and test
 /// switches only.
 enum KeeperEnvKeys {
-    /// `drive` (default) or `flow`: which path a live keeper's join takes (#954 5b). A debug and
-    /// test switch until 5c makes the flow the only path; never set it in production.
+    /// `flow` (default) or `drive`: which path a live keeper's join takes (#954 5b). A debug and
+    /// test switch until the old path is deleted (5c, F2); never set it in production.
     static let joinPath = "KEEPER_JOIN_PATH"
 }
 
@@ -26,10 +26,10 @@ package enum KeeperJoinPath: String, Sendable {
     /// The path a new live keeper takes: the task's choice, else the environment's.
     static var current: KeeperJoinPath { forNewKeepers ?? fromEnvironment() }
 
-    /// The process's choice: `KEEPER_JOIN_PATH`, `.drive` when unset or unknown.
+    /// The process's choice: `KEEPER_JOIN_PATH`, `.flow` when unset or unknown (#954 5c, F1).
     static func fromEnvironment(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> KeeperJoinPath {
-        let raw = EnvHelpers.getEnvString(key: KeeperEnvKeys.joinPath, defaultValue: KeeperJoinPath.drive.rawValue, environment: environment)
-        return KeeperJoinPath(rawValue: raw.lowercased()) ?? .drive
+        let raw = EnvHelpers.getEnvString(key: KeeperEnvKeys.joinPath, defaultValue: KeeperJoinPath.flow.rawValue, environment: environment)
+        return KeeperJoinPath(rawValue: raw.lowercased()) ?? .flow
     }
 }
 
@@ -112,10 +112,27 @@ extension KeeperModel {
     /// passed CanJoin and has ended while an older one is live (the mark).
     func joinAttemptIsStale(_ player: PlayerID, attempt routerAttempt: UInt64, of call: KeeperJoinFlowCall) -> Bool {
         if let entry = players[player], entry.lastSessionID != call.sessionID, (entry.routerAttempt ?? 0) > routerAttempt { return true }
-        if let mark = joinAttemptMarks[player], mark > routerAttempt { return true }
-        return joinAttempts.contains { key, other in
+        if let mark = joinAttemptMarks[player], mark > routerAttempt {
+            joinStaleTripwire("G1's mark")
+            return true
+        }
+        let newer = joinAttempts.contains { key, other in
             key != call.attempt && (other.routerAttempt ?? 0) > routerAttempt && other.requested == player
         }
+        if newer { joinStaleTripwire("G1's newer live attempt (check 3 in the router's order)") }
+        return newer
+    }
+
+    /// Flip plan §5 (#954 5c, Review on #1311): a stale check that #1309 left without an input.
+    /// Since a join joins as the player it requested, a newer intake for the same player
+    /// supersedes the older instance (the intake's `player:<requested>` scope) before its resolve
+    /// link's `validate` reads these checks. A debug build traps here, so the flip's full `.flow`
+    /// sweep shows any input that still reaches one; the delete PR (F2) removes those that stay at
+    /// zero. Release builds keep the refusal.
+    func joinStaleTripwire(_ check: String) {
+        #if DEBUG
+        preconditionFailure("#954 flip §5 tripwire: the join flow's \(check) refused an attempt; the plan says nothing reaches it after #1309")
+        #endif
     }
 
     /// Check 3's requested half (plan §7.5 item 1): a newer attempt, still in flight, asked for
@@ -570,9 +587,13 @@ extension KeeperModel {
             return joinAttemptIsStale(player, attempt: routerAttempt, of: call) ? .refuse(KeeperJoinFlowRefusal.stale(player: player)) : .accept(player)
         }
         // Check 3: a newer attempt in flight asked for this player.
-        if joinNewerAttemptNames(player, than: resolved.admitted.reservation) { return .refuse(KeeperJoinFlowRefusal.stale(player: player)) }
+        if joinNewerAttemptNames(player, than: resolved.admitted.reservation) {
+            joinStaleTripwire("check 3")
+            return .refuse(KeeperJoinFlowRefusal.stale(player: player))
+        }
         // Check 2: D55. A newer reservation was issued for this player, also one that has ended.
         if !joinIssues.canIssue(KeeperJoinPlayerKey(player: player), reserved: resolved.admitted.reservation) {
+            joinStaleTripwire("D55's issue refusal")
             return .refuse(KeeperJoinFlowRefusal.stale(player: player))
         }
         return .accept(player)
