@@ -10,6 +10,7 @@
 
 import Foundation
 import Testing
+import SwiftStateTreeTestSupport
 import SwiftStateTreeMessagePack
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
@@ -102,13 +103,13 @@ private func makePinFixture() async -> PinFixture {
 private func joinPin(_ fixture: PinFixture, session: SessionID, player: String) async throws {
     let client = ClientID("c-\(session.rawValue)")
     await fixture.adapter.onConnect(sessionID: session, clientID: client)
-    let admitted = try await fixture.adapter.admitJoin(
+    let admitted = try await joinSteppingTicksOnTickLand(fixture.keeper) { try await fixture.adapter.admitJoin(
         playerSession: PlayerSession(playerID: player, deviceID: "dev", metadata: [:]),
         clientID: client,
         sessionID: session,
         authInfo: nil,
         joinResponse: { _, _ in Data("{}".utf8) }
-    )
+    ) }
     #expect(admitted?.completedInTurn == true)
     await fixture.keeper.stepTickOnce()
     try await fixture.adapter.awaitJoined(sessionID: session)

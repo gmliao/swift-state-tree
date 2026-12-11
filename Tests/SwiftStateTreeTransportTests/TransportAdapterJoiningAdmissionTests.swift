@@ -125,12 +125,12 @@ private func join(
     player: PlayerID
 ) async throws -> TransportAdapter.JoinResult {
     await fixture.adapter.onConnect(sessionID: session, clientID: client)
-    let result = try await fixture.adapter.performJoin(
+    let result = try await joinSteppingTicksOnTickLand(fixture.keeper) { try await fixture.adapter.performJoin(
         playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev-\(client.rawValue)", metadata: [:]),
         clientID: client,
         sessionID: session,
         authInfo: nil
-    )
+    ) }
     return try #require(result)
 }
 

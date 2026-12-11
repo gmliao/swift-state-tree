@@ -138,7 +138,8 @@ struct DeterminismResolverActionTests {
         }
         #expect(made == 3)
         #expect(openedInTime.withLock { $0 } == true, "the driver's wait opened A's gate")
-        #expect(applied.all == [0, 0, 0])
+        // The tick after the script's join: on the join flow the join took tick 0.
+        #expect(applied.all == Array(repeating: detJoinTicks, count: 3))
     }
 
     @Test("A land destroyed during the script fails the check instead of comparing its last state")
@@ -219,6 +220,6 @@ struct DeterminismResolverActionTests {
             return keeper
         }
         #expect(made == 3)
-        #expect(applied.all == [0, 0, 0])
+        #expect(applied.all == Array(repeating: detJoinTicks, count: 3))
     }
 }

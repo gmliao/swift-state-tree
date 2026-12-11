@@ -38,8 +38,9 @@ package struct AdapterMachine: FlowHost {
         case result(FlowSeam, Result<any FlowValue, any Error>)
         case resume(FlowInstanceID)
         case timer(FlowInstanceID, at: TurnInstant)
-        /// Begins a membership item's lane flow (`AdapterFlows.membership`, B3-1): its caller is
-        /// answered once the item's body ran, or refused if it never got its lanes.
+        /// Begins a membership item's chain (B3-1; the definition by its kind,
+        /// `AdapterFlowBehavior.membershipStart(for:)`): its caller is answered once the chain's
+        /// last link ran, or refused if it never got its lanes.
         case membership(MembershipItem)
         /// Begins a disconnect's leave chain (`AdapterFlows.disconnect`, B3-1b): its caller is
         /// answered once the keeper's leave returned and the player's state was cleared.

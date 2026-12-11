@@ -280,13 +280,13 @@ private func makeFixture(_ choice: DecodeOnceCodec, legacyJoin: Bool = false, ti
     let fixture = DecodeOnceFixture(keeper: keeper, adapter: adapter, sent: sent, choice: choice)
     let client = ClientID("c-decode-once")
     await adapter.onConnect(sessionID: fixture.session, clientID: client)
-    _ = try await adapter.performJoin(
+    _ = try await joinSteppingTicksOnTickLand(keeper) { try await adapter.performJoin(
         playerSession: PlayerSession(playerID: "p-decode-once", deviceID: "dev", metadata: [:]),
         clientID: client,
         sessionID: fixture.session,
         authInfo: nil,
         joinResponse: { _, _ in Data("{}".utf8) }
-    )
+    ) }
     return fixture
 }
 

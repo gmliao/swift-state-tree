@@ -99,8 +99,10 @@ struct CollidingKeysTests {
         let session = SessionID("s1"), client = ClientID("c1")
         await adapter.onConnect(sessionID: session, clientID: client)
         try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: PlayerID("p1"))
-        // The first tick's sync sends the unsynced player its full view.
-        await keeper.stepTickOnce()
+        // The join completed at the first tick (#954 5c), before the adapter registered its
+        // session: that tick's sync had no one to send to, and its tick body added the first key.
+        // With the keys set at the join, the next tick's sync is the first to convert them.
+        if atJoin { await keeper.stepTickOnce() }
         if !atJoin {
             #expect(keeper.failure == nil, "one key converts")
             // The first view left the writer: the next tick's sync isn't deferred behind it.

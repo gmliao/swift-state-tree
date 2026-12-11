@@ -344,8 +344,10 @@ struct KeeperBehavior: Sendable {
     /// shared drain flag and failure mailbox, and the flow callers' flags. A third stated
     /// exception to the behavior's advice, set with `sideStore`.
     var flowReads: KeeperFlowReads? = nil
-    /// Which path a live keeper's join takes (#954 5b): `.drive` until 5c, `.flow` when
-    /// `KEEPER_JOIN_PATH=flow` or a test asks for it.
+    /// Which path a live keeper's join takes (#954 5b): `KeeperJoinPath.current`, set at the
+    /// core's init (`.flow` unless `KEEPER_JOIN_PATH=drive` or a test asks for `.drive`, until
+    /// F2). The field's `.drive` default applies only to a keeper with no core (a reevaluation
+    /// keeper), whose join runs the non-core loop, never a flow.
     var joinPath: KeeperJoinPath = .drive
     /// The join flow's index in `flowDefinitions`, on a `.flow` keeper.
     var joinFlowIndex: Int?

@@ -10,6 +10,7 @@
 
 import Foundation
 import Testing
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 
@@ -132,10 +133,10 @@ private struct PPRowsRun {
     func join(_ name: String) async throws {
         let session = SessionID("s-\(name)"), client = ClientID("c-\(name)")
         await adapter.onConnect(sessionID: session, clientID: client)
-        let result = try await adapter.performJoin(
+        let result = try await joinSteppingTicksOnTickLand(keeper) { try await adapter.performJoin(
             playerSession: PlayerSession(playerID: name, deviceID: "dev", metadata: [:]),
             clientID: client, sessionID: session, authInfo: nil, joinResponse: ppRowsJoinResponse
-        )
+        ) }
         _ = try #require(result)
         await adapter.waitForOutboundIdleForTesting()
     }

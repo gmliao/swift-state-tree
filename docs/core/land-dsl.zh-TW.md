@@ -57,11 +57,13 @@ Land("demo", using: GameState.self) {
 3. 新 session 的 join 繼續：它的 `OnJoin` resolver 在第 2 步的寫入之後才開始，所以讀得到 `OnLeave` 存下的內容。
 4. 新 session 的 `OnJoin` 執行。
 
+新 session 的 `CanJoin` 在第 1、2 步之後執行。它拒絕時，這位玩家就沒有任何 session，而舊 session 的 `OnLeave` 已經執行過了。要阻止第二台裝置接管正在進行的 session，請在 join 抵達 land 之前拒絕它（在認證或 router），不要在 `CanJoin` 拒絕。
+
 在有 `Tick` 的 land 上，第 2 步的寫入與第 4 步的寫入發生在不同的 tick。在兩者之間執行的 sync 會讓其他玩家看到先離開、再加入。例：列出 land 內玩家的計分板上，這位玩家的那一列會在一次更新中消失，在之後的一次更新中回來。限制：這兩次更新不保證分開送達。當 `Sync(every:)` 比 tick 慢，或較慢的 client 的 frame 被合併時，玩家看到的是一次更新，內容是兩者相抵後的變化。
 
 沒有接管時，順序也相同。玩家離開後，在那次離開的 `OnLeave` 套用之前再次加入（在一個 tick 之內重新連線），新的 join 會等它：`OnLeave` 在一個 tick 套用，新的 `OnJoin` 在下一個 tick 套用。其他玩家在這裡看到的同樣是先離開、再加入。
 
-join 在第 3 步等待套用第 2 步寫入的那個 tick 時，這個 land 其他的 join、leave 與斷線會排在它後面等。限制：在 tick 較慢的 land 上，一次接管或這樣的重新連線，在 `OnLeave` 的 resolver 做完之後，最多還會讓它們延後一個 tick 的間隔。
+join 在第 3 步等待套用第 2 步寫入的那個 tick 時，這個 land 其他的 join、leave 與斷線不會排在它後面等。其他玩家的 join 在 land 的下一個 tick 提交，和有 `Tick` 的 land 上任何 join 一樣；已加入玩家的斷線會執行它的 leave。只有同一位玩家之後的 join 要等：先等那次 leave，再等它自己的 tick。
 
 想在接管前後保留玩家資料的 land 有兩種做法：
 

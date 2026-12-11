@@ -187,12 +187,12 @@ func runMultiRoomBenchmarkLand<State: StateNodeProtocol>(
                 deviceID: "device-\(roomIndex)-\(playerIndex)",
                 metadata: [:]
             )
-            if let result = try? await adapter.performJoin(
+            if let result = try? await keeper.stepTicks(until: { try await adapter.performJoin(
                 playerSession: playerSession,
                 clientID: clientID,
                 sessionID: sessionID,
                 authInfo: nil as AuthenticatedInfo?
-            ) {
+            ) }) {
                 await adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
             }
         }
@@ -537,12 +537,12 @@ func runMultiRoomBenchmark(
                 deviceID: "device-\(roomIndex)-\(playerIndex)",
                 metadata: [:]
             )
-            if let result = try? await adapter.performJoin(
+            if let result = try? await keeper.stepTicks(until: { try await adapter.performJoin(
                 playerSession: playerSession,
                 clientID: clientID,
                 sessionID: sessionID,
                 authInfo: nil as AuthenticatedInfo?
-            ) {
+            ) }) {
                 await adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
             }
         }
@@ -948,12 +948,12 @@ func runBenchmark(
             deviceID: "device-\(index)",
             metadata: [:]
         )
-        if let result = try? await adapter.performJoin(
+        if let result = try? await keeper.stepTicks(until: { try await adapter.performJoin(
             playerSession: playerSession,
             clientID: clientID,
             sessionID: sessionID,
             authInfo: nil as AuthenticatedInfo?
-        ) {
+        ) }) {
             await adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
         }
     }

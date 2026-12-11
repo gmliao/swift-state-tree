@@ -151,6 +151,7 @@ TASK_COUNTS='
 Sources/SwiftStateTree/Resolver/ResolverExecutor.swift 4 existing at #1253
 Sources/SwiftStateTree/Runtime/KeeperOwner.swift 5 existing at #1253
 Sources/SwiftStateTree/Runtime/KeeperTestPort.swift 2 existing at #1253
+Sources/SwiftStateTree/Runtime/LandKeeper+StepTicks.swift 3 stepTicks drives a loops-off land from outside the keeper: the call, the join wait and the call watcher touch no keeper state (#954 5c)
 Sources/SwiftStateTree/Runtime/KeeperTurnSide.swift 1 existing at #1253
 Sources/SwiftStateTree/Runtime/LandKeeper+ReplayLegacy.swift 2 existing at #1253
 Sources/SwiftStateTree/Runtime/LandKeeper.swift 19 existing at #1253
@@ -169,14 +170,16 @@ Sources/SwiftStateTreeNIO/NIOWebSocketServer.swift 1 existing at #1253
 Sources/SwiftStateTreeNIO/ReevaluationFeature.swift 1 existing at #1253
 Sources/SwiftStateTreeNIOProvisioning/ProvisioningMiddleware.swift 1 existing at #1253
 Sources/SwiftStateTreeReevaluationMonitor/ReevaluationRunnerService.swift 2 existing at #1253
+Sources/SwiftStateTreeTesting/DeterminismCheck.swift 3 test driver: the join call and its tick-wait race, no keeper state, #954 5c
 Sources/SwiftStateTreeTesting/KeeperTestHarness.swift 3 existing at #1253
+Sources/SwiftStateTreeTesting/KeeperReplay.swift 1 test driver: the replay tick loop raced against its hang bound, no keeper state, #1319
 Sources/SwiftStateTreeTransport/Diagnostics/TransportProfilingActor.swift 2 existing at #1253
 Sources/SwiftStateTreeTransport/LandManager.swift 4 existing at #1253
 Sources/SwiftStateTreeTransport/LandRouter.swift 5 existing at #1253
 Sources/SwiftStateTreeTransport/OutboundWriter.swift 3 existing at #1253
 Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift 4 existing at #1253
 Sources/SwiftStateTreeTransport/TransportAdapter+Profiling.swift 2 existing at #1253
-Sources/SwiftStateTreeTransport/TransportAdapter.swift 16 existing at #1253
+Sources/SwiftStateTreeTransport/TransportAdapter.swift 15 existing at #1253
 Sources/SwiftStateTreeTransport/WebSocketTransport.swift 6 existing at #1253
 Sources/SwiftStateTurns/TurnActor.swift 9 existing at #1253
 Sources/SwiftStateTurnsTesting/TurnDriver.swift 1 existing at #1253

@@ -129,6 +129,7 @@ func makeClosedGateTickLand() -> LandDefinition<UntypedPayloadState> {
         Rules {}
         Lifetime {
             Tick(every: .seconds(3600)) { state, ctx in
+                if isJoinTick(ctx) { return }
                 state.round += 1
                 ctx.emitEvent(UntypedPayloadTypedEvent(hp: 9), to: .all)
             }
@@ -397,11 +398,11 @@ struct ClosedGatePendingFailureTests {
         // JoinResponse nor a join error goes out.
         let s2 = SessionID("s2"), c2 = ClientID("c2")
         await land.adapter.onConnect(sessionID: s2, clientID: c2)
-        _ = try? await land.adapter.performJoin(
+        _ = try? await joinSteppingTicksOnTickLand(land.keeper) { try await land.adapter.performJoin(
             playerSession: PlayerSession(playerID: "p2", deviceID: "dev", metadata: [:]),
             clientID: c2, sessionID: s2, authInfo: nil,
             joinResponse: { _, _ in Data("join response".utf8) }
-        )
+        ) }
         await land.adapter.waitForOutboundIdleForTesting()
         #expect(await land.transport.sends == sentBefore, "no router frame, JoinResponse or join error goes out")
         #expect(await land.adapter.framesDroppedLandFailed > droppedBefore, "the gate counted the drops")

@@ -415,7 +415,7 @@ struct ServerInputTests {
     @Test("Client and server inputs submitted in one tick apply in submission order")
     func interleavesInSubmissionOrder() async throws {
         let keeper = try await makeKeeper(ticking: true)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         await keeper.stepTickOnce()
         try await keeper.handleClientEvent(AnyClientEvent(SINoteEvent(tag: "1")), playerID: p1, clientID: c1, sessionID: s1)
         let serverSequence = try accepted(await keeper.submitServerInput(SIProgress(tag: "2")))
@@ -656,7 +656,7 @@ struct ServerInputTests {
         #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(10)))
         let held = try accepted(await keeper.submitServerInput(SIProgress(tag: "held")))
         // Joins still run during a freeze; the held input waits for the resume.
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         #expect(await keeper.currentState().log.isEmpty)
         await keeper.debugResume(generation: 1)
         await keeper.waitForInFlightWorkForTesting()
@@ -715,7 +715,7 @@ struct ServerInputTests {
     @Test("A tick land's record replays its server inputs without the outside work; state hashes match")
     func tickLandRoundTrip() async throws {
         let keeper = try await makeKeeper(ticking: true)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         await keeper.stepTickOnce()
         _ = try accepted(await keeper.submitServerInput(SIProgress(tag: "a")))
         try await keeper.handleClientEvent(AnyClientEvent(SINoteEvent(tag: "b")), playerID: p1, clientID: c1, sessionID: s1)
@@ -746,7 +746,7 @@ struct ServerInputTests {
         let keeper = try await makeKeeper(ticking: false, transport: transport)
         let drainEnds = SIDrainEnds()
         await keeper.setInTurnProbeForTesting { if $0 == "input-drain-end" { drainEnds.signal() } }
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         await keeper.waitForInFlightWorkForTesting()
         // In-turn sync: each input's turn delivers its event in its own sync phase, so the
         // count goes up by one per input, none through the legacy send. Each server input is
@@ -838,7 +838,7 @@ struct ServerInputTests {
         do {
             let keeper = try await makeKeeper(ticking: true, box: box)
             weakKeeper = keeper
-            try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+            try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
             await keeper.stepTickOnce()
             let submitter = try #require(box.value)
             _ = try accepted(await submitter.submit(SIProgress(tag: "via-context")))

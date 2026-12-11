@@ -10,6 +10,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 import SwiftStateTreeDeterministicMath
 
@@ -157,10 +158,13 @@ struct AtomicPatternIndexAdapterTests {
         let session = SessionID("s-p1")
         let client = ClientID("c-p1")
         await adapter.onConnect(sessionID: session, clientID: client)
-        let decision = try await keeper.join(
-            session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]),
-            clientID: client, sessionID: session, services: LandServices()
-        )
+        // A tick land's join completes at its next tick (#954 5c).
+        let decision = try await joinSteppingTicksOnTickLand(keeper) {
+            try await keeper.join(
+                session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]),
+                clientID: client, sessionID: session, services: LandServices()
+            )
+        }
         // The join joins as the player it requested (#1309).
         let player = PlayerID("p1")
         guard decision == .allow else {

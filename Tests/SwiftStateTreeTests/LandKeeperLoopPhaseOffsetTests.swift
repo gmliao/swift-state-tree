@@ -236,7 +236,9 @@ struct LandKeeperLoopPhaseOffsetTests {
                 landID: landID
             )
         }
-        try await keeper.join(playerID: PlayerID("p"), clientID: ClientID("c"), sessionID: SessionID("s"))
+        // A tick land's join completes at its next tick (#954 5c): the loop's own first tick,
+        // on the grid, below. The loop runs, so no tick is stepped by hand.
+        let join = Task { try await keeper.join(playerID: PlayerID("p"), clientID: ClientID("c"), sessionID: SessionID("s")) }
 
         // The loop's first sleep is the offset, from the instant it was configured.
         let offsetEnd = try #require(await clock.nextSleep(), "the loop never slept for its offset")
@@ -255,6 +257,7 @@ struct LandKeeperLoopPhaseOffsetTests {
             deadline = next
         }
         #expect(recorder.all == (0..<5).map { t0 + offset + interval * ($0 + 1) })
+        try #require(try await withinDeadline("the join's answer") { try await join.value } != nil)
 
         // A tick that runs late (2.5 intervals past its deadline) is followed by the next
         // deadline on the grid, skipping the ones already past, not by catch-up ticks.
@@ -282,6 +285,7 @@ struct LandKeeperLoopPhaseOffsetTests {
             enableLoopPhaseOffset: true,
             landID: landID
         )
+        // A tick land's join completes at its next tick (#954 5c), the running loop's first.
         try await keeper.join(playerID: PlayerID("p"), clientID: ClientID("c"), sessionID: SessionID("s"))
         // The third tick, by event. The bound (`testHangBound`) only catches a loop that never
         // ticks: on one CPU shared by the whole test target, the first tick came 2 to 6 s late,

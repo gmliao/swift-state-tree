@@ -126,7 +126,7 @@ struct VisibilityTestLandTests {
                 autoStartLoops: false
             )
             for i in 0..<4 {
-                try await keeper.join(playerID: PlayerID("p\(i)"), clientID: ClientID("c\(i)"), sessionID: SessionID(fixed: "s\(i)"))
+                try await keeper.stepTicks(until: { try await keeper.join(playerID: PlayerID("p\(i)"), clientID: ClientID("c\(i)"), sessionID: SessionID(fixed: "s\(i)")) })
             }
             for _ in 0..<60 { await keeper.stepTickOnce() }
             let place = PlaceEntityAction(id: "e3", positions: [Position2(x: 20, y: 20), Position2(x: 50, y: 50)])
@@ -175,7 +175,7 @@ struct VisibilityTestLandTests {
             initialState: VisibilityTestState(),
             autoStartLoops: false
         )
-        try await keeper.join(playerID: PlayerID("p0"), clientID: ClientID("c0"), sessionID: SessionID(fixed: "s0"))
+        try await keeper.stepTicks(until: { try await keeper.join(playerID: PlayerID("p0"), clientID: ClientID("c0"), sessionID: SessionID(fixed: "s0")) })
         func place(_ id: String, _ position: Position2) async throws {
             let action = PlaceEntityAction(id: id, positions: [position])
             let envelope = ActionEnvelope(typeIdentifier: String(describing: PlaceEntityAction.self), payload: AnyCodable(action))

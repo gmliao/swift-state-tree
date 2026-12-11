@@ -7,6 +7,7 @@ import Foundation
 import Synchronization
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 @StateNodeBuilder
 struct StepScopeState: StateNodeProtocol {
@@ -123,7 +124,7 @@ struct StepScopeTests {
         let keeper = LandKeeper<StepScopeState>(definition: definition, initialState: StepScopeState(), landID: "step-scope:sync")
         await keeper.awaitInitialization()
         await keeper.setLateStepOutputAssertsForTesting(false)
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
         await keeper.stepTickOnce()
         let eventsBefore = await keeper.emittedEventTicksForTesting()
         let syncsBefore = await keeper.syncRequestTicksForTesting()

@@ -9,6 +9,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTreeReevaluationMonitor
 
 @StateNodeBuilder
@@ -226,7 +227,7 @@ private func makeTwoPhaseKeeper(
             version: ReevaluationRecordVersion.current
         ))
     }
-    try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
     return keeper
 }
 

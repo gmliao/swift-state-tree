@@ -3,6 +3,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 // MARK: - Test State and Actions
 
@@ -51,7 +52,8 @@ func testActionQueuing() async throws {
     // queued" check, which a short real interval allowed (#184).
     let keeper = LandKeeper(definition: queueTestLand(tick: .seconds(3600)), initialState: QueueTestState(), enableLoopPhaseOffset: false)
     let alice = PlayerID("alice")
-    try await keeper.join(playerID: alice, clientID: ClientID("c1"), sessionID: SessionID("s1"))
+    // A tick land's join completes at its next tick (#954 5c).
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: alice, clientID: ClientID("c1"), sessionID: SessionID("s1")) }
 
     try await sendIncrement(to: keeper, as: alice)
     #expect(await keeper.currentState().counter == 0, "Counter should be 0 immediately after handleAction (should be queued)")
@@ -133,15 +135,19 @@ func testActionQueuingRealTick() async throws {
         LandKeeper(definition: queueTestLand(tick: .milliseconds(50)), initialState: QueueTestState(), enableLoopPhaseOffset: false)
     }
     let alice = PlayerID("alice")
-    try await keeper.join(playerID: alice, clientID: ClientID("c1"), sessionID: SessionID("s1"))
+    // A tick land's join completes at its next tick (#954 5c): the loop's first tick, released here.
+    let join = Task { try await keeper.join(playerID: alice, clientID: ClientID("c1"), sessionID: SessionID("s1")) }
+    try #require(try await withinDeadline("the loop's first sleep", deadline: .seconds(60)) { await clock.waitForSleeps(1) } != nil)
+    clock.releaseSleep()
+    try #require(try await withinDeadline("the join's answer", deadline: .seconds(60)) { try await join.value } != nil)
 
     try await sendIncrement(to: keeper, as: alice)
-    try #require(try await withinDeadline("the loop's first sleep", deadline: .seconds(60)) { await clock.waitForSleeps(1) } != nil)
+    try #require(try await withinDeadline("the loop's sleep after the join's tick", deadline: .seconds(60)) { await clock.waitForSleeps(2) } != nil)
     #expect(await keeper.currentState().counter == 0, "queued until the loop ticks")
 
     clock.releaseSleep()
     // The loop's next sleep starts after the tick it ran has ended.
-    try #require(try await withinDeadline("the loop's second sleep", deadline: .seconds(60)) { await clock.waitForSleeps(2) } != nil)
+    try #require(try await withinDeadline("the loop's next sleep", deadline: .seconds(60)) { await clock.waitForSleeps(3) } != nil)
     #expect(await keeper.currentState().counter == 1, "applied by the loop's tick")
     #expect(await keeper.pendingItemSequencesForTesting().isEmpty)
 }

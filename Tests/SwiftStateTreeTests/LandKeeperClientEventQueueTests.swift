@@ -3,6 +3,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 @StateNodeBuilder
 struct ClientEventQueueTestState: StateNodeProtocol {
@@ -49,7 +50,7 @@ func testClientEventQueuedUntilTick() async throws {
     let clientID = ClientID("c1")
     let sessionID = SessionID("s1")
 
-    try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID) }
 
     let event = AnyClientEvent(ClickCookieEvent(amount: 5))
     try await keeper.handleClientEvent(event, playerID: playerID, clientID: clientID, sessionID: sessionID)
@@ -57,13 +58,14 @@ func testClientEventQueuedUntilTick() async throws {
     // Before first tick, event should not be applied yet.
     let stateBeforeTick = await keeper.currentState()
     #expect(stateBeforeTick.totalCookies == 0, "Event should be queued until the next tick")
-    #expect(stateBeforeTick.ticks == 0)
+    // The join's tick (#954 5c) has run.
+    #expect(stateBeforeTick.ticks == 1)
 
     await keeper.stepTickOnce()
 
     let stateAfterTick = await keeper.currentState()
     #expect(stateAfterTick.totalCookies == 5, "Event should be applied during tick processing")
-    #expect(stateAfterTick.ticks == 1, "Tick handler should have executed once")
+    #expect(stateAfterTick.ticks == 2, "Tick handler should have executed once more")
 }
 
 @Test("Tickless land records events with valid tick ID")
@@ -117,7 +119,7 @@ func testTicklessLandRecordsWithValidTickId() async throws {
     let playerID = PlayerID("alice")
     let clientID = ClientID("c1")
     let sessionID = SessionID("s1")
-    try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID) }
 
     let event = AnyClientEvent(ClickCookieEvent(amount: 10))
     try await keeper.handleClientEvent(event, playerID: playerID, clientID: clientID, sessionID: sessionID)

@@ -7,6 +7,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 @StateNodeBuilder
 struct DrainTestState: StateNodeProtocol {
@@ -329,7 +330,7 @@ struct DrainTurnTests {
         let transport = DestroyHoldTransport()
         weak var weakTransport: DestroyHoldTransport? = transport
         let keeper = await makeLifecycleKeeper(gateKey: DeliveryGates.freshKey(), transport: transport)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let drain = Task { await keeper.forceShutdown() }
         // Held inside onLandDestroyed: the transport is still attached during its last call.
         guard await transport.gate.waitUntilEntered() else { return }
@@ -357,7 +358,7 @@ struct DrainTurnTests {
             transport: inTurn ? DrainInTurnTransport() : nil
         )
         #expect(await keeper.isUsingInTurnSync() == inTurn)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let shutdown = Task { await keeper.forceShutdown() }
         guard await DeliveryGates.gate(gateKey).waitUntilEntered() else { return }
 
@@ -385,7 +386,7 @@ struct DrainTurnTests {
             transport: inTurn ? DrainInTurnTransport() : nil
         )
         #expect(await keeper.isUsingInTurnSync() == inTurn)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let amount = DeliveryGates.freshKey()
         let held = Task {
             try await keeper.handleActionEnvelope(
@@ -411,7 +412,7 @@ struct DrainTurnTests {
             initialState: DrainTestState(),
             autoStartLoops: false
         )
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         await keeper.stepTickOnce()
         // Queued for the next tick, which never comes.
         _ = try await keeper.handleActionEnvelope(
@@ -424,7 +425,8 @@ struct DrainTurnTests {
 
         let state = await keeper.currentState()
         #expect(state.total == 0)
-        #expect(state.log == ["join", "tick", "finalize"])
+        // The join's tick (#954 5c), then the setup tick.
+        #expect(state.log == ["join", "tick", "tick", "finalize"])
     }
 
     /// #1167: a leave in flight holds the room as a player would. The timer p2's leave armed
@@ -436,8 +438,8 @@ struct DrainTurnTests {
         let key = DeliveryGates.freshKey()
         let keeper = await makeLifecycleKeeper(gateKey: key, transport: transport)
         let p2 = PlayerID("p2"), c2 = ClientID("c2"), s2 = SessionID("s2")
-        try await keeper.join(playerID: heldLeaver, clientID: c1, sessionID: s1)
-        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: heldLeaver, clientID: c1, sessionID: s1) }
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
 
         let leave = Task { try await keeper.leave(playerID: heldLeaver, clientID: c1, sessionID: s1) }
         guard await DeliveryGates.gate(key).waitUntilEntered() else { return }
@@ -463,7 +465,7 @@ struct DrainTurnTests {
     func leaveHeldAcrossForceShutdown() async throws {
         let key = DeliveryGates.freshKey()
         let keeper = await makeLifecycleKeeper(gateKey: key)
-        try await keeper.join(playerID: heldLeaver, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: heldLeaver, clientID: c1, sessionID: s1) }
 
         let leave = Task { try await keeper.leave(playerID: heldLeaver, clientID: c1, sessionID: s1) }
         guard await DeliveryGates.gate(key).waitUntilEntered() else { return }
@@ -517,8 +519,8 @@ struct DrainTurnTests {
         )
         #expect(keeper.liveTurns != nil, "control: the keeper runs on the core")
         let p2 = PlayerID("p2"), c2 = ClientID("c2"), s2 = SessionID("s2")
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        try await keeper.join(playerID: p2, clientID: c2, sessionID: s2)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
         await keeper.stepTickOnce()
 
         // Tick A (p2's OnLeave) is held at its record; tick B starts and ends meanwhile.
@@ -543,7 +545,8 @@ struct DrainTurnTests {
 
         let log = await keeper.currentState().log
         #expect(log.last == "finalize")
-        #expect(log.filter { $0 == "tick" }.count == 3)
+        // The two joins' ticks (#954 5c), the setup tick, then A and B.
+        #expect(log.filter { $0 == "tick" }.count == 5)
         #expect(log.filter { $0 == "finalize" }.count == 1)
     }
 
@@ -554,7 +557,7 @@ struct DrainTurnTests {
             initialState: DrainTestState(),
             autoStartLoops: false
         )
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(5)))
         let signals = KeeperProbeSignals()
         await keeper.setInTurnProbeForTesting(signals.probe)
@@ -580,7 +583,7 @@ struct DrainTurnTests {
             transport: DrainInTurnTransport()
         )
         #expect(await keeper.isUsingInTurnSync())
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
 
         // A is applied in an input turn whose record is held; B arrives meanwhile and stays
         // pending (the drain loop is suspended at A's record).

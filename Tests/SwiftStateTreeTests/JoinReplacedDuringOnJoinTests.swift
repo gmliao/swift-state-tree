@@ -23,6 +23,8 @@ import Foundation
 import Testing
 @testable import SwiftStateTree
 import SwiftStateTreeTestSupport
+import SwiftStateTreeTesting
+import SwiftStateTurnsTesting
 
 @StateNodeBuilder
 struct ReplacedJoinState: StateNodeProtocol {
@@ -303,7 +305,12 @@ private func describe(_ error: (any Error)?) -> String {
     error.map { "threw \($0)" } ?? "returned"
 }
 
-@Suite("A join replaced or removed during its OnJoin resolvers (#860)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+// Drive path only, until F2 deletes it: these cases hold OnJoin's resolvers after the entry's
+// insert, which the join flow doesn't have (CanJoin's and OnJoin's resolvers run as one merged
+// run before the commit, #954 5c). `JoinReplacedDuringResolveFlowTests` below holds #860's
+// invariant on the flow.
+@Suite("A join replaced or removed during its OnJoin resolvers (#860)", .timeLimit(.minutes(1)), .resolverDeadlinesOff,
+       .enabled(if: KeeperJoinPath.current == .drive, "drive path only until F2: OnJoin's resolvers run after the insert only there"))
 struct JoinReplacedDuringOnJoinTests {
     @Test("R1: a second login during A's OnJoin resolvers: A's OnJoin and the kick's OnLeave are both dropped", arguments: [false, true], [false, true])
     func replacedJoinDropsThePair(tick: Bool, reporting: Bool) async throws {
@@ -938,5 +945,117 @@ struct JoinReplacedDuringOnJoinTests {
         #expect(shuttingDown, "tick=\(tick) \(start): A's join \(describe(answerA))")
         await stop?.value
         #expect(await f.keeper.playerCount() == 0)
+    }
+}
+
+// MARK: - The join flow (#954 5c)
+
+/// #860's invariant, per player: the applied OnJoin and OnLeave inputs alternate, starting with
+/// a join, and each OnLeave ends the entry whose OnJoin came before it. The land's log holds one
+/// player's entries here, so the log itself must alternate.
+private func expectAlternates(_ log: [String], sourceLocation: SourceLocation = #_sourceLocation) {
+    var joined: String?
+    for entry in log {
+        if entry.hasPrefix("join:") {
+            #expect(joined == nil, "an OnJoin while \(joined ?? "") was joined: \(log)", sourceLocation: sourceLocation)
+            joined = String(entry.dropFirst("join:".count))
+        } else if entry.hasPrefix("leave:") {
+            let client = String(entry.dropFirst("leave:".count))
+            #expect(joined == client, "an OnLeave of \(client) while \(joined ?? "nobody") was joined: \(log)", sourceLocation: sourceLocation)
+            joined = nil
+        }
+    }
+}
+
+/// The join's refusal, or nil when it was admitted.
+private func refusal(_ land: KeeperTestHarness<ReplacedJoinState>, _ call: HarnessCall<JoinDecision>) async -> (any Error)? {
+    do {
+        _ = try await land.reply(of: call)
+        return nil
+    } catch {
+        return error
+    }
+}
+
+/// On the join flow a join's CanJoin and OnJoin resolvers run as one merged run before the
+/// commit, which the harness holds as `.canJoin` (#954 F-d); the entry is inserted at the
+/// commit, after it. A login that arrives while an earlier one's run is held supersedes it: the
+/// earlier join applies no OnJoin and throws `JoinError.superseded`, the last to arrive keeps
+/// the player (R8), and the player's OnJoin and OnLeave still alternate.
+@Suite("A join superseded during its merged resolver run, on the join flow (#860, #954 5c)", .timeLimit(.minutes(1)),
+       .enabled(if: KeeperJoinPath.current == .flow, "the join flow's cases"))
+struct JoinReplacedDuringResolveFlowTests {
+    private func makeLand(tick: Bool) async throws -> KeeperTestHarness<ReplacedJoinState> {
+        try await KeeperTestHarness(makeDefinition(tick: tick), initialState: ReplacedJoinState(),
+                                    landID: "replaced-join-flow:\(tick ? "tick" : "tickless"):\(UUID().uuidString)")
+    }
+
+    @Test("F1: a second login while the first's merged run is held: the first is superseded with no OnJoin, the second joins", arguments: [false, true])
+    func secondLoginSupersedesTheHeldFirst(tick: Bool) async throws {
+        let land = try await makeLand(tick: tick)
+        land.hold(.canJoin)
+        let first = land.begin(join: "p1", client: "a", verified: true)
+        #expect(await land.settle() == .settled)
+        #expect(await land.port.standing().heldRuns == 1, "the first join's merged run is held")
+        let second = land.begin(join: "p1", client: "b", verified: true)
+        #expect(await land.settle() == .settled)
+        await land.release(.canJoin)
+
+        let firstRefusal = await refusal(land, first)
+        #expect(isSuperseded(firstRefusal), "the first login: \(describe(firstRefusal))")
+        let secondRefusal = await refusal(land, second)
+        #expect(secondRefusal == nil, "the second login: \(describe(secondRefusal))")
+        let log = try await land.state.log
+        #expect(log == ["join:b"], "only the last login's OnJoin applied")
+        expectAlternates(log)
+        #expect(await land.keeper.playerCount() == 1)
+        try await land.finish()
+    }
+
+    @Test("F2: a joined player logs in twice more while the first relogin's run is held: the last login keeps the player, and OnJoin and OnLeave alternate", arguments: [false, true])
+    func lastOfTwoReloginsKeepsThePlayer(tick: Bool) async throws {
+        let land = try await makeLand(tick: tick)
+        _ = try await land.join("p1", client: "a", verified: true)
+        land.hold(.canJoin)
+        let relogin = land.begin(join: "p1", client: "b", verified: true)
+        #expect(await land.settle() == .settled)
+        let last = land.begin(join: "p1", client: "c", verified: true)
+        #expect(await land.settle() == .settled)
+        await land.release(.canJoin)
+
+        let reloginRefusal = await refusal(land, relogin)
+        #expect(isSuperseded(reloginRefusal), "the first relogin: \(describe(reloginRefusal))")
+        let lastRefusal = await refusal(land, last)
+        #expect(lastRefusal == nil, "the last login: \(describe(lastRefusal))")
+        let log = try await land.state.log
+        #expect(log.first == "join:a" && log.last == "join:c", "\(log)")
+        #expect(!log.contains("join:b"), "the superseded relogin applied an OnJoin: \(log)")
+        expectAlternates(log)
+        #expect(await land.keeper.playerCount() == 1)
+        try await land.finish()
+    }
+
+    /// The flow's side of KeeperPlayerServices' `newerEntrySurvivesOlderRollback` (drive only):
+    /// the superseded join leaves no services behind, and the last login's services are the
+    /// entry's own, of the same generation as its player entry.
+    @Test("F3: after the supersede, the player's services are the last login's entry's", arguments: [false, true])
+    func lastLoginKeepsItsServices(tick: Bool) async throws {
+        let land = try await makeLand(tick: tick)
+        land.hold(.canJoin)
+        let first = land.begin(join: "p1", client: "a", verified: true)
+        #expect(await land.settle() == .settled)
+        let second = land.begin(join: "p1", client: "b", verified: true)
+        #expect(await land.settle() == .settled)
+        await land.release(.canJoin)
+        _ = await refusal(land, first)
+        let secondRefusal = await refusal(land, second)
+        #expect(secondRefusal == nil, "the second login: \(describe(secondRefusal))")
+
+        let generations = await land.keeper.playerServiceGenerationsForTesting()
+        let player = PlayerID("p1")
+        let services = try #require(generations.services[player], "the joined player has no services")
+        #expect(services == generations.players[player], "the services aren't the entry's: \(generations)")
+        #expect(generations.services.count == 1, "the superseded join left services behind: \(generations)")
+        try await land.finish()
     }
 }
