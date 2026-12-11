@@ -104,8 +104,8 @@ extension KeeperModel {
         behavior.flowReads?.callerFlag(caller) ?? false
     }
 
-    /// The land's failure mailbox (#732's `KeeperNotedFailure`) and the drain flag's failure:
-    /// a failed land commits nothing (§4.8).
+    /// The land's noted failure (`KeeperNotedFailure`, which the host's take before this check
+    /// fills, #1335 F5-0) and the drain flag's failure: a failed land commits nothing (§4.8).
     func flowFinalCheck(_ behavior: KeeperBehavior) -> String? {
         guard let reads = behavior.flowReads else { return nil }
         // The drain flag first: once set it is the land's cause, and a later post to the mailbox
@@ -183,6 +183,8 @@ extension KeeperModel {
             send(refusal.caller, Self.flowHandoffReply(refusal))
         }
         guard !handoffs.isEmpty else { return }
+        // No take here: the batch end in `applyInputs` took the mail right before (F5-0), and a
+        // failure posted after it applies at the next boundary (the join flow's case 4).
         let closed = side.failure != nil || side.sharedNotedFailure.failure != nil
             || behavior.reentrySentinel.reentryFailure != nil
         for handoff in handoffs {
@@ -216,9 +218,9 @@ final class KeeperFlowReads: @unchecked Sendable {
     private let lock = NSLock()
     private var callerFlags: [InputID: @Sendable () -> Bool] = [:]
 
-    init(drainFlag: KeeperDrainFlag, transportFailure: KeeperNotedFailure) {
+    init(drainFlag: KeeperDrainFlag, notedFailure: KeeperNotedFailure) {
         self.drainFlag = drainFlag
-        self.notedFailure = transportFailure
+        self.notedFailure = notedFailure
     }
 
     /// Registers `caller`'s flag (the flow's begin), or removes it with nil (its end).

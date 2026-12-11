@@ -293,7 +293,7 @@ package struct KeeperTurnSide {
         collector: KeeperOutputCollector,
         sequenceLease: KeeperSequenceLease,
         drainFlag: KeeperDrainFlag,
-        transportFailure: KeeperNotedFailure,
+        notedFailure: KeeperNotedFailure,
         transport: (any LandKeeperTransport)?,
         replay: ReplayFields? = nil
     ) {
@@ -310,7 +310,7 @@ package struct KeeperTurnSide {
         self.sharedCollector = collector
         self.sharedSequenceLease = sequenceLease
         self.sharedDrainFlag = drainFlag
-        self.sharedNotedFailure = transportFailure
+        self.sharedNotedFailure = notedFailure
         self.sharedAttachedGate = KeeperAttachedGate(transport)
         self.attachedTransport = transport
     }

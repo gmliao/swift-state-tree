@@ -398,7 +398,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         guard behavior.config.mode == .live else { return }
         postedFailureForTesting.note(failure)
         if let liveTurns {
-            // A full mailbox keeps its first mail, which is a land failure too: the land fails.
+            // A full mailbox drops this post. Every mail is a land failure (a note or a submit),
+            // so the held ones fail the land; only this cause can be lost, not the failure.
             _ = liveTurns.post(.landFailure(failure))
         } else {
             landNotedFailure.note(failure)
@@ -959,7 +960,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             collector: outputCollector,
             sequenceLease: KeeperSequenceLease(),
             drainFlag: drainFlag,
-            transportFailure: landNotedFailure,
+            notedFailure: landNotedFailure,
             transport: transport,
             replay: replayFields
         )
@@ -1057,7 +1058,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 collector: outputCollector,
                 sequenceLease: KeeperSequenceLease(),
                 drainFlag: drainFlag,
-                transportFailure: landNotedFailure,
+                notedFailure: landNotedFailure,
                 transport: transport
             )
             // The empty-room timer reports to the core (the side's keeper reference stays empty),
@@ -1071,7 +1072,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             let store = KeeperSideStore(side: coreSide)
             var coreBehavior = behavior
             coreBehavior.sideStore = store
-            coreBehavior.flowReads = KeeperFlowReads(drainFlag: drainFlag, transportFailure: landNotedFailure)
+            coreBehavior.flowReads = KeeperFlowReads(drainFlag: drainFlag, notedFailure: landNotedFailure)
             coreBehavior.declareJoinFlow()
             // A join's input turn takes a record number only when it will be OnJoin's (#954
             // 5b-2b, case 12): a land without OnJoin records nothing for a join.
@@ -1756,7 +1757,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             // The source's mailbox: a guarded entry refused on the source while the core steps
             // notes its failure there (`noteReentry`), and the core's body reads it, as the
             // keeper's own body reads its keeper's (plan §4.2 (a) point 2).
-            transportFailure: landNotedFailure,
+            notedFailure: landNotedFailure,
             transport: twinTransport
         )
         // The twin's stored binding, as `.setTransport`'s step would store it: the witness for
@@ -1775,7 +1776,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         let store = KeeperSideStore(side: side)
         var twin = behavior
         twin.sideStore = store
-        twin.flowReads = KeeperFlowReads(drainFlag: side.sharedDrainFlag, transportFailure: side.sharedNotedFailure)
+        twin.flowReads = KeeperFlowReads(drainFlag: side.sharedDrainFlag, notedFailure: side.sharedNotedFailure)
         // The twin's joins run the join flow too, as every core's do (#954 5c, F2).
         twin.declareJoinFlow()
         return (twinModel, twin, store, self)
@@ -2900,7 +2901,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// (#1335 F5-0: the post wakes the core, so no awaited input hop is left), which sequences it
     /// as a pending item. The first cause stays.
     package func submitLandFailure(_ failure: LandFailure) {
-        // A full mailbox keeps its first mail, a land failure too.
+        // A full mailbox drops this post; the land failure mail it holds still fails the land.
         if let liveTurns { _ = liveTurns.post(.landFailureSubmitted(failure)) }
         // A re-evaluation keeper's failures come from its replay, not from a transport (K2-3).
     }
