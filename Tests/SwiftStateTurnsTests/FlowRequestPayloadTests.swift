@@ -110,12 +110,16 @@ struct FlowRequestPayloadTests {
         // One step files the request and ends the instance: `launch` finds the request closed
         // and cancels the worker before it starts (TurnActor's launch).
         // The flow has a caller (a nil caller is refused before link 0, `.noCaller`): the step's
-        // own input stands in, and nobody waits for its answer.
-        await actor.send(.hostStep { model, turn in
+        // own input stands in. It must wait for its answer (`sendAndWait`): a caller with no
+        // waiter reads as cancelled, and the begin ends before link 0 (`callerCancelled`).
+        let ended = Task { try await actor.sendAndWait(.hostStep { model, turn in
             _ = model.flowBegin(0, caller: turn.input, value: 2, &turn)
             model.log.append("filed \(model.flows.records.values.contains { $0.inFlight != nil })")
             _ = model.flowEnd(where: { _, _ in true }, &turn)
-        })
+        }, cancellation: .ignoresCancel) }
+        // The ended instance's caller is answered (the end's exit), not with a success.
+        #expect(await answer(ended) != "hung")
+        #expect(await answer(ended) != "success 2")
         // Fails at once, by name, if the step filed nothing.
         let log = await actor.read { $0.log }
         #expect(log == ["filed true"], "\(log)")
