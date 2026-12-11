@@ -1500,6 +1500,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// `playerID` (CanJoin allows or denies, #1309); a caller that needs the decision uses
     /// `join(session:clientID:sessionID:services:)`.
     ///
+    /// On a tick land the join commits at the land's next tick (#954 5c). With the land's loops
+    /// off (`autoStartLoops: false`), that tick comes only from `stepTickOnce()`: await the join
+    /// through `stepTicks(until:maxTicks:)`, or step ticks concurrently, or it never returns.
+    ///
     /// - Parameters:
     ///   - playerID: The player's unique identifier.
     ///   - clientID: The client instance identifier.
@@ -1528,6 +1532,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     ///
     /// This method supports the CanJoin handler for pre-validation before adding
     /// the player to the authoritative state.
+    ///
+    /// On a tick land the join commits at the land's next tick (#954 5c). With the land's loops
+    /// off (`autoStartLoops: false`), that tick comes only from `stepTickOnce()`: await the join
+    /// through `stepTicks(until:maxTicks:)`, or step ticks concurrently, or it never returns.
     ///
     /// - Parameters:
     ///   - session: The player session information.
