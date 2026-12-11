@@ -487,6 +487,26 @@ struct KeeperJoinFlowTests {
         #expect(await keeper.joinFlowRowCountForCase() == 0)
     }
 
+    /// Review's S4 on #1339: a second login of the player while the first join's input turn
+    /// waits for its commit tick (no entry yet, the first attempt in flight). The newer login
+    /// supersedes the older one: the first is answered `superseded`, the second joins, OnJoin
+    /// runs once (the second's), and no reservation or attempt is left.
+    @Test("A second login while the first join waits for its commit tick supersedes it: one OnJoin, the newer session's")
+    func secondLoginWhileTheFirstWaitsForItsTick() async throws {
+        let (keeper, _) = makeJoinFlowKeeper(JoinFlowLandShape(tick: true))
+        let first = Task { await join(keeper, "p1", client: "a") }
+        #expect(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: .seconds(10)), "the first join never waited for its tick")
+        let outcomes = try await keeper.stepTicks(until: {
+            let second = await join(keeper, "p1", client: "b")
+            return [await first.value, second]
+        }, within: .seconds(30))
+        #expect(outcomes == [.other("superseded"), .allowed("p1")])
+        #expect(await keeper.currentState().log == ["join:p1:b"])
+        #expect(await keeper.playerCount() == 1)
+        let holds = await keeper.testPort.joinHolds()
+        #expect(holds.reservations == 0 && holds.attempts == 0, "\(holds)")
+    }
+
     /// Review's c1: a drain while a join's resolvers run refuses the join and leaves no row.
     @Test("A drain while a join's resolvers run: the join is refused, nobody inserted, no row left (Review's c1)")
     func drainedJoinLeavesNoRow() async throws {
