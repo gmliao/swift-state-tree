@@ -1,0 +1,14 @@
+# commit 8e34477f1b43bed9343b0dea729df77c39f4d2b9 · Python 3.14.5
+performJoin calls: 12 with joinResponse:, 54 without, in 31 files
+syncStateForNewPlayer calls outside the adapter and its handle: 55 in 32 files
+  Examples/Demo/Tests/DemoContentTests/SyncTablesFrameIdentityTests.swift:1
+  Examples/GameDemo/Sources/EncodingBenchmark/BenchmarkExecution.swift:5
+  Examples/GameDemo/Sources/EncodingBenchmark/EncodingBenchmarkMain.swift:3
+  Examples/GameDemo/Sources/EncodingBenchmark/Rejoin.swift:1
+  Examples/GameDemo/Tests/SyncTablesFrameIdentityTests.swift:1
+  Sources/SwiftStateTreeBenchmarks/TransportAdapterConcurrentStabilityBenchmarkRunner.swift:1
+  Sources/SwiftStateTreeBenchmarks/TransportAdapterSyncBenchmarkRunner.swift:1
+  Sources/SwiftStateTreeTransport/LandRouter.swift:1
+bridge in Sources/SwiftStateTreeTransport: 0 file(s)
+voidFlag in Sources/SwiftStateTreeTransport: 0 file(s)
+compensate in Sources/SwiftStateTreeTransport: 0 file(s)
