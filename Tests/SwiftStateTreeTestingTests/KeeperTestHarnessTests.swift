@@ -334,6 +334,30 @@ struct KeeperTestHarnessTests {
         try await land.finish()
     }
 
+    /// A newer login for the same player supersedes the older join at its intake while the
+    /// older's merged run was launched but hasn't taken its parked inputs (#954 5c, F1). The
+    /// harness hold widens the window; in production it is the run's task start. The older's
+    /// run finds its instance ended and runs no resolver; the newer join commits.
+    @Test("a login superseded before its launched run takes its inputs ends without its resolvers; the newer login commits", .enabled(if: KeeperJoinPath.current == .flow, "the join flow's intake supersede; the drive path's order differs until F2"), arguments: [false, true])
+    func supersededBeforeTheRunTakesItsInputs(tick: Bool) async throws {
+        let (land, store, _) = try await rig(tick: tick)
+        land.hold(.canJoin)
+        let older = land.begin(join: "p2", client: "c", verified: true)
+        #expect(await land.settle() == .settled)
+        #expect(await land.port.standing().heldRuns == 1)
+        let newer = land.begin(join: "p2", client: "d", verified: true)
+        #expect(await land.settle() == .settled)
+        await land.release(.canJoin)
+        await #expect(throws: (any Error).self, "the older login was superseded") {
+            _ = try await land.reply(of: older, within: .ticks(4))
+        }
+        _ = try await land.reply(of: newer, within: .ticks(4))
+        try await land.advance(until: "p2's load", within: .ticks(2)) { $0.loaded.count == 2 }
+        #expect(await land.keeper.playerCount() == 2)
+        #expect(store.reads.filter { $0.hasPrefix("p2:") }.count == 1, "the superseded login's resolvers ran: \(store.reads)")
+        try await land.finish()
+    }
+
     @Test("a dropped harness lets its parked runs go")
     func droppedHarnessLetsRunsGo() async throws {
         // Tickless: once the run is let go, the kicking join needs no tick for the kick's leave to

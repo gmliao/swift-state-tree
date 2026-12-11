@@ -859,7 +859,10 @@ extension KeeperModel {
             // A leave in flight is the same (#1167): its player is out of `players` but its
             // OnLeave isn't applied yet, and a drain now would drop it. The leave's end re-arms
             // the timer (`rearmDestroyAfterIgnoredFiring`).
-            if current, players.isEmpty, rejoinReservations.isEmpty, leavesInFlight.isEmpty {
+            // A join in flight is the same (#954 5c): on a tick land the join flow commits at the
+            // next tick, and only the commit inserts the player and cancels the timer. The
+            // attempt's end re-arms it (`endOfStep`, `pruneJoinRows`).
+            if current, players.isEmpty, rejoinReservations.isEmpty, leavesInFlight.isEmpty, !hasJoinInFlight {
                 startDrainIfIdle(behavior, store, &turn, cause: .emptyTimeout)
                 drains = drainRequested && drainPhase != .finished
             } else if current, players.isEmpty {
@@ -1480,6 +1483,12 @@ extension KeeperModel {
             let ended = behavior.flowReads?.pruneJoinRows(live: { attempts[$0] != nil }) ?? 0
             // A harness counts finished joins as `finishJoin` counts them on `.drive`.
             if ended > 0 { withTestHooks(behavior) { $0.harnessJoinsFinished += ended } }
+            // A firing ignored for a join in flight starts over, with the full delay, once the
+            // last attempt has ended without a player (#954 5c, as `finishJoin` for a
+            // reservation). A committed join inserted its player: nothing is armed.
+            if ended > 0, store.withSide({ $0.destroyFiringIgnored }) {
+                step(behavior, store) { m, side, outputs in m.rearmDestroyAfterIgnoredFiring(behavior, &side, &outputs) }
+            }
         }
         answerDroppedCoreInputWaits(behavior, store, &turn)
         let closesIntake = makeStagedSyncFollowUps(behavior, store, &turn)

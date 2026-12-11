@@ -135,7 +135,13 @@ struct PortlessInitializeRecordTests {
         let path = FileManager.default.temporaryDirectory
             .appendingPathComponent("portless-initialize-now-\(UUID().uuidString).sstr").path
         defer { try? FileManager.default.removeItem(atPath: path) }
-        try await PortlessInitializeScenario.record(tick: tick, to: path)
+        // The base was recorded where a join takes no tick. On the join flow a tick land's join
+        // commits at a tick of its own (#954 5c), which shifts every later frame, so the format
+        // check records on the path the base was made on; `newRecordReplays` covers the flow's
+        // own record, and `baseRecordReplays` the base.
+        try await KeeperJoinPath.$forNewKeepers.withValue(.drive) {
+            try await PortlessInitializeScenario.record(tick: tick, to: path)
+        }
         let now = try PortlessInitializeScenario.decodedFrames(atPath: path)
         #expect(now.count == base.count)
         for (index, pair) in zip(now, base).enumerated() {

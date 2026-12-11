@@ -94,8 +94,15 @@ struct SyncOutputGoldenTests {
         directory.appendingPathComponent("\(golden.rawValue).reeval.sstr").path
     }
 
+    /// The 3.x record of the scenario as it ran before the join flow became the default (#954
+    /// 5c, F1), kept as the pair of the 2.6 copy: the scenario's current record has a tick of its
+    /// own per join, which the 2.6 copy, recorded before, doesn't.
+    static func preFlipRecordPath(_ golden: SyncOutputGolden) -> String {
+        directory.appendingPathComponent("\(golden.rawValue).pre-flip.reeval.sstr").path
+    }
+
     /// The same scenario recorded as 2.6 before 3.0, kept as a reader fixture: it must still
-    /// read, and give the source the 3.x record gives.
+    /// read, and give the source the pre-flip 3.x record gives.
     static func legacyRecordPath(_ golden: SyncOutputGolden) -> String {
         directory.appendingPathComponent("\(golden.rawValue).reeval.json").path
     }
@@ -182,11 +189,11 @@ struct SyncOutputGoldenTests {
 
     /// A bytes check alone would let a regression in through a re-recording: each 3.x golden
     /// and its kept 2.6 copy must give an equal source (frames, initialize record, sync stream,
-    /// max tick).
+    /// max tick). The 3.x side is the pre-flip record, the one recorded on the same timeline.
     @Test("A 3.x golden and its kept 2.6 copy give the same source", arguments: SyncOutputGolden.allCases)
     func legacyCopyGivesTheSameSource(golden: SyncOutputGolden) async throws {
         guard !Self.regenerating else { return }
-        let current = try ReevaluationRecordFile.openSource(filePath: Self.recordPath(golden))
+        let current = try ReevaluationRecordFile.openSource(filePath: Self.preFlipRecordPath(golden))
         let legacy = try ReevaluationRecordFile.openSource(filePath: Self.legacyRecordPath(golden))
         #expect(current is ReevaluationRecordLogSource)
         #expect(legacy is JSONReevaluationSource)
@@ -208,6 +215,10 @@ struct SyncOutputGoldenTests {
         #expect(streams.0 == streams.1, "sync stream")
         let initializes = (try await current.getInitializeRecord(), try await legacy.getInitializeRecord())
         #expect(try encoder.encode(initializes.0) == encoder.encode(initializes.1), "initialize")
+        // A record made before the flip still replays equal on today's build.
+        let replayed = try await VerifierFixture.replay(recordAt: Self.preFlipRecordPath(golden))
+        #expect(replayed.syncOutput.verdict == .passed, "\(golden) pre-flip: \(replayed.syncOutput.summary)")
+        #expect(replayed.tickHashes == replayed.recordedStateHashes, "\(golden) pre-flip: state hashes")
     }
 
     /// The path index changes only the opcode encoders' path ids, after the sync plan: the record

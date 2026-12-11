@@ -6220,7 +6220,8 @@ package actor TransportAdapter: TransportDelegate {
         perPlayerMode: SnapshotMode
     ) -> (broadcast: SnapshotMode, perPlayer: SnapshotMode) {
         // The dirty fields are read only when the one-pass extraction uses them, as before. A
-        // plan that seeds the broadcast baseline takes every field (`planSyncPhase`).
+        // plan that seeds the broadcast baseline takes every field (`planSyncPhase`), per-player
+        // ones included, since the one-pass modes are one set: once per adapter.
         guard useSnapshotForSync else { return (broadcastMode, perPlayerMode) }
         return SyncPlanning.onePassModes(dirtyFields: dirtyFieldsToDiff(state, extractAll: extractAll || seedsBroadcast))
     }
@@ -6308,7 +6309,9 @@ package actor TransportAdapter: TransportDelegate {
         perPlayerExtractionsForTesting += 1
         if useSnapshotForSync {
             // One mode for both scopes here: a plan that seeds the broadcast baseline extracts
-            // every field (see `planSyncPhase`'s `broadcastSeeded`).
+            // every field (see `planSyncPhase`'s `broadcastSeeded`), per-player ones included.
+            // That is once per adapter and on purpose: splitting the mode would add a branch to
+            // every plan to save one extraction.
             let fullMode: SnapshotMode = (!extractAll && !seedsBroadcast && enableDirtyTracking && planIsDirty(state))
                 ? .dirtyTracking(planDirtyFields(of: state))
                 : .all

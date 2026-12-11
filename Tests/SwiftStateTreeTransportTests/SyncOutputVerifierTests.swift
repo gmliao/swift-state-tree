@@ -172,17 +172,28 @@ actor VerifierTransport: Transport {
     func sendBatch(_ updates: [(Data, SwiftStateTreeTransport.EventTarget)]) async {}
 }
 
-/// The verifier land with server events on its second tick only, and none in OnInitialize: in a
+/// The verifier land with server events on one tick only (`GatedTick`, the second by default), and none in OnInitialize: in a
 /// hybrid configuration (#521 D10) every event goes alone, so the outputs around that tick carry
 /// no events and stay compared.
-func makeGatedVerifierLand() -> LandDefinition<VerifierState> {
+/// The land tick count after which `makeGatedVerifierLand`'s tick emits, set by its test before
+/// that tick (the live run and its replay read the same value).
+final class GatedTick: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 2
+    var value: Int {
+        get { lock.lock(); defer { lock.unlock() }; return count }
+        set { lock.lock(); count = newValue; lock.unlock() }
+    }
+}
+
+func makeGatedVerifierLand(_ gate: GatedTick = GatedTick()) -> LandDefinition<VerifierState> {
     Land("sync-output-verifier-test", using: VerifierState.self) {
         ServerEvents { Register(SyncStreamTestEvent.self) }
         Lifetime {
             Tick(every: .seconds(3600)) { state, ctx in
                 state.ticks += 1
                 state.board["t\(state.ticks)"] = state.ticks
-                if state.ticks == 2 {
+                if state.ticks == gate.value {
                     ctx.emitEvent(SyncStreamTestEvent(message: "a-\(state.ticks)"), to: .all)
                     ctx.emitEvent(SyncStreamTestEvent(message: "nobody-\(state.ticks)"), to: .players([]))
                     ctx.emitEvent(SyncStreamTestEvent(message: "b-\(state.ticks)"), to: .all)
@@ -193,6 +204,15 @@ func makeGatedVerifierLand() -> LandDefinition<VerifierState> {
     }
 }
 
+/// The tick IDs a `VerifierFixture` test stepped.
+final class TestTickLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stepped: [Int64] = []
+
+    func append(_ id: Int64) { lock.lock(); stepped.append(id); lock.unlock() }
+    var ids: [Int64] { lock.lock(); defer { lock.unlock() }; return stepped }
+}
+
 struct VerifierFixture {
     let keeper: LandKeeper<VerifierState>
     let adapter: TransportAdapter
@@ -200,6 +220,10 @@ struct VerifierFixture {
     var definition = makeVerifierLand()
     /// Joins go through the adapter's in-turn router path (`performJoin`), as a hosted land's do.
     var throughRouter = false
+    /// The tick IDs of the ticks the test stepped (`tick`), in order. On the join flow a tick
+    /// land's join commits at a tick of its own (#954 5c), so a test names its ticks by their
+    /// place among its own steps (`tickID(_:)`), never by a literal ID.
+    let testTicks = TestTickLog()
 
     /// With `encoder`, the adapter encodes json through it (it ignores `encoding`).
     ///
@@ -298,6 +322,9 @@ struct VerifierFixture {
 
     static func player(_ n: Int) -> PlayerID { PlayerID("p\(n)") }
 
+    /// The tick ID of the test's `index`-th own tick (from 0).
+    func tickID(_ index: Int) -> Int64 { testTicks.ids[index] }
+
     /// Holds every failed plan's delayed follow-up cycle (`startDelayedFollowUpSync`) until the
     /// returned gate opens, so the recorded outputs follow from the test's own steps, not from
     /// whether a 100 ms timer fired first. Open it when the test is done with the record.
@@ -363,6 +390,8 @@ struct VerifierFixture {
 
     func tick(_ count: Int = 1) async {
         for _ in 0 ..< count {
+            // The land's tick handler counts its ticks from 0, as tick IDs do.
+            testTicks.append(Int64(await keeper.currentState().ticks))
             await keeper.stepTickOnce()
             await adapter.waitForOutboundIdleForTesting()
         }
@@ -997,7 +1026,7 @@ struct SyncOutputVerifierTests {
             return
         }
         #expect(mismatch.scope == "broadcast")
-        #expect(mismatch.observedTickId == 1, "the action and the tick handler run in tick 1's turn")
+        #expect(mismatch.observedTickId == f.tickID(1), "the action and the tick handler run in the second tick's turn")
     }
 
     @Test("A debug freeze settle's sync-only output is verified")
@@ -1093,7 +1122,7 @@ struct SyncOutputVerifierTests {
         try await f.set(1, "missPerPlayer")
         await f.tick()  // every box changes in place; `scores` is dirty but unchanged
         let tick = try #require(try await f.stream().compactMap {
-            if case .output(let o) = $0, o.turnKind == .tick, o.observedTickId == 1 { return o } else { return nil }
+            if case .output(let o) = $0, o.turnKind == .tick, o.observedTickId == f.tickID(1) { return o } else { return nil }
         }.first)
         #expect(tick.perPlayerHash == CanonicalPatchList.combinedHash([]), "the live plan saw no per-player change")
         let result = try await f.replay()
@@ -1104,7 +1133,7 @@ struct SyncOutputVerifierTests {
         }
         #expect(mismatch.scope == "per-player (combined)")
         #expect(mismatch.streamIndex == tick.streamIndex)
-        #expect(mismatch.observedTickId == 1)
+        #expect(mismatch.observedTickId == f.tickID(1))
     }
 
     @Test("Combined mode: a player's update that doesn't encode at all ends the land; no later tick is recorded (#535 row 10)")
@@ -1159,8 +1188,18 @@ struct SyncOutputVerifierTests {
         await f.tick(2)
         try await f.set(1, "quiet")
         await f.tick()  // three events, no sync after them
-        let outputs = try await f.stream().compactMap { if case .output(let o) = $0 { return o } else { return nil } }
-        #expect(outputs.allSatisfy { $0.eventsNotQueued?.count == 1 }, "each tick's event to nobody")
+        // The test's own ticks' outputs (on the join flow the join's tick and its flip have
+        // outputs of their own).
+        let own = f.testTicks.ids
+        let outputs = try await f.stream().compactMap {
+            if case .output(let o) = $0, o.turnKind == .tick, let id = o.observedTickId, own.contains(id) { return o } else { return nil }
+        }
+        #expect(outputs.count == 2, "the two ticks that synced")
+        // Each tick's event to nobody, listed by the next output. On the join flow the join's
+        // tick committed no output (its member had not flipped), so the first output lists that
+        // tick's too.
+        let first = KeeperJoinPath.current == .flow ? 2 : 1
+        #expect(outputs.map { $0.eventsNotQueued?.count } == [first, 1], "each tick's event to nobody")
         let sync = try await f.replay().syncOutput
         // `passed` does not vouch for events no output covers.
         #expect(sync.verdict == .partial, "\(sync.summary)")
@@ -1261,14 +1300,21 @@ struct SyncOutputVerifierTests {
     @Test("Opcode 107 with JSON messages (hybrid): an event sent alone, outside the merged frame, makes that output's events unverifiable")
     func unmergedEventIsUnverifiable() async throws {
         // JSON messages with opcodeMessagePack state updates; events on the second tick only.
+        let gate = GatedTick()
         let f = await VerifierFixture.make(
-            encoding: .json, encoder: OpcodeMessagePackStateUpdateEncoder(), definition: makeGatedVerifierLand()
+            encoding: .json, encoder: OpcodeMessagePackStateUpdateEncoder(), definition: makeGatedVerifierLand(gate)
         )
         try await f.join(1)
+        // The test's second tick: the land's second, or on the join flow its third (the join
+        // commits at a tick of its own, #954 5c).
+        gate.value = Int(await f.keeper.currentState().ticks) + 2
         await f.tick()
         await f.tick()      // its three events can't merge; each goes alone
         await f.tick()
-        let ticks = try await f.stream().compactMap { if case .output(let o) = $0, o.turnKind == .tick { return o } else { return nil } }
+        let own = f.testTicks.ids
+        let ticks = try await f.stream().compactMap {
+            if case .output(let o) = $0, o.turnKind == .tick, let id = o.observedTickId, own.contains(id) { return o } else { return nil }
+        }
         try #require(ticks.count == 3)
         let unmerged = ticks.map { $0.eventsNotMerged ?? ReevaluationUnmergedEvents() }
         #expect(unmerged.map { $0.all.count } == [0, 3, 0])
@@ -1307,7 +1353,7 @@ struct SyncOutputVerifierTests {
         let f = await VerifierFixture.make(encoding: .messagepack)
         try await f.join(1)
         await f.tick(3)
-        let sync = try await f.replay(rewrite: markingUnsent(VerifierFixture.player(1), atTick: 1)).syncOutput
+        let sync = try await f.replay(rewrite: markingUnsent(VerifierFixture.player(1), atTick: f.tickID(1))).syncOutput
         #expect(sync.verdict == .passed, "\(sync.summary)")
         #expect(sync.skipReasons == [.perPlayerResent: 1])
     }
@@ -1317,7 +1363,7 @@ struct SyncOutputVerifierTests {
         let f = await VerifierFixture.make(encoding: .messagepack)
         try await f.join(1)
         await f.tick(3)
-        let sync = try await f.replay(rewrite: markingUnsent(VerifierFixture.player(1), atTick: 2)).syncOutput
+        let sync = try await f.replay(rewrite: markingUnsent(VerifierFixture.player(1), atTick: f.tickID(2))).syncOutput
         #expect(sync.verdict == .partial, "\(sync.summary)")
         #expect(sync.skipReasons == [.perPlayerResendNotSeen: 1])
         #expect(sync.summary.contains(SyncOutputSkipReason.perPlayerResendNotSeen.rawValue))
@@ -1331,7 +1377,7 @@ struct SyncOutputVerifierTests {
         await f.tick(2)
         await f.leave(1)
         await f.tick()
-        let sync = try await f.replay(rewrite: markingUnsent(VerifierFixture.player(1), atTick: 1)).syncOutput
+        let sync = try await f.replay(rewrite: markingUnsent(VerifierFixture.player(1), atTick: f.tickID(1))).syncOutput
         #expect(sync.verdict == .partial, "\(sync.summary)")
         #expect(sync.skipReasons == [.perPlayerResendNotSeen: 1])
     }
@@ -1462,8 +1508,9 @@ struct SyncOutputVerifierOldDropTests {
             await f.tick()
             let player = VerifierFixture.player(1).rawValue
             #expect(try await tickOutputs(f).last?.perPlayerHash != droppedHash, "the score change is in the live hash")
+            let target = f.tickID(1)
             let sync = try await f.replay(rewrite: editingTickOutputs { output in
-                guard output.observedTickId == 1 else { return nil }
+                guard output.observedTickId == target else { return nil }
                 return (droppedHash, output.perPlayerUnverified, substituted ? [player: ["scores"]] : [:], output.encodeDropScopes)
             }).syncOutput
             if substituted {
@@ -1480,15 +1527,6 @@ struct SyncOutputVerifierOldDropTests {
 
     @Test("A degraded seed leaves the broadcast and the other players compared; a later seed with a view hash restores the player")
     func degradedSeed() async throws {
-        // Live left an unverified player out of `perPlayerHash`: the hash of player 1 alone, from
-        // a run without player 2.
-        let alone = await VerifierFixture.make(encoding: .json)
-        try await alone.join(1)
-        await alone.tick(3)
-        var aloneHashes: [Int64: UInt64?] = [:]
-        for output in try await tickOutputs(alone) {
-            if let tick = output.observedTickId { aloneHashes[tick] = output.perPlayerHash }
-        }
         let f = await VerifierFixture.make(encoding: .json)
         try await f.join(1)
         await f.tick()
@@ -1498,11 +1536,24 @@ struct SyncOutputVerifierOldDropTests {
         await f.tick()
         try await f.join(2)  // a seed with a view hash
         await f.tick()
+        // The two ticks between the degraded seed and the leave: the test's second and third.
+        let between = [f.tickID(1), f.tickID(2)]
+        // Live left an unverified player out of `perPlayerHash`: the hash of player 1 alone, from
+        // a run without player 2, at the same tick IDs (a combined update carries the broadcast
+        // `ticks`, so only the same tick gives the same hash; on the join flow player 2's join
+        // takes a tick of its own, #954 5c).
+        let alone = await VerifierFixture.make(encoding: .json)
+        try await alone.join(1)
+        while await alone.keeper.debugLastCommittedTickId() < between[1] { await alone.tick() }
+        var aloneHashes: [Int64: UInt64?] = [:]
+        for output in try await tickOutputs(alone) {
+            if let tick = output.observedTickId { aloneHashes[tick] = output.perPlayerHash }
+        }
         let player2 = VerifierFixture.player(2).rawValue
         let degraded = degradingFirstSeed(of: VerifierFixture.player(2))
         // Live listed the player in `perPlayerUnverified` while its view was unverifiable.
         let listed = editingTickOutputs { output in
-            guard let tick = output.observedTickId, tick == 1 || tick == 2, let hash = aloneHashes[tick] else { return nil }
+            guard let tick = output.observedTickId, between.contains(tick), let hash = aloneHashes[tick] else { return nil }
             return (hash, [player2], output.extractionDrops, output.encodeDropScopes)
         }
         let sync = try await f.replay(rewrite: { frames in degraded(&frames); listed(&frames) }).syncOutput
@@ -1520,13 +1571,16 @@ struct SyncOutputVerifierOldDropTests {
         try await f.join(2)
         await f.tick(3)
         let player1 = VerifierFixture.player(1).rawValue
+        let target = f.tickID(1)
         let sync = try await f.replay(rewrite: editingTickOutputs { output in
-            guard output.observedTickId == 1 else { return nil }
+            guard output.observedTickId == target else { return nil }
             return (output.perPlayerHash, output.perPlayerUnverified, output.extractionDrops, [player1])
         }).syncOutput
         #expect(sync.verdict == .partial, "\(sync.summary)")
-        // Player 1: compared on tick 0, unverifiable on ticks 1 and 2. Player 2: compared on all.
-        #expect(sync.perPlayer.compared == 4)
+        // Player 1: compared on the test's first tick, unverifiable on its second and third.
+        // Player 2: compared on all three. On the join flow player 2's join commits at a tick of
+        // its own (#954 5c), before player 2 flips: its output compares player 1 once more.
+        #expect(sync.perPlayer.compared == (KeeperJoinPath.current == .flow ? 5 : 4))
         #expect(sync.perPlayer.unverifiable == 2)
     }
 
@@ -1540,9 +1594,10 @@ struct SyncOutputVerifierOldDropTests {
             await f.tick()
         }
         let player2 = VerifierFixture.player(2).rawValue
+        let target = f.tickID(1)
         let sync = try await f.replay(rewrite: editingTickOutputs { output in
-            // Tick 1, before player 2 has a seed: its full view did not encode.
-            guard output.observedTickId == 1 else { return nil }
+            // The second tick, before player 2 has a seed: its full view did not encode.
+            guard output.observedTickId == target else { return nil }
             return (output.perPlayerHash, output.perPlayerUnverified, output.extractionDrops, output.encodeDropScopes + [player2])
         }).syncOutput
         if seedsLater {
