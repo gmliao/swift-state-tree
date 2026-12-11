@@ -8,6 +8,7 @@
 
 import Foundation
 import Testing
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 @testable import SwiftStateTreeMessagePack
 @testable import SwiftStateTreeTransport

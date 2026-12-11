@@ -147,11 +147,6 @@ struct UntypedPayloadLand {
     }
 }
 
-/// The fixture's join completes at the land's first tick (#954 5c). A tick body that emits or
-/// changes synced state returns at that tick, so the test's own `tick()` is the first that
-/// acts, as it was when the join was answered without a tick.
-func isJoinTick(_ ctx: LandContext) -> Bool { ctx.tickId == 0 }
-
 /// A land whose tick emits a dictionary payload untyped (the package test hook; land code has no
 /// untyped emit since #521 PR 1b) to `target`, when
 /// `untyped` is set (a typed event otherwise), and syncs.

@@ -76,3 +76,9 @@ package func joinSteppingTicksOnTickLand<State: StateNodeProtocol, T: Sendable>(
 ) async throws -> T {
     keeper.testPort.joinWaitsForTick ? try await joinSteppingTicks(keeper, maxTicks: maxTicks, join) : try await join()
 }
+
+/// True at a land's first tick (tick 0), where a fixture's joins complete (#954 5c). A fixture
+/// tick body that only emits or fails for its test returns there, so the test's own first tick
+/// is the first that acts, as when a join was answered without a tick. A tick body that is the
+/// behavior under test keeps running and its test's expectations count the join's tick.
+package func isJoinTick(_ ctx: LandContext) -> Bool { ctx.tickId == 0 }
