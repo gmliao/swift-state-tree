@@ -708,18 +708,14 @@ private func recordedSequencesWithoutOnJoin() async throws -> [String] {
         }
     }
     let landID = "join-flow-no-onjoin:\(UUID().uuidString)"
-    let keeper = LandKeeper<JoinFlowState>(
-        definition: definition, initialState: JoinFlowState(),
-        enableLiveStateHashRecording: true, autoStartLoops: false, landID: landID
-    )
+    let land = try await KeeperTestHarness(definition, initialState: JoinFlowState(), landID: landID, recording: true)
+    let keeper = land.keeper
     let recorder = try #require(await keeper.getReevaluationRecorder())
-    try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+    try await land.join("p1", client: "s1")
     for n in 1...3 {
-        _ = try await keeper.handleActionEnvelope(
-            ActionEnvelope(typeIdentifier: String(describing: JoinFlowNumberAction.self), payload: AnyCodable(JoinFlowNumberAction(n: n))),
-            playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")
-        )
+        _ = try await land.send(JoinFlowNumberAction(n: n), from: "p1", client: "s1")
     }
+    try await land.finish()
     await keeper.waitForRecorderSubmissionsForTesting()
     let frames = await recorder.getAllFrames()
     let entries = frames.flatMap { frame in
