@@ -1,0 +1,5 @@
+# commit e8aeb23db9792724a907ea6046ad92333d62e221 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+✔ Test run with 13 tests in 1 suite passed after <t>.
+P5 freeze: registered settle with the run unparked -> frozen
+P5 end: registered settle with the run unparked -> ended
+✔ Test run with 32 tests in 2 suites passed after <t>.
