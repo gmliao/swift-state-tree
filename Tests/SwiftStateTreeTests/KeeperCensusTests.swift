@@ -60,7 +60,7 @@ struct KeeperCensusException {
 enum KeeperCensus {
     /// The groups `censusLabelsForTesting()` reflects.
     static let groups: Set<String> = [
-        "actor", "model", "behavior", "behavior.config", "turnSide", "turnSide.actions", "turnSide.replay", "behavior.reentrySentinel",
+        "actor", "model", "model.membership", "behavior", "behavior.config", "turnSide", "turnSide.actions", "turnSide.replay", "behavior.reentrySentinel",
     ]
 
     /// Every stored property, by storage path, with its home.
@@ -113,6 +113,7 @@ enum KeeperCensus {
             "actor.definition": .outside(.facade),
             "actor.turnSide": .container,
             "behavior.config": .container,
+            "model.membership": .container,
             "behavior.config.actualLandID": .behavior,
             "behavior.config.autoStartLoops": .behavior,
             "behavior.config.enableLiveStateHashRecording": .behavior,
@@ -242,12 +243,12 @@ enum KeeperCensus {
             "model.inputDrainScheduled": .model,
             "model.inputTurnResults": .model,
             "model.inputsSkippedAfterDestroy": .model,
-            "model.joinSyncRequestTurnsForTesting": .model,
-            "model.joinSyncTicks": .model,
-            "model.joinSyncTurnBinding": .model,
-            "model.joinSyncTurnsForTesting": .model,
-            "model.joinSyncTurnsScheduledForTesting": .model,
-            "model.joinSyncWaitsForCommit": .model,
+            "model.membership.joinSyncRequestTurnsForTesting": .model,
+            "model.membership.joinSyncTicks": .model,
+            "model.membership.joinSyncTurnBinding": .model,
+            "model.membership.joinSyncTurnsForTesting": .model,
+            "model.membership.joinSyncTurnsScheduledForTesting": .model,
+            "model.membership.joinSyncWaitsForCommit": .model,
             "model.landRandom": .model,
             "model.lastCommittedTickId": .model,
             "model.lateFoldedSyncs": .model,
@@ -263,13 +264,13 @@ enum KeeperCensus {
             "model.flowInputTurnAppended": .model,
             "model.flowFrameLent": .model,
             "model.recorderSubmissionCount": .model,
-            "model.leavesInFlight": .model,
+            "model.membership.leavesInFlight": .model,
             // #954 5b-2b: the join flow's attempts.
-            "model.joinAttempts": .model,
-            "model.joinAttemptNumbers": .model,
-            "model.joinInputTurnTakesSequence": .model,
-            "model.rejoinReservationEpochs": .model,
-            "model.rejoinReservations": .model,
+            "model.membership.joinAttempts": .model,
+            "model.membership.joinAttemptNumbers": .model,
+            "model.membership.joinInputTurnTakesSequence": .model,
+            "model.membership.rejoinReservationEpochs": .model,
+            "model.membership.rejoinReservations": .model,
             "model.requestedSyncTurnsForTesting": .model,
             "model.requestedSyncWork": .model,
             "model.testWaitsParked": .model,
@@ -448,7 +449,9 @@ struct KeeperCensusTests {
             let container = KeeperCensus.groups.filter { path.hasPrefix($0 + ".") }.max { $0.count < $1.count }
                 ?? String(path.prefix { $0 != "." })
             switch (container, home) {
-            case ("model", .model), ("behavior", .behavior), ("behavior.config", .behavior), ("turnSide.replay", .replay):
+            case ("model", .model), ("model.membership", .model), ("behavior", .behavior), ("behavior.config", .behavior), ("turnSide.replay", .replay):
+                continue
+            case ("model", .container) where path == "model.membership":
                 continue
             case ("behavior", .container) where path == "behavior.config":
                 continue

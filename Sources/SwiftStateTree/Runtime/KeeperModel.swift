@@ -32,27 +32,9 @@ struct KeeperModel: FlowHost {
     var flowFrameLent: Bool = false
     /// Mints `KeeperPlayerEntry.generation`: every insert of a player entry gets a new one.
     var entryGenerations: EpochCounter = EpochCounter()
-    /// Places reserved for duplicate logins that are between their cap check and their insert
-    /// (#852): one reservation per pending attempt, not one per player. The kick of the old
-    /// session awaits and the player's entry is gone meanwhile; a reservation keeps its place, so a
-    /// newcomer can't take it. Overlapping logins of one player each hold their own, so the end of
-    /// one never frees the place another still waits for. Only `joinReportingAdmission` reserves;
-    /// teardown clears them all.
-    var rejoinReservations: [PlayerID: Set<Epoch>] = [:]
-    var rejoinReservationEpochs: EpochCounter = EpochCounter()
-    /// The players whose leave is between its entry's removal and its OnLeave input's apply or
-    /// drop (#943; #1097 step 6, §4.7.1), by the leaving entry's generation: L1 sets it for
-    /// every leave that queues an input, and the segment that applies or drops that input ends
-    /// it. A join of the player meanwhile waits for it (the join flow's takeover gate), so the join's
-    /// resolvers start only after that OnLeave's write.
-    var leavesInFlight: [PlayerID: Epoch] = [:]
-    /// The join flow's attempts in flight (#954 5b-2b), by the attempt number its begin took
-    /// (`joinAttemptNumbers`): each one's requested player.
-    var joinAttempts: [UInt64: KeeperJoinAttempt] = [:]
-    var joinAttemptNumbers: UInt64 = 0
-    /// Whether a join flow's input turn takes a record number: the land has OnJoin and is live
-    /// (#954 5b-2b, case 12). Set once at the keeper's init.
-    var joinInputTurnTakesSequence: Bool = true
+    /// The join and leave state (#954 F3): from F1 on, new join or leave state goes here, not
+    /// into a new field of the model.
+    var membership: KeeperMembership = KeeperMembership()
 
     // Queues, jobs and results.
     var pendingItems: [KeeperPendingItem] = []
@@ -115,9 +97,6 @@ struct KeeperModel: FlowHost {
     /// per binding. The binding generation it was armed under: a retry armed under an older binding
     /// neither blocks the current binding's nor clears its mark.
     var inTurnDrainRetryBinding: SyncTurnTicket?
-    /// A sync-only turn for waiting joins is scheduled: the binding generation it was scheduled
-    /// under (at most one per binding, as the drain retry).
-    var joinSyncTurnBinding: SyncTurnTicket?
     /// The last recorded output's `observedTickId` and how many outputs were recorded after it
     /// (`ReevaluationRecordedSyncOutput.index`).
     var syncOutputIndexCursor: SyncOutputIndexCursor = SyncOutputIndexCursor(observedTickId: nil, count: 0)
@@ -153,8 +132,6 @@ struct KeeperModel: FlowHost {
     /// Inputs `applyPendingItem` skipped because the destroy handlers had started (tests read it;
     /// every append path checks `isDraining`, so it stays 0).
     var inputsSkippedAfterDestroy: Int = 0
-    /// Tick turns that ran their sync phase only for ready joins (no sync due by the cadence).
-    var joinSyncTicks: Int = 0
     /// Inputs rejected by `rejectSenderIfSuperseded` so far.
     var supersededSenderRejections: Int = 0
     /// Next tick ID (0-based, increments with each tick) for deterministic replay.
@@ -200,8 +177,6 @@ struct KeeperModel: FlowHost {
     var inTurnSyncDue: Bool = false
     /// Tickless lands: an input drain is scheduled or running (one at a time).
     var inputDrainScheduled: Bool = false
-    /// A join-only sync phase was deferred by back-pressure; cleared when a sync phase commits.
-    var joinSyncWaitsForCommit: Bool = false
     /// Set by a forced shutdown's turn arm, tick and tickless lands alike, in its first segment
     /// and before it ends a freeze: a tick land starts no tick from then on (#382), and every drain
     /// caller answered from then on answers `.closed` (#730, `debugDrainOutcome`).
@@ -254,13 +229,6 @@ struct KeeperModel: FlowHost {
     /// owner's loop Tasks capture it, and a `.tickDue` or `.syncDue` from an older one is a
     /// no-op (plan §13.1).
     var loopEpoch: UInt64 = 0
-    /// Tests: requests that passed `requestJoinSyncTurn`'s own guards (counted before
-    /// the sync-only turn, whose guards may still skip the phase).
-    var joinSyncRequestTurnsForTesting: Int = 0
-    /// Sync-only turns run for waiting joins (tests).
-    var joinSyncTurnsForTesting: Int = 0
-    /// Join sync turns scheduled after a committed phase (tests; #700 K1b-5a).
-    var joinSyncTurnsScheduledForTesting: Int = 0
     /// Requests by reason, made so far (tests and diagnostics).
     var requestedSyncTurnsForTesting: [SyncTurnReason: Int] = [:]
 #if DEBUG
@@ -287,6 +255,48 @@ struct KeeperModel: FlowHost {
         self.state = state
         self.landRandom = landRandom
     }
+}
+
+/// The keeper's join and leave state (#954 F3, plan `2026-12-11-flip-join-to-flow.md` §6): plain
+/// data, no framework. Land state it needs comes in as parameters. The player entries
+/// (`KeeperModel.players`) and their generation counter stay on the model for now.
+@PlainData
+struct KeeperMembership {
+    /// Places reserved for duplicate logins that are between their cap check and their insert
+    /// (#852): one reservation per pending attempt, not one per player. The kick of the old
+    /// session awaits and the player's entry is gone meanwhile; a reservation keeps its place, so a
+    /// newcomer can't take it. Overlapping logins of one player each hold their own, so the end of
+    /// one never frees the place another still waits for. Only `joinReportingAdmission` reserves;
+    /// teardown clears them all.
+    var rejoinReservations: [PlayerID: Set<Epoch>] = [:]
+    var rejoinReservationEpochs: EpochCounter = EpochCounter()
+    /// The players whose leave is between its entry's removal and its OnLeave input's apply or
+    /// drop (#943; #1097 step 6, §4.7.1), by the leaving entry's generation: L1 sets it for
+    /// every leave that queues an input, and the segment that applies or drops that input ends
+    /// it. A join of the player meanwhile waits for it (the join flow's takeover gate), so the join's
+    /// resolvers start only after that OnLeave's write.
+    var leavesInFlight: [PlayerID: Epoch] = [:]
+    /// The join flow's attempts in flight (#954 5b-2b), by the attempt number its begin took
+    /// (`joinAttemptNumbers`): each one's requested player.
+    var joinAttempts: [UInt64: KeeperJoinAttempt] = [:]
+    var joinAttemptNumbers: UInt64 = 0
+    /// Whether a join flow's input turn takes a record number: the land has OnJoin and is live
+    /// (#954 5b-2b, case 12). Set once at the keeper's init.
+    var joinInputTurnTakesSequence: Bool = true
+    /// A sync-only turn for waiting joins is scheduled: the binding generation it was scheduled
+    /// under (at most one per binding, as the drain retry).
+    var joinSyncTurnBinding: SyncTurnTicket?
+    /// Tick turns that ran their sync phase only for ready joins (no sync due by the cadence).
+    var joinSyncTicks: Int = 0
+    /// A join-only sync phase was deferred by back-pressure; cleared when a sync phase commits.
+    var joinSyncWaitsForCommit: Bool = false
+    /// Tests: requests that passed `requestJoinSyncTurn`'s own guards (counted before
+    /// the sync-only turn, whose guards may still skip the phase).
+    var joinSyncRequestTurnsForTesting: Int = 0
+    /// Sync-only turns run for waiting joins (tests).
+    var joinSyncTurnsForTesting: Int = 0
+    /// Join sync turns scheduled after a committed phase (tests; #700 K1b-5a).
+    var joinSyncTurnsScheduledForTesting: Int = 0
 }
 
 /// What a keeper is fixed with at init (#700 K1b-4): its land's operations, its own

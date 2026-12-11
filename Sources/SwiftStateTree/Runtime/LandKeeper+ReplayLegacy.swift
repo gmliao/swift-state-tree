@@ -113,7 +113,7 @@ extension LandKeeper {
         await holds.at(.failedInitializationTeardown)
         model.players.removeAll()
         turnSide.playerServices.removeAll()
-        model.rejoinReservations.removeAll()
+        model.membership.rejoinReservations.removeAll()
         model.dropPendingInputs(behavior, &turnSide, reason: "initialization failed")
         await shutdownIfIdle(cause: .initializationFailed)
     }

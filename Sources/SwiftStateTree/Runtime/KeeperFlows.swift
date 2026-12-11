@@ -129,7 +129,7 @@ extension KeeperModel {
     /// A join's input turn on a land without OnJoin takes no number (#954 5b-2b, case 12): the
     /// join records nothing; the item keeps its place after the last number.
     mutating func flowAppendInputTurn(_ engineSequence: UInt64) {
-        let numbered = !flowInputTurnIsJoin(engineSequence) || joinInputTurnTakesSequence
+        let numbered = !flowInputTurnIsJoin(engineSequence) || membership.joinInputTurnTakesSequence
         var item = KeeperPendingFlowInputTurnItem(
             sequence: numbered ? sequence.take() : -(Int64(engineSequence) + 1),
             engineSequence: engineSequence, resolvedAtTick: lastCommittedTickId
