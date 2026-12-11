@@ -42,6 +42,8 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         var sessions: Set<SessionID> = []
         /// The joins the harness began, by session; the session is unique per harness.
         var joins: [SessionID: JoinRecord] = [:]
+        /// A begun join's call, to its session: `reply(of:)` reads the call's own mark.
+        var callSessions: [ObjectIdentifier: SessionID] = [:]
         var openCalls: [Int: String] = [:]
         var armings: [KeeperResolverRunKind: Arming] = [:]
         var nextTicket = 0
@@ -255,7 +257,9 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
             }
             return try await body(client)
         }
-        return HarnessCall(label: label, ended: ended, task: task)
+        let call = HarnessCall(label: label, ended: ended, task: task)
+        shared.withLock { $0.callSessions[ObjectIdentifier(call)] = SessionID(client) }
+        return call
     }
 
     /// The call's reply: settle, check, step, until it ended. Throws the join's own refusal, or
@@ -266,7 +270,9 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
             // The keeper fixed the reply in its step (`joinReplied`, #1154 P8), whether or not
             // the call's task has run its end yet: no further tick is due for it. A call that
             // ended without reaching the keeper has its own answer.
-            call.isEnded || self.shared.withLock { shared in shared.joins.values.contains { $0.label == call.label && $0.replied } }
+            call.isEnded || self.shared.withLock { shared in
+                shared.callSessions[ObjectIdentifier(call)].flatMap { shared.joins[$0]?.replied } == true
+            }
         } whenEnded: {
             // A call that already ended has its own answer, whatever else is parked.
             if call.isEnded { return true }
