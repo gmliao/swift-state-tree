@@ -406,11 +406,7 @@ package enum FlowLink<M: FlowHost>: Sendable {
     /// `resolves`: what the gate's requests resolve to, checked before a result reaches `body`
     /// (nil: a hand-built gate, which takes any result).
     /// `run`: the worker side of the gate's requests (nil: a gate that files none).
-    /// `reentersInputTurn` (#1278, plan rev 0.5.19): a gate that opens after it waited doesn't
-    /// run the next link in the release's step: the next link runs in an input turn appended
-    /// for it, as a `.prepare(runsIn: .inputTurn)` result is appended. Opened in its first run,
-    /// the gate advances in place, so an instance that never waits takes no extra turn.
-    case gate(String, maxRuns: Int, reentersInputTurn: Bool = false, resolves: FlowTypeCheck? = nil, run: FlowRun<M>? = nil,
+    case gate(String, maxRuns: Int, resolves: FlowTypeCheck? = nil, run: FlowRun<M>? = nil,
               body: @Sendable (M, borrowing M.Frame, any FlowValue, FlowGateWake) -> FlowGateStep<M>)
     /// A delay: the next link gets the same value in the timer's step, after the seam checks.
     case after(String, delay: Duration)
@@ -420,7 +416,7 @@ package enum FlowLink<M: FlowHost>: Sendable {
     package var label: String {
         switch self {
         case let .apply(label, _), let .validate(label, _, _, _), let .prepare(label, _, _, _, _, _),
-             let .gate(label, _, _, _, _, _), let .after(label, _):
+             let .gate(label, _, _, _, _), let .after(label, _):
             label
         }
     }
@@ -430,14 +426,14 @@ package enum FlowLink<M: FlowHost>: Sendable {
     package var run: FlowRun<M>? {
         switch self {
         case .prepare(_, _, _, _, let run, _): run
-        case .gate(_, _, _, _, let run, _): run
+        case .gate(_, _, _, let run, _): run
         case .apply, .validate, .after: nil
         }
     }
 
     package var name: String {
         switch self {
-        case .apply(let name, _), .validate(let name, _, _, _), .prepare(let name, _, _, _, _, _), .gate(let name, _, _, _, _, _), .after(let name, _): name
+        case .apply(let name, _), .validate(let name, _, _, _), .prepare(let name, _, _, _, _, _), .gate(let name, _, _, _, _), .after(let name, _): name
         }
     }
 }
@@ -461,11 +457,10 @@ extension FlowLink where M.Frame == FlowNoFrame {
     }
 
     package static func gate(
-        _ name: String, maxRuns: Int, reentersInputTurn: Bool = false, resolves: FlowTypeCheck? = nil, run: FlowRun<M>? = nil,
+        _ name: String, maxRuns: Int, resolves: FlowTypeCheck? = nil, run: FlowRun<M>? = nil,
         body: @escaping @Sendable (M, any FlowValue, FlowGateWake) -> FlowGateStep<M>
     ) -> Self {
-        .gate(name, maxRuns: maxRuns, reentersInputTurn: reentersInputTurn, resolves: resolves, run: run,
-              body: { host, _, value, wake in body(host, value, wake) })
+        .gate(name, maxRuns: maxRuns, resolves: resolves, run: run, body: { host, _, value, wake in body(host, value, wake) })
     }
 }
 
@@ -607,12 +602,6 @@ extension FlowDefinition {
             case .prepare:
                 // Its decision runs in the result's entry, which goes on into the commit.
                 start -= 1
-            case .gate(_, _, let reentersInputTurn, _, _, _) where reentersInputTurn:
-                // A gate that re-enters the input turn is in the commit's step either way:
-                // opened in place, in the entry of the link before it; opened after a wait, in
-                // the turn it appends, which starts at the gate (#1278).
-                start -= 1
-                continue
             case .gate, .after:
                 break
             }
@@ -823,9 +812,6 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     /// The foundation rule's tripwire (#1239): the engine sets `deciding` only after the
     /// decision ran, so nothing between `validate` and `apply` is held.
     package static let decidingSetAfterDecision = FlowMutations(rawValue: 1 << 38)
-    /// #1278: a `reentersInputTurn` gate that opened after a wait runs the next link in the
-    /// release's step, as a plain gate does.
-    package static let reenteringGateAdvancesInPlace = FlowMutations(rawValue: 1 << 39)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
@@ -1683,7 +1669,7 @@ extension FlowHost {
     /// What `link`'s request resolves to, if the link declares it.
     func resolves(_ link: FlowLink<Self>) -> FlowTypeCheck? {
         switch link {
-        case .gate(_, _, _, let resolves, _, _): resolves
+        case .gate(_, _, let resolves, _, _): resolves
         case .prepare(_, _, _, _, _, let decision): decision.input
         case .apply, .validate, .after: nil
         }
@@ -1725,10 +1711,6 @@ extension FlowHost {
                 record.link += 1
                 advance(&record, id, &frame, &staging, &turn)
             }
-        } else if case .gate = definition.links[record.link] {
-            // A `reentersInputTurn` gate that opened after a wait: the next link runs here.
-            record.link += 1
-            advance(&record, id, &frame, &staging, &turn)
         }
         finishStep(&staging, &turn)
         return FlowEntryResult(handoffs: staging.handoffs)
@@ -2152,7 +2134,7 @@ extension FlowHost {
                 }
                 record.link += 1
                 wake = .first
-            case .gate(_, let maxRuns, let reentersInputTurn, _, _, let body):
+            case .gate(_, let maxRuns, _, _, let body):
                 record.runs += 1
                 if record.runs > maxRuns {
                     exit(record, id, .failure(FlowError.gateBound(link: record.link)), &staging, &turn)
@@ -2166,15 +2148,6 @@ extension FlowHost {
                     // #1266: the next link reads its instance from a stamped value (`Gated`).
                     record.value = (value as? any FlowInstanceStamped)?.stamped(id) ?? value
                     record.runs = 0
-                    if reentersInputTurn, !woke.isFirst, !mutant(.reenteringGateAdvancesInPlace) {
-                        // Opened after a wait: the next link runs in its own input turn, appended
-                        // here as a `.prepare(runsIn: .inputTurn)` result is; the instance stays
-                        // at the gate until that turn (`flowInputTurn` moves it on).
-                        flows.nextInputTurn += 1
-                        staging.inputTurns.append((flows.nextInputTurn, id))
-                        staging.writes[id] = record
-                        return
-                    }
                     record.link += 1
                 case .wait(let key, let timeout):
                     parkAtGate(&record, id, key, .budget(timeout), &staging, &turn)

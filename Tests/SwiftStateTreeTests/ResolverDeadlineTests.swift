@@ -120,9 +120,7 @@ struct DeadlineQuickResolver: ContextResolver {
 private func makeCanJoinStuckDefinition() -> LandDefinition<DeadlineTestState> {
     Land("deadline-test-canjoin", using: DeadlineTestState.self) {
         Rules {
-            CanJoin(resolvers: DeadlineJoinResolver.self) { _, session, _, _ in
-                .allow(playerID: PlayerID(session.playerID))
-            }
+            CanJoin(resolvers: DeadlineJoinResolver.self) { _, _, _, _ in .allow }
             OnJoin(resolvers: DeadlineQuickResolver.self) { state, _, ctx in
                 state.log.append("join:\(ctx.playerID.rawValue)")
             }

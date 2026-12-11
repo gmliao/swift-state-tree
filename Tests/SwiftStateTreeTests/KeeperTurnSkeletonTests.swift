@@ -783,7 +783,7 @@ struct KeeperTurnSkeletonTests {
     /// against `.drive` at the same port call. On `.flow` the stale refusal is in-turn (G1), so
     /// the join makes no refusal port call; its first body port call is its report (probed at
     /// 73416a33: `.flow` `noteJoinInputsConsumed(_:) callsInBody=1`, then
-    /// `hasJoinsAwaitingSync`, `runSyncPhaseInTurn`; `.drive` `refusesResolvedJoin` 1, then
+    /// `hasJoinsAwaitingSync`, `runSyncPhaseInTurn`; `.drive` `refusesStaleJoin` 1, then
     /// `noteJoinInputsConsumed` 2). A re-entry at the report fails the land in that call; the
     /// join is answered `LandInputRejection.landClosed` on both paths (case 3's tickless row).
     @Test("A re-entry at a join's report ends the land and answers the join landClosed, on both paths", arguments: [(KeeperJoinPath.drive, 2), (.flow, 1)])

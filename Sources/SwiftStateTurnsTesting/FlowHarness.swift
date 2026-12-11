@@ -128,7 +128,7 @@ package enum FlowHarness {
             guard case .result(let resolved) = ctx else { return done(.request(prepare(model, frame, carried), deadline: deadline)) }
             if let wrong = decision.input?.mismatch(resolved, link: index) { return done(.mismatch(wrong)) }
             return decided(decision.run(&model, &frame, resolved))
-        case .gate(_, _, _, let resolves, _, let body):
+        case .gate(_, _, let resolves, _, let body):
             if case .result(let resolved) = ctx, let wrong = resolves?.mismatch(resolved, link: index) { return done(.mismatch(wrong)) }
             switch body(model, frame, carried, ctx) {
             case .open(let value): return done(.next(value))

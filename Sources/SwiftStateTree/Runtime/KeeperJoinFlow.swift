@@ -44,11 +44,11 @@ struct KeeperJoinPlayerKey: Hashable, Sendable {
 /// and its place in D55's order. Removed by the instance's end (`flowReleaseAcquired`).
 @PlainData
 struct KeeperJoinAttempt: Sendable {
-    /// The player the session asked for, before CanJoin resolves one: the pending name a newer
-    /// attempt's check 3 reads (main's `record.names(P)`, its requested half).
+    /// The player the session asked for, and the one it joins as (#1309): the pending name a
+    /// newer attempt's check 3 reads (main's `record.names(P)`).
     let requested: PlayerID
-    /// D55's reservation, taken at intake and issued for the resolved player by the resolve
-    /// link's `apply`; withdrawn on every other exit.
+    /// D55's reservation, taken at intake and issued for the player by the resolve link's
+    /// `apply`; withdrawn on every other exit.
     let reservation: Reservation<KeeperJoinPlayerKey>
     /// The router's attempt (G1): this record's place in the request order; nil for a direct join.
     let routerAttempt: UInt64?
@@ -58,11 +58,6 @@ struct KeeperJoinAttempt: Sendable {
     /// flight. Main inserts before OnJoin's resolvers, so such a leave removes the entry and the
     /// join is superseded; here there is no entry yet, so the resolve and commit links read this.
     var sessionLeft: Bool = false
-    /// The player the resolve link accepted, written by its `apply` (main's `resolvedPlayer`).
-    var resolved: PlayerID?
-    /// G2: the resolved player's place, held from the resolve link's takeover of that player to
-    /// the insert or the attempt's end, so no other join takes the slot the takeover frees.
-    var resolvedPlace: Epoch?
     /// The returning player's place (`rejoinReservations`), held from intake to the insert or the
     /// attempt's end when its entry was taken over or its leave is in flight (#852).
     var place: Epoch?
@@ -73,7 +68,7 @@ extension KeeperModel {
     /// which their resolve and commit links refuse as superseded (main's answer for a leave
     /// during OnJoin's resolvers, R2).
     mutating func joinAttemptsNoteLeave(of player: PlayerID, sessionID: SessionID) {
-        for (key, record) in joinAttempts where record.sessionID == sessionID && (record.requested == player || record.resolved == player) {
+        for (key, record) in joinAttempts where record.sessionID == sessionID && record.requested == player {
             joinAttempts[key]?.sessionLeft = true
         }
     }
@@ -94,15 +89,9 @@ extension KeeperModel {
 
     /// Ends attempt `attempt`'s place, at its insert or its end; idempotent.
     mutating func joinAttemptReleasePlace(_ attempt: UInt64) {
-        guard let record = joinAttempts[attempt] else { return }
-        if let place = record.place {
-            endRejoinReservation(place, of: record.requested)
-            joinAttempts[attempt]?.place = nil
-        }
-        if let place = record.resolvedPlace, let player = record.resolved {
-            endRejoinReservation(place, of: player)
-            joinAttempts[attempt]?.resolvedPlace = nil
-        }
+        guard let record = joinAttempts[attempt], let place = record.place else { return }
+        endRejoinReservation(place, of: record.requested)
+        joinAttempts[attempt]?.place = nil
     }
 
     /// Ends attempt `attempt`'s record: its reservation is withdrawn (a no-op once issued) and its
@@ -119,13 +108,13 @@ extension KeeperModel {
 
     /// G1 (plan rev 0.5.19): main's `staleJoinAttempt` for an attempt with a router number, on
     /// keeper state: a member of `player` from another session that joined with a newer
-    /// attempt, a newer live attempt that names `player` (requested or resolved), or a newer
-    /// attempt that resolved to `player` and has ended while an older one is live (the mark).
+    /// attempt, a newer live attempt that names `player`, or a newer attempt for `player` that
+    /// passed CanJoin and has ended while an older one is live (the mark).
     func joinAttemptIsStale(_ player: PlayerID, attempt routerAttempt: UInt64, of call: KeeperJoinFlowCall) -> Bool {
         if let entry = players[player], entry.lastSessionID != call.sessionID, (entry.routerAttempt ?? 0) > routerAttempt { return true }
         if let mark = joinAttemptMarks[player], mark > routerAttempt { return true }
         return joinAttempts.contains { key, other in
-            key != call.attempt && (other.routerAttempt ?? 0) > routerAttempt && (other.requested == player || other.resolved == player)
+            key != call.attempt && (other.routerAttempt ?? 0) > routerAttempt && other.requested == player
         }
     }
 
@@ -203,14 +192,12 @@ struct KeeperJoinResolved: FlowValue {
     let outputs: [String: HeldResolverOutput]
 }
 
-/// The resolve link's result: the player CanJoin accepted, issued in D55's table.
+/// The resolve link's result: CanJoin allowed the requested player, issued in D55's table.
 @PlainData
 struct KeeperJoinDecidedValue: FlowValue {
     let admitted: KeeperJoinAdmitted
     let player: PlayerID
     let outputs: [String: HeldResolverOutput]
-    /// G2: the resolved player's leave the gate after the resolve waits for (nil: none).
-    var leave: Epoch? = nil
 }
 
 /// A join the commit inserted: what the host's drain admits and runs OnJoin with.
@@ -237,11 +224,11 @@ enum KeeperJoinFlowAnswer: KeeperFlowAnswer {
     var keeperReply: KeeperReply {
         switch self {
         case let .committed(committed, admitted):
-            .join(.success(.inserted(.allow(playerID: committed.player), entryGeneration: committed.entryGeneration, admitted: admitted)))
+            .join(.success(.inserted(entryGeneration: committed.entryGeneration, admitted: admitted)))
         case let .denied(reason):
             .join(.success(.notInserted(.deny(reason: reason))))
-        case let .stale(player):
-            .join(.success(.notInserted(.allow(playerID: player), refusedStale: true)))
+        case .stale:
+            .join(.success(.notInserted(.allow, refusedStale: true)))
         }
     }
 }
@@ -280,7 +267,7 @@ struct KeeperJoinLandEndAnswers: Sendable {
             return i
         }
         // Every link this table names a place in, checked once.
-        links = Dictionary(uniqueKeysWithValues: ["intake", "takeover", "resolve", "resolvedTakeover", "commit"].map { ($0, index($0)) })
+        links = Dictionary(uniqueKeysWithValues: ["intake", "takeover", "resolve", "commit"].map { ($0, index($0)) })
         inputTurnLinks = [index("resolve"), index("commit")]
         self.isTickless = isTickless
     }
@@ -441,11 +428,8 @@ extension KeeperModel {
                 try await KeeperModel.joinRunResolvers(ask, worker.behavior)
             } validate: { m, frame, resolved -> FlowVerdict<PlayerID> in
                 m.joinResolveVerdict(behavior, frame, resolved)
-            } apply: { m, frame, resolved, player in
+            } apply: { m, _, resolved, player in
                 let call = resolved.admitted.call
-                m.joinAttempts[call.attempt]?.resolved = player
-                // G2: after the decision, main's kick of the resolved player (`joinKickCheck`).
-                let leave = player == call.requested ? nil : m.joinResolvedTakeover(behavior, &frame, call, player)
                 if let routerAttempt = call.routerAttempt {
                     // G1: the router's order; D55's reservation is withdrawn at the attempt's end.
                     m.joinAttemptMarks[player] = max(m.joinAttemptMarks[player] ?? 0, routerAttempt)
@@ -454,21 +438,12 @@ extension KeeperModel {
                     let issued = m.joinIssues.issue(KeeperJoinPlayerKey(player: player), reserved: resolved.admitted.reservation)
                     assert(issued != .superseded, "validate checked canIssue in this segment")
                 }
-                return KeeperJoinDecidedValue(admitted: resolved.admitted, player: player, outputs: resolved.outputs, leave: leave)
+                return KeeperJoinDecidedValue(admitted: resolved.admitted, player: player, outputs: resolved.outputs)
             }
-            // G2 (plan rev 0.5.19): the resolved player's leave, when the resolve link started
-            // one or found one in flight. Opened after a wait, the commit runs in an input turn of
-            // its own (`reentersInputTurn`); a join that waits for nothing commits in place.
-            .gate("resolvedTakeover", yields: KeeperJoinDecidedValue.self, maxRuns: 2, reentersInputTurn: true) { m, _, decided, _ in
-                if let leave = decided.leave, m.leavesInFlight[decided.player] == leave {
-                    return .wait(.leaveEnd(decided.player, generation: leave))
-                }
-                return .open(decided)
-            }
-            .validate("commit", yields: KeeperJoinFlowAnswer.self, commits: .cancelContract) { m, frame, gated -> FlowVerdict<Void> in
-                m.joinCommitVerdict(behavior, frame, gated.value)
-            } apply: { m, frame, gated, _ in
-                .committed(m.joinInsertFlow(behavior, &frame, gated.value), admitted: false)
+            .validate("commit", yields: KeeperJoinFlowAnswer.self, commits: .cancelContract) { m, frame, decided -> FlowVerdict<Void> in
+                m.joinCommitVerdict(behavior, frame, decided)
+            } apply: { m, frame, decided, _ in
+                .committed(m.joinInsertFlow(behavior, &frame, decided), admitted: false)
             }
             .onDrain { _, _ in .refused(JoinError.landShuttingDown) }
             .onSuperseded { _, _ in .refused(JoinError.superseded) }
@@ -521,26 +496,6 @@ extension KeeperModel {
         return KeeperJoinAdmitted(call: call, reservation: reservation, leave: leave)
     }
 
-    /// G2 (plan rev 0.5.19): CanJoin mapped the join to `player`, not the player it asked for.
-    /// As main's kick check after its decision: a leave of `player` in flight is waited for, and
-    /// a live entry of `player` from another session is taken over (L1, driven at the step's
-    /// end, `joinFlowDriveTakeovers`). Either way the attempt holds `player`'s place, so the
-    /// commit is not refused at capacity after the kick. Returns the leave to wait for.
-    mutating func joinResolvedTakeover(_ behavior: KeeperBehavior, _ frame: inout KeeperFlowFrame, _ call: KeeperJoinFlowCall, _ player: PlayerID) -> Epoch? {
-        if leavesInFlight[player] == nil {
-            guard let entry = players[player], entry.lastSessionID != call.sessionID, let clientID = entry.clientID else { return nil }
-            behavior.logger.info("Duplicate playerID login detected: \(player.rawValue), taking over from client: \(clientID.rawValue)")
-            let request = frame.withSideAndOutputs { side, outputs in
-                leaveBegin(behavior, &side, &outputs, playerID: player, clientID: clientID, sessionID: entry.lastSessionID, entryGeneration: entry.generation)
-            }
-            frame.side.joinTakeovers.append(KeeperJoinTakeover(request: request, player: player, oldSessionID: entry.lastSessionID, joiningSessionID: call.sessionID, generation: entry.generation))
-        }
-        let epoch = rejoinReservationEpochs.next()
-        rejoinReservations[player, default: []].insert(epoch)
-        joinAttempts[call.attempt]?.resolvedPlace = epoch
-        return leavesInFlight[player]
-    }
-
     /// The flow's identity rule (#1097 step 6, §4.7.3): an unverified session, on a land that
     /// didn't opt in, doesn't take a player that has an entry or another attempt in flight.
     func refusesUnverifiedFlowJoin(_ behavior: KeeperBehavior, _ call: KeeperJoinFlowCall, of player: PlayerID) -> Bool {
@@ -551,14 +506,15 @@ extension KeeperModel {
 
     /// The resolve link's `prepare`: the merged resolvers' contexts, built read-only from the
     /// frame's side as main builds them, parked for the worker (Review's Q1). One context, under
-    /// the requested player and the call's services (Q2's B, provisional: the maintainer's
-    /// decision q954ctx).
+    /// the requested player and the call's services, reading no entry of that player (#1309,
+    /// main's `canJoinContext`: a returning player's old entry lends nothing to the join).
     func joinParkResolverInputs(_ behavior: KeeperBehavior, _ frame: borrowing KeeperFlowFrame, _ admitted: KeeperJoinAdmitted) {
         let call = admitted.call
         guard let reads = behavior.flowReads, let row = reads.joinRow(call.caller) else { return }
         let side = frame.side
         let ctx = makeContext(behavior, side, playerID: call.requested, clientID: call.clientID, sessionID: call.sessionID,
-                              servicesOverride: row.services, deviceID: call.deviceID, isGuest: call.isGuest, metadata: call.metadata)
+                              servicesOverride: row.services, deviceID: call.deviceID, isGuest: call.isGuest, metadata: call.metadata,
+                              readsEntry: false)
         let resolverContext = ResolverContext(landContext: ctx, actionPayload: nil, eventPayload: nil, currentState: state)
         reads.parkResolverInputs(call.caller, KeeperJoinResolverInputs(resolverContext: resolverContext, landContext: ctx, counter: side.sharedAbandonmentCounter))
     }
@@ -584,19 +540,19 @@ extension KeeperModel {
     }
 
     /// The resolve link's `validate` (plan §7.5 item 1, link 1): CanJoin, then the stale checks
-    /// 3 and 4 and D55's issuability for the player it accepted. Check 1 (the session ended, the
+    /// 3 and 4 and D55's issuability for the requested player, the one the join joins as (#1309). Check 1 (the session ended, the
     /// caller cancelled) is the caller's flag, which the engine reads at each seam before the
     /// commit, this link's and the commit's included.
     func joinResolveVerdict(_ behavior: KeeperBehavior, _ frame: borrowing KeeperFlowFrame, _ resolved: KeeperJoinResolved) -> FlowVerdict<PlayerID> {
         let call = resolved.admitted.call
         // F-a: the session left while the resolvers ran (main: the leave removed the entry).
         if joinAttempts[call.attempt]?.sessionLeft == true { return .refuse(JoinError.superseded) }
-        var decision: JoinDecision = .allow(playerID: call.requested)
+        var decision: JoinDecision = .allow
         if let canJoin = behavior.ops.canJoin, let row = frame.joinRow(call.caller, behavior) {
             let side = frame.side
-            // CanJoin's own context keeps main's temporary player ID; only its resolvers' changed.
-            let ctx = makeContext(behavior, side, playerID: PlayerID("_pending"), clientID: call.clientID, sessionID: call.sessionID,
-                                  servicesOverride: row.services, resolverOutputs: resolved.outputs)
+            // Main's `canJoinContext`: the requested player, no entry read (#1309).
+            let ctx = makeContext(behavior, side, playerID: call.requested, clientID: call.clientID, sessionID: call.sessionID,
+                                  servicesOverride: row.services, resolverOutputs: resolved.outputs, readsEntry: false)
             let (scoped, scope) = side.openStepScope(ctx, random: detachedRandom(behavior), droppingInto: side.sharedReadOnlyHandlerOutputsDropped)
             defer { scope.close() }
             do {
@@ -605,10 +561,8 @@ extension KeeperModel {
                 return .refuse(error)
             }
         }
-        guard case let .allow(player) = decision else {
-            if case let .deny(reason) = decision { return .refuse(KeeperJoinFlowRefusal.denied(reason: reason)) }
-            return .refuse(KeeperJoinFlowRefusal.denied(reason: nil))
-        }
+        if case let .deny(reason) = decision { return .refuse(KeeperJoinFlowRefusal.denied(reason: reason)) }
+        let player = call.requested
         // Check 4: no member is the system player (#1062).
         if player == behavior.config.systemPlayerID { return .refuse(KeeperJoinFlowRefusal.stale(player: player)) }
         // Checks 2 and 3 in the router's order when the join has one (G1, plan rev 0.5.19).
@@ -624,7 +578,7 @@ extension KeeperModel {
         return .accept(player)
     }
 
-    /// The commit's `validate` (link 2): the drain, the identity rule and the slot on the accepted
+    /// The commit's `validate` (link 2): the drain, the identity rule and the slot on the
     /// player, then the player limit. No wait and no port call: the insert follows in this segment.
     func joinCommitVerdict(_ behavior: KeeperBehavior, _ frame: borrowing KeeperFlowFrame, _ decided: KeeperJoinDecidedValue) -> FlowVerdict<Void> {
         let player = decided.player
@@ -632,17 +586,12 @@ extension KeeperModel {
         if frame.side.isDraining { return .refuse(JoinError.landShuttingDown) }
         // F-a: the session left during the takeover wait.
         if joinAttempts[call.attempt]?.sessionLeft == true { return .refuse(JoinError.superseded) }
-        // G1 again at the commit's own turn (G2): a newer attempt that came during the wait.
-        if let routerAttempt = call.routerAttempt, joinAttemptIsStale(player, attempt: routerAttempt, of: call) {
-            return .refuse(KeeperJoinFlowRefusal.stale(player: player))
-        }
         if refusesUnverifiedFlowJoin(behavior, call, of: player) { return .refuse(JoinError.alreadyJoined) }
         // The accepted player's slot (plan §3.1): an entry or a leave in flight refuses; the flow
         // starts no takeover inside the turn.
         if players[player] != nil || leavesInFlight[player] != nil { return .refuse(JoinError.alreadyJoined) }
         if let maxPlayers = behavior.ops.config.maxPlayers {
-            let own = joinAttempts[call.attempt]
-            let returning = (own?.place != nil && call.requested == player) || own?.resolvedPlace != nil
+            let returning = joinAttempts[call.attempt]?.place != nil
             if !returning {
                 let reservedPlaces = rejoinReservations.reduce(0) { $0 + ($1.value.isEmpty || players[$1.key] != nil ? 0 : 1) }
                 let count = players.count + reservedPlaces

@@ -8035,8 +8035,9 @@ extension KeeperModel {
     /// see the player that joins): `PlayerSession.playerID`, verified or not as the session's
     /// `isVerified` says. It reads no keeper session entry of that player (`players[id]`, the
     /// keeper's membership record, not the land's game state): a returning player's entry is
-    /// its old session's, whose services and device must not stand in for the joining call's. A core's J2 builds it again with the resolvers' outputs (#700 K2-1), since only
-    /// the outputs come back from the effect; the one difference, the tick its emits are keyed
+    /// its old session's, whose services and device must not stand in for the joining call's.
+    /// A core's J2 builds it again with the resolvers' outputs (#700 K2-1), since only the
+    /// outputs come back from the effect; the one difference, the tick its emits are keyed
     /// on, is the read-only scope's to drop.
     func canJoinContext(
         _ behavior: KeeperBehavior,

@@ -104,17 +104,6 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
     }
     #endif
 
-    /// G2 (#1278): the players whose place a join still holds (`rejoinReservations`), read
-    /// between steps; a land with no join or kick in flight holds none.
-    func heldJoinPlaces() async -> [PlayerID] {
-        guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a live keeper runs its flows on its core") }
-        return await Self.heldJoinPlaces(core)
-    }
-
-    private static func heldJoinPlaces(_ core: isolated LiveLandTurns) -> [PlayerID] {
-        core.core.read { $0.rejoinReservations.keys.sorted { $0.rawValue < $1.rawValue } }
-    }
-
     /// #954 F: whether a flow entry has the keeper's frame lent now, read between steps.
     func flowFrameLent() async -> Bool {
         guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a live keeper runs its flows on its core") }

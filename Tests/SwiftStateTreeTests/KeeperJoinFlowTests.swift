@@ -75,24 +75,12 @@ struct JoinFlowHeldResolver: ContextResolver {
 }
 
 /// A CanJoin resolver held per client: a client whose ID starts with "h" waits on
-/// `JoinFlowGates.gate("<land>:<client>")`; others pass (the stale-check cases 7a, 7c).
+/// `JoinFlowGates.gate("<land>:<client>")`; others pass.
 struct JoinFlowClientHeldResolver: ContextResolver {
     typealias Output = JoinFlowResolverOutput
     static func resolve(ctx: ResolverContext) async throws -> JoinFlowResolverOutput {
         if ctx.clientID.rawValue.hasPrefix("h") {
             await JoinFlowGates.gate("\(ctx.landID):\(ctx.clientID.rawValue)").arrive()
-        }
-        return JoinFlowResolverOutput(seen: ctx.playerID.rawValue)
-    }
-}
-
-/// An OnLeave resolver that holds the leave of a client whose ID starts with "k" (a kicked
-/// holder) on `JoinFlowGates.gate("<land>:leave")` (Review's condition 4 on G2).
-struct JoinFlowHeldLeaveResolver: ContextResolver {
-    typealias Output = JoinFlowResolverOutput
-    static func resolve(ctx: ResolverContext) async throws -> JoinFlowResolverOutput {
-        if ctx.clientID.rawValue.hasPrefix("k") {
-            await JoinFlowGates.gate("\(ctx.landID):leave").arrive()
         }
         return JoinFlowResolverOutput(seen: ctx.playerID.rawValue)
     }
@@ -130,8 +118,7 @@ struct JoinFlowActionResolver: Resolver {
 /// What a land under test declares.
 struct JoinFlowLandShape: Sendable {
     var maxPlayers: Int?
-    /// CanJoin: nil allows the requested player; "deny" denies; any other value maps every
-    /// join to that player.
+    /// CanJoin: nil allows; "deny" denies (#1309: CanJoin allows or denies the requested player).
     var canJoin: String?
     var canJoinResolver = false
     var onJoinResolver = false
@@ -141,8 +128,6 @@ struct JoinFlowLandShape: Sendable {
     var clientHeldResolver = false
     /// OnFinalize records the log it sees (`JoinFlowFinalizeSeen`, case 5).
     var recordsFinalize = false
-    /// OnLeave's resolver holds a kicked holder's leave (`JoinFlowHeldLeaveResolver`).
-    var heldLeave = false
 }
 
 /// The log each land's OnFinalize saw, by land ID (case 5).
@@ -187,14 +172,8 @@ private func makeJoinFlowDefinition(_ shape: JoinFlowLandShape) -> LandDefinitio
                 state.log.append("action")
                 return JoinFlowActionAck(done: true)
             }
-            if shape.heldLeave {
-                OnLeave(resolvers: JoinFlowHeldLeaveResolver.self) { state, _, ctx in
-                    state.log.append("leave:\(ctx.playerID.rawValue):\(ctx.clientID.rawValue)")
-                }
-            } else {
-                OnLeave { state, ctx in
-                    state.log.append("leave:\(ctx.playerID.rawValue):\(ctx.clientID.rawValue)")
-                }
+            OnLeave { state, ctx in
+                state.log.append("leave:\(ctx.playerID.rawValue):\(ctx.clientID.rawValue)")
             }
         }
         if shape.recordsFinalize {
@@ -208,17 +187,7 @@ private func makeJoinFlowDefinition(_ shape: JoinFlowLandShape) -> LandDefinitio
 }
 
 private func joinFlowDecision(_ shape: JoinFlowLandShape, _ session: PlayerSession) -> JoinDecision {
-    switch shape.canJoin {
-    case nil: .allow(playerID: PlayerID(session.playerID))
-    case "deny"?: .deny(reason: "no")
-    case "mapX"?:
-        // Requested names starting with "x" map to P; the rest join as themselves.
-        .allow(playerID: PlayerID(session.playerID.hasPrefix("x") ? "P" : session.playerID))
-    case "mapDevice"?:
-        // A session on device "m" maps to P, whatever it requested; the rest join as themselves.
-        .allow(playerID: PlayerID(session.deviceID == "m" ? "P" : session.playerID))
-    case let mapped?: .allow(playerID: PlayerID(mapped))
-    }
+    shape.canJoin == "deny" ? .deny(reason: "no") : .allow
 }
 
 private func makeJoinFlowKeeper(_ path: KeeperJoinPath, _ shape: JoinFlowLandShape = JoinFlowLandShape()) -> (LandKeeper<JoinFlowState>, String) {
@@ -295,7 +264,7 @@ private func join(_ keeper: LandKeeper<JoinFlowState>, _ player: String, client:
         // A stale refusal (#234) changed nothing; its decision is not the land's answer.
         if outcome.refusedStale { return .other("refusedStale") }
         switch outcome.decision {
-        case let .allow(playerID): return .allowed(playerID.rawValue)
+        case .allow: return .allowed(player)
         case let .deny(reason): return .denied(reason)
         }
     } catch JoinError.roomIsFull {
@@ -346,13 +315,6 @@ struct KeeperJoinFlowTests {
         #expect(await keeper.joinFlowRowCountForCase() == 0)
     }
 
-    @Test("CanJoin's mapping inserts the mapped player, on both paths", arguments: paths)
-    func mappedJoin(_ path: KeeperJoinPath) async throws {
-        let (keeper, _) = makeJoinFlowKeeper(path, JoinFlowLandShape(canJoin: "mapped"))
-        #expect(await join(keeper, "p1", client: "a") == .allowed("mapped"))
-        #expect(await keeper.currentState().log == ["join:mapped:a"])
-    }
-
     /// Review's a3: the takeover starts one leave, and the old session's own disconnect after it
     /// adds none (its entry is the new session's by then).
     @Test("A takeover starts exactly one leave; the old session's disconnect afterwards adds none, on both paths (Review's a3)", arguments: paths)
@@ -386,68 +348,6 @@ struct KeeperJoinFlowTests {
         #expect(await keeper.joinFlowRowCountForCase() == 0)
     }
 
-    /// G2 (plan rev 0.5.19): the resolve link decides before it kicks. A join mapped to P but
-    /// stale by G1 (P's holder joined with a newer attempt) is refused at link 1, and P's holder
-    /// is kept: no leave.
-    @Test("A mapped join refused at the resolve link takes no one over (G2)", arguments: paths)
-    func mappedJoinRefusedAtResolveKicksNoOne(_ path: KeeperJoinPath) async throws {
-        let (keeper, _) = makeJoinFlowKeeper(path, JoinFlowLandShape(canJoin: "mapDevice"))
-        #expect(await join(keeper, "P", client: "b", attempt: 5) == .allowed("P"))
-        let mapped = await join(keeper, "x1", client: "m", device: "m", attempt: 1)
-        let log = await keeper.currentState().log
-        guard path == .flow else {
-            // `.drive` has no router order in the keeper: main's adapter refuses this attempt.
-            return
-        }
-        #expect(mapped == .other("refusedStale") && log == ["join:P:b"], "mapped \(mapped), log \(log)")
-        #expect(await keeper.playerCount() == 1)
-        #expect(await keeper.testPort.joinAttemptMarks().isEmpty)
-    }
-
-    /// Review's condition 4 on G2 (#1278): a newer attempt that arrives while the kicked leave
-    /// is held refuses the older mapped join after its kick, on both paths (main's J2c re-checks
-    /// the fence: `superseded`). P's holder leaves once, the newer attempt joins, and the refused
-    /// join leaves no place or mark behind.
-    @Test("A newer attempt during a mapped takeover's held leave refuses the older join after the kick, on both paths (G2, condition 4)", arguments: paths)
-    func newerAttemptDuringMappedTakeoverRefusesTheCommit(_ path: KeeperJoinPath) async throws {
-        let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(canJoin: "mapDevice", heldLeave: true))
-        let leaveGate = JoinFlowGates.gate("\(landID):leave")
-        defer { leaveGate.open() }
-        #expect(await join(keeper, "P", client: "kb", attempt: 1) == .allowed("P"))
-        let older = keeper.makeJoin(
-            session: PlayerSession(playerID: "x1", deviceID: "m", isVerified: true), clientID: ClientID("m"), sessionID: SessionID("m"),
-            services: LandServices(), admitThroughTransport: false, routerAttempt: 2
-        )
-        guard await leaveGate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the kicked holder's leave is held: not reached"); return }
-        let newer = keeper.makeJoin(
-            session: PlayerSession(playerID: "P", isVerified: true), clientID: ClientID("n"), sessionID: SessionID("n"),
-            services: LandServices(), admitThroughTransport: false, routerAttempt: 3
-        )
-        await newer.waitForIntake()
-        leaveGate.open()
-        let olderAnswer: String
-        do {
-            let outcome = try await older.outcome()
-            olderAnswer = outcome.refusedStale ? "refusedStale" : "\(outcome.decision)"
-        } catch {
-            olderAnswer = "threw \(error)"
-        }
-        let newerAnswer = (try? await newer.outcome()).map { "\($0.decision)" } ?? "threw"
-        let log = await keeper.currentState().log
-        // The answer differs by path (plan rev 0.5.19, case 7g): main's J2c fence throws
-        // `superseded`; the flow's commit re-runs G1 and refuses stale (#234's answer, which the
-        // adapter turns into `joinDenied`). The outcome is the same.
-        #expect(olderAnswer == (path == .drive ? "threw \(JoinError.superseded)" : "refusedStale"), "older \(olderAnswer)")
-        #expect(newerAnswer == "\(JoinDecision.allow(playerID: PlayerID("P")))", "newer \(newerAnswer)")
-        #expect(log == ["join:P:kb", "leave:P:kb", "join:P:n"], "\(log)")
-        #expect(await keeper.playerCount() == 1)
-        if path == .flow {
-            #expect(await keeper.testPort.joinAttemptMarks().isEmpty, "a mark outlived the attempts")
-            #expect(await keeper.testPort.heldJoinPlaces().isEmpty, "a place outlived the refused join")
-            #expect(await keeper.joinFlowRowCountForCase() == 0)
-        }
-    }
-
     /// Review's a2: a takeover's L1 runs in the begin step's intake link, where `callOut` traps
     /// (rule 6). Nothing L1 reaches calls out: `leaveBegin` → `cancelActionJobs` →
     /// `cancelActionJob` (`validateDelivery`, `fillActionSlot`'s inline resume, the job task's
@@ -474,47 +374,6 @@ struct KeeperJoinFlowTests {
         gate.open()
         #expect(await keeper.currentState().log == ["join:p1:a", "leave:p1:a", "join:p1:b"])
         #expect(await keeper.playerCount() == 1)
-    }
-
-    /// G2 (plan rev 0.5.19): a mapped takeover holds P's place across its kick (#852's rule for
-    /// a returning player), so a newcomer during the held leave is refused at capacity and the
-    /// mapped join is not.
-    @Test("A newcomer during a mapped takeover's held leave is refused roomIsFull; the mapped join takes P (G2, #852)", arguments: paths)
-    func mappedTakeoverHoldsThePlace(_ path: KeeperJoinPath) async throws {
-        let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(maxPlayers: 1, canJoin: "mapDevice", heldLeave: true))
-        let leaveGate = JoinFlowGates.gate("\(landID):leave")
-        defer { leaveGate.open() }
-        #expect(await join(keeper, "P", client: "kb", attempt: 1) == .allowed("P"))
-        let mapped = Task { await join(keeper, "x1", client: "m", device: "m", attempt: 2) }
-        guard await leaveGate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the kicked holder's leave is held: not reached"); return }
-        let newcomer = await join(keeper, "z", client: "z", attempt: 3)
-        leaveGate.open()
-        let mappedAnswer = await mapped.value
-        let log = await keeper.currentState().log
-        #expect(newcomer == .roomIsFull && mappedAnswer == .allowed("P"), "newcomer \(newcomer), mapped \(mappedAnswer), log \(log)")
-        #expect(log == ["join:P:kb", "leave:P:kb", "join:P:m"], "\(log)")
-        if path == .flow { #expect(await keeper.testPort.heldJoinPlaces().isEmpty) }
-    }
-
-    /// Review's G3 question on #1278 (rev 0.5.19, case 7f): a join that requests X and that
-    /// CanJoin maps to P, while X and P each have a live entry from another session. Main kicks
-    /// only the resolved player's holder (`joinKickCheck` after `joinDecide`): P's holder leaves
-    /// once, X's holder is kept.
-    @Test("A join mapped from X to P takes over P's holder only and keeps X's holder (rev 0.5.19, case 7f)", arguments: paths)
-    func mappedJoinTakesOverResolvedPlayerOnly(_ path: KeeperJoinPath) async throws {
-        let (keeper, _) = makeJoinFlowKeeper(path, JoinFlowLandShape(canJoin: "mapDevice"))
-        #expect(await join(keeper, "x1", client: "a") == .allowed("x1"))
-        #expect(await join(keeper, "P", client: "b") == .allowed("P"))
-        let mapped = await join(keeper, "x1", client: "m", device: "m")
-        let log = await keeper.currentState().log
-        let count = await keeper.playerCount()
-        let mainOutcome = mapped == .allowed("P") && log == ["join:x1:a", "join:P:b", "leave:P:b", "join:P:m"] && count == 2
-        // Open on `.flow` (G3, rev 0.5.19): the intake takes over the requested X before CanJoin,
-        // so X's holder leaves, and the commit then refuses `alreadyJoined` for P (G2). Moving
-        // the intake's takeover is a design question against §3.1's "takeover first".
-        withKnownIssue("G3: .flow's intake takes over the requested player before CanJoin maps the join", isIntermittent: false) {
-            #expect(mainOutcome, "mapped \(mapped), log \(log), players \(count)")
-        } when: { path == .flow }
     }
 
     /// Review's c1: a join cancelled while its resolvers run ends with CancellationError, inserts
@@ -660,54 +519,6 @@ struct KeeperJoinFlowTests {
         #expect(started && drained && rows == 0, "teardown started \(started), drained \(drained), rows \(rows)")
     }
 
-    /// Case 6 (plan §7.5): a join refused stale at its input turn (7a's setup: check 3) answers
-    /// once with `notInserted(refusedStale: true)`, records no `.join` and sends no consumed
-    /// notice; the newer join's commit records and notes its own. `.flow` only: the stale
-    /// refusal at an input turn is the flow's.
-    @Test("6: a join refused stale at its input turn answers once, records no .join, sends no consumed notice (.flow)", arguments: [KeeperJoinPath.flow])
-    func staleInputTurnRepliesOnceWithoutJoinCommit(_ path: KeeperJoinPath) async throws {
-        let landID = "join-flow:\(UUID().uuidString)"
-        let keeper = KeeperJoinPath.$forNewKeepers.withValue(path) {
-            LandKeeper<JoinFlowState>(
-                definition: makeJoinFlowDefinition(JoinFlowLandShape(canJoin: "mapX", clientHeldResolver: true)),
-                initialState: JoinFlowState(), enableLiveStateHashRecording: true, autoStartLoops: false, landID: landID
-            )
-        }
-        let recorder = try #require(await keeper.getReevaluationRecorder())
-        let port = JoinFlowReentryTransport()
-        port.admission = .notAdmitted
-        await keeper.setTransport(port)
-        let probes = NSLock()
-        nonisolated(unsafe) var replies = 0
-        await keeper.setInTurnProbeForTesting { probe in
-            if probe.hasPrefix("flow-reply ") { probes.withLock { replies += 1 } }
-        }
-        let gateA = JoinFlowGates.gate("\(landID):hA"), gateB = JoinFlowGates.gate("\(landID):hB")
-        defer { gateA.open(); gateB.open() }
-        let a = Task {
-            try await keeper.joinReportingAdmission(
-                session: PlayerSession(playerID: "xa"), clientID: ClientID("hA"), sessionID: SessionID("hA"),
-                services: LandServices(), admitThroughTransport: false
-            )
-        }
-        guard await gateA.waitForArrivals(1, within: .seconds(10)) else { Issue.record("gateA saw 1 arrival(s): not reached"); return }
-        let b = Task { await join(keeper, "P", client: "hB") }
-        guard await gateB.waitForArrivals(1, within: .seconds(10)) else { Issue.record("gateB saw 1 arrival(s): not reached"); return }
-        gateA.open()
-        let outcomeA = try await a.value
-        #expect(outcomeA.refusedStale, "A: notInserted(refusedStale: true)")
-        #expect(probes.withLock { replies } == 1, "A is answered once")
-        #expect(port.consumedSequences.isEmpty, "A's refusal sends no consumed notice")
-        gateB.open()
-        #expect(await b.value == .allowed("P"))
-        await keeper.waitForRecorderSubmissionsForTesting()
-        let lifecycle = await recorder.getAllFrames().flatMap(\.lifecycleEvents)
-        #expect(lifecycle.count == 1, "one .join recorded, B's: \(lifecycle)")
-        #expect(port.consumedSequences == lifecycle.map(\.sequence), "B's commit notes its own join")
-        #expect(await keeper.currentState().log == ["join:P:hB"])
-        await keeper.forceShutdown()
-    }
-
     /// Case 5 (plan §7.5): a re-entering admission on both paths. The join is refused, OnJoin
     /// doesn't run, and the finalizer sees no OnJoin write.
     @Test("5: a re-entering admission: OnJoin doesn't run, and the finalizer sees no OnJoin write, on both paths", arguments: paths)
@@ -730,73 +541,15 @@ struct KeeperJoinFlowTests {
         #expect(await keeper.joinFlowRowCountForCase() == 0)
     }
 
-    /// Case 7a (plan §7.5, rev 0.5.18): an older A resolves P while a newer B that names P is
-    /// still in its CanJoin resolvers: `.flow` refuses A stale (check 3, the pending names).
-    /// `.flow` only here. Main's half requires router attempts: main refuses A in the adapter
-    /// (`staleJoinAttempt`, only for a record that carries the router's attempt number), and
-    /// until B3-2 the keeper fixture has none. Main's half is pinned through the router fixture.
-    @Test("7a: an older join mapped to P while a newer join naming P resolves is refused (.flow; main's half needs router attempts)", arguments: [KeeperJoinPath.flow])
-    func olderResolvesWhileNewerNamingPInFlight(_ path: KeeperJoinPath) async throws {
-        let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(canJoin: "mapX", clientHeldResolver: true))
-        let gateA = JoinFlowGates.gate("\(landID):hA"), gateB = JoinFlowGates.gate("\(landID):hB")
-        defer { gateA.open(); gateB.open() }
-        let a = Task { await join(keeper, "xa", client: "hA") }
-        guard await gateA.waitForArrivals(1, within: .seconds(10)) else { Issue.record("gateA saw 1 arrival(s): not reached"); return }
-        let b = Task { await join(keeper, "P", client: "hB") }
-        guard await gateB.waitForArrivals(1, within: .seconds(10)) else { Issue.record("gateB saw 1 arrival(s): not reached"); return }
-        gateA.open()
-        // A stale join answers CanJoin's decision but isn't inserted (`notInserted(refusedStale:)`,
-        // as on main): its OnJoin never runs.
-        _ = await a.value
-        gateB.open()
-        #expect(await b.value == .allowed("P"))
-        #expect(await keeper.playerCount() == 1)
-        let log = await keeper.currentState().log
-        #expect(log == ["join:P:hB"], "A was inserted as P while B, newer, named it: \(log)")
-        #expect(await keeper.joinFlowRowCountForCase() == 0)
-    }
-
-    /// Case 7c, D55's decided refinement (a differential): a newer B maps to P, is refused at
-    /// capacity and ends; then the place frees and an older A is checked for P. `.drive` admits A
-    /// (B's record is gone); `.flow` refuses it, since B's issued high mark outlives B.
-    @Test("7c differential: an older join checked for P after a newer one, issued P, ended: .drive admits, .flow refuses", arguments: paths)
-    func olderAfterNewerIssuedAndEnded(_ path: KeeperJoinPath) async throws {
-        let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(maxPlayers: 1, canJoin: "mapX", clientHeldResolver: true))
-        let gateA = JoinFlowGates.gate("\(landID):hA"), gateB = JoinFlowGates.gate("\(landID):hB")
-        defer { gateA.open(); gateB.open() }
-        #expect(await join(keeper, "p0", client: "c0") == .allowed("p0"))
-        let a = Task { await join(keeper, "xa", client: "hA") }
-        guard await gateA.waitForArrivals(1, within: .seconds(10)) else { Issue.record("gateA saw 1 arrival(s): not reached"); return }
-        let b = Task { await join(keeper, "xb", client: "hB") }
-        guard await gateB.waitForArrivals(1, within: .seconds(10)) else { Issue.record("gateB saw 1 arrival(s): not reached"); return }
-        gateB.open()
-        #expect(await b.value == .roomIsFull, "B is refused at capacity")
-        try await keeper.leave(playerID: PlayerID("p0"), clientID: ClientID("c0"))
-        gateA.open()
-        // A stale join answers CanJoin's decision but isn't inserted: the insert is the outcome.
-        _ = await a.value
-        let inserted = await keeper.currentState().log.contains("join:P:hA")
-        switch path {
-        case .drive: #expect(inserted, "main: B's record is gone, so A passes")
-        case .flow: #expect(!inserted, "D55: B's issued mark refuses the older A")
-        }
-        #expect(await keeper.joinFlowRowCountForCase() == 0)
-    }
-
-    /// Review's Q2, decision q954ctx (B, provisional): the flow runs CanJoin's and OnJoin's
-    /// resolvers once, merged, under the requested player. Main runs CanJoin's under its temporary
-    /// "_pending" ID and OnJoin's under the accepted player.
-    @Test("Q2 differential: the resolvers' player ID, .drive vs .flow")
-    func resolverPlayerDifferential() async throws {
-        let shape = JoinFlowLandShape(canJoin: "mapped", canJoinResolver: true, onJoinResolver: true)
-        let (drive, driveLand) = makeJoinFlowKeeper(.drive, shape)
-        #expect(await join(drive, "p1", client: "a") == .allowed("mapped"))
-        let (flow, flowLand) = makeJoinFlowKeeper(.flow, shape)
-        #expect(await join(flow, "p1", client: "a") == .allowed("mapped"))
-        #expect(await drive.currentState().log == ["join:mapped:a"])
-        #expect(await flow.currentState().log == ["join:mapped:a"])
-        #expect(JoinFlowSeen.take(driveLand).sorted() == ["canJoinResolver:_pending", "onJoinResolver:mapped"])
-        #expect(JoinFlowSeen.take(flowLand).sorted() == ["canJoinResolver:p1", "onJoinResolver:p1"])
+    /// Review's Q2, closed by #1309 (decision q954ctx): CanJoin's and OnJoin's resolvers see the
+    /// requested player on both paths (the flow runs them once, merged; main runs each in its
+    /// phase), so the earlier differential is gone.
+    @Test("Q2: CanJoin's and OnJoin's resolvers see the requested player, on both paths (#1309)", arguments: paths)
+    func resolversSeeTheRequestedPlayer(_ path: KeeperJoinPath) async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(path, JoinFlowLandShape(canJoinResolver: true, onJoinResolver: true))
+        #expect(await join(keeper, "p1", client: "a") == .allowed("p1"))
+        #expect(await keeper.currentState().log == ["join:p1:a"])
+        #expect(JoinFlowSeen.take(landID).sorted() == ["canJoinResolver:p1", "onJoinResolver:p1"])
     }
 }
 
@@ -868,18 +621,13 @@ extension KeeperJoinFlowTests {
 /// the state in the join's input turn: p2 is allowed only after action 1 applied, every other
 /// player only before it, so a join's place among the tick's items shows in its answer.
 /// The player a harness join was allowed as, nil when denied.
-private func allowedPlayer(_ decision: JoinDecision) -> String? {
-    if case let .allow(player) = decision { return player.rawValue }
-    return nil
-}
-
 private func makeNoOnJoinTickDefinition() -> LandDefinition<JoinFlowState> {
     Land("join-flow-no-onjoin-tick", using: JoinFlowState.self) {
         ServerEvents { Register(JoinFlowNumberEvent.self) }
         Rules {
             CanJoin { state, session, _ in
                 let afterAction = state.log.contains("action:1")
-                return (session.playerID == "p2") == afterAction ? .allow(playerID: PlayerID(session.playerID)) : .deny(reason: "out of order")
+                return (session.playerID == "p2") == afterAction ? .allow : .deny(reason: "out of order")
             }
             HandleAction(JoinFlowNumberAction.self) { state, action, _ in
                 state.log.append("action:\(action.n)")
@@ -911,7 +659,7 @@ extension KeeperJoinFlowTests {
     @Test("Case 12: two joins without OnJoin, appended around an action in one tick, step in append order")
     func unnumberedJoinsStepInAppendOrder() async throws {
         let land = try await makeNoOnJoinTickHarness()
-        #expect(allowedPlayer(try await land.join("p0", client: "c0")) == "p0")
+        #expect(try await land.join("p0", client: "c0") == .allow)
         let ticksBefore = land.ticksStepped
         let p1 = land.begin(join: "p1", client: "c1", verified: true)
         guard case .settled = await land.settle() else { Issue.record("not settled after p1's begin"); return }
@@ -923,8 +671,8 @@ extension KeeperJoinFlowTests {
             return "input"
         }
         #expect(queued == ["join", "input", "join"], "the tick's items, in append order")
-        #expect(allowedPlayer(try await land.reply(of: p1)) == "p1", "p1's join ran after the action")
-        #expect(allowedPlayer(try await land.reply(of: p2)) == "p2", "p2's join ran before the action")
+        #expect(try await land.reply(of: p1) == .allow, "p1's join ran after the action")
+        #expect(try await land.reply(of: p2) == .allow, "p2's join ran before the action")
         #expect(land.ticksStepped == ticksBefore + 1, "one tick stepped all three")
         #expect(try await land.state.log == ["action:1"])
         try await land.finish()
@@ -986,7 +734,7 @@ extension KeeperJoinFlowTests {
         #expect(answer(true, "resolve", .worker) == shuttingDown)
         #expect(answer(false, "resolve", .worker) == shuttingDown)
         // A takeover wait (W5 #943, J2c's kick), and the other links.
-        for label in ["intake", "takeover", "resolvedTakeover"] {
+        for label in ["intake", "takeover"] {
             #expect(answer(true, label, .wait) == shuttingDown, "\(label)")
         }
         // No place: a begin on a land that already ended (`ensureInitialized`).
