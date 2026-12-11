@@ -1,0 +1,9 @@
+# commit 9f4149cfeb54b5708a537143dd2dd59decb00eb9 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# swiftc -swift-version 6 P1-optional-failure-field.swift -o p1 && ./p1
+(a) pretty+sorted: nil field bytes identical: true
+(b) pretty+sorted: old record decodes as new: true, failure nil: true
+(c) pretty+sorted: record with failure decodes as old: true, outputs empty: true
+(a) sorted: nil field bytes identical: true
+(b) sorted: old record decodes as new: true, failure nil: true
+(c) sorted: record with failure decodes as old: true, outputs empty: true
+    {"kind":"leave","metadata":{},"playerID":"p1","resolvedAtTick":3,"resolverFailure":{"code":"timeout","description":"deadline"},"resolverOutputs":{},"sequence":7,"tickId":3}
