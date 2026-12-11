@@ -29,6 +29,9 @@ struct FramedFlowMachine: FlowHost {
         case begin(Int, value: Int)
         /// Begins the typed flow (`FramedBehavior.typedStart`) through the typed `flowBegin`.
         case beginTyped(value: Int)
+        /// Begins flow 7, the host's teardown (a request, then a commit link), through
+        /// `flowBeginTeardown` (F5-core).
+        case beginTeardown(value: Int)
         case result(FlowSeam, Int)
         /// The request's worker failed (a negative ask).
         case resultFailed(FlowSeam)
@@ -70,6 +73,8 @@ struct FramedFlowMachine: FlowHost {
             let start = turn.behavior.typedStart
             inFrame("begin") { m, frame in result = m.flowBegin(start, caller: caller, value: value, &frame, &turn) }
             answer(result, &turn)
+        case .beginTeardown(let value):
+            inFrame("teardown") { m, frame in _ = m.flowBeginTeardown(7, value: value, &frame, &turn) }
         case .result(let seam, let value):
             var result = FlowEntryResult()
             inFrame("result") { m, frame in result = m.flowResult(seam, .success(value), &frame, &turn) }
@@ -163,8 +168,9 @@ struct FramedFlowMachine: FlowHost {
             )
         )
         func definition(_ links: [FlowLink<Self>], commitLink: Int = 0, repliesThroughHost: Bool = false,
-                        failureIsDone: Bool = false) -> FlowDefinition<Self> {
-            FlowDefinition(name: "framed", links: links, commitLink: commitLink, repliesThroughHost: repliesThroughHost,
+                        failureIsDone: Bool = false, teardown: Bool = false) -> FlowDefinition<Self> {
+            FlowDefinition(name: "framed", links: links, refusesDuringDrain: teardown ? false : nil,
+                passesDrainSeams: teardown, isTeardown: teardown, commitLink: commitLink, repliesThroughHost: repliesThroughHost,
                 onDrain: { _, _ in .refused(ProbeRefusal.landShuttingDown) },
                 onSuperseded: { _, _ in .refused(ProbeRefusal.superseded) },
                 onCancelled: { _, _ in .failed(CancellationError()) },
@@ -178,6 +184,8 @@ struct FramedFlowMachine: FlowHost {
             definition([resolve, commit, decide], commitLink: 1, repliesThroughHost: true),
             definition([work], commitLink: 0, repliesThroughHost: true),
             definition([work, commit], commitLink: 1, repliesThroughHost: true, failureIsDone: true),
+            // F5-core: the host's teardown.
+            definition([work, commit], commitLink: 1, teardown: true),
         ]
     }
 

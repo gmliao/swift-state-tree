@@ -101,6 +101,10 @@ struct FlowParts<M: FlowHost>: Sendable {
     var hasCaller: Bool?
     /// Whether a begin on a draining land is refused (#1208); nil: the engine's default.
     var refusesDuringDrain: Bool?
+    /// `runsDuringDrain(.everySeam)`: every seam skips the drain check (F5-core).
+    var passesDrainSeams = false
+    /// `.teardown()`: the host's teardown flow (F5-core).
+    var isTeardown = false
     /// `repliesThroughHost()`: the commit's answers go to the host (plan §7.5).
     var repliesThroughHost = false
     var labels: [String] = []
@@ -560,15 +564,27 @@ package struct FlowEnding<M: FlowHost, Origin, Call: FlowValue, Reply: FlowValue
         return next
     }
 
-    /// Declares that the flow's begin runs during a drain: a begin on a draining land runs link 0
-    /// instead of exiting with `onDrain` (#1208). Only the begin: a later seam of the flow still
-    /// checks the drain (§4.2 check 2) and exits with `onDrain` there. For the framework's flows
-    /// that the drain needs (the leave, the drain, the stop). Without it, a flow begun with no
-    /// caller (a trigger, or a handler begun with no caller) is refused on a draining land, and
-    /// a caller's flow is left to the host's intake check.
-    package func runsDuringDrain() -> Self {
+    /// Declares that the flow runs during a drain: a begin on a draining land runs link 0
+    /// instead of exiting with `onDrain` (#1208). With `.begin`, the default, only the begin: a
+    /// later seam of the flow still checks the drain (§4.2 check 2) and exits with `onDrain`
+    /// there; the leave and the stop declare that. With `.everySeam`, no seam of the flow checks
+    /// the drain: for the flow that carries the drain itself (F5-core). Without it, a flow begun
+    /// with no caller (a trigger, or a handler begun with no caller) is refused on a draining
+    /// land, and a caller's flow is left to the host's intake check.
+    package func runsDuringDrain(_ scope: FlowDrainScope = .begin) -> Self {
         var next = self
         next.parts.refusesDuringDrain = false
+        next.parts.passesDrainSeams = scope == .everySeam
+        return next
+    }
+
+    /// Declares the host's teardown (F5-core): the flow that carries the land's end. It runs
+    /// through the drain at every seam, and a recorded land failure doesn't halt it: its steps
+    /// commit on a failed land while every other instance settles. Begun only by the host,
+    /// with `flowBeginTeardown`; a host declares at most one.
+    package func teardown() -> Self {
+        var next = runsDuringDrain(.everySeam)
+        next.parts.isTeardown = true
         return next
     }
 }
@@ -668,7 +684,9 @@ extension FlowEnding where Drain == DrainExit, Superseded == SupersededExit, Can
         }
         return TypedFlow(definition: FlowDefinition(
             name: parts.name, links: parts.links, call: parts.call, hasCaller: parts.hasCaller,
-            refusesDuringDrain: parts.refusesDuringDrain, commitLink: parts.commitLink, acquires: parts.acquires,
+            refusesDuringDrain: parts.refusesDuringDrain, passesDrainSeams: parts.passesDrainSeams,
+            isTeardown: parts.isTeardown,
+            commitLink: parts.commitLink, acquires: parts.acquires,
             repliesThroughHost: parts.repliesThroughHost,
             onDrain: onDrain, onSuperseded: onSuperseded, onCancelled: onCancelled, onFailure: onFailure,
             generation: parts.generation))
