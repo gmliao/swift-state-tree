@@ -91,13 +91,13 @@ struct StepTicksTests {
         await keeper.forceShutdown()
     }
 
-    @Test("an operation that is never answered throws notAnswered past maxTicks, in bounded time, and is cancelled")
-    func neverAnsweredThrows() async throws {
+    @Test("an operation that never waits for a tick throws notAnswered at its deadline, steps no tick, and is cancelled")
+    func neverAnsweredThrowsAtTheDeadline() async throws {
         let keeper = await stepTicksKeeper(tick: true)
         let gate = TestGate()
         defer { gate.open() }
         let start = ContinuousClock.now
-        await #expect(throws: ManualTickError.notAnswered(afterTicks: 2)) {
+        await #expect(throws: ManualTickError.notAnswered(afterTicks: 0)) {
             try await keeper.stepTicks(until: {
                 try await withTaskCancellationHandler {
                     await gate.arrive()
@@ -105,9 +105,23 @@ struct StepTicksTests {
                 } onCancel: {
                     gate.open()
                 }
-            }, maxTicks: 2)
+            }, within: .milliseconds(200))
         }
         #expect(ContinuousClock.now - start < .seconds(10), "stepTicks took \(ContinuousClock.now - start)")
+        #expect(await keeper.currentState().ticks == 0, "a tick was stepped with no join waiting")
+        await keeper.forceShutdown()
+    }
+
+    @Test("joins that need more ticks than maxTicks throw notAnswered after maxTicks ticks")
+    func pastMaxTicksThrows() async throws {
+        let keeper = await stepTicksKeeper(tick: true)
+        await #expect(throws: ManualTickError.notAnswered(afterTicks: 2)) {
+            try await keeper.stepTicks(until: {
+                for n in 1...3 {
+                    try await keeper.join(playerID: PlayerID("p\(n)"), clientID: ClientID("c\(n)"), sessionID: SessionID("s\(n)"))
+                }
+            }, maxTicks: 2)
+        }
         #expect(await keeper.currentState().ticks == 2)
         await keeper.forceShutdown()
     }
