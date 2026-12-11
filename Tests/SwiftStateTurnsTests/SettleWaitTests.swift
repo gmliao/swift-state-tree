@@ -93,6 +93,27 @@ struct SettleWaitTests {
         #expect(await a.effects() == 1)
     }
 
+    @Test("a real end answers a registered settle while an untracked worker is still held")
+    func endAllAnswersWithWorkerHeld() async {
+        let f = Fixture()
+        let a = SettleActor(fixture: f)
+        defer { f.open("release a") }
+        await a.go(.start("k"))
+        await a.go(.run("a", returns: false, chain: false))
+        guard await f.reach("entered a") else { return }
+        let ended = Task {
+            await a.settle { view in
+                if !view.isLive("k") { return "ended" }
+                return settledWhenUnparkedRunsAreDone(view)
+            }
+        }
+        defer { ended.cancel() }
+        guard await f.reach("registered #1") else { return }
+        await a.go(.endAll)
+        #expect(await answer(of: ended) == .some("ended"), "the end's step didn't re-check the settle")
+        #expect(await a.effects() == 1, "the worker was let go before the answer")
+    }
+
     @Test("an untracked run parked on the gate is credited; once released it counts until its worker returns")
     func parkedRunIsCreditedUntilReleased() async {
         let f = Fixture()
@@ -133,18 +154,20 @@ struct SettleWaitTests {
     func releasesBeforeTheParkLeaveNothing() async {
         let f = Fixture()
         let a = SettleActor(fixture: f)
-        defer { for l in ["p7", "p8", "p9"] { f.open("finish \(l)") } }
+        defer { for l in ["p6", "p7", "p8", "p9"] { f.open("finish \(l)") } }
         // Released before it parked: the park returns at once.
         await a.release(.untracked(9))
         await a.go(.run("p9", returns: false, chain: false))
         guard await f.reach("resumed p9") else { return }
         #expect(await a.parked() == 0)
-        // The owner is released with p7 parked; p8 parks for that owner later and returns at once.
+        // The owner is released with p6 and p7 parked; p8 parks for that owner later and returns
+        // at once.
+        await a.go(.run("p6", returns: false, chain: false))
         await a.go(.run("p7", returns: false, chain: false))
-        guard await f.reach("parked p7") else { return }
-        #expect(await a.parked() == 1)
+        guard await f.reach("parked p6"), await f.reach("parked p7") else { return }
+        #expect(await a.parked() == 2)
         await a.release(owner: 1)
-        guard await f.reach("resumed p7") else { return }
+        guard await f.reach("resumed p6"), await f.reach("resumed p7") else { return }
         await a.go(.run("p8", returns: false, chain: false))
         guard await f.reach("resumed p8") else { return }
         #expect(await a.parked() == 0, "a park after its owner's release stayed parked")
