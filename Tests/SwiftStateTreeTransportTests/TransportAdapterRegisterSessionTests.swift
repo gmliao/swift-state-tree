@@ -1091,14 +1091,17 @@ struct B3IntakeStampTests {
             )
         }
         #expect(await queuedGate.waitForArrivals(1))
-        #expect(await f.adapter.flowBehavior.membershipItems.count == 1)
+        // The start's rendezvous is on the actor since #546 B3-2b (`pendingJoinStarts`), no
+        // longer a membership item's box.
+        #expect(await f.adapter.pendingChainRendezvousCountForTesting() == 1)
         await f.adapter.endSessionTicketsForTeardown()
         #expect(await f.adapter.membershipLanesForTesting().allFree, "the sweep didn't end the queued start")
         queuedGate.open()
         #expect(try await join.value == nil)
         #expect(await f.keeper.currentState().joins == 0)
         #expect(await f.adapter.staleJoinAttemptsRefused == 1, "a refused start counts exactly once")
-        #expect(await f.adapter.flowBehavior.membershipItems.count == 0, "the refused start left its rendezvous behind")
+        #expect(await f.adapter.pendingChainRendezvousCountForTesting() == 0, "the refused start left its rendezvous behind")
+        #expect(await f.adapter.flowBehavior.membershipItems.count == 0)
     }
 
     @Test("A join end queued before a teardown isn't ended by the teardown's sweep")
@@ -1239,7 +1242,7 @@ struct RegistrationLaneDeadlineTests {
         #expect(lanes.land.owner != nil, "the held owner lost .membership")
         if lanes.land.queue.isEmpty {
             #expect(await registration.value == .refused(.timedOut))
-            #expect(await sc.f.adapter.pendingRegistrationCountForTesting() == 0)
+            #expect(await sc.f.adapter.pendingChainRendezvousCountForTesting() == 0)
             #expect(await sc.f.adapter.hasSessionTicketForTesting(s3) == false, "the registration's ticket wasn't released")
         }
         sc.leaveGate.open()
@@ -1301,7 +1304,7 @@ struct RegistrationLaneDeadlineTests {
         #expect(sc.holds.arrivalCount(at: .registrationAfterKeeperRead) == 1)
         await sc.owner.value
         #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
-        #expect(await sc.f.adapter.pendingRegistrationCountForTesting() == 0)
+        #expect(await sc.f.adapter.pendingChainRendezvousCountForTesting() == 0)
     }
 
     @Test("Grant first, then the deadline passes while the registration runs: it registers")

@@ -1,6 +1,6 @@
 # B3-2: the join's start and end as chains on the adapter's core (#546)
 
-**Status:** rev 0 (2026-12-11), plan only. Parent: `2026-12-10-b3-membership-on-the-core.md` (rev 4), its B3-2 slice, narrowed to the hand-written fences left after B3-1 (#1262, #1267, #1269) and #1295. Read at origin/main `fa30cb6e`, with #1305 (#1295) at `dbcbda13` not yet merged; the code lands after #1305 merges, and its line numbers move with it.
+**Status:** rev 1 (2026-12-11): rev 0 plus two corrections from the code (§2.1's commit link, §2.2's window), each marked. Parent: `2026-12-10-b3-membership-on-the-core.md` (rev 4), its B3-2 slice, narrowed to the hand-written fences left after B3-1 (#1262, #1267, #1269) and #1295. Read at origin/main `fa30cb6e`, with #1305 (#1295) at `dbcbda13` not yet merged; the code lands after #1305 merges, and its line numbers move with it.
 
 **Decisions this plan builds on:**
 
@@ -31,7 +31,8 @@ The template is #1269's register chain (`AdapterFlows.register`, TransportAdapte
 The start becomes its own chain, `AdapterFlows.joinStart`, stamped with `.membershipEpoch` as today (#1266):
 
 - `laneLinks`, unchanged: lanes, queue, the lane gate and R2's deadline.
-- `start` (`.prepare`, the commit, as `wait` is today): its worker holds at `.joinStartEntry`, then runs **one fenced act** with today's synchronous part of `startJoinQueued`:
+- Rev 1 correction: the commit stays before the worker, as today. #1305's R1-b pins that a start held at `.joinStartEntry` is past its commit (the budget's expiry keeps it, and `isEnded` refuses it in the act); `start` as the commit would have the expiry end it instead. S1 still holds: the act is fenced past the commit (P1).
+- `run`, the commit (a `.validate`, where the membership item's `run` commits today), then `start` (`.prepare`), the last link: its worker holds at `.joinStartEntry`, then runs **one fenced act** with today's synchronous part of `startJoinQueued`:
   - R1's `attemptEnd?.isEnded`, the #1159 reused-ID check, `staleJoinAttempt`, the one-attempt rule;
   - `memberJoinAttempts`, `markKeeperJoinStarted`, `keeper.makeJoin` (synchronous) and the `JoinAttemptRecord`;
   - the completion `Task`, created in the act as today.
@@ -65,7 +66,9 @@ The end becomes `AdapterFlows.joinEnd`, unstamped as today. Ends are never epoch
   - a refused bind with an inserting mapping: `unregisterSession(…, connectionGeneration:)`, as the register chain does;
   - `.registered` in turn: `requestJoinSyncTurn`.
 
-**One behavior change, on purpose.** Today `_registerSessionImpl` binds membership (`registerPlayer`, `registerClient`) before the transport's await. With the chain, membership is bound after the transport maps the player, in the commit's act, as #1269's register chain does. Before the bind, the session isn't a member. That is already its state while the join is in flight: the inbound is deferred until the flip, and group targets come from the adapter's membership. The change shortens a window, nothing more. Case E3 checks it.
+**Rev 1 correction (the code, 2026-12-11): there is no observable window.** The keeper's in-step admission (`admitJoining`) binds the player's session before the end runs, on main and with the chain, and the connect binds the client (`connectClient`); the bind's `registerClient` rewrites that value. The reorder moves nothing a reader sees, so E3 is dropped, and the leave-owner question (who leaves the entry when a disconnect during the transport link finds no member) goes away: the session is a member then, and the disconnect takes today's leave path (E1). The paragraph below is rev 0's premise, kept for the record.
+
+**One behavior change, on purpose (rev 0, superseded above).** Today `_registerSessionImpl` binds membership (`registerPlayer`, `registerClient`) before the transport's await. With the chain, membership is bound after the transport maps the player, in the commit's act, as #1269's register chain does. Before the bind, the session isn't a member. That is already its state while the join is in flight: the inbound is deferred until the flip, and group targets come from the adapter's membership. The change shortens a window, nothing more. Case E3 checks it.
 
 `_registerSessionImpl` and its two `ifCurrent` go. The old `registerSession(_:for:)` on `WebSocketTransport` stays: it is public API, and the public registration uses it.
 
@@ -88,7 +91,7 @@ If the disconnect and registration chains (B3-1) leave `enqueueMembership` with 
 **B3-2a:**
 - **E1:** a disconnect held during the transport link's await. `bind`'s act finds the ticket ended (`.ticketEnded`), `connectionGenerations` gets no entry, and the inserting mapping is undone. Red with the act's ticket read removed.
 - **E2:** a reused ID connects during the transport link. `mapSession` refuses the old generation, and nothing is mapped for the new connection.
-- **E3:** the window change: no group send reaches the session before `bind`, and one after it reaches it once.
+- **E3 (dropped in rev 1, see §2.2):** the window change: no group send reaches the session before `bind`, and one after it reaches it once.
 - **E4:** the existing join-end cases (AdapterLateRegistrationTests, the #531 and #1159 cases, IntakeAdmittedMembershipTests' T6 rows) pass unchanged.
 
 **Mutants** (cloud), one per removed fence:
@@ -113,3 +116,5 @@ If the disconnect and registration chains (B3-1) leave `enqueueMembership` with 
 ## Probes
 
 Probes: none — rev 0's one load-bearing claim (P1) is settled by reading the code and its existing pin, with no new run. `Flow.swift:2917` at fa30cb6e: `flowAct` reads `machine.staleGeneration($0, core.behavior, pastCommitToo: true)`, so an act is refused under a moved epoch past the commit too. `FlowGenerationTests.swift:218` at fa30cb6e (`staleActIsRefusedInItsSegment(pastCommit: true)`: `acts == [false]`, `staleActsRefused == 1`, `committed == [7]`) pins it and is green on main's CI. The start chain's teardown cases (§2.1) rest on it. The B3-2a ordering claim (binding after the transport's mapping changes only a window in which the session is not yet flipped) is an assumption that E3 checks.
+
+Probes: none — rev 1's two corrections come from mini-1's runs of the code, macOS debug: at a0caa030 E3's `registeredClientID` read c1 during the transport step (the connect's binding), and at 59ae79e1 JoinEndChainTests 5/5 and the six join suites 147/147 passed with E3 dropped; R1-b's kept-start contract is TransportAdapterRegisterSessionTests' `expiryAfterTheGrantKeepsTheStart`, run in that filter.

@@ -21,6 +21,11 @@ package enum AdapterFlows {
     /// A registration's chain (#546 B3-1): its lanes, `read`, `transport`, then `bind`, the
     /// commit and the last link.
     package static let register = "register"
+    /// A join's end (#546 B3-2a): its lanes, `decide`, `transport`, then `bind`, the commit and
+    /// the last link.
+    package static let joinEnd = "joinEnd"
+    /// A join's start (#546 B3-2b): its lanes, then `run`, the commit, and `start`, the last link.
+    package static let joinStart = "joinStart"
 }
 
 /// A sync ticket is a flow's value: the repair carries it across its delay.
@@ -65,9 +70,70 @@ package struct AdapterAccess {
     package func registerBind(_ plan: RegisterPlan) -> Bool {
         adapter.assumeIsolated { $0.registerBind(plan) }
     }
+
+    /// A join start's checks, record, keeper join and completion (`joinStartAct`, #546 B3-2b).
+    package func joinStartAct(_ item: MembershipItem) -> KeeperJoinHandle? {
+        adapter.assumeIsolated { $0.joinStartAct(item) }
+    }
+
+    /// A join end's checks up to its registration (`joinEndDecide`, #546 B3-2a).
+    package func joinEndDecide(_ item: MembershipItem) -> JoinEndPlan {
+        adapter.assumeIsolated { $0.joinEndDecide(item) }
+    }
+
+    /// A join end's admission after the keeper's entry read, for a join the keeper didn't admit
+    /// in its step (`joinEndAdmit`).
+    package func joinEndAdmit(_ plan: JoinEndPlan, entry: Epoch?) -> JoinEndPlan {
+        adapter.assumeIsolated { $0.joinEndAdmit(plan, entry: entry) }
+    }
+
+    /// A join end's bind after the transport's answer (`joinEndBind`): what the worker does next.
+    package func joinEndBind(_ plan: JoinEndPlan) -> JoinEndFollowUp {
+        adapter.assumeIsolated { $0.joinEndBind(plan) }
+    }
+
+    /// The closed admission's undo before the keeper's leave (`joinEndUndoClosed`).
+    package func joinEndUndoClosed(_ plan: JoinEndPlan) {
+        adapter.assumeIsolated { $0.joinEndUndoClosed(plan) }
+    }
+
+    /// The closed admission's undo after the keeper's leave (`joinEndClearPlayer`).
+    package func joinEndClearPlayer(_ plan: JoinEndPlan) {
+        adapter.assumeIsolated { $0.joinEndClearPlayer(plan) }
+    }
+
+    /// A join end's leave failure, logged (`logJoinEndLeaveFailure`).
+    package func logJoinEndLeaveFailure(_ plan: JoinEndPlan, _ error: any Error) {
+        adapter.assumeIsolated { $0.logJoinEndLeaveFailure(plan, error) }
+    }
+
+    /// A join end's last act (`joinEndFinish`): the record goes, and the slot is released.
+    package func joinEndFinish(_ plan: JoinEndPlan) {
+        adapter.assumeIsolated { $0.joinEndFinish(plan) }
+    }
 }
 
 @available(*, unavailable) extension AdapterAccess: Sendable {}
+
+/// What a join end's bind leaves its worker to do after the act (#546 B3-2a): the calls its
+/// answer needs, made after the commit's act, outside the adapter.
+package struct JoinEndFollowUp: Sendable, Equatable {
+    /// Undo the mapping this chain inserted: the bind refused, or didn't run.
+    package var undoMapping = false
+    /// Leave the keeper's entry of this generation: the admission ended (Review 6291879680 S).
+    package var leaveGeneration: Epoch? = nil
+    /// Undo the closed admission (`joinEndUndoClosed`, the entry's leave, `joinEndClearPlayer`).
+    package var undoClosed = false
+    /// Request the in-turn join's sync (`requestJoinSyncTurn`).
+    package var requestSync = false
+
+    package init(undoMapping: Bool = false, leaveGeneration: Epoch? = nil, undoClosed: Bool = false, requestSync: Bool = false) {
+        self.undoMapping = undoMapping
+        self.leaveGeneration = leaveGeneration
+        self.undoClosed = undoClosed
+        self.requestSync = requestSync
+    }
+}
 
 /// No children: `Mirror(reflecting:)` doesn't hand out the adapter (D64's limits).
 extension AdapterAccess: CustomReflectable {
@@ -110,6 +176,8 @@ package final class AdapterFlowBehavior: Sendable {
     let membershipItemStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let disconnectStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let registerStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
+    let joinEndStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
+    let joinStartStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let holds = AdapterHoldBox()
     /// The membership items' boxes, which their flows' last worker reaches.
     let membershipItems = MembershipItems()
@@ -138,21 +206,27 @@ package final class AdapterFlowBehavior: Sendable {
         membershipItemStart = set.add(Self.membershipItem(items: items, holds: holds))
         disconnectStart = set.add(Self.disconnect(keeper: keeper, holds: holds))
         registerStart = set.add(Self.register(keeper: keeper, transport: transport, holds: holds, notices: entryNoticeSink))
+        joinEndStart = set.add(Self.joinEnd(keeper: keeper, transport: transport, holds: holds))
+        joinStartStart = set.add(Self.joinStart(holds: holds))
         definitions = set.definitions
         precondition(membershipItemStart.index == Self.membershipItemIndex && disconnectStart.index == Self.disconnectIndex
-                     && registerStart.index == Self.registerIndex,
+                     && registerStart.index == Self.registerIndex && joinEndStart.index == Self.joinEndIndex
+                     && joinStartStart.index == Self.joinStartIndex,
                      "AdapterFlowBehavior: the membership starts' indices moved; update membershipStartIndex")
     }
 
     private static let membershipItemIndex = 2
     private static let disconnectIndex = 3
     private static let registerIndex = 4
+    private static let joinEndIndex = 5
+    private static let joinStartIndex = 6
 
     /// The definition a membership input begins (#1266): the one choice the admission's stamp
     /// (`AdapterMachine.flowBeginTarget`) and the begin (`membershipStart(for:)`) both make, so
     /// the stamp's tag can't drift from the definition begun.
     static func membershipStartIndex(for item: MembershipItem) -> Int {
-        item.disconnect ? disconnectIndex : item.register ? registerIndex : membershipItemIndex
+        item.disconnect ? disconnectIndex : item.register ? registerIndex : item.joinEnd ? joinEndIndex
+            : item.joinStart ? joinStartIndex : membershipItemIndex
     }
 
     /// The start `item` begins: the definition `membershipStartIndex(for:)` names.
@@ -160,6 +234,8 @@ package final class AdapterFlowBehavior: Sendable {
         switch Self.membershipStartIndex(for: item) {
         case Self.disconnectIndex: disconnectStart
         case Self.registerIndex: registerStart
+        case Self.joinEndIndex: joinEndStart
+        case Self.joinStartIndex: joinStartStart
         default: membershipItemStart
         }
     }
@@ -211,18 +287,17 @@ extension AdapterFlowBehavior {
     /// A membership item (B3-1, plan §3.1.1; the interim's places, Review on #1262):
     /// - `lane` and `membership`, back to back in the begin's step: the item takes, or queues for,
     ///   its session's lane and then the land-wide `.membership` lane, so both places are taken
-    ///   in enqueue order (a ticket lock's). A join start of an ended epoch is refused at the first
-    ///   (G1's intake fence).
+    ///   in enqueue order (a ticket lock's). The join start's chain shares these links; its
+    ///   `.generation` refuses a start of an ended epoch at the first (G1's intake fence).
     /// - `wait`: a gate that opens once the item owns both; each handoff releases the item's own
     ///   key, and the gate re-checks both (a release that leaves one missing re-parks).
     /// - `run`, the commit, then `body`: the worker grants the actor's body its turn and returns
     ///   when it ended, so both lanes stay held across the body.
     static func membershipItem(items: MembershipItems, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
         laneLinks(AdapterMachine.flow(AdapterFlows.membership, call: MembershipItem.self), holds: holds)
-            // The commit hands the body the model's epoch. For a join start (the one kind with a
-            // `.generation`) it is the epoch the start began under: the engine compared it up to
-            // here. Past the commit the engine compares no more, so the body compares it itself
-            // in the segment of its act (`enqueueMembership`). Other kinds carry it unused.
+            // The commit hands the body the model's epoch, which no kind here compares: a join
+            // start, the one fenced kind, runs on its own chain (`joinStart`, B3-2), whose
+            // `.generation` stamps it.
             .validate("run", yields: MembershipGrant.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { model, gated, _ in
                 MembershipGrant(key: gated.value.key, epoch: model.membershipEpoch)
             }
@@ -235,8 +310,7 @@ extension AdapterFlowBehavior {
             .onCancelled { _, _ in .refused(MembershipItemRefused.ended) }
             .onFailure { _, _, error in .failed(error) }
             .acquires(MembershipHolds.session, MembershipHolds.land)
-            // G1's intake fence (#1266): only a join start is fenced; every other kind reads nil.
-            .generation { model, item in item.joinStart ? model.membershipEpoch : nil }
+            // No `.generation`: G1's intake fence (#1266) is the join start's, on its own chain.
             .end()
     }
 
@@ -341,6 +415,133 @@ extension AdapterFlowBehavior {
             .onFailure { _, _, error in .failed(error) }
             .acquires(MembershipHolds.session, MembershipHolds.land)
             .end()
+    }
+
+    /// A join's end (#546 B3-2a, plan §2.2): its lanes (#1190's order: an end passes other
+    /// sessions' starts), then
+    /// - `decide`: one fenced act runs the checks up to the registration on the adapter's state
+    ///   (`joinEndDecide`): the keeper's outcome, its refusal and deny, the admission's ticket.
+    ///   A join the keeper didn't admit in its step reads the keeper's entry first, then admits
+    ///   in a second act (`joinEndAdmit`). The keeper's leave of a stale or ended entry is made
+    ///   here, after the act, as before.
+    /// - `transport`: with a `WebSocketTransport`, its worker maps the player for the attempt's
+    ///   accepted connection only (`mapSession`), which compares the generation before it writes.
+    /// - `bind`, the commit and the last link: one fenced act re-checks the ticket and the
+    ///   connection's close and makes every adapter write (`joinEndBind`). After it the worker
+    ///   makes the calls its answer needs: the closed admission's undo, the ended admission's
+    ///   leave (Review 6291879680 S: no disconnect follows a teardown), the undo of a mapping
+    ///   this chain inserted, the in-turn join's sync. Its last act removes the record.
+    ///
+    /// The interim exception to the reentrancy rule, as the register chain's: the workers resume
+    /// after an await and act on actor state, fenced, until the §2.4 state moves into the model.
+    static func joinEnd(keeper: any AdapterKeeperPort, transport: any Transport, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
+        laneLinks(AdapterMachine.flow(AdapterFlows.joinEnd, call: MembershipItem.self), holds: holds)
+            .prepare("decide", resolving: JoinEndPlan.self, yields: JoinEndPlan.self) { _, gated in gated.value } run: { item, worker in
+                let none = JoinEndPlan(key: item.key ?? 0, sessionID: item.session, playerID: item.playerID ?? PlayerID(""))
+                guard var plan = await worker.act({ access in access.joinEndDecide(item) }) else { return none }
+                if plan.needsEntryRead {
+                    let entry = await keeper.entrySession(for: plan.playerID)
+                    let read = plan
+                    plan = await worker.act { access in access.joinEndAdmit(read, entry: entry?.generation) } ?? none
+                }
+                if let leave = plan.leaveGeneration {
+                    await leaveEntry(keeper, plan, leave, worker)
+                }
+                if plan.proceeds, plan.completesInTurn {
+                    // Admitted and not yet registered with the transport: not ready to flip.
+                    await holds.at(.keeperJoinReturned)
+                }
+                return plan
+            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, plan, _ in plan }
+            .prepare("transport", resolving: JoinEndPlan.self, yields: JoinEndPlan.self) { _, plan in plan } run: { plan, _ in
+                guard plan.proceeds else { return plan }
+                await holds.at(.registrationGeneration)
+                guard let webSocketTransport = transport as? WebSocketTransport else { return plan }
+                var answered = plan
+                answered.transportAsked = true
+                let mapping = await webSocketTransport.mapSession(
+                    plan.sessionID, for: plan.playerID, connectionGeneration: plan.acceptedGeneration
+                )
+                answered.acceptedByTransport = mapping?.generation
+                // Only a mapping this call inserted is the chain's to undo.
+                answered.mappedGeneration = mapping.flatMap { $0.inserted ? $0.generation : nil }
+                await holds.at(.registrationTransportAnswered)
+                return answered
+            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, plan, _ in plan }
+            .prepare("bind", resolving: Bool.self, yields: Bool.self, commits: .cancelContract) { _, plan in plan } run: { plan, worker in
+                if plan.proceeds {
+                    // An ended chain's act doesn't run: nothing was bound, so a mapping is undone.
+                    let followUp = await worker.act { access in access.joinEndBind(plan) }
+                        ?? JoinEndFollowUp(undoMapping: plan.mappedGeneration != nil)
+                    if followUp.undoMapping, let mapped = plan.mappedGeneration, let webSocketTransport = transport as? WebSocketTransport {
+                        await webSocketTransport.unregisterSession(plan.sessionID, for: plan.playerID, connectionGeneration: mapped)
+                    }
+                    if let leave = followUp.leaveGeneration {
+                        await leaveEntry(keeper, plan, leave, worker)
+                    }
+                    if followUp.undoClosed {
+                        _ = await worker.act { access in access.joinEndUndoClosed(plan) }
+                        if let generation = plan.entryGeneration {
+                            await leaveEntry(keeper, plan, generation, worker)
+                        }
+                        _ = await worker.act { access in access.joinEndClearPlayer(plan) }
+                    }
+                    if followUp.requestSync {
+                        await holds.at(.joinSyncRequested)
+                        await keeper.requestJoinSyncTurn()
+                    }
+                }
+                return await worker.act { access in access.joinEndFinish(plan) } != nil
+            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, finished, _ in finished }
+            .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
+            .unsuperseded()
+            // Its caller ignores cancellation (the attempt's completion task).
+            .onCancelled { _, _ in .refused(MembershipItemRefused.ended) }
+            .onFailure { _, _, error in .failed(error) }
+            .acquires(MembershipHolds.session, MembershipHolds.land)
+            .end()
+    }
+
+    /// A join's start (#546 B3-2b, plan §2.1): its lanes (stamped with the membership epoch,
+    /// #1266: a start of an ended epoch is refused at its begin, and the teardown's sweep ends a
+    /// start before its commit), then `run`, the commit, and `start`, the last link: its worker holds at
+    /// `.joinStartEntry`, then runs one fenced act with the start's checks, the attempt's record,
+    /// the keeper's join and the attempt's completion (`joinStartAct`). The act is fenced by the
+    /// epoch past the commit too (G1): a teardown before it refuses it, and nothing was started.
+    /// With a handle, the worker awaits the keeper join's intake, so both lanes stay held until
+    /// the join has its place in the keeper's order.
+    static func joinStart(holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
+        laneLinks(AdapterMachine.flow(AdapterFlows.joinStart, call: MembershipItem.self), holds: holds)
+            // The commit, before the worker, as the membership item's `run` is: a start at its
+            // entry hold is past it, so the budget's expiry keeps it (#1295 R1-b) and its act's
+            // `isEnded` refuses it.
+            .validate("run", yields: MembershipItem.self, commits: .cancelContract) { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, gated, _ in
+                gated.value
+            }
+            .prepare("start", resolving: Bool.self, yields: Bool.self) { _, item in item } run: { item, worker in
+                await holds.at(.joinStartEntry)
+                guard let started = await worker.act({ access in access.joinStartAct(item) }), let handle = started else { return false }
+                await handle.waitForIntake()
+                return true
+            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, started, _ in started }
+            .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
+            .unsuperseded()
+            // Its caller ignores cancellation (`admitJoin`).
+            .onCancelled { _, _ in .refused(MembershipItemRefused.ended) }
+            .onFailure { _, _, error in .failed(error) }
+            .acquires(MembershipHolds.session, MembershipHolds.land)
+            // G1's intake fence (#1266): the start's epoch.
+            .generation { model, _ in model.membershipEpoch }
+            .end()
+    }
+
+    /// A join end's keeper leave of `generation`'s entry; a failure is logged through a fenced
+    /// act and the end goes on.
+    private static func leaveEntry(
+        _ keeper: any AdapterKeeperPort, _ plan: JoinEndPlan, _ generation: Epoch, _ worker: FlowWorker<AdapterMachine>
+    ) async {
+        guard let failure = await TransportAdapter.leaveEntryForJoinEnd(keeper: keeper, playerID: plan.playerID, generation: generation) else { return }
+        _ = await worker.act { access in access.logJoinEndLeaveFailure(plan, failure) }
     }
 
     /// The index of the lane links' `wait` gate in every membership item's flow (`lane`,
