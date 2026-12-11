@@ -30,6 +30,10 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
         return await withTaskCancellationHandler { await call.value } onCancel: { call.cancel() } ?? .hung
     }
 
+    /// A tick land: it applies an input, a join among them (#954 5c), at its next tick, which
+    /// a test with its loops off, or with a long interval, steps itself.
+    package var isTickLand: Bool { keeper.behavior.ops.tick != nil }
+
     /// Where the land stands, read between steps.
     package func standing() async -> KeeperHarnessStanding {
         guard let core = keeper.liveTurns else { return KeeperHarnessStanding() }

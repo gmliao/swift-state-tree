@@ -41,12 +41,11 @@ func simulateRouterJoin<State: StateNodeProtocol>(
     // 1. Join Keeper (executes OnJoin rules)
     // We explicitly call keeper.join here because TransportAdapter expects the keeper to be aware of the player
     // AND TransportAdapter.registerSession expects to be called AFTER a successful join.
-    let decision = try await keeper.join(
-        session: playerSession,
-        clientID: clientID,
-        sessionID: sessionID,
-        services: LandServices()
-    )
+    // On a tick land the join completes at the next tick (#954 5c): step ticks at settled
+    // points until it is answered.
+    let decision = try await joinSteppingTicksOnTickLand(keeper) {
+        try await keeper.join(session: playerSession, clientID: clientID, sessionID: sessionID, services: LandServices())
+    }
     
     // The join joins as the player it requested (#1309).
 

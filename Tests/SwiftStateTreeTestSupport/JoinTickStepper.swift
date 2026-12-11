@@ -67,3 +67,12 @@ package func joinSteppingTicks<State: StateNodeProtocol, T: Sendable>(
     }
     return try await task.value
 }
+
+/// Runs `join`; on a tick land, where a join completes at the next tick (#954 5c), steps ticks
+/// at settled points until the keeper answered it.
+package func joinSteppingTicksOnTickLand<State: StateNodeProtocol, T: Sendable>(
+    _ keeper: LandKeeper<State>, maxTicks: Int = 8,
+    _ join: @escaping @Sendable () async throws -> T
+) async throws -> T {
+    keeper.testPort.isTickLand ? try await joinSteppingTicks(keeper, maxTicks: maxTicks, join) : try await join()
+}
