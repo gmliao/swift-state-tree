@@ -97,9 +97,6 @@ struct KeeperDrainNotifyPayload: Sendable {
 // MARK: - The definition
 
 extension KeeperModel {
-    /// The failure notice's link index: the host's `.landFailedTeardown` hold runs on its worker.
-    static let drainFlowNoticeLink = 1
-
     static func drainFlowDefinition(_ behavior: KeeperBehavior) -> FlowDefinition<KeeperModel> {
         flow("drain", trigger: KeeperDrainFlowStart.self)
             .apply("begin", yields: KeeperDrainProgress.self) { m, frame, start in

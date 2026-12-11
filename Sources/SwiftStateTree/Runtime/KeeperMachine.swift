@@ -557,6 +557,9 @@ enum KeeperHeldIntake: Sendable {
     case clientEvent(AnyClientEvent, KeeperCaller, caller: InputID?)
 }
 
+/// Tests: `.endCoreForTesting` refused while the drain flow's teardown is live (F5a).
+struct KeeperEndDuringTeardownRefusal: Error, Sendable, Equatable {}
+
 struct KeeperCoreRefusal: Error, Sendable {
     let kind: KeeperCoreRefusalReason
     /// The refusal's message, as `refusals` records it.
@@ -1062,6 +1065,14 @@ extension KeeperModel {
             }
             flowKickInputTurns(behavior, &turn)
         case .endCoreForTesting:
+            // The drain flow's teardown is live (F5a): the core ends only after it (F5-core's
+            // `flowEndAll` precondition), so an early end is refused here, as a test-only answer,
+            // never by the engine's trap. The drive's early end (a pre-4d-5 owner teardown) has
+            // no flow form; F5c deletes it.
+            if flows.records.values.contains(where: { $0.isTeardown }) {
+                if let caller = turn.input { turn.reply(to: caller, .failure(KeeperEndDuringTeardownRefusal())) }
+                break
+            }
             endCore(behavior, store, &turn)
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case let .countLeaveEndWaiters(player):
