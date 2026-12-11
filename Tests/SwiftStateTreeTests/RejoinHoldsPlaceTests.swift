@@ -6,6 +6,7 @@
 // The kick is held by an OnLeave resolver that waits on a `TestGate`, never by timing.
 
 import Foundation
+import Logging
 import Testing
 import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
@@ -108,13 +109,14 @@ private func join(_ keeper: LandKeeper<RejoinState>, _ player: String, client: S
 }
 
 /// A keeper holding p1 and p2, a tick stepped, and the box of its land.
-private func makeFullKeeper(withLeaveResolver: Bool = true) async throws -> (LandKeeper<RejoinState>, RejoinBox) {
+private func makeFullKeeper(withLeaveResolver: Bool = true, logger: Logger? = nil) async throws -> (LandKeeper<RejoinState>, RejoinBox) {
     let landID = "rejoin-hold:\(UUID().uuidString)"
     let keeper = LandKeeper<RejoinState>(
         definition: makeRejoinDefinition(withLeaveResolver: withLeaveResolver),
         initialState: RejoinState(),
         autoStartLoops: false,
-        landID: landID
+        landID: landID,
+        logger: logger
     )
     #expect(try await joinSteppingTicksOnTickLand(keeper) { try await join(keeper, "p1", client: "p1-a") } == .admitted)
     #expect(try await joinSteppingTicksOnTickLand(keeper) { try await join(keeper, "p2", client: "p2-a") } == .admitted)
@@ -137,6 +139,31 @@ private func joinWhileKickHeld(_ keeper: LandKeeper<RejoinState>, _ player: Stri
     }
     #expect(await keeper.testPort.noteHeldRuns(-1))
     return outcome
+}
+
+/// Steps a keeper's ticks at settled points until `done` holds, at most `maxTicks`. For joins
+/// whose answers a `JoinTickStepper` can't count from a baseline (one already counted).
+private func stepTicks(_ keeper: LandKeeper<RejoinState>, maxTicks: Int = 8, until done: @Sendable () -> Bool) async -> Bool {
+    for _ in 0...maxTicks {
+        guard await keeper.testPort.settle(joinsBegun: 0, within: testHangBound) == .settled else { return false }
+        if done() { return true }
+        await keeper.stepTickOnce()
+    }
+    return done()
+}
+
+/// How many of a test's tasks ended.
+private final class EndedCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func note() { lock.withLock { count += 1 } }
+    var value: Int { lock.withLock { count } }
+}
+
+/// The OnLeave-dropped log line of `player` (#1326): a kick whose OnLeave resolvers fail still
+/// applies its leave.
+private func onLeaveDropped(_ logs: ResolverReplayLogRecords, _ player: String) -> Bool {
+    logs.all.contains { $0.message == "OnLeave dropped: its resolvers failed" && $0.metadata["playerID"] == .string(player) }
 }
 
 @Suite("A duplicate login holds its player's place across the kick (#852)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
@@ -196,9 +223,14 @@ struct RejoinHoldsPlaceTests {
         #expect(await keeper.playerCount() == 2)
     }
 
-    @Test("control: a rejoin whose kick fails releases the hold, so a later newcomer is admitted")
+    /// On the join flow (#954 5c) the kick is the intake's, and a leave whose OnLeave resolvers
+    /// fail still applies (OnLeave dropped, #1326): nothing undoes the join's decision, so the
+    /// rejoin is admitted and keeps p1's place (Review on F1). The drive path failed the rejoin
+    /// and freed the place, until it is deleted.
+    @Test("control: a rejoin whose kick's OnLeave resolver fails: on the join flow it is admitted and keeps the place; on drive it fails and a later newcomer is admitted")
     func failedKickReleasesTheHold() async throws {
-        let (keeper, box) = try await makeFullKeeper()
+        let logs = ResolverReplayLogRecords()
+        let (keeper, box) = try await makeFullKeeper(logger: Logger(label: "rejoin-hold") { _ in ResolverReplayLogHandler(records: logs) })
         defer { box.gate.open() }
         box.failsAfterGate = true
         let rejoin = Task { () -> Bool in
@@ -207,6 +239,20 @@ struct RejoinHoldsPlaceTests {
         #expect(await box.gate.waitForArrivals(1))
         // Held while the kick runs.
         #expect(try await joinWhileKickHeld(keeper, "p3", client: "p3-a") == .roomIsFull)
+        if keeper.testPort.joinWaitsForTick {
+            let stepper = await JoinTickStepper(keeper)
+            box.gate.open()
+            try await stepper.step()
+            guard case let .finished(.success(failed)) = await raceDeadline(TestBounds.hang, { await rejoin.value }) else {
+                Issue.record("the rejoin was never answered"); return
+            }
+            #expect(!failed, "the rejoin failed: on the join flow the kick's leave applied, and the rejoin is admitted")
+            #expect(onLeaveDropped(logs, "p1"), "the kick's OnLeave wasn't dropped: \(logs.all.map(\.message))")
+            #expect(await keeper.playerCount() == 2)
+            #expect(try await joinSteppingTicksOnTickLand(keeper) { try await join(keeper, "p3", client: "p3-b") } == .roomIsFull, "p1's place was given away")
+            #expect(await keeper.playerCount() == 2)
+            return
+        }
         box.gate.open()
         #expect(await rejoin.value, "the kick's failure reaches the rejoin")
         // The rejoin ended without inserting: p1's place is free again, and nobody holds it.
@@ -218,9 +264,10 @@ struct RejoinHoldsPlaceTests {
     /// The core's version of `secondLoginKeepsItsHold` (K2-3): the second login waits behind the
     /// first one's kick (the core's leave-end barrier, not a `.join` hold, which the core takes
     /// before the checks), and the first login's join fails when the kick returns.
-    @Test("a later duplicate login keeps its place after the earlier login's join fails (core)")
+    @Test("a later duplicate login keeps its place after the earlier login's kick fails: on the join flow both logins are admitted in turn (core)")
     func secondLoginKeepsItsPlaceAfterTheFirstFails() async throws {
-        let (keeper, box) = try await makeFullKeeper()
+        let logs = ResolverReplayLogRecords()
+        let (keeper, box) = try await makeFullKeeper(logger: Logger(label: "rejoin-hold") { _ in ResolverReplayLogHandler(records: logs) })
         defer { box.gate.open() }
         box.failsAfterGate = true
         let first = Task { () -> Bool in
@@ -233,6 +280,25 @@ struct RejoinHoldsPlaceTests {
             return
         }
         #expect(try await joinWhileKickHeld(keeper, "p3", client: "p3-a") == .roomIsFull, "p1's place was given away during the kick")
+        if keeper.testPort.joinWaitsForTick {
+            // On the join flow the kick's leave applies though its OnLeave resolvers fail (#1326),
+            // so the first login is admitted, and the second kicks it and is admitted (Review on
+            // F1); p1 keeps one place throughout.
+            let ended = EndedCount()
+            let firstDone = Task { let failed = await first.value; ended.note(); return failed }
+            let secondDone = Task { () throws -> Outcome in
+                defer { ended.note() }
+                return try await second.value
+            }
+            box.gate.open()
+            #expect(await stepTicks(keeper) { ended.value == 2 }, "both logins weren't answered within the ticks")
+            #expect(await !firstDone.value, "the first login failed: its kick's leave applied")
+            #expect(try await secondDone.value == .admitted)
+            #expect(onLeaveDropped(logs, "p1"), "the first kick's OnLeave wasn't dropped: \(logs.all.map(\.message))")
+            #expect(await keeper.playerCount() == 2)
+            #expect(try await joinSteppingTicksOnTickLand(keeper) { try await join(keeper, "p3", client: "p3-b") } == .roomIsFull)
+            return
+        }
         let stepper = await JoinTickStepper(keeper)
         box.gate.open()
         // The first fails when the kick returns; the second goes on once the kick's leave applied
