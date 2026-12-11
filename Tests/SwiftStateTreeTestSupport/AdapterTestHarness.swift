@@ -21,8 +21,23 @@ package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
 
     package var keeper: LandKeeper<State> { land.keeper }
 
+    /// A transport config with both environment flags pinned (sync tables, typed leaf values),
+    /// so no environment variable reaches a harness's adapter
+    /// (`scripts/check-variant-test-selection.sh`). A test that tests one of them passes its own.
+    package static func pinnedEnvConfig(useSyncTables: Bool = true, typedLeafValues: Bool = true) -> TransportEnvConfig {
+        var config = TransportEnvConfig(
+            enableDirtyTracking: true,
+            useSnapshotForSync: false,
+            syncStrategy: .delta,
+            profilingConfig: nil
+        )
+        config.useSyncTables = useSyncTables
+        config.typedLeafValues = typedLeafValues
+        return config
+    }
+
     /// Builds the keeper's harness, the adapter over `transport` (a `WebSocketTransport` when
-    /// nil), and attaches it. `configure` runs on the adapter before the attachment, for the
+    /// nil, with `transportEnvConfig`), and attaches it. `configure` runs on the adapter before the attachment, for the
     /// settings a test sets there (a freeze deadline, say).
     package init(
         _ definition: LandDefinition<State>,
@@ -31,6 +46,7 @@ package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
         landID: String? = nil,
         services: LandServices = LandServices(),
         recording: Bool = false,
+        transportEnvConfig: TransportEnvConfig = AdapterTestHarness.pinnedEnvConfig(),
         hangBound: Duration = TurnDriver.hangBound,
         configure: @Sendable (TransportAdapter) async -> Void = { _ in }
     ) async throws {
@@ -39,7 +55,7 @@ package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
             definition, initialState: initialState, services: services, landID: landID,
             recording: recording, hangBound: hangBound)
         let transport = transport ?? WebSocketTransport()
-        let adapter = TransportAdapter(keeper: land.keeper, transport: transport, landID: landID)
+        let adapter = TransportAdapter(keeper: land.keeper, transport: transport, landID: landID, transportEnvConfig: transportEnvConfig)
         await Self.setDelegate(adapter, on: transport)
         await configure(adapter)
         await land.keeper.setTransport(adapter)

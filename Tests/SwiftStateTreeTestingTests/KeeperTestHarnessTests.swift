@@ -744,19 +744,22 @@ struct KeeperTestHarnessTests {
         try await land.finish()
     }
 
-    /// `transport:` attaches the test's transport before the initialization: the harness's join
-    /// is admitted through it, and the tick's sync phase runs on it. The land still settles with
-    /// it attached (a transport whose work the settle didn't see would hang the join's reply).
-    @Test("a harness built with a transport drives its joins through it", arguments: [false, true])
+    /// `transport:` attaches the test's transport before the initialization: a tick land's sync
+    /// phase runs on it, and the land's end tells it. The land still settles with it attached (a
+    /// transport whose work the settle didn't see would hang the join's reply). The harness's join
+    /// is the keeper's own, not an adapter's: no in-step admission is asked of the transport
+    /// (mini-1 at 629de7b3, both join paths), so the row doesn't read one.
+    @Test("a harness built with a transport settles with it attached, runs a tick land's sync phase on it and tells it the land's end", arguments: [false, true])
     func transportOption(tick: Bool) async throws {
         let transport = HarnessCountingTransport()
         let landID = "harness-rig:transport:\(UUID().uuidString)"
         let land = try await KeeperTestHarness(rigLand(tick: tick), initialState: RigState(), landID: landID, transport: transport, hangBound: testHangBound)
         try await land.join("p1", client: "a")
         try await land.advance(until: "p1's load as a", within: .ticks(2)) { $0.loaded == ["p1:a=none"] }
-        #expect(transport.admissions == ["p1"], "the join wasn't admitted through the test's transport: \(transport.admissions)")
         if tick { #expect(transport.syncPhases > 0, "no sync phase ran on the test's transport") }
         try await land.finish()
+        await land.keeper.forceShutdown()
+        #expect(transport.destroyed == 1, "the land's end wasn't told to the test's transport")
     }
 
     @Test("a definition with an empty-room timer is refused by name")
@@ -776,20 +779,19 @@ struct KeeperTestHarnessTests {
     }
 }
 
-/// A transport that counts what the keeper asks of it, and admits nothing itself.
+/// A transport that counts the sync phases and the land's end the keeper tells it of.
 private final class HarnessCountingTransport: LandKeeperTransport, @unchecked Sendable {
     private let lock = NSLock()
-    private var admitted: [String] = []
     private var phases = 0
-    var admissions: [String] { lock.withLock { admitted } }
+    private var destroys = 0
     var syncPhases: Int { lock.withLock { phases } }
+    var destroyed: Int { lock.withLock { destroys } }
 
     func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission {
-        lock.withLock { admitted.append(playerID.rawValue) }
-        return InStepJoinAdmission(.notAdmitted)
+        InStepJoinAdmission(.notAdmitted)
     }
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
-    func onLandDestroyed() async {}
+    func onLandDestroyed() async { lock.withLock { destroys += 1 } }
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(
         state: S,
