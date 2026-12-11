@@ -341,6 +341,7 @@ struct KeeperTestHarnessTests {
     @Test("a login superseded before its launched run takes its inputs ends without its resolvers; the newer login commits", .enabled(if: KeeperJoinPath.current == .flow, "the join flow's intake supersede; the drive path's order differs until F2"), arguments: [false, true])
     func supersededBeforeTheRunTakesItsInputs(tick: Bool) async throws {
         let (land, store, _) = try await rig(tick: tick)
+        let finishedBefore = await land.port.standing().joinsFinished
         land.hold(.canJoin)
         let older = land.begin(join: "p2", client: "c", verified: true)
         #expect(await land.settle() == .settled)
@@ -355,6 +356,10 @@ struct KeeperTestHarnessTests {
         try await land.advance(until: "p2's load", within: .ticks(2)) { $0.loaded.count == 2 }
         #expect(await land.keeper.playerCount() == 2)
         #expect(store.reads.filter { $0.hasPrefix("p2:") }.count == 1, "the superseded login's resolvers ran: \(store.reads)")
+        // Both logins finished once each, and the row kept for the older run's take went with it.
+        let standing = await land.port.standing()
+        #expect(standing.joinsFinished - finishedBefore == 2, "\(standing)")
+        #expect(land.keeper.liveTurns?.keeperBehavior.flowReads?.joinRowCount == 0, "a kept row outlived its run's take")
         try await land.finish()
     }
 

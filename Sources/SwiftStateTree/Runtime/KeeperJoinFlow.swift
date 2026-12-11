@@ -686,6 +686,9 @@ extension KeeperModel {
         let generation = entryGenerations.next()
         entry.generation = generation
         players[player] = entry
+        // Row c's notice, in the step of the insert (#546), as the drive path's `joinInsert`
+        // posts it: a registration whose read found no entry sees this insert.
+        behavior.entryNotices.post(.inserted(player, generation))
         frame.side.playerServices[player] = (generation: generation, services: row?.services ?? LandServices())
         row?.inserted?()
         joinAttemptReleasePlace(call.attempt)
