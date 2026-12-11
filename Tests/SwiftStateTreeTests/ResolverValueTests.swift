@@ -6,6 +6,7 @@
 
 import Foundation
 import Testing
+import SwiftStateTreeTesting
 import Logging
 @testable import SwiftStateTree
 
@@ -240,21 +241,19 @@ private func makePriceLand() -> TypedLand<ResolverValueState, PriceServices> {
     }
 }
 
-private let p1 = PlayerID("p1"), c1 = ClientID("c1"), s1 = SessionID("s1")
+// The harness names a session after its client, so p1's session is "c1".
+private let p1 = PlayerID("p1"), c1 = ClientID("c1"), s1 = SessionID("c1")
 
 private func envelope<A: ActionPayload>(_ action: A) -> ActionEnvelope {
     ActionEnvelope(typeIdentifier: String(describing: A.self), payload: AnyCodable(action))
 }
 
-private func makeKeeper() async throws -> LandKeeper<ResolverValueState> {
-    let keeper = LandKeeper<ResolverValueState>(
-        definition: makeLand(),
-        initialState: ResolverValueState(),
-        autoStartLoops: false,
-        landID: "resolver-value:local"
-    )
-    try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-    return keeper
+/// The keeper's harness (#1319) with p1 joined: `keeper.join(playerID:…)` was the verified
+/// session join.
+private func makeHarness() async throws -> KeeperTestHarness<ResolverValueState> {
+    let land = try await KeeperTestHarness(makeLand(), initialState: ResolverValueState(), landID: "resolver-value:local")
+    try #require(try await land.join(p1.rawValue, client: c1.rawValue, verified: true) == .allow)
+    return land
 }
 
 // MARK: - Tests
@@ -263,7 +262,8 @@ private func makeKeeper() async throws -> LandKeeper<ResolverValueState> {
 struct ResolverValueTests {
     @Test("The value is built when the action is admitted: a change to State before its job runs doesn't reach it")
     func builtAtAdmission() async throws {
-        let keeper = try await makeKeeper()
+        let land = try await makeHarness()
+        let keeper = land.keeper
         let gate = WatermarkGate()
         await keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>.at(.actionJobStart) { await gate.enterAndWait() })
         let read = Task { try await keeper.handleActionEnvelope(envelope(ReadXAction()), playerID: p1, clientID: c1, sessionID: s1) }
@@ -276,11 +276,13 @@ struct ResolverValueTests {
         gate.release()
         _ = try await read.value
         #expect(await keeper.currentState().seen == 0)
+        try await land.finish()
     }
 
     @Test("A nil value fetches nothing, and the handler gets nil")
     func nilSkips() async throws {
-        let keeper = try await makeKeeper()
+        let land = try await makeHarness()
+        let keeper = land.keeper
         let skipped = ResolverValueKeys.freshKey()
         _ = try await keeper.handleActionEnvelope(envelope(MaybeAction(key: skipped, fetch: false)), playerID: p1, clientID: c1, sessionID: s1)
         #expect(ResolveCounts.count(skipped) == 0)
@@ -291,29 +293,35 @@ struct ResolverValueTests {
         _ = try await keeper.handleActionEnvelope(envelope(MaybeAction(key: fetched, fetch: true)), playerID: p1, clientID: c1, sessionID: s1)
         #expect(ResolveCounts.count(fetched) == 1)
         #expect(await keeper.currentState().seen == fetched)
+        try await land.finish()
     }
 
     @Test("Two resolvers' outputs reach the handler in declaration order")
     func twoOutputsInOrder() async throws {
-        let keeper = try await makeKeeper()
+        let land = try await makeHarness()
+        let keeper = land.keeper
         _ = try await keeper.handleActionEnvelope(envelope(PairAction()), playerID: p1, clientID: c1, sessionID: s1)
         let state = await keeper.currentState()
         #expect(state.seen == 1)
         #expect(state.seenSecond == 2)
+        try await land.finish()
     }
 
     @Test("OnInitialize's three outputs reach its body in declaration order")
     func threeOutputsInOrder() async throws {
-        let keeper = try await makeKeeper()
+        let land = try await makeHarness()
+        let keeper = land.keeper
         let state = await keeper.currentState()
         #expect(state.seen == 1)
         #expect(state.seenSecond == 2)
         #expect(state.seenThird == 3)
+        try await land.finish()
     }
 
     @Test("A generic resolver's failure names its base type")
     func failureNamesBaseType() async throws {
-        let keeper = try await makeKeeper()
+        let land = try await makeHarness()
+        let keeper = land.keeper
         do {
             _ = try await keeper.handleActionEnvelope(envelope(FailingAction()), playerID: p1, clientID: c1, sessionID: s1)
             Issue.record("Expected the resolver's failure")
@@ -321,6 +329,7 @@ struct ResolverValueTests {
             #expect(name == "Failing")
             #expect(underlying is ResolverValueFailure)
         }
+        try await land.finish()
     }
 
     @Test("A land with services: its resolvers get the value the typed keeper was given")

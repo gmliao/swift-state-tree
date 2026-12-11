@@ -8,6 +8,7 @@ import Foundation
 import Testing
 @testable import SwiftStateTree
 import SwiftStateTreeTestSupport
+import SwiftStateTreeTesting
 @testable import SwiftStateTreeTransport
 
 // Import MockLandKeeperTransport from test module
@@ -174,19 +175,16 @@ func testActionModifiesState() async throws {
     }
     
     let mockTransport = MockLandKeeperTransport()
-    let keeper = LandKeeper<ActionEventSyncTestState>(
-        definition: definition,
-        initialState: ActionEventSyncTestState()
-    )
-    
-    await keeper.setTransport(mockTransport)
+    // The keeper's harness (#1319): loops off, initialization awaited, the transport attached first.
+    let land = try await KeeperTestHarness(definition, initialState: ActionEventSyncTestState(), transport: mockTransport)
+    let keeper = land.keeper
     
     let playerID = PlayerID("test-player")
     let clientID = ClientID("test-client")
-    let sessionID = SessionID("test-session")
+    let sessionID = SessionID("test-client")  // The harness names a session after its client.
     
     // Join player
-    try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
+    try #require(try await land.join(playerID.rawValue, client: clientID.rawValue, verified: true) == .allow)
     
     // Clear sync call counts
     mockTransport.reset()
@@ -200,11 +198,11 @@ func testActionModifiesState() async throws {
         sessionID: sessionID
     )
     
-    // Wait a bit for sync to be called
-    try await Task.sleep(for: .milliseconds(50))
+    // A settled read: the input was applied in its turn.
+    _ = try await land.state
     
     // Assert: Verify state was modified
-    let state = await keeper.currentState()
+    let state = try await land.state
     #expect(state.count == 5, "State count should be 5 after action")
     
     // Assert: Verify response
@@ -215,6 +213,7 @@ func testActionModifiesState() async throws {
     // Note: syncNow() is NOT called automatically after action/event handlers complete
     // Sync must be triggered manually (via ctx.syncNow() in spawn) or via tick mechanism
     // This test verifies state modification, not automatic sync
+    try await land.finish()
 }
 
 @Test("Event execution modifies state")
@@ -249,19 +248,16 @@ func testEventModifiesState() async throws {
     }
     
     let mockTransport = MockLandKeeperTransport()
-    let keeper = LandKeeper<ActionEventSyncTestState>(
-        definition: definition,
-        initialState: ActionEventSyncTestState()
-    )
-    
-    await keeper.setTransport(mockTransport)
+    // The keeper's harness (#1319): loops off, initialization awaited, the transport attached first.
+    let land = try await KeeperTestHarness(definition, initialState: ActionEventSyncTestState(), transport: mockTransport)
+    let keeper = land.keeper
     
     let playerID = PlayerID("test-player")
     let clientID = ClientID("test-client")
-    let sessionID = SessionID("test-session")
+    let sessionID = SessionID("test-client")  // The harness names a session after its client.
     
     // Join player
-    try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
+    try #require(try await land.join(playerID.rawValue, client: clientID.rawValue, verified: true) == .allow)
     
     // Clear sync call counts
     mockTransport.reset()
@@ -270,11 +266,11 @@ func testEventModifiesState() async throws {
     let incrementEvent = AnyClientEvent(IncrementEvent(amount: 3))
     try await keeper.handleClientEvent(incrementEvent, playerID: playerID, clientID: clientID, sessionID: sessionID)
     
-    // Wait a bit for sync to be called
-    try await Task.sleep(for: .milliseconds(50))
+    // A settled read: the input was applied in its turn.
+    _ = try await land.state
     
     // Assert: Verify state was modified
-    var state = await keeper.currentState()
+    var state = try await land.state
     #expect(state.count == 3, "State count should be 3 after event")
     
     // Note: syncNow() is NOT called automatically after action/event handlers complete
@@ -287,15 +283,16 @@ func testEventModifiesState() async throws {
     let setMessageEvent = AnyClientEvent(SetMessageEvent(message: "Hello World"))
     try await keeper.handleClientEvent(setMessageEvent, playerID: playerID, clientID: clientID, sessionID: sessionID)
     
-    // Wait a bit for sync to be called
-    try await Task.sleep(for: .milliseconds(50))
+    // A settled read: the input was applied in its turn.
+    _ = try await land.state
     
     // Assert: Verify state was modified
-    state = await keeper.currentState()
+    state = try await land.state
     #expect(state.message == "Hello World", "State message should be updated")
     
     // Note: syncNow() is NOT called automatically after action/event handlers complete
     // Sync must be triggered manually (via ctx.syncNow() in spawn) or via tick mechanism
+    try await land.finish()
 }
 
 @Test("Multiple actions and events modify state correctly")
@@ -330,19 +327,16 @@ func testMultipleActionsAndEventsModifyState() async throws {
     }
     
     let mockTransport = MockLandKeeperTransport()
-    let keeper = LandKeeper<ActionEventSyncTestState>(
-        definition: definition,
-        initialState: ActionEventSyncTestState()
-    )
-    
-    await keeper.setTransport(mockTransport)
+    // The keeper's harness (#1319): loops off, initialization awaited, the transport attached first.
+    let land = try await KeeperTestHarness(definition, initialState: ActionEventSyncTestState(), transport: mockTransport)
+    let keeper = land.keeper
     
     let playerID = PlayerID("test-player")
     let clientID = ClientID("test-client")
-    let sessionID = SessionID("test-session")
+    let sessionID = SessionID("test-client")  // The harness names a session after its client.
     
     // Join player
-    try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
+    try #require(try await land.join(playerID.rawValue, client: clientID.rawValue, verified: true) == .allow)
     
     // Clear sync call counts
     mockTransport.reset()
@@ -350,25 +344,29 @@ func testMultipleActionsAndEventsModifyState() async throws {
     // Act: Execute action
     let action = IncrementAction(amount: 2)
     _ = try await keeper.sendAction(action, playerID: playerID, clientID: clientID, sessionID: sessionID)
-    try await Task.sleep(for: .milliseconds(50))
+    // A settled read: the input was applied in its turn.
+    _ = try await land.state
     
     // Act: Send event
     let event = AnyClientEvent(IncrementEvent(amount: 3))
     try await keeper.handleClientEvent(event, playerID: playerID, clientID: clientID, sessionID: sessionID)
-    try await Task.sleep(for: .milliseconds(50))
+    // A settled read: the input was applied in its turn.
+    _ = try await land.state
     
     // Act: Execute another action
     let action2 = IncrementAction(amount: 1)
     _ = try await keeper.sendAction(action2, playerID: playerID, clientID: clientID, sessionID: sessionID)
-    try await Task.sleep(for: .milliseconds(50))
+    // A settled read: the input was applied in its turn.
+    _ = try await land.state
     
     // Assert: Verify final state
-    let state = await keeper.currentState()
+    let state = try await land.state
     #expect(state.count == 6, "State count should be 6 (2 + 3 + 1)")
     
     // Note: syncNow() is NOT called automatically after action/event handlers complete
     // Sync must be triggered manually (via ctx.syncNow() in spawn) or via tick mechanism
     // This test verifies state modification, not automatic sync
+    try await land.finish()
 }
 
 // MARK: - Sync Mechanism Tests
@@ -536,19 +534,16 @@ func testManualSyncNowRequest() async throws {
     }
     
     let mockTransport = MockLandKeeperTransport()
-    let keeper = LandKeeper<ActionEventSyncTestState>(
-        definition: definition,
-        initialState: ActionEventSyncTestState()
-    )
-    
-    await keeper.setTransport(mockTransport)
+    // The keeper's harness (#1319): loops off, initialization awaited, the transport attached first.
+    let land = try await KeeperTestHarness(definition, initialState: ActionEventSyncTestState(), transport: mockTransport)
+    let keeper = land.keeper
     
     let playerID = PlayerID("test-player")
     let clientID = ClientID("test-client")
-    let sessionID = SessionID("test-session")
+    let sessionID = SessionID("test-client")  // The harness names a session after its client.
     
     // Join player
-    try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
+    try #require(try await land.join(playerID.rawValue, client: clientID.rawValue, verified: true) == .allow)
     
     // Clear sync call counts
     mockTransport.reset()
@@ -558,12 +553,13 @@ func testManualSyncNowRequest() async throws {
     _ = try await keeper.sendAction(action, playerID: playerID, clientID: clientID, sessionID: sessionID)
     
     // Assert: Verify state was modified
-    let state = await keeper.currentState()
+    let state = try await land.state
     #expect(state.count == 7, "State count should be 7 after action")
     
     // Assert: Verify sync was called manually
     let syncNowCount = mockTransport.syncPhaseCount
     #expect(syncNowCount > 0, "Sync should be called when ctx.requestSyncNow() is invoked")
+    try await land.finish()
 }
 
 /// Payload fixtures of `testHandleActionEnvelopeDecodesPayloadTypes`, at file scope: an extension macro can't attach to a local type.
@@ -600,16 +596,15 @@ func testHandleActionEnvelopeDecodesPayloadTypes() async throws {
         }
     }
     
-    let keeper = LandKeeper<ActionEventSyncTestState>(
-        definition: definition,
-        initialState: ActionEventSyncTestState()
-    )
+    // The keeper's harness (#1319): loops off, initialization awaited, the transport attached first.
+    let land = try await KeeperTestHarness(definition, initialState: ActionEventSyncTestState())
+    let keeper = land.keeper
     
     let playerID = PlayerID("test-player")
     let clientID = ClientID("test-client")
-    let sessionID = SessionID("test-session")
+    let sessionID = SessionID("test-client")  // The harness names a session after its client.
     
-    try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
+    try #require(try await land.join(playerID.rawValue, client: clientID.rawValue, verified: true) == .allow)
     
     // Act: Create action envelope with properly typed JSON payload
     let action = TestHandleActionEnvelopeDecodesPayloadTypesFixtures.TestActionWithTypes(
@@ -633,13 +628,14 @@ func testHandleActionEnvelopeDecodesPayloadTypes() async throws {
     )
     
     // Assert: Verify state was modified
-    let state = await keeper.currentState()
+    let state = try await land.state
     #expect(state.count == 42, "Int value should be decoded correctly")
     #expect(state.message == "test", "String value should be decoded correctly")
     
     // Assert: Verify response
     let actionResponse = response.base as? TestHandleActionEnvelopeDecodesPayloadTypesFixtures.TestActionResponse
     #expect(actionResponse?.success == true, "Bool value should be decoded correctly")
+    try await land.finish()
 }
 
 /// Payload fixtures of `testHandleActionEnvelopeTypeMismatch`, at file scope: an extension macro can't attach to a local type.
@@ -671,16 +667,15 @@ func testHandleActionEnvelopeTypeMismatch() async throws {
         }
     }
     
-    let keeper = LandKeeper<ActionEventSyncTestState>(
-        definition: definition,
-        initialState: ActionEventSyncTestState()
-    )
+    // The keeper's harness (#1319): loops off, initialization awaited, the transport attached first.
+    let land = try await KeeperTestHarness(definition, initialState: ActionEventSyncTestState())
+    let keeper = land.keeper
     
     let playerID = PlayerID("test-player")
     let clientID = ClientID("test-client")
-    let sessionID = SessionID("test-session")
+    let sessionID = SessionID("test-client")  // The harness names a session after its client.
     
-    try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
+    try #require(try await land.join(playerID.rawValue, client: clientID.rawValue, verified: true) == .allow)
     
     // Act: Create action envelope with wrong type (string instead of int)
     let wrongPayload = ["value": "not-an-int"]  // Should be Int, not String
@@ -703,4 +698,5 @@ func testHandleActionEnvelopeTypeMismatch() async throws {
         // Expected: DecodingError for type mismatch
         #expect(error is DecodingError, "Should throw DecodingError for type mismatch")
     }
+    try await land.finish()
 }
