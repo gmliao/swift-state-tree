@@ -842,7 +842,7 @@ extension KeeperModel {
             // A join in flight is the same (#954 5c): on a tick land the join flow commits at the
             // next tick, and only the commit inserts the player and cancels the timer. The
             // attempt's end re-arms it (`endOfStep`, `pruneJoinRows`).
-            if current, players.isEmpty, rejoinReservations.isEmpty, leavesInFlight.isEmpty, !hasJoinInFlight {
+            if current, players.isEmpty, membership.rejoinReservations.isEmpty, membership.leavesInFlight.isEmpty, !hasJoinInFlight {
                 startDrainIfIdle(behavior, store, &turn, cause: .emptyTimeout)
                 drains = drainRequested && drainPhase != .finished
             } else if current, players.isEmpty {
@@ -1040,7 +1040,7 @@ extension KeeperModel {
                 m.players.removeAll()
                 m.noteEntriesCleared(behavior)
                 side.playerServices.removeAll()
-                m.rejoinReservations.removeAll()
+                m.membership.rejoinReservations.removeAll()
             }
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case .takeSequenceWhileLentForTesting:
@@ -1436,13 +1436,13 @@ extension KeeperModel {
         // instance resumes in a later step, so the teardown and the stop's resume above see
         // nothing it stores in this step.
         if !flows.records.isEmpty {
-            let inFlight = leavesInFlight
+            let inFlight = membership.leavesInFlight
             flowRelease(where: { key in
                 if case let .leaveEnd(player, generation) = key { inFlight[player] != generation } else { false }
             }, &turn)
         }
         // The one end hook of the join rows (c1): an attempt with no record left.
-        let attempts = joinAttempts
+        let attempts = membership.joinAttempts
         let ended = behavior.flowReads?.pruneJoinRows(live: { attempts[$0] != nil }) ?? 0
         // A harness counts finished joins, one per pruned row.
         if ended > 0 { withTestHooks(behavior) { $0.harnessJoinsFinished += ended } }
@@ -1724,7 +1724,7 @@ extension KeeperModel {
     /// The joins waiting now on each leave in flight.
     private func leaveEndWaiterCounts(_ turn: inout Turn<KeeperModel>) -> [PlayerID: Int] {
         var counts: [PlayerID: Int] = [:]
-        for (player, generation) in leavesInFlight {
+        for (player, generation) in membership.leavesInFlight {
             counts[player] = turn.waiterCount(on: .leaveEnd(player, generation: generation))
         }
         return counts
@@ -2129,7 +2129,7 @@ extension KeeperModel {
         case .writerDrain:
             if inTurnDrainRetryBinding == record.followUp.binding { inTurnDrainRetryBinding = nil }
         case .joinSync:
-            if joinSyncTurnBinding == record.followUp.binding { joinSyncTurnBinding = nil }
+            if membership.joinSyncTurnBinding == record.followUp.binding { membership.joinSyncTurnBinding = nil }
         }
         endRequestedSyncWorkOnCore()
     }
@@ -2191,7 +2191,7 @@ extension KeeperModel {
             guard acceptsCoreFollowUp(behavior, side, record.followUp) else { return }
             _ = Self.syncOnlyTurnBody(&self, behavior, &side, &outputs, transport: record.followUp.port, joinSyncOnly: false)
         case .joinSync:
-            if joinSyncTurnBinding == record.followUp.binding { joinSyncTurnBinding = nil }
+            if membership.joinSyncTurnBinding == record.followUp.binding { membership.joinSyncTurnBinding = nil }
             endRequestedSyncWorkOnCore()
             guard !side.isDraining, let attached = side.attachedTransport else { return }
             let mark = recorderSubmissionCount
@@ -2201,7 +2201,7 @@ extension KeeperModel {
                 return
             }
             guard awaiting, acceptsCoreFollowUp(behavior, side, record.followUp) else { return }
-            joinSyncTurnsForTesting += 1
+            membership.joinSyncTurnsForTesting += 1
             _ = Self.syncOnlyTurnBody(&self, behavior, &side, &outputs, transport: record.followUp.port, joinSyncOnly: false)
         }
     }
@@ -2240,10 +2240,10 @@ extension KeeperModel {
                 return
             }
             guard allowed, !inTurnSyncDue else { return }
-            joinSyncRequestTurnsForTesting += 1
+            membership.joinSyncRequestTurnsForTesting += 1
             _ = Self.syncOnlyTurnBody(&self, behavior, &side, &outputs, transport: transport, joinSyncOnly: true)
         } else {
-            joinSyncRequestTurnsForTesting += 1
+            membership.joinSyncRequestTurnsForTesting += 1
             _ = Self.syncOnlyTurnBody(&self, behavior, &side, &outputs, transport: transport, joinSyncOnly: false)
         }
     }
@@ -2540,7 +2540,7 @@ extension KeeperModel {
                 m.players.removeAll()
                 m.noteEntriesCleared(behavior)
                 side.playerServices.removeAll()
-                m.rejoinReservations.removeAll()
+                m.membership.rejoinReservations.removeAll()
                 m.dropPendingInputs(behavior, &side, reason: "forceShutdown")
             }
             stopStartsDrain(behavior, store, &turn)
@@ -2624,7 +2624,7 @@ extension KeeperModel {
             m.players.removeAll()
             m.noteEntriesCleared(behavior)
             side.playerServices.removeAll()
-            m.rejoinReservations.removeAll()
+            m.membership.rejoinReservations.removeAll()
             m.dropPendingInputs(behavior, &side, reason: "initialization failed")
         }
         startDrainIfIdle(behavior, store, &turn, cause: .initializationFailed)
@@ -3169,8 +3169,8 @@ extension KeeperModel {
         guard let reads = behavior.flowReads, let index = behavior.joinFlowIndex else {
             preconditionFailure("#954: a flow-path keeper declares its join flow and its reads")
         }
-        joinAttemptNumbers += 1
-        let flowCall = KeeperJoinFlowCall(attempt: joinAttemptNumbers, caller: caller, call)
+        membership.joinAttemptNumbers += 1
+        let flowCall = KeeperJoinFlowCall(attempt: membership.joinAttemptNumbers, caller: caller, call)
         reads.registerJoin(caller, KeeperJoinCallRow(attempt: flowCall.attempt, services: call.services, inserted: call.inserted, resolverInputs: nil),
                            cancelled: { call.callerCancelled })
         withFlowFrame(behavior, store) { m, frame in m.flowBegin(index, caller: caller, value: flowCall, &frame, &turn) }

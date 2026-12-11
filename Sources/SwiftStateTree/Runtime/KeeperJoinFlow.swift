@@ -38,8 +38,8 @@ extension KeeperModel {
     /// which their resolve and commit links refuse as superseded (main's answer for a leave
     /// during OnJoin's resolvers, R2).
     mutating func joinAttemptsNoteLeave(of player: PlayerID, sessionID: SessionID) {
-        for (key, record) in joinAttempts where record.sessionID == sessionID && record.requested == player {
-            joinAttempts[key]?.sessionLeft = true
+        for (key, record) in membership.joinAttempts where record.sessionID == sessionID && record.requested == player {
+            membership.joinAttempts[key]?.sessionLeft = true
         }
     }
 
@@ -48,25 +48,25 @@ extension KeeperModel {
     mutating func joinAttemptBegin(_ attempt: UInt64, requested: PlayerID, sessionID: SessionID, holdsPlace: Bool) {
         var place: Epoch?
         if holdsPlace {
-            let epoch = rejoinReservationEpochs.next()
-            rejoinReservations[requested, default: []].insert(epoch)
+            let epoch = membership.rejoinReservationEpochs.next()
+            membership.rejoinReservations[requested, default: []].insert(epoch)
             place = epoch
         }
-        joinAttempts[attempt] = KeeperJoinAttempt(requested: requested, sessionID: sessionID, place: place)
+        membership.joinAttempts[attempt] = KeeperJoinAttempt(requested: requested, sessionID: sessionID, place: place)
     }
 
     /// Ends attempt `attempt`'s place, at its insert or its end; idempotent.
     mutating func joinAttemptReleasePlace(_ attempt: UInt64) {
-        guard let record = joinAttempts[attempt], let place = record.place else { return }
+        guard let record = membership.joinAttempts[attempt], let place = record.place else { return }
         endRejoinReservation(place, of: record.requested)
-        joinAttempts[attempt]?.place = nil
+        membership.joinAttempts[attempt]?.place = nil
     }
 
     /// Ends attempt `attempt`'s record and its place. Every exit of the instance runs it once,
     /// through the acquire's release.
     mutating func joinAttemptEnd(_ attempt: UInt64) {
         joinAttemptReleasePlace(attempt)
-        joinAttempts[attempt] = nil
+        membership.joinAttempts[attempt] = nil
     }
 }
 
@@ -397,7 +397,7 @@ extension KeeperModel {
             .gate("takeover", yields: KeeperJoinAdmitted.self, maxRuns: 2) { m, _, admitted, _ in
                 // The one leave intake named: its end, applied or dropped (the window marker ends
                 // on both, `endLeaveInFlight`).
-                if let leave = admitted.leave, m.leavesInFlight[admitted.call.requested] == leave {
+                if let leave = admitted.leave, m.membership.leavesInFlight[admitted.call.requested] == leave {
                     return .wait(.leaveEnd(admitted.call.requested, generation: leave))
                 }
                 return .open(admitted)
@@ -436,7 +436,7 @@ extension KeeperModel {
     /// what the takeover gate waits for.
     func joinIntake(_ behavior: KeeperBehavior, _ call: KeeperJoinFlowCall) -> FlowVerdict<KeeperJoinIntakePlan> {
         if refusesUnverifiedFlowJoin(behavior, call, of: call.requested) { return .refuse(JoinError.alreadyJoined) }
-        if let leaving = leavesInFlight[call.requested] { return .accept(.awaitLeave(leaving)) }
+        if let leaving = membership.leavesInFlight[call.requested] { return .accept(.awaitLeave(leaving)) }
         // A second join of the session that already owns the player's live entry isn't a
         // takeover: there is no other session to retire (the kick saves that other session's
         // progress before this one loads). It is refused, as the router refuses a bound
@@ -468,7 +468,7 @@ extension KeeperModel {
                 leaveBegin(behavior, &side, &outputs, playerID: player, clientID: clientID, sessionID: sessionID, entryGeneration: generation)
             }
             frame.side.joinTakeovers.append(KeeperJoinTakeover(request: request, player: player, oldSessionID: sessionID, joiningSessionID: call.sessionID, generation: generation))
-            leave = leavesInFlight[player]
+            leave = membership.leavesInFlight[player]
             holdsPlace = true
         }
         joinAttemptBegin(call.attempt, requested: player, sessionID: call.sessionID, holdsPlace: holdsPlace)
@@ -480,7 +480,7 @@ extension KeeperModel {
     func refusesUnverifiedFlowJoin(_ behavior: KeeperBehavior, _ call: KeeperJoinFlowCall, of player: PlayerID) -> Bool {
         guard !call.isVerified, !behavior.ops.config.unverifiedTakeover else { return false }
         return players[player] != nil
-            || joinAttempts.contains { $0.key != call.attempt && $0.value.requested == player }
+            || membership.joinAttempts.contains { $0.key != call.attempt && $0.value.requested == player }
     }
 
     /// The resolve link's `prepare`: the merged resolvers' contexts, built read-only from the
@@ -545,7 +545,7 @@ extension KeeperModel {
     func joinResolveVerdict(_ behavior: KeeperBehavior, _ frame: borrowing KeeperFlowFrame, _ resolved: KeeperJoinResolved) -> FlowVerdict<PlayerID> {
         let call = resolved.admitted.call
         // F-a: the session left while the resolvers ran (main: the leave removed the entry).
-        if joinAttempts[call.attempt]?.sessionLeft == true { return .refuse(JoinError.superseded) }
+        if membership.joinAttempts[call.attempt]?.sessionLeft == true { return .refuse(JoinError.superseded) }
         var decision: JoinDecision = .allow
         if let canJoin = behavior.ops.canJoin, let row = frame.joinRow(call.caller, behavior) {
             let side = frame.side
@@ -574,15 +574,15 @@ extension KeeperModel {
         let call = decided.admitted.call
         if frame.side.isDraining { return .refuse(JoinError.landShuttingDown) }
         // F-a: the session left during the takeover wait.
-        if joinAttempts[call.attempt]?.sessionLeft == true { return .refuse(JoinError.superseded) }
+        if membership.joinAttempts[call.attempt]?.sessionLeft == true { return .refuse(JoinError.superseded) }
         if refusesUnverifiedFlowJoin(behavior, call, of: player) { return .refuse(JoinError.alreadyJoined) }
         // The accepted player's slot (plan §3.1): an entry or a leave in flight refuses; the flow
         // starts no takeover inside the turn.
-        if players[player] != nil || leavesInFlight[player] != nil { return .refuse(JoinError.alreadyJoined) }
+        if players[player] != nil || membership.leavesInFlight[player] != nil { return .refuse(JoinError.alreadyJoined) }
         if let maxPlayers = behavior.ops.config.maxPlayers {
-            let returning = joinAttempts[call.attempt]?.place != nil
+            let returning = membership.joinAttempts[call.attempt]?.place != nil
             if !returning {
-                let reservedPlaces = rejoinReservations.reduce(0) { $0 + ($1.value.isEmpty || players[$1.key] != nil ? 0 : 1) }
+                let reservedPlaces = membership.rejoinReservations.reduce(0) { $0 + ($1.value.isEmpty || players[$1.key] != nil ? 0 : 1) }
                 let count = players.count + reservedPlaces
                 if count >= maxPlayers {
                     behavior.logger.info("Join rejected: room is full", metadata: [

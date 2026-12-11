@@ -97,7 +97,7 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
     }
 
     private static func joinHolds(_ core: isolated LiveLandTurns) -> (reservations: Int, attempts: Int) {
-        core.core.read { ($0.rejoinReservations.values.reduce(0) { $0 + $1.count }, $0.joinAttempts.count) }
+        core.core.read { ($0.membership.rejoinReservations.values.reduce(0) { $0 + $1.count }, $0.membership.joinAttempts.count) }
     }
 
     /// #1278 F-b: the join's answer the keeper gives for `error`, a framework answer at the

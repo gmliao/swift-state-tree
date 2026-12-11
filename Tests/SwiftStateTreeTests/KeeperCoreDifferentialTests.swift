@@ -1222,7 +1222,7 @@ struct CoreDiffDigest: Equatable, Sendable, CustomStringConvertible {
         }
         nextSequence = model.sequence.next
         lastCommittedTick = model.lastCommittedTickId
-        reservations = model.rejoinReservations.reduce(into: [:]) { $0[$1.key.rawValue] = $1.value.count }
+        reservations = model.membership.rejoinReservations.reduce(into: [:]) { $0[$1.key.rawValue] = $1.value.count }
         pendingSequences = model.pendingItems.map(\.sequence)
         heldResults = model.inputTurnResults.count
         inFlightWork = model.debugInFlightWork
@@ -1578,7 +1578,7 @@ struct KeeperCoreDifferentialTests {
         let coreJoined = Task { await coreJoin(pair, "p1", "c2") }
         guard await leaveEndWaitersWithinHangBound(pair, "p1") else { Issue.record("the core's rejoin never waited on the leave"); return }
         let held = await pair.harness.differentialRead().model
-        #expect(held.leavesInFlight[PlayerID("p1")] != nil && held.players[PlayerID("p1")] == nil, "the leave is in flight, the rejoin not inserted")
+        #expect(held.membership.leavesInFlight[PlayerID("p1")] != nil && held.players[PlayerID("p1")] == nil, "the leave is in flight, the rejoin not inserted")
 
         coreGate.release()
         guard await pair.harness.waitForInputs(named: "leaveStepped", count: 1) else { return }
@@ -1693,7 +1693,7 @@ struct KeeperCoreDifferentialTests {
         guard let answer = await resultWithinHangBound(joined) else { Issue.record("the cancelled join never ended"); return }
         #expect(isCancellation(answer), "a cancelled join whose CanJoin resolver threw: \(answer)")
         let after = await pair.harness.differentialRead().model
-        #expect(after.players.isEmpty && after.joinAttempts.isEmpty, "players \(after.players.keys), attempts \(after.joinAttempts.keys)")
+        #expect(after.players.isEmpty && after.membership.joinAttempts.isEmpty, "players \(after.players.keys), attempts \(after.membership.joinAttempts.keys)")
     }
 
     @Test("The join's cancel contract, before the insert: a cancel wins over the kick's error. A join cancelled while its kick's OnLeave resolver runs, whose resolver then throws, answers CancellationError (Codex on #1004, C2)")
@@ -1714,7 +1714,7 @@ struct KeeperCoreDifferentialTests {
         guard let answer = await resultWithinHangBound(joined) else { Issue.record("the cancelled join never ended"); return }
         #expect(isCancellation(answer), "a cancelled join whose kick's OnLeave resolver threw: \(answer)")
         let after = await pair.harness.differentialRead().model
-        #expect(after.players[PlayerID("p1")] == nil && after.joinAttempts.isEmpty, "players \(after.players.keys), attempts \(after.joinAttempts.keys)")
+        #expect(after.players[PlayerID("p1")] == nil && after.membership.joinAttempts.isEmpty, "players \(after.players.keys), attempts \(after.membership.joinAttempts.keys)")
     }
 
     @Test("The join's cancel contract (MF2 on #1004), before the insert: a join cancelled while it waits for the initialization is void at its .join step (its flag set before the call steps): CancellationError, no CanJoin resolver or handler, no insert (Review r8, should 3; r9)")
@@ -1727,7 +1727,7 @@ struct KeeperCoreDifferentialTests {
         guard let answer = await resultWithinHangBound(joined) else { Issue.record("the cancelled join never ended"); return }
         #expect(isCancellation(answer), "the join cancelled before it stepped: \(answer)")
         let after = await pair.harness.differentialRead().model
-        #expect(after.players.isEmpty && after.joinAttempts.isEmpty, "players \(after.players.keys), attempts \(after.joinAttempts.keys)")
+        #expect(after.players.isEmpty && after.membership.joinAttempts.isEmpty, "players \(after.players.keys), attempts \(after.membership.joinAttempts.keys)")
         #expect(CoreDiffCanJoinCalls.count(pair.landID) == 0, "CanJoin ran for a join cancelled before its step")
         // Voided at the `.join` step, before J1: no CanJoin resolver started. Without that check
         // the resolver's completion step would void it with the same answer (Review r9, m6b).
@@ -1753,7 +1753,7 @@ struct KeeperCoreDifferentialTests {
         #expect(digest.log.filter { $0 == "join:p1" }.count == 2, "the new session's OnJoin ran: \(digest.log)")
         #expect(!digest.log.contains("leave:p1"), "the old entry's OnLeave was dropped: \(digest.log)")
         #expect(digest.reservations.values.allSatisfy { $0 == 0 }, "the reservation ended: \(digest.reservations)")
-        #expect(await pair.harness.differentialRead().model.joinAttempts.isEmpty, "no join attempt is left")
+        #expect(await pair.harness.differentialRead().model.membership.joinAttempts.isEmpty, "no join attempt is left")
     }
 
     @Test("A kick whose leave ends in L1 (no OnLeave) joins in the same step", arguments: [false, true])
@@ -4539,13 +4539,13 @@ struct KeeperCoreAdmissionTests {
         guard case .success(.done)? = await resultWithinHangBound(Task { try await pair.harness.call(.requestJoinSyncTurn) }) else {
             Issue.record("the core's request wasn't answered .done"); return
         }
-        #expect(await pair.harness.differentialRead().model.joinSyncRequestTurnsForTesting == 0)
+        #expect(await pair.harness.differentialRead().model.membership.joinSyncRequestTurnsForTesting == 0)
         corePort.trace.clear()
         corePort.joinsAwaiting = true
         guard case .success(.done)? = await resultWithinHangBound(Task { try await pair.harness.call(.requestJoinSyncTurn) }) else {
             Issue.record("the core's request wasn't answered .done"); return
         }
-        let coreTurns = await pair.harness.differentialRead().model.joinSyncRequestTurnsForTesting
+        let coreTurns = await pair.harness.differentialRead().model.membership.joinSyncRequestTurnsForTesting
         #expect(coreTurns == 1, "turns: core \(coreTurns)")
         // The reads before the phase: the joins, then (periodic) `periodicJoinSyncAllowed`'s.
         let beforePhase = corePort.trace.all.prefix { !$0.hasPrefix("runSyncPhaseInTurn") }
@@ -4557,7 +4557,7 @@ struct KeeperCoreAdmissionTests {
             Issue.record("the draining core's request wasn't answered"); return
         }
         #expect(corePort.trace.all.isEmpty, "\(corePort.trace.all)")
-        #expect(await pair.harness.differentialRead().model.joinSyncRequestTurnsForTesting == 1)
+        #expect(await pair.harness.differentialRead().model.membership.joinSyncRequestTurnsForTesting == 1)
     }
 }
 
@@ -4568,7 +4568,7 @@ extension KeeperCoreDifferentialTests {
         let read = await harness.differentialRead()
         #expect(read.violations.isEmpty, "\(read.violations)", sourceLocation: sourceLocation)
         #expect(read.model.requestedSyncWork == 0 && read.pendingSyncTurnAfterTurn == "-", "work \(read.model.requestedSyncWork), slot \(read.pendingSyncTurnAfterTurn)", sourceLocation: sourceLocation)
-        #expect(read.model.joinSyncTurnBinding == nil && read.model.inTurnDrainRetryBinding == nil, sourceLocation: sourceLocation)
+        #expect(read.model.membership.joinSyncTurnBinding == nil && read.model.inTurnDrainRetryBinding == nil, sourceLocation: sourceLocation)
         #expect(read.coreWaitsLeft == 0, "waits \(read.coreWaitsLeft)", sourceLocation: sourceLocation)
     }
 
@@ -5227,7 +5227,7 @@ struct KeeperFacadeSyncEntryTests {
         corePort.joinsAwaiting = true
         await pair.harness.requestJoinSyncTurn()
         #expect(await pair.harness.steppedCount("requestJoinSyncTurn") == 1, "the join-sync turn stepped before the call returned")
-        #expect(await pair.harness.differentialRead().model.joinSyncRequestTurnsForTesting == 1)
+        #expect(await pair.harness.differentialRead().model.membership.joinSyncRequestTurnsForTesting == 1)
         corePort.joinsAwaiting = false
         await pair.expectClean("after a join-sync turn")
 

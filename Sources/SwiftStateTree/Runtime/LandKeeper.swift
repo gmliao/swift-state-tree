@@ -182,9 +182,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     var lateFoldedSyncs: Int { modelCounter("lateFoldedSyncs", refused: 0) { $0.lateFoldedSyncs } }
     var inTurnDeferredTurns: Int { modelCounter("inTurnDeferredTurns", refused: 0) { $0.inTurnDeferredTurns } }
     var inputsSkippedAfterDestroy: Int { modelCounter("inputsSkippedAfterDestroy", refused: 0) { $0.inputsSkippedAfterDestroy } }
-    var joinSyncTicks: Int { modelCounter("joinSyncTicks", refused: 0) { $0.joinSyncTicks } }
+    var joinSyncTicks: Int { modelCounter("joinSyncTicks", refused: 0) { $0.membership.joinSyncTicks } }
     var supersededSenderRejections: Int { modelCounter("supersededSenderRejections", refused: 0) { $0.supersededSenderRejections } }
-    var joinSyncWaitsForCommit: Bool { modelCounter("joinSyncWaitsForCommit", refused: false) { $0.joinSyncWaitsForCommit } }
+    var joinSyncWaitsForCommit: Bool { modelCounter("joinSyncWaitsForCommit", refused: false) { $0.membership.joinSyncWaitsForCommit } }
 
     /// A test read of the model on either path, with no refused value: a read from inside a step
     /// is a test bug, a crash.
@@ -200,8 +200,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         if let liveTurns { return forwardSync(to: liveTurns) { $0.modelCounter(name, refused: refused, body) } }
         return body(model)
     }
-    package var joinSyncRequestTurnsForTesting: Int { modelCounter("joinSyncRequestTurnsForTesting", refused: 0) { $0.joinSyncRequestTurnsForTesting } }
-    var joinSyncTurnsForTesting: Int { modelCounter("joinSyncTurnsForTesting", refused: 0) { $0.joinSyncTurnsForTesting } }
+    package var joinSyncRequestTurnsForTesting: Int { modelCounter("joinSyncRequestTurnsForTesting", refused: 0) { $0.membership.joinSyncRequestTurnsForTesting } }
+    var joinSyncTurnsForTesting: Int { modelCounter("joinSyncTurnsForTesting", refused: 0) { $0.membership.joinSyncTurnsForTesting } }
     var requestedSyncTurnsForTesting: [SyncTurnReason: Int] { modelCounter("requestedSyncTurnsForTesting", refused: [:]) { $0.requestedSyncTurnsForTesting } }
 
     /// What the keeper is fixed with at init: the definition and its own configuration.
@@ -1061,7 +1061,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             coreBehavior.declareJoinFlow()
             // A join's input turn takes a record number only when it will be OnJoin's (#954
             // 5b-2b, case 12): a land without OnJoin records nothing for a join.
-            self.model.joinInputTurnTakesSequence = coreBehavior.ops.onJoin != nil && coreBehavior.config.mode != .reevaluation
+            self.model.membership.joinInputTurnTakesSequence = coreBehavior.ops.onJoin != nil && coreBehavior.config.mode != .reevaluation
             let liveTurns = LiveLandTurns(owned: model, behavior: coreBehavior, store: store, executorHost: executorHost)
             coreReference.core = liveTurns
             self.liveTurns = liveTurns
@@ -1706,7 +1706,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         precondition(model.actionSlots.isEmpty && model.actionJobs.isEmpty, "coreTwinForTesting: the source holds action jobs or slots")
         // A leave in flight would be copied as a marker whose OnLeave completion only the source
         // sees, so a twin's rejoin would wait for it until the drain (Review on #983).
-        precondition(model.leavesInFlight.isEmpty, "coreTwinForTesting: the source has a leave in flight")
+        precondition(model.membership.leavesInFlight.isEmpty, "coreTwinForTesting: the source has a leave in flight")
         // The twin shares the source's mailbox and sentinel (Review round 2 on #938): it starts
         // from an empty mailbox, and one source closes at most one twin's gate, so a second twin
         // with a transport can't replace the first one's gate unseen.
@@ -1796,6 +1796,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         return [
             "actor": labels(self),
             "model": labels(model),
+            "model.membership": labels(model.membership),
             "behavior": labels(behavior),
             "behavior.config": labels(behavior.config),
             "turnSide": labels(turnSide),
@@ -1851,7 +1852,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Test hook: the players with a leave in flight, by the leaving entry's generation (#943).
     package func leavesInFlightForTesting() -> [PlayerID: Epoch] {
-        modelCounter("leavesInFlightForTesting", refused: [:]) { $0.leavesInFlight }
+        modelCounter("leavesInFlightForTesting", refused: [:]) { $0.membership.leavesInFlight }
     }
 
     /// Test hook: the joins waiting for `player`'s leave in flight.
@@ -2147,7 +2148,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // turn: the players are cleared and the drain runs or is awaited, as before.
         model.players.removeAll()
         turnSide.playerServices.removeAll()
-        model.rejoinReservations.removeAll()
+        model.membership.rejoinReservations.removeAll()
         model.dropPendingInputs(behavior, &turnSide, reason: "forceShutdown")
         await shutdownIfIdle(cause: .forceShutdown)
     }
@@ -2610,7 +2611,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests: join sync turns scheduled, counted where they are scheduled (before the turn's own
     /// guards could retire it).
-    package var joinSyncTurnsScheduledForTesting: Int { modelCounter("joinSyncTurnsScheduledForTesting", refused: 0) { $0.joinSyncTurnsScheduledForTesting } }
+    package var joinSyncTurnsScheduledForTesting: Int { modelCounter("joinSyncTurnsScheduledForTesting", refused: 0) { $0.membership.joinSyncTurnsScheduledForTesting } }
 
     /// Tests: marks the land draining with `cause`, as the land's stop does first, without
     /// starting the drain. In one turn, as every production drain start does, it also clears
@@ -2631,7 +2632,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             m.players.removeAll()
             m.noteEntriesCleared(behavior)
             side.playerServices.removeAll()
-            m.rejoinReservations.removeAll()
+            m.membership.rejoinReservations.removeAll()
         }
     }
 
@@ -3000,7 +3001,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         guard turnSide.destroyTicket === ticket else { return }
         // A leave in flight or a reservation is a player not yet done with the room (#1167): the
         // firing is spent, and the end of the last of them starts the timer over.
-        if model.players.isEmpty, !model.leavesInFlight.isEmpty || !model.rejoinReservations.isEmpty || model.hasJoinInFlight {
+        if model.players.isEmpty, !model.membership.leavesInFlight.isEmpty || !model.membership.rejoinReservations.isEmpty || model.hasJoinInFlight {
             turnSide.destroyFiringIgnored = true
             return
         }
@@ -4680,8 +4681,8 @@ extension KeeperModel {
     /// `.leaveEnd(player, generation)` path (`KeeperMachine`); each join flow's takeover gate opens
     /// again and its later links re-check. A marker of another generation is left alone.
     mutating func endLeaveInFlight(_ side: inout KeeperTurnSide, of playerID: PlayerID, generation: Epoch) {
-        guard leavesInFlight[playerID] == generation else { return }
-        leavesInFlight[playerID] = nil
+        guard membership.leavesInFlight[playerID] == generation else { return }
+        membership.leavesInFlight[playerID] = nil
         // Tests: the leave's end, in its step, before a waiting join is released.
         side.probe?("leave-ended")
     }
@@ -4693,16 +4694,16 @@ extension KeeperModel {
     /// keeper's `shutdownIfIdle` calls it too, where no join parks. A teardown that clears
     /// `players` before the flag leaves them to it. Idempotent.
     mutating func endAllLeavesInFlight(_ side: inout KeeperTurnSide) {
-        leavesInFlight.removeAll()
+        membership.leavesInFlight.removeAll()
         // Tests: the drain's end of the leaves, in its step, before a waiting join is released.
         side.probe?("leaves-ended-for-drain")
     }
 
     /// Ends one attempt's reservation; idempotent, and it leaves the player's other attempts' ones.
     mutating func endRejoinReservation(_ reservation: Epoch, of playerID: PlayerID) {
-        guard var epochs = rejoinReservations[playerID] else { return }
+        guard var epochs = membership.rejoinReservations[playerID] else { return }
         epochs.remove(reservation)
-        rejoinReservations[playerID] = epochs.isEmpty ? nil : epochs
+        membership.rejoinReservations[playerID] = epochs.isEmpty ? nil : epochs
     }
 
     /// Skips `item` once the destroy handlers have started. Every append path checks
@@ -5012,7 +5013,7 @@ extension KeeperModel {
     /// way into the room, so the empty-room timer doesn't drain while one is live (#954 5c).
     /// Read from the join flow's own attempt records (`joinAttempts`), which every exit of a
     /// join instance ends (`flowReleaseAcquired`).
-    var hasJoinInFlight: Bool { !joinAttempts.isEmpty }
+    var hasJoinInFlight: Bool { !membership.joinAttempts.isEmpty }
 
     /// A firing of the empty-room timer was ignored because a leave was in flight, a join was
     /// in flight or a reservation stood (#1097 step 6, #1167, #954 5c): that firing is spent, so when the last of them
@@ -5023,7 +5024,7 @@ extension KeeperModel {
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs
     ) {
-        guard side.destroyFiringIgnored, leavesInFlight.isEmpty, rejoinReservations.isEmpty, !hasJoinInFlight else { return }
+        guard side.destroyFiringIgnored, membership.leavesInFlight.isEmpty, membership.rejoinReservations.isEmpty, !hasJoinInFlight else { return }
         scheduleDestroyIfNeeded(behavior, &side, &outputs)
     }
 
@@ -5149,8 +5150,8 @@ extension KeeperModel {
         // append (#943 waited for the append). Every leave that queues an input opens it, with
         // or without resolvers. One at a time: no join inserts for the player while it is open,
         // so no second entry can start a leave.
-        assert(leavesInFlight[playerID] == nil, "a second leave in flight for player \(playerID.rawValue)")
-        leavesInFlight[playerID] = session.generation
+        assert(membership.leavesInFlight[playerID] == nil, "a second leave in flight for player \(playerID.rawValue)")
+        membership.leavesInFlight[playerID] = session.generation
 
         // Execute resolvers in parallel if any are declared
         guard !behavior.ops.onLeaveResolverExecutors.isEmpty else {
@@ -5418,7 +5419,7 @@ extension KeeperModel {
         players.removeAll()
         noteEntriesCleared(behavior)
         side.playerServices.removeAll()
-        rejoinReservations.removeAll()
+        membership.rejoinReservations.removeAll()
         endAllLeavesInFlight(&side)
         // A keeper never attached reaches the adapter bound by its first sync request (#546 L2a).
         let transport = side.attachedTransport ?? side.sharedBoundRequester.port
@@ -5483,7 +5484,7 @@ extension KeeperModel {
         for item in dropped {
             // A dropped leave's window ends here (#1097 step 6, §4.7.1).
             if case let .lifecycle(lifecycle) = item, lifecycle.kind == .leave,
-               let playerID = lifecycle.playerID, let generation = leavesInFlight[playerID] {
+               let playerID = lifecycle.playerID, let generation = membership.leavesInFlight[playerID] {
                 endLeaveInFlight(&side, of: playerID, generation: generation)
             }
             if let waiter = side.inputTurnWaiters.removeValue(forKey: item.sequence) {
@@ -5675,7 +5676,7 @@ extension KeeperModel {
         _ outputs: inout TurnOutputs,
         transport: (any LandKeeperTransport)?
     ) -> Bool? {
-        guard behavior.hasPeriodicSync, !side.isDraining, !joinSyncWaitsForCommit, let transport else { return false }
+        guard behavior.hasPeriodicSync, !side.isDraining, !membership.joinSyncWaitsForCommit, let transport else { return false }
         return joinsAwaitingSync(behavior, &side, &outputs, transport: transport)
     }
 
@@ -5709,7 +5710,7 @@ extension KeeperModel {
                 state.clearDirty()
             }
             inTurnSyncDue = false
-            joinSyncWaitsForCommit = false
+            membership.joinSyncWaitsForCommit = false
             side.probe?("sync-committed")
             // Joins left over a commit's budget: the next sync-only turn completes them.
             if !behavior.hasPeriodicSync {
@@ -5727,7 +5728,7 @@ extension KeeperModel {
         case .deferredBackPressure:
             inTurnSyncDue = false
             inTurnDeferredTurns += 1
-            if joinSyncOnly { joinSyncWaitsForCommit = true }
+            if joinSyncOnly { membership.joinSyncWaitsForCommit = true }
             if !behavior.hasPeriodicSync {
                 retrySyncOnlyTurnAfterWriterDrain(&side, &outputs, transport: transport)
             }
@@ -5803,9 +5804,9 @@ extension KeeperModel {
         after delay: Duration,
         transport port: any LandKeeperTransport
     ) {
-        guard joinSyncTurnBinding != syncBinding.current else { return }
-        joinSyncTurnBinding = syncBinding.current
-        joinSyncTurnsScheduledForTesting += 1
+        guard membership.joinSyncTurnBinding != syncBinding.current else { return }
+        membership.joinSyncTurnBinding = syncBinding.current
+        membership.joinSyncTurnsScheduledForTesting += 1
         beginRequestedSyncWork()
         let followUp = SyncTurnFollowUp(port: port, binding: syncBinding.current)
         if stageCoreSyncFollowUp(&side, .joinSync(delay: delay), followUp) { return }
@@ -5997,7 +5998,7 @@ extension KeeperModel {
         // A leave's input ends its window in the segment that applies or skips it (#1097 step 6,
         // §4.7.1): the joins waiting for it resume after this segment, so after its write. One
         // leave is in flight per player, so the open marker is this item's.
-        if lifecycleItem.kind == .leave, let playerID = lifecycleItem.playerID, let generation = leavesInFlight[playerID] {
+        if lifecycleItem.kind == .leave, let playerID = lifecycleItem.playerID, let generation = membership.leavesInFlight[playerID] {
             endLeaveInFlight(&side, of: playerID, generation: generation)
         }
         if skipsAfterDestroy(behavior, .lifecycle(lifecycleItem)) { return }
@@ -6321,7 +6322,7 @@ extension KeeperModel {
                 players.removeAll()
                 noteEntriesCleared(behavior)
                 side.playerServices.removeAll()
-                rejoinReservations.removeAll()
+                membership.rejoinReservations.removeAll()
             }
 
         case let .lifecycle(lifecycleItem):
@@ -6585,7 +6586,7 @@ extension KeeperModel {
         if joinSync {
             // Tick and sync work in one turn that is not a fold: counted apart, so turn timing
             // can tell these turns from folded ones.
-            joinSyncTicks += 1
+            membership.joinSyncTicks += 1
             if transportRecordsFolds, let transport,
                case .refused = callOut(behavior, &side, &outputs, { _, _ in transport.noteInTurnJoinSyncTick() }) {
                 refused = true
