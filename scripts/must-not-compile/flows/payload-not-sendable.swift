@@ -1,4 +1,4 @@
-// expect-error: 'NotSendable' conform to 'Sendable'
+// expect-error: type 'NotSendable' does not conform to the 'Sendable' protocol
 import SwiftStateTurns
 // #1321: a carried payload is `Sendable`. A class with mutable state isn't, so the link that
 // would carry it doesn't build.
