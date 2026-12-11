@@ -125,6 +125,8 @@ struct FlowRequestPayloadTests {
         #expect(log == ["filed true"], "\(log)")
         guard log == ["filed true"] else { return }
         guard await fixture.reach("at c2") else { return }
+        // The test host's call log keeps a copy of the call (`perform` appends it before `run`).
+        actor.calls.removeAll()
         guard await fixture.reach("freed 2") else { return }
         #expect(seen.all == ["run 2 payload 2 cancelled true"], "\(seen.all)")
         #expect(await actor.read { $0.committed } == [])
