@@ -82,10 +82,10 @@ struct MeteredFlowMachine: FlowHost {
         case .step(let step): step(&self, &turn)
         case .measured(let step):
             HostCallMeter.$current.withValue(turn.behavior.meter) { step(&self, &turn) }
-        case .resume(let instance): flowResume(instance, &turn)
-        case .result(let seam):
+        case .resume: flowRoute(input, &turn)
+        case .result:
             HostCallMeter.$current.withValue(flows.landFailure == nil ? nil : turn.behavior.meter) {
-                flowResult(seam, .success(7), &turn)
+                flowRoute(input, &turn)
             }
             turn.behavior.fixture.open("result stepped")
         }
@@ -99,7 +99,7 @@ struct MeteredFlowMachine: FlowHost {
     }
 
     mutating func handleLateResult(_ input: Input, _ turn: inout Turn<Self>) {
-        if case .result(let seam) = input { flowLateResult(seam) }
+        flowRouteLate(input)
         turn.behavior.fixture.open("late result stepped")
     }
 
@@ -119,6 +119,14 @@ struct MeteredFlowMachine: FlowHost {
     static func flowResumeInput(_ instance: FlowInstanceID) -> Input { .resume(instance) }
     static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input { .resume(instance) }
     static func flowEffect(_ seam: FlowSeam, _: FlowCall) -> Effect { seam }
+    /// A result input carries only its seam; its worker's value is always 7.
+    static func flowEvent(of input: Input) -> FlowEvent? {
+        switch input {
+        case let .resume(instance): .resume(instance)
+        case let .result(seam): .result(seam, .success(7))
+        default: nil
+        }
+    }
     static func flowReply(_ value: any FlowValue) -> Int { value as! Int }
     func flowIsDraining(_: Behavior) -> Bool {
         HostCallMeter.current?.update { $0.drains += 1 }

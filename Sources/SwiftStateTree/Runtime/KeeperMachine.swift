@@ -890,18 +890,15 @@ extension KeeperModel {
             guard let caller else { preconditionFailure("#954: a join flow begins only from a call") }
             joinFlowBegin(behavior, store, &turn, call, caller: caller)
         case let .flowStep(step):
-            switch step {
-            case let .resume(id): withFlowFrame(behavior, store) { m, frame in m.flowResume(id, &frame, &turn) }
-            case let .timer(id, at): withFlowFrame(behavior, store) { m, frame in m.flowTimer(id, at: at, &frame, &turn) }
-            case let .result(seam, result):
-                withFlowFrame(behavior, store) { m, frame in
-                    let entry = m.flowResult(seam, result, &frame, &turn)
-                    // F-c: a join its resolvers' failure ended arms the empty-room check.
-                    if m.joinResultArmsEmptyRoom(seam, result) {
-                        frame.withSideAndOutputs { side, outputs in m.scheduleDestroyIfNeeded(behavior, &side, &outputs) }
-                    }
-                    return entry
+            withFlowFrame(behavior, store) { m, frame in
+                guard let entry = m.flowRoute(input, &frame, &turn) else {
+                    preconditionFailure("#1238: a .flowStep input is the engine's")
                 }
+                // F-c: a join its resolvers' failure ended arms the empty-room check.
+                if case let .result(seam, result) = step, m.joinResultArmsEmptyRoom(seam, result) {
+                    frame.withSideAndOutputs { side, outputs in m.scheduleDestroyIfNeeded(behavior, &side, &outputs) }
+                }
+                return entry
             }
             flowKickInputTurns(behavior, &turn)
         case let .leave(who):
@@ -1420,7 +1417,7 @@ extension KeeperModel {
     /// A follow-up's wake after its request was abandoned: already ended there.
     mutating func handleLateResult(_ input: KeeperInput, _ turn: inout Turn<KeeperModel>) {
         // A flow's request closed before its worker returned (#954): it only retires.
-        if case let .flowStep(.result(seam, _)) = input { flowLateResult(seam) }
+        flowRouteLate(input)
     }
 
     mutating func endOfStep(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, since stepBaseline: Int) {

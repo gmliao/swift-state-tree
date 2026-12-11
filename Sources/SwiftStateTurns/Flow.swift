@@ -1166,6 +1166,11 @@ package protocol FlowHost: TurnMachine where BarrierPayload == FlowWait<HostWait
     /// The effect that runs a filed request (`FlowCall`): its worker calls the actor's
     /// `flowRun(_:_:behavior:)` and returns the result as the host's input for `flowResult`.
     static func flowEffect(_ seam: FlowSeam, _ call: FlowCall) -> Effect
+    /// The engine event `input` carries, if any: the inverse of `flowResumeInput`,
+    /// `flowTimerInput` and the input `flowEffect`'s worker returns (#1238). A host's `handle`
+    /// passes such an input to `flowRoute`, and `handleLateResult` to `flowRouteLate`; an input a
+    /// builder maps to something else (`.end`, `.noop`) is the host's own and maps to nil.
+    static func flowEvent(of input: Input) -> FlowEvent?
     static func flowReply(_ value: any FlowValue) -> Reply
     /// The drain predicate (seam check 2). It takes the behavior, as `flowCallerFlag` and
     /// `flowFinalCheck` do: a host's drain state may live outside its plain-data model (the
@@ -1862,7 +1867,28 @@ extension FlowHost {
         turn.core.rt.flowRetiring.insert(request)
     }
 
-    /// `handleLateResult`'s forward: a worker of a closed request returned.
+    /// Routes the engine event `input` carries (#1238), with the host's frame: the one call a
+    /// host's `handle` makes for its engine inputs, inside its own step wrapper. Returns the
+    /// entry's result (a framed host reads its handoffs), or nil for a host input.
+    package mutating func flowRoute(_ input: Input, _ frame: inout Frame, _ turn: inout Turn<Self>) -> FlowEntryResult? {
+        switch Self.flowEvent(of: input) {
+        case let .resume(id)?: flowResume(id, &frame, &turn)
+        case let .timer(id, at)?: flowTimer(id, at: at, &frame, &turn)
+        case let .result(seam, result)?: flowResult(seam, result, &frame, &turn)
+        case nil: nil
+        }
+    }
+
+    /// `handleLateResult`'s route (#1238): a late result's engine part, `flowLateResult`'s only
+    /// caller, since it counts an unmatched seam. False for any other input.
+    @discardableResult
+    package mutating func flowRouteLate(_ input: Input) -> Bool {
+        guard case let .result(seam, _)? = Self.flowEvent(of: input) else { return false }
+        flowLateResult(seam)
+        return true
+    }
+
+    /// A worker of a closed request returned. Called only by `flowRouteLate`.
     package mutating func flowLateResult(_ seam: FlowSeam) {
         // By its seam: the result carries no request id. A scan, since late results are rare
         // and the table holds only the requests whose worker hasn't returned.
@@ -3087,8 +3113,23 @@ extension TurnActor where M: FlowHost {
     #endif
 }
 
+/// An engine event a host's input carries (#1238): a parked instance's resume, a flow timer, or
+/// a filed request's result. `FlowHost.flowEvent(of:)` reads it; `flowRoute` runs it.
+package enum FlowEvent: Sendable {
+    case resume(FlowInstanceID)
+    case timer(FlowInstanceID, at: TurnInstant)
+    case result(FlowSeam, Result<any FlowValue, any Error>)
+}
+
 /// A frameless host's entries (plan §7.5): today's spelling, each passing the empty frame on.
 extension FlowHost where Frame == FlowNoFrame {
+    /// `flowRoute(_:_:_:)` for a frameless host: whether `input` was the engine's.
+    @discardableResult
+    package mutating func flowRoute(_ input: Input, _ turn: inout Turn<Self>) -> Bool {
+        var frame = FlowNoFrame()
+        return flowRoute(input, &frame, &turn) != nil
+    }
+
     @discardableResult
     package mutating func flowBegin(_ definition: Int, caller: InputID?, value: any FlowValue, _ turn: inout Turn<Self>) -> FlowEntryResult {
         var frame = FlowNoFrame()

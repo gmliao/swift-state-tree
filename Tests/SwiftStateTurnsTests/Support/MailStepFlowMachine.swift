@@ -69,8 +69,7 @@ struct MailStepFlowMachine: FlowHost {
         switch input {
         case .step(let step): step(&self, &turn)
         case .begin(let key): flowBegin(0, caller: turn.input, value: key, &turn)
-        case .resume(let id): flowResume(id, &turn)
-        case .timer(let id, let at): flowTimer(id, at: at, &turn)
+        case .resume, .timer: flowRoute(input, &turn)
         }
     }
 
@@ -87,6 +86,13 @@ struct MailStepFlowMachine: FlowHost {
     static func flowResumeInput(_ instance: FlowInstanceID) -> Input { .resume(instance) }
     static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input { .timer(instance, at) }
     static func flowEffect(_: FlowSeam, _: FlowCall) -> Never { preconditionFailure("the mail-step flows file no request") }
+    static func flowEvent(of input: Input) -> FlowEvent? {
+        switch input {
+        case let .resume(id): .resume(id)
+        case let .timer(id, at): .timer(id, at: at)
+        default: nil
+        }
+    }
     static func flowReply(_ value: any FlowValue) -> Int { value as? Int ?? -999 }
     func flowIsDraining(_: Behavior) -> Bool { false }
     func flowCallerFlag(_: InputID, _: Behavior) -> Bool { false }

@@ -220,14 +220,14 @@ struct FlowProbeMachine: FlowHost {
             }
             #endif
             HostCallMeter.$current.withValue(turn.behavior.board.meter) {
-                flowResume(id, &turn)
+                flowRoute(input, &turn)
             }
             turn.behavior.board.event("resumed")
-        case .timer(let id, let at):
-            flowTimer(id, at: at, &turn)
+        case .timer:
+            flowRoute(input, &turn)
             turn.behavior.board.event("timer")
-        case .result(let seam, let result):
-            flowResult(seam, result, &turn)
+        case .result:
+            flowRoute(input, &turn)
             turn.behavior.board.event("result")
         case .release(let key):
             flowRelease(where: { $0 == key }, &turn)
@@ -281,7 +281,7 @@ struct FlowProbeMachine: FlowHost {
     }
 
     mutating func handleLateResult(_ input: Input, _ turn: inout Turn<FlowProbeMachine>) {
-        if case .result(let seam, _) = input { flowLateResult(seam) }
+        flowRouteLate(input)
         turn.behavior.board.event("late")
     }
 
@@ -321,6 +321,14 @@ struct FlowProbeMachine: FlowHost {
     static func flowResumeInput(_ instance: FlowInstanceID) -> Input { .resume(instance) }
     static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input { .timer(instance, at: at) }
     static func flowEffect(_ seam: FlowSeam, _ call: FlowCall) -> Effect { .flow(seam, call) }
+    static func flowEvent(of input: Input) -> FlowEvent? {
+        switch input {
+        case let .resume(id): .resume(id)
+        case let .timer(id, at): .timer(id, at: at)
+        case let .result(seam, result): .result(seam, result)
+        default: nil
+        }
+    }
     static func flowReply(_ value: any FlowValue) -> Int { value as! Int }
     func flowIsDraining(_: Behavior) -> Bool {
         HostCallMeter.current?.update { $0.drains += 1 }
