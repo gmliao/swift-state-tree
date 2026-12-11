@@ -700,3 +700,23 @@ private func everyLiveKeeperInitializerAssignsTheCore() async throws {
         #expect(keeper.liveTurns === core)
     }
 }
+
+/// A re-evaluation keeper's teardown runs no destroy handler (#826, `drainAfterTicks`' mode
+/// gate): its record holds no finalize event to verify one against, and their resolvers and
+/// AfterFinalize could reach outside services. Pinned before the drain moves onto a flow (F5a).
+@Test("A re-evaluation keeper's teardown runs no destroy handler (#826)")
+private func reevaluationTeardownRunsNoDestroyHandler() async throws {
+    let keeper = await replayKeeper(tick: true, frames: [
+        ReevaluationTickFrame(
+            tickId: 0,
+            actions: [],
+            clientEvents: [],
+            lifecycleEvents: [recordedLifecycle("join", sequence: 1, tickId: 0, player: "p1")]
+        ),
+    ])
+    await keeper.stepTickOnce()
+    #expect(await keeper.currentState().log == ["join:p1", "tick"])
+    await keeper.forceShutdown()
+    #expect(keeper.isDraining)
+    #expect(await keeper.currentState().log == ["join:p1", "tick"], "a destroy handler ran on a re-evaluation keeper")
+}
