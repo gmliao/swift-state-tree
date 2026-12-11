@@ -687,8 +687,18 @@ final class DiffRun: @unchecked Sendable {
         // A join a hold or a disconnect ended before the keeper never waits for a tick: its
         // frame ends instead, and there is no tick to step.
         guard try await joinWaitsForItsTick(name, player: pending.player) else { return }
-        try await stepTick()
+        try await drainWriter(.tick)
+        await keeper.stepTickOnce()
         try await expectAnswered(name, after: pending.finished)
+        // The commit's answer resumes the adapter, which registers the session and requests the
+        // joiner's sync-only turn. The cycle waits for that: run while the registration is on
+        // its way, it would race the request for the keeper, and the joiner's seed, its first
+        // output and the wire sequence after them would depend on which came first.
+        try await awaitIngress(name)
+        try await bounded("no pending flip after \(name)'s join's tick") { [router] in
+            await router.waitForNoPendingFlipForTesting()
+        }
+        try await sync()
     }
 
     /// A scenario's hold that a tick land's join passes only after its commit (the router's
@@ -698,7 +708,7 @@ final class DiffRun: @unchecked Sendable {
     /// stepped. Which comes first isn't a race: the other can't happen without a step.
     private func stepATickJoinPast(_ hold: DiffHold, gate: TestGate, count: Int) async throws {
         guard keeper.testPort.joinWaitsForTick,
-              let (name, pending) = pendingTickJoins.first(where: { !$0.value.ticked }) else { return }
+              let name = pendingTickJoins.first(where: { !$0.value.ticked })?.key else { return }
         let (events, continuation) = AsyncStream<Bool>.makeStream()
         let due = Task { [keeper] in
             if await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: diffWaitBound) { continuation.yield(true) }
@@ -710,8 +720,16 @@ final class DiffRun: @unchecked Sendable {
             return false
         }
         guard joinFirst, gate.arrivalCount < count else { return }
-        try await stepTick()
+        try await drainWriter(.tick)
+        await keeper.stepTickOnce()
         pendingTickJoins[name]?.ticked = true
+        // The cycle runs once the join reached the hold, as `stepTheJoinsTick` waits for the
+        // frame: the commit resumes the router and the adapter, whose registration and sync
+        // request would otherwise race the cycle for the keeper.
+        guard try await bounded("\(hold) after \(name)'s join's tick", { await gate.waitForArrivals(count) }) else {
+            throw DiffRunFailure("\(name)'s join never reached \(hold) after its tick")
+        }
+        try await sync()
     }
 
     private enum JoinTickEvent { case due, leave, ended }
