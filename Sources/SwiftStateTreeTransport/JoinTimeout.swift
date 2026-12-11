@@ -167,4 +167,34 @@ final class JoinAttemptEnd: @unchecked Sendable {
     private var answeredByClose = false
     var isAnsweredByClose: Bool { lock.withLock { answeredByClose } }
     func markAnsweredByClose() { lock.withLock { answeredByClose = true } }
+
+    /// How the in-turn join's flip ended (#546 B3-3c): set once, by the adapter's flip waiter
+    /// when it resolves, in the segment that resolves it.
+    private var flipOutcome: Result<Void, JoinFlipError>?
+    /// The router's answer to the flip's end, armed once the admission returned in turn. It
+    /// runs once: at the flip's end, or at once when it is armed after the end.
+    private var onFlipEnd: (@Sendable (Result<Void, JoinFlipError>) -> Void)?
+
+    /// The adapter's flip waiter resolved with `outcome`: records it and runs the router's
+    /// answer if it is armed. A second end changes nothing.
+    func endFlip(_ outcome: Result<Void, JoinFlipError>) {
+        let answer: (@Sendable (Result<Void, JoinFlipError>) -> Void)? = lock.withLock {
+            guard flipOutcome == nil else { return nil }
+            flipOutcome = outcome
+            defer { onFlipEnd = nil }
+            return onFlipEnd
+        }
+        answer?(outcome)
+    }
+
+    /// Arms the router's answer to the flip's end. Runs it at once when the flip has ended
+    /// already (the waiter resolved between the admission's return and this call).
+    func armFlipEnd(_ answer: @escaping @Sendable (Result<Void, JoinFlipError>) -> Void) {
+        let ended: Result<Void, JoinFlipError>? = lock.withLock {
+            if let flipOutcome { return flipOutcome }
+            onFlipEnd = answer
+            return nil
+        }
+        if let ended { answer(ended) }
+    }
 }
