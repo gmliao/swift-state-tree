@@ -575,7 +575,10 @@ extension KeeperModel {
             executors: executors,
             resolverContext: inputs.resolverContext,
             landContext: inputs.landContext,
-            abandonment: ResolverAbandonment(kind: .canJoin, counter: inputs.counter, metrics: ResolverDeadline.metrics)
+            // F-d: counted in the phase main would be in when abandoned (CanJoin's while one of
+            // its resolvers still runs); the deadline is the group's, CanJoin's.
+            abandonment: ResolverAbandonment(kind: .canJoin, counter: inputs.counter, metrics: ResolverDeadline.metrics,
+                                             canJoinNames: Set(behavior.ops.canJoinResolverExecutors.map(\.resolverName)))
         )
         return KeeperJoinResolved(admitted: ask.admitted, outputs: ctx.getAllResolverOutputs())
     }
