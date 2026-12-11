@@ -3069,7 +3069,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         guard turnSide.destroyTicket === ticket else { return }
         // A leave in flight or a reservation is a player not yet done with the room (#1167): the
         // firing is spent, and the end of the last of them starts the timer over.
-        if model.players.isEmpty, !model.leavesInFlight.isEmpty || !model.rejoinReservations.isEmpty {
+        if model.players.isEmpty, !model.leavesInFlight.isEmpty || !model.rejoinReservations.isEmpty || model.hasJoinInFlight {
             turnSide.destroyFiringIgnored = true
             return
         }
@@ -5120,8 +5120,15 @@ extension KeeperModel {
         fillActionSlot(behavior, &side, &outputs, sequence, with: outcome)
     }
 
-    /// A firing of the empty-room timer was ignored because a leave was in flight or a
-    /// reservation stood (#1097 step 6, #1167): that firing is spent, so when the last of them
+    /// A join between its intake and its commit or end: a player not yet in `players` on its
+    /// way into the room, so the empty-room timer doesn't drain while one is live (#954 5c).
+    /// Read from the join flow's own attempt records (`joinAttempts`), which every exit of a
+    /// join instance ends (`flowReleaseAcquired`); the `.drive` path, until F2, keeps no such
+    /// record and inserts at once on a tick land.
+    var hasJoinInFlight: Bool { !joinAttempts.isEmpty }
+
+    /// A firing of the empty-room timer was ignored because a leave was in flight, a join was
+    /// in flight or a reservation stood (#1097 step 6, #1167, #954 5c): that firing is spent, so when the last of them
     /// ends the timer starts over if the room is empty. Only then: without an ignored firing,
     /// the timer another path armed (or didn't) still answers.
     mutating func rearmDestroyAfterIgnoredFiring(
@@ -5129,7 +5136,7 @@ extension KeeperModel {
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs
     ) {
-        guard side.destroyFiringIgnored, leavesInFlight.isEmpty, rejoinReservations.isEmpty else { return }
+        guard side.destroyFiringIgnored, leavesInFlight.isEmpty, rejoinReservations.isEmpty, !hasJoinInFlight else { return }
         scheduleDestroyIfNeeded(behavior, &side, &outputs)
     }
 
