@@ -148,6 +148,34 @@ struct StepTicksTests {
         await keeper.forceShutdown()
     }
 
+    /// #1333 (Review nit on #1314 r5): the caller's cancel is seen at once, not when the race
+    /// between the call and a join waiting for a tick ends (the call, or the rest of `within:`).
+    /// Unfixed, the cancel waits out the 30 s deadline and the elapsed check below fails at that
+    /// line, inside the suite's limit.
+    @Test("cancelling the caller with no join pending returns promptly with CancellationError")
+    func cancelledCallerReturnsPromptly() async throws {
+        let keeper = await stepTicksKeeper(tick: true)
+        let gate = TestGate()
+        defer { gate.open() }
+        let caller = Task {
+            try await keeper.stepTicks(until: {
+                try await withTaskCancellationHandler {
+                    await gate.arrive()
+                    try Task.checkCancellation()
+                } onCancel: {
+                    gate.open()
+                }
+            }, within: .seconds(30))
+        }
+        #expect(await gate.waitForArrivals(1), "the operation never started")
+        let start = ContinuousClock.now
+        caller.cancel()
+        await #expect(throws: CancellationError.self) { try await caller.value }
+        #expect(ContinuousClock.now - start < .seconds(10), "the cancel took \(ContinuousClock.now - start) to be seen")
+        #expect(await keeper.currentState().ticks == 0, "a tick was stepped with no join waiting")
+        await keeper.forceShutdown()
+    }
+
     @Test("joins that need more ticks than maxTicks throw notAnswered after maxTicks ticks")
     func pastMaxTicksThrows() async throws {
         let keeper = await stepTicksKeeper(tick: true)
