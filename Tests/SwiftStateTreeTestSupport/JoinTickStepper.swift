@@ -74,5 +74,5 @@ package func joinSteppingTicksOnTickLand<State: StateNodeProtocol, T: Sendable>(
     _ keeper: LandKeeper<State>, maxTicks: Int = 8,
     _ join: @escaping @Sendable () async throws -> T
 ) async throws -> T {
-    keeper.testPort.isTickLand ? try await joinSteppingTicks(keeper, maxTicks: maxTicks, join) : try await join()
+    keeper.testPort.joinWaitsForTick ? try await joinSteppingTicks(keeper, maxTicks: maxTicks, join) : try await join()
 }
