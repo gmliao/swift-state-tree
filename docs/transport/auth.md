@@ -343,7 +343,7 @@ Rules {
         if session.isGuest && guestCount >= 10 {
             return .deny(reason: "Too many guest players")
         }
-        return .allow(playerID: PlayerID(session.playerID))
+        return .allow
     }
     
     HandleAction(PremiumAction.self).validate { state, action, ctx -> Verdict<Void> in

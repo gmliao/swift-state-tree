@@ -40,6 +40,9 @@ join's intake, on the player the session names. Review found two ways past it:
 The decision did repeat a check, but only half of it (the active-attempt half), so the two
 sites had already drifted in the change that introduced them.
 
+Since #1309 (2026-12-11) CanJoin allows or denies only, so a join joins as the player it
+requested and the mapping half of this entry is history. The await half and the rule stand.
+
 ## The rule
 
 - A check added at an intake is **repeated at the decision**, in the segment that acts, **on
