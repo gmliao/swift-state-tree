@@ -444,9 +444,12 @@ struct KeeperJoinFlowTests {
         let leave = Task { try? await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("a"), sessionID: SessionID("a")) } // keeper-entry: allow the row holds the keeper's own leave in its OnLeave resolver (M3)
         guard await leaveGate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the OnLeave resolver is held: not reached"); return }
         #expect(await keeper.leavesInFlightForTesting()[PlayerID("p1")] != nil, "the leave is in flight")
-        #expect(!(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: .milliseconds(300))), "a leave alone counted as a join waiting for a tick")
+        #expect(!(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: .milliseconds(300))), "a leave in its resolver counted as a join waiting for a tick")
+        // Past its resolver the leave is a pending item awaiting its tick (Review on #1339):
+        // still no join behind it, so still no join waiting for a tick.
         leaveGate.open()
-        _ = await leave.value
+        guard await valueWithinHangBound(leave) != nil else { Issue.record("the leave never returned"); return }
+        #expect(!(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: .milliseconds(300))), "a pending leave alone counted as a join waiting for a tick")
         await keeper.forceShutdown()
     }
 
