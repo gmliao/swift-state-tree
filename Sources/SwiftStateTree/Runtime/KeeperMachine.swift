@@ -835,7 +835,7 @@ extension KeeperModel {
             var drains = false
             // A reservation is a player on its way back in (a takeover between its kick and its
             // insert, #1097 step 6): the room isn't empty for the timer while one is held. The
-            // attempt's end re-arms the timer if it leaves the room empty (`finishJoin`).
+            // attempt's end re-arms the timer if it leaves the room empty (the step that prunes its row).
             // A leave in flight is the same (#1167): its player is out of `players` but its
             // OnLeave isn't applied yet, and a drain now would drop it. The leave's end re-arms
             // the timer (`rearmDestroyAfterIgnoredFiring`).
@@ -1447,8 +1447,7 @@ extension KeeperModel {
         // A harness counts finished joins, one per pruned row.
         if ended > 0 { withTestHooks(behavior) { $0.harnessJoinsFinished += ended } }
         // A firing ignored for a join in flight starts over, with the full delay, once the
-        // last attempt has ended without a player (#954 5c, as `finishJoin` for a
-        // reservation). A committed join inserted its player: nothing is armed.
+        // last attempt has ended without a player (#954 5c). A committed join inserted its player: nothing is armed.
         if ended > 0, store.withSide({ $0.destroyFiringIgnored }) {
             step(behavior, store) { m, side, outputs in m.rearmDestroyAfterIgnoredFiring(behavior, &side, &outputs) }
         }

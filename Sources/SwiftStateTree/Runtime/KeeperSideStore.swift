@@ -209,7 +209,7 @@ final class KeeperStoreTestHooks: @unchecked Sendable {
     /// The test harness's counts (#1136), kept out of the model as the arrivals above are.
     /// Joins that arrived: their input stepped, or they returned without being taken.
     var harnessJoinsArrived = 0
-    /// Joins that ended: `finishJoin` ran, or they returned without being taken.
+    /// Joins that ended: their flow row was pruned, or they returned without being taken.
     var harnessJoinsFinished = 0
     /// Resolver runs parked on a harness hold.
     var harnessHeldRuns = 0

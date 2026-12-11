@@ -2083,7 +2083,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// The leave, applying only to the entry of `entryGeneration` when given: a join's kick
     /// names the entry it decided to kick (#860), since the leave can suspend at its hold before
     /// its checks, and a replacement with the same client and session IDs may hold the slot by
-    /// then. That entry is the kick's re-check's to handle (`joinAfterKick`).
+    /// then. That entry is the join flow's to handle: its takeover gate waits for this leave's end.
     private func leave(playerID: PlayerID, clientID: ClientID, sessionID: SessionID?, entryGeneration: Epoch?) async throws {
         try await ensureInitialized()
         await holds.at(.leave)
@@ -4675,7 +4675,8 @@ extension KeeperModel {
     /// Ends the leave of the entry with `generation` (#943), in the segment that ends its window
     /// (the OnLeave input's apply, its drop, its resolvers' failure; #1097 step 6, §4.7.1). The
     /// joins that wait for it are parked in the core's barrier and released by the step's
-    /// `.leaveEnd(player, generation)` path (`KeeperMachine`); each re-checks in its own J2c. A marker of another generation is left alone.
+    /// `.leaveEnd(player, generation)` path (`KeeperMachine`); each join flow's takeover gate opens
+    /// again and its later links re-check. A marker of another generation is left alone.
     mutating func endLeaveInFlight(_ side: inout KeeperTurnSide, of playerID: PlayerID, generation: Epoch) {
         guard leavesInFlight[playerID] == generation else { return }
         leavesInFlight[playerID] = nil
@@ -4684,7 +4685,7 @@ extension KeeperModel {
     }
 
     /// The drain's start ends every leave in flight (#943), once the drain flag is set: the
-    /// waiters resume and find the land draining (J2c). Called in the segment that sets the
+    /// waiters resume and find the land draining (the join flow's drain seam). Called in the segment that sets the
     /// flag, after it: `failLand`, the live shutdown turn (`completeShutdownTurn`) and the idle
     /// drain's start (`startDrainIfIdle`); the core releases the parked joins. A re-evaluation
     /// keeper's `shutdownIfIdle` calls it too, where no join parks. A teardown that clears
@@ -5008,8 +5009,7 @@ extension KeeperModel {
     /// A join between its intake and its commit or end: a player not yet in `players` on its
     /// way into the room, so the empty-room timer doesn't drain while one is live (#954 5c).
     /// Read from the join flow's own attempt records (`joinAttempts`), which every exit of a
-    /// join instance ends (`flowReleaseAcquired`). The `.drive` path keeps no such record: it
-    /// keeps its pre-existing window during CanJoin's resolvers until F2 deletes it.
+    /// join instance ends (`flowReleaseAcquired`).
     var hasJoinInFlight: Bool { !joinAttempts.isEmpty }
 
     /// A firing of the empty-room timer was ignored because a leave was in flight, a join was

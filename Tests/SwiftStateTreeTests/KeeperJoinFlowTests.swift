@@ -128,7 +128,8 @@ struct JoinFlowActionResolver: Resolver {
 /// What a land under test declares.
 struct JoinFlowLandShape: Sendable {
     var maxPlayers: Int?
-    /// CanJoin: nil allows; "deny" denies (#1309: CanJoin allows or denies the requested player).
+    /// CanJoin: nil allows; "deny" denies (#1309: CanJoin allows or denies the requested player);
+    /// "oneSeat" denies once the state holds a join (#588: a check on state other inputs change).
     var canJoin: String?
     var canJoinResolver = false
     var onJoinResolver = false
@@ -161,8 +162,9 @@ private func makeJoinFlowDefinition(_ shape: JoinFlowLandShape) -> LandDefinitio
                     joinFlowDecision(shape, session)
                 }
             } else if shape.heldResolver {
-                CanJoin(resolvers: JoinFlowHeldResolver.self) { _, session, _, _ in
-                    joinFlowDecision(shape, session)
+                CanJoin(resolvers: JoinFlowHeldResolver.self) { state, session, _, _ in
+                    if shape.canJoin == "oneSeat", state.log.contains(where: { $0.hasPrefix("join:") }) { return .deny(reason: "full") }
+                    return joinFlowDecision(shape, session)
                 }
             } else if shape.canJoinResolver {
                 CanJoin(resolvers: JoinFlowCanJoinResolver.self) { _, session, _, _ in
@@ -347,10 +349,9 @@ struct KeeperJoinFlowTests {
         #expect(await keeper.joinFlowRowCountForCase() == 0)
     }
 
-    /// G1 (plan rev 0.5.19): an attempted join's mark goes with the last live attempt older than
-    /// it, and D55's table held no capacity: two attempted joins of different players racing the
-    /// last slot get exactly one roomIsFull.
-    @Test("Two attempted joins race the last slot: exactly one roomIsFull, and no mark is left (G1)")
+    /// G1 (plan rev 0.5.19): two attempted joins of different players racing the last slot get
+    /// exactly one roomIsFull, and neither attempt's record outlives it.
+    @Test("Two attempted joins race the last slot: exactly one roomIsFull, and no attempt is left (G1)")
     func attemptedJoinsRaceTheLastSlot() async throws {
         let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(maxPlayers: 1, heldResolver: true))
         let gate = JoinFlowGates.gate(landID)
@@ -363,7 +364,7 @@ struct KeeperJoinFlowTests {
         #expect(outcomes.filter { $0 == .roomIsFull }.count == 1, "\(outcomes)")
         #expect(outcomes.filter { if case .allowed = $0 { true } else { false } }.count == 1, "\(outcomes)")
         #expect(await keeper.playerCount() == 1)
-        #expect(await keeper.testPort.joinAttemptMarks().isEmpty, "a mark outlived every attempt")
+        #expect(await keeper.testPort.joinHolds().attempts == 0, "an attempt outlived its join")
         #expect(await keeper.joinFlowRowCountForCase() == 0)
     }
 
@@ -410,7 +411,7 @@ struct KeeperJoinFlowTests {
         #expect(await keeper.playerCount() == 0)
         #expect(await keeper.currentState().log == [])
         #expect(await keeper.joinFlowRowCountForCase() == 0)
-        #expect(await keeper.testPort.joinAttemptMarks().isEmpty, "G1's mark outlived the cancelled attempt")
+        #expect(await keeper.testPort.joinHolds().attempts == 0, "the cancelled attempt outlived it")
     }
 
     /// #1109 item 3: an unverified join refused at intake (the identity rule, the opt-in off)
@@ -430,7 +431,7 @@ struct KeeperJoinFlowTests {
         #expect(await keeper.playerCount() == 1)
         #expect(await keeper.currentState().log == ["join:p1:a"])
         #expect(await keeper.joinFlowRowCountForCase() == 0)
-        #expect(await keeper.testPort.joinAttemptMarks().isEmpty)
+        #expect(await keeper.testPort.joinHolds().attempts == 0)
     }
 
     /// A stop while a takeover is parked behind the old entry's leave (moved from the core
@@ -456,10 +457,33 @@ struct KeeperJoinFlowTests {
         #expect(answer == .other(String(describing: JoinError.landShuttingDown)))
         let holds = await keeper.testPort.joinHolds()
         #expect(holds.reservations == 0 && holds.attempts == 0, "the parked join's holds outlived it: \(holds)")
-        #expect(await keeper.testPort.joinAttemptMarks().isEmpty)
+        #expect(await keeper.testPort.joinHolds().attempts == 0)
         leaveGate.open()
         await stop.value
         #expect(await keeper.currentState().log == ["join:p1:a"], "the leave's OnLeave was dropped by the drain, and the takeover inserted nobody")
+        #expect(await keeper.joinFlowRowCountForCase() == 0)
+    }
+
+    /// #588: CanJoin decides in the turn that applies the join, against the state then. Two
+    /// joins whose CanJoin resolvers both ran before either applied, on a land with one seat
+    /// that CanJoin checks in state and OnJoin takes: one joins, the other is denied.
+    @Test("Two joins racing a seat that CanJoin checks in state and OnJoin takes: one joins, one is denied (#588)", arguments: [false, true])
+    func canJoinReadsTheStateItsJoinAppliesTo(tick: Bool) async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(canJoin: "oneSeat", heldResolver: true, tick: tick))
+        let gate = JoinFlowGates.gate(landID)
+        defer { gate.open() }
+        let outcomes = try await keeper.stepTicks(until: {
+            async let first = join(keeper, "p1", client: "a")
+            async let second = join(keeper, "p2", client: "b")
+            guard await gate.waitForArrivals(2, within: .seconds(10)) else { gate.open(); return [await first, await second] }
+            gate.open()
+            return [await first, await second]
+        }, within: .seconds(30))
+        #expect(outcomes.filter { if case .allowed = $0 { true } else { false } }.count == 1, "\(outcomes)")
+        #expect(outcomes.filter { $0 == .denied("full") }.count == 1, "\(outcomes)")
+        #expect(await keeper.playerCount() == 1)
+        let log = await keeper.currentState().log
+        #expect(log.count == 1, "\(log)")
         #expect(await keeper.joinFlowRowCountForCase() == 0)
     }
 

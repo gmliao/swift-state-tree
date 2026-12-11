@@ -43,20 +43,13 @@ struct KeeperModel: FlowHost {
     /// The players whose leave is between its entry's removal and its OnLeave input's apply or
     /// drop (#943; #1097 step 6, §4.7.1), by the leaving entry's generation: L1 sets it for
     /// every leave that queues an input, and the segment that applies or drops that input ends
-    /// it. A join of the player meanwhile waits for it (J2b's `.awaitLeave`), so the join's
+    /// it. A join of the player meanwhile waits for it (the join flow's takeover gate), so the join's
     /// resolvers start only after that OnLeave's write.
     var leavesInFlight: [PlayerID: Epoch] = [:]
     /// The join flow's attempts in flight (#954 5b-2b), by the attempt number its begin took
-    /// (`joinAttemptNumbers`): each one's requested player and D55 reservation.
+    /// (`joinAttemptNumbers`): each one's requested player.
     var joinAttempts: [UInt64: KeeperJoinAttempt] = [:]
     var joinAttemptNumbers: UInt64 = 0
-    /// D55 (#1190): per player, the join flow's issued reservations and their high mark, which
-    /// outlives an ended attempt (the maintainer's refinement, plan §7.5 case 7c).
-    var joinIssues: GenerationTable<KeeperJoinPlayerKey> = GenerationTable<KeeperJoinPlayerKey>()
-    /// G1 (plan rev 0.5.19): per player, the highest router attempt the join flow resolved to
-    /// it, D55's refinement in the router's order. Set by the resolve link's `apply`; dropped
-    /// once no live attempt older than it is left (`joinAttemptEnd`). Runtime only.
-    var joinAttemptMarks: [PlayerID: UInt64] = [:]
     /// Whether a join flow's input turn takes a record number: the land has OnJoin and is live
     /// (#954 5b-2b, case 12). Set once at the keeper's init.
     var joinInputTurnTakesSequence: Bool = true

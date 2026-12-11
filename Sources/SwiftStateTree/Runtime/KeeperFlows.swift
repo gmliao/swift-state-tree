@@ -106,7 +106,7 @@ extension KeeperModel {
     }
 
     /// The join flow's reservation (#954 5b-2b), released on every exit of its instance: the
-    /// attempt's record, its D55 reservation (withdrawn unless issued) and its place. Its row in
+    /// attempt's record and its place. Its row in
     /// `KeeperFlowReads` goes at the step's end (`pruneJoinRows`), which has the behavior.
     mutating func flowReleaseAcquired(_ hold: String, of instance: FlowInstanceID, call: any FlowValue) {
         guard hold == "reservation", let call = call as? KeeperJoinFlowCall else {
@@ -119,7 +119,7 @@ extension KeeperModel {
     /// order (plan rev 0.5.8). Model only (a forward gets no frame, §7.5): the step's driver
     /// schedules a tickless land's drain after the entry (`flowKickInputTurns`).
     /// A join's input turn on a land without OnJoin takes no number (#954 5b-2b, case 12): the
-    /// join records nothing, as on `.drive`; the item keeps its place after the last number.
+    /// join records nothing; the item keeps its place after the last number.
     mutating func flowAppendInputTurn(_ engineSequence: UInt64) {
         let numbered = !flowInputTurnIsJoin(engineSequence) || joinInputTurnTakesSequence
         var item = KeeperPendingFlowInputTurnItem(

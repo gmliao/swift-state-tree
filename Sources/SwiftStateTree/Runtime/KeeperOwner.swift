@@ -122,7 +122,7 @@ extension LiveLandTurns {
 /// of the same name, as a `.join` or `.leave` call. They are `async`, so no call reaches them
 /// while a core step runs (the step holds the executor): they need no step refusal (4d-1's first
 /// deviation). The kick's leave (`leave(…, entryGeneration:)` on the keeper) has no entry here:
-/// the core's `.join` flow kicks through `joinAfterKick`.
+/// the join flow's intake link begins the kick's leave (`joinIntakeApply`).
 extension LiveLandTurns {
     /// The keeper's `ensureInitialized`: the core's `.awaitInitialized` wait (4d-4). Answered
     /// at once once the land initialized, else by the step that ends the initialization; a

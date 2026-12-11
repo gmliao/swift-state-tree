@@ -136,7 +136,6 @@ enum KeeperCensus {
             "behavior.flowDefinitions": .behavior,
             "behavior.flowReads": .behavior,
             // #954 5b-2b: the join path switch and the join flow's index.
-            "behavior.joinPath": .behavior,
             "behavior.joinFlowIndex": .behavior,
             "behavior.joinLandEndAnswers": .behavior,
             // #546 row c (#1269): the entry notices' sink slot, a set-once, lock-guarded
@@ -264,14 +263,10 @@ enum KeeperCensus {
             "model.flowInputTurnAppended": .model,
             "model.flowFrameLent": .model,
             "model.recorderSubmissionCount": .model,
-            "model.joinArrivals": .model,
-            "model.latestJoinArrivals": .model,
             "model.leavesInFlight": .model,
-            // #954 5b-2b: the join flow's attempts and D55's table.
+            // #954 5b-2b: the join flow's attempts.
             "model.joinAttempts": .model,
             "model.joinAttemptNumbers": .model,
-            "model.joinIssues": .model,
-            "model.joinAttemptMarks": .model,
             "model.joinInputTurnTakesSequence": .model,
             "model.rejoinReservationEpochs": .model,
             "model.rejoinReservations": .model,
@@ -576,7 +571,8 @@ struct KeeperCensusTests {
         // timer, now the barrier's (W7); the four test waits (`.awaitRequestedSyncWork`,
         // `.awaitInFlightWork`, `.awaitWaitCount`, `.awaitInputDrainIdle`) became `.awaitTest` (W4).
         // #954 step 5b: `.flowStep` came, 44 → 45. #954 F: the test-only `.flowForTesting`, 45 → 46.
-        #expect(routed.count == 46 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
+        // #954 F2: the drive's `.joinStepped` left with the drive, 46 → 45.
+        #expect(routed.count == 45 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
         #expect(KeeperInputRoutes.deferred.values.allSatisfy { !$0.isEmpty })
         let queries = KeeperQueryRoutes.routed, deferredQueries = Set(KeeperQueryRoutes.deferred.keys)
         #expect(queries.isDisjoint(with: deferredQueries))

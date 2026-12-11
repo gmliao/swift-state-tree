@@ -39,7 +39,7 @@ struct KeeperJoinCall: Sendable {
     var inserted: (@Sendable () -> Void)? = nil
     /// The router's attempt number (`LandRouter`'s, assigned before the land lookup): the
     /// request order the join flow's stale check reads (#234, plan rev 0.5.19 G1). Nil for a
-    /// direct join, which keeps D55's reservation order.
+    /// direct join.
     var routerAttempt: UInt64? = nil
 
     /// The caller cancelled, or the attempt ended elsewhere (the core's join only).
@@ -53,8 +53,8 @@ package struct KeeperJoinOutcome: Sendable {
     /// (`LandKeeperTransport.admitJoiningSessionInStep` admitted it). When `false`, the caller
     /// admits it after the join returns, so a session is admitted exactly once.
     package let admitted: Bool
-    /// The transport refused the join as stale at CanJoin's decision, before anything
-    /// acted on it (`LandKeeperTransport.refusesStaleJoin`, #234): nothing changed.
+    /// The join was refused as stale at CanJoin's decision, before anything acted on it (the
+    /// join flow's resolve link: a newer attempt for the player, #234): nothing changed.
     /// Never set by `decision`, the land's own answer.
     package private(set) var refusedStale = false
     /// The generation of the entry the join inserted (`KeeperPlayerEntry.generation`), the
