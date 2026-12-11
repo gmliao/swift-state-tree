@@ -1663,9 +1663,9 @@ package final class SyncTableBroadcastDiff<State: StateNodeProtocol> {
         apply(staged)
     }
 
-    /// Stages the seed of `fields` (nil: every field) from `state`. Today's cache seed takes the
-    /// snapshot a plan extracted, which holds only the plan's dirty fields when it has some, so
-    /// the seed is limited the same way.
+    /// Stages the seed of `fields` (nil: every field) from `state`. A sync plan's first diff seeds
+    /// with every field (the adapter's `planSyncPhase` passes no field limit while the tables are
+    /// unseeded, #954 5c), so a seed limited to some fields is a later seed of the same plan.
     package func stageSeed(_ state: State, fields: Set<String>?, drops: inout ExtractionDrops, into staged: inout SyncTableStaged) {
         for slot in slots where (fields?.contains(slot.name) ?? true) && !staged.seededFields.contains(slot.name) {
             staged.seededFields.insert(slot.name)

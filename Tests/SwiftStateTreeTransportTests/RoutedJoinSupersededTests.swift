@@ -424,7 +424,10 @@ struct RoutedJoinSupersededTests {
             Issue.record("the routed join never parked behind A's leave")
             return
         }
-        // A later direct join parks behind it: the latest arrival.
+        // A later direct join for the same player: the latest arrival. On the join flow (#954 5c)
+        // its intake supersedes the routed join at once (the intake's `player:<requested>`
+        // scope), so the routed join ends while A's leave is still held, and the direct join is
+        // the one parked behind the leave.
         let direct = Task { () -> (any Error)? in
             do {
                 try await keeper.join(playerID: player, clientID: ClientID("c-direct"), sessionID: SessionID("s-direct"))
@@ -434,7 +437,11 @@ struct RoutedJoinSupersededTests {
             }
         }
         defer { direct.cancel() }
-        guard await withinHangBound({ await keeper.waitForLeaveEndWaitersForTesting(player, count: 2) }) else {
+        guard await routedEnded.waitForArrivals(1) else {
+            Issue.record("the routed join wasn't superseded by the direct join's intake")
+            return
+        }
+        guard await withinHangBound({ await keeper.waitForLeaveEndWaitersForTesting(player, count: 1) }) else {
             Issue.record("the direct join never parked behind A's leave")
             return
         }
