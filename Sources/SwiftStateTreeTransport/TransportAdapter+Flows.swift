@@ -228,8 +228,12 @@ package final class AdapterFlowBehavior: Sendable {
     /// (`AdapterMachine.flowBeginTarget`) and the begin (`membershipStart(for:)`) both make, so
     /// the stamp's tag can't drift from the definition begun.
     static func membershipStartIndex(for item: MembershipItem) -> Int {
-        item.disconnect ? disconnectIndex : item.register ? registerIndex : item.joinEnd ? joinEndIndex
-            : item.joinStart ? joinStartIndex : flipTimeoutIndex
+        if item.disconnect { return disconnectIndex }
+        if item.register { return registerIndex }
+        if item.joinEnd { return joinEndIndex }
+        if item.joinStart { return joinStartIndex }
+        if item.flipTimeout { return flipTimeoutIndex }
+        preconditionFailure("AdapterFlowBehavior: a membership item of no kind (\(item.session))")
     }
 
     /// The start `item` begins: the definition `membershipStartIndex(for:)` names.
