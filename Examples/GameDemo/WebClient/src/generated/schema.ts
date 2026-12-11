@@ -923,6 +923,16 @@ export const SCHEMA = {
             }
           }
         },
+        "leaveFailures": {
+          "default": 0,
+          "type": "integer",
+          "x-stateTree": {
+            "nodeKind": "leaf",
+            "sync": {
+              "policy": "broadcast"
+            }
+          }
+        },
         "leaves": {
           "default": 0,
           "type": "integer",
@@ -950,6 +960,7 @@ export const SCHEMA = {
         "lastResult",
         "joins",
         "leaves",
+        "leaveFailures",
         "lastTickAdvance",
         "tickCount"
       ],
@@ -1872,6 +1883,7 @@ export const SCHEMA = {
         "lastResult": 402733132,
         "lastTag": 752692850,
         "lastTickAdvance": 3031497782,
+        "leaveFailures": 264019194,
         "leaves": 2788384979,
         "tickCount": 1649279712
       },
@@ -1901,6 +1913,7 @@ export const SCHEMA = {
         "lastResult": 402733132,
         "lastTag": 752692850,
         "lastTickAdvance": 3031497782,
+        "leaveFailures": 264019194,
         "leaves": 2788384979,
         "tickCount": 1649279712
       },
@@ -2041,7 +2054,7 @@ export const SCHEMA = {
       }
     }
   },
-  "schemaHash": "064c8a5ef1865ab0",
+  "schemaHash": "b672565604baeecd",
   "version": "0.1.0",
   "x-stateTree": {
     "atomicEncoding": "positional"
