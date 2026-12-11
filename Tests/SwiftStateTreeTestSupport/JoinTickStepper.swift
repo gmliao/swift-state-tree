@@ -67,3 +67,20 @@ package func joinSteppingTicks<State: StateNodeProtocol, T: Sendable>(
     }
     return try await task.value
 }
+
+/// Runs `join`; on a tick land, where a join completes at the next tick (#954 5c), steps ticks
+/// at settled points until the keeper answered it.
+package func joinSteppingTicksOnTickLand<State: StateNodeProtocol, T: Sendable>(
+    _ keeper: LandKeeper<State>, maxTicks: Int = 8,
+    _ join: @escaping @Sendable () async throws -> T
+) async throws -> T {
+    keeper.testPort.joinWaitsForTick ? try await joinSteppingTicks(keeper, maxTicks: maxTicks, join) : try await join()
+}
+
+/// True at a land's first tick (tick 0) on the join flow, where a fixture's joins complete
+/// (#954 5c). A fixture tick body that only emits or fails for its test returns there, so the
+/// test's own first tick is the first that acts, as when a join was answered without a tick. A
+/// tick body that is the behavior under test keeps running and its test's expectations count the
+/// join's tick. False on the old drive path (`KEEPER_JOIN_PATH=drive`, until F2), whose tick 0 is
+/// the test's own.
+package func isJoinTick(_ ctx: LandContext) -> Bool { ctx.tickId == 0 && KeeperJoinPath.current == .flow }

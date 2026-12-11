@@ -270,7 +270,15 @@ struct RouterRooms: Sendable {
         // flush. Each step acks too (settle): a long join phase must not run past the ack timeout.
         for (roomIndex, room) in rooms.enumerated() {
             for (playerIndex, connection) in set.connections[roomIndex].enumerated() {
-                await transport.handleIncomingMessage(sessionID: connection.sessionID, data: joins[roomIndex][playerIndex])
+                // The router's join waits for the room's next tick (#954 5c), and the loops are off:
+                // the send returns once `stepTicks` stepped the tick its join waits for.
+                let (sessionID, join) = (connection.sessionID, joins[roomIndex][playerIndex])
+                do {
+                    try await room.keeper.stepTicks(until: { await transport.handleIncomingMessage(sessionID: sessionID, data: join) })
+                } catch {
+                    print("Error: --join-through-router: \(sessionID.rawValue)'s join wasn't answered: \(error)")
+                    exit(1)
+                }
                 var steps = 0
                 while !connection.joined {
                     guard steps < RouterJoin.maxJoinSteps else {

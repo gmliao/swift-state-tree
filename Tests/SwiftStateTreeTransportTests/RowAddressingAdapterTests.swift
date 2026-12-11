@@ -11,6 +11,7 @@
 import Foundation
 import Logging
 import Testing
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 import SwiftStateTreeMessagePack
@@ -56,6 +57,9 @@ struct RowAddressingState: StateNodeProtocol {
 private final class RowAddressingScript: @unchecked Sendable {
     private let lock = NSLock()
     private var steps: [(inout RowAddressingState) -> Void] = []
+    /// What each tick applied, in order, nil for a tick with no queued step (the tick a join
+    /// commits at on a tick land, #954 5c).
+    private var appliedSteps: [((inout RowAddressingState) -> Void)?] = []
 
     func queue(_ step: @escaping (inout RowAddressingState) -> Void) {
         lock.lock(); steps.append(step); lock.unlock()
@@ -64,8 +68,21 @@ private final class RowAddressingScript: @unchecked Sendable {
     func apply(_ state: inout RowAddressingState) {
         lock.lock()
         let step = steps.isEmpty ? nil : steps.removeFirst()
+        appliedSteps.append(step)
         lock.unlock()
         step?(&state)
+    }
+
+    /// How many ticks applied no step: a join's own ticks.
+    func emptyTicks() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return appliedSteps.filter { $0 == nil }.count
+    }
+
+    /// The steps the ticks applied so far, a no-op for a tick that applied none.
+    func ticked() -> [(inout RowAddressingState) -> Void] {
+        lock.lock(); defer { lock.unlock() }
+        return appliedSteps.map { $0 ?? { _ in } }
     }
 }
 
@@ -229,25 +246,27 @@ private struct RowAddressingRun {
         let session = SessionID("s-\(name)")
         let client = ClientID("c-\(name)")
         await adapter.onConnect(sessionID: session, clientID: client)
-        let result = try await adapter.performJoin(
+        let adapter = self.adapter
+        let result = try await joinSteppingTicksOnTickLand(keeper) { try await adapter.performJoin(
             playerSession: PlayerSession(playerID: name, deviceID: "dev", metadata: [:]),
             clientID: client,
             sessionID: session,
             authInfo: nil,
             joinResponse: rowAddressingJoinResponse
-        )
+        ) }
         _ = try #require(result)
         await settle()
         clients[name] = RowAddressingClient(session: session, hasher: hasher)
     }
 
     /// Saves the record (with the adapter's sync config, as `LandManager` writes it) and replays
-    /// it on a land whose ticks apply `steps`, the steps the live run ticked, in order.
-    func replay(steps: [(inout RowAddressingState) -> Void], initial: RowAddressingState) async throws -> ReevaluationEngine.RunResult {
+    /// it on a land whose ticks apply what the live run's ticks applied, in order: the steps, and
+    /// nothing at a join's own tick.
+    func replay(initial: RowAddressingState) async throws -> ReevaluationEngine.RunResult {
         await keeper.waitForRecorderSubmissionsForTesting()
         let recorder = try #require(await keeper.getReevaluationRecorder())
         let replayScript = RowAddressingScript()
-        for step in steps { replayScript.queue(step) }
+        for step in script.ticked() { replayScript.queue(step) }
         let definition = rowAddressingLand(replayScript)
         await recorder.setMetadata(ReevaluationRecordMetadata(
             landID: "row-addressing",
@@ -719,12 +738,14 @@ struct RowAddressingAdapterTests {
             await run.tick(steps[3])
             // Each arm sent what it says: row entries with the feature, none without.
             #expect(try await run.rowEntryOps().isEmpty == !on, "row entries sent: \(on)")
+            // Each join's own tick applied no step on the join flow; the drive path has none.
+            #expect(run.script.emptyTicks() == (KeeperJoinPath.current == .flow ? 2 : 0), "rows \(on)")
             await run.keeper.waitForRecorderSubmissionsForTesting()
             let recorder = try #require(await run.keeper.getReevaluationRecorder())
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             streams.append(try encoder.encode(await recorder.getAllFrames()))
-            let result = try await run.replay(steps: steps, initial: initial)
+            let result = try await run.replay(initial: initial)
             #expect(result.syncOutput.verdict == .passed, "rows \(on): \(result.syncOutput.summary)")
             summaries.append(result.syncOutput.summary)
         }

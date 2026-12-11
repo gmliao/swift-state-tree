@@ -7,6 +7,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 // MARK: - Fixture
 
@@ -178,7 +179,7 @@ struct LiveRoutingPinTests {
         let probe = RoutingPinProbe()
         await keeper.setInTurnProbeForTesting(probe.append)
 
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         _ = try await keeper.handleActionEnvelope(envelope("a"), playerID: p1, clientID: c1, sessionID: s1)
         try await keeper.handleClientEvent(AnyClientEvent(RoutingPinClientEvent(tag: "e")), playerID: p1, clientID: c1, sessionID: s1)
         guard case .accepted = await keeper.submitServerInput(RoutingPinInput(tag: "i")) else {
@@ -199,7 +200,7 @@ struct LiveRoutingPinTests {
     @Test("Tickless, no port: the forced shutdown is applied by an input turn")
     func ticklessForcedShutdownIsATurn() async throws {
         let keeper = await makePortlessKeeper(tick: false)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let probe = RoutingPinProbe()
         await keeper.setInTurnProbeForTesting(probe.append)
         await keeper.forceShutdown()
@@ -210,13 +211,14 @@ struct LiveRoutingPinTests {
     @Test("Tick land, no port: a stepped tick is a tick turn whose events and sync request are taken and recorded")
     func tickIsATurn() async throws {
         let keeper = await makePortlessKeeper(tick: true)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let probe = RoutingPinProbe()
         await keeper.setInTurnProbeForTesting(probe.append)
         await keeper.stepTickOnce()
         #expect(probe.all.first == "turn-begin", "a tick turn")
         #expect(probe.all.contains("turn-end"))
-        #expect(await keeper.currentState().ticks == 1)
+        // The join's tick (#954 5c), then this one.
+        #expect(await keeper.currentState().ticks == 2)
         #expect(await keeper.emittedEventTicksForTesting() == [])
         let syncRequestTicks = await keeper.syncRequestTicksForTesting()
         #expect(syncRequestTicks == [], "every turn took its request, OnInitialize's too")
@@ -231,14 +233,15 @@ struct LiveRoutingPinTests {
     @Test("No port: a failure noted outside a turn ends the land at the next turn's apply step (#704)", arguments: [false, true])
     func notedFailureEndsPortlessTurn(tick: Bool) async throws {
         let keeper = await makePortlessKeeper(tick: tick)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         if tick { await keeper.stepTickOnce() }
         let noted = LandFailure(kind: .eventEncode, detail: "noted outside a turn", position: LandFailurePosition(stage: .eventFlush))
         keeper.notePendingFailure(noted)
         // A turn with no port skips its output step; its apply step still reads the mailbox.
         if tick {
             await keeper.stepTickOnce()
-            #expect(await keeper.currentState().ticks == 1, "the tick handler of the failed turn never ran")
+            // The join's tick and the stepped one (#954 5c); the failed turn's handler never ran.
+            #expect(await keeper.currentState().ticks == 2, "the tick handler of the failed turn never ran")
         } else {
             _ = try? await keeper.handleActionEnvelope(envelope("a"), playerID: p1, clientID: c1, sessionID: s1)
         }
@@ -270,7 +273,7 @@ struct PreAttachOutputPinTests {
         let keeper = await makePortlessKeeper(tick: false)
         #expect(await keeper.emittedEventTicksForTesting() == [], "the initialize turn took its event")
 
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
 
         let port = RoutingPinPort()
         await keeper.setTransport(port)

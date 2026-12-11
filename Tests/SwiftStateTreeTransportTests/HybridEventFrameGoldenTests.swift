@@ -38,11 +38,15 @@ struct HybridGoldenEvent: ServerEventPayload {
 }
 
 /// Each tick emits to everyone, to nobody (never queued) and to one player, and requests a sync.
-func makeHybridGoldenLand() -> LandDefinition<HybridGoldenState> {
+/// `skipsJoinTick`: the tick body returns at the land's join tick (`isJoinTick`), where a
+/// fixture's joins complete on the join flow (#954 5c), so the fixture's own ticks are the ones that act. The checked-in record
+/// was made before the flip, with no such tick, so its replay uses the land as it was.
+func makeHybridGoldenLand(skipsJoinTick: Bool = false) -> LandDefinition<HybridGoldenState> {
     Land("hybrid-event-frames", using: HybridGoldenState.self) {
         ServerEvents { Register(HybridGoldenEvent.self) }
         Lifetime {
             Tick(every: .seconds(3600)) { state, ctx in
+                if skipsJoinTick, isJoinTick(ctx) { return }
                 state.ticks += 1
                 ctx.emitEvent(HybridGoldenEvent(message: "all", n: state.ticks), to: .all)
                 ctx.emitEvent(HybridGoldenEvent(message: "nobody", n: state.ticks), to: .players([]))
@@ -102,7 +106,7 @@ struct HybridEventFrameGoldenTests {
     /// With `saveRecordTo`, the land's record is saved there as well.
     static func record(_ cell: HybridGoldenCell, saveRecordTo recordPath: String? = nil) async throws -> AnyCodable {
         let keeper = LandKeeper<HybridGoldenState>(
-            definition: makeHybridGoldenLand(),
+            definition: makeHybridGoldenLand(skipsJoinTick: true),
             initialState: HybridGoldenState(),
             enableLiveStateHashRecording: true,
             autoStartLoops: false
@@ -126,16 +130,30 @@ struct HybridEventFrameGoldenTests {
         await keeper.awaitInitialization()
         await keeper.setTransport(adapter)
         // `simulateRouterJoin`'s steps, waiting for the writer by its event instead of polling.
+        // Both joins complete at the land's first tick (#954 5c), whose body returns at once: p1
+        // arrives first, then p2, and one tick commits both.
+        let stepper = await JoinTickStepper(keeper)
+        var joins: [Task<JoinDecision, any Error>] = []
         for n in 1 ... 2 {
             let (session, client) = (SessionID("s\(n)"), ClientID("c\(n)"))
             await adapter.onConnect(sessionID: session, clientID: client)
-            let decision = try await keeper.join(
-                session: PlayerSession(playerID: "p\(n)", deviceID: "dev-mock-p\(n)", metadata: [:]),
-                clientID: client, sessionID: session, services: LandServices()
-            )
+            joins.append(Task {
+                try await keeper.join(
+                    session: PlayerSession(playerID: "p\(n)", deviceID: "dev-mock-p\(n)", metadata: [:]),
+                    clientID: client, sessionID: session, services: LandServices()
+                )
+            })
+            guard await keeper.testPort.settle(joinsBegun: n, within: testHangBound) == .settled else {
+                Issue.record("p\(n)'s join never arrived")
+                return AnyCodable("join never arrived")
+            }
+        }
+        try await stepper.step(untilAnswered: 2, begun: 2)
+        for n in 1 ... 2 {
+            let (session, client) = (SessionID("s\(n)"), ClientID("c\(n)"))
             // The join joins as the player it requested (#1309).
             let player = PlayerID("p\(n)")
-            guard decision == .allow else {
+            guard try await joins[n - 1].value == .allow else {
                 Issue.record("join denied")
                 return AnyCodable("join denied")
             }

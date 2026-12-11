@@ -349,6 +349,10 @@ private struct InTurnSyncFixture {
     let adapter: TransportAdapter
     let transport: InTurnSyncTransport
     let ids: InTurnPathIds
+    /// The ticks the land counted by the end of `make`: 0 on the drive path; on the join flow
+    /// the join commits at a tick (#954 5c), whose handler counts 1 and emits `tick-event-1`.
+    /// The tests name their ticks from here (`tickNumber(1)` is the first tick a test steps).
+    let baseTicks: Int
     let session = SessionID("its-session")
     let client = ClientID("its-client")
     let player = PlayerID("its-player")
@@ -375,20 +379,22 @@ private struct InTurnSyncFixture {
         )
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
-        let fixture = InTurnSyncFixture(
-            encoding: encoding, keeper: keeper, adapter: adapter, transport: transport,
-            ids: pathIndex ? .indices(PathHasher(pathHashes: pathHashes)) : .hashes
-        )
-        await adapter.onConnect(sessionID: fixture.session, clientID: fixture.client)
+        let session = SessionID("its-session"), client = ClientID("its-client")
+        await adapter.onConnect(sessionID: session, clientID: client)
         try await simulateRouterJoin(
             adapter: adapter,
             keeper: keeper,
-            sessionID: fixture.session,
-            clientID: fixture.client,
-            playerID: fixture.player
+            sessionID: session,
+            clientID: client,
+            playerID: PlayerID("its-player")
         )
         await adapter.waitForOutboundIdleForTesting()
-        return fixture
+        let baseTicks = await keeper.currentState().ticks
+        return InTurnSyncFixture(
+            encoding: encoding, keeper: keeper, adapter: adapter, transport: transport,
+            ids: pathIndex ? .indices(PathHasher(pathHashes: pathHashes)) : .hashes,
+            baseTicks: baseTicks
+        )
     }
 
     func act(_ amount: Int) async throws {
@@ -402,6 +408,9 @@ private struct InTurnSyncFixture {
             sessionID: session
         )
     }
+
+    /// The `n`th tick the test steps, as the land counts it.
+    func tickNumber(_ n: Int) -> Int { baseTicks + n }
 
     func frameCount() async -> Int {
         await transport.messages(for: session).count
@@ -478,8 +487,8 @@ struct TransportAdapterInTurnSyncTests {
         let items = await f.tick().flatMap { $0 }
 
         let input = try #require(items.firstIndex(of: .event("input-event-5")), "items: \(items)")
-        let tick = try #require(items.firstIndex(of: .event("tick-event-1")), "items: \(items)")
-        let ticks = try #require(items.firstIndex(of: .state("ticks", 1)), "items: \(items)")
+        let tick = try #require(items.firstIndex(of: .event("tick-event-\(f.tickNumber(1))")), "items: \(items)")
+        let ticks = try #require(items.firstIndex(of: .state("ticks", f.tickNumber(1))), "items: \(items)")
         let total = try #require(items.firstIndex(of: .state("total", 5)), "items: \(items)")
         #expect(input < tick, "the input's event first: \(items)")
         #expect(tick < ticks && tick < total, "events before the turn's state: \(items)")
@@ -492,12 +501,12 @@ struct TransportAdapterInTurnSyncTests {
         try await f.act(5)
         let frames = await f.tick()
 
-        let merged = frames.filter { $0.contains(.state("ticks", 1)) }
+        let merged = frames.filter { $0.contains(.state("ticks", f.tickNumber(1))) }
         #expect(merged.count == 1, "one frame with the state: \(frames)")
         let frame = try #require(merged.first)
         #expect(frame.contains(.state("total", 5)), "frame: \(frame)")
         #expect(frame.contains(.event("input-event-5")), "frame: \(frame)")
-        #expect(frame.contains(.event("tick-event-1")), "frame: \(frame)")
+        #expect(frame.contains(.event("tick-event-\(f.tickNumber(1))")), "frame: \(frame)")
         let counts = await f.adapter.pendingEventCounts()
         #expect(counts.targeted == 0 && counts.broadcast == 0, "consumed by the turn's commit")
     }
@@ -513,14 +522,14 @@ struct TransportAdapterInTurnSyncTests {
         let items = await f.tick().flatMap { $0 }
 
         let input = try #require(items.firstIndex(of: .event("input-event-5")), "items: \(items)")
-        let tick = try #require(items.firstIndex(of: .event("tick-event-1")), "items: \(items)")
-        let ticks = try #require(items.firstIndex(of: .state("ticks", 1)), "items: \(items)")
+        let tick = try #require(items.firstIndex(of: .event("tick-event-\(f.tickNumber(1))")), "items: \(items)")
+        let ticks = try #require(items.firstIndex(of: .state("ticks", f.tickNumber(1))), "items: \(items)")
         let total = try #require(items.firstIndex(of: .state("total", 5)), "items: \(items)")
         if encoding == .messagepack {
             // Opcode 107: the state and the broadcast events in one frame.
             let merged = await f.transport.messages(for: f.session).dropFirst(before)
                 .map { decodeItems($0, encoding: encoding, ids: f.ids) }
-                .filter { $0.contains(.state("ticks", 1)) }
+                .filter { $0.contains(.state("ticks", f.tickNumber(1))) }
             #expect(merged.count == 1, "one frame with the state: \(merged)")
             #expect(merged.first?.contains(.event("input-event-5")) == true)
             #expect(merged.first?.contains(.state("total", 5)) == true)
@@ -548,12 +557,13 @@ struct TransportAdapterInTurnSyncTests {
         let pressured = InTurnSwitch()
         pressured.set(true)
         await f.adapter.setWriterBackPressureOverrideForTesting { pressured.isOn }
+        let pendingBefore = await f.adapter.pendingEventCounts().broadcast
 
         let deferred = await f.tick()
-        #expect(deferred.allSatisfy { !$0.contains(.state("ticks", 1)) }, "no state frame: \(deferred)")
+        #expect(deferred.allSatisfy { !$0.contains(.state("ticks", f.tickNumber(1))) }, "no state frame: \(deferred)")
         #expect(await f.keeper.inTurnDeferredTurns == 1)
         #expect(await f.keeper.currentState().isDirty(), "dirty flags kept")
-        #expect(await f.adapter.pendingEventCounts().broadcast == 1, "the 107 event stays queued")
+        #expect(await f.adapter.pendingEventCounts().broadcast == pendingBefore + 1, "the 107 event stays queued")
 
         // No periodic sync here: one sync-only turn runs once the writer drains.
         let before = await f.frameCount()
@@ -562,14 +572,14 @@ struct TransportAdapterInTurnSyncTests {
         #expect(await f.adapter.waitForSyncQuiescenceForTesting(timeout: testHangBound), "the drain retry did not finish")
         let retried = await f.transport.messages(for: f.session).dropFirst(before)
             .flatMap { decodeItems($0, encoding: f.encoding) }
-        #expect(retried.contains(.state("ticks", 1)), "the retry sent the deferred state: \(retried)")
-        #expect(retried.filter { $0 == .event("tick-event-1") }.count == 1, "the deferred event exactly once: \(retried)")
+        #expect(retried.contains(.state("ticks", f.tickNumber(1))), "the retry sent the deferred state: \(retried)")
+        #expect(retried.filter { $0 == .event("tick-event-\(f.tickNumber(1))") }.count == 1, "the deferred event exactly once: \(retried)")
         #expect(await f.keeper.inTurnDeferredTurns == 1)
 
         let items = await f.tick().flatMap { $0 }
-        #expect(items.contains(.state("ticks", 2)), "items: \(items)")
-        #expect(!items.contains(.event("tick-event-1")), "not sent again: \(items)")
-        #expect(items.contains(.event("tick-event-2")))
+        #expect(items.contains(.state("ticks", f.tickNumber(2))), "items: \(items)")
+        #expect(!items.contains(.event("tick-event-\(f.tickNumber(1))")), "not sent again: \(items)")
+        #expect(items.contains(.event("tick-event-\(f.tickNumber(2))")))
     }
 
     // MARK: - Coincident-sync rule and cadence (A.2)
@@ -585,19 +595,21 @@ struct TransportAdapterInTurnSyncTests {
         try #require(await f.keeper.appliedSyncPhaseOffset != nil, "the keeper's sync loop did not start")
         await f.adapter.waitForOutboundIdleForTesting()
         let base = await f.transport.messages(for: f.session).count
+        // On the join flow the fixture's join committed at a tick (#954 5c): count from it.
+        let baseTicks = await f.keeper.currentState().ticks
 
         // The sync step reads the `now` it is given, so the fold rules see the distances set here,
         // whatever the runner's wall time does in between (#335).
         let now = ContinuousClock.now
 
         // Next tick far away: a sync-only turn now, no fold.
-        await f.keeper.stepTickOnce()  // ticks = 1, no sync requested
+        await f.keeper.stepTickOnce()  // ticks = baseTicks + 1, no sync requested
         await f.keeper.liveTurns!.driveSyncDueForTesting(now: now, tickDeadline: now + .seconds(10))
         #expect(await f.keeper.foldedSyncs == 0)
         await f.adapter.waitForOutboundIdleForTesting()
         let afterSyncOnly = await f.transport.messages(for: f.session).dropFirst(base)
             .flatMap { decodeItems($0, encoding: .json) }
-        #expect(afterSyncOnly.contains(.state("ticks", 1)), "the sync-only turn sent the state: \(afterSyncOnly)")
+        #expect(afterSyncOnly.contains(.state("ticks", baseTicks + 1)), "the sync-only turn sent the state: \(afterSyncOnly)")
 
         // Next tick within the window: the sync folds into that tick turn instead of running first.
         let mid = await f.transport.messages(for: f.session).count
@@ -606,13 +618,13 @@ struct TransportAdapterInTurnSyncTests {
         #expect(await f.keeper.overdueFoldedSyncs == 0)
         await f.adapter.waitForOutboundIdleForTesting()
         #expect(await f.transport.messages(for: f.session).count == mid, "no sync-only turn ran ahead of the tick")
-        await f.keeper.stepTickOnce()  // the folded sync runs in this tick turn: ticks = 2
+        await f.keeper.stepTickOnce()  // the folded sync runs in this tick turn: ticks = baseTicks + 2
         await f.adapter.waitForOutboundIdleForTesting()
         let folded = await f.transport.messages(for: f.session).dropFirst(mid)
             .flatMap { decodeItems($0, encoding: .json) }
-        #expect(folded.contains(.state("ticks", 2)), "the tick turn carried the folded sync: \(folded)")
+        #expect(folded.contains(.state("ticks", baseTicks + 2)), "the tick turn carried the folded sync: \(folded)")
         #expect(await f.keeper.syncRequestTicksForTesting().isEmpty, "the handler's request was taken too")
-        #expect(!folded.contains(.state("ticks", 1)), "no frame with the pre-tick state: \(folded)")
+        #expect(!folded.contains(.state("ticks", baseTicks + 1)), "no frame with the pre-tick state: \(folded)")
         await f.keeper.forceShutdown()
     }
 

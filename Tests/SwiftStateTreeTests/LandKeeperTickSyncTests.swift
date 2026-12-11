@@ -7,6 +7,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 // MARK: - Test State with Broadcast and Per-Player Fields
 
@@ -93,15 +94,16 @@ func testTickUpdatesBroadcastFields() async throws {
     )
 
     // Join players
-    try await keeper.join(playerID: alice, clientID: ClientID("alice-client"), sessionID: SessionID("alice-session"))
-    try await keeper.join(playerID: bob, clientID: ClientID("bob-client"), sessionID: SessionID("bob-session"))
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: alice, clientID: ClientID("alice-client"), sessionID: SessionID("alice-session")) }
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: bob, clientID: ClientID("bob-client"), sessionID: SessionID("bob-session")) }
 
     for _ in 0..<3 { await keeper.stepTickOnce() }
 
     // Verify state was updated
     let finalState = await keeper.currentState()
-    #expect(finalState.ticks == 3, "Ticks should have incremented")
-    #expect(finalState.gameTime == 3, "Game time should have incremented")
+    // The two joins' ticks (#954 5c), then the three stepped here.
+    #expect(finalState.ticks == 5, "Ticks should have incremented")
+    #expect(finalState.gameTime == 5, "Game time should have incremented")
     
     // Now manually test sync to verify broadcast fields are the same
     // First, populate cache for both players

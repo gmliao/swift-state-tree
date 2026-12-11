@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTreeReevaluationMonitor
 
 @Suite("ReevaluationReplayCompatibilityTests", .timeLimit(.minutes(1)))
@@ -421,7 +422,8 @@ struct ReevaluationReplayCompatibilityTests {
         let playerID = PlayerID("monitor-player")
         let clientID = ClientID("monitor-client")
         let sessionID = SessionID("monitor-session")
-        try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
+        // A tick land's join completes at its next tick (#954 5c).
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID) }
 
         // The run starts when the monitor land is created, from its ticket (#366); started
         // here directly, as the land's services factory does.
@@ -803,7 +805,8 @@ private func createRecordingFile(
     let playerID = PlayerID("contract-player")
     let clientID = ClientID("contract-client")
     let sessionID = SessionID("contract-session")
-    try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
+    // A tick land's join completes at its next tick (#954 5c).
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID) }
 
     for amount in actions {
         let action = ReevaluationAddAction(amount: amount)

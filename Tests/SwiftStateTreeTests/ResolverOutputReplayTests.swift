@@ -11,6 +11,7 @@ import Foundation
 import Logging
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 // MARK: - Fixtures
 
@@ -169,7 +170,7 @@ private func recordAction(form: ResolverReplayForm) async throws -> (path: Strin
         rngSeed: await keeper.getRngSeed()
     ))
     let player = PlayerID("p"), client = ClientID("c"), session = SessionID("s")
-    try await keeper.join(playerID: player, clientID: client, sessionID: session)
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
     _ = try await keeper.handleActionEnvelope(
         ActionEnvelope(typeIdentifier: String(describing: ResolverReplayAction.self),
                        payload: AnyCodable(ResolverReplayAction(tag: "a"))),
@@ -197,7 +198,7 @@ private func replayState(path: String, logs: ResolverReplayLogRecords? = nil) as
         source: source,
         logger: logs.map { records in Logger(label: "resolver-replay") { _ in ResolverReplayLogHandler(records: records) } }
     )
-    await keeper.stepTickOnce()
+    try await stepRecordedTicks(keeper, source)
     return await keeper.currentState()
 }
 

@@ -49,7 +49,7 @@ struct HeroDefenseFreezeResumeTests {
         )
         let ids = (0..<players).map { (PlayerID("p\($0)"), ClientID("c\($0)"), SessionID(fixed: "s\($0)")) }
         for (player, client, session) in ids {
-            try await keeper.join(playerID: player, clientID: client, sessionID: session)
+            try await keeper.stepTicks(until: { try await keeper.join(playerID: player, clientID: client, sessionID: session) })
         }
         var steps: [Step] = []
         var totals = (spawned: 0, killed: 0, reachedBase: 0)
@@ -118,7 +118,8 @@ struct HeroDefenseFreezeResumeTests {
     func freezeIsAPause() async throws {
         let plain = try await Self.run(.plain)
         let frozen = try await Self.run(.freeze)
-        #expect(plain.count == Self.ticks && plain.last?.tick == Int64(Self.ticks - 1))
+        // Each player's join took a tick of its own before the run's (#954 5c).
+        #expect(plain.count == Self.ticks && plain.last?.tick == Int64(Self.ticks - 1 + Self.players))
         let difference = Self.firstDifference(plain, frozen)
         #expect(difference == nil, "\(difference ?? "")")
         // The run is long enough to have the flows the confirmation run had at the freeze.

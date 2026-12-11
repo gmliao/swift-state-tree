@@ -313,26 +313,102 @@ struct KeeperTestHarnessTests {
         try await land.finish()
     }
 
-    @Test("a join's CanJoin run parks on the CanJoin hold, and its OnJoin run on the OnJoin hold", arguments: [false, true])
-    func canJoinAndOnJoinHolds(tick: Bool) async throws {
+    /// On the join flow (#954 5c) CanJoin's and OnJoin's resolvers run once, merged, and a
+    /// harness holds that run as CanJoin's (the group's deadline kind, F-d): OnJoin's resolver
+    /// is inside the held run, and the insert follows it.
+    @Test("a join's merged resolver run parks on the CanJoin hold; released, CanJoin's and OnJoin's resolvers run and the join is inserted", arguments: [false, true])
+    func canJoinHoldParksTheMergedRun(tick: Bool) async throws {
         let (land, store, _) = try await rig(tick: tick)
         land.hold(.canJoin)
         let first = land.begin(join: "p2", client: "c", verified: true)
         #expect(await land.settle() == .settled)
         #expect(await land.port.standing().heldRuns == 1)
-        #expect(await land.keeper.playerCount() == 1, "p2 was inserted before CanJoin's resolvers ran")
+        #expect(await land.keeper.playerCount() == 1, "p2 was inserted before its resolvers ran")
         #expect(!first.isEnded)
-        land.hold(.onJoin)
+        #expect(store.reads == ["p1:a=none"], "OnJoin's resolver ran outside the held run")
         await land.release(.canJoin)
-        // CanJoin is through; the join's OnJoin run parks next, before it reads the store.
-        #expect(await land.settle() == .settled)
-        #expect(await land.port.standing().heldRuns == 1)
-        #expect(store.reads == ["p1:a=none"])
-        await land.release(.onJoin)
         _ = try await land.reply(of: first, within: .ticks(4))
         try await land.advance(until: "p2's load", within: .ticks(2)) { $0.loaded.count == 2 }
+        #expect(await land.keeper.playerCount() == 2)
         #expect(await land.port.standing().heldRuns == 0)
         try await land.finish()
+    }
+
+    /// A newer login for the same player supersedes the older join at its intake while the
+    /// older's merged run was launched but hasn't taken its parked inputs (#954 5c, F1). The
+    /// harness hold widens the window; in production it is the run's task start. The older's
+    /// run finds its instance ended and runs no resolver; the newer join commits.
+    @Test("a login superseded before its launched run takes its inputs ends without its resolvers; the newer login commits", .enabled(if: KeeperJoinPath.current == .flow, "the join flow's intake supersede; the drive path's order differs until F2"), arguments: [false, true])
+    func supersededBeforeTheRunTakesItsInputs(tick: Bool) async throws {
+        let (land, store, _) = try await rig(tick: tick)
+        let finishedBefore = await land.port.standing().joinsFinished
+        land.hold(.canJoin)
+        let older = land.begin(join: "p2", client: "c", verified: true)
+        #expect(await land.settle() == .settled)
+        #expect(await land.port.standing().heldRuns == 1)
+        let newer = land.begin(join: "p2", client: "d", verified: true)
+        #expect(await land.settle() == .settled)
+        await land.release(.canJoin)
+        await #expect(throws: (any Error).self, "the older login was superseded") {
+            _ = try await land.reply(of: older, within: .ticks(4))
+        }
+        _ = try await land.reply(of: newer, within: .ticks(4))
+        try await land.advance(until: "p2's load", within: .ticks(2)) { $0.loaded.count == 2 }
+        #expect(await land.keeper.playerCount() == 2)
+        #expect(store.reads.filter { $0.hasPrefix("p2:") }.count == 1, "the superseded login's resolvers ran: \(store.reads)")
+        // Both logins finished once each, and the row kept for the older run's take went with it.
+        let standing = await land.port.standing()
+        #expect(standing.joinsFinished - finishedBefore == 2, "\(standing)")
+        #expect(land.keeper.liveTurns?.keeperBehavior.flowReads?.joinRowCount == 0, "a kept row outlived its run's take")
+        try await land.finish()
+    }
+
+    /// #954 5c (Review on MF2(c)): on the join flow a cancel during the takeover gate's wait
+    /// answers the join at once, while the kick's leave goes on. A new login for the same player
+    /// then must wait for that leave: its intake sees the leave in flight, and its OnJoin runs
+    /// after the old OnLeave, reading what that OnLeave saved. The save is held on the store's
+    /// gate (a real await in the resolver), never by timing.
+    @Test("a cancelled takeover's leave goes on; a new login waits for it and its OnJoin follows the old OnLeave", .enabled(if: KeeperJoinPath.current == .flow, "the join flow answers the cancel before the kick's leave ends"), arguments: [false, true])
+    func rejoinAfterACancelledTakeoverFollowsTheOldLeave(tick: Bool) async throws {
+        let (land, store, _) = try await rig(tick: tick)
+        let save = TestGate()
+        store.gate = save
+        defer { save.open() }
+        let keeper = land.keeper
+        let arrived = await land.port.standing().joinsArrived
+        let finishedBefore = await land.port.standing().joinsFinished
+        // The takeover: "b" kicks "a", whose OnLeave save waits on the store's gate.
+        let takeover = Task {
+            try await keeper.join(session: PlayerSession(playerID: "p1", isVerified: true), clientID: ClientID("b"), sessionID: SessionID("b"), services: LandServices())
+        }
+        #expect(await save.waitForArrivals(1), "the kick's save never started")
+        // The parked save is a run the settle may treat as at rest.
+        await land.port.noteHeldRuns(1)
+        takeover.cancel()
+        let cancelled = await raceDeadline(testHangBound) { try await takeover.value }
+        guard case .finished(.failure) = cancelled else {
+            Issue.record("the cancelled takeover wasn't answered with an error while the kick's save waited: \(cancelled)")
+            return
+        }
+        // At once, a new login for the same player, while the old OnLeave's save still waits.
+        // Through the keeper, as the takeover: the harness answers only the joins it began.
+        let stepper = await JoinTickStepper(keeper)
+        let rejoin = Task {
+            try await keeper.join(session: PlayerSession(playerID: "p1", isVerified: true), clientID: ClientID("c"), sessionID: SessionID("c"), services: LandServices())
+        }
+        #expect(await land.port.settle(joinsBegun: arrived + 2, within: testHangBound) == .settled)
+        #expect(await land.port.standing().joinsFinished == 1 + finishedBefore, "the new login didn't wait for the old leave")
+        #expect(!store.reads.contains { $0.hasPrefix("p1:c=") }, "the new login's OnJoin resolver ran before the old OnLeave: \(store.reads)")
+        #expect(!keeper.isDraining, "the room was destroyed with a leave in flight")
+
+        await land.port.noteHeldRuns(-1)
+        save.open()
+        // The old OnLeave applies (on a tick land at a tick), then the new login commits.
+        try await stepper.step(untilAnswered: 1)
+        _ = try await rejoin.value
+        #expect(await land.port.settle(joinsBegun: arrived + 2, within: testHangBound) == .settled)
+        #expect(await keeper.currentState().loaded == ["p1:a=none", "p1:c=saved-by-a"], "OnJoin(new) after OnLeave(old)")
+        #expect(!keeper.isDraining)
     }
 
     @Test("a dropped harness lets its parked runs go")
@@ -515,10 +591,17 @@ struct KeeperTestHarnessTests {
         }
     }
 
+    /// On the join flow (#954 5c) a join on a tick land commits at the next tick, so the direct
+    /// join stays in flight; the settle names it once it arrived.
     @Test("a join made on the keeper directly is refused by name at the next settle")
     func foreignJoinIsRefused() async throws {
         let (land, _, _) = try await rig(tick: true)
-        try await land.keeper.join(playerID: PlayerID("p9"), clientID: ClientID("z"), sessionID: SessionID("z"))
+        let keeper = land.keeper
+        let foreign = Task { try await keeper.join(playerID: PlayerID("p9"), clientID: ClientID("z"), sessionID: SessionID("z")) }
+        defer { foreign.cancel() }
+        // The port's settle counts the direct join's arrival; the harness's settle then sees one
+        // more arrival than it began.
+        try #require(await keeper.testPort.settle(joinsBegun: 1, within: testHangBound) == .settled, "the direct join never arrived")
         guard case let .unsupported(why) = await land.settle() else {
             Issue.record("a join the harness didn't begin went unnoticed")
             return
@@ -574,8 +657,11 @@ struct KeeperTestHarnessTests {
     }
 
     /// The land is shut down while a begun join's old-session save is parked on a hold. The
-    /// reply never steps a tick for it: it fails by name.
-    @Test("a reply awaited while the land ends with the call's run parked fails by name, with no tick stepped")
+    /// reply never steps a tick for it. On the join flow (#954 5c, F-b) the land's end answers
+    /// the join `landShuttingDown` while the run is still parked, so the reply returns that
+    /// answer instead of waiting on the call's end. On the drive path (until F2) the reply fails
+    /// by name: the land ended with the run parked on the hold.
+    @Test("a reply awaited while the land ends with the call's run parked gets the land's answer on the join flow, fails by name on drive, with no tick stepped")
     func replyWhenTheLandEndsUnderAHold() async throws {
         let (land, _, _) = try await rig(tick: true)
         land.hold(.onLeave)
@@ -600,8 +686,10 @@ struct KeeperTestHarnessTests {
         switch await reply.value {
         case .success:
             Issue.record("the join was answered on a land shut down under its hold")
-        case .failure(let failure as HarnessFailure):
+        case .failure(let failure as HarnessFailure) where KeeperJoinPath.current == .drive:
             #expect(failure.description.contains("the land ended with 1 run(s) on onLeave parked on a hold"), "\(failure.description)")
+        case .failure(let refusal as JoinError) where KeeperJoinPath.current == .flow:
+            guard case .landShuttingDown = refusal else { Issue.record("the reply threw \(refusal)"); break }
         case .failure(let other):
             Issue.record("the reply threw \(other)")
         }

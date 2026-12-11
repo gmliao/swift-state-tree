@@ -39,7 +39,7 @@ struct HeroDefenseStatsTests {
                 autoStartLoops: false,
                 landID: "hero-defense:stats"
             )
-            try await keeper.join(playerID: PlayerID("alice"), clientID: ClientID("c1"), sessionID: SessionID(fixed: "s1"))
+            try await keeper.stepTicks(until: { try await keeper.join(playerID: PlayerID("alice"), clientID: ClientID("c1"), sessionID: SessionID(fixed: "s1")) })
             // Long enough for spawns to be killed and to reach the base (every 30 ticks at first).
             for _ in 0..<400 { await keeper.stepTickOnce() }
             let state = await keeper.currentState()
@@ -50,7 +50,8 @@ struct HeroDefenseStatsTests {
         let window = stats.takeWindow()
         let sample = try #require(window["hero-defense:stats"])
         #expect(window.count == 1)
-        #expect(sample.tick == 399 && sample.monsters == noted.monsters.count && sample.baseHealth == noted.base.health
+        // Tick 0 is the join's own (#954 5c), then 400 more.
+        #expect(sample.tick == 400 && sample.monsters == noted.monsters.count && sample.baseHealth == noted.base.health
             && sample.players == noted.players.count && sample.spawned == noted.nextMonsterID - 1)
         // Every monster is live, killed or at the base; base health falls by one per arrival.
         #expect(sample.monsters == sample.spawned - sample.killed - sample.reachedBase)

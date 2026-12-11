@@ -105,7 +105,8 @@ private struct TimeoutHarness {
 
     var adapter: TransportAdapter { container.transportAdapter }
 
-    static func make(budget: Duration) async throws -> TimeoutHarness {
+    /// `tick`: a one-hour tick the test steps by hand (`container.keeper.stepTickOnce()`).
+    static func make(budget: Duration, tick: Bool = false) async throws -> TimeoutHarness {
         let definition = Land("join-timeout", using: JoinTimeoutState.self) {
             Rules {
                 OnJoin { state, ctx in
@@ -114,6 +115,9 @@ private struct TimeoutHarness {
                 OnLeave { state, ctx in
                     state.players.removeAll { $0 == ctx.playerID.rawValue }
                 }
+            }
+            if tick {
+                Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
             }
         }
         let transport = WebSocketTransport()
@@ -647,6 +651,43 @@ struct LandRouterJoinTimeoutTests {
         await h.expectTimedOut(connection, .flip)
         #expect(await adapter.inTurnJoinFailures[.timeout] == 1)
         await adapter.setJoinFlipHeldForTesting(false)
+    }
+
+    /// #954 5c: on the join flow a tick land's join commits at the land's next tick, and the
+    /// budget is the one bound on that wait. Its expiry cancels the keeper's join, which sees
+    /// the cancel at its input turn: the client gets JOIN_DENIED at that tick, not before, and
+    /// no player is inserted.
+    @Test(
+        "Tick land: a budget that runs out while the join waits for its tick answers JOIN_DENIED at that tick, not before",
+        .enabled(if: KeeperJoinPath.current == .flow, "the join flow's commit at a tick; the drive path inserts at once")
+    )
+    func budgetExpiryWhileWaitingForTheTick() async throws {
+        let h = try await TimeoutHarness.make(budget: short, tick: true)
+        let keeper = h.container.keeper
+        let timer = TestGate()
+        defer { timer.open() }
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>().on(.joinBudgetExpired, arrival: 1) { await timer.arrive() }.hook)
+        let session = SessionID("s-tick")
+        let connection = await h.connect(session)
+        let arrived = await keeper.testPort.standing().joinsArrived
+
+        let join = try h.startJoin(session, player: "p1")
+        // The join reached the keeper and waits for its tick; the budget ran out meanwhile.
+        #expect(await keeper.testPort.settle(joinsBegun: arrived + 1, within: testHangBound) == .settled)
+        #expect(await timer.waitForArrivals(1))
+        timer.open()
+        // wall-clock: the budget check's count has no event; the check runs in the timer's Task once the hold opens
+        #expect(await pollUntil { await h.router.joinBudgetChecksForTesting == 1 })
+        #expect(await keeper.testPort.settle(joinsBegun: arrived + 1, within: testHangBound) == .settled)
+        #expect(await keeper.testPort.standing().joinsFinished == 0, "the cancel was answered before the tick")
+        #expect(await connection.frames.isEmpty, "the client was answered before the tick")
+        #expect(!(await connection.closed))
+
+        // The tick's input turn sees the cancel: the join is void, and the client is answered.
+        await keeper.stepTickOnce()
+        await join.value
+        await h.expectTimedOut(connection, .admission)
+        #expect(await h.players.isEmpty, "the cancelled join inserted its player")
     }
 
     @Test("JOIN_TIMEOUT_MS and the deprecated JOIN_FLIP_TIMEOUT_MS")

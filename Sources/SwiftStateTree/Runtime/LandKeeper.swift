@@ -1500,6 +1500,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// `playerID` (CanJoin allows or denies, #1309); a caller that needs the decision uses
     /// `join(session:clientID:sessionID:services:)`.
     ///
+    /// On a tick land the join commits at the land's next tick (#954 5c). With the land's loops
+    /// off (`autoStartLoops: false`), that tick comes only from `stepTickOnce()`: await the join
+    /// through `stepTicks(until:maxTicks:)`, or step ticks concurrently, or it never returns.
+    ///
     /// - Parameters:
     ///   - playerID: The player's unique identifier.
     ///   - clientID: The client instance identifier.
@@ -1528,6 +1532,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     ///
     /// This method supports the CanJoin handler for pre-validation before adding
     /// the player to the authoritative state.
+    ///
+    /// On a tick land the join commits at the land's next tick (#954 5c). With the land's loops
+    /// off (`autoStartLoops: false`), that tick comes only from `stepTickOnce()`: await the join
+    /// through `stepTicks(until:maxTicks:)`, or step ticks concurrently, or it never returns.
     ///
     /// - Parameters:
     ///   - session: The player session information.
@@ -2759,8 +2767,14 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     private var testDrainWaiterIDForTesting = UInt64.max
 
-    /// Tests only: waits until no tickless input task is in flight (`debugBeginWork`, counted
-    /// before the call that started it returned), then until its recorder submissions are in.
+    /// Tests only. Doesn't wait for launched effects (resolvers, action jobs); to read what they
+    /// applied, use `testPort.settle`.
+    ///
+    /// Waits until no tickless input task is in flight (`debugBeginWork`, counted before the
+    /// call that started it returned), then until its recorder submissions are in: idle, not
+    /// drained. An input a launched effect appends is applied by a later drain step (#954 5c,
+    /// MF2(c)). Widening this wait to launched effects would hang the tests that hold a job on
+    /// purpose; the callers' audit is #1327.
     func waitForInFlightWorkForTesting() async {
         // The core path: the core's own count (Review r1 on #1074, MF2); the keeper's model is
         // idle there. The recorder's tracker is the one the core submits through.
@@ -3069,7 +3083,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         guard turnSide.destroyTicket === ticket else { return }
         // A leave in flight or a reservation is a player not yet done with the room (#1167): the
         // firing is spent, and the end of the last of them starts the timer over.
-        if model.players.isEmpty, !model.leavesInFlight.isEmpty || !model.rejoinReservations.isEmpty {
+        if model.players.isEmpty, !model.leavesInFlight.isEmpty || !model.rejoinReservations.isEmpty || model.hasJoinInFlight {
             turnSide.destroyFiringIgnored = true
             return
         }
@@ -5120,8 +5134,15 @@ extension KeeperModel {
         fillActionSlot(behavior, &side, &outputs, sequence, with: outcome)
     }
 
-    /// A firing of the empty-room timer was ignored because a leave was in flight or a
-    /// reservation stood (#1097 step 6, #1167): that firing is spent, so when the last of them
+    /// A join between its intake and its commit or end: a player not yet in `players` on its
+    /// way into the room, so the empty-room timer doesn't drain while one is live (#954 5c).
+    /// Read from the join flow's own attempt records (`joinAttempts`), which every exit of a
+    /// join instance ends (`flowReleaseAcquired`). The `.drive` path keeps no such record: it
+    /// keeps its pre-existing window during CanJoin's resolvers until F2 deletes it.
+    var hasJoinInFlight: Bool { !joinAttempts.isEmpty }
+
+    /// A firing of the empty-room timer was ignored because a leave was in flight, a join was
+    /// in flight or a reservation stood (#1097 step 6, #1167, #954 5c): that firing is spent, so when the last of them
     /// ends the timer starts over if the room is empty. Only then: without an ignored firing,
     /// the timer another path armed (or didn't) still answers.
     mutating func rearmDestroyAfterIgnoredFiring(
@@ -5129,7 +5150,7 @@ extension KeeperModel {
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs
     ) {
-        guard side.destroyFiringIgnored, leavesInFlight.isEmpty, rejoinReservations.isEmpty else { return }
+        guard side.destroyFiringIgnored, leavesInFlight.isEmpty, rejoinReservations.isEmpty, !hasJoinInFlight else { return }
         scheduleDestroyIfNeeded(behavior, &side, &outputs)
     }
 

@@ -47,7 +47,7 @@ struct TickProbeTests {
                 autoStartLoops: false
             )
             let player = PlayerID("p1"), client = ClientID("c1"), session = SessionID(fixed: "s1")
-            try await keeper.join(playerID: player, clientID: client, sessionID: session)
+            try await keeper.stepTicks(until: { try await keeper.join(playerID: player, clientID: client, sessionID: session) })
             await keeper.stepTickOnce()
             for tag in ["a", "b"] {
                 let action = CallServiceAction(tag: tag, outcome: CallServiceOutcome.succeed)
@@ -60,7 +60,8 @@ struct TickProbeTests {
         let recorder = TickProbeRecorder()
         let probed = try await run(recorder)
         let window = recorder.takeWindow()
-        #expect(window.ticks == 5)
+        // The join's own tick (#954 5c), then the five the run steps.
+        #expect(window.ticks == 6)
         // Both resolved at once (delay 0), so no tick passed while either ran; the probe counts
         // each applied action with the advance the state records.
         #expect(probed.applied == 2 && probed.lastTickAdvance == 0)

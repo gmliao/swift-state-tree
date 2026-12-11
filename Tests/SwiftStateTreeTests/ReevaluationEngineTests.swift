@@ -3,6 +3,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 
 @StateNodeBuilder
 struct ReevaluationEngineTestState: StateNodeProtocol {
@@ -98,7 +99,7 @@ func testReevaluationEngineRunMatchesRecordedHashes() async throws {
     let playerID = PlayerID("alice")
     let clientID = ClientID("c1")
     let sessionID = SessionID("s1")
-    try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID) }
 
     let action1 = ReevaluationAddAction(amount: 1)
     let envelope1 = ActionEnvelope(
@@ -289,7 +290,7 @@ func testServerEventRecordingAndVerification() async throws {
     let playerID = PlayerID("p1")
     let clientID = ClientID("c1")
     let sessionID = SessionID("s1")
-    try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID) }
 
     await keeper.stepTickOnce()
     await keeper.stepTickOnce()

@@ -7,6 +7,7 @@
 
 import Foundation
 import Testing
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 @testable import SwiftStateTreeMessagePack
 @testable import SwiftStateTreeTransport
@@ -101,12 +102,12 @@ struct PayloadVoidAckTests {
 
         let session = SessionID("s1"), client = ClientID("c1")
         await adapter.onConnect(sessionID: session, clientID: client)
-        let joined = try #require(try await adapter.performJoin(
+        let joined = try #require(try await joinSteppingTicksOnTickLand(keeper) { try await adapter.performJoin(
             playerSession: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]),
             clientID: client,
             sessionID: session,
             authInfo: nil
-        ))
+        ) })
         await adapter.syncStateForNewPlayer(playerID: joined.playerID, sessionID: session)
 
         // As the TypeScript SDK sends it: an opcode array whose payload is an object.

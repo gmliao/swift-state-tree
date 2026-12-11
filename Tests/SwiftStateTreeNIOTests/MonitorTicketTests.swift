@@ -13,6 +13,7 @@ import Testing
 @testable import SwiftStateTreeTransport
 @testable import SwiftStateTreeReevaluationMonitor
 @testable import SwiftStateTreeNIO
+import SwiftStateTreeTestSupport
 
 @StateNodeBuilder
 private struct MonitorTestLiveState: StateNodeProtocol, StateFromSnapshotDecodable {
@@ -366,17 +367,28 @@ struct MonitorTicketTests {
         #expect(runner.generationForTesting() == 0)
         #expect(runner.getStatus().phase == .idle)
 
-        // A ticking land applies OnJoin in its next turn.
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        // A ticking land applies OnJoin in its next turn. On the join flow the join itself waits
+        // for that tick (#954 5c): it is answered by the tick that commits it.
+        let join = Task {
+            try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        }
+        if keeper.testPort.joinWaitsForTick {
+            #expect(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: .seconds(10)), "the join never waited for its tick")
+        } else {
+            try await join.value
+        }
         #expect(runner.generationForTesting() == 0, "the join is a turn input, not yet applied")
         await keeper.stepTickOnce()
+        try await join.value
         #expect(runner.generationForTesting() == 1, "the join's turn requested the run")
         await runner.waitForRunsStartedForTesting(1)
         while runner.getStatus().phase != .verifying { try Task.checkCancellation(); await Task.yield() }
 
         // The land admits one player. A rejoin mid-run keeps the same run.
         try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"))
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s2"))
+        try await joinSteppingTicksOnTickLand(keeper) {
+            try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s2"))
+        }
         await keeper.stepTickOnce()
         #expect(runner.generationForTesting() == 1, "a rejoin mid-run requests nothing")
         #expect(runner.getStatus().phase == .verifying)
@@ -389,7 +401,9 @@ struct MonitorTicketTests {
 
         // A rejoin after completion doesn't restart it either; that is the action's job.
         try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"))
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s3"))
+        try await joinSteppingTicksOnTickLand(keeper) {
+            try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s3"))
+        }
         await keeper.stepTickOnce()
         #expect(runner.generationForTesting() == 1, "a rejoin after completion requests nothing")
         #expect(log.runs.count == 1)

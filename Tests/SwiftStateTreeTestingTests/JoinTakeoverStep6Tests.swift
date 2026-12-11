@@ -171,6 +171,29 @@ func takeoverLand(tick: Bool, unverifiedTakeover: Bool = false, destroyAfter: Du
     }
 }
 
+/// The takeover land whose CanJoin refuses the client "deny" (q954deny on #954).
+func takeoverLandRefusingInCanJoin(tick: Bool) -> LandDefinition<TakeoverState> {
+    Land("takeover-step6-canjoin-refuses", using: TakeoverState.self) {
+        Rules {
+            CanJoin { _, session, ctx in
+                if ctx.clientID.rawValue == "deny" { throw JoinError.custom("denied") }
+                return .allow
+            }
+            OnJoin { state, ctx in
+                state.joined.append("\(ctx.clientID.rawValue)@\(ctx.tickId ?? -1)")
+            }
+            OnLeave { state, ctx in
+                state.left.append("\(ctx.clientID.rawValue)@\(ctx.tickId ?? -1)")
+            }
+        }
+        if tick {
+            Lifetime {
+                Tick(every: .seconds(3600)) { _, _ in }
+            }
+        }
+    }
+}
+
 /// A leave's resolver that waits on its land's leave gate.
 struct TakeoverHeldSaveResolver: ContextResolver {
     typealias Output = RigValue
@@ -265,6 +288,30 @@ struct JoinTakeoverStep6Tests {
         try await land.finish()
     }
 
+    /// The maintainer's decision q954deny (#954): a takeover retires the old session before the
+    /// new one's CanJoin, which then reads the state after the old OnLeave (#1097 step 6). A
+    /// refusal there leaves the player with no session; a land that must keep the running
+    /// session refuses the second device before the join reaches it.
+    @Test("a verified takeover that CanJoin refuses leaves the player with no session, after the old OnLeave", .enabled(if: KeeperJoinPath.current == .flow, "the drive path runs CanJoin before the kick, and its refusal keeps the old session; F2 deletes it"), arguments: [false, true])
+    func takeoverRefusedInCanJoinLeavesNoSession(tick: Bool) async throws {
+        let land = try await KeeperTestHarness(
+            takeoverLandRefusingInCanJoin(tick: tick), initialState: TakeoverState(),
+            landID: "takeover-canjoin-refuses:\(tick ? "tick" : "tickless"):\(UUID().uuidString)")
+        try await land.join("p1", client: "a", verified: true)
+        try await land.advance(until: "p1's OnJoin as a", within: .ticks(2)) { $0.joined.count == 1 }
+        do {
+            try await land.join("p1", client: "deny", verified: true)
+            Issue.record("CanJoin's refusal didn't refuse the takeover")
+        } catch let refusal as JoinError {
+            #expect("\(refusal)".contains("denied"), "refused with \(refusal)")
+        }
+        if tick { try await land.advance(ticks: 1) }
+        #expect(try await land.state.left.map { String($0.prefix(1)) } == ["a"], "the old session's OnLeave didn't run")
+        #expect(try await land.state.joined.map { String($0.prefix(1)) } == ["a"])
+        #expect(await land.keeper.playerCount() == 0, "the player kept a session")
+        try await land.finish()
+    }
+
     @Test("with the land's opt-in, an unverified join takes over by name", arguments: [false, true])
     func unverifiedRejoinWithTheOptIn(tick: Bool) async throws {
         let (land, _) = try await land(tick: tick, unverifiedTakeover: true)
@@ -324,6 +371,36 @@ struct JoinTakeoverStep6Tests {
         }
         #expect(await gate.waitForArrivals(1), "the unverified join never reached its CanJoin resolver")
         #expect(await keeper.playerCount() == 0)
+        if KeeperJoinPath.current == .flow {
+            // On the join flow (#954 5c) the held join's claim is taken at its intake (Review on
+            // F1). A later unverified join of p1 is refused alreadyJoined, and the held one joins;
+            // a verified join still takes the name, and the claim ends superseded. Nobody is
+            // kicked either way.
+            if interveningVerified {
+                _ = try await keeper.join(session: PlayerSession(playerID: "p1", isVerified: true), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
+                gate.open()
+                do {
+                    _ = try await unverified.value
+                    Issue.record("the unverified join took over the verified player")
+                } catch JoinError.superseded {
+                } catch {
+                    Issue.record("the held claim ended with \(error), not superseded")
+                }
+            } else {
+                await refusedAlreadyJoined("p1 as a, during the held claim") {
+                    _ = try await keeper.join(session: PlayerSession(playerID: "p1"), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
+                }
+                gate.open()
+                guard case .allow = try await unverified.value else {
+                    Issue.record("the held unverified join wasn't admitted"); await keeper.forceShutdown(); return
+                }
+            }
+            let state = await keeper.currentState()
+            #expect(state.left.isEmpty, "a session was kicked")
+            #expect(state.joined.map { String($0.prefix(1)) } == [interveningVerified ? "a" : "h"])
+            await keeper.forceShutdown()
+            return
+        }
         // The player joins meanwhile, by a server-named join or by name: the held join's token
         // isn't published yet, so either is let in, and its attempt has ended by the release.
         _ = try await keeper.join(session: PlayerSession(playerID: "p1", isVerified: interveningVerified), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
@@ -515,7 +592,10 @@ struct JoinTakeoverStep6Tests {
             autoStartLoops: false, landID: "takeover-timer:\(UUID().uuidString)"
         )
         await holds.install(on: keeper)
-        _ = try await keeper.join(session: PlayerSession(playerID: "p1", isVerified: true), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
+        // On the join flow a tick land's join commits at a tick (#954 5c): stepped here.
+        _ = try await joinSteppingTicksOnTickLand(keeper) {
+            try await keeper.join(session: PlayerSession(playerID: "p1", isVerified: true), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
+        }
         let rejoin = Task {
             try await keeper.join(session: PlayerSession(playerID: "p1", isVerified: true), clientID: ClientID("b"), sessionID: SessionID("b"), services: LandServices())
         }
@@ -542,7 +622,12 @@ struct JoinTakeoverStep6Tests {
     func emptyRoomTimerRespectsTheTakeoversReservation() async throws {
         guard let (keeper, rejoin) = try await soleTakeoverWaitingForItsTick() else { return }
         #expect(!keeper.isDraining, "the timer destroyed the land during a takeover")
-        await keeper.stepTickOnce()
+        // The leave's tick; on the join flow the takeover then commits at a tick of its own.
+        if keeper.testPort.joinWaitsForTick {
+            #expect(await stepTicks(keeper, until: rejoin), "the takeover wasn't answered within the ticks")
+        } else {
+            await keeper.stepTickOnce()
+        }
         guard case .finished(.success(.allow)) = await raceDeadline(testHangBound, { try await rejoin.value }) else {
             Issue.record("the takeover didn't join after the leave's tick")
             await keeper.forceShutdown()
@@ -647,7 +732,9 @@ struct JoinTakeoverStep6Tests {
     func reconnectWithinOneTickAppliesLeaveThenJoinInSeparateTicks() async throws {
         let keeper = LandKeeper<TakeoverState>(definition: takeoverLand(tick: true), initialState: TakeoverState(), autoStartLoops: false)
         let p1 = PlayerSession(playerID: "p1", isVerified: true)
-        _ = try await keeper.join(session: p1, clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
+        _ = try await joinSteppingTicksOnTickLand(keeper) {
+            try await keeper.join(session: p1, clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
+        }
         await keeper.stepTickOnce()
         #expect(await keeper.currentState().joined.count == 1, "control: the first OnJoin applied")
         try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("a"), sessionID: SessionID("a"))
@@ -659,8 +746,11 @@ struct JoinTakeoverStep6Tests {
         }
         let ticks = try await stepper.step(untilAnswered: 1, begun: 1)
         _ = try await rejoin.value
-        #expect(ticks == 1, "the rejoin was answered after \(ticks) tick(s): it waits for the one that applies the leave")
-        #expect(await keeper.currentState().joined.count == 1, "the new OnJoin applied in the leave's tick")
+        // The leave's tick; on the join flow (#954 5c) the rejoin commits, its OnJoin applied, at
+        // the next one. On drive its OnJoin is the next tick's.
+        let flow = keeper.testPort.joinWaitsForTick
+        #expect(ticks == (flow ? 2 : 1), "the rejoin was answered after \(ticks) tick(s): it waits for the one that applies the leave")
+        #expect(await keeper.currentState().joined.count == (flow ? 2 : 1), "the new OnJoin applied in the leave's tick")
         await keeper.stepTickOnce()
         let state = await keeper.currentState()
         #expect(state.left.count == 1 && state.joined.count == 2, "\(state.left) \(state.joined)")
@@ -682,9 +772,13 @@ struct JoinTakeoverStep6Tests {
         let holds = TakeoverTimerHolds()
         defer { holds.later.open() }
         await holds.install(on: keeper)
-        func session(_ player: String) -> PlayerSession { PlayerSession(playerID: player, isVerified: true) }
-        _ = try await keeper.join(session: session("p1"), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
-        _ = try await keeper.join(session: session("p2"), clientID: ClientID("c"), sessionID: SessionID("c"), services: LandServices())
+        @Sendable func session(_ player: String) -> PlayerSession { PlayerSession(playerID: player, isVerified: true) }
+        _ = try await joinSteppingTicksOnTickLand(keeper) {
+            try await keeper.join(session: session("p1"), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
+        }
+        _ = try await joinSteppingTicksOnTickLand(keeper) {
+            try await keeper.join(session: session("p2"), clientID: ClientID("c"), sessionID: SessionID("c"), services: LandServices())
+        }
         let first = Task { try await keeper.join(session: session("p1"), clientID: ClientID("b"), sessionID: SessionID("b"), services: LandServices()) }
         try #require(await withinHangBound { await keeper.waitForLeaveEndWaitersForTesting(PlayerID("p1"), count: 1) })
         let second = Task { try await keeper.join(session: session("p2"), clientID: ClientID("d"), sessionID: SessionID("d"), services: LandServices()) }
@@ -729,7 +823,9 @@ struct JoinTakeoverStep6Tests {
     func shutdownAnswersAJoinWaitingForAQueuedLeave() async throws {
         let keeper = LandKeeper<TakeoverState>(definition: takeoverLand(tick: true), initialState: TakeoverState(), autoStartLoops: false)
         let p1 = PlayerSession(playerID: "p1", isVerified: true)
-        _ = try await keeper.join(session: p1, clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
+        _ = try await joinSteppingTicksOnTickLand(keeper) {
+            try await keeper.join(session: p1, clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
+        }
         await keeper.stepTickOnce()
         try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("a"), sessionID: SessionID("a"))
         let rejoin = Task {
@@ -816,4 +912,27 @@ extension JoinTakeoverStep6Tests {
         #expect(await land.keeper.playerCount() == 1, "the disconnect removed the new session")
         try await land.finish()
     }
+}
+
+/// Steps a keeper's ticks at settled points until `task` ended, at most `maxTicks` (#954 5c). For
+/// a join a `JoinTickStepper` can't count from a baseline: a takeover's join may count as
+/// finished at its intake's kick.
+private func stepTicks<State: StateNodeProtocol, T: Sendable>(
+    _ keeper: LandKeeper<State>, until task: Task<T, any Error>, maxTicks: Int = 8
+) async -> Bool {
+    let ended = TaskEndFlag()
+    Task { _ = await task.result; ended.set() }
+    for _ in 0...maxTicks {
+        guard await keeper.testPort.settle(joinsBegun: 0, within: testHangBound) == .settled else { return false }
+        if ended.isSet { return true }
+        await keeper.stepTickOnce()
+    }
+    return ended.isSet
+}
+
+private final class TaskEndFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ended = false
+    func set() { lock.withLock { ended = true } }
+    var isSet: Bool { lock.withLock { ended } }
 }

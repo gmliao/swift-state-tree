@@ -1,0 +1,128 @@
+// Tests/SwiftStateTreeTests/StepTicksTests.swift
+//
+// #954 5c: `LandKeeper.stepTicks(until:maxTicks:)`, the way to await a call that needs a tick on
+// a land whose loops are off. A join on a tick land commits at the land's next tick, so awaited
+// alone it never returns there; `stepTicks` steps that tick, and past its limit throws instead of
+// hanging.
+
+import Foundation
+import Testing
+import SwiftStateTreeTestSupport
+@testable import SwiftStateTree
+
+@StateNodeBuilder
+struct StepTicksState: StateNodeProtocol {
+    @Sync(.broadcast) var joined: [String] = []
+    @Sync(.broadcast) var ticks: Int = 0
+}
+
+private func stepTicksLand(tick: Bool) -> LandDefinition<StepTicksState> {
+    if tick {
+        return Land("step-ticks", using: StepTicksState.self) {
+            Rules {
+                OnJoin { state, ctx in state.joined.append(ctx.playerID.rawValue) }
+            }
+            Lifetime { Tick(every: .seconds(3600)) { state, _ in state.ticks += 1 } }
+        }
+    }
+    return Land("step-ticks", using: StepTicksState.self) {
+        Rules {
+            OnJoin { state, ctx in state.joined.append(ctx.playerID.rawValue) }
+        }
+    }
+}
+
+private func stepTicksKeeper(tick: Bool) async -> LandKeeper<StepTicksState> {
+    let keeper = LandKeeper<StepTicksState>(
+        definition: stepTicksLand(tick: tick), initialState: StepTicksState(),
+        autoStartLoops: false, landID: "step-ticks:\(UUID().uuidString)"
+    )
+    await keeper.awaitInitialization()
+    return keeper
+}
+
+@Suite("stepTicks drives a manually stepped land's calls that need a tick (#954 5c)", .timeLimit(.minutes(1)))
+struct StepTicksTests {
+    @Test("the premise: on a tick land with loops off, a join awaited alone isn't answered")
+    func joinAloneWaitsForATick() async throws {
+        let keeper = await stepTicksKeeper(tick: true)
+        let join = Task { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
+        #expect(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: testHangBound), "the join never reached its tick")
+        #expect(await keeper.playerCount() == 0, "the join committed without a tick")
+        await keeper.stepTickOnce()
+        try await join.value
+        #expect(await keeper.playerCount() == 1)
+        await keeper.forceShutdown()
+    }
+
+    @Test("a join on a tick land is answered after the tick it needs; the land ran that one tick")
+    func joinIsAnsweredAfterItsTick() async throws {
+        let keeper = await stepTicksKeeper(tick: true)
+        try await keeper.stepTicks {
+            try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        }
+        let state = await keeper.currentState()
+        #expect(state.joined == ["p1"])
+        #expect(state.ticks == 1, "one tick for the join, got \(state.ticks)")
+        await keeper.forceShutdown()
+    }
+
+    @Test("joins awaited one after another each take their own tick")
+    func sequentialJoinsTakeATickEach() async throws {
+        let keeper = await stepTicksKeeper(tick: true)
+        try await keeper.stepTicks {
+            for n in 1...3 {
+                try await keeper.join(playerID: PlayerID("p\(n)"), clientID: ClientID("c\(n)"), sessionID: SessionID("s\(n)"))
+            }
+        }
+        let state = await keeper.currentState()
+        #expect(state.joined == ["p1", "p2", "p3"])
+        #expect(state.ticks == 3, "a tick per join, got \(state.ticks)")
+        await keeper.forceShutdown()
+    }
+
+    @Test("a join on a tickless land is answered in its own step: nothing is stepped")
+    func ticklessJoinStepsNothing() async throws {
+        let keeper = await stepTicksKeeper(tick: false)
+        try await keeper.stepTicks {
+            try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"))
+        }
+        #expect(await keeper.currentState().joined == ["p1"])
+        await keeper.forceShutdown()
+    }
+
+    @Test("an operation that never waits for a tick throws notAnswered at its deadline, steps no tick, and is cancelled")
+    func neverAnsweredThrowsAtTheDeadline() async throws {
+        let keeper = await stepTicksKeeper(tick: true)
+        let gate = TestGate()
+        defer { gate.open() }
+        let start = ContinuousClock.now
+        await #expect(throws: ManualTickError.notAnswered(afterTicks: 0)) {
+            try await keeper.stepTicks(until: {
+                try await withTaskCancellationHandler {
+                    await gate.arrive()
+                    try Task.checkCancellation()
+                } onCancel: {
+                    gate.open()
+                }
+            }, within: .milliseconds(200))
+        }
+        #expect(ContinuousClock.now - start < .seconds(10), "stepTicks took \(ContinuousClock.now - start)")
+        #expect(await keeper.currentState().ticks == 0, "a tick was stepped with no join waiting")
+        await keeper.forceShutdown()
+    }
+
+    @Test("joins that need more ticks than maxTicks throw notAnswered after maxTicks ticks")
+    func pastMaxTicksThrows() async throws {
+        let keeper = await stepTicksKeeper(tick: true)
+        await #expect(throws: ManualTickError.notAnswered(afterTicks: 2)) {
+            try await keeper.stepTicks(until: {
+                for n in 1...3 {
+                    try await keeper.join(playerID: PlayerID("p\(n)"), clientID: ClientID("c\(n)"), sessionID: SessionID("s\(n)"))
+                }
+            }, maxTicks: 2)
+        }
+        #expect(await keeper.currentState().ticks == 2)
+        await keeper.forceShutdown()
+    }
+}

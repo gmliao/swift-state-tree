@@ -190,6 +190,16 @@ func detTicklessLand() -> LandDefinition<DetState> {
 }
 
 /// Every input kind, then ticks; an action before ticks 0 and 2.
+/// On the join flow (#954 5c) a tick land's join takes its own tick: the ticks the joins before
+/// an input took, which move the input's tick.
+let detJoinTicks: Int64 = KeeperJoinPath.current == .flow ? 1 : 0
+
+/// The failure text's name for a join's input on a tick land: on the join flow it is the
+/// join's own tick.
+func detJoinInput(_ player: String) -> String {
+    KeeperJoinPath.current == .flow ? #".join(""# + player + #"") (its tick)"# : #".join(""# + player + #"")"#
+}
+
 let detScript: [DeterminismStep] = [
     .join("p1"),
     .join("p2"),
@@ -224,11 +234,13 @@ struct DeterminismCheckTests {
             Issue.record("expected diverged, got \(String(describing: failure))")
             return
         }
-        #expect(tick == 0)
+        // Two joins before the action: on the join flow each took its own tick.
+        #expect(tick == 2 * detJoinTicks)
         #expect(between == "A and B, session 1")
         #expect(fields == ["stamp"])
         #expect(outcome == nil)
-        #expect(inputs == [#".join("p1")"#, #".join("p2")"#, #".action("p1", DetBump(tag: "a"))"#])
+        let joins = detJoinTicks == 0 ? [#".join("p1")"#, #".join("p2")"#] : []
+        #expect(inputs == joins + [#".action("p1", DetBump(tag: "a"))"#])
     }
 
     @Test("A shared counter service fails at the first action, naming counter")
@@ -240,7 +252,7 @@ struct DeterminismCheckTests {
             Issue.record("expected diverged, got \(String(describing: failure))")
             return
         }
-        #expect(tick == 0)
+        #expect(tick == 2 * detJoinTicks)
         #expect(between == "A and B, session 1")
         #expect(fields == ["counter"])
     }
@@ -274,7 +286,7 @@ struct DeterminismCheckTests {
         } catch let DeterminismFailure.diverged(tick, between, inputs, fields, outcome, _) {
             #expect(tick == 0)
             #expect(between == "A and B, session 1")
-            #expect(inputs == [#".join("p1")"#])
+            #expect(inputs == [detJoinInput("p1")])
             #expect(fields.isEmpty)
             let text = try #require(outcome)
             #expect(text.hasPrefix("joined vs error"))

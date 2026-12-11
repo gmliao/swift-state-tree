@@ -9,6 +9,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTreeReevaluationMonitor
 
 // MARK: - Sources
@@ -113,7 +114,7 @@ private func recordResolverOutputSaved() async throws -> (saved: String, live: R
         rngSeed: await keeper.getRngSeed()
     ))
     let player = PlayerID("p"), client = ClientID("c"), session = SessionID("s")
-    try await keeper.join(playerID: player, clientID: client, sessionID: session)
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
     _ = try await keeper.handleActionEnvelope(
         ActionEnvelope(typeIdentifier: String(describing: ResolverReplayAction.self),
                        payload: AnyCodable(ResolverReplayAction(tag: "a"))),
@@ -206,7 +207,7 @@ struct ReplayJSONAllowanceKeeperTests {
             reevaluating: makeResolverReplayLand(),
             initialState: ResolverReplayState(),
             source: source)
-        await keeper.stepTickOnce()
+        try await stepRecordedTicks(keeper, source)
         let replayed = await keeper.currentState()
         if flag.readsJSON {
             #expect(replayed.seen == live.seen, "\(flag): the integer reads as the live Double")
@@ -227,7 +228,7 @@ struct ReplayJSONAllowanceKeeperTests {
             reevaluating: makeFlagInputLand(),
             initialState: FlagInputState(),
             source: source)
-        await keeper.stepTickOnce()
+        try await stepRecordedTicks(keeper, source)
         let replayed = await keeper.currentState()
         // From 3.7 a server input's payload is its MessagePack bytes, base64 in the JSON view, so
         // the view holds the Double live applied and no allowance is needed.
@@ -272,7 +273,7 @@ extension ReplayJSONAllowanceKeeperTests {
             reevaluating: makeResolverReplayLand(),
             initialState: ResolverReplayState(),
             source: converted)
-        await keeper.stepTickOnce()
+        try await stepRecordedTicks(keeper, converted)
         #expect(await keeper.currentState().seen == live.seen)
     }
 
@@ -288,7 +289,7 @@ extension ReplayJSONAllowanceKeeperTests {
             reevaluating: makeResolverReplayLand(),
             initialState: ResolverReplayState(),
             source: native)
-        await keeper.stepTickOnce()
+        try await stepRecordedTicks(keeper, native)
         #expect(await keeper.currentState().seen == live.seen)
     }
 

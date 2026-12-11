@@ -88,13 +88,15 @@ struct DeterminismTraceTests {
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         try await runTrace(.none, at: url, environment: update)
         var trace = try JSONDecoder().decode(DeterminismCheck.Trace.self, from: Data(contentsOf: url))
-        trace.format = 1
+        // Format 3 since a join's tick is in the trace (#954 5c); the previous format reads stale.
+        #expect(trace.format == 3)
+        trace.format = 2
         try JSONEncoder().encode(trace).write(to: url)
         do {
             try await runTrace(.none, at: url, environment: [:])
             Issue.record("expected traceStale")
         } catch let DeterminismFailure.traceStale(_, _, found) {
-            #expect(found == "format 1")
+            #expect(found == "format 2")
         }
         try Data("not a trace".utf8).write(to: url)
         do {
@@ -125,7 +127,7 @@ struct DeterminismTraceTests {
         } catch let DeterminismFailure.diverged(tick, between, inputs, fields, outcome, _) {
             #expect(tick == 0)
             #expect(between == "this run and the trace")
-            #expect(inputs == [#".join("p1")"#])
+            #expect(inputs == [detJoinInput("p1")])
             #expect(fields.isEmpty)
             #expect(outcome != nil)
         }
@@ -137,7 +139,9 @@ struct DeterminismTraceTests {
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         try await runTrace(.none, at: url, environment: update)
         var trace = try JSONDecoder().decode(DeterminismCheck.Trace.self, from: Data(contentsOf: url))
-        trace.ticks[3] = "0000000000000000"
+        // The leave's tick: two later on the join flow, where each of the two joins took one.
+        let leaveTick = 3 + 2 * Int(detJoinTicks)
+        trace.ticks[leaveTick] = "0000000000000000"
         try JSONEncoder().encode(trace).write(to: url)
         let error = await #expect(throws: DeterminismFailure.self) {
             try await runTrace(.none, at: url, environment: [:])
@@ -146,7 +150,7 @@ struct DeterminismTraceTests {
             Issue.record("expected diverged, got \(String(describing: error))")
             return
         }
-        #expect(tick == 3)
+        #expect(tick == Int64(leaveTick))
         #expect(between == "this run and the trace")
         #expect(inputs == [#".leave("p2")"#])
         #expect(outcome == nil)
