@@ -3136,21 +3136,6 @@ extension FlowHost where Frame == FlowNoFrame {
         return flowBegin(definition, caller: caller, value: value, &frame, &turn)
     }
 
-    package mutating func flowResume(_ id: FlowInstanceID, _ turn: inout Turn<Self>) {
-        var frame = FlowNoFrame()
-        flowResume(id, &frame, &turn)
-    }
-
-    package mutating func flowTimer(_ id: FlowInstanceID, at: TurnInstant, _ turn: inout Turn<Self>) {
-        var frame = FlowNoFrame()
-        flowTimer(id, at: at, &frame, &turn)
-    }
-
-    package mutating func flowResult(_ seam: FlowSeam, _ result: Result<any FlowValue, any Error>, _ turn: inout Turn<Self>) {
-        var frame = FlowNoFrame()
-        flowResult(seam, result, &frame, &turn)
-    }
-
     package mutating func flowInputTurn(_ sequence: UInt64, _ turn: inout Turn<Self>) {
         var frame = FlowNoFrame()
         flowInputTurn(sequence, &frame, &turn)
