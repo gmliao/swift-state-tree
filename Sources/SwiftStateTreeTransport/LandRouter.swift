@@ -427,7 +427,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
 
     // MARK: - Pending flip waits (tests, #555)
 
-    /// `awaitFlip` tasks spawned and not yet ended.
+    /// In-turn joins admitted whose flip answer (`flipEnded`) hasn't ended yet.
     private var pendingFlipWaits = 0
     private var noPendingFlipWaiters: [Int: CheckedContinuation<Void, Never>] = [:]
     private var nextNoPendingFlipWaiter = 0
@@ -446,7 +446,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     /// The connection generation the router holds for `sessionID` (tests, #1215).
     func connectionGenerationForTesting(_ sessionID: SessionID) -> UInt64? { sessionToConnectionGeneration[sessionID] }
 
-    /// Tests: returns once no in-turn join's flip wait (`awaitFlip`) is in progress, so a test
+    /// Tests: returns once no in-turn join's flip answer (`flipEnded`) is owed, so a test
     /// knows every admitted join has flipped or failed, or when the waiting task is cancelled.
     /// Each waiter is removed under the router's isolation and resumed exactly once.
     ///
@@ -1146,8 +1146,8 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         guard isCurrent(sessionID, attempt: attempt) else { return }
 
         // Forward to TransportAdapter for CanJoin/OnJoin handling. `admitJoin` returns after the
-        // admission. A join that completes in a turn (#69) then waits for its flip in a Task of
-        // the router's own (`awaitFlip`), so this handler returns and the session's next frames
+        // admission. A join that completes in a turn (#69) is answered at its flip from the
+        // attempt's mailbox (`flipEnded`, #546 B3-3c), so this handler returns and the session's next frames
         // reach the adapter, which defers them until after OnJoin. That the next frame can't
         // arrive before the admission relies on serial per-session delivery: the NIO server
         // awaits each frame's `onMessage` before the next.
@@ -1196,10 +1196,19 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             if let end = attemptEnd(sessionID) { admittedAttempt.end = end }
             setPhase(.joining(admittedAttempt), for: sessionID)
             let playerID = joinResult.playerID
-            // Counted before the task exists, so a test that waits for no pending flip can't
-            // run between the spawn and the task's start (#555).
+            // No task waits for the flip (#546 B3-3c): the adapter tells the attempt's mailbox
+            // how the flip ended, and the router answers in a segment of its own. Counted
+            // before it is armed, so a test that waits for no pending flip can't run between
+            // the arming and the answer (#555).
+            guard let end = admissionEnd else {
+                // An admission with no mailbox can't be in turn: the router hands one to each.
+                assertionFailure("an in-turn admission without its attempt's mailbox")
+                break
+            }
             pendingFlipWaits += 1
-            Task { await self.awaitFlip(attempt: attempt, admitted, sessionID: sessionID, clientID: clientID, playerID: playerID) }
+            end.armFlipEnd { [weak self] outcome in
+                Task { await self?.flipEnded(outcome, attempt: attempt, end: end, admitted, sessionID: sessionID, clientID: clientID, playerID: playerID) }
+            }
 
         case .success(let joinResult?):
             // IMPORTANT: Send JoinResponse FIRST, then StateSnapshot
@@ -1563,34 +1572,35 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         ])
     }
 
-    /// The flip wait of an in-turn join (#69), in a router-owned Task. Every write here happens
-    /// in a segment that first checks the attempt is still current: a session that
+    /// The answer to an in-turn join's flip (#69), run when the adapter tells the attempt's
+    /// mailbox how the flip ended (#546 B3-3c); no task waits for the flip. Every write here
+    /// happens in a segment that first checks the attempt is still current: a session that
     /// disconnected meanwhile is left alone, since its own disconnect already cleaned the
     /// adapter up.
-    private func awaitFlip(attempt: UInt64, _ pending: AdmittedJoin, sessionID: SessionID, clientID: ClientID, playerID: PlayerID) async {
+    private func flipEnded(
+        _ outcome: Result<Void, JoinFlipError>, attempt: UInt64, end: JoinAttemptEnd, _ pending: AdmittedJoin,
+        sessionID: SessionID, clientID: ClientID, playerID: PlayerID
+    ) async {
         // On every exit, the error sends below included.
         defer { flipWaitEnded() }
-        let failure: JoinFlipError
-        do {
-            try await pending.adapter.awaitJoined(sessionID: sessionID)
+        // The adapter drops the waiter the outcome came from, as its `awaitJoined` did.
+        await pending.adapter.forgetFlipWaiter(sessionID, attemptEnd: end)
+        switch outcome {
+        case .success:
             await holds.at(.flipWaitResumed)
             // The phase lags the flip: the join check reads the attempt's mailbox for that (#867).
             guard isCurrent(sessionID, attempt: attempt) else { return }
             setPhase(.joined, for: sessionID)
             logger.info("Join successful: session=\(sessionID.rawValue), landID=\(pending.landID.rawValue), playerID=\(playerID.rawValue)")
-            return
-        } catch let flipError as JoinFlipError {
-            failure = flipError
-        } catch {
-            failure = .onJoinFailed
+        case .failure(let failure):
+            guard isCurrent(sessionID, attempt: attempt) else { return }
+            await answerFlipFailure(failure, requestID: pending.requestID, adapter: pending.adapter, sessionID: sessionID, clientID: clientID)
         }
-        guard isCurrent(sessionID, attempt: attempt) else { return }
-        await answerFlipFailure(failure, requestID: pending.requestID, adapter: pending.adapter, sessionID: sessionID, clientID: clientID)
     }
 
     /// Answers a join whose flip failed: every arm of the failure, with the connection the
     /// failure is about. Called in a segment that checked the attempt is current, by the flip's
-    /// waiter (`awaitFlip`) and by the join's handler when the admission itself throws the
+    /// answer (`flipEnded`) and by the join's handler when the admission itself throws the
     /// failure: an admission that ended between the keeper's admitting step and the join's end
     /// (#1097, I1) is answered with what ended it, as the flip's waiter would have answered.
     private func answerFlipFailure(
