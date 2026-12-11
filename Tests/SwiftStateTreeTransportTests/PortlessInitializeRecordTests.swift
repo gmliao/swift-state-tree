@@ -87,6 +87,13 @@ enum PortlessInitializeScenario {
 
 @Suite("Portless initialize: records across #546 L2d-2", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .drainsFixtureKeepers)
 struct PortlessInitializeRecordTests {
+    /// One top-level member of a frame's tree form, re-encoded with sorted keys.
+    static func member(_ key: String, of frame: String) throws -> String {
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(frame.utf8)) as? [String: Any])
+        let value = try #require(object[key], "no \(key) in the frame")
+        return String(decoding: try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .fragmentsAllowed]), as: UTF8.self)
+    }
+
     /// Every state hash the record holds is reproduced. A tickless land records none per tick (its
     /// replay still hashes tick 0); the tick land records one per tick.
     static func expectRecordedHashesReproduced(_ result: ReevaluationEngine.RunResult, tick: Bool, sourceLocation: SourceLocation = #_sourceLocation) {
@@ -127,11 +134,14 @@ struct PortlessInitializeRecordTests {
         #expect(result.initialize == .passed)
     }
 
-    // Tickless only. On a tick land the join commits at a tick of its own (#954 5c), which
-    // shifts every later frame by design, so the tick scenario recorded now can't equal its
-    // base. The base stays as it is: the fixtures are never regenerated (their README), and
+    // On a tick land the join commits at a tick of its own (#954 5c): the base's join seeded
+    // before tick 0 (observedTickId -1) and its action ran in tick 0, while now the join seeds
+    // at tick 0 and the action runs later. So tick 0's frame differs, and every frame after
+    // it, by design. The tick case checks what this suite is about, the portless initialize:
+    // tick 0's frame records the same initialize and the same lifecycle events as the base.
+    // The base stays as it is: the fixtures are never regenerated (their README), and
     // `baseRecordReplays` keeps replaying it; `newRecordReplays` covers the record made now.
-    @Test("The scenario recorded now decodes as the record made before L2d-2, on a tickless land", arguments: [false])
+    @Test("The scenario recorded now decodes as the record made before L2d-2: whole on a tickless land; on a tick land, tick 0 records the same initialize", arguments: [false, true])
     func decodedAsBase(tick: Bool) async throws {
         let base = try PortlessInitializeScenario.decodedFrames(
             atPath: ReplayCompatibilityRecordTests.path(PortlessInitializeScenario.name(tick: tick))
@@ -141,9 +151,17 @@ struct PortlessInitializeRecordTests {
         defer { try? FileManager.default.removeItem(atPath: path) }
         try await PortlessInitializeScenario.record(tick: tick, to: path)
         let now = try PortlessInitializeScenario.decodedFrames(atPath: path)
-        #expect(now.count == base.count)
-        for (index, pair) in zip(now, base).enumerated() {
-            #expect(pair.0 == pair.1, "frame \(index)")
+        guard tick else {
+            #expect(now.count == base.count)
+            for (index, pair) in zip(now, base).enumerated() {
+                #expect(pair.0 == pair.1, "frame \(index)")
+            }
+            return
         }
+        let nowFirst = try #require(now.first), baseFirst = try #require(base.first)
+        for key in ["initialize", "lifecycleEvents"] {
+            #expect(try Self.member(key, of: nowFirst) == Self.member(key, of: baseFirst), "tick 0's \(key) differs from the base")
+        }
+        #expect(nowFirst != baseFirst, "tick 0's frame now matches the base: the join no longer commits at its own tick, so the tick case should compare every frame again")
     }
 }
