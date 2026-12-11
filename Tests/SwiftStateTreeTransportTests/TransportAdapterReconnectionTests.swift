@@ -7,6 +7,7 @@ import Foundation
 import Testing
 @testable import SwiftStateTree
 @testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
 
 // MARK: - Test State
 
@@ -291,22 +292,10 @@ func testSinglePlayerReconnectNoPreviousLeaveRecords() async throws {
         }
     }
     
-    // Use WebSocketTransport but we'll capture messages via a custom approach
-    // For now, we'll use a simpler approach: check the state directly
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<SinglePlayerReconnectTestState>(
-        definition: definition,
-        initialState: SinglePlayerReconnectTestState()
-    )
-    
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "single-player-reconnect-test"
-    )
-    
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // The harness's adapter-attached form (#1319): its joins are the router's in-turn join
+    // (#1333), and its state reads are at a settled point.
+    let harness = try await AdapterTestHarness(definition, initialState: SinglePlayerReconnectTestState(), landID: "single-player-reconnect-test")
+    let adapter = harness.adapter
     
     let sessionID = SessionID("single-player-session")
     let clientID = ClientID("single-player-client")
@@ -317,49 +306,32 @@ func testSinglePlayerReconnectNoPreviousLeaveRecords() async throws {
     // Act 1: Connect
     await adapter.onConnect(sessionID: sessionID, clientID: clientID)
     
-    // Act 2: Join by router simulation
-    try await simulateRouterJoin(
-        adapter: adapter,
-        keeper: keeper,
-        sessionID: sessionID,
-        clientID: clientID,
-        playerID: playerID
-    )
-    
-    // Wait for join to complete
-    try await Task.sleep(for: .milliseconds(100))
+    // Act 2: Join as the router does
+    let joined = try #require(try await harness.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue, connect: false))
+    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
     
     // Verify player is in state
-    let stateAfterJoin = await keeper.currentState()
+    let stateAfterJoin = try await harness.land.state
     #expect(stateAfterJoin.players[playerID] == "Joined", "Player should be in state after join")
     
     // Act 3: Disconnect (triggers leave)
     await adapter.onDisconnect(sessionID: sessionID, clientID: clientID)
     
-    // Wait for leave to complete
-    try await Task.sleep(for: .milliseconds(100))
-    
-    // Verify player was removed from state
-    let stateAfterLeave = await keeper.currentState()
+    // Verify player was removed from state (the read settles: the leave has run)
+    let stateAfterLeave = try await harness.land.state
     #expect(stateAfterLeave.players[playerID] == nil, "Player should be removed from state after leave")
     
-    // Act 4: Reconnect
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID)
+    // Act 4: Reconnect. A reconnect arrives on a new session (a SessionID is never reused,
+    // #1040); the player and the client are the same.
+    let rejoinSession = SessionID("single-player-session-2")
+    await adapter.onConnect(sessionID: rejoinSession, clientID: clientID)
     
-    // Act 5: Rejoin by router simulation
-    try await simulateRouterJoin(
-        adapter: adapter,
-        keeper: keeper,
-        sessionID: sessionID,
-        clientID: clientID,
-        playerID: playerID
-    )
-    
-    // Wait for rejoin to complete
-    try await Task.sleep(for: .milliseconds(100))
+    // Act 5: Rejoin as the router does
+    let rejoined = try #require(try await harness.join(playerID.rawValue, session: rejoinSession.rawValue, client: clientID.rawValue, connect: false))
+    #expect(rejoined.completedInTurn, "the rejoin took the not-in-turn path (#1333)")
     
     // Verify player is back in state
-    let stateAfterRejoin = await keeper.currentState()
+    let stateAfterRejoin = try await harness.land.state
     #expect(stateAfterRejoin.players[playerID] == "Joined", "Player should be back in state after rejoin")
     
     // Assert: The state should be clean - player should be present, not removed
@@ -368,8 +340,9 @@ func testSinglePlayerReconnectNoPreviousLeaveRecords() async throws {
     // When they reconnect, lateJoinSnapshot should show current state (player present), not previous state (player removed)
     
     // The state after rejoin should have the player, confirming they don't see their own removal
-    let finalState = await keeper.currentState()
+    let finalState = try await harness.land.state
     #expect(finalState.players[playerID] == "Joined", "Player should be present in final state after rejoin")
+    try await harness.land.finish()
     
     // Additional verification: Check that syncEngine cache was cleared
     // This is verified by the fact that the player can rejoin successfully
