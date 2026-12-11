@@ -85,7 +85,7 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         // task of its own, which a first settle could answer ahead of, and which would run
         // before the seams below are attached.
         let keeper = LandKeeper(withoutEagerInitialization: definition, optOut: KeeperEagerInitializationOptOut(), initialState: initialState,
-                                services: services, landID: landID, recording: recording, transport: transport)
+                                services: services, landID: landID, recording: recording, transport: transport, logger: logger)
         self.keeper = keeper
         hasTicks = definition.lifetimeHandlers.tickHandler != nil
         port = keeper.testPort
