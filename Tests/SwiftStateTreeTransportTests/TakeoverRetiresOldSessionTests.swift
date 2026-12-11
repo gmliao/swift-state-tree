@@ -254,6 +254,27 @@ struct TakeoverRetiresOldSessionTests {
     }
 }
 
+/// A routed join on the manual-tick retire land, answered: on the drive path its handler returns
+/// and the test's tick applies OnJoin; on the join flow the join commits at that tick, so the tick
+/// is stepped while the handler waits (#954 5c). The land is made first, as the router would make
+/// it, so the keeper is known before the join.
+private func routedJoinOnRetireTickLand(
+    _ transport: WebSocketTransport, _ manager: LandManager<RouterTestState>, session: SessionID, data: Data
+) async throws -> LandContainer<RouterTestState> {
+    let container = try await manager.getOrCreateLand(
+        landID: LandID(landType: "retire", instanceId: "one"), definition: retireLand(manualTick: true),
+        initialState: RouterTestState(), metadata: [:]
+    )
+    let keeper = container.keeper
+    if keeper.testPort.joinWaitsForTick {
+        try await joinSteppingTicks(keeper) { await transport.handleIncomingMessage(sessionID: session, data: data) }
+    } else {
+        await transport.handleIncomingMessage(sessionID: session, data: data)
+        await keeper.stepTickOnce()
+    }
+    return container
+}
+
 /// On the join flow a tick land's join commits at a tick (#954 5c): a stepper for the test to
 /// step it, made before the join begins; nil on the drive path or a tickless land.
 private func joinTickStepper<State: StateNodeProtocol>(_ keeper: LandKeeper<State>) async -> JoinTickStepper<State>? {
@@ -322,10 +343,8 @@ extension TakeoverRetiresOldSessionTests {
         let (transport, router, manager) = try await retireRouter(manualTick: true, disableBudget: disableBudget)
         let old = SessionID("s-old")
         await transport.handleConnection(sessionID: old, connection: RetireConnection("old", log), authInfo: retireToken)
-        await transport.handleIncomingMessage(sessionID: old, data: retireJoin("join-old"))
-        let landID = try #require(await router.getBoundLandID(for: old))
-        let container = try #require(await manager.getLand(landID: landID))
-        await container.keeper.stepTickOnce()
+        let container = try await routedJoinOnRetireTickLand(transport, manager, session: old, data: retireJoin("join-old"))
+        try #require(await router.getBoundLandID(for: old) == LandID(landType: "retire", instanceId: "one"), "the router bound the join elsewhere")
         try #require(await log.waitFor("old join ok"))
         try #require(await container.transportAdapter.getPlayerSlot(for: PlayerID("p1")) != nil)
         await beforeTakeover?(router)
@@ -406,15 +425,11 @@ extension TakeoverRetiresOldSessionTests {
         let (transport, router, manager) = try await retireRouter(manualTick: true, disableBudget: true)
         let third = SessionID("s-third"), old = SessionID("s-old"), new = SessionID("s-new"), other = SessionID("s-other")
         await transport.handleConnection(sessionID: third, connection: RetireConnection("third", log), authInfo: AuthenticatedInfo(playerID: "p3"))
-        await transport.handleIncomingMessage(sessionID: third, data: queueJoin("join-third", playerID: "p3"))
-        let landID = try #require(await router.getBoundLandID(for: third))
-        let container = try #require(await manager.getLand(landID: landID))
+        let container = try await routedJoinOnRetireTickLand(transport, manager, session: third, data: queueJoin("join-third", playerID: "p3"))
         let keeper = container.keeper, adapter = container.transportAdapter
-        await keeper.stepTickOnce()
         try #require(await log.waitFor("third join ok"))
         await transport.handleConnection(sessionID: old, connection: RetireConnection("old", log), authInfo: retireToken)
-        await transport.handleIncomingMessage(sessionID: old, data: retireJoin("join-old"))
-        await keeper.stepTickOnce()
+        _ = try await routedJoinOnRetireTickLand(transport, manager, session: old, data: retireJoin("join-old"))
         try #require(await log.waitFor("old join ok"))
         // The takeover of p1, parked: no tick is stepped from here until the end.
         await transport.handleConnection(sessionID: new, connection: RetireConnection("new", log), authInfo: retireToken)
@@ -1258,10 +1273,18 @@ extension TakeoverRetiresOldSessionTests {
         let load = RetireHeldLoads.gate(for: id), facade = TestGate(), done = TestGate()
         defer { load.open(); facade.open(); done.open() }
         done.open()
-        _ = try #require(try await adapter.admitJoin(
-            playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: id, authInfo: nil
-        ))
-        if tick { await keeper.stepTickOnce() }
+        // On the join flow the tick land's join commits at a tick: the stepper's tick stands for
+        // the one the drive path steps after the join.
+        if keeper.testPort.joinWaitsForTick {
+            _ = try #require(try await joinSteppingTicks(keeper) {
+                try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: id, authInfo: nil)
+            })
+        } else {
+            _ = try #require(try await adapter.admitJoin(
+                playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: id, authInfo: nil
+            ))
+            if tick { await keeper.stepTickOnce() }
+        }
         let generation = try #require(await keeper.entrySession(for: PlayerID("p"))?.generation)
         await keeper.installHolds { point in if point == .leave { await facade.arrive() } }
         let leave = Task {
