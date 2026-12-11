@@ -2759,12 +2759,14 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     private var testDrainWaiterIDForTesting = UInt64.max
 
-    /// Tests only: waits until no tickless input task is in flight (`debugBeginWork`, counted
-    /// before the call that started it returned), then until its recorder submissions are in.
-    /// Idle, not drained: a launched effect (a kick's OnLeave resolvers, an action job) isn't
-    /// counted, and an input it appends is applied by a later drain step. A test that reads what
-    /// such work applied waits with `testPort.settle` instead (#954 5c, MF2(c)); widening this
-    /// wait to launched effects would hang the tests that hold a job on purpose.
+    /// Tests only. Doesn't wait for launched effects (resolvers, action jobs); to read what they
+    /// applied, use `testPort.settle`.
+    ///
+    /// Waits until no tickless input task is in flight (`debugBeginWork`, counted before the
+    /// call that started it returned), then until its recorder submissions are in: idle, not
+    /// drained. An input a launched effect appends is applied by a later drain step (#954 5c,
+    /// MF2(c)). Widening this wait to launched effects would hang the tests that hold a job on
+    /// purpose; the callers' audit is #1327.
     func waitForInFlightWorkForTesting() async {
         // The core path: the core's own count (Review r1 on #1074, MF2); the keeper's model is
         // idle there. The recorder's tracker is the one the core submits through.
