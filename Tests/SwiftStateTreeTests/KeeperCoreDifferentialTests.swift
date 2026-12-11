@@ -1748,7 +1748,7 @@ struct KeeperCoreDifferentialTests {
         #expect(isCancellation(liveAnswer) && liveModel.players[PlayerID("p1")] == nil, "the live keeper on the core voids it: \(liveAnswer), players \(liveModel.players.keys)")
     }
 
-    @Test("MF2 (c): a join cancelled while its kick's OnLeave resolver runs is void, and the kicked entry's OnLeave is applied, on the test core and on a live keeper (4d-5) under a resolver deadline, as by default")
+    @Test("MF2 (c): a join cancelled while its kick's OnLeave resolver runs is void, and the kicked entry's OnLeave is applied, on the test core and on a live keeper (4d-5)")
     func joinCancelledDuringTheKickAppliesItsLeave() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: true), "mf2-div-c")
         let coreJoined = await coreJoin(pair, "p1", "c1")
@@ -1783,7 +1783,11 @@ struct KeeperCoreDifferentialTests {
             #expect(isCancellation(liveAnswer) && during.players[PlayerID("p1")] == nil, "the live keeper voids it: \(liveAnswer), players \(during.players.keys)")
             #expect(!during.diffState.log.contains("leave:p1"), "control: the kick's OnLeave resolver is still held: \(during.diffState.log)")
             liveGate.release()
-            #expect(await withinHangBound { await live.keeper.waitForInFlightWorkForTesting() }, "the kick's leave never ended")
+            // Settled, not only idle of effects: on a tickless land the resolver's end appends
+            // the OnLeave input, and a drain in a later step applies it (the in-flight-work wait
+            // alone returned between the two under load).
+            let arrived = await live.keeper.testPort.standing().joinsArrived
+            #expect(await live.keeper.testPort.settle(joinsBegun: arrived, within: testHangBound) == .settled, "the kick's leave never ended")
             let after = await live.read().model
             #expect(after.diffState.log.contains("leave:p1"), "the live keeper on the core applies the kick's OnLeave: \(after.diffState.log)")
             #expect(after.players[PlayerID("p1")] == nil)
