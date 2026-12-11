@@ -695,7 +695,7 @@ struct JoinTakeoverStep6Tests {
         let holds = TakeoverTimerHolds()
         defer { holds.later.open() }
         await holds.install(on: keeper)
-        func session(_ player: String) -> PlayerSession { PlayerSession(playerID: player, isVerified: true) }
+        @Sendable func session(_ player: String) -> PlayerSession { PlayerSession(playerID: player, isVerified: true) }
         _ = try await joinSteppingTicksOnTickLand(keeper) {
             try await keeper.join(session: session("p1"), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
         }
