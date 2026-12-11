@@ -2634,7 +2634,7 @@ package actor TransportAdapter: TransportDelegate {
     }
 
     /// The keeper's stale-join check at CanJoin's decision
-    /// (`LandKeeperTransport.refusesResolvedJoin`, #234), on the keeper's executor.
+    /// (`LandKeeperTransport.refusesStaleJoin`, #234), on the keeper's executor.
     ///
     /// It holds until the keeper acts on the player: every writer of `memberJoinAttempts` and of
     /// the player's member sessions runs in the membership queue, which the join's start
@@ -2643,7 +2643,7 @@ package actor TransportAdapter: TransportDelegate {
     /// admission, and a kick's retirement of the old session (`retireSessionIsolated`, which
     /// can be another join's kick when that join was made on the keeper directly). No other
     /// adapter reaches this keeper.
-    func refusesResolvedJoinIsolated(playerID: PlayerID, sessionID: SessionID) -> Bool {
+    func refusesStaleJoinIsolated(playerID: PlayerID, sessionID: SessionID) -> Bool {
         guard let record = joinAttempts[sessionID], record.state == .started else { return false }
         // Only the stale check needs the router's attempt number; a join without one (a direct
         // `admitJoin`) isn't stale by it.
@@ -3356,7 +3356,7 @@ package actor TransportAdapter: TransportDelegate {
     /// with a newer attempt. Admitting it would supersede that newer session.
     ///
     /// Checked twice: before the keeper's join, and on the in-turn path again at CanJoin's
-    /// decision (`refusesResolvedJoin`, #234), after its resolvers' await. A join that doesn't
+    /// decision (`refusesStaleJoin`, #234), after its resolvers' await. A join that doesn't
     /// run in the keeper's turn (no attached keeper) checks only at its start.
     private func staleJoinAttempt(_ attempt: UInt64, sessionID: SessionID, playerID: PlayerID) -> Bool {
         if endedSessions.contains(sessionID) { return true }

@@ -282,9 +282,9 @@ func testCanJoinAllows() async throws {
     )
     
     // The join joins as the player it requested (#1309).
-    
+
     let playerID = PlayerID(session1.playerID)
-    
+
     guard decision1 == .allow else {
         Issue.record("Expected join to be allowed")
         return
@@ -1161,9 +1161,9 @@ func testCanJoinWithResolver() async throws {
     )
     
     // The join joins as the player it requested (#1309).
-    
+
     let playerID = PlayerID(session.playerID)
-    
+
     guard decision == .allow else {
         Issue.record("Expected join to be allowed")
         return

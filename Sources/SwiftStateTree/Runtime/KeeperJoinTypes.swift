@@ -38,7 +38,6 @@ struct KeeperJoinCall: Sendable {
 /// What the reporting join carries from J2's decision on.
 struct KeeperJoinDecided: Sendable {
     let call: KeeperJoinCall
-    let decision: JoinDecision
     let playerID: PlayerID
     let reservation: Epoch?
     /// The attempt's fencing token, taken at J2 (`latestJoinArrivals`).
@@ -53,7 +52,7 @@ package struct KeeperJoinOutcome: Sendable {
     /// admits it after the join returns, so a session is admitted exactly once.
     package let admitted: Bool
     /// The transport refused the join as stale at CanJoin's decision, before anything
-    /// acted on it (`LandKeeperTransport.refusesResolvedJoin`, #234): nothing changed.
+    /// acted on it (`LandKeeperTransport.refusesStaleJoin`, #234): nothing changed.
     /// Never set by `decision`, the land's own answer.
     package private(set) var refusedStale = false
     /// The generation of the entry the join inserted (`KeeperPlayerEntry.generation`), the
@@ -70,8 +69,9 @@ package struct KeeperJoinOutcome: Sendable {
     }
 
     /// A join that inserted the entry with `entryGeneration`.
-    package static func inserted(_ decision: JoinDecision, entryGeneration: Epoch, admitted: Bool) -> KeeperJoinOutcome {
-        KeeperJoinOutcome(decision: decision, admitted: admitted, refusedStale: false, entryGeneration: entryGeneration)
+    /// An inserted join was allowed (CanJoin allows or denies, #1309).
+    package static func inserted(entryGeneration: Epoch, admitted: Bool) -> KeeperJoinOutcome {
+        KeeperJoinOutcome(decision: .allow, admitted: admitted, refusedStale: false, entryGeneration: entryGeneration)
     }
 
     /// A join that inserted nothing: the land denied it, or the transport refused it as stale.

@@ -1640,7 +1640,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 let admission = JoinAdmission.notAdmitted
                 guard let joinSequence else {
                     // J3b: no OnJoin input.
-                    return KeeperJoinOutcome.inserted(decided.decision, entryGeneration: entryGeneration, admitted: admission.isAdmitted)
+                    return KeeperJoinOutcome.inserted(entryGeneration: entryGeneration, admitted: admission.isAdmitted)
                 }
                 request = withTurn { m, side, outputs in
                     m.joinAfterAdmission(behavior, &side, &outputs, decided, sequence: joinSequence, entryGeneration: entryGeneration, admission: admission)
@@ -5475,7 +5475,7 @@ extension KeeperModel {
         guard isFirst, behavior.ops.onJoin != nil, behavior.config.mode != .reevaluation else {
             // No OnJoin input: admitted in the same segment as the insert.
             guard decided.call.admitThroughTransport else {
-                return .done(.inserted(decided.decision, entryGeneration: entryGeneration, admitted: false))
+                return .done(.inserted(entryGeneration: entryGeneration, admitted: false))
             }
             return .admit(decided, joinSequence: nil, entryGeneration: entryGeneration)
         }
@@ -5534,7 +5534,7 @@ extension KeeperModel {
         entryGeneration: Epoch,
         admission: JoinAdmission
     ) -> KeeperJoinRequest {
-        let outcome = KeeperJoinOutcome.inserted(decided.decision, entryGeneration: entryGeneration, admitted: admission.isAdmitted)
+        let outcome = KeeperJoinOutcome.inserted(entryGeneration: entryGeneration, admitted: admission.isAdmitted)
         // If there's no tick handler, process lifecycle immediately (backward-compatible mode)
         guard behavior.ops.tick == nil else { return .done(outcome) }
         if admission == .admittedCompletesInTurn {
@@ -7899,7 +7899,7 @@ extension KeeperModel {
             // Before a tick land's first tick, `failLand` ends frame 0's inputs itself (#901).
             let mark = recorderSubmissionCount
             switch callOut(behavior, &side, &outputs, { _, side in
-                side.refusesResolvedJoinInTurn(behavior, playerID: playerID, sessionID: call.sessionID)
+                side.refusesStaleJoinInTurn(behavior, playerID: playerID, sessionID: call.sessionID)
             }) {
             case .answered(true):
                 return .done(.notInserted(decision, refusedStale: true))
@@ -7952,7 +7952,7 @@ extension KeeperModel {
         latestJoinArrivals[playerID] = arrival
         // The join has its place in the keeper's order (#1097, I1).
         call.intake?.fire()
-        return .holdThenKickCheck(KeeperJoinDecided(call: call, decision: decision, playerID: playerID, reservation: reservation, arrival: arrival))
+        return .holdThenKickCheck(KeeperJoinDecided(call: call, playerID: playerID, reservation: reservation, arrival: arrival))
     }
 
     /// Who may take a player another session holds (#1097 step 6, §4.7.3). A session that isn't
@@ -7978,9 +7978,10 @@ extension KeeperModel {
     }
 
     /// CanJoin's context, under the player the join requested (#1309: CanJoin and its resolvers
-    /// see the player that joins). It reads no entry of that player: a returning player's entry
-    /// is its old session's, whose services and device must not stand in for the joining
-    /// call's. A core's J2 builds it again with the resolvers' outputs (#700 K2-1), since only
+    /// see the player that joins): `PlayerSession.playerID`, verified or not as the session's
+    /// `isVerified` says. It reads no keeper session entry of that player (`players[id]`, the
+    /// keeper's membership record, not the land's game state): a returning player's entry is
+    /// its old session's, whose services and device must not stand in for the joining call's. A core's J2 builds it again with the resolvers' outputs (#700 K2-1), since only
     /// the outputs come back from the effect; the one difference, the tick its emits are keyed
     /// on, is the read-only scope's to drop.
     func canJoinContext(

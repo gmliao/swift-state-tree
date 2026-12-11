@@ -22,7 +22,7 @@ public enum JoinDecision: Sendable, Equatable {
 /// to make validation decisions (e.g., checking user level, team status, etc.).
 public struct PlayerSession: Sendable {
     /// The player's unique identifier (typically derived from account/user ID).
-    /// This will be converted to `PlayerID` in the `CanJoin` handler.
+    /// The player the join joins as (`PlayerID(playerID)`): CanJoin allows or denies it (#1309).
     public let playerID: String
     /// Optional device identifier.
     public let deviceID: String?

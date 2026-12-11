@@ -2972,7 +2972,7 @@ extension KeeperModel {
                 }
                 guard let joinSequence else {
                     // J3b: no OnJoin input.
-                    finishJoin(behavior, store, &turn, .success(.inserted(made.decision, entryGeneration: entryGeneration, admitted: admission.isAdmitted)), decided: decided, caller: caller)
+                    finishJoin(behavior, store, &turn, .success(.inserted(entryGeneration: entryGeneration, admitted: admission.isAdmitted)), decided: decided, caller: caller)
                     return
                 }
                 // An admission that completes in the turn schedules the input drain in the step

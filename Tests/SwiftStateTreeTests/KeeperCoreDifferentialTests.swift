@@ -1015,7 +1015,7 @@ final class CoreDiffTraceTransport: LandKeeperSettlePort, @unchecked Sendable {
         let reentry = lock.withLock { () -> LandKeeper<CoreDiffState>? in defer { clearFactoryReentryKeeper = nil }; return clearFactoryReentryKeeper }
         return InStepJoinAdmission(admission, syncStreamDrafts: [clearDraft(player, reentering: reentry)])
     }
-    func refusesResolvedJoin(playerID: PlayerID, sessionID: SessionID) -> Bool { trace.append("refusesResolvedJoin \(playerID) \(sessionID)"); return false }
+    func refusesStaleJoin(playerID: PlayerID, sessionID: SessionID) -> Bool { trace.append("refusesStaleJoin \(playerID) \(sessionID)"); return false }
     private weak var reportReentryKeeper: LandKeeper<CoreDiffState>?
     /// The next join report re-enters `keeper`: `reportJoinsInTurn`'s `callOut` refuses it and
     /// fails the land in the batch (Review r1 on #969, MF3).
