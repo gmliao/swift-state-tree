@@ -457,6 +457,31 @@ struct KeeperTestHarnessTests {
         await keeper.forceShutdown()
     }
 
+    /// A join the keeper answered, but whose call doesn't return (here the test's own closure
+    /// parks after the keeper's answer), fails the stepper named within its answer bound, instead
+    /// of parking the test past its time limit (#614; mini-1's serial hang at ActionJobTests).
+    @Test("joinSteppingTicksOnTickLand: a join that doesn't return after the keeper answered it throws, named, within the answer bound")
+    func joinSteppingTicksBoundsTheAnswer() async throws {
+        let (land, _, _) = try await rig(tick: true)
+        let keeper = land.keeper
+        let parked = TestGate()
+        defer { parked.open() }
+        let outcome = await raceDeadline(testHangBound) {
+            try await joinSteppingTicksOnTickLand(keeper, answerBound: .seconds(1)) {
+                _ = try await keeper.join( // keeper-entry: allow the stepper under test drives a raw join
+                    session: PlayerSession(playerID: "p2", isVerified: true), clientID: ClientID("p2"), sessionID: SessionID("p2"), services: LandServices()
+                )
+                await parked.arrive()
+            }
+        }
+        guard case .finished(.failure(let error)) = outcome else {
+            Issue.record("the stepper didn't throw within the hang bound: \(outcome)"); return
+        }
+        #expect(error is JoinTickStepperFailure, "\(error)")
+        #expect(await keeper.currentState().loaded.contains { $0.hasPrefix("p2:") }, "the join wasn't answered before the bound")
+        await keeper.forceShutdown()
+    }
+
     /// A join still waiting for the leave's tick when the land is shut down is answered by the
     /// shutdown, with no tick: nothing is left parked.
     @Test("a dropped harness on a tick land, then a shutdown: the join behind the leave is answered without a tick")

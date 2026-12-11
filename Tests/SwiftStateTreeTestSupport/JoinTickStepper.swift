@@ -45,16 +45,22 @@ package struct JoinTickStepper<State: StateNodeProtocol>: Sendable {
             guard ticks < maxTicks else {
                 throw JoinTickStepperFailure(description: "JoinTickStepper: \(now) of \(answered) join(s) answered after \(ticks) tick(s); \(await keeper.testPort.standing())")
             }
-            await keeper.stepTickOnce()
+            // Bounded: a tick that never returns fails here, named, instead of parking the test
+            // past its time limit, which doesn't end a cancel-blind wait (#614).
+            guard case .finished = await raceDeadline(testHangBound, { [keeper] in await keeper.stepTickOnce() }) else {
+                throw JoinTickStepperFailure(description: "JoinTickStepper: tick \(ticks + 1) didn't return within the hang bound; \(await keeper.testPort.standing())")
+            }
             ticks += 1
         }
     }
 }
 
 /// Runs `join` on a keeper whose ticks the test steps, stepping a tick at each settled point
-/// until the keeper answered it. For a join that may wait for a leave's apply.
+/// until the keeper answered it. For a join that may wait for a leave's apply. `answerBound`: how
+/// long `join` may take to return once the keeper answered it; past it the call throws, named,
+/// instead of waiting cancel-blind (#614).
 package func joinSteppingTicks<State: StateNodeProtocol, T: Sendable>(
-    _ keeper: LandKeeper<State>, maxTicks: Int = 8,
+    _ keeper: LandKeeper<State>, maxTicks: Int = 8, answerBound: Duration = testHangBound,
     _ join: @escaping @Sendable () async throws -> T
 ) async throws -> T {
     let stepper = await JoinTickStepper(keeper)
@@ -65,16 +71,24 @@ package func joinSteppingTicks<State: StateNodeProtocol, T: Sendable>(
         task.cancel()
         throw error
     }
-    return try await task.value
+    switch await raceDeadline(answerBound, { try await task.value }) {
+    case .finished(let result):
+        return try result.get()
+    case .timedOut:
+        task.cancel()
+        throw JoinTickStepperFailure(description: "JoinTickStepper: the keeper answered the join, but it didn't return within \(answerBound); \(await keeper.testPort.standing())")
+    }
 }
 
 /// Runs `join`; on a tick land, where a join completes at the next tick (#954 5c), steps ticks
 /// at settled points until the keeper answered it.
 package func joinSteppingTicksOnTickLand<State: StateNodeProtocol, T: Sendable>(
-    _ keeper: LandKeeper<State>, maxTicks: Int = 8,
+    _ keeper: LandKeeper<State>, maxTicks: Int = 8, answerBound: Duration = testHangBound,
     _ join: @escaping @Sendable () async throws -> T
 ) async throws -> T {
-    keeper.testPort.isTickLand ? try await joinSteppingTicks(keeper, maxTicks: maxTicks, join) : try await join()
+    keeper.testPort.isTickLand
+        ? try await joinSteppingTicks(keeper, maxTicks: maxTicks, answerBound: answerBound, join)
+        : try await join()
 }
 
 /// True at a land's first tick (tick 0), where a fixture's joins complete (#954 5c). A fixture
