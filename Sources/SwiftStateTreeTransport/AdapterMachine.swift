@@ -276,12 +276,8 @@ package struct AdapterMachine: FlowHost {
             lagTimerInterval = nil
         case .lagWake:
             if lagTimerInterval != nil { turn.emit(.lagViewNeeded(epoch: lagTimerEpoch), for: .lagTimer) }
-        case .result(let seam, let result):
-            flowResult(seam, result, &turn)
-        case .resume(let id):
-            flowResume(id, &turn)
-        case .timer(let id, let at):
-            flowTimer(id, at: at, &turn)
+        case .result, .resume, .timer:
+            flowRoute(input, &turn)
         case .membership(let item), .disconnect(let item), .register(let item):
             beginMembership(item, &turn)
         case .membershipTeardown:
@@ -429,7 +425,7 @@ package struct AdapterMachine: FlowHost {
 
     package mutating func handleLateResult(_ input: Input, _ turn: inout Turn<AdapterMachine>) {
         checkLanesDrained()
-        if case .result(let seam, _) = input { flowLateResult(seam) }
+        flowRouteLate(input)
         drainLanes(&turn)
         // An ended flow's worker returned: the waits that counted it may be settled now.
         releaseSettledWaits(&turn)
@@ -451,6 +447,14 @@ package struct AdapterMachine: FlowHost {
     package static func flowKey(_ instance: FlowInstanceID) -> Key { .flow(instance) }
     package static func flowResumeInput(_ instance: FlowInstanceID) -> Input { .resume(instance) }
     package static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input { .timer(instance, at: at) }
+    package static func flowEvent(of input: Input) -> FlowEvent? {
+        switch input {
+        case let .resume(id): .resume(id)
+        case let .timer(id, at): .timer(id, at: at)
+        case let .result(seam, result): .result(seam, result)
+        default: nil
+        }
+    }
     package static func flowEffect(_ seam: FlowSeam, _ call: FlowCall) -> Effect { .flow(seam, call) }
     /// The background syncs are triggers; a membership item's caller is answered `true` once its
     /// body ran (its exits refuse it instead).

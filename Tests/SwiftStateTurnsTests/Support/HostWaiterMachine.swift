@@ -83,8 +83,8 @@ struct HostWaiterMachine: FlowHost {
             answerOwn(flowHostRelease(where: { $0 == key }, &turn), &turn)
         case .hostReleaseByKeyAlone(let key):
             answerOwn(turn.release(where: { $0 == key }), &turn)
-        case .resume(let id):
-            flowResume(id, &turn)
+        case .resume:
+            flowRoute(input, &turn)
         case .noop:
             break
         }
@@ -125,6 +125,9 @@ struct HostWaiterMachine: FlowHost {
     static func flowResumeInput(_ instance: FlowInstanceID) -> Input { .resume(instance) }
     static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input { .noop }
     static func flowEffect(_: FlowSeam, _ call: FlowCall) -> Int { call.ask as? Int ?? 0 }
+    static func flowEvent(of input: Input) -> FlowEvent? {
+        if case let .resume(id) = input { .resume(id) } else { nil }
+    }
     static func flowReply(_ value: any FlowValue) -> Int { value as! Int }
     func flowIsDraining(_: Behavior) -> Bool { false }
     func flowFinalCheck(_ behavior: HostWaiterFlags) -> String? { behavior.landFailure }

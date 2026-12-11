@@ -37,8 +37,8 @@ struct NoBarrierFlowMachine: FlowHost {
             flowBegin(0, caller: turn.input, value: 7, &turn)
         case .asynchronousBegin:
             flowBegin(1, caller: turn.input, value: 7, &turn)
-        case .result(let seam):
-            flowResult(seam, .success(7), &turn)
+        case .result:
+            flowRoute(input, &turn)
         case .end:
             flowEndAll(&turn)
         }
@@ -62,6 +62,9 @@ struct NoBarrierFlowMachine: FlowHost {
     static func flowResumeInput(_: FlowInstanceID) -> Input { .end }
     static func flowTimerInput(_: FlowInstanceID, at _: TurnInstant) -> Input { .end }
     static func flowEffect(_ seam: FlowSeam, _: FlowCall) -> FlowSeam { seam }
+    static func flowEvent(of input: Input) -> FlowEvent? {
+        if case let .result(seam) = input { .result(seam, .success(7)) } else { nil }
+    }
     static func flowReply(_ value: any FlowValue) -> Int { value as! Int }
     func flowIsDraining(_: Behavior) -> Bool { false }
     func flowCallerFlag(_: InputID, _: NoBarrierBehavior) -> Bool { false }

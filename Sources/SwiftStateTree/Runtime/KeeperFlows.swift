@@ -78,6 +78,14 @@ extension KeeperModel {
     static func flowKey(_ instance: FlowInstanceID) -> KeeperKey { .flow(instance) }
     static func flowResumeInput(_ instance: FlowInstanceID) -> KeeperInput { .flowStep(.resume(instance)) }
     static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> KeeperInput { .flowStep(.timer(instance, at: at)) }
+    static func flowEvent(of input: KeeperInput) -> FlowEvent? {
+        guard case let .flowStep(step) = input else { return nil }
+        return switch step {
+        case let .resume(id): .resume(id)
+        case let .timer(id, at): .timer(id, at: at)
+        case let .result(seam, result): .result(seam, result)
+        }
+    }
     static func flowEffect(_ seam: FlowSeam, _ call: FlowCall) -> KeeperEffect { .flow(seam, call) }
     /// A keeper flow's answer is a `KeeperFlowAnswer` value, which names its `KeeperReply`.
     static func flowReply(_ value: any FlowValue) -> KeeperReply {

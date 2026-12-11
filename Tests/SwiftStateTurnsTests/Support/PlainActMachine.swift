@@ -40,8 +40,7 @@ struct PlainActMachine: FlowHost {
     mutating func handle(_ input: Input, _ turn: inout Turn<PlainActMachine>) {
         switch input {
         case .begin(let definition, let value): flowBegin(definition, caller: turn.input, value: value, &turn)
-        case .result(let seam, let result): flowResult(seam, result, &turn)
-        case .resume(let id): flowResume(id, &turn)
+        case .result, .resume: flowRoute(input, &turn)
         case .noop: break
         }
     }
@@ -51,7 +50,7 @@ struct PlainActMachine: FlowHost {
     }
 
     mutating func handleLateResult(_ input: Input, _ turn: inout Turn<PlainActMachine>) {
-        if case .result(let seam, _) = input { flowLateResult(seam) }
+        flowRouteLate(input)
     }
 
     mutating func handleWaitEnded(_ ended: ReleasedWait<PlainActMachine>, _ why: WaitEnd, _ turn: inout Turn<PlainActMachine>) {
@@ -63,6 +62,13 @@ struct PlainActMachine: FlowHost {
     static func flowResumeInput(_ instance: FlowInstanceID) -> Input { .resume(instance) }
     static func flowTimerInput(_ instance: FlowInstanceID, at: TurnInstant) -> Input { .noop }
     static func flowEffect(_ seam: FlowSeam, _ call: FlowCall) -> Effect { .flow(seam, call) }
+    static func flowEvent(of input: Input) -> FlowEvent? {
+        switch input {
+        case let .result(seam, result): .result(seam, result)
+        case let .resume(id): .resume(id)
+        default: nil
+        }
+    }
     static func flowReply(_ value: any FlowValue) -> Int { value as! Int }
     func flowIsDraining(_: Behavior) -> Bool { false }
     func flowFinalCheck(_: PlainActBehavior) -> String? { nil }

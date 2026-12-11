@@ -70,13 +70,9 @@ struct FramedFlowMachine: FlowHost {
             let start = turn.behavior.typedStart
             inFrame("begin") { m, frame in result = m.flowBegin(start, caller: caller, value: value, &frame, &turn) }
             answer(result, &turn)
-        case .result(let seam, let value):
+        case .result, .resultFailed:
             var result = FlowEntryResult()
-            inFrame("result") { m, frame in result = m.flowResult(seam, .success(value), &frame, &turn) }
-            answer(result, &turn)
-        case .resultFailed(let seam):
-            var result = FlowEntryResult()
-            inFrame("result") { m, frame in result = m.flowResult(seam, .failure(ProbeRefusal.superseded), &frame, &turn) }
+            inFrame("result") { m, frame in result = m.flowRoute(input, &frame, &turn) ?? FlowEntryResult() }
             answer(result, &turn)
         case .failChecks:
             checksFail = true
@@ -200,6 +196,15 @@ struct FramedFlowMachine: FlowHost {
     static func flowResumeInput(_: FlowInstanceID) -> Input { .end }
     static func flowTimerInput(_: FlowInstanceID, at _: TurnInstant) -> Input { .end }
     static func flowEffect(_ seam: FlowSeam, _ call: FlowCall) -> FramedCall { FramedCall(seam: seam, ask: call.ask as! Int) }
+    /// Resume and timer map to `.end`, the host's own input; a result carries its value, or a
+    /// failure as `.resultFailed`.
+    static func flowEvent(of input: Input) -> FlowEvent? {
+        switch input {
+        case let .result(seam, value): .result(seam, .success(value))
+        case let .resultFailed(seam): .result(seam, .failure(ProbeRefusal.superseded))
+        default: nil
+        }
+    }
     static func flowReply(_ value: any FlowValue) -> Int { value as! Int }
     func flowIsDraining(_: Behavior) -> Bool { false }
     func flowCallerFlag(_: InputID, _: FramedBehavior) -> Bool { false }
