@@ -709,35 +709,31 @@ struct JoinTakeoverStep6Tests {
     /// the same tick. The tick each handler ran in is what the land's record carries.
     @Test("a reconnect within one tick on a tick land: the OnLeave applies in the next tick and the new OnJoin in the tick after it")
     func reconnectWithinOneTickAppliesLeaveThenJoinInSeparateTicks() async throws {
-        let keeper = LandKeeper<TakeoverState>(definition: takeoverLand(tick: true), initialState: TakeoverState(), autoStartLoops: false)
-        let p1 = PlayerSession(playerID: "p1", isVerified: true)
-        _ = try await joinSteppingTicksOnTickLand(keeper) {
-            try await keeper.join(session: p1, clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
-        }
-        await keeper.stepTickOnce()
-        #expect(await keeper.currentState().joined.count == 1, "control: the first OnJoin applied")
-        try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("a"), sessionID: SessionID("a"))
-        #expect(await keeper.playerCount() == 0)
-        #expect(await keeper.currentState().left.isEmpty, "control: the OnLeave waits for a tick")
-        let stepper = await JoinTickStepper(keeper)
-        let rejoin = Task {
-            try await keeper.join(session: p1, clientID: ClientID("b"), sessionID: SessionID("b"), services: LandServices())
-        }
-        let ticks = try await stepper.step(untilAnswered: 1, begun: 1)
-        _ = try await rejoin.value
+        let land = try await KeeperTestHarness(takeoverLand(tick: true), initialState: TakeoverState())
+        try await land.join("p1", client: "a", verified: true)
+        try await land.advance(ticks: 1)
+        #expect(try await land.state.joined.count == 1, "control: the first OnJoin applied")
+        try await land.leave("p1", client: "a")
+        #expect(await land.keeper.playerCount() == 0)
+        #expect(try await land.state.left.isEmpty, "control: the OnLeave waits for a tick")
+        // The explicit form (#1319 §5): begin, then the reply, which steps the ticks the rejoin
+        // needs at settled points; the ticks it stepped are the harness's count's difference.
+        let before = land.ticksStepped
+        let rejoin = land.begin(join: "p1", client: "b", verified: true)
+        _ = try await land.reply(of: rejoin)
+        let ticks = land.ticksStepped - before
         // The leave's tick; on the join flow (#954 5c) the rejoin commits, its OnJoin applied, at
-        // the next one. On drive its OnJoin is the next tick's.
-        let flow = keeper.testPort.isTickLand
-        #expect(ticks == (flow ? 2 : 1), "the rejoin was answered after \(ticks) tick(s): it waits for the one that applies the leave")
-        #expect(await keeper.currentState().joined.count == (flow ? 2 : 1), "the new OnJoin applied in the leave's tick")
-        await keeper.stepTickOnce()
-        let state = await keeper.currentState()
+        // the next one.
+        #expect(ticks == 2, "the rejoin was answered after \(ticks) tick(s): it waits for the one that applies the leave")
+        #expect(try await land.state.joined.count == 2, "the new OnJoin didn't apply in the rejoin's own tick")
+        try await land.advance(ticks: 1)
+        let state = try await land.state
         #expect(state.left.count == 1 && state.joined.count == 2, "\(state.left) \(state.joined)")
         let leftAt = Int(state.left.first?.split(separator: "@").last ?? "") ?? -99
         let joinedAt = Int(state.joined.last?.split(separator: "@").last ?? "") ?? -99
         #expect(state.left.first?.hasPrefix("a@") == true && state.joined.last?.hasPrefix("b@") == true, "\(state.left) \(state.joined)")
         #expect(joinedAt == leftAt + 1, "OnLeave ran in tick \(leftAt), the new OnJoin in tick \(joinedAt)")
-        await keeper.forceShutdown()
+        try await land.finish()
     }
 
     /// One ignored firing, two reservations: the restart waits for the last one's end, and for

@@ -97,21 +97,29 @@ extension LiveLandTurns {
     /// call wins, the join side's wait has ended before this returns.
     private func firstOf<T: Sendable>(_ call: Task<T, any Error>, within bound: Duration) async -> Bool {
         let once = StepTicksOnce()
-        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            once.set(continuation)
-            let joinSide = Task {
-                await self.waitForWaitCount(.joinsAwaitingTick, atLeast: 1, within: bound)
-                // Cancelled: the call answered, and its watcher answers once this wait ended.
-                if !Task.isCancelled { once.resume(false) }
+        // The caller's cancel (#1333) cancels the call; it doesn't answer the race. The call side
+        // answers once the call ended and the join side's wait was withdrawn, so a cancelled
+        // caller, like an answered one, leaves no wait of the stepper's behind. A call that
+        // ignores the cancel is waited for, as the cancel exit in `stepTicks` waits for it anyway.
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                once.set(continuation)
+                let side = Task {
+                    await self.waitForWaitCount(.joinsAwaitingTick, atLeast: 1, within: bound)
+                    // Cancelled: the call answered, and its watcher answers once this wait ended.
+                    if !Task.isCancelled { once.resume(false) }
+                }
+                Task {
+                    _ = try? await call.value
+                    // The join side's wait is withdrawn before the answer goes out, so a caller that
+                    // reads the core next finds no wait of the stepper's left.
+                    side.cancel()
+                    await side.value
+                    once.resume(true)
+                }
             }
-            Task {
-                _ = try? await call.value
-                // The join side's wait is withdrawn before the answer goes out, so a caller that
-                // reads the core next finds no wait of the stepper's left.
-                joinSide.cancel()
-                await joinSide.value
-                once.resume(true)
-            }
+        } onCancel: {
+            call.cancel()
         }
     }
 }

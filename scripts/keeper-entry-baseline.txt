@@ -8,10 +8,10 @@
 5 keeper-tick Tests/SwiftStateTreeNIOTests/MonitorTicketTests.swift
 1 keeper-tick Tests/SwiftStateTreeTestSupport/JoinTickStepper.swift
 3 keeper-init Tests/SwiftStateTreeTestingTests/DeterminismResolverActionTests.swift
-6 keeper-init Tests/SwiftStateTreeTestingTests/JoinTakeoverStep6Tests.swift
-15 keeper-join Tests/SwiftStateTreeTestingTests/JoinTakeoverStep6Tests.swift
-4 keeper-leave Tests/SwiftStateTreeTestingTests/JoinTakeoverStep6Tests.swift
-8 keeper-tick Tests/SwiftStateTreeTestingTests/JoinTakeoverStep6Tests.swift
+5 keeper-init Tests/SwiftStateTreeTestingTests/JoinTakeoverStep6Tests.swift
+13 keeper-join Tests/SwiftStateTreeTestingTests/JoinTakeoverStep6Tests.swift
+3 keeper-leave Tests/SwiftStateTreeTestingTests/JoinTakeoverStep6Tests.swift
+6 keeper-tick Tests/SwiftStateTreeTestingTests/JoinTakeoverStep6Tests.swift
 3 keeper-join Tests/SwiftStateTreeTestingTests/KeeperTestHarnessTests.swift
 8 keeper-init Tests/SwiftStateTreeTests/ActionEventSyncTests.swift
 8 keeper-join Tests/SwiftStateTreeTests/ActionEventSyncTests.swift
@@ -87,8 +87,7 @@
 9 keeper-tick Tests/SwiftStateTreeTests/KeeperCorePathTests.swift
 1 keeper-init Tests/SwiftStateTreeTests/KeeperFlowFrameTests.swift
 3 keeper-tick Tests/SwiftStateTreeTests/KeeperFlowFrameTests.swift
-3 keeper-init Tests/SwiftStateTreeTests/KeeperJoinFlowTests.swift
-1 keeper-join Tests/SwiftStateTreeTests/KeeperJoinFlowTests.swift
+2 keeper-init Tests/SwiftStateTreeTests/KeeperJoinFlowTests.swift
 1 keeper-leave Tests/SwiftStateTreeTests/KeeperJoinFlowTests.swift
 1 keeper-init Tests/SwiftStateTreeTests/KeeperPlayerServicesTests.swift
 12 keeper-join Tests/SwiftStateTreeTests/KeeperPlayerServicesTests.swift

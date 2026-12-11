@@ -378,6 +378,9 @@ struct CoreDiffShape: Sendable, CustomStringConvertible {
     /// A sync handler (`StateSync`, with a tick when `tick`, no destroy timer) that fires the land's
     /// `CoreDiffHandlerReentry` hook (Review r1 on #997, MF1).
     var syncHandlerFires = false
+    /// A tick land whose plain OnInitialize applies ("init:applied"), with destroy handlers
+    /// ("finalize"): the F6 pre-row's land, failed while its loops start.
+    var appliesWithDestroyHandlers = false
 
     var description: String {
         "\(tick ? "tick" : "tickless"), join resolvers \(joinResolvers), leave resolver \(leaveResolver)\(noOnLeave ? ", no OnLeave" : "")\(destroysWhenEmpty ? ", destroys when empty" : "")"
@@ -458,6 +461,13 @@ func coreDiffDefinition(_ shape: CoreDiffShape) -> LandDefinition<CoreDiffState>
                 // Destroy handlers a failed initialization's drain must skip (#104), so a case
                 // can see that they didn't run (Review r2 on #969).
                 DestroyWhenEmpty(after: .seconds(3600)) { state, _ in state.log.append("destroyWhenEmpty") }
+                OnFinalize { state, _ in state.log.append("finalize") }
+                AfterFinalize { _, _ in }
+            }
+        } else if shape.appliesWithDestroyHandlers {
+            Lifetime {
+                Tick(every: .seconds(3600)) { state, ctx in coreDiffTick(&state, ctx) }
+                OnInitialize { state, _ in state.log.append("init:applied") }
                 OnFinalize { state, _ in state.log.append("finalize") }
                 AfterFinalize { _, _ in }
             }
@@ -4213,6 +4223,48 @@ extension KeeperCoreDifferentialTests {
         guard case let .failure(error)? = refused, error as? TurnError == .closed else {
             Issue.record("an ordinary input wasn't refused .closed after .initializeDone: \(String(describing: refused))"); return
         }
+    }
+
+    /// F6's pre-row (#1335 §5; plan `2026-12-12-f6-initialization-onto-the-flow.md` §3.1): the
+    /// window after the commit point where the owner has started the loops and its
+    /// `.initializeDone` hasn't stepped. Pins today's drive, whatever F6's shape.
+    /// `drainDuringStartingLoopsDefersTheCoreEnd` holds the same window for a stop's drain; this
+    /// row adds a land failure there.
+    @Test("F6 pre-row: a land failure while the owner starts the loops (.startingLoops) ends the loops already started, runs the destroy handlers of the applied initialization, and answers the initialization's waiter as today")
+    func landFailureDuringStartingLoops() async throws {
+        var shape = CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false)
+        shape.appliesWithDestroyHandlers = true
+        let pair = await CoreDiffPair.make(shape, "init-starting-loops-failure", initializes: false, autoStartLoops: true)
+        let loopsHold = WatermarkGate()
+        defer { loopsHold.release() }
+        pair.harness.startLoopsGate.arm(loopsHold)
+        let waiter = Task { try await pair.harness.call(.awaitInitialized) }
+        guard await pair.harness.waitForInputs(named: "awaitInitialized", count: 1) else { return }
+        await pair.harness.drive(.initialize)
+        guard await loopsHold.waitUntilEntered("the owner's .initializeDone") else { return }
+        let held = await pair.harness.differentialRead().model
+        #expect(held.initializationPhase == .startingLoops && held.initializationApplied, "phase \(held.initializationPhase)")
+        // The owner's `configureLoops` starts the loops before it sends `.initializeDone`; the
+        // twin's owner has no loops, so the case starts them as that start would.
+        await pair.harness.restartLoopsForTesting(epoch: held.loopEpoch)
+        let started = await pair.harness.loopTasksForTesting()
+        guard let tick = started.tick, let sync = started.sync else {
+            Issue.record("the loops didn't start: tick \(started.tick != nil), sync \(started.sync != nil)"); return
+        }
+
+        await pair.harness.drive(.failLandForTesting(LandFailure(kind: .syncPlan, detail: "F6 pre-row", position: LandFailurePosition(stage: .syncPhase))))
+        guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the failure's teardown never finished in .startingLoops"); return }
+        #expect(tick.isCancelled && sync.isCancelled, "the loops started before the failure still run: tick \(tick.isCancelled), sync \(sync.isCancelled)")
+        let log = await pair.harness.differentialRead().model.diffState.log
+        #expect(log.contains("init:applied") && log.contains("finalize"), "the teardown skipped the destroy handlers of an applied initialization: \(log)")
+
+        loopsHold.release()
+        guard let answer = await resultWithinHangBound(waiter) else { Issue.record("the initialization's waiter was never answered"); return }
+        // Today: `.initializeDone` on a draining land ends in `.done`, so the waiter gets success
+        // (F6 under (A) answers it from the teardown instead: the plan's named change).
+        guard case .success = answer else { Issue.record("the waiter got \(answer)"); return }
+        let after = await pair.harness.differentialRead().model
+        #expect(after.initializationPhase == .done, "phase \(after.initializationPhase)")
     }
 
     @Test("A land failure while OnInitialize's resolver is held, with the deadlines off, answers every initialization waiter with the land's failure before the resolver returns, whether the resolver honours cancellation or ignores it: the cancel reaches the resolver, the box is gone, and the group counts as abandoned, not timed out, until it ends (#955)", arguments: [false, true])

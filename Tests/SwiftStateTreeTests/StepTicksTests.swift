@@ -148,6 +148,65 @@ struct StepTicksTests {
         await keeper.forceShutdown()
     }
 
+    /// #1333 (Review nit on #1314 r5): the caller's cancel is seen at once, not when the race
+    /// between the call and a join waiting for a tick ends (the call, or the rest of `within:`).
+    /// Unfixed, the cancel waits out the 30 s deadline and the elapsed check below fails at that
+    /// line, inside the suite's limit.
+    @Test("cancelling the caller with no join pending returns promptly with CancellationError")
+    func cancelledCallerReturnsPromptly() async throws {
+        let keeper = await stepTicksKeeper(tick: true)
+        let gate = TestGate()
+        defer { gate.open() }
+        let caller = Task {
+            try await keeper.stepTicks(until: { // keeper-entry: allow the row pins LandKeeper.stepTicks itself (#1333)
+                try await withTaskCancellationHandler {
+                    await gate.arrive()
+                    try Task.checkCancellation()
+                } onCancel: {
+                    gate.open()
+                }
+            }, within: .seconds(30))
+        }
+        #expect(await gate.waitForArrivals(1), "the operation never started")
+        let start = ContinuousClock.now
+        caller.cancel()
+        await #expect(throws: CancellationError.self) { try await caller.value }
+        #expect(ContinuousClock.now - start < .seconds(10), "the cancel took \(ContinuousClock.now - start) to be seen")
+        #expect(await keeper.currentState().ticks == 0, "a tick was stepped with no join waiting")
+        await keeper.forceShutdown()
+    }
+
+    /// #1340 after F2: a cancelled caller's answer, like an answered one's, goes out only after
+    /// the stepper's wait for a join was withdrawn. A wait left behind is withdrawn by a cancel
+    /// hop that races the read, so one call shows it only sometimes: a thousand calls, each read
+    /// at once, as in `answersAfterItsWaitWasWithdrawn` (a hundred showed it on 2 runs of 4).
+    @Test("a cancelled stepTicks answers only after its own wait for a join was withdrawn: a read right after it finds no waiter")
+    func cancelledCallerLeavesNoWait() async throws {
+        let keeper = await stepTicksKeeper(tick: true)
+        var left: [String] = []
+        for n in 1...1000 {
+            let gate = TestGate()
+            let caller = Task {
+                try await keeper.stepTicks(until: { // keeper-entry: allow the row pins LandKeeper.stepTicks itself (#1333)
+                    try await withTaskCancellationHandler {
+                        await gate.arrive()
+                        try Task.checkCancellation()
+                    } onCancel: {
+                        gate.open()
+                    }
+                }, within: .seconds(30))
+            }
+            #expect(await gate.waitForArrivals(1), "call \(n): the operation never started")
+            caller.cancel()
+            await #expect(throws: CancellationError.self) { try await caller.value }
+            let tables = await keeper.testPort.barrierTables()
+            if tables.waiters != 0 { left.append("call \(n): \(tables.waiters) waiters") }
+            gate.open()
+        }
+        #expect(left.isEmpty, "the stepper's wait was left after a cancel: \(left.prefix(5))")
+        await keeper.forceShutdown()
+    }
+
     @Test("joins that need more ticks than maxTicks throw notAnswered after maxTicks ticks")
     func pastMaxTicksThrows() async throws {
         let keeper = await stepTicksKeeper(tick: true)
