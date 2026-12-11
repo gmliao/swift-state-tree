@@ -264,7 +264,10 @@ struct RejoinHoldsPlaceTests {
         let stepper = await JoinTickStepper(keeper)
         box.gate.open()
         // A is answered when its kick returns; B after the kick's leave applied (#1097 step 6).
-        try await stepper.step(untilAnswered: 2)
+        // On the join flow (#954 5c) one of the two joins already counts as finished before the
+        // gate opens (arrived 5, finished 4 here), so the stepper's baseline holds it: one join is
+        // left to answer. The outcomes below still pin both.
+        try await stepper.step(untilAnswered: keeper.testPort.joinWaitsForTick ? 1 : 2)
         // B arrived after A, so A is fenced out when its kick returns, and B joins (#940).
         do {
             let outcome = try await older.value
@@ -322,7 +325,9 @@ struct RejoinHoldsPlaceTests {
         #expect(await keeper.leavesInFlightForTesting().keys.map(\.rawValue) == ["p1"])
         let stepper = await JoinTickStepper(keeper)
         let rejoin = Task { try await join(keeper, "p1", client: "p1-b") }
-        #expect(try await stepper.step(begun: 1) == 1, "the rejoin was answered without the leave's tick, or needed more than one")
+        // The leave's tick; on the join flow (#954 5c) the rejoin then commits at the next one.
+        let ticks = keeper.testPort.joinWaitsForTick ? 2 : 1
+        #expect(try await stepper.step(begun: 1) == ticks, "the rejoin was answered without the leave's tick, or needed more than \(ticks)")
         #expect(try await rejoin.value == .admitted)
         #expect(await keeper.leavesInFlightForTesting().isEmpty)
         #expect(await keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 0)
