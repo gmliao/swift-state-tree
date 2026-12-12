@@ -92,6 +92,10 @@ struct FailureMailStepPrologueTests {
         #expect(!hold.entered.events.contains("timed out"), "the handler's hold ran out before the release")
         #expect(await keeper.waitForFailureForTesting(hangBound: testHangBound), "the posted failure never failed the land")
         #expect(transport.callsSinceMark.isEmpty, "the step reached the transport after the post: \(transport.callsSinceMark)")
+        // The notice goes out from the failure's teardown, after the step: read it once the drain ends.
+        if case .timedOut = await raceDeadline(testHangBound, { await keeper.waitUntilDrained() }) {
+            Issue.record("the failure's drain never ended"); return
+        }
         #expect(transport.failureNotices == 1, "failure notices: \(transport.failureNotices)")
     }
 
@@ -129,6 +133,10 @@ struct FailureMailStepPrologueTests {
         #expect(!hold.entered.events.contains("timed out"), "the handler's hold ran out before the release")
         #expect(await keeper.waitForFailureForTesting(hangBound: testHangBound), "the posted failure never failed the land")
         #expect(transport.callsSinceMark.isEmpty, "the sync step reached the transport after the post: \(transport.callsSinceMark)")
+        // The notice goes out from the failure's teardown, after the step: read it once the drain ends.
+        if case .timedOut = await raceDeadline(testHangBound, { await keeper.waitUntilDrained() }) {
+            Issue.record("the failure's drain never ended"); return
+        }
         #expect(transport.failureNotices == 1, "failure notices: \(transport.failureNotices)")
     }
 
