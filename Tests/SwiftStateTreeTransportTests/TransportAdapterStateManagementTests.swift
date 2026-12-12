@@ -117,7 +117,6 @@ func testJoinedSessionsComputedProperty() async throws {
     )
     let joinData1 = try JSONEncoder().encode(joinRequest1)
     await adapter.onMessage(joinData1, from: session1)
-    try await Task.sleep(for: .milliseconds(50))
 
     // Join session 2
     let joinRequest2 = TransportMessage.join(
@@ -130,7 +129,6 @@ func testJoinedSessionsComputedProperty() async throws {
     )
     let joinData2 = try JSONEncoder().encode(joinRequest2)
     await adapter.onMessage(joinData2, from: session2)
-    try await Task.sleep(for: .milliseconds(50))
 
     // Assert: Both should be joined
     #expect(await adapter.isJoined(sessionID: session1), "Session 1 should be joined")
@@ -183,7 +181,6 @@ func testSessionToPlayerSyncWithKeeperPlayers() async throws {
     )
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: session1)
-    try await Task.sleep(for: .milliseconds(50))
 
     // Assert: Player should be in both adapter and keeper
     let playerID = await adapter.getPlayerID(for: session1)
@@ -242,7 +239,6 @@ func testStateQueryMethods() async throws {
     )
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: session1)
-    try await Task.sleep(for: .milliseconds(50))
 
     // Assert: Query methods should return correct values
     let connected1 = await adapter.isConnected(sessionID: session1)

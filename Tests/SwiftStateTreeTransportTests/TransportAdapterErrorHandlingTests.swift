@@ -74,7 +74,6 @@ func testJoinFailureRollback() async throws {
     )
     let joinData1 = try JSONEncoder().encode(joinRequest1)
     await adapter.onMessage(joinData1, from: session1)
-    try await Task.sleep(for: .milliseconds(50))
 
     // Act: Join second player (should succeed)
     await adapter.onConnect(sessionID: session2, clientID: client2)
@@ -88,7 +87,6 @@ func testJoinFailureRollback() async throws {
     )
     let joinData2 = try JSONEncoder().encode(joinRequest2)
     await adapter.onMessage(joinData2, from: session2)
-    try await Task.sleep(for: .milliseconds(50))
 
     // Act: Try to join third player (should be denied)
     let session3 = SessionID("sess-3")
@@ -104,7 +102,6 @@ func testJoinFailureRollback() async throws {
     )
     let joinData3 = try JSONEncoder().encode(joinRequest3)
     await adapter.onMessage(joinData3, from: session3)
-    try await Task.sleep(for: .milliseconds(50))
 
     // Assert: Third session should not be joined
     let joined3 = await adapter.isJoined(sessionID: session3)
@@ -164,7 +161,6 @@ func testDuplicateJoinRequest() async throws {
     )
     let joinData1 = try JSONEncoder().encode(joinRequest1)
     await adapter.onMessage(joinData1, from: session1)
-    try await Task.sleep(for: .milliseconds(50))
 
     // Act: Try to join again (duplicate)
     let joinRequest2 = TransportMessage.join(
@@ -177,7 +173,6 @@ func testDuplicateJoinRequest() async throws {
     )
     let joinData2 = try JSONEncoder().encode(joinRequest2)
     await adapter.onMessage(joinData2, from: session1)
-    try await Task.sleep(for: .milliseconds(50))
 
     // Assert: Should still be joined (only once)
     let joined1 = await adapter.isJoined(sessionID: session1)
@@ -235,7 +230,6 @@ func testJoinAfterDisconnect() async throws {
     )
     let joinData1 = try JSONEncoder().encode(joinRequest1)
     await adapter.onMessage(joinData1, from: session1)
-    try await Task.sleep(for: .milliseconds(50))
 
     // Verify joined
     let joined1Before = await adapter.isJoined(sessionID: session1)
@@ -243,7 +237,6 @@ func testJoinAfterDisconnect() async throws {
 
     // Disconnect
     await adapter.onDisconnect(sessionID: session1, clientID: client1)
-    try await Task.sleep(for: .milliseconds(50))
 
     // Verify not joined
     let joined1After = await adapter.isJoined(sessionID: session1)
@@ -261,7 +254,6 @@ func testJoinAfterDisconnect() async throws {
     )
     let joinData2 = try JSONEncoder().encode(joinRequest2)
     await adapter.onMessage(joinData2, from: session1)
-    try await Task.sleep(for: .milliseconds(50))
 
     // Assert: Should be joined again
     let joined1Rejoin = await adapter.isJoined(sessionID: session1)
@@ -318,7 +310,6 @@ func testJoinRequestWithMismatchedLandID() async throws {
     )
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: session1)
-    try await Task.sleep(for: .milliseconds(50))
 
     // Assert: Should not be joined
     let joined1 = await adapter.isJoined(sessionID: session1)

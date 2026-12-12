@@ -168,7 +168,6 @@ func testQueuedTargetedEventDroppedAfterDuplicateLoginKick() async throws {
     )
     await adapter.onMessage(try messageEncoder.encode(joinA), from: sessionA)
     #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
-    try await Task.sleep(for: .milliseconds(50))
     await transport.clear()
 
     await adapter.sendEvent(
@@ -189,7 +188,6 @@ func testQueuedTargetedEventDroppedAfterDuplicateLoginKick() async throws {
     )
     await adapter.onMessage(try messageEncoder.encode(joinB), from: sessionB)
     #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
-    try await Task.sleep(for: .milliseconds(50))
 
     // Verify lifecycle state
     let isJoinedB = await adapter.isJoined(sessionID: sessionB)

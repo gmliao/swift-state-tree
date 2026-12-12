@@ -229,12 +229,12 @@ func testTwoPlayersJoinAndSync_DoesNotCrash() async throws {
         metadata: nil
     )
     await adapter.onMessage(try JSONEncoder().encode(join1), from: session1)
-    try await Task.sleep(for: .milliseconds(50))
+    await adapter.waitForOutboundIdleForTesting()
     await adapter.onMessage(try JSONEncoder().encode(join2), from: session2)
-    try await Task.sleep(for: .milliseconds(100))
+    await adapter.waitForOutboundIdleForTesting()
 
     await adapter.syncNow()
-    try await Task.sleep(for: .milliseconds(50))
+    await adapter.waitForOutboundIdleForTesting()
 
     let messages = await transport.recordedMessages()
     #expect(!messages.isEmpty, "Should have sent messages")
