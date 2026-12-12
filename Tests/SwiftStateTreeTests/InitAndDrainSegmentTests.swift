@@ -741,7 +741,8 @@ struct InitAndDrainSegmentTests {
 
 // MARK: - The drain flow (#1335 F5a)
 
-/// A segment keeper on the drain flow (`KEEPER_DRAIN_PATH=flow` for this keeper only).
+/// A segment keeper on the drain flow, whatever `KEEPER_DRAIN_PATH` says (the default since F5b;
+/// F5c drops this wrapper with the drive).
 private func makeFlowSegmentKeeper(
     tick: Bool, landID: String, recording: Bool = false, transport: (any LandKeeperTransport)? = nil
 ) -> LandKeeper<SegmentState> {
