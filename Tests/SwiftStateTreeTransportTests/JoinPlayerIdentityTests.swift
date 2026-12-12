@@ -17,9 +17,21 @@ import SwiftStateTreeTestSupport
 /// Records what the transport sends to one session.
 private actor IdentityReplyConnection: WebSocketConnection {
     private(set) var messages: [Data] = []
+    /// Arrives once per frame; open, so a send never waits on it (`waitForMessage`).
+    private let sent: TestGate = {
+        let gate = TestGate()
+        gate.open()
+        return gate
+    }()
 
     func send(_ data: Data, kind: WebSocketFrameKind) async throws {
         messages.append(data)
+        await sent.arrive()
+    }
+
+    /// Waits for the first frame, on the send itself. `false` after the gate's hang bound.
+    func waitForMessage() async -> Bool {
+        await sent.waitForArrivals(1)
     }
 
     func close() async throws {}
@@ -93,7 +105,7 @@ struct JoinPlayerIdentityTests {
         await transport.handleConnection(sessionID: session, connection: connection, authInfo: token)
         await transport.handleIncomingMessage(sessionID: session, data: routerJoin(playerID: "p2"))
 
-        #expect(await pollUntil { await !connection.messages.isEmpty })
+        #expect(await connection.waitForMessage())
         let reply = try #require(await connection.messages.first)
         #expect(errorCode(reply) == ErrorCode.joinPlayerMismatch.rawValue)
         #expect(await router.getBoundLandID(for: session) == nil)
@@ -120,7 +132,7 @@ struct JoinPlayerIdentityTests {
         let connection = IdentityReplyConnection()
         await transport.handleConnection(sessionID: rejected, connection: connection, authInfo: nil)
         await transport.handleIncomingMessage(sessionID: rejected, data: routerJoin(playerID: "p2"))
-        #expect(await pollUntil { await !connection.messages.isEmpty })
+        #expect(await connection.waitForMessage())
         let reply = try #require(await connection.messages.first)
         #expect(errorCode(reply) == ErrorCode.joinPlayerMismatch.rawValue)
         #expect(await router.getBoundLandID(for: rejected) == nil)
@@ -176,7 +188,7 @@ struct JoinPlayerIdentityTests {
         await transport.handleConnection(sessionID: session, connection: connection, authInfo: token)
         await transport.handleIncomingMessage(sessionID: session, data: legacyJoin(playerID: "p2"))
 
-        #expect(await pollUntil { await !connection.messages.isEmpty })
+        #expect(await connection.waitForMessage())
         let reply = try #require(await connection.messages.first)
         #expect(errorCode(reply) == ErrorCode.joinPlayerMismatch.rawValue)
         #expect(await adapter.isJoined(sessionID: session) == false)
@@ -190,7 +202,7 @@ struct JoinPlayerIdentityTests {
         let connection = IdentityReplyConnection()
         await transport.handleConnection(sessionID: session, connection: connection, authInfo: nil)
         await transport.handleIncomingMessage(sessionID: session, data: legacyJoin(playerID: "p2"))
-        #expect(await pollUntil { await !connection.messages.isEmpty })
+        #expect(await connection.waitForMessage())
         let reply = try #require(await connection.messages.first)
         #expect(errorCode(reply) == ErrorCode.joinPlayerMismatch.rawValue)
         #expect(await adapter.isJoined(sessionID: session) == false)

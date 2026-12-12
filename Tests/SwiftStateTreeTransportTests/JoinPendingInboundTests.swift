@@ -325,8 +325,9 @@ struct JoinPendingInboundTests {
         // the log is complete.
         #expect(await h.connection.wait { $0.messages.filter { $0.kind == .actionResponse }.count == 3 }, "the three actions are answered")
         #expect(await h.log == ["joined", "a", "b", "c"])
-        // wall-clock: router/adapter bookkeeping with no event to await; hang-bounded poll (testHangBound)
-        #expect(await pollUntil { await !h.router.isJoinPending(h.session) })
+        // The flip wait's task ends after its last write to the attempt (a `defer`).
+        await h.router.waitForNoPendingFlipForTesting()
+        #expect(await !h.router.isJoinPending(h.session))
         // The entry goes in the step after the last dispatch returns, which can follow the
         // state change the log shows.
         // wall-clock: router/adapter bookkeeping with no event to await; hang-bounded poll (testHangBound)
@@ -391,8 +392,9 @@ struct JoinPendingInboundTests {
         try await h.send("x")
         #expect(await h.log == ["joined", "x"])
         gate.open()
-        // wall-clock: router/adapter bookkeeping with no event to await; hang-bounded poll (testHangBound)
-        #expect(await pollUntil { await !h.router.isJoinPending(h.session) })
+        // The flip wait's task ends after its last write to the attempt (a `defer`).
+        await h.router.waitForNoPendingFlipForTesting()
+        #expect(await !h.router.isJoinPending(h.session))
     }
 
     @Test("A frame sent while its drain dispatches the first deferred one waits behind the rest")
