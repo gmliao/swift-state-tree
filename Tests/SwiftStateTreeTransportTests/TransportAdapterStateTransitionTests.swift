@@ -68,7 +68,6 @@ func testConnectedToJoinedTransition() async throws {
     )
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: session1)
-    try await Task.sleep(for: .milliseconds(50))
 
     // Assert: Should now be joined
     let joined1After = await adapter.isJoined(sessionID: session1)
@@ -129,7 +128,6 @@ func testJoinedToDisconnectedTransition() async throws {
     )
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: session1)
-    try await Task.sleep(for: .milliseconds(50))
 
     // Assert: Should be joined
     let joined1Before = await adapter.isJoined(sessionID: session1)
@@ -137,7 +135,6 @@ func testJoinedToDisconnectedTransition() async throws {
 
     // Act: Disconnect
     await adapter.onDisconnect(sessionID: session1, clientID: client1)
-    try await Task.sleep(for: .milliseconds(50))
 
     // Assert: Should not be joined or connected
     let joined1After = await adapter.isJoined(sessionID: session1)

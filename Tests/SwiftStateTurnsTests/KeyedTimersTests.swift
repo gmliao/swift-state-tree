@@ -30,9 +30,14 @@ struct KeyedTimersTests {
         await actor.send(.arm(1, seconds: 5))
         actor.clock.release(through: 5)
         await fixture.reach("timer wake #1")
+        // The gate opens at the wake's start, and a release moves the clock's `now` at once: read the
+        // log first (it queues behind the wake's job) so tick 1 has fired at 5, not 6 (#614).
+        let first = await actor.log
+        #expect(first == ["tick 1 at 5"], "\(first)")
         actor.clock.release(through: 6)
         await fixture.reach("timer wake #2")
-        #expect(await actor.log == ["tick 1 at 5", "tick 4 at 6", "tick 3 at 6"])
+        let log = await actor.log
+        #expect(log == ["tick 1 at 5", "tick 4 at 6", "tick 3 at 6"], "\(log)")
     }
 
     @Test("A machine timer's ticket and a barrier timeout's with the same raw value are told apart by their kind")

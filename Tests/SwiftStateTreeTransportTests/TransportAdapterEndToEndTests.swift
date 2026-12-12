@@ -88,8 +88,6 @@ func testCompleteJWTFlow() async throws {
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: sessionID)
 
-    // Wait for processing
-    try await Task.sleep(for: .milliseconds(100))
 
     // Step 3: Verify join
     let joined = await adapter.isJoined(sessionID: sessionID)
@@ -160,8 +158,6 @@ func testCompleteGuestFlow() async throws {
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: sessionID)
 
-    // Wait for processing
-    try await Task.sleep(for: .milliseconds(100))
 
     // Step 3: Verify join
     let joined = await adapter.isJoined(sessionID: sessionID)
@@ -248,8 +244,6 @@ func testMixedJWTAndGuestUsers() async throws {
     let guestJoinData = try JSONEncoder().encode(guestJoinRequest)
     await adapter.onMessage(guestJoinData, from: guestSessionID)
 
-    // Wait for processing
-    try await Task.sleep(for: .milliseconds(200))
 
     // Step 3: Verify both users are in state
     let state = await keeper.currentState()
