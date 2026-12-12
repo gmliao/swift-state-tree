@@ -1,6 +1,6 @@
 # F6: the keeper's initialization onto a flow (#1335 §5)
 
-Status: rev 0.3, plan only. Rev 0 GO assuming (A) (Review 6304774545); rev 0.1 folds in its two shoulds and a nit. Rev 0.2: the maintainer chose (A) (2026-12-12); §3.2 settles the four things the engine looked to be missing (mac-mini-3's inventory at e7ebceaf), each with a probe; §4 splits F6a; §6 is the census. Rev 0.3 folds in Review's shape GO on rev 0.2: S1 and S2 (§3.2 (b) keeps two owed acts, not one), and three nits (a second `.initialize` traps, the allocation line in §4, and F6a-1's behavior before F6a-2). Umbrella: #1335 §5. Its items:
+Status: rev 0.4, F6a-1 in review (§4.1 records it as built). Earlier revisions: Rev 0 GO assuming (A) (Review 6304774545); rev 0.1 folds in its two shoulds and a nit. Rev 0.2: the maintainer chose (A) (2026-12-12); §3.2 settles the four things the engine looked to be missing (mac-mini-3's inventory at e7ebceaf), each with a probe; §4 splits F6a; §6 is the census. Rev 0.3 folds in Review's shape GO on rev 0.2: S1 and S2 (§3.2 (b) keeps two owed acts, not one), and three nits (a second `.initialize` traps, the allocation line in §4, and F6a-1's behavior before F6a-2). Umbrella: #1335 §5. Its items:
 - F6a, F6b, F6c;
 - checked at F6: #744 and #999;
 - #762 (the loops on core timers);
@@ -178,6 +178,26 @@ F6a is split because its second half depends on F5b. The first half can land beh
 
 **Allocation:** the flow adds one fenced act and one flow instance per initialization, and nothing per tick. Main has the cloud worker's `-c release` allocation run made on F6a-1's head before its GO, as for every per-step core change.
 
+### 4.1 Rev 0.4: F6a-1 as built
+
+F6a-2 is folded into F6a-1: F5's drain flow is on main, so F6a-2 no longer waits for anything. F6b is the flip and its caller sweep only. mac-mini-3's premise check after F5c corrected four points of rev 0.3:
+- There is no `teardownOwed(.initializationFailed)` field. A failed initialization's teardown stays `tearDownAfterFailedInitialization`, which the host runs at the instance's end. It is the exit's teardown and stays after F6c (§6).
+- §5's row "a failed initialization begins F5's drain flow with `.initializationFailed`" is dropped: no change makes it red first.
+- The `stateIsSetUp` that §6 names is the drain flow's (`KeeperDrainFlow.swift:166`). The one in `LandKeeper+ReplayLegacy.swift` is #612's copy.
+- §4's "Needs F5b" and the T2b split reason are gone with the split.
+
+**The record window (#1372).** A land that fails after the initialization's commit, in the record or loops window, still ends the initialization `.done` on the flow path, as on the drive. mac-mini-3's premise check on #1372 (https://github.com/gmliao/swift-state-tree/pull/1372#issuecomment-7650437932) finds the difference cosmetic and unreachable in production, so the row isn't flipped.
+
+**A forced deviation: OnInitialize's port calls are the host's (rule 6).** OnInitialize's turn makes port calls: its sync marker and its in-turn sync. In the initialize link's body they stopped the process at `callOut`'s precondition ("callOut from a flow link body"): a link body makes no port call. So the link applies OnInitialize's state write and owes the rest (`KeeperInitializeOwedOutputs`, when `flowFrameLent`). The host makes the calls in a step right after the entry (`initializeOwedOutputs`) and stages the record there. The record gate's work awaits that submission. On the drive nothing changes: the same tail runs inline (`initializeTurnCallOuts`).
+
+**The links as built.** begin, a resolvers gate, initialize, a record gate, finish, a loops gate, end. §3 had five request links that always file. Each request is a gate here, which files only when the segment before it asked for its work and otherwise opens in the same entry. So a failed initialization ends in its own entry, before the host's teardown. With links that always filed, KeeperCorePathTests' sync-init-failure row lost the teardown's order (the transport heard no destruction). The loops gate's worker starts the owner's loops through `KeeperFlowAccess` (§3.2 (a)). That answers rev 0.2's one unprobed assumption: the act calls the owner's loop start inside the fenced act.
+
+**The values between links that aren't plain** go in one box per keeper, `KeeperInitializationFlowBox` in `KeeperFlowReads`: OnInitialize's resolving, its resolvers' result, the owed outputs, and the record's submission. The links and the owner's work before a worker (`LiveLandTurns.initializationFlowWork`) reach it through the behavior. The box goes when the links carry these as plain values (F6c).
+
+**The acts owed to the end (§3.2 (b)).** The host's `initializationFlowEndIfDue` runs once the instance has no request in flight left (it is gone, or a failed land settled it). It answers the waits, tears down a failed initialization, begins the parked stop, then ends the core if a drain left that for it. This covers (b) 1 and (b) 2 in one place.
+
+**Rows.** The six KeeperCoreDifferentialTests rows that pin the initialization's steps take both paths as an argument (`CoreDiffInitPath.both`), so CI's default run covers the flow before F6b. These are the stop during the initialization (all four ends), the initialization on the core (with and without a record), autoStartLoops, the drain and the land failure during `.startingLoops`, and the stale-epoch tick. The rows that waited for the drive's input names wait through a path-neutral helper. The rest of §5's list runs on the flow path under `KEEPER_INITIALIZATION_PATH=flow`, and becomes the default run at F6b.
+
 ## 5. Tests
 
 **Every initialization row runs on both paths**:
@@ -207,13 +227,18 @@ F6a is split because its second half depends on F5b. The first half can land beh
 | `endsCoreAfterInitialization` | stays; consumed when the instance has no request in flight left (§3.2 b 2) |
 | `loopEpoch` | stays (the loop tasks; F6d) |
 | `initializeResolversTask` (side) | goes; the request's own cancellation |
-| new `initializationInstance`, `teardownOwed(.initializationFailed)` | host fields, each with a census row |
+| new `initializationInstance` | a host field, with a census row (rev 0.4: no `teardownOwed`) |
 | `.initialize`, `.awaitInitialized`, `.initialized` and `.stopAfterInitialization` waits | stay; answered at the flow's end or by F5's teardown |
 | `.initializeResolved`, `.initializeRecorded`, `.initializeDone`, `.startLoops` | go (F6c) |
-| `initializeDrive`, `endCoreAfterInitializationIfDue`, `tearDownAfterFailedInitialization`; LandKeeper's live `initializeBegin/Resolved/Apply/Recorded/Finish/Done/EndedByDrain/Fail/TurnBody` | go (F6c); their bodies become the links |
+| `tearDownAfterFailedInitialization` | stays (rev 0.4): the failed initialization's teardown, run by the host at the instance's end |
+| `initializeDrive`, `endCoreAfterInitializationIfDue`; LandKeeper's live `initializeBegin/Resolved/Apply/Recorded/Finish/Done/EndedByDrain/Fail/TurnBody` | go (F6c); their bodies become the links |
 | `initializeAfterReplayHeader`, `performInitialization` and its teardown | stay (#612) |
 
 ## Probes
+
+Rev 0.4 (F6a-1 as built):
+
+Probes: none — rev 0.4 records what F6a-1 built and what mac-mini-3's premise check corrected (read code). Its evidence is F6a-1's rows: the six KeeperCoreDifferentialTests rows on both paths, and the initialization suites under `KEEPER_INITIALIZATION_PATH=flow`, run in the PR. The rule-6 deviation was found by `callOut`'s precondition on the first flow-path run.
 
 Rev 0.3 fold-in:
 
