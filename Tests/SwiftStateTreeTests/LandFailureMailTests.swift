@@ -21,14 +21,25 @@ struct FailureMailOutput: ResolverOutput {
     let value: Int
 }
 
-/// Never returns, and ignores cancellation, until the test's gate opens.
+/// Never returns, and ignores cancellation, until its row's gate opens. Each row names its own
+/// gate (`key`), so one row's open or arrivals never reach another's (#1425 S4).
 @PlainData
 struct FailureMailStuckResolver: Resolver {
     typealias Dependencies = NoServices
     typealias Output = FailureMailOutput
-    static let gate = TestGate()
+    let key: String
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var gates: [String: TestGate] = [:]
+    static func gate(_ key: String) -> TestGate {
+        lock.withLock {
+            if let gate = gates[key] { return gate }
+            let gate = TestGate()
+            gates[key] = gate
+            return gate
+        }
+    }
     func resolve(_ deps: NoServices) async throws -> FailureMailOutput {
-        await Self.gate.arrive()
+        await Self.gate(key).arrive()
         return FailureMailOutput(value: 0)
     }
 }
@@ -71,18 +82,19 @@ struct LandFailureMailTests {
     /// the core at once: the land fails, and the join waiting for the initialization ends.
     @Test("#999: a tick land that fails during OnInitialize's resolvers ends the initialization's waiters, with the init deadline off")
     func tickLandFailureDuringInitializationEndsTheWaiters() async throws {
-        defer { FailureMailStuckResolver.gate.open() }
+        let key = "during-initialization:\(UUID().uuidString)"
+        let gate = FailureMailStuckResolver.gate(key)
+        defer { gate.open() }
         let definition = Land("failure-mail-999", using: FailureMailState.self) {
             Rules {}
             Lifetime {
                 Tick(every: .seconds(3600)) { _, _ in }
-                OnInitialize().prepare { _, _ in FailureMailStuckResolver() } apply: { _, _, _ in }
+                OnInitialize().prepare { _, _ in FailureMailStuckResolver(key: key) } apply: { _, _, _ in }
             }
         }
         #expect(ResolverDeadline.currentInit == nil, "the init deadline is on: the timeout would end the wait")
         let keeper = LandKeeper(definition: definition, initialState: FailureMailState()) // keeper-entry: allow the tick land whose OnInitialize resolver hangs is the case under test (#999); the harness settles initialization first
-        let arrivals = FailureMailStuckResolver.gate.arrivalCount
-        #expect(await FailureMailStuckResolver.gate.waitForArrivals(arrivals + 1), "OnInitialize's resolver never ran")
+        #expect(await gate.waitForArrivals(1), "OnInitialize's resolver never ran")
         let ended = EventLog()
         let join = Task { () -> String in
             defer { ended.append("join") }
@@ -172,12 +184,14 @@ struct LandFailureMailTests {
     /// resolver hangs; the failure applies at once instead, and `.initialize` ends by the drain.
     @Test("#999: a failure submitted before a tick land's start, whose OnInitialize resolver hangs, fails the land with the deadline off")
     func failureSubmittedBeforeATickLandsStartFailsIt() async throws {
-        defer { FailureMailStuckResolver.gate.open() }
+        let key = "before-start:\(UUID().uuidString)"
+        let gate = FailureMailStuckResolver.gate(key)
+        defer { gate.open() }
         let definition = Land("failure-mail-before-start-999", using: FailureMailState.self) {
             Rules {}
             Lifetime {
                 Tick(every: .seconds(3600)) { _, _ in }
-                OnInitialize().prepare { _, _ in FailureMailStuckResolver() } apply: { _, _, _ in }
+                OnInitialize().prepare { _, _ in FailureMailStuckResolver(key: key) } apply: { _, _, _ in }
             }
         }
         #expect(ResolverDeadline.currentInit == nil, "the init deadline is on: the timeout would end the wait")
@@ -192,6 +206,9 @@ struct LandFailureMailTests {
         // The first forwarded entry binds and starts the land; its initialization's resolver hangs.
         let start = Task { _ = await keeper.currentState() } // keeper-entry: allow the first forwarded entry is the case's point
         defer { start.cancel() }
+        // The premise (#1425 S4): the initialization's resolver is the one that hangs.
+        #expect(await gate.waitForArrivals(1), "OnInitialize's resolver never ran: the row doesn't hold the initialization it claims")
+        #expect(gate.arrivalCount == 1)
         #expect(await keeper.waitForFailureForTesting(hangBound: testHangBound), "the failure waited for a tick behind the hung initialization")
         #expect(keeper.failure?.kind == .eventEncode, "\(String(describing: keeper.failure))")
     }
