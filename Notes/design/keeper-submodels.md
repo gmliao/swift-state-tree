@@ -274,7 +274,7 @@ place that isn't reserved. It is harmless today, because capacity reads only the
 Step 1's `clearForTeardown()` also clears every attempt's place, so I1 holds as stated. (The
 weaker alternative, I1 with "or the teardown cleared it", is not taken.) The assert run below
 is expected to fire on the rows that shut down while a rejoin awaits a leave, which confirms the
-read.
+read. P3 confirmed it: I1 fired only on teardown steps (drain, shutdown), and I2–I4 never.
 
 **Step 2, players.** `players` and `entryGenerations` move into membership, which adds I4 to
 `invariantViolations()`. The eight co-writes become membership methods (`beginLeave`,
@@ -352,6 +352,12 @@ Action jobs follow once their two leaks return results.
   the parent, a read from an extension in another file compiles and a mutating call is refused
   ("'sub' setter is inaccessible"). So the parent's field stays `var` (§5). Review ran the same
   probe on Swift 6.4.2.
+
+- `Notes/plans/probes/keeper-submodels/P3-membership-invariants-full-suite.md`: I1–I4 checked
+  at the end of every core step over the full suite (a throwaway patch, mac-mini-1, debug,
+  exit 0). Only I1 fired: 18 lines on 9 lands, in the drain, shutdown and input-drain steps,
+  each an attempt's place that the teardown's clear had unreserved. I2, I3 and I4 held
+  everywhere. This confirms the read in §7, and §3's table stands.
 
 Probes: none for the protocol and macro (§5) — the maintainer's decision fixes their shape,
 and the pilot pull request's macro tests are their acceptance tests.
