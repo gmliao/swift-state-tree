@@ -13,6 +13,7 @@ import SwiftStateTurns
 /// - I1: an attempt that holds a place has it in its player's reservations.
 /// - I2: no player maps to an empty reservation set.
 /// - I3: every reservation epoch, and every attempt's place, was issued by the epoch counter.
+/// - I4: every reserved place is held by a live attempt of that player (the reverse of I1).
 /// - I5: every leave flow's window was keyed by a number the counter issued.
 @PlainData @SubModel
 struct KeeperMembership {
@@ -176,6 +177,9 @@ struct KeeperMembership {
         for (player, places) in rejoinReservations.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
             if places.isEmpty {
                 violations.append("I2: \(player.rawValue) has an empty reservation set")
+            }
+            for place in places.sorted() where !joinAttempts.values.contains(where: { $0.requested == player && $0.place == place }) {
+                violations.append("I4: \(player.rawValue)'s reservation \(place) is held by no attempt")
             }
             for place in places.sorted() where place > lastIssued {
                 violations.append("I3: \(player.rawValue)'s reservation \(place) is past the last issued \(lastIssued)")
