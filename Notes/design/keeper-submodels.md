@@ -198,9 +198,11 @@ It has three uses:
 3. **Discoverability.** The conformance says which structs are sub-models and keep invariants;
    a plain struct of fields is not one.
 
-*The `@SubModel` macro* extends `@PlainData` (the type is still plain data), adds the
-`KeeperSubModel` conformance, and fails compilation unless every stored property of the type
-is `let` or `private(set)`. With every field write-protected, the compiler rejects a write from
+*The `@SubModel` macro* is stacked with `@PlainData` (`@PlainData @SubModel struct
+KeeperMembership`). An attached macro can't add another attribute to its own declaration, so
+it can't apply `@PlainData` itself. Instead it refuses a type that doesn't carry `@PlainData`,
+which keeps one owner of the plain-data check. It adds the `KeeperSubModel` conformance, and
+fails compilation unless every stored property of the type is `let` or `private(set)`. With every field write-protected, the compiler rejects a write from
 any other file. That closes the gap of B: a field that someone forgot to make `private(set)`.
 
 `private(set)` on the parent's field stays out (B above): the lint covers whole-sub-model
@@ -231,7 +233,13 @@ Three layers, from smallest to largest:
    the hook. The harness installs the hook and only collects: it records each violation as an
    issue. It never reads the model from outside the core between steps, which would be #1154's
    stale read. A new sub-model is checked without a harness edit, and every harness test checks
-   the invariants for free. Whether the keeper itself also asserts them outside tests is open
+   the invariants for free.
+
+   A `Mirror` walk sees only the model's direct stored properties, so a sub-model nested in
+   another struct, or held as an optional, would go unchecked without a word. So the hook also
+   reports the set of sub-models it found, and one harness row asserts that set against the
+   expected one. The same row catches a sub-model whose type someone forgot to mark
+   `@SubModel`. Whether the keeper itself also asserts them outside tests is open
    question 4.
 3. **Keeper tests for coordination.** The existing keeper and harness tests check what the
    coordinator does across sub-models (a join's intake against a draining land, a teardown).
