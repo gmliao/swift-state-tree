@@ -115,9 +115,8 @@ extension KeeperModel {
     mutating func foldSyncIntoTick(now: ContinuousClock.Instant, deadline: ContinuousClock.Instant, foldPending: Bool) -> PendingFold? {
         var fold: PendingFold?
         if !foldPending {
-            foldedSyncs += 1
             let overdue = deadline < now
-            if overdue { overdueFoldedSyncs += 1 }
+            syncCounters.noteFold(overdue: overdue)
             fold = PendingFold(deadline: deadline, overdueAtFold: overdue)
         }
         inTurnSyncDue = true
