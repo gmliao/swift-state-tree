@@ -53,12 +53,6 @@ enum LiveLandTurnsHoldPoint: Hashable, Sendable {
     case initializeRecordHandOff
     /// Before the `.initializeResolvers` effect starts its run through the request's box.
     case initializeStart
-    /// Before the initialization flow's loops link acts (F6a-1): where the drive's owner
-    /// answers `.startLoops`.
-    case initializeLoops
-    /// After the loops link's act returned, before its result is submitted as a `.flowStep`
-    /// (#1426: the window a loop's first tick could step in).
-    case initializeLoopsActed
     /// Before the port hears of a land failure (the keeper's `.landFailedTeardown`).
     case failureTeardown
     /// Before `.drainStart` is sent for a `.drainStarting` output (the keeper's `.drainStart`).
@@ -252,9 +246,10 @@ actor LiveLandTurns: TurnActor {
     /// The owner's `.startLoops` (K2-2 commit 1a): it configures the loops and sends
     /// `.initializeDone`. The keeper's loops are 4e's; until then the caller supplies it.
     private let startLoops: (isolated LiveLandTurns, _ epoch: UInt64) -> Void
-    /// The initialization flow's start of the loops (F6a-1): the loops link's act starts them
-    /// and reads the two flags, with no `.initializeDone`.
-    private let startLoopsNow: (isolated LiveLandTurns, _ epoch: UInt64) -> KeeperLoopsStarted
+    /// The initialization flow's start of the loops (F6b): the host's commit effect, flushed in
+    /// the segment of the step that decided it, with no `.initializeDone` (the end link already
+    /// applied it). A test core supplies its own.
+    private let startFlowLoops: (isolated LiveLandTurns, _ epoch: UInt64) -> Void
     nonisolated let hooks: (any LiveLandTurnsTestHooks)?
     /// The behavior's re-entry sentinel, the one a step's `callOut` reads: a facade entry
     /// refused during a step counts and reports through it (`refusesDuringStep`). Used on the
@@ -269,7 +264,7 @@ actor LiveLandTurns: TurnActor {
         executorHost: LandExecutorHost? = nil,
         clock: any TurnClock = SystemTurnClock(),
         startLoops: @escaping (isolated LiveLandTurns, _ epoch: UInt64) -> Void,
-        startLoopsNow: @escaping (isolated LiveLandTurns, _ epoch: UInt64) -> KeeperLoopsStarted = { turns, epoch in turns.configureLoopsForFlow(epoch: epoch) },
+        startFlowLoops: @escaping (isolated LiveLandTurns, _ epoch: UInt64) -> Void = { turns, epoch in turns.startLoopTasks(epoch: epoch) },
         hooks: (any LiveLandTurnsTestHooks)? = nil
     ) {
         self.ownerBox = LiveLandTurnsOwnerBox(owner)
@@ -281,7 +276,7 @@ actor LiveLandTurns: TurnActor {
         self.keeperBehavior = behavior
         self.abandonmentCounter = store.abandonmentCounter
         self.startLoops = startLoops
-        self.startLoopsNow = startLoopsNow
+        self.startFlowLoops = startFlowLoops
         self.hooks = hooks
         self.sentinel = behavior.reentrySentinel
         self.core = TurnCore(machine: model, behavior: behavior, queueLimit: LandTurnCoreLimits.queueLimit,
@@ -334,33 +329,19 @@ actor LiveLandTurns: TurnActor {
         sendNoted(.initializeDone(tickLoopConfigured: tickLoop != nil, syncLoopConfigured: syncLoop != nil))
     }
 
-    /// The initialization flow's start (F6a-1): the keeper's `configureLoops` without
-    /// `.initializeDone`, returning the two flags.
-    func configureLoopsForFlow(epoch: UInt64) -> KeeperLoopsStarted {
-        startLoopTasks(epoch: epoch)
-        return KeeperLoopsStarted(tick: tickLoop != nil, sync: syncLoop != nil)
-    }
-
-    /// The loops link's act (`KeeperFlowAccess.startLoops`): none on a land that is draining,
-    /// whose failure applied while the request ran, as `initializeFinish` starts none then; its
-    /// flush has already cancelled the loops it would cancel.
-    func startLoopsForFlow(epoch: UInt64) -> KeeperLoopsStarted {
-        if keeperBehavior.flowReads?.drainFlag.isSet ?? false { return KeeperLoopsStarted(tick: false, sync: false) }
-        return startLoopsNow(self, epoch)
-    }
-
     /// Starts the loops with `epoch`, after cancelling any running ones: the one place a start
     /// or a restart creates loop tasks.
-    private func startLoopTasks(epoch: UInt64) {
+    func startLoopTasks(epoch: UInt64) {
         cancelLoops()
         let generation = loopGeneration
         let ops = keeperBehavior.ops
-        let tickInterval = ops.tickInterval
-        if let interval = tickInterval, ops.tick != nil {
+        // One source for which loops run: `LandOps.tickLoopInterval` and `syncLoopInterval`,
+        // which the flow's end link also reads for `initializeDone`'s flags (F6b).
+        if let interval = ops.tickLoopInterval {
             startTickLoop(interval: interval, epoch: epoch, generation: generation)
         }
         // The sync interval, else the tick interval (the keeper warns at that fallback).
-        if let interval = ops.syncInterval ?? tickInterval {
+        if let interval = ops.syncLoopInterval {
             if ops.syncInterval == nil {
                 keeperBehavior.logger.warning(
                     "⚠️ Sync interval not configured for land '\(keeperBehavior.ops.landID)'. Auto-configuring sync to match tick interval (\(interval)). Consider explicitly setting StateSync(every:) in Lifetime block for better control.",
@@ -598,11 +579,7 @@ actor LiveLandTurns: TurnActor {
                 // The initialization flow's requests (F6a-1): the owner's work, with the drive's
                 // holds and notes, before the worker's run.
                 await initializationFlowWork(call, behavior: behavior)
-                let ran = await flowRun(seam, call, behavior: behavior)
-                if let hooks, behavior.flowDefinitions[call.definition].links[call.link].label == KeeperInitializationLink.loops {
-                    await hooks.hold(.initializeLoopsActed)
-                }
-                result = .flowStep(.result(seam, ran))
+                result = .flowStep(.result(seam, await flowRun(seam, call, behavior: behavior)))
             } else {
                 result = .flowStep(.result(seam, await flowRun(seam, call, behavior: behavior)))
             }
@@ -775,8 +752,6 @@ actor LiveLandTurns: TurnActor {
             let record = box.takeRecord()
             guard record.staged else { return }
             await awaitInitializeRecord(record.submission)
-        case KeeperInitializationLink.loops:
-            if let hooks { await hooks.hold(.initializeLoops) }
         default:
             return
         }
@@ -807,8 +782,12 @@ actor LiveLandTurns: TurnActor {
     func flush(_ outputs: consuming [KeeperOutput]) {
         let outputs = Array(outputs)
         hooks?.noteFlush(outputs)
-        for case let .startLoops(epoch) in outputs {
-            startLoops(self, epoch)
+        for output in outputs {
+            switch output {
+            case let .startLoops(epoch): startLoops(self, epoch)
+            case let .startFlowLoops(start): startFlowLoops(self, start.epoch)
+            default: break
+            }
         }
         // The loop driver's fold (4e): held for the next tick, dropped by a freeze.
         for output in outputs {

@@ -9,8 +9,8 @@
 // - resolvers: OnInitialize's resolvers (a request), then OnInitialize's turn in the result's step;
 // - record: the initialize record's hand-off (a request), then the finish in its result's step,
 //   so the finish never shares a step with OnInitialize's turn and its late backstop (T11);
-// - loops: the owner's loops, started by a fenced act through `KeeperFlowAccess` (§3.2 (a));
-// - end.
+// - end: `initializeDone`, and the loops' start owed to the host, which emits it after the
+//   committed entry so the owner starts the loop tasks in that step's flush (F6b, MF1).
 //
 // The engine's seams replace the drive's drain branches: a drain that came first refuses the
 // begin (#955), and a drain during the resolvers ends the flow at their result (#946). The host
@@ -76,14 +76,6 @@ struct KeeperInitializationProgress: FlowValue {
     let epoch: UInt64
 }
 
-/// The loops link's result: the two flags the act read (`initializeDone`'s).
-@PlainData
-struct KeeperInitializationLoops: FlowValue {
-    let progress: KeeperInitializationProgress
-    let tickLoopConfigured: Bool
-    let syncLoopConfigured: Bool
-}
-
 // MARK: - The definition
 
 /// The labels of the gates whose requests the owner works on before their workers
@@ -91,7 +83,14 @@ struct KeeperInitializationLoops: FlowValue {
 enum KeeperInitializationLink {
     static let resolvers = "resolvers"
     static let record = "record"
-    static let loops = "loops"
+}
+
+extension LandOps {
+    /// The tick loop's interval when the land runs one: a tick handler and its interval. One
+    /// source for the owner's start (`startLoopTasks`) and the flow's flags (F6b).
+    var tickLoopInterval: Duration? { tick != nil ? tickInterval : nil }
+    /// The sync loop's interval: the sync interval, else the tick interval.
+    var syncLoopInterval: Duration? { syncInterval ?? tickInterval }
 }
 
 extension KeeperModel {
@@ -132,34 +131,20 @@ extension KeeperModel {
                 let request = frame.withSideAndOutputs { side, outputs in m.initializeRecorded(behavior, &side, &outputs) }
                 return m.initializationFlowNext(behavior, request)
             }
-            .gate(KeeperInitializationLink.loops, resolving: KeeperInitializationLoops.self, yields: KeeperInitializationLoops.self, run: { progress, worker in
-                // nil: refused, and the result's seam ends the flow.
-                let started = await worker.act { access in access.startLoops(epoch: progress.epoch) }
-                return KeeperInitializationLoops(progress: progress, tickLoopConfigured: started?.tick ?? false,
-                                                 syncLoopConfigured: started?.sync ?? false)
-            }) { _, _, progress, wake -> FlowGate<KeeperModel, KeeperInitializationProgress, KeeperInitializationLoops, KeeperInitializationLoops, FlowNoWaits> in
-                switch wake {
-                case .first:
-                    guard progress.next == .loops else {
-                        return .open(KeeperInitializationLoops(progress: progress, tickLoopConfigured: false, syncLoopConfigured: false))
-                    }
-                    return .request(progress)
-                case let .result(loops):
-                    return .open(loops)
-                case .released, .timer:
-                    preconditionFailure("F6a-1: the loops gate parks nothing and arms no timer")
-                }
-            }
-            // The host answers the initialization's waits once the instance is gone
-            // (`initializationFlowEndIfDue`): a link body can't reply.
-            .apply("end", yields: KeeperInitializationProgress.self) { m, frame, gated in
-                let loops = gated.value
-                guard loops.progress.next == .loops else { return loops.progress }
+            // The loops' start (F6b): decided here, in the finish's step, with no await since
+            // the finish read the drain (`initializeFinish`); the flags come from the same ops
+            // the start reads. The start itself is the host's commit effect after the entry
+            // (`initializationFlowAfterEntry`), flushed in this segment: no loop can send before
+            // the initialization is done (MF1). The host answers the waits once the instance is
+            // gone (`initializationFlowEndIfDue`): a link body can't reply.
+            .apply("end", yields: KeeperInitializationProgress.self) { m, frame, progress in
+                guard progress.next == .loops else { return progress }
                 frame.withSideAndOutputs { side, outputs in
-                    m.initializeDone(behavior, &side, &outputs, tickLoopConfigured: loops.tickLoopConfigured,
-                                     syncLoopConfigured: loops.syncLoopConfigured)
+                    m.initializeDone(behavior, &side, &outputs, tickLoopConfigured: behavior.ops.tickLoopInterval != nil,
+                                     syncLoopConfigured: behavior.ops.syncLoopInterval != nil)
                 }
-                return KeeperInitializationProgress(next: .done, epoch: loops.progress.epoch)
+                behavior.flowReads?.initialization.oweLoopStart(epoch: progress.epoch)
+                return KeeperInitializationProgress(next: .done, epoch: progress.epoch)
             }
             // No caller: these exits answer nobody. The host reads the phase the links left.
             .onDrain { _, _ in .refused(LandInputRejection.landClosed) }

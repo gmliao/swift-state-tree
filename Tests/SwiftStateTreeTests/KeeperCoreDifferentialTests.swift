@@ -549,8 +549,6 @@ final class CoreDiffHooks: LiveLandTurnsTestHooks, @unchecked Sendable {
     /// How many times the owner started the loops, on either path: the drive's `.startLoops`
     /// answer, or the flow's loops act (Review on #1413, Codex T7).
     let loopStarts = CoreDiffCounter()
-    /// The flow's loops result, held after the act returned (#1426).
-    let loopsActedGate = CoreDiffArmedGate()
     /// Run once by the owner right after its next loop start, in the start's segment, on either
     /// path: after the drive's `.initializeDone`, after the flow's act body (MF1's window).
     private let afterLoopStartLock = NSLock()
@@ -606,13 +604,8 @@ final class CoreDiffHooks: LiveLandTurnsTestHooks, @unchecked Sendable {
             await armedRecordGate.take()?.enterAndWait()
         case .initializeStart:
             await initializeStartGate.take()?.enterAndWait()
-        case .initializeLoops:
-            // The flow path's loops act (F6a-1): where the drive's owner answers `.startLoops`.
-            await startLoopsGate.take()?.enterAndWait()
         case .forceShutdownReturn:
             await forceShutdownReturnGate.take()?.enterAndWait()
-        case .initializeLoopsActed:
-            await loopsActedGate.take()?.enterAndWait()
         case .failureTeardown, .drainStart:
             break
         }
@@ -672,10 +665,11 @@ extension LiveLandTurns {
                 }
             },
             // The flow path's act (F6a-1): the twin has no loops, so both stand configured.
-            startLoopsNow: { turns, epoch in
+            // The flow path's start (F6b): the host's commit effect, flushed in the deciding
+            // step's segment; the twin has no loops to start.
+            startFlowLoops: { turns, epoch in
                 hooks.loopStarts.increment()
                 hooks.takeAfterLoopStart()?(turns, epoch)
-                return KeeperLoopsStarted(tick: true, sync: true)
             },
             hooks: hooks
         )
@@ -4269,48 +4263,43 @@ extension KeeperCoreDifferentialTests {
         await pair.expectClean("after the loops' start")
     }
 
-    /// MF1 (Codex on #1413): on the flow path the loops start in the act, and the act's result
-    /// reaches the core as a later `.flowStep`; a loop that sends its first `.tickDue` in between
-    /// steps before it. The tick is posted right after the start's segment (the drive's: after
-    /// `.initializeDone`), the earliest a started loop could send, and the row records the
-    /// initialization's phase at each tick step's end and whether the tick handler ran.
-    @Test("MF1: a loop's first tick right after the loops start steps after the input that ends .startingLoops", arguments: CoreDiffInitPath.both)
-    func tickRightAfterTheLoopsStart(path: KeeperInitializationPath) async throws {
+    /// MF1 (Codex on #1413): on the flow path the loops once started in the loops gate's act,
+    /// whose result reached the core as a later `.flowStep`, so a loop's first `.tickDue` could
+    /// step before the initialization ended (red at #1420's c9bfca2d). Since F6b the start is
+    /// the host's commit effect: the end link applies `initializeDone`, and the step that
+    /// committed it emits the start, which the owner flushes in that step's segment. The tick is
+    /// sent from the start itself, both from a task it started (as a loop's is) and, the worst
+    /// case, synchronously in the start's segment; either way it steps after the input whose
+    /// step ended the initialization.
+    @Test("MF1: a loop's first tick, sent from the loops' start by a task or synchronously, steps after the initialization ended", arguments: CoreDiffInitPath.both, [false, true])
+    func tickRightAfterTheLoopsStart(path: KeeperInitializationPath, synchronous: Bool) async throws {
         // A tick land with OnInitialize (the destroy-handlers shape: the plain OnInitialize shape
         // has no Tick, so its tickDue is the input drain's).
         var shape = CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false)
         shape.appliesWithDestroyHandlers = true
         let pair = await CoreDiffPair.make(shape, "init-loops-tick", initializes: false, autoStartLoops: true, initializationPath: path)
-        // The loop's first send: a task the start's segment started, as a loop task is. On the
-        // flow path the loops result is held after the act returned until that tick is in, so
-        // the tick reaches the core first unless the result is ordered ahead of it (#1426).
-        let acted = WatermarkGate()
-        defer { acted.release() }
-        if path == .flow { pair.harness.diff.loopsActedGate.arm(acted) }
         pair.harness.diff.armAfterLoopStart { turns, epoch in
-            Task { await turns.sendNoted(.tickDue(fold: nil, foldStart: nil, epoch: epoch)) }
+            if synchronous {
+                turns.sendNoted(.tickDue(fold: nil, foldStart: nil, epoch: epoch))
+            } else {
+                Task { await turns.sendNoted(.tickDue(fold: nil, foldStart: nil, epoch: epoch)) }
+            }
         }
         let waiter = Task { try await pair.harness.call(.awaitInitialized) }
         guard await pair.harness.waitForInputs(named: "awaitInitialized", count: 1) else { return }
         await pair.harness.drive(.initialize)
-        guard await pair.harness.waitForInputs(named: "tickDue", count: 1) else { Issue.record("the tick was never sent"); return }
-        if path == .flow {
-            guard await acted.waitUntilEntered("the loops result, held after the act") else { return }
-            acted.release()
-        }
         guard case .success(.done)? = await resultWithinHangBound(waiter) else { Issue.record("the waiter wasn't answered .done"); return }
+        guard await pair.harness.waitForInputs(named: "tickDue", count: 1) else { Issue.record("the tick was never sent"); return }
         let read = await pair.harness.differentialRead()
-        let inputs = await pair.harness.inputsSeen
-        #expect((read.model.state as! CoreDiffState).log.contains("tick"), "control: the tick handler ran: \(inputs)")
-        // The input that ends `.startingLoops`: the drive's `.initializeDone`, the flow's loops
-        // result (its last `.flowStep`).
-        let end = path == .drive ? inputs.firstIndex(of: "initializeDone") : inputs.lastIndex(of: "flowStep")
-        let tick = inputs.firstIndex(of: "tickDue")
-        guard let end, let tick else { Issue.record("inputs \(inputs)"); return }
-        // Red on the flow path (the window is real): a known issue until F6b's fix (plan §4.2).
-        withKnownIssue("MF1: on the flow path a loop's first tick can step before the loops result ends .startingLoops (plan §4.2)") {
-            #expect(end < tick, "a tick handler ran before the initialization's end: \(inputs)")
-        } when: { path == .flow }
+        let stepped = pair.harness.diff.steppedEvents.events
+        #expect((read.model.state as! CoreDiffState).log.contains("tick"), "control: the tick handler ran: \(stepped)")
+        #expect(pair.harness.diff.loopStarts.value == 1, "loop starts: \(pair.harness.diff.loopStarts.value)")
+        // The input whose step ended the initialization: the drive's `.initializeDone`, the
+        // flow's last `.flowStep` (the record gate's result, whose step runs the end link).
+        let end = path == .drive ? stepped.firstIndex(of: "initializeDone") : stepped.lastIndex(of: "flowStep")
+        let tick = stepped.firstIndex(of: "tickDue")
+        guard let end, let tick else { Issue.record("stepped \(stepped)"); return }
+        #expect(end < tick, "a tick handler ran before the initialization's end: \(stepped)")
     }
 
     @Test("A resolution of another sequence, while the core's initialization is in .resolving, stops the process: the result step checks the sequence its request left, not only the phase (966 mutant (f))")
@@ -4404,7 +4393,10 @@ extension KeeperCoreDifferentialTests {
         }
     }
 
-    @Test("A drain that finishes while the initialization waits for the owner's .initializeDone (.startingLoops) defers the core's end to that step (Review r7 on #1004, should 2): an ordinary input is still taken before it, and refused .closed after it", arguments: CoreDiffInitPath.both)
+    /// The drive only: since F6b the flow's initialization never rests in `.startingLoops`.
+    /// Its end link applies `initializeDone`, and the loops start in that step's flush
+    /// (`tickRightAfterTheLoopsStart` pins the order).
+    @Test("A drain that finishes while the initialization waits for the owner's .initializeDone (.startingLoops) defers the core's end to that step (Review r7 on #1004, should 2): an ordinary input is still taken before it, and refused .closed after it", arguments: [KeeperInitializationPath.drive])
     func drainDuringStartingLoopsDefersTheCoreEnd(path: KeeperInitializationPath) async throws {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false)
         let pair = await CoreDiffPair.make(shape, "init-starting-loops-drain", initializes: false, autoStartLoops: true, initializationPath: path)
@@ -4438,7 +4430,10 @@ extension KeeperCoreDifferentialTests {
     /// `.initializeDone` hasn't stepped. Pins today's drive, whatever F6's shape.
     /// `drainDuringStartingLoopsDefersTheCoreEnd` holds the same window for a stop's drain; this
     /// row adds a land failure there.
-    @Test("F6 pre-row: a land failure while the owner starts the loops (.startingLoops) ends the loops already started, runs the destroy handlers of the applied initialization, and answers the initialization's waiter as today", arguments: CoreDiffInitPath.both)
+    /// The drive only: since F6b the flow's initialization never rests in `.startingLoops`.
+    /// Its end link applies `initializeDone`, and the loops start in that step's flush
+    /// (`tickRightAfterTheLoopsStart` pins the order).
+    @Test("F6 pre-row: a land failure while the owner starts the loops (.startingLoops) ends the loops already started, runs the destroy handlers of the applied initialization, and answers the initialization's waiter as today", arguments: [KeeperInitializationPath.drive])
     func landFailureDuringStartingLoops(path: KeeperInitializationPath) async throws {
         var shape = CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false)
         shape.appliesWithDestroyHandlers = true

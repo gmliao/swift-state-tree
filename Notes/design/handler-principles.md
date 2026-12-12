@@ -87,6 +87,8 @@ A guard-first validate needs the annotation anyway: a `return .refuse(…)` befo
 
 External uncertainty is settled before validate: by resolvers, or by a link's request (`.prepare`, a gate's `.request`). From the decision to its effects and its reply is one turn. After the commit point nothing waits, and no link body makes an effectful port call. The calls the commit needs (the join's admission, an outbox item) are made by the host in the commit's own step, after the final check, never in a later turn. They run only when that step didn't settle (`side.failure == nil`): the engine's settle keeps a link body's model writes, so the host drops work a link owed it once the land failed (#1413, #1414; `Notes/solutions/2026-12-12-flow-settle-keeps-link-writes-host-drops-owed-work.md`).
 
+Starting anything that later submits inputs back to the keeper (its tick and sync loops, a timer, a task, a transport's stream) is such a commit effect too. It is never a port call in a link body and never a worker's act. The host starts it in the committed step, so the owner flushes the start in that step's segment, and nothing it starts can submit before the decision's effects (#1420, F6b's MF1). An act ran the start outside the segment: the act's result came back as a later step, and a loop's first tick could step before it.
+
 **Why.** A window between the decision and its effects is a state the rest of the system can see and act on: a cancel after the insert, a leave or a takeover before the admission, an answer stored for a turn that finds it stale. Each needs its own contract, and #954's plan found six of them in one review round (#1248 round 4) once the join's admission moved after the commit. Removing the window removes the contracts. A port call inside a link body is the same problem in small: its callee is the transport's or a user's code, which can re-enter the keeper while the decision's effects are staged but not yet committed.
 
 **Prior art.** Phoenix's channel `join/3` answers inside the callback, so a join is accepted or refused in one call. Akka Persistence's `persist` stashes new commands between the decision and its handler, so no command sees the half-applied state. Nakama's and Colyseus's matchmaking and room joins each carry window machinery (reservations with timeouts, seat states) once the reservation and the seat are two steps.
@@ -97,6 +99,7 @@ External uncertainty is settled before validate: by resolvers, or by a link's re
 - Only the commit step's answers (the flow's `.done`, and a decision's refusal in the entry that runs the commit) are handed to the host; every other exit is answered by the engine.
 - The keeper's `callOut` traps while the engine has a flow frame lent, in a release build too.
 - `FlowLinkCallOutLintTests` finds a `callOut` or a `flush` in a link body.
+- `KeeperFlowLoopStart`'s init is private to the keeper machine's file: only the host's after-commit step (`initializationFlowAfterEntry`) can emit the flow's loops start.
 
 Each message names this rule.
 
