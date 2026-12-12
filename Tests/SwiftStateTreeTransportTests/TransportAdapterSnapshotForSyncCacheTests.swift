@@ -77,7 +77,7 @@ func testSnapshotForSyncDoesNotReplayUnchangedBroadcastFieldsAfterPerPlayerOnlyD
     let player = PlayerID("p1")
     let joined = try #require(try await harness.join(player.rawValue, session: session.rawValue, client: client.rawValue))
     #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
-    try await Task.sleep(for: .milliseconds(100))
+    await adapter.waitForOutboundIdleForTesting()
     // Drop the initial join snapshot (which legitimately includes "tick") so the next decode
     // reflects only what the first *regular* sync below actually sent.
     await transport.clear()
@@ -88,7 +88,6 @@ func testSnapshotForSyncDoesNotReplayUnchangedBroadcastFieldsAfterPerPlayerOnlyD
     // untouched broadcast field. Decode what was actually sent and check neither symptom.
     await adapter.syncNow()
     await adapter.waitForOutboundIdleForTesting()
-    try await Task.sleep(for: .milliseconds(100))
 
     let decoder = JSONStateUpdateDecoder()
     let firstSyncUpdates = (await transport.messages(for: session)).compactMap { try? decoder.decode(data: $0).update }
@@ -108,7 +107,6 @@ func testSnapshotForSyncDoesNotReplayUnchangedBroadcastFieldsAfterPerPlayerOnlyD
     // Second sync: nothing changed at all.
     await adapter.syncNow()
     await adapter.waitForOutboundIdleForTesting()
-    try await Task.sleep(for: .milliseconds(100))
 
     let updates = (await transport.messages(for: session)).compactMap { try? decoder.decode(data: $0).update }
     #expect(updates.isEmpty, "unchanged sync must not resend previously-excluded broadcast fields; got \(updates)")

@@ -130,24 +130,24 @@ private func makeDeepStateLand(levels: Int) -> LandDefinition<PackDepthState> {
 
 /// One `PackDepthState` land with one joined session, on MessagePack.
 private struct DeepStateLand {
-    let keeper: LandKeeper<PackDepthState>
-    let adapter: TransportAdapter
+    let harness: AdapterTestHarness<PackDepthState>
+    var keeper: LandKeeper<PackDepthState> { harness.keeper }
+    var adapter: TransportAdapter { harness.adapter }
     let transport: UntypedPayloadTransport
 
     static func make(levels: Int) async throws -> DeepStateLand {
         let definition = makeDeepStateLand(levels: levels)
         let transport = UntypedPayloadTransport()
-        let keeper = LandKeeper<PackDepthState>(definition: definition, initialState: PackDepthState())
-        let adapter = TransportAdapter(
-            keeper: keeper, transport: transport, landID: definition.id, encodingConfig: .messagepack)
-        await transport.setDelegate(adapter)
-        await keeper.setTransport(adapter)
-        let session = SessionID("s1")
-        let client = ClientID("c1")
-        await adapter.onConnect(sessionID: session, clientID: client)
-        try await simulateRouterJoin(
-            adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: PlayerID("p1"), waitsByEvent: true)
-        return DeepStateLand(keeper: keeper, adapter: adapter, transport: transport)
+        // Through the adapter harness (#1333): its in-turn join, the adapter's encoding through its
+        // options, the config the bare adapter had.
+        let harness = try await AdapterTestHarness(
+            definition, initialState: PackDepthState(), transport: transport, landID: definition.id,
+            transportEnvConfig: AdapterTestHarness<PackDepthState>.bareAdapterEnvConfig(),
+            adapterOptions: AdapterTestOptions(encodingConfig: .messagepack))
+        let joined = try #require(try await harness.join("p1", session: "s1", client: "c1"))
+        #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+        #expect(await withinHangBound { await harness.adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
+        return DeepStateLand(harness: harness, transport: transport)
     }
 }
 

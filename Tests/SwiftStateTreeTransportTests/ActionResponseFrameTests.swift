@@ -6,6 +6,7 @@
 
 import Foundation
 import Testing
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 import SwiftStateTurns
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
@@ -204,22 +205,18 @@ struct ActionResponseFrameTests {
             }
         }
         let transport = ActionResponseFrameTransport()
-        let keeper = LandKeeper(definition: definition, initialState: ActionResponseFrameState())
-        let adapter = TransportAdapter(
-            keeper: keeper,
-            transport: transport,
-            landID: "action-response-frame",
-            encodingConfig: preset.config,
-            suppressMissingPathHashesWarning: true
-        )
-        await transport.setDelegate(adapter)
-        await keeper.setTransport(adapter)
+        // Through the adapter harness (#1333): its in-turn join, the preset in the adapter
+        // options, the config the bare adapter had.
+        let land = try await AdapterTestHarness(
+            definition, initialState: ActionResponseFrameState(), transport: transport, landID: "action-response-frame",
+            transportEnvConfig: AdapterTestHarness<ActionResponseFrameState>.bareAdapterEnvConfig(),
+            adapterOptions: AdapterTestOptions(encodingConfig: preset.config, suppressMissingPathHashesWarning: true))
+        let adapter = land.adapter
 
-        let session = SessionID("s1"), client = ClientID("c1")
-        await adapter.onConnect(sessionID: session, clientID: client)
-        try await simulateRouterJoin(
-            adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: PlayerID("p1"), waitsByEvent: true
-        )
+        let session = SessionID("s1")
+        let joined = try #require(try await land.join("p1", session: session.rawValue, client: "c1"))
+        #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+        #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
 
         let envelope = ActionEnvelope(
             typeIdentifier: "ActionResponseFrameAction",
@@ -232,5 +229,6 @@ struct ActionResponseFrameTests {
         let replies = await transport.frames.filter { $0.range(of: Data("arf-1".utf8)) != nil }
         #expect(replies.count == 1, "\(preset): one reply")
         #expect(await adapter.boxedActionResponsesForTesting == 0, "\(preset)")
+        try await land.land.finish()
     }
 }
