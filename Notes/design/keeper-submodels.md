@@ -249,6 +249,11 @@ Three layers, from smallest to largest:
    path only, because on the drive the owner is a running effect, which the model doesn't
    hold. It is report-only. The harness doesn't fail on it, and the leave rows assert it at
    every step.
+
+   X2 holds on both leave paths: every join attempt in membership is held by a live join flow
+   instance's `reservation`, and every such hold names an attempt membership has. The join's
+   intake begins the attempt and acquires the reservation in one apply, and the instance's exit
+   releases both. It is report-only too.
 3. **Keeper tests for coordination.** The existing keeper and harness tests check what the
    coordinator does across sub-models (a join's intake against a draining land, a teardown).
    They check outcomes, not every field: whole-model equality tests are fragile above a leaf
