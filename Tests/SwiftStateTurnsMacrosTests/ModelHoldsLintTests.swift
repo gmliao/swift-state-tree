@@ -163,6 +163,7 @@ enum ModelHoldsLint {
         "parkPlainWait": "a plain wait's park, called only bare (never as m.) from frame members (handle, admitStop, tickDueStep, ticklessTickStep), so outside any body; reaches the side only through answerEndedPlainWait (#953)",
         "answerEndedPlainWait": "an ended core's answer to a plain wait, from parkPlainWait's refusal and handleWaitEnded's backstop, outside any body; reads the side through initializationAnswer (#953)",
         "withTestHooks": "the test-wait bookkeeping's one way to the side store's test hooks (#953, Review on #1100): hands its body the hooks only, never the side, so no caller borrows the side through it",
+        "withTestHooksIfBound": "withTestHooks for the sub-models' step-end report (#1382): the hooks only, never the side, and nil before the store is bound (a mail can step before `.startLand`)",
         "endOfStep": "every step's end, an input's and a query's: the held intakes, the failure teardown, the stop's resume, the dropped waits, the job starts and the freeze replies (Review r1 on #969, MF2)",
     ]
     static let sideStoreFramePath = "Sources/SwiftStateTree/Runtime/KeeperMachine.swift"
@@ -1773,7 +1774,7 @@ struct ModelHoldsLintTests {
         // renamed one can't leave a stale exception.
         let frame = Set(report.holders.filter { $0.path == ModelHoldsLint.sideStoreFramePath && !$0.name.contains(" body in ") }.map(\.name))
         #expect(Set(ModelHoldsLint.sideStoreFrame.keys).isSubset(of: frame), "frame members missing: \(Set(ModelHoldsLint.sideStoreFrame.keys).subtracting(frame).sorted())")
-        #expect(ModelHoldsLint.sideStoreFrame.count == 54, "the side-store frame: \(ModelHoldsLint.sideStoreFrame.keys.sorted())")
+        #expect(ModelHoldsLint.sideStoreFrame.count == 55, "the side-store frame: \(ModelHoldsLint.sideStoreFrame.keys.sorted())")
         #expect(report.holders.contains { $0.path == drivers && $0.name == "tickStart" },
                 "holders in \(drivers): \(report.holders.filter { $0.path == drivers }.map(\.name))")
         // Each family of closure holders is found: every member that gives a closure the model

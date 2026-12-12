@@ -33,43 +33,6 @@ struct KeeperJoinAttempt: Sendable {
     var place: Epoch?
 }
 
-extension KeeperModel {
-    /// F-a: a keeper leave of `sessionID`'s player marks that session's join attempts in flight,
-    /// which their resolve and commit links refuse as superseded (main's answer for a leave
-    /// during OnJoin's resolvers, R2).
-    mutating func joinAttemptsNoteLeave(of player: PlayerID, sessionID: SessionID) {
-        for (key, record) in membership.joinAttempts where record.sessionID == sessionID && record.requested == player {
-            membership.joinAttempts[key]?.sessionLeft = true
-        }
-    }
-
-    /// Records attempt `attempt`'s intake: its requested player and, when it returns to an entry
-    /// it took over or a leave in flight, the player's place.
-    mutating func joinAttemptBegin(_ attempt: UInt64, requested: PlayerID, sessionID: SessionID, holdsPlace: Bool) {
-        var place: Epoch?
-        if holdsPlace {
-            let epoch = membership.rejoinReservationEpochs.next()
-            membership.rejoinReservations[requested, default: []].insert(epoch)
-            place = epoch
-        }
-        membership.joinAttempts[attempt] = KeeperJoinAttempt(requested: requested, sessionID: sessionID, place: place)
-    }
-
-    /// Ends attempt `attempt`'s place, at its insert or its end; idempotent.
-    mutating func joinAttemptReleasePlace(_ attempt: UInt64) {
-        guard let record = membership.joinAttempts[attempt], let place = record.place else { return }
-        endRejoinReservation(place, of: record.requested)
-        membership.joinAttempts[attempt]?.place = nil
-    }
-
-    /// Ends attempt `attempt`'s record and its place. Every exit of the instance runs it once,
-    /// through the acquire's release.
-    mutating func joinAttemptEnd(_ attempt: UInt64) {
-        joinAttemptReleasePlace(attempt)
-        membership.joinAttempts[attempt] = nil
-    }
-}
-
 // MARK: - The flow's values
 
 /// The join flow's call (#954 5b-2b): the plain part of `KeeperJoinCall`. The call's references
@@ -478,7 +441,7 @@ extension KeeperModel {
             leave = membership.leavesInFlight[player]
             holdsPlace = true
         }
-        joinAttemptBegin(call.attempt, requested: player, sessionID: call.sessionID, holdsPlace: holdsPlace)
+        membership.beginAttempt(call.attempt, requested: player, sessionID: call.sessionID, holdsPlace: holdsPlace)
         return KeeperJoinAdmitted(call: call, leave: leave)
     }
 
@@ -620,7 +583,7 @@ extension KeeperModel {
         behavior.entryNotices.post(.inserted(player, generation))
         frame.side.playerServices[player] = (generation: generation, services: row?.services ?? LandServices())
         row?.inserted?()
-        joinAttemptReleasePlace(call.attempt)
+        membership.releasePlace(call.attempt)
         frame.side.cancelDestroy()
         let runsOnJoin = behavior.ops.onJoin != nil && behavior.config.mode != .reevaluation
         return KeeperJoinCommitted(player: player, entryGeneration: generation, call: call, outputs: decided.outputs, runsOnJoin: runsOnJoin)

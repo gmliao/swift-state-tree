@@ -460,6 +460,11 @@ extension LiveLandTurns {
         marks.replied()
     }
 
+    /// Tests: called at the end of every core step with the sub-models' report (#1382).
+    func setSubModelReportHook(_ hook: (@Sendable (KeeperSubModelReport) -> Void)?) {
+        store.testHooks.subModelReport = hook
+    }
+
     /// Where the land stands for a harness, read in one segment.
     func standingForHarness() -> KeeperHarnessStanding {
         KeeperHarnessStanding(

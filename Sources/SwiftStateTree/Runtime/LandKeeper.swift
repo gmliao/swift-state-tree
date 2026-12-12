@@ -182,9 +182,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     var lateFoldedSyncs: Int { modelCounter("lateFoldedSyncs", refused: 0) { $0.lateFoldedSyncs } }
     var inTurnDeferredTurns: Int { modelCounter("inTurnDeferredTurns", refused: 0) { $0.inTurnDeferredTurns } }
     var inputsSkippedAfterDestroy: Int { modelCounter("inputsSkippedAfterDestroy", refused: 0) { $0.inputsSkippedAfterDestroy } }
-    var joinSyncTicks: Int { modelCounter("joinSyncTicks", refused: 0) { $0.membership.joinSyncTicks } }
+    var joinSyncTicks: Int { modelCounter("joinSyncTicks", refused: 0) { $0.joinSyncTicks } }
     var supersededSenderRejections: Int { modelCounter("supersededSenderRejections", refused: 0) { $0.supersededSenderRejections } }
-    var joinSyncWaitsForCommit: Bool { modelCounter("joinSyncWaitsForCommit", refused: false) { $0.membership.joinSyncWaitsForCommit } }
+    var joinSyncWaitsForCommit: Bool { modelCounter("joinSyncWaitsForCommit", refused: false) { $0.joinSyncWaitsForCommit } }
 
     /// A test read of the model on either path, with no refused value: a read from inside a step
     /// is a test bug, a crash.
@@ -200,8 +200,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         if let liveTurns { return forwardSync(to: liveTurns) { $0.modelCounter(name, refused: refused, body) } }
         return body(model)
     }
-    package var joinSyncRequestTurnsForTesting: Int { modelCounter("joinSyncRequestTurnsForTesting", refused: 0) { $0.membership.joinSyncRequestTurnsForTesting } }
-    var joinSyncTurnsForTesting: Int { modelCounter("joinSyncTurnsForTesting", refused: 0) { $0.membership.joinSyncTurnsForTesting } }
+    package var joinSyncRequestTurnsForTesting: Int { modelCounter("joinSyncRequestTurnsForTesting", refused: 0) { $0.joinSyncRequestTurnsForTesting } }
+    var joinSyncTurnsForTesting: Int { modelCounter("joinSyncTurnsForTesting", refused: 0) { $0.joinSyncTurnsForTesting } }
     var requestedSyncTurnsForTesting: [SyncTurnReason: Int] { modelCounter("requestedSyncTurnsForTesting", refused: [:]) { $0.requestedSyncTurnsForTesting } }
 
     /// What the keeper is fixed with at init: the definition and its own configuration.
@@ -1079,7 +1079,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             coreBehavior.declareDrainFlow()
             // A join's input turn takes a record number only when it will be OnJoin's (#954
             // 5b-2b, case 12): a land without OnJoin records nothing for a join.
-            self.model.membership.joinInputTurnTakesSequence = coreBehavior.ops.onJoin != nil && coreBehavior.config.mode != .reevaluation
+            self.model.membership.setJoinInputTurnTakesSequence(coreBehavior.ops.onJoin != nil && coreBehavior.config.mode != .reevaluation)
             let liveTurns = LiveLandTurns(owned: model, behavior: coreBehavior, store: store, executorHost: executorHost)
             coreReference.core = liveTurns
             self.liveTurns = liveTurns
@@ -2167,7 +2167,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // turn: the players are cleared and the drain runs or is awaited, as before.
         model.players.removeAll()
         turnSide.playerServices.removeAll()
-        model.membership.rejoinReservations.removeAll()
+        model.membership.clearForTeardown()
         model.dropPendingInputs(behavior, &turnSide, reason: "forceShutdown")
         await shutdownIfIdle(cause: .forceShutdown)
     }
@@ -2630,7 +2630,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     /// Tests: join sync turns scheduled, counted where they are scheduled (before the turn's own
     /// guards could retire it).
-    package var joinSyncTurnsScheduledForTesting: Int { modelCounter("joinSyncTurnsScheduledForTesting", refused: 0) { $0.membership.joinSyncTurnsScheduledForTesting } }
+    package var joinSyncTurnsScheduledForTesting: Int { modelCounter("joinSyncTurnsScheduledForTesting", refused: 0) { $0.joinSyncTurnsScheduledForTesting } }
 
     /// Tests: marks the land draining with `cause`, as the land's stop does first, without
     /// starting the drain. In one turn, as every production drain start does, it also clears
@@ -2651,7 +2651,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             m.players.removeAll()
             m.noteEntriesCleared(behavior)
             side.playerServices.removeAll()
-            m.membership.rejoinReservations.removeAll()
+            m.membership.clearForTeardown()
         }
     }
 
@@ -4714,8 +4714,7 @@ extension KeeperModel {
     /// `.leaveEnd(player, generation)` path (`KeeperMachine`); each join flow's takeover gate opens
     /// again and its later links re-check. A marker of another generation is left alone.
     mutating func endLeaveInFlight(_ side: inout KeeperTurnSide, of playerID: PlayerID, generation: Epoch) {
-        guard membership.leavesInFlight[playerID] == generation else { return }
-        membership.leavesInFlight[playerID] = nil
+        guard membership.endLeave(playerID, generation: generation) else { return }
         // Tests: the leave's end, in its step, before a waiting join is released.
         side.probe?("leave-ended")
     }
@@ -4727,16 +4726,9 @@ extension KeeperModel {
     /// keeper's `shutdownIfIdle` calls it too, where no join parks. A teardown that clears
     /// `players` before the flag leaves them to it. Idempotent.
     mutating func endAllLeavesInFlight(_ side: inout KeeperTurnSide) {
-        membership.leavesInFlight.removeAll()
+        membership.endAllLeaves()
         // Tests: the drain's end of the leaves, in its step, before a waiting join is released.
         side.probe?("leaves-ended-for-drain")
-    }
-
-    /// Ends one attempt's reservation; idempotent, and it leaves the player's other attempts' ones.
-    mutating func endRejoinReservation(_ reservation: Epoch, of playerID: PlayerID) {
-        guard var epochs = membership.rejoinReservations[playerID] else { return }
-        epochs.remove(reservation)
-        membership.rejoinReservations[playerID] = epochs.isEmpty ? nil : epochs
     }
 
     /// Skips `item` once the destroy handlers have started. Every append path checks
@@ -5184,7 +5176,7 @@ extension KeeperModel {
         // or without resolvers. One at a time: no join inserts for the player while it is open,
         // so no second entry can start a leave.
         assert(membership.leavesInFlight[playerID] == nil, "a second leave in flight for player \(playerID.rawValue)")
-        membership.leavesInFlight[playerID] = session.generation
+        membership.noteLeaveBegan(playerID, generation: session.generation)
 
         // Execute resolvers in parallel if any are declared
         guard !behavior.ops.onLeaveResolverExecutors.isEmpty else {
@@ -5471,7 +5463,7 @@ extension KeeperModel {
         players.removeAll()
         noteEntriesCleared(behavior)
         side.playerServices.removeAll()
-        membership.rejoinReservations.removeAll()
+        membership.clearForTeardown()
         endAllLeavesInFlight(&side)
         // A keeper never attached reaches the adapter bound by its first sync request (#546 L2a).
         let transport = side.attachedTransport ?? side.sharedBoundRequester.port
@@ -5728,7 +5720,7 @@ extension KeeperModel {
         _ outputs: inout TurnOutputs,
         transport: (any LandKeeperTransport)?
     ) -> Bool? {
-        guard behavior.hasPeriodicSync, !side.isDraining, !membership.joinSyncWaitsForCommit, let transport else { return false }
+        guard behavior.hasPeriodicSync, !side.isDraining, !joinSyncWaitsForCommit, let transport else { return false }
         return joinsAwaitingSync(behavior, &side, &outputs, transport: transport)
     }
 
@@ -5762,7 +5754,7 @@ extension KeeperModel {
                 state.clearDirty()
             }
             inTurnSyncDue = false
-            membership.joinSyncWaitsForCommit = false
+            joinSyncWaitsForCommit = false
             side.probe?("sync-committed")
             // Joins left over a commit's budget: the next sync-only turn completes them.
             if !behavior.hasPeriodicSync {
@@ -5780,7 +5772,7 @@ extension KeeperModel {
         case .deferredBackPressure:
             inTurnSyncDue = false
             inTurnDeferredTurns += 1
-            if joinSyncOnly { membership.joinSyncWaitsForCommit = true }
+            if joinSyncOnly { joinSyncWaitsForCommit = true }
             if !behavior.hasPeriodicSync {
                 retrySyncOnlyTurnAfterWriterDrain(&side, &outputs, transport: transport)
             }
@@ -5856,9 +5848,9 @@ extension KeeperModel {
         after delay: Duration,
         transport port: any LandKeeperTransport
     ) {
-        guard membership.joinSyncTurnBinding != syncBinding.current else { return }
-        membership.joinSyncTurnBinding = syncBinding.current
-        membership.joinSyncTurnsScheduledForTesting += 1
+        guard joinSyncTurnBinding != syncBinding.current else { return }
+        joinSyncTurnBinding = syncBinding.current
+        joinSyncTurnsScheduledForTesting += 1
         beginRequestedSyncWork()
         let followUp = SyncTurnFollowUp(port: port, binding: syncBinding.current)
         if stageCoreSyncFollowUp(&side, .joinSync(delay: delay), followUp) { return }
@@ -6383,7 +6375,7 @@ extension KeeperModel {
                 players.removeAll()
                 noteEntriesCleared(behavior)
                 side.playerServices.removeAll()
-                membership.rejoinReservations.removeAll()
+                membership.clearForTeardown()
             }
 
         case let .lifecycle(lifecycleItem):
@@ -6652,7 +6644,7 @@ extension KeeperModel {
         if joinSync {
             // Tick and sync work in one turn that is not a fold: counted apart, so turn timing
             // can tell these turns from folded ones.
-            membership.joinSyncTicks += 1
+            joinSyncTicks += 1
             if transportRecordsFolds, let transport,
                case .refused = callOut(behavior, &side, &outputs, { _, _ in transport.noteInTurnJoinSyncTick() }) {
                 refused = true

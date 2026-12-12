@@ -206,6 +206,9 @@ final class KeeperStoreTestHooks: @unchecked Sendable {
     var inFlightWorkWaitParked: (@Sendable () -> Void)?
     /// A waiter-count test wait (`.awaitTest(.waitCount)`) parked in the core's barrier.
     var waitCountWaitParked: (@Sendable () -> Void)?
+    /// Called at the end of every core step with the model's sub-models and their broken
+    /// invariants (#1382). Nil in production: the step then reads nothing.
+    var subModelReport: (@Sendable (KeeperSubModelReport) -> Void)?
     /// The per-kind witness of the test waits (#953 §6): parks, and exits (released, withdrawn
     /// or ended), since the start. Tests read these, never the current waiters.
     var testWaitParks: [KeeperTestWaitKind: Int] = [:]

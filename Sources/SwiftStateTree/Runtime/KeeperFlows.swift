@@ -120,7 +120,7 @@ extension KeeperModel {
         guard hold == "reservation", let call = call as? KeeperJoinFlowCall else {
             preconditionFailure("#954: a keeper flow released \(hold) of \(instance) with a \(type(of: call)) call")
         }
-        joinAttemptEnd(call.attempt)
+        membership.endAttempt(call.attempt)
     }
 
     /// The input turn takes a keeper sequence here and waits in `pendingItems` in the land's
