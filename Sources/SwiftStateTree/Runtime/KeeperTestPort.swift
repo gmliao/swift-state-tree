@@ -190,7 +190,7 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
     }
 
     private static func noteTransportFailure(_ core: isolated LiveLandTurns, _ failure: LandFailure) {
-        core.store.withSide { $0.sharedTransportFailure.note(failure) }
+        core.store.withSide { $0.sharedNotedFailure.note(failure) }
     }
 
     /// #954 5b-2a: the land's failure as its drain flag holds it (the cause `failLand` set).

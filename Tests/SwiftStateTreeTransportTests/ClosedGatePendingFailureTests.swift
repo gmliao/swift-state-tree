@@ -373,7 +373,7 @@ struct ClosedGatePendingFailureTests {
 
     @Test("the keeper's failure mailbox keeps the first failure noted")
     func mailboxKeepsTheFirstFailure() {
-        let mailbox = LandFailureMailbox()
+        let mailbox = KeeperNotedFailure()
         #expect(mailbox.failure == nil)
         mailbox.note(LandFailure(kind: .responseEncode, detail: "first", position: LandFailurePosition(stage: .actionResponse)))
         mailbox.note(LandFailure(kind: .eventEncode, detail: "second", position: LandFailurePosition(stage: .eventFlush)))

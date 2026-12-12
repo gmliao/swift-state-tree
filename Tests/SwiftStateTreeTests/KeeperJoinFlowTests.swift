@@ -231,6 +231,7 @@ private final class JoinFlowReentryTransport: LandKeeperTransport, @unchecked Se
     private let lock = NSLock()
     private weak var reentryKeeper: LandKeeper<JoinFlowState>?
     private weak var failingKeeper: LandKeeper<JoinFlowState>?
+    private weak var nestedQueryKeeper: LandKeeper<JoinFlowState>?
     /// What the admission answers.
     var admission: JoinAdmission = .admitted
     private var consumed: [Int64] = []
@@ -241,9 +242,15 @@ private final class JoinFlowReentryTransport: LandKeeperTransport, @unchecked Se
     /// The next admission notes a transport failure on `keeper` (its mailbox, no re-entry) after
     /// it admits (case 3).
     func armFailureAfterAdmission(_ keeper: LandKeeper<JoinFlowState>) { lock.withLock { failingKeeper = keeper } }
+    /// The next admission refuses a nested query through `keeper`, as an adapter whose own core
+    /// is called back from the keeper's step does (#1335 F5-0, plan §3.1 (c)).
+    func armNestedQueryRefusal(_ keeper: LandKeeper<JoinFlowState>) { lock.withLock { nestedQueryKeeper = keeper } }
     func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission {
         if let keeper = lock.withLock({ () -> LandKeeper<JoinFlowState>? in defer { reentryKeeper = nil }; return reentryKeeper }) {
             keeper.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: the admission's re-entry the sentinel refuses
+        }
+        if let keeper = lock.withLock({ () -> LandKeeper<JoinFlowState>? in defer { nestedQueryKeeper = nil }; return nestedQueryKeeper }) {
+            keeper.assumeIsolated { $0.refuseNestedQuery(through: "JoinFlowReentryTransport.nested", closing: self) } // lint-allow: turns-isolated: the in-step refusal under test
         }
         if let keeper = lock.withLock({ () -> LandKeeper<JoinFlowState>? in defer { failingKeeper = nil }; return failingKeeper }) {
             keeper.notePendingFailure(LandFailure(kind: .syncPlan, detail: "join-flow case 3", position: LandFailurePosition(stage: .syncPhase)))
@@ -646,6 +653,30 @@ struct KeeperJoinFlowTests {
         let drained = started ? await withinHangBound { await keeper.waitUntilDrained() } : false
         let rows = await keeper.joinFlowRowCountForCase()
         #expect(started && drained && rows == 0, "teardown started \(started), drained \(drained), rows \(rows)")
+    }
+
+    /// #1335 F5-0 (plan §3.1 (c)): a nested query refused while the keeper's step runs. The step
+    /// fails the land on the sentinel's cause, once, and the refusal posts no `landFailure` mail:
+    /// the cause has one consumer. A post would leave a failure noted for the next boundary.
+    @Test("A nested query refused during a keeper step fails the land once and posts no failure mail")
+    func nestedQueryRefusedInStepPostsNoMail() async throws {
+        let (keeper, _) = makeJoinFlowKeeper()
+        let port = JoinFlowReentryTransport()
+        await keeper.setTransport(port)
+        port.armNestedQueryRefusal(keeper)
+        var outcome = "returned"
+        do {
+            _ = try await keeper.joinReportingAdmission( // keeper-entry: allow the admission's in-step refusal needs the raw join with admitThroughTransport
+                session: PlayerSession(playerID: "p1"), clientID: ClientID("c1"), sessionID: SessionID("c1"),
+                services: LandServices(), admitThroughTransport: true
+            )
+        } catch { outcome = String(describing: error) }
+        #expect(outcome != "returned", "the join that refused re-entry was answered as joined")
+        #expect(await keeper.waitForFailureForTesting(), "the land failed")
+        #expect(keeper.failure?.kind == .keeperReentry, "\(String(describing: keeper.failure))")
+        #expect(await keeper.reentryViolationsForTesting == 1, "one re-entry counted")
+        #expect(keeper.pendingFailureForTesting == nil, "the in-step refusal posted mail: \(String(describing: keeper.pendingFailureForTesting))")
+        await keeper.waitUntilDrained()
     }
 
     /// Case 5 (plan §7.5): a re-entering admission. The join is refused, OnJoin
