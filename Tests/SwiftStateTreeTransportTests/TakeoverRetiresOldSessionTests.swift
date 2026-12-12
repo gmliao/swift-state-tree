@@ -11,6 +11,7 @@ import Testing
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 import SwiftStateTreeTestSupport
+import SwiftStateTurnsTesting
 
 private struct RetireJoinRefused: Error {}
 
@@ -276,9 +277,38 @@ private func routedJoinOnRetireTickLand(
 }
 
 /// On the join flow a tick land's join commits at a tick (#954 5c): a stepper for the test to
-/// step it, made before the join begins; nil on the drive path or a tickless land.
-private func joinTickStepper<State: StateNodeProtocol>(_ keeper: LandKeeper<State>) async -> JoinTickStepper<State>? {
-    keeper.testPort.isTickLand ? await JoinTickStepper(keeper) : nil
+/// step it, made before the join begins; nil on a tickless land. The join is named by its
+/// session (#1154 D3): the keeper marks it through the harness seams when it takes it and when
+/// it fixes its reply, so the stepper waits for that join, not for a count of every join.
+private func joinTickStepper<State: StateNodeProtocol>(_ keeper: LandKeeper<State>, session: SessionID) -> SessionJoinStepper<State>? {
+    guard keeper.testPort.isTickLand else { return nil }
+    let stepper = SessionJoinStepper(keeper: keeper, session: session)
+    keeper.testPort.attach(KeeperHarnessSeams(
+        joinTaken: { [taken = stepper.taken] in if $0 == session { taken.open() } },
+        joinReplied: { [replied = stepper.replied] in if $0 == session { replied.open() } }))
+    return stepper
+}
+
+/// Steps a keeper's ticks at settled points until the keeper replied to one session's join.
+private struct SessionJoinStepper<State: StateNodeProtocol>: Sendable {
+    let keeper: LandKeeper<State>
+    let session: SessionID
+    let taken = HarnessGate()
+    let replied = HarnessGate()
+
+    /// Waits for the join to reach the keeper, then settles and steps a tick until the keeper
+    /// replied to it, at most `maxTicks`.
+    func step(maxTicks: Int = 8) async throws {
+        let giveUp: @Sendable () async -> Void = { try? await safeTaskSleep(for: testHangBound) }
+        guard await taken.wait(giveUp: giveUp) else { throw HarnessFailure("\(session)'s join never reached the keeper") }
+        for _ in 0 ... maxTicks {
+            let outcome = await keeper.testPort.settle(within: testHangBound)
+            guard outcome == .settled else { throw HarnessFailure("the land answered \(outcome) instead of settling") }
+            if replied.isOpen { return }
+            await keeper.stepTickOnce() // keeper-entry: allow the session-marked stepper (#1154 D3)
+        }
+        throw HarnessFailure("\(session)'s join wasn't answered after \(maxTicks) tick(s)")
+    }
 }
 
 extension TakeoverRetiresOldSessionTests {
@@ -441,14 +471,14 @@ extension TakeoverRetiresOldSessionTests {
 
         // Another player's join: its handler returns once the session is admitted.
         await transport.handleConnection(sessionID: other, connection: RetireConnection("other", log), authInfo: AuthenticatedInfo(playerID: "p2"))
-        let arrived = await keeper.testPort.standing().joinsArrived
+        let otherStepper = joinTickStepper(keeper, session: other)
         let otherJoin = Task { await transport.handleIncomingMessage(sessionID: other, data: queueJoin("join-other", playerID: "p2")) }
         let joinWaitsForTick = keeper.testPort.isTickLand
-        if joinWaitsForTick {
-            // The adapter's lane let p2's join through to the keeper while the takeover waits;
-            // the keeper holds it for the land's next tick, as any join.
-            #expect(await keeper.testPort.settle(joinsBegun: arrived + 1, within: testHangBound) == .settled, "p2's join didn't reach the keeper while the takeover waits")
-            #expect(await keeper.testPort.standing().joinsArrived == arrived + 1, "p2's join waited behind the parked takeover")
+        if let otherStepper {
+            // The adapter's lane let p2's join through to the keeper while the takeover waits
+            // (its intake mark, #1154 D3); the keeper holds it for the land's next tick, as any join.
+            #expect(await otherStepper.taken.wait(giveUp: { try? await safeTaskSleep(for: testHangBound) }), "p2's join waited behind the parked takeover")
+            #expect(await keeper.testPort.settle(within: testHangBound) == .settled)
         } else {
             #expect(await withinHangBound { await otherJoin.value }, "p2's join waited behind the parked takeover")
             #expect(await adapter.membershipSessionIDs(for: PlayerID("p2")) == [other])
@@ -792,14 +822,14 @@ extension TakeoverRetiresOldSessionTests {
             await adapter.onDisconnect(sessionID: id, clientID: client)
         }
         await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await gate.arrive() })
-        let stepper = await joinTickStepper(keeper)
+        let stepper = joinTickStepper(keeper, session: id)
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client,
                                         sessionID: id, authInfo: nil, connectionGeneration: 42,
                                         joinResponse: { _, _ in Data() }, joinAttempt: site == "final-ended" ? nil : 1)
         }
         // On the join flow the tick land's join commits at a tick nobody steps: step it.
-        try await stepper?.step(untilAnswered: 1, begun: 1)
+        try await stepper?.step()
         try #require(await gate.waitForArrivals(1))
         try #require(await adapter.admittedNotRegisteredForTesting(id))
         switch site {
@@ -842,14 +872,14 @@ extension TakeoverRetiresOldSessionTests {
         await transport.handleConnection(sessionID: id, connection: RetireConnection("current", EventLog()))
         let generation = try #require(await transport.connectionGeneration(for: id))
         await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await returned.arrive() })
-        let stepper = await joinTickStepper(keeper)
+        let stepper = joinTickStepper(keeper, session: id)
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client,
                                         sessionID: id, authInfo: nil, connectionGeneration: generation,
                                         joinResponse: { _, _ in Data() }, joinAttempt: 1)
         }
         // On the join flow the tick land's join commits at a tick nobody steps: step it.
-        try await stepper?.step(untilAnswered: 1, begun: 1)
+        try await stepper?.step()
         try #require(await returned.waitForArrivals(1))
         await adapter.sendFinalFrameAndClose(Data(), kind: .text, to: id, generation: generation &- 1)
         #expect(await !adapter.joinEndStateForTesting(id).ended, "the adapter must reject the mismatched generation before mutating")
@@ -866,13 +896,13 @@ extension TakeoverRetiresOldSessionTests {
         defer { gate.open() }
         await transport.handleConnection(sessionID: id, connection: RetireConnection("new", EventLog()))
         await adapter.installHolds(HoldRegistry.at(.registrationGeneration) { await gate.arrive() })
-        let stepper = await joinTickStepper(keeper)
+        let stepper = joinTickStepper(keeper, session: id)
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: ClientID("c"),
                                         sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }, joinAttempt: 1)
         }
         // On the join flow the tick land's join commits at a tick nobody steps: step it.
-        try await stepper?.step(untilAnswered: 1, begun: 1)
+        try await stepper?.step()
         try #require(await gate.waitForArrivals(1))
         try #require(await transport.playerSessionsForTesting(player).isEmpty)
         await adapter.endSessionTicketsForTeardown()
@@ -942,10 +972,10 @@ extension TakeoverRetiresOldSessionTests {
         await adapter.installHolds(HoldRegistry.at(throwFromAdmission ? .keeperJoinReturned : .registrationGeneration) { await registration.arrive() })
         // The answer is held after the router read the connection it is for, before the send.
         await router.installHolds(HoldRegistry.at(.flipFailed) { await sending.arrive() })
-        let stepper = await joinTickStepper(container.keeper)
+        let stepper = joinTickStepper(container.keeper, session: id)
         let join = Task { await transport.handleIncomingMessage(sessionID: id, data: retireJoin("land-closed-request")) }
         // On the join flow the tick land's join commits at a tick nobody steps: step it.
-        try await stepper?.step(untilAnswered: 1, begun: 1)
+        try await stepper?.step()
         try #require(await registration.waitForArrivals(1))
         await adapter.endSessionTicketsForTeardown()
         registration.open()
@@ -978,12 +1008,12 @@ extension TakeoverRetiresOldSessionTests {
         let end = TestGate(), queued = TestGate()
         defer { end.open(); queued.open() }
         await adapter.installHolds(HoldRegistry.at(.keeperJoinOutcome) { await end.arrive() })
-        let stepper = await joinTickStepper(keeper)
+        let stepper = joinTickStepper(keeper, session: id)
         let join = Task { try await adapter.admitJoin(
             playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }
         ) }
         // On the join flow the tick land's join commits at a tick nobody steps: step it.
-        try await stepper?.step(untilAnswered: 1, begun: 1)
+        try await stepper?.step()
         try #require(await end.waitForArrivals(1))
         await adapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
         let registration = Task { await adapter.registerSession(sessionID: id, clientID: client, playerID: q, authInfo: nil) }
@@ -1016,13 +1046,13 @@ extension TakeoverRetiresOldSessionTests {
             load.open()
             await adapter.installHolds(HoldRegistry.at(.keeperJoinOutcome) { await end.arrive() })
         }
-        let stepper = await joinTickStepper(keeper)
+        let stepper = joinTickStepper(keeper, session: id)
         let join = Task { try await adapter.admitJoin(
             playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }
         ) }
         // On the join flow the tick land's join commits at a tick nobody steps: an admitted
         // join's is stepped now, a held one's once its resolver is released.
-        if admitted { try await stepper?.step(untilAnswered: 1, begun: 1) }
+        if admitted { try await stepper?.step() }
         if admitted { try #require(await end.waitForArrivals(1)) }
         else { try #require(await load.waitForArrivals(1)) }
         let ticket = await adapter.sessionTicketForTesting(id)
@@ -1037,7 +1067,7 @@ extension TakeoverRetiresOldSessionTests {
         #expect(await !adapter.joinEndStateForTesting(id).ended, "a refused registration doesn't close the session")
         #expect(await adapter.membershipSessionIDs(for: PlayerID("other")).isEmpty)
         load.open()
-        if !admitted { try await stepper?.step(untilAnswered: 1, begun: 1) }
+        if !admitted { try await stepper?.step() }
         end.open()
         _ = try #require(try await join.value)
         #expect(await adapter.membershipSessionIDs(for: p) == [id])
@@ -1168,7 +1198,7 @@ extension TakeoverRetiresOldSessionTests {
         let intake = TestGate()
         defer { intake.open() }
         await keeper.installHolds { point in if point == .join { await intake.arrive() } }
-        let stepper = await joinTickStepper(keeper)
+        let stepper = joinTickStepper(keeper, session: id)
         let rejoin = Task { try await adapter.admitJoin(
             playerSession: PlayerSession(playerID: "p", isVerified: true),
             clientID: client, sessionID: id, authInfo: nil
@@ -1178,7 +1208,7 @@ extension TakeoverRetiresOldSessionTests {
         try #require(await adapter.getPlayerSlot(for: p) != nil)
         intake.open()
         // On the join flow the refusal is answered at the tick the join would commit at.
-        try await stepper?.step(untilAnswered: 1, begun: 1)
+        try await stepper?.step()
         guard case .failure = await rejoin.result else {
             Issue.record("the second CanJoin should fail before the insert")
             return

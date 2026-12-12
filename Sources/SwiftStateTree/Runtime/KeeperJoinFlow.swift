@@ -278,6 +278,9 @@ struct KeeperJoinCallRow: Sendable {
     let attempt: UInt64
     let services: LandServices
     let inserted: (@Sendable () -> Void)?
+    /// An attached harness's mark that the join's reply is fixed (#1154 D3, P8): called in the
+    /// step whose end prunes this row, once.
+    var replied: (@Sendable () -> Void)? = nil
     var resolverInputs: KeeperJoinResolverInputs?
     /// The join ended (its attempt has no record) while its merged run was launched but hadn't
     /// taken `resolverInputs`: the row stays until that take, which then answers `.ended`.
@@ -342,12 +345,12 @@ extension KeeperFlowReads {
         // Once the land drains, a kept row goes too: the drain answers the join, and a run that
         // starts later finds no row and the drain flag set (`takeResolverInputs`).
         let ending = drainFlag.isSet
-        let ended: [InputID] = withJoinRows { rows in
+        let ended: [(InputID, (@Sendable () -> Void)?)] = withJoinRows { rows in
             if ending {
                 for (caller, row) in rows where row.endedBeforeTake { rows[caller] = nil }
             }
-            let ended = rows.filter { !$0.value.endedBeforeTake && !live($0.value.attempt) }.map(\.key)
-            for caller in ended {
+            let ended = rows.filter { !$0.value.endedBeforeTake && !live($0.value.attempt) }.map { ($0.key, $0.value.replied) }
+            for (caller, _) in ended {
                 if !ending, rows[caller]?.resolverInputs != nil {
                     rows[caller]?.endedBeforeTake = true
                 } else {
@@ -356,7 +359,11 @@ extension KeeperFlowReads {
             }
             return ended
         }
-        for caller in ended { setCallerFlag(caller, nil) }
+        for (caller, replied) in ended {
+            setCallerFlag(caller, nil)
+            // In the step that answered the join, outside the rows' lock.
+            replied?()
+        }
         return ended.count
     }
 
@@ -695,7 +702,10 @@ extension KeeperModel {
                 admission = answer.admission
             }
         }
-        if side.sharedTransportFailure.failure != nil || side.failure != nil { return .refused(refused) }
+        // The #161 re-read after the admission: a failure posted meanwhile (the admission's own
+        // gate close) is taken first (#1335 F5-0). After the engine's entry, so the take is lent.
+        takeFailureMail(&side)
+        if side.sharedNotedFailure.failure != nil || side.failure != nil { return .refused(refused) }
         if let joinSequence {
             let lifecycle = PendingLifecycleItem(
                 sequence: joinSequence, kind: .join, playerID: committed.player, clientID: call.clientID, sessionID: call.sessionID,
@@ -704,7 +714,8 @@ extension KeeperModel {
             )
             applyLifecycleItem(behavior, &side, lifecycle, executingTickId: executingTickId, into: &applied)
             joinResults.append(JoinInputResult(sequence: joinSequence))
-            if side.sharedTransportFailure.failure != nil || side.failure != nil { return .refused(refused) }
+            takeFailureMail(&side)
+            if side.sharedNotedFailure.failure != nil || side.failure != nil { return .refused(refused) }
         }
         let answer = KeeperJoinFlowAnswer.committed(committed, admitted: admission.isAdmitted)
         return .answer(FlowHandoff(caller: handoff.caller, reply: .done(answer)))

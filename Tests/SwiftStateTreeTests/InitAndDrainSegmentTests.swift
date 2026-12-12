@@ -319,14 +319,12 @@ struct InitAndDrainSegmentTests {
 
         #expect(await keeper.currentState().log.isEmpty, "OnInitialize hasn't applied")
         #expect(await keeper.lifecycleFlagsForTesting().didInitialize == false)
-        let stepper = await JoinTickStepper(keeper)
         let join = Task { try await keeper.join(playerID: segP1, clientID: segC1, sessionID: segS1) }
         #expect(await keeper.waitForInitializationWaitersForTesting(1), "the join waits for the initialization")
 
         gate.release()
         // On a tick land the join completes at the next tick (#954 5c), stepped here.
-        if keeper.testPort.isTickLand { try await stepper.step(begun: 1) }
-        _ = try await withinDeadline("the join's answer") { try await join.value }
+        _ = try await joinSteppingTicksOnTickLand(keeper) { try await join.value }
         #expect(await keeper.currentState().log.first == "init:1")
         #expect(await keeper.lifecycleFlagsForTesting().didInitialize)
         await keeper.forceShutdown()
@@ -452,7 +450,7 @@ struct InitAndDrainSegmentTests {
         #expect(await keeper.lifecycleFlagsForTesting().destructionFinished, "the teardown ended")
     }
 
-    @Test("T10: a land failure submitted while OnInitialize's resolver is held takes a number and doesn't trap; the land fails and ends", arguments: [false, true])
+    @Test("T10: a land failure submitted while OnInitialize's resolver is held fails the land during the resolvers and doesn't trap; the land ends", arguments: [false, true])
     func landFailureDuringInitializeResolvers(tick: Bool) async throws {
         let (landID, gate) = segmentLandID("init")
         defer { gate.release() }
@@ -462,20 +460,14 @@ struct InitAndDrainSegmentTests {
         // `submitLandFailure` doesn't wait for the initialization: it takes a number now.
         let failure = LandFailure(kind: .syncPlan, detail: "test", position: LandFailurePosition(stage: .syncPhase))
         await keeper.submitLandFailure(failure)
-        if tick {
-            // A tick land applies failures in its next tick: both stay pending through the
-            // resolvers, and the check counts the two of them against the gap.
-            await keeper.submitLandFailure(failure)
-            #expect(await keeper.lifecycleFlagsForTesting().pendingInputs == 2)
-        } else {
-            // A tickless land applies it in its own turn, during the resolvers: the land is
-            // draining before the release, so the check takes its drain branch.
-            #expect(await keeper.waitForFailureForTesting(), "the failure ended the land")
-            #expect(keeper.isDraining)
-        }
+        // Both land kinds apply it during the resolvers: a tickless land in its own turn, a tick
+        // land at once, since no tick starts before its initialization ends (#999, #1335 F5-0;
+        // before, a tick land kept it pending for a tick that never came). The land is draining
+        // before the release, so the check takes its drain branch.
+        #expect(await keeper.waitForFailureForTesting(), "the failure ended the land")
+        #expect(keeper.isDraining)
         gate.release()
         await keeper.awaitInitialization()
-        if tick { await keeper.stepTickOnce() }
         #expect(await keeper.waitForFailureForTesting(), "the failure ended the land")
         #expect(await withinHangBound { await keeper.waitUntilDrainStartedForTesting() }, "the failure's teardown never started")
         await keeper.waitUntilDrained()

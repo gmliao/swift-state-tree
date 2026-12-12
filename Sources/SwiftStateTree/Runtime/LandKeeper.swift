@@ -380,25 +380,35 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// failure wins.
     public nonisolated var failure: LandFailure? { drainFlag.failure }
 
-    /// A failure a transport found outside a turn, noted for this keeper's next step boundary
-    /// (#704). See `notePendingFailure(_:)`.
-    private nonisolated let pendingTransportFailure = LandFailureMailbox()
+    /// The land's noted failure (#704; #1335 F5-0): on a live keeper, the core's takers write it
+    /// (`KeeperNotedFailure`). See `notePendingFailure(_:)`.
+    private nonisolated let landNotedFailure = KeeperNotedFailure()
+    /// Tests: the first failure posted through `notePendingFailure`, taken or not.
+    private nonisolated let postedFailureForTesting = KeeperNotedFailure()
 
-    /// Notes a failure that a transport found outside a keeper turn, in the same segment as it
-    /// closed the land's output gate (#704). The keeper's next step reads it before anything of
-    /// that step goes out (`finishApply`, the sync-only turn, `runTurnOutputs`) and ends the land
-    /// with it. The transport still submits it (`submitLandFailure`), which wakes a keeper with no
-    /// turn due; by then the land has usually failed, and the first cause stays.
+    /// Posts a failure that a transport found outside a keeper turn, in the same segment as it
+    /// closed the land's output gate (#704), as the core's `landFailure` mail (#1335 F5-0):
+    /// nonisolated, no await. A step running now takes it before anything of that step goes out
+    /// (`finishApply`, the sync-only turn, `runTurnOutputs`, the flow engine's final check) and
+    /// ends the land with it; otherwise the core steps it before its next step, which wakes a
+    /// tick land too (#999).
     ///
-    /// The first failure noted wins. A keeper in re-evaluation never gets one: replay has no
-    /// transport.
+    /// The first failure wins. A keeper in re-evaluation never gets one: replay has no transport.
     package nonisolated func notePendingFailure(_ failure: LandFailure) {
         guard behavior.config.mode == .live else { return }
-        pendingTransportFailure.note(failure)
+        postedFailureForTesting.note(failure)
+        if let liveTurns {
+            // A full mailbox drops this post. Every mail is a land failure (a note or a submit),
+            // so the held ones fail the land; only this cause can be lost, not the failure.
+            _ = liveTurns.post(.landFailure(failure))
+        } else {
+            landNotedFailure.note(failure)
+        }
     }
 
-    /// Tests: the failure noted by `notePendingFailure(_:)`, if any.
-    package nonisolated var pendingFailureForTesting: LandFailure? { pendingTransportFailure.failure }
+    /// Tests: the failure noted by `notePendingFailure(_:)`, if any: taken by the core, or posted
+    /// and not yet taken.
+    package nonisolated var pendingFailureForTesting: LandFailure? { landNotedFailure.failure ?? postedFailureForTesting.failure }
 
     /// Waits until this keeper's destruction has finished, handlers and the transport's
     /// `onLandDestroyed` included. Returns at once when no destruction started.
@@ -950,7 +960,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             collector: outputCollector,
             sequenceLease: KeeperSequenceLease(),
             drainFlag: drainFlag,
-            transportFailure: pendingTransportFailure,
+            notedFailure: landNotedFailure,
             transport: transport,
             replay: replayFields
         )
@@ -1048,7 +1058,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 collector: outputCollector,
                 sequenceLease: KeeperSequenceLease(),
                 drainFlag: drainFlag,
-                transportFailure: pendingTransportFailure,
+                notedFailure: landNotedFailure,
                 transport: transport
             )
             // The empty-room timer reports to the core (the side's keeper reference stays empty),
@@ -1062,7 +1072,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             let store = KeeperSideStore(side: coreSide)
             var coreBehavior = behavior
             coreBehavior.sideStore = store
-            coreBehavior.flowReads = KeeperFlowReads(drainFlag: drainFlag, transportFailure: pendingTransportFailure)
+            coreBehavior.flowReads = KeeperFlowReads(drainFlag: drainFlag, notedFailure: landNotedFailure)
             coreBehavior.declareJoinFlow()
             // A join's input turn takes a record number only when it will be OnJoin's (#954
             // 5b-2b, case 12): a land without OnJoin records nothing for a join.
@@ -1715,7 +1725,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // The twin shares the source's mailbox and sentinel (Review round 2 on #938): it starts
         // from an empty mailbox, and one source closes at most one twin's gate, so a second twin
         // with a transport can't replace the first one's gate unseen.
-        precondition(pendingTransportFailure.failure == nil, "coreTwinForTesting: the source's mailbox holds a failure")
+        precondition(landNotedFailure.failure == nil, "coreTwinForTesting: the source's mailbox holds a failure")
         // The twin shares the source's sentinel: a refusal stored there would end the twin's
         // first output step (Review r2 on #1089).
         precondition(behavior.reentrySentinel.reentryFailure == nil, "coreTwinForTesting: the source's sentinel holds a refusal")
@@ -1747,7 +1757,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             // The source's mailbox: a guarded entry refused on the source while the core steps
             // notes its failure there (`noteReentry`), and the core's body reads it, as the
             // keeper's own body reads its keeper's (plan §4.2 (a) point 2).
-            transportFailure: pendingTransportFailure,
+            notedFailure: landNotedFailure,
             transport: twinTransport
         )
         // The twin's stored binding, as `.setTransport`'s step would store it: the witness for
@@ -1766,7 +1776,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         let store = KeeperSideStore(side: side)
         var twin = behavior
         twin.sideStore = store
-        twin.flowReads = KeeperFlowReads(drainFlag: side.sharedDrainFlag, transportFailure: side.sharedTransportFailure)
+        twin.flowReads = KeeperFlowReads(drainFlag: side.sharedDrainFlag, notedFailure: side.sharedNotedFailure)
         // The twin's joins run the join flow too, as every core's do (#954 5c, F2).
         twin.declareJoinFlow()
         return (twinModel, twin, store, self)
@@ -2751,8 +2761,11 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// attached or a requester bound.
     package func refuseNestedQuery(through entry: String, closing gate: any LandKeeperTransport) {
         if let liveTurns {
-            let reported = forwardSync(to: liveTurns) { $0.refuseNestedQuery(through: entry, closing: gate) }
-            notePendingFailure(reported)
+            let refusal = forwardSync(to: liveTurns) { $0.refuseNestedQuery(through: entry, closing: gate) }
+            // Inside a core step, that step fails on the sentinel's cause (`applyReentryFailure`);
+            // a post would hand the cause a second consumer at the next boundary (F5-0, plan §3.1
+            // (c)). The refusal's own call decided it, with no second read.
+            if !refusal.inStep { notePendingFailure(refusal.failure) }
             return
         }
         let reported = sentinel.noteRefusal(through: entry)
@@ -2884,8 +2897,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     ///
     /// The plan's lifecycle ticket isn't needed: a transport serves one keeper instance, and a
     /// further failure of the same instance is a no-op (the first failure wins).
+    /// The transport's submit of a failure outside a turn: the core's `landFailureSubmitted` mail
+    /// (#1335 F5-0: the post wakes the core, so no awaited input hop is left), which sequences it
+    /// as a pending item. The first cause stays.
     package func submitLandFailure(_ failure: LandFailure) {
-        if let liveTurns { return forwardSync(to: liveTurns) { $0.submitLandFailure(failure) } }
+        // A full mailbox drops this post; the land failure mail it holds still fails the land.
+        if let liveTurns { _ = liveTurns.post(.landFailureSubmitted(failure)) }
         // A re-evaluation keeper's failures come from its replay, not from a transport (K2-3).
     }
 
@@ -5331,6 +5348,14 @@ extension KeeperModel {
         applyPendingTransportFailure(behavior, &side, &outputs, endsInputs: true, appliedInputs: appliedInputs) ? .ended : .proceed
     }
 
+    /// Takes the core's `landFailure` mail through the step's lent take (F5-0), except while a
+    /// flow engine entry has the frame: the entry holds the step's `&turn`, which the take
+    /// captures too, so the engine takes before its final check through its own hook instead.
+    func takeFailureMail(_ side: inout KeeperTurnSide) {
+        guard !flowFrameLent else { return }
+        side.takeFailureMail()
+    }
+
     /// Ends the land with the failure a transport noted outside a turn (`notePendingFailure`), if
     /// there is one and the land hasn't failed yet. The failure keeps its own stage
     /// (`actionResponse`, `syncPhase` or `eventFlush`). Returns whether the land has failed.
@@ -5342,7 +5367,9 @@ extension KeeperModel {
         endsInputs: Bool = false,
         appliedInputs: Bool = false
     ) -> Bool {
-        if side.failure == nil, let noted = side.sharedTransportFailure.failure {
+        // A failure posted while this step runs is taken first (#1335 F5-0, plan §3.1).
+        takeFailureMail(&side)
+        if side.failure == nil, let noted = side.sharedNotedFailure.failure {
             failLand(behavior, &side, &outputs, noted, endsInputs: endsInputs, appliedInputs: appliedInputs)
         }
         return side.failure != nil
@@ -5367,7 +5394,13 @@ extension KeeperModel {
             "gateClosed": .stringConvertible(behavior.reentrySentinel.reentryGateClosed),
         ])
         if side.failure == nil {
-            failLand(behavior, &side, &outputs, side.sharedTransportFailure.failure ?? reported, endsInputs: endsInputs, appliedInputs: appliedInputs)
+            // The first cause: a failure the step already took, else the sentinel's (F5-0, plan
+            // §3.1 (b)). No take here: a mail posted before the step is taken at its start; one
+            // posted by a step's own code before a port call is taken by the join flow's drain
+            // re-reads (the join report's case) or by `finishApply` (the sync phase's); only a post
+            // from another thread racing the refusal could still be in the mailbox, and that race
+            // has no first cause to keep (cloud1's RF mutant on #1371 survived every forcible case).
+            failLand(behavior, &side, &outputs, side.sharedNotedFailure.failure ?? reported, endsInputs: endsInputs, appliedInputs: appliedInputs)
         }
         return side.failure ?? reported
     }
@@ -6469,17 +6502,22 @@ extension KeeperModel {
             }
         }
         if removingFromQueue { removePendingItems(items.prefix(consumed)) }
+        // No take here (F5-0): each read below already sees a failure posted during the batch.
+        // A failure item's paired note was posted before its submit, so the mailbox holds it;
+        // a settled flow's engine took before its final check; and a refused join drain with an
+        // empty mailbox goes to `applyReentryFailure`, which takes first. A post that lands later
+        // in the step is taken by `finishApply`'s `applyPendingTransportFailure`.
         // A failure noted on the mailbox came first, even when another closer's submit queued its
         // item ahead of the noted one's (#704): the noted failure stays the cause. Applied before
         // the join report, so a re-entry refused in that report can't outrank it. (A batch holds
         // a failure item or a shutdown, never both: each ends it.)
         if let appliedFailure {
-            failLand(behavior, &side, &outputs, side.sharedTransportFailure.failure ?? appliedFailure, endsInputs: true, appliedInputs: !applied.appliedOrder.isEmpty)
+            failLand(behavior, &side, &outputs, side.sharedNotedFailure.failure ?? appliedFailure, endsInputs: true, appliedInputs: !applied.appliedOrder.isEmpty)
         } else if joinDrainRefused {
             // The admission re-entered (the sentinel posted it) or the mailbox holds a failure:
             // applied after the prefix, as the settle's (plan §7.5 item 5).
             if side.failure == nil {
-                if let cause = side.sharedTransportFailure.failure {
+                if let cause = side.sharedNotedFailure.failure {
                     failLand(behavior, &side, &outputs, cause, endsInputs: true, appliedInputs: !applied.appliedOrder.isEmpty)
                 } else {
                     _ = applyReentryFailure(behavior, &side, &outputs, endsInputs: true, appliedInputs: !applied.appliedOrder.isEmpty)
@@ -6489,7 +6527,7 @@ extension KeeperModel {
             // The settle's cause is the land's first typed failure: the final check reads the
             // drain flag, then the mailbox, both set-once (the engine records a failure only
             // from that check, so its text always names one of them; case 1).
-            guard let cause = side.failure ?? side.sharedTransportFailure.failure else {
+            guard let cause = side.failure ?? side.sharedNotedFailure.failure else {
                 preconditionFailure("#954: a flow step settled with no failure in the mailbox or the drain flag")
             }
             failLand(behavior, &side, &outputs, cause, endsInputs: true, appliedInputs: !applied.appliedOrder.isEmpty)

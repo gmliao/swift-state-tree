@@ -23,6 +23,8 @@ related:
 
 **Problem.** #1029 sat for 25 minutes with zero workflow runs. A push, a close and reopen, and an empty commit each started nothing.
 
+Seen again on 2026-12-12, on #1361, in the plan index (`Notes/plans/README.md`): `git merge-tree` against main was clean, GitHub showed the pull request as conflicting, and the rebase duplicated two rows, which `scripts/check-plan-index.sh` then failed on.
+
 **Root cause.** GitHub starts no `pull_request` workflow while the pull request can't be merged into its base: a `pull_request` run checks out the merge commit, and a conflicting pull request has none. The conflict was in rows of the solutions index (`Notes/solutions/README.md`). Locally the merge was clean, because `.gitattributes` gives that file the union merge driver and `git merge` / `git merge-tree` apply it. GitHub's mergeability check doesn't, so GitHub saw a conflict that no local command showed.
 
 **Fix.** Merge main into the branch, run `scripts/solutions-index.py` (or `scripts/check-plan-index.sh` for the plan index) on the merged result, commit and push. `scripts/pr-ci-status.sh` now reads the pull request's `mergeable` / `mergeable_state` first and exits 1 with "no CI runs while the PR conflicts: merge main". Its self-test has a fixture for it. A `mergeable: null` (GitHub still computing) isn't read as a conflict; the runs decide.

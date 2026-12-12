@@ -1679,8 +1679,7 @@ struct KeeperCoreDifferentialTests {
         // Settled, not only idle of effects: on a tickless land the resolver's end appends
         // the OnLeave input, and a drain in a later step applies it (the in-flight-work wait
         // alone returned between the two under load).
-        let arrived = await live.keeper.testPort.standing().joinsArrived
-        #expect(await live.keeper.testPort.settle(joinsBegun: arrived, within: testHangBound) == .settled, "the kick's leave never ended")
+        #expect(await live.keeper.testPort.settle(within: testHangBound) == .settled, "the kick's leave never ended")
         let after = await live.read().model
         #expect(after.diffState.log.contains("leave:p1"), "the live keeper on the core applies the kick's OnLeave: \(after.diffState.log)")
         #expect(after.players[PlayerID("p1")] == nil)
@@ -2872,12 +2871,14 @@ extension KeeperCoreDifferentialTests {
         // The batch's join report re-enters: `failLand` runs in the batch, before its
         // `completeShutdownTurn`.
         port.armReportReentry(source)
+        let flowStepsBefore = await pair.harness.steppedCount("flowStep")
         let joined = Task { await coreJoin(pair, "p2", "c2") }
         guard await pair.harness.waitForInputs(named: "join", count: 2) else { return }
         // The join is a flow: its input turn is appended by its own `flowStep`, after the `.join`
         // step. The stop must come after that append, or the batch is [shutdown, join] and the
-        // stop's ordinary drain wins (a race the serial runs lost).
-        guard await pair.harness.waitForInputs(named: "flowStep", count: 2) else { return }
+        // stop's ordinary drain wins (a race the serial runs lost). Counted from before p2's
+        // join, so it names p2's append whatever the setup stepped (Review on #1375).
+        guard await pair.harness.waitForInputs(named: "flowStep", count: flowStepsBefore + 1) else { return }
         let stop = Task { try await pair.harness.call(.shutdown) }
         guard await pair.harness.waitForInputs(named: "shutdown", count: 1) else { return }
         #expect(await pair.harness.differentialRead().model.pendingItems.count == 2, "the join and the shutdown wait for one batch")

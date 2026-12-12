@@ -184,7 +184,7 @@ private func makeDefinitions(_ log: FlowFrameLog, _ box: SentinelBox) -> [FlowDe
             apply: { _, frame, value, _ in
                 frame.outputs.stage { log.note("staged by the settled input turn") }
                 // The mailbox's failure: the final check fails, and the batch's step settles.
-                frame.side.sharedTransportFailure.note(mailboxFailure)
+                frame.side.sharedNotedFailure.note(mailboxFailure)
                 log.note("input turn posted the failure")
                 return value
             }

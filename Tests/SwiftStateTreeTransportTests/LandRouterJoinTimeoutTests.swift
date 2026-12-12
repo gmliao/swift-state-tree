@@ -16,6 +16,25 @@ struct JoinTimeoutState: StateNodeProtocol {
     var players: [String] = []
 }
 
+/// Holds the OnJoin resolver of a session registered here (#1329 item 1).
+enum JoinTimeoutResolverHold {
+    static let gates = KeyedGates<SessionID, TestGate> { TestGate() }
+}
+
+@PlainData
+struct JoinTimeoutHeldOutput: ResolverOutput {}
+
+struct JoinTimeoutHeldResolver: ContextResolver {
+    typealias Output = JoinTimeoutHeldOutput
+
+    static func resolve(ctx: ResolverContext) async throws -> JoinTimeoutHeldOutput {
+        if let gate = JoinTimeoutResolverHold.gates.registeredGate(ctx.sessionID) {
+            await gate.arrive()
+        }
+        return JoinTimeoutHeldOutput()
+    }
+}
+
 /// Records each frame sent and the close.
 private actor TimeoutConnection: WebSocketConnection {
     let session: SessionID
@@ -106,11 +125,19 @@ private struct TimeoutHarness {
     var adapter: TransportAdapter { container.transportAdapter }
 
     /// `tick`: a one-hour tick the test steps by hand (`container.keeper.stepTickOnce()`).
-    static func make(budget: Duration, tick: Bool = false) async throws -> TimeoutHarness {
+    /// `heldResolver`: OnJoin has a resolver that a session registered in `JoinTimeoutResolverHold`
+    /// holds until the test opens its gate.
+    static func make(budget: Duration, tick: Bool = false, heldResolver: Bool = false) async throws -> TimeoutHarness {
         let definition = Land("join-timeout", using: JoinTimeoutState.self) {
             Rules {
-                OnJoin { state, ctx in
-                    state.players.append(ctx.playerID.rawValue)
+                if heldResolver {
+                    OnJoin(resolvers: JoinTimeoutHeldResolver.self) { state, _, ctx in
+                        state.players.append(ctx.playerID.rawValue)
+                    }
+                } else {
+                    OnJoin { state, ctx in
+                        state.players.append(ctx.playerID.rawValue)
+                    }
                 }
                 OnLeave { state, ctx in
                     state.players.removeAll { $0 == ctx.playerID.rawValue }
@@ -668,17 +695,17 @@ struct LandRouterJoinTimeoutTests {
         await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>().on(.joinBudgetExpired, arrival: 1) { await timer.arrive() }.hook)
         let session = SessionID("s-tick")
         let connection = await h.connect(session)
-        let arrived = await keeper.testPort.standing().joinsArrived
 
         let join = try h.startJoin(session, player: "p1")
         // The join reached the keeper and waits for its tick; the budget ran out meanwhile.
-        #expect(await keeper.testPort.settle(joinsBegun: arrived + 1, within: testHangBound) == .settled)
+        #expect(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: testHangBound))
+        #expect(await keeper.testPort.settle(within: testHangBound) == .settled)
         #expect(await timer.waitForArrivals(1))
         timer.open()
         // wall-clock: the budget check's count has no event; the check runs in the timer's Task once the hold opens
         #expect(await pollUntil { await h.router.joinBudgetChecksForTesting == 1 })
-        #expect(await keeper.testPort.settle(joinsBegun: arrived + 1, within: testHangBound) == .settled)
-        #expect(await keeper.testPort.standing().joinsFinished == 0, "the cancel was answered before the tick")
+        #expect(await keeper.testPort.settle(within: testHangBound) == .settled)
+        #expect(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: testHangBound), "the cancel was answered before the tick")
         #expect(await connection.frames.isEmpty, "the client was answered before the tick")
         #expect(!(await connection.closed))
 
@@ -687,6 +714,71 @@ struct LandRouterJoinTimeoutTests {
         await join.value
         await h.expectTimedOut(connection, .admission)
         #expect(await h.players.isEmpty, "the cancelled join inserted its player")
+    }
+
+    /// #1329, item 1 (#179, decision a): a debug freeze stops the ticks, and the budget's expiry
+    /// is seen by the keeper only when the land next steps. So while the land stays frozen the
+    /// client gets nothing and its session stays open; after the resume, the next tick answers
+    /// JOIN_DENIED and closes it. No player is inserted.
+    @Test("Tick land, frozen: the budget voids the join, but the client is answered only after the resume and a tick")
+    func frozenLandAnswersAfterTheResume() async throws {
+        let h = try await TimeoutHarness.make(budget: short, tick: true)
+        let keeper = h.container.keeper
+        let timer = TestGate()
+        defer { timer.open() }
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>().on(.joinBudgetExpired, arrival: 1) { await timer.arrive() }.hook)
+        #expect(await keeper.debugFreeze(generation: 1, timeout: testHangBound))
+        let session = SessionID("s-frozen")
+        let connection = await h.connect(session)
+
+        let join = try h.startJoin(session, player: "p1")
+        // The frozen land holds its intakes, so the join waits there: the core rests frozen.
+        #expect(await keeper.testPort.settle(within: testHangBound) == .frozen)
+        #expect(await timer.waitForArrivals(1))
+        timer.open()
+        // wall-clock: the budget check's count has no event; the check runs in the timer's Task once the hold opens
+        #expect(await pollUntil { await h.router.joinBudgetChecksForTesting == 1 })
+        #expect(await keeper.testPort.settle(within: testHangBound) == .frozen)
+        #expect(await connection.frames.isEmpty, "the client was answered while the land was frozen")
+        #expect(!(await connection.closed), "the session was closed while the land was frozen")
+        #expect(await keeper.playerCount() == 0, "the voided join inserted its player")
+
+        // The resume, then the next tick: the keeper sees the cancel, and the client is answered.
+        await keeper.debugResume(generation: 1)
+        await keeper.stepTickOnce() // keeper-entry: allow the router's land manager built this keeper; the row steps its tick
+        await join.value
+        await h.expectTimedOut(connection, .admission)
+        #expect(await h.players.isEmpty, "the voided join committed after the resume")
+    }
+
+    /// #1329, item 1 (#179, decision a): the budget runs out while the join's OnJoin resolver is
+    /// held. The keeper sees the void only when the join's turn runs after the resolver: while it
+    /// is held the client gets nothing; after it returns, JOIN_DENIED and the close.
+    @Test("A held OnJoin resolver: the budget voids the join, but the client is answered only after the resolver returns")
+    func heldResolverAnswersAfterItReturns() async throws {
+        let h = try await TimeoutHarness.make(budget: short, heldResolver: true)
+        let timer = TestGate()
+        defer { timer.open() }
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>().on(.joinBudgetExpired, arrival: 1) { await timer.arrive() }.hook)
+        let session = JoinTimeoutResolverHold.gates.fresh { SessionID("s-resolver-\($0)") }
+        let resolver = JoinTimeoutResolverHold.gates.gate(session)
+        defer { resolver.open() }
+        let connection = await h.connect(session)
+
+        let join = try h.startJoin(session, player: "p1")
+        #expect(await resolver.waitForArrivals(1), "the OnJoin resolver didn't run")
+        #expect(await timer.waitForArrivals(1))
+        timer.open()
+        // wall-clock: the budget check's count has no event; the check runs in the timer's Task once the hold opens
+        #expect(await pollUntil { await h.router.joinBudgetChecksForTesting == 1 })
+        #expect(await connection.frames.isEmpty, "the client was answered while the resolver was held")
+        #expect(!(await connection.closed), "the session was closed while the resolver was held")
+
+        // The resolver returns: the join's turn sees the void, and the client is answered.
+        resolver.open()
+        await join.value
+        await h.expectTimedOut(connection, .admission)
+        #expect(await h.players.isEmpty, "the voided join committed after the resolver")
     }
 
     @Test("JOIN_TIMEOUT_MS and the deprecated JOIN_FLIP_TIMEOUT_MS")

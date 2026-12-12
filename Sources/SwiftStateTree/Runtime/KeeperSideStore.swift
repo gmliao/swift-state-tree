@@ -160,7 +160,7 @@ struct KeeperDifferentialRead: Sendable {
         unlentCount = side.sharedSequenceLease.unlentCount
         failureIDs = side.failures.keys.map { "\($0)" }.sorted()
         isDraining = side.isDraining
-        mailboxFailure = side.sharedTransportFailure.failure
+        mailboxFailure = side.sharedNotedFailure.failure
         pendingSyncTurnAfterTurn = side.pendingSyncTurnAfterTurn.map { "\($0)" } ?? "-"
         holdsInitializeResolversTask = side.initializeResolversTask != nil
     }
@@ -204,15 +204,6 @@ final class KeeperStoreTestHooks: @unchecked Sendable {
     var inFlightWorkWaitParked: (@Sendable () -> Void)?
     /// A waiter-count test wait (`.awaitTest(.waitCount)`) parked in the core's barrier.
     var waitCountWaitParked: (@Sendable () -> Void)?
-    /// A test harness's settle wait (`.awaitTest(.settled)`) parked in the core's barrier.
-    var settleWaitParked: (@Sendable () -> Void)?
-    /// The test harness's counts (#1136), kept out of the model as the arrivals above are.
-    /// Joins that arrived: their input stepped, or they returned without being taken.
-    var harnessJoinsArrived = 0
-    /// Joins that ended: their flow row was pruned, or they returned without being taken.
-    var harnessJoinsFinished = 0
-    /// Resolver runs parked on a harness hold.
-    var harnessHeldRuns = 0
     /// The per-kind witness of the test waits (#953 §6): parks, and exits (released, withdrawn
     /// or ended), since the start. Tests read these, never the current waiters.
     var testWaitParks: [KeeperTestWaitKind: Int] = [:]

@@ -171,7 +171,7 @@ Sources/SwiftStateTreeNIO/ReevaluationFeature.swift 1 existing at #1253
 Sources/SwiftStateTreeNIOProvisioning/ProvisioningMiddleware.swift 1 existing at #1253
 Sources/SwiftStateTreeReevaluationMonitor/ReevaluationRunnerService.swift 2 existing at #1253
 Sources/SwiftStateTreeTesting/DeterminismCheck.swift 3 test driver: the join call and its tick-wait race, no keeper state, #954 5c
-Sources/SwiftStateTreeTesting/KeeperTestHarness.swift 3 existing at #1253
+Sources/SwiftStateTreeTesting/KeeperTestHarness.swift 4 existing at #1253, and the deinit that releases the harness parks in the core: a sync deinit cannot await the core, no keeper state, #1154
 Sources/SwiftStateTreeTesting/KeeperReplay.swift 1 test driver: the replay tick loop raced against its hang bound, no keeper state, #1319
 Sources/SwiftStateTreeTransport/Diagnostics/TransportProfilingActor.swift 2 existing at #1253
 Sources/SwiftStateTreeTransport/LandManager.swift 4 existing at #1253
@@ -214,7 +214,7 @@ Tests/SwiftStateTreeTests/SyncTableDiffTests.swift 2 classes in state for the re
 Tests/SwiftStateTreeTests/SyncTableFallbackFieldsTests.swift 1 a class in state for the reference-type fallback of the sync tables (SyncTables.swift), which stays in every build
 Tests/SwiftStateTreeTests/SyncWrapperInPlaceTests.swift 1 a shared box that tells a copy of a synced value from an in-place change (the probe is a class holder on purpose)
 Tests/SwiftStateTreeTests/SyncValueSemanticsTests.swift 9 classes in state for the runtime walk (#464), which keeps guarding hand-written witnesses
-Tests/SwiftStateTreeTests/KeeperJoinFlowTests.swift 1 a join admission re-enters its keeper, which the sentinel refuses, for the refused drain and the finalizer case of the join flow (#954 5b-2b-1, cases 2 and 5)
+Tests/SwiftStateTreeTests/KeeperJoinFlowTests.swift 2 a join admission re-enters its keeper, which the sentinel refuses, for the refused drain and the finalizer case of the join flow (#954 5b-2b-1, cases 2 and 5), and refuses a nested query in a keeper step (#1335 F5-0)
 '
 
 RULES='plain-data|let-core|machine-file|isolated'
