@@ -115,7 +115,8 @@ struct CollidingKeysTests {
             await adapter.waitForOutboundIdleForTesting()
             // A second key with the same string: the tick's sync ends the land, so the settle
             // after it finds the land ended.
-            await #expect(throws: HarnessFailure.self) { try await harness.land.advance(ticks: 1) }
+            let ended = await #expect(throws: HarnessFailure.self) { try await harness.land.advance(ticks: 1) }
+            #expect(ended?.description.hasSuffix(": the land ended") == true, "\(String(describing: ended))")
         }
         try #require(await keeper.waitForFailureForTesting(), "the land failed")
         await keeper.waitUntilDrained()

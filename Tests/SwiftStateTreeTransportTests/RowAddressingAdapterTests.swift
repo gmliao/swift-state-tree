@@ -794,7 +794,7 @@ struct RowAddressingAdapterTests {
         await run.adapter.setSyncLagTimerIntervalForTesting(.seconds(3600))
         try await run.join("p1")
         _ = try await run.read("p1")
-        // Within resyncAfter: the reader gets the step.
+        // Within the ack timeout: the reader gets the step.
         await run.tick { $0.units["a"]?.hp = 2 }
         #expect(!(try await run.read("p1").patches.isEmpty), "a step within resyncAfter reaches the reader")
         #expect(try run.view("p1") == (try await run.liveView()))
