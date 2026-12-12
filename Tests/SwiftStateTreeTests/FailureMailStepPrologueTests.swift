@@ -157,6 +157,44 @@ struct FailureMailStepPrologueTests {
         #expect(keeper.failure?.detail == prologueFailure.detail, "the failure OnInitialize posted is unapplied after awaitInitialization: \(String(describing: keeper.failure))")
         #expect(keeper.destructionCause == .failed, "cause \(String(describing: keeper.destructionCause))")
     }
+
+    /// Review's answers row: a failure noted while the keeper is idle (the mail stepped, nothing
+    /// applied it yet), then a join and an action arrive. Each step's prologue fails the land
+    /// first, so neither is admitted: both get an error, no handler runs, and the state keeps its
+    /// value.
+    @Test("A join and an action arriving with a failure already noted both answer an error: no handler runs, no write")
+    func joinAndActionAfterANotedFailure() async throws {
+        let ran = EventLog()
+        let definition = Land("prologue-answers", using: PrologueState.self) {
+            Rules {
+                OnJoin { _, ctx in ran.append("join:\(ctx.playerID.rawValue)") }
+                HandleAction(FailureMailBlockingAction.self) { state, action, _ in
+                    ran.append("action")
+                    state.value = action.value
+                    return FailureMailAck(ok: true)
+                }
+            }
+        }
+        let transport = PrologueCountingTransport()
+        let keeper = LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false, landID: "prologue-answers:\(UUID().uuidString)", transport: transport) // keeper-entry: allow the failure must be noted, not applied, before the entries, which the harness has no seam for
+        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) // keeper-entry: allow the action's sender, joined before the failure
+        let mailbox = try #require(keeper.liveTurns?.mailbox)
+        keeper.notePendingFailure(prologueFailure)
+        let stepped = await raceDeadline(testHangBound) { while !mailbox.isEmpty { await Task.yield() } } // wall-clock: the mailbox has no drain event to wait on; a condition poll, bounded
+        guard case .finished = stepped else { Issue.record("the mail never stepped"); return }
+        let before = ran.events
+        let joined: (any Error)? = await { do { try await keeper.join(playerID: PlayerID("p2"), clientID: ClientID("c2"), sessionID: SessionID("s2")); return nil } catch { return error } }() // keeper-entry: allow the join under test
+        #expect(joined != nil, "the join was admitted on a land with a noted failure")
+        let envelope = ActionEnvelope(
+            typeIdentifier: String(describing: FailureMailBlockingAction.self),
+            payload: AnyCodable(FailureMailBlockingAction(value: 7))
+        )
+        let acted: (any Error)? = await { do { _ = try await keeper.handleActionEnvelope(envelope, playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")); return nil } catch { return error } }() // keeper-entry: allow the action under test
+        #expect(acted != nil, "the action succeeded on a land with a noted failure")
+        #expect(ran.events == before, "a handler ran after the failure was noted: \(ran.events)")
+        #expect(await keeper.currentState().value == 0, "the action wrote the state")
+        #expect(keeper.failure?.detail == prologueFailure.detail, "\(String(describing: keeper.failure))")
+    }
 }
 
 /// Arms a handler's hold after the setup's own calls of it.

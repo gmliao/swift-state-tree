@@ -2376,7 +2376,8 @@ extension KeeperModel {
         _ turn: UnsafeMutablePointer<Turn<KeeperModel>>,
         _ body: (inout KeeperModel, inout KeeperTurnSide, inout TurnOutputs) -> R
     ) -> R {
-        stepCore(behavior, store) { m, side, outputs in
+        stepPrologue(behavior, store, &turn.pointee)
+        return stepCore(behavior, store) { m, side, outputs in
             side.withFailureTake(KeeperFailureTake(turn: turn)) { side in body(&m, &side, &outputs) }
         }.result
     }
@@ -2423,6 +2424,7 @@ extension KeeperModel {
     ) {
         // The entry reaches the turn through this pointer only: the step's own access is the
         // pointer's, so the entry's `&turn` doesn't overlap it.
+        stepPrologue(behavior, store, &turn)
         withUnsafeMutablePointer(to: &turn) { t in withFlowFrameCore(behavior, store, t, entry) }
     }
 
@@ -2463,7 +2465,27 @@ extension KeeperModel {
         _ turn: inout Turn<KeeperModel>,
         _ body: (inout KeeperModel, inout KeeperTurnSide, inout TurnOutputs) -> R
     ) -> (result: R, submission: RecorderSubmission?) {
-        stepCore(behavior, store, body)
+        stepPrologue(behavior, store, &turn)
+        // The whole body has the take (#1425 MF3): a failure posted while the body runs is
+        // taken by the body's own reader before anything of the step goes out.
+        return withUnsafeMutablePointer(to: &turn) { t in
+            stepCore(behavior, store) { m, side, outputs in
+                side.withFailureTake(KeeperFailureTake(turn: t)) { side in body(&m, &side, &outputs) }
+            }
+        }
+    }
+
+    /// Every keeper step's prologue (#1425): the system message first, as Erlang's `sys`
+    /// messages and Akka's `systemQueue` are handled before the next user message. A failure
+    /// already posted is taken, and a noted failure the land hasn't failed on yet fails it in
+    /// its own step, before this step's body acts on the land. It runs here, not in the core's
+    /// mail step: a mail step (`handleMail`'s `MailTurn`) has no step of the land to fail it in.
+    /// Not before `.startLand` (#999): the side store may be unbound, and the failure waits for
+    /// the start (`failureSubmittedBeforeStart`).
+    mutating func stepPrologue(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
+        guard behavior.config.mode == .live, turn.isLive(.land) else { return }
+        KeeperModel.takeFailureMail(behavior, &turn)
+        failureMailBackstop(behavior, store)
     }
 
     /// A step's frame with no failure take (#1425): only the step helpers in this file call it

@@ -546,6 +546,10 @@ extension KeeperTurnSide {
     /// Runs `body` with `take` lent as the step's failure take (F5-0, plan §3.1). The take
     /// points at the step's `turn`; it never outlives `body`.
     mutating func withFailureTake<R>(_ take: KeeperFailureTake, _ body: (inout KeeperTurnSide) -> R) -> R {
+        // One lend per step (#1425): every step lends its take for its whole body, and no step
+        // body runs another step (the side store's borrow traps that first), so a lend inside a
+        // lend is a broken step, not a nesting to restore.
+        precondition(failureTake == nil, "KeeperTurnSide: a failure take lent inside another step's lend")
         let previous = failureTake
         failureTake = take
         defer { failureTake = previous }
