@@ -330,6 +330,22 @@ struct KeeperLeaveFlowTests {
         #expect(await keeper.currentState().log == ["join:p1:c1"], "a handler ran on a failed land (\(path))")
     }
 
+    /// X2's direct check: a join attempt with no join flow instance holding its reservation is
+    /// reported, on both leave paths. The step-level rows above assert X2 holds at every step
+    /// end through `collectCrossViolations`.
+    @Test("X2: a join attempt with no join flow instance holding its reservation is reported", arguments: [KeeperLeavePath.drive, .flow])
+    func x2ReportsAnAttemptWithNoHolder(path: KeeperLeavePath) async throws {
+        let (keeper, box) = makeLeaveFlowKeeper(path: path, tick: false)
+        defer { box.gate.open() }
+        let twin = await KeeperLeavePath.$forNewKeepers.withValue(path) { await keeper.coreTwinForTesting() }
+        var model = twin.model
+        #expect(model.crossInvariantViolations(twin.behavior).isEmpty, "control: a fresh model (\(path))")
+        model.membership.beginAttempt(41, requested: PlayerID("ghost"), sessionID: SessionID("s-ghost"), holdsPlace: false)
+        #expect(model.crossInvariantViolations(twin.behavior) == ["X2: join attempt 41 (ghost) has no join flow instance holding its reservation"], "\(path)")
+        model.membership.endAttempt(41)
+        #expect(model.crossInvariantViolations(twin.behavior).isEmpty, "\(path)")
+    }
+
     /// X1's direct check (#1382 §6, layer 2): a leave in flight with no owner is reported on the
     /// leave flow path, and an unresolved leave flow's window of that entry owns it. This is the
     /// check of the release's window end, which no reachable state tells apart (the drain mark
