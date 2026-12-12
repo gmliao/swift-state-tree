@@ -4536,7 +4536,7 @@ extension KeeperCoreDifferentialTests {
             let failure = LandFailure(kind: .syncPlan, detail: "MF2", position: LandFailurePosition(stage: .syncPhase))
             let source = KeeperInitializationPath.$forNewKeepers.withValue(path) {
                 LandKeeperTesting.$defersInitialization.withValue(true) {
-                    LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID)
+                    LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID) // keeper-entry: allow the source of a core twin whose queued failure applies before .initialize, as landFailureBeforeTheInitializationStartsNoResolver
                 }
             }
             await source.queueLandFailureForTwinForTesting(failure)
