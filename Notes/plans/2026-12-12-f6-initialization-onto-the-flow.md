@@ -240,6 +240,10 @@ On a drain that ends the flow at the loops gate's seam, the host's end calls `in
 
 ## Probes
 
+Rev 0.4, Review's settled-step follow-up on #1413:
+
+Probes: none — the evidence is a row, not a plan probe: `failurePostedInOnInitializeKeepsTheSameRecord` (dev Mac, Swift 6.4.2, debug) was red while a settled step dropped its owed outputs (the frames quoted in §4.1) and passes with the record staged; the initialization set passes on both paths.
+
 Rev 0.4, the Codex round on #1413 (MF3, T7, S4, S5):
 
 Probes: none — this round's evidence is rows, not plan probes, run on the dev Mac (Swift 6.4.2, debug):
