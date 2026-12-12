@@ -738,3 +738,292 @@ struct InitAndDrainSegmentTests {
 
 }
 
+
+// MARK: - The drain flow (#1335 F5a)
+
+/// A segment keeper on the drain flow (`KEEPER_DRAIN_PATH=flow` for this keeper only).
+private func makeFlowSegmentKeeper(
+    tick: Bool, landID: String, recording: Bool = false, transport: (any LandKeeperTransport)? = nil
+) -> LandKeeper<SegmentState> {
+    KeeperDrainPath.$forNewKeepers.withValue(.flow) {
+        makeSegmentKeeper(tick: tick, landID: landID, recording: recording, transport: transport)
+    }
+}
+
+/// A transport that commits every in-turn sync phase, sends nothing, and counts its
+/// `landDidFail` and `onLandDestroyed` calls.
+private final class DrainFlowTransport: LandKeeperTransport, @unchecked Sendable {
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
+    private let lock = NSLock()
+    private var failed = 0
+    private var destroyed = 0
+
+    var failedCount: Int { lock.withLock { failed } }
+    var destroyedCount: Int { lock.withLock { destroyed } }
+
+    func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
+    func landDidFail(_ failure: LandFailure) async { lock.withLock { failed += 1 } }
+    func onLandDestroyed() async { lock.withLock { destroyed += 1 } }
+    func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
+    func runSyncPhaseInTurn<S: StateNodeProtocol>(
+        state: S,
+        events: [InTurnServerEvent],
+        includeSync: Bool,
+        recording: InTurnSyncRecording?
+    ) -> InTurnSyncOutput {
+        InTurnSyncOutput(includeSync ? .committed(clearDirtyFlags: true) : .notRequested)
+    }
+    func waitForWriterDrainForInTurnSync() async {}
+}
+
+private let drainFlowFailure = LandFailure(kind: .syncPlan, detail: "f5a", position: LandFailurePosition(stage: .syncPhase))
+
+extension InitAndDrainSegmentTests {
+    /// T4 on the drain flow: the empty-room timer's drain while a tick is held at its record
+    /// owes the teardown's begin to that record (`teardownOwedAfterTick`); the record's step
+    /// begins it, and it runs the handlers T4's drive runs.
+    @Test("F5a: a drain while a tick is in flight owes the teardown's begin to the tick's record; a drained-wait parked meanwhile is answered after the destroy handlers")
+    func drainFlowOwedToTheTickRecord() async throws {
+        let (landID, _) = segmentLandID("tick")
+        let keeper = makeFlowSegmentKeeper(tick: true, landID: landID, recording: true)
+        await keeper.awaitInitialization()
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: segP1, clientID: segC1, sessionID: segS1) } // keeper-entry: allow the flow's T4 twin joins as T4 does, on the drain path's own keeper
+        try await keeper.leave(playerID: segP1, clientID: segC1) // keeper-entry: allow the flow's T4 twin's last leave arms the empty-room timer
+        let core = try #require(keeper.liveTurns)
+        let ticket = try #require(await core.destroyTicketForTesting(), "the last leave arms the timer")
+        let holds = SegmentHolds()
+        defer { holds.release() }
+        await holds.install(on: keeper)
+        let probes = EventLog()
+        await keeper.setInTurnProbeForTesting { label in
+            if label == "drain-waits-for-tick" { probes.append(label) }
+        }
+
+        let tickTask = Task { await keeper.stepTickOnce() } // keeper-entry: allow the tick is held at its record while the drain arrives
+        guard await holds.gate.waitUntilEntered("the tick's record") else { return }
+        let fire = Task { await core.destroyTimerFired(ticket) }
+        guard await probes.waitFor("drain-waits-for-tick") else {
+            Issue.record("the drain never waited for the tick"); return
+        }
+        let held = await keeper.lifecycleFlagsForTesting()
+        #expect(held.teardownOwedAfterTick)
+        #expect(held.destroyHandlersStarted == false, "the teardown began before the tick's record")
+        // A caller of the drain's end parked in the owed window.
+        let parked = EventLog()
+        await core.onAwaitDrainedParkForTesting { parked.append("parked") }
+        let drained = Task { () -> [String] in
+            await keeper.waitUntilDrained()
+            return await keeper.currentState().log
+        }
+        guard await parked.waitFor("parked") else { Issue.record("the drained-wait never parked"); return }
+
+        holds.gate.release()
+        guard await valueWithinHangBound(tickTask) != nil, await valueWithinHangBound(fire) != nil else {
+            Issue.record("the tick or the timer's drain never ended"); return
+        }
+        guard let seen = await valueWithinHangBound(drained) else { Issue.record("the drained-wait was never answered"); return }
+        #expect(seen.suffix(2) == ["destroyWhenEmpty", "finalize:7"], "answered before the destroy handlers: \(seen)")
+        let done = await keeper.lifecycleFlagsForTesting()
+        #expect(!done.teardownOwedAfterTick)
+        #expect(done.destructionFinished)
+        #expect(await keeper.currentState().log == ["init:1", "join:p1", "tick", "tick", "destroyWhenEmpty", "finalize:7"])
+    }
+
+    /// A tick in flight, then the land fails, then the record is taken: the failure's teardown
+    /// is owed to the record, begins there, tells the port once and reaches the destroy handlers
+    /// on the failed land (Review on F5-core; LandFailureTests pins the handlers on the drive).
+    @Test("F5a: a land that fails while a tick is in flight begins its teardown at the tick's record and reaches the destroy handlers")
+    func failureDuringATickReachesTheDestroyHandlers() async throws {
+        let (landID, _) = segmentLandID("tickfail")
+        let transport = DrainFlowTransport()
+        let keeper = makeFlowSegmentKeeper(tick: true, landID: landID, recording: true, transport: transport)
+        await keeper.awaitInitialization()
+        let holds = SegmentHolds()
+        defer { holds.release() }
+        await holds.install(on: keeper)
+        let probes = EventLog()
+        await keeper.setInTurnProbeForTesting { label in
+            if label == "drain-waits-for-tick" { probes.append(label) }
+        }
+        let tickTask = Task { await keeper.stepTickOnce() } // keeper-entry: allow the tick is held at its record while the land fails
+        guard await holds.gate.waitUntilEntered("the tick's record") else { return }
+        await keeper.failLandForTesting(drainFlowFailure)
+        guard await probes.waitFor("drain-waits-for-tick") else {
+            Issue.record("the failure's teardown never waited for the tick"); return
+        }
+        #expect(await keeper.lifecycleFlagsForTesting().teardownOwedAfterTick)
+        #expect(transport.failedCount == 0, "the port heard before the teardown began")
+        holds.gate.release()
+        guard await valueWithinHangBound(tickTask) != nil else { Issue.record("the tick never ended"); return }
+        await keeper.waitUntilDrained()
+        #expect(await keeper.currentState().log.suffix(2) == ["destroyWhenEmpty", "finalize:7"])
+        #expect(transport.failedCount == 1)
+        #expect(transport.destroyedCount == 1)
+        #expect(await keeper.lifecycleFlagsForTesting().destructionFinished)
+    }
+
+    /// A failure start tells the port once (`landDidFail`, the notice link), before the
+    /// destroy handlers' resolvers run; the transport's notice comes after them.
+    @Test("F5a: a failure start calls landDidFail once, before the destroy handlers")
+    func failureStartNotifiesOnceBeforeTheHandlers() async throws {
+        let (landID, gate) = segmentLandID("fin")
+        defer { gate.release() }
+        let transport = DrainFlowTransport()
+        let keeper = makeFlowSegmentKeeper(tick: true, landID: landID, transport: transport)
+        await keeper.awaitInitialization()
+        await keeper.failLandForTesting(drainFlowFailure)
+        guard await gate.waitUntilEntered("OnFinalize's resolver") else { return }
+        #expect(transport.failedCount == 1, "landDidFail before the destroy handlers")
+        #expect(transport.destroyedCount == 0)
+        gate.release()
+        await keeper.waitUntilDrained()
+        #expect(transport.failedCount == 1)
+        #expect(transport.destroyedCount == 1)
+        #expect(await keeper.currentState().log.last == "finalize:7")
+    }
+
+    /// An ordinary drain the land fails during: the teardown already runs, so no `landDidFail`
+    /// call is made (as on the drive, `startFailureTeardownIfNeeded` returns on the request),
+    /// and the teardown's request result commits on the failed land: OnFinalize runs.
+    @Test("F5a: a land that fails during an ordinary drain's OnFinalize resolvers still runs OnFinalize, and the port hears no landDidFail")
+    func failureDuringAnOrdinaryDrainCommitsTheTeardown() async throws {
+        let (landID, gate) = segmentLandID("fin")
+        defer { gate.release() }
+        let transport = DrainFlowTransport()
+        let keeper = makeFlowSegmentKeeper(tick: true, landID: landID, transport: transport)
+        await keeper.awaitInitialization()
+        let stop = Task { await keeper.forceShutdown() }
+        guard await gate.waitUntilEntered("OnFinalize's resolver") else { return }
+        await keeper.failLandForTesting(drainFlowFailure)
+        gate.release()
+        guard await valueWithinHangBound(stop) != nil else { Issue.record("the stop never returned"); return }
+        #expect(await keeper.currentState().log.last == "finalize:7", "the teardown's result didn't commit on the failed land")
+        #expect(transport.failedCount == 0)
+        #expect(transport.destroyedCount == 1)
+        #expect(await keeper.lifecycleFlagsForTesting().destructionFinished)
+    }
+
+    /// A real failure during an ordinary drain (Codex on #1362): the transport posts one (the
+    /// adapter closing its gate) while OnFinalize's resolvers are held. The post goes the way
+    /// `failLandForTesting` goes: the step that takes it reaches `failLand`, whose `setFailed`
+    /// keeps the stop as the first cause, so the land records no failure and the engine never
+    /// enters fail-stop mid-drain. The teardown's results still commit with the box set:
+    /// OnFinalize, then AfterFinalize, one transport notice and one end, and no `landDidFail`.
+    @Test("F5a: a failure posted during an ordinary drain's OnFinalize resolvers keeps the stop as the cause, and the teardown still runs OnFinalize, AfterFinalize and one end")
+    func failurePostedDuringAnOrdinaryDrainCommitsTheTeardown() async throws {
+        let (landID, gate) = segmentLandID("fin")
+        defer { gate.release() }
+        let transport = DrainFlowTransport()
+        let keeper = makeFlowSegmentKeeper(tick: true, landID: landID, transport: transport)
+        await keeper.awaitInitialization()
+        let stop = Task { await keeper.forceShutdown() }
+        guard await gate.waitUntilEntered("OnFinalize's resolver") else { return }
+        keeper.notePendingFailure(drainFlowFailure)
+        gate.release()
+        guard await valueWithinHangBound(stop) != nil else { Issue.record("the stop never returned"); return }
+        #expect(keeper.failure == nil, "a failure posted after the stop replaced its cause: \(String(describing: keeper.failure))")
+        #expect(await keeper.currentState().log.last == "finalize:7", "OnFinalize's result didn't commit after the posted failure")
+        #expect(keeper.destroyHandlerOutputsDropped.count == 1, "AfterFinalize didn't run")
+        #expect(transport.failedCount == 0, "the stop is the first cause, so the port hears no landDidFail")
+        #expect(transport.destroyedCount == 1)
+        #expect(await keeper.lifecycleFlagsForTesting().destructionFinished)
+    }
+
+    /// T10 on the drain flow (F5-0 + F5a): a failure mail taken before OnInitialize applies
+    /// fails the land with its own cause at once, on a tick land and a tickless one (#999), and
+    /// the failure's teardown is the drain flow: the port hears `landDidFail` once, no destroy
+    /// handler runs on a state that was never set up, and the flow reaches its end.
+    /// Limits: "no destroy handler" is read only through the state's log (the segment land's
+    /// handlers write to it). On the tickless land the failure applies because its queued
+    /// `.landFailure` input takes a turn while the resolvers are held; F5-0's at-once branch is
+    /// the tick land's (`!behavior.isTickless`).
+    @Test("F5a: a failure mail before OnInitialize applies fails the land with its cause, and the drain flow tears it down", arguments: [false, true])
+    func failureMailBeforeOnInitializeAppliesOnTheDrainFlow(tick: Bool) async throws {
+        let (landID, gate) = segmentLandID("init")
+        defer { gate.release() }
+        let transport = DrainFlowTransport()
+        let keeper = makeFlowSegmentKeeper(tick: tick, landID: landID, transport: transport)
+        guard await gate.waitUntilEntered("OnInitialize's resolver") else { return }
+        await keeper.submitLandFailure(drainFlowFailure)
+        #expect(await keeper.waitForFailureForTesting(), "the failure didn't end the land during the resolvers")
+        // The submit stamps its own position, so the cause is matched by kind and detail.
+        #expect(keeper.failure?.kind == drainFlowFailure.kind && keeper.failure?.detail == drainFlowFailure.detail, "the land's cause: \(String(describing: keeper.failure))")
+        gate.release()
+        await keeper.awaitInitialization()
+        guard await withinHangBound({ await keeper.waitUntilDrained() }) else { Issue.record("the drain flow never ended"); return }
+        let flags = await keeper.lifecycleFlagsForTesting()
+        #expect(flags.destructionFinished)
+        #expect(flags.tickLoopConfigured == false)
+        let log = await keeper.currentState().log
+        #expect(log.isEmpty, "OnInitialize applied, or a destroy handler ran on a state never set up: \(log)")
+        #expect(transport.failedCount == 1, "landDidFail once for the failure start")
+        #expect(transport.destroyedCount == 1)
+    }
+
+    /// #698 with no port at the drain's start (Codex nit on #1362): the begin captures none, and
+    /// a transport attached while OnFinalize's resolver is held is the later port, told once.
+    @Test("F5a (#698): a transport attached during a drain that began with none hears onLandDestroyed once")
+    func transportAttachedDuringAPortlessDrainHears() async throws {
+        let (landID, gate) = segmentLandID("fin")
+        defer { gate.release() }
+        let late = DrainFlowTransport()
+        let keeper = makeFlowSegmentKeeper(tick: true, landID: landID)
+        await keeper.awaitInitialization()
+        let stop = Task { await keeper.forceShutdown() }
+        guard await gate.waitUntilEntered("OnFinalize's resolver") else { return }
+        await keeper.setTransport(late)
+        gate.release()
+        guard await valueWithinHangBound(stop) != nil else { Issue.record("the stop never returned"); return }
+        #expect(late.destroyedCount == 1, "the transport attached during the drain never heard of the end")
+        #expect(late.failedCount == 0)
+    }
+
+    /// #698: a `setTransport` while the failed land's teardown runs binds another transport.
+    /// The drive tells only the one bound at its notice, so the closed one never runs its
+    /// destroy cleanup; the flow tells the port its begin captured and the later one, once each.
+    @Test("F5a (#698): a transport bound during the teardown hears onLandDestroyed, and so does the one the teardown began with")
+    func transportReboundDuringTheTeardownBothHear() async throws {
+        let (landID, gate) = segmentLandID("fin")
+        defer { gate.release() }
+        let first = DrainFlowTransport()
+        let second = DrainFlowTransport()
+        let keeper = makeFlowSegmentKeeper(tick: true, landID: landID, transport: first)
+        await keeper.awaitInitialization()
+        await keeper.failLandForTesting(drainFlowFailure)
+        guard await gate.waitUntilEntered("OnFinalize's resolver") else { return }
+        await keeper.setTransport(second)
+        gate.release()
+        await keeper.waitUntilDrained()
+        #expect(first.failedCount == 1)
+        #expect(first.destroyedCount == 1, "the transport the teardown began with never heard of the end")
+        #expect(second.destroyedCount == 1)
+    }
+    /// #698 for a failure start (Codex on #1362): `failLand` closed the port bound at the
+    /// failure, and a `setTransport` in the owner's window before the teardown begins (the
+    /// `.landFailedTeardown` hold, `.drainStart`) binds another. The failed port still hears
+    /// `landDidFail` and `onLandDestroyed`, as on the drive; the later one hears the end.
+    @Test("F5a (#698): a transport bound before a failure's teardown begins doesn't take the failed port's notices")
+    func transportReboundBeforeTheFailureTeardownBegins() async throws {
+        let (landID, gate) = segmentLandID("rebind")
+        defer { gate.release() }
+        let first = DrainFlowTransport()
+        let second = DrainFlowTransport()
+        let keeper = makeFlowSegmentKeeper(tick: true, landID: landID, transport: first)
+        await keeper.awaitInitialization()
+        let teardown = TestGate()
+        defer { teardown.open() }
+        await keeper.installHolds { point in
+            guard point == .landFailedTeardown else { return }
+            await teardown.arrive()
+        }
+        await keeper.failLandForTesting(drainFlowFailure)
+        guard await teardown.waitForArrivals(1) else { Issue.record("the teardown never reached its hold"); return }
+        await keeper.setTransport(second)
+        teardown.open()
+        await keeper.waitUntilDrained()
+        #expect(first.failedCount == 1, "the failed port never heard landDidFail")
+        #expect(first.destroyedCount == 1, "the failed port never heard of the end")
+        #expect(second.failedCount == 0, "the later port heard the failure")
+        #expect(second.destroyedCount == 1)
+    }
+}

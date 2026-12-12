@@ -540,8 +540,16 @@ final class CoreDiffHooks: LiveLandTurnsTestHooks, @unchecked Sendable {
     let armedDrainStartGate = CoreDiffArmedGate()
     /// The owner's `.landFailedTeardown` hold (the keeper's `runFailureTeardown`).
     let armedFailureTeardownGate = CoreDiffArmedGate()
-    /// "drain finished" once per flushed `.detachTransport` (Review r1 on #969).
+    /// "drain finished" once per drain end on the host (`drainEnded`'s test hook, Review r1 on
+    /// #969), with the count of outputs flushed before it.
     let drainFinishes = EventLog()
+    private var drainEndedAtStore: [Int] = []
+    /// The number of outputs flushed before each drain end.
+    var drainEndedAt: [Int] { lock.withLock { drainEndedAtStore } }
+    func noteDrainEnded() {
+        lock.withLock { drainEndedAtStore.append(flushedStore.count) }
+        drainFinishes.append("drain finished")
+    }
     /// The last `.initializeResolvers` effect's request, kept as it starts.
     let initializeResolvingSeen = CoreDiffLatest<KeeperInitializeResolving>()
     /// Holds the `.initializeResolvers` perform before it starts the run through the box, so a
@@ -594,7 +602,6 @@ final class CoreDiffHooks: LiveLandTurnsTestHooks, @unchecked Sendable {
     func noteInput(_ name: String) { lock.withLock { inputsSeenStore.append(name) } }
     func noteFlush(_ outputs: [KeeperOutput]) {
         lock.withLock { flushedStore.append(contentsOf: outputs) }
-        for case .detachTransport in outputs { drainFinishes.append("drain finished") }
     }
     func noteInitializeResolving(_ resolving: KeeperInitializeResolving) { initializeResolvingSeen.set(resolving) }
     func noteInitializeRecord(hasSubmission: Bool) { recordHandOffs.append(hasSubmission ? "awaiting the hand-off" : "no submission") }
@@ -633,6 +640,8 @@ extension LiveLandTurns {
             },
             hooks: CoreDiffHooks(recordGate: recordGate)
         )
+        let diff = hooks as! CoreDiffHooks
+        twin.store.testHooks.drainEnded = { diff.noteDrainEnded() }
     }
 
     /// The owner keeper (the pair keeps its source alive), for the cases that name it.
@@ -2750,15 +2759,15 @@ extension KeeperCoreDifferentialTests {
     // The freeze's deadline saturation moved with its timer onto the barrier (#953 W7):
     // `BarrierTests.saturatingDeadlineArithmetic` (SwiftStateTurnsTests) pins it.
 
-    @Test("A stop on an idle land, tick and tickless: one detach, the drain finished, and the caller answered after it (K2-2 commit 1b)", arguments: [true, false])
+    @Test("A stop on an idle land, tick and tickless: one drain end, the drain finished, and the caller answered after it (K2-2 commit 1b)", arguments: [true, false])
     func stopOnIdleLand(tick: Bool) async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: tick, joinResolvers: false, leaveResolver: false), "stop-idle-\(tick)")
         guard case .success(.done)? = await resultWithinHangBound(Task { try await pair.harness.call(.shutdown) }) else {
             Issue.record("the core's stop wasn't answered .done"); return
         }
-        // One detach at `.drainFinished`, before the stop's reply (the owner's M10 calls).
-        let detaches = await pair.harness.flushed.filter { if case .detachTransport = $0 { true } else { false } }.count
-        #expect(detaches == 1, "detaches: \(detaches)")
+        // One drain end on the host, before the stop's reply (the owner's M10 calls).
+        let ends = await pair.harness.diff.drainEndedAt.count
+        #expect(ends == 1, "drain ends: \(ends)")
         let core = await pair.harness.differentialRead().model
         #expect(core.drainPhase == .finished)
         #expect(core.stopPhase == .ended, "the stop's flight returned")
@@ -4095,8 +4104,8 @@ extension KeeperCoreDifferentialTests {
         // No port on this tickless shape (a tickless land with a transport is refused until
         // commit 3), so `landDidFail` is read as the teardown's output before the drain's end.
         let teardownAt = flushed.firstIndex { if case .failureTeardown = $0 { true } else { false } }
-        let detachAt = flushed.firstIndex { if case .detachTransport = $0 { true } else { false } }
-        #expect(teardownAt != nil && detachAt != nil && teardownAt! < detachAt!, "\(flushed.map { "\($0)".prefix(30) })")
+        let endedAt = await pair.harness.diff.drainEndedAt.first
+        #expect(teardownAt != nil && endedAt != nil && teardownAt! < endedAt!, "\(flushed.map { "\($0)".prefix(30) })")
         let coreFailure = await pair.harness.differentialRead().failure
         #expect(coreFailure?.kind == .keeperReentry, "core \(String(describing: coreFailure))")
         #expect(await pair.harness.barrierWaitersForTesting() == 0)
@@ -5959,7 +5968,9 @@ struct KeeperFacadeDrainWaitTests {
         corePort.destroyedHold.arm(coreHold)
         let coreStop = Task { try await pair.harness.call(.shutdown) }
         guard await coreHold.waitUntilEntered("the core's onLandDestroyed") else { return }
-        #expect(await pair.harness.differentialRead().model.drainPhase == .notifyingTransport)
+        // The drive names this segment; the drain flow runs it as its notify link (F5a).
+        let heldPhase: DrainPhase = pair.harness.keeperBehavior.drainFlowIndex == nil ? .notifyingTransport : .flow
+        #expect(await pair.harness.differentialRead().model.drainPhase == heldPhase)
         let coreWait = Task { await pair.harness.waitUntilDrained(); coreTrace.append("drain waited") }
         guard await pair.harness.waitForInputs(named: "awaitDrained", count: 2) else { return }
         #expect(await pair.harness.barrierWaitersForTesting(on: .drainEnded) == 1, "the wait isn't parked while the drain runs")
