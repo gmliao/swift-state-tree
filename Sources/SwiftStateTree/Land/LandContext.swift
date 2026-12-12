@@ -156,6 +156,10 @@ public struct LandContext: Sendable {
     /// ```
     public let playerSlot: Int32?
 
+    /// Why OnLeave's resolvers failed (#1326), in an OnLeave that runs after the failure (a land
+    /// without `OnLeaveFailed`); its resolver outputs are then empty. `nil` everywhere else.
+    public let resolverFailure: ResolverFailure?
+
     /// Submits server inputs to this land (#387). A turn that requests work outside the land's
     /// turns hands this to the work, with a ticket it took; the work's result comes back through
     /// it as a turn input (`HandleServerInput`). It holds the keeper weakly: after the land is
@@ -235,8 +239,10 @@ public struct LandContext: Sendable {
         requestSyncNowHandler: @escaping @Sendable () -> Void,
         requestSyncBroadcastOnlyHandler: @escaping @Sendable () -> Void,
         resolverOutputs: [String: HeldResolverOutput] = [:],
+        resolverFailure: ResolverFailure? = nil,
         serverInputs: ServerInputSubmitter = .unavailable
     ) {
+        self.resolverFailure = resolverFailure
         self.landID = landID
         self.playerID = playerID
         self.clientID = clientID

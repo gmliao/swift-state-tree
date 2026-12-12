@@ -391,7 +391,7 @@ struct ResolverDeadlineTests {
         }
     }
 
-    @Test("An OnLeave resolver stuck past the deadline: OnLeave is dropped and counted, and a rejoin's OnJoin has no stale OnLeave after it")
+    @Test("An OnLeave resolver stuck past the deadline: the leave applies with the failure (#1326), counted as a resolver failure, and a rejoin's OnJoin has no late OnLeave after it")
     func stuckOnLeaveResolver() async throws {
         let keeper = makeKeeper()
         let metrics = ResolverDeadlineMetrics()
@@ -404,16 +404,13 @@ struct ResolverDeadlineTests {
         }
         #expect(await keeper.currentState().log == ["join:leaver-\(key)"])
 
-        await withDeadline(short, metrics: metrics) {
-            do {
-                try await keeper.leave(playerID: player, clientID: client, sessionID: SessionID("s-leaver-\(key)"))
-                Issue.record("Expected a resolver timeout")
-            } catch {
-                #expect(isTimeout(error, naming: "DeadlineLeaveResolver"), "\(error)")
-            }
+        // #1326: the leave applies with the timeout and answers as an applied leave does.
+        try await withDeadline(short, metrics: metrics) {
+            try await keeper.leave(playerID: player, clientID: client, sessionID: SessionID("s-leaver-\(key)"))
         }
         #expect(await keeper.playerCount() == 0)
-        #expect(metrics.snapshot == .init(timeouts: 1, abandoned: 1, onLeaveDropped: 1, abandonedOnLeave: 1))
+        #expect(await keeper.currentState().log == ["join:leaver-\(key)", "leave:leaver-\(key)"], "OnLeave ran with the failure")
+        #expect(metrics.snapshot == .init(timeouts: 1, abandoned: 1, onLeaveDropped: 0, abandonedOnLeave: 1, onLeaveResolverFailures: 1))
         try await expectAbandoned(keeper, .onLeave, 1)
 
         // The rejoin, while the old OnLeave resolver still runs.
@@ -423,7 +420,7 @@ struct ResolverDeadlineTests {
         gate.release()
         try await expectAbandoned(keeper, .onLeave, 0)
         #expect(metrics.snapshot.abandoned == 0)
-        #expect(await keeper.currentState().log == ["join:leaver-\(key)", "join:leaver-\(key)"], "no OnLeave, late or otherwise")
+        #expect(await keeper.currentState().log == ["join:leaver-\(key)", "leave:leaver-\(key)", "join:leaver-\(key)"], "no late OnLeave after the rejoin")
         #expect(await keeper.playerCount() == 1)
     }
 
@@ -509,7 +506,8 @@ struct ResolverDeadlineTests {
         _ = try? await withDeadline(generous, metrics: metrics) {
             try await keeper.leave(playerID: player, clientID: client, sessionID: session)
         }
-        #expect(metrics.snapshot.onLeaveDropped == 1, "the failure branch ran")
+        #expect(metrics.snapshot.onLeaveResolverFailures == 1, "the failure branch ran")
+        #expect(metrics.snapshot.onLeaveDropped == 0, "no drain, so nothing was dropped")
         #expect(await keeper.destroyTimerForTesting() != nil, "a failed OnLeave with no drain armed no timer")
         await keeper.forceShutdown()
     }

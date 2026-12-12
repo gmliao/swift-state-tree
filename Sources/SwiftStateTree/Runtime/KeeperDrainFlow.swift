@@ -1,41 +1,16 @@
 // The keeper's drain as a flow (#1335 F5a; plan `Notes/plans/2026-12-12-f5-drain-onto-the-flow.md`
-// §3.2): the host's teardown, the live default since F5b; `KeeperDrainPath.drive` keeps the old
-// `drainDrive` for the twin rows until F5c deletes it.
+// §3.2): the host's teardown, a live keeper's only drain since F5c (the reevaluation keeper's
+// actor drain stays, #612).
 //
 // The host begins it (`flowBeginTeardown`) once no tick is in flight: in `.drainStart`'s step, or
 // at the tick record's step when a tick was in flight (`teardownOwedAfterTick`). Its links carry
-// the drive's segments: the begin's drops and the initialization gate, the failure notice, one
+// the drain's segments: the begin's drops and the initialization gate, the failure notice, one
 // request per destroy handler, AfterFinalize, the transport's notice and `drainFinished`. The
-// host's half of the end (the released stand-in, the stop callers, the core's end) runs where
-// the drive's `.drainFinished` runs it (`drainEnded`), once the instance is gone
-// (`drainFlowEndIfDone`).
+// host's half of the end (the released stand-in, the stop callers, the core's end) runs in
+// `drainEnded`, once the instance is gone (`drainFlowEndIfDone`).
 
 import Foundation
 import SwiftStateTurns
-
-/// Which path a keeper's drain takes: the drain flow (the default since F5b), or the old
-/// `drainDrive` until F5c deletes it. A test and debug switch, read once at the keeper's init
-/// (`forNewKeepers`).
-package enum KeeperDrainPath: String, Sendable {
-    case drive
-    case flow
-
-    /// What a keeper created in this task uses. Its default is the `KEEPER_DRAIN_PATH`
-    /// environment variable (`drive` or `flow`), so a whole suite runs under either value.
-    @TaskLocal package static var forNewKeepers: KeeperDrainPath = fromEnvironment
-
-    package static var fromEnvironment: KeeperDrainPath {
-        let name = EnvHelpers.getEnvString(key: KeeperDrainPathEnvKeys.path, defaultValue: KeeperDrainPath.flow.rawValue)
-        guard let path = KeeperDrainPath(rawValue: name) else {
-            fatalError("\(KeeperDrainPathEnvKeys.path)=\(name): expected drive or flow")
-        }
-        return path
-    }
-}
-
-package enum KeeperDrainPathEnvKeys {
-    package static let path = "KEEPER_DRAIN_PATH"
-}
 
 extension KeeperBehavior {
     /// Declares the drain flow (F5a), the host's one teardown. Called with the behavior's store
@@ -175,7 +150,7 @@ extension KeeperModel {
         failed ? FlowTripwire.committing(body) : body()
     }
 
-    /// The begin (the drive's `drainAfterTicks`, after the host dropped the flow items): the
+    /// The begin (the reevaluation drain's `drainAfterTicks`, after the host dropped the flow items): the
     /// pending inputs are dropped, the port and the drain's one detached generator are kept for
     /// the later links, and the initialization's gate decides whether the destroy handlers run.
     mutating func drainFlowBegin(_ behavior: KeeperBehavior, _ frame: inout KeeperFlowFrame, _ start: KeeperDrainFlowStart) -> KeeperDrainProgress {
@@ -186,7 +161,7 @@ extension KeeperModel {
         if start.failure == nil {
             frame.side.teardownPort = frame.side.attachedTransport ?? frame.side.sharedBoundRequester.port
         }
-        // OnDestroyWhenEmpty, OnFinalize and AfterFinalize continue one sequence (the drive's).
+        // OnDestroyWhenEmpty, OnFinalize and AfterFinalize continue one sequence.
         frame.side.teardownRandom = detachedRandom(behavior)
         let stateIsSetUp = initializationApplied || behavior.ops.initialize == nil
         return KeeperDrainProgress(failure: start.failure, runsHandlers: initializationFailure == nil && stateIsSetUp && behavior.config.mode == .live)
@@ -219,8 +194,8 @@ extension KeeperModel {
         return FlowAsk(KeeperDrainHandlerAsk(progress: progress, runs: true), payload: step)
     }
 
-    /// A destroy handler's resolvers, in the worker, with no deadline (the drive's
-    /// `.destroyResolvers`). Never throws: a failure is the handler's skip, and the teardown goes on.
+    /// A destroy handler's resolvers, in the worker, with no deadline. Never throws: a failure is
+    /// the handler's skip, and the teardown goes on.
     static func drainFlowRunHandlerResolvers(_ ask: KeeperDrainHandlerAsk, _ step: KeeperDestroyHandlerStep?) async -> KeeperDrainHandlerResolved {
         guard ask.runs, let step else { return KeeperDrainHandlerResolved(progress: ask.progress, outputs: nil, failure: nil) }
         guard !step.resolvers.isEmpty else { return KeeperDrainHandlerResolved(progress: ask.progress, outputs: [:], failure: nil) }
@@ -233,7 +208,7 @@ extension KeeperModel {
         }
     }
 
-    /// A destroy handler's apply (the drive's `destroyHandlerResolved`): a resolver failure is
+    /// A destroy handler's apply (the reevaluation drain's `destroyHandlerResolved`): a resolver failure is
     /// logged and skips the handler.
     mutating func drainFlowApplyHandler(
         _ behavior: KeeperBehavior, _ frame: inout KeeperFlowFrame, _ kind: KeeperDestroyHandlerKind, _ resolved: KeeperDrainHandlerResolved
@@ -242,7 +217,7 @@ extension KeeperModel {
             behavior.logger.error("❌ \(kind.name) resolvers failed: the handler is skipped", metadata: ["error": .string(failure)])
             return resolved.progress
         }
-        // The destroy handler runs on a failed land too, as on the drive (LandFailureTests): the
+        // The destroy handler runs on a failed land too (LandFailureTests): the
         // one user code a teardown link enters, outside the commit flag.
         guard let outputs = resolved.outputs, let random = frame.side.teardownRandom else { return resolved.progress }
         let ctx = makeContext(behavior, frame.side, playerID: behavior.config.systemPlayerID,
@@ -252,8 +227,7 @@ extension KeeperModel {
         return resolved.progress
     }
 
-    /// AfterFinalize's step, with its scope opened here (the drive opens it in `drainDrive`) and
-    /// closed by the run. None when the land doesn't declare it or the gate skips the handlers.
+    /// AfterFinalize's step, with its scope opened here and closed by the run. None when the land doesn't declare it or the gate skips the handlers.
     func drainFlowAfterFinalizePayload(
         _ behavior: KeeperBehavior, _ frame: borrowing KeeperFlowFrame, _ progress: KeeperDrainProgress
     ) -> KeeperDrainAfterFinalizePayload? {

@@ -748,21 +748,21 @@ extension LandKeeper {
 
                     let resolverOutputs = replayedResolverOutputs(recordedLifecycleEvent.resolverOutputs)
 
-                    let pendingItem = KeeperPendingItem.lifecycle(
-                        PendingLifecycleItem(
-                            sequence: recordedLifecycleEvent.sequence,
-                            kind: kind,
-                            playerID: recordedLifecycleEvent.playerID.map(PlayerID.init),
-                            clientID: recordedLifecycleEvent.clientID.map(ClientID.init),
-                            sessionID: recordedLifecycleEvent.sessionID.map { SessionID($0) },
-                            deviceID: recordedLifecycleEvent.deviceID,
-                            isGuest: recordedLifecycleEvent.isGuest,
-                            metadata: recordedLifecycleEvent.metadata,
-                            heldResolverOutputs: resolverOutputs,
-                            resolvedAtTick: recordedLifecycleEvent.resolvedAtTick
-                        )
+                    var lifecycle = PendingLifecycleItem(
+                        sequence: recordedLifecycleEvent.sequence,
+                        kind: kind,
+                        playerID: recordedLifecycleEvent.playerID.map(PlayerID.init),
+                        clientID: recordedLifecycleEvent.clientID.map(ClientID.init),
+                        sessionID: recordedLifecycleEvent.sessionID.map { SessionID($0) },
+                        deviceID: recordedLifecycleEvent.deviceID,
+                        isGuest: recordedLifecycleEvent.isGuest,
+                        metadata: recordedLifecycleEvent.metadata,
+                        heldResolverOutputs: resolverOutputs,
+                        resolvedAtTick: recordedLifecycleEvent.resolvedAtTick
                     )
-                    model.pendingItems.append(pendingItem)
+                    // The recorded failure (#1326): replay runs the handler live ran, never the resolvers.
+                    lifecycle.resolverFailure = recordedLifecycleEvent.resolverFailure
+                    model.pendingItems.append(.lifecycle(lifecycle))
                 }
             } catch {
                 behavior.logger.error("Error loading actions from ReevaluationSource", metadata: [
@@ -994,13 +994,13 @@ extension LandKeeper {
         syncTask?.cancel()
         syncTask = nil
 
-        var request = withTurn { m, side, outputs in m.drainBegin(behavior, &side, &outputs, dropFlowInputs: KeeperModel.noFlowDrop) }
+        var request = withTurn { m, side, outputs in m.drainBegin(behavior, &side, &outputs) }
         while true {
             switch request {
             case .waitForTick:
                 // No tick starts from now on (`isDraining`); one already running finishes whole.
                 await waitForTickInFlight()
-                request = withTurn { m, side, outputs in m.drainAfterTicks(behavior, &side, &outputs, dropFlowInputs: KeeperModel.noFlowDrop) }
+                request = withTurn { m, side, outputs in m.drainAfterTicks(behavior, &side, &outputs) }
             case let .runDestroyResolvers(step):
                 let result: Result<LandContext, any Error>
                 do {

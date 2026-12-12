@@ -382,7 +382,7 @@ extension KeeperCensus {
         "turnSide.playerServices": "in-step side writes (K2-2 plan §9): the join's insert, the leave's remove and the two removeAll sites move with the slot in commit 4; the teardown's and the no-turn shutdown's go in commit 1",
         "turnSide.attachedTransport": "the binding token on the inputs that need the port",
         "turnSide.attachedSyncsInTurn": "the binding token: the stored witness answer, set by .setTransport's step (K2-2 commit 3a)",
-        "turnSide.releasedStandIn": "the binding token: the released stand-in .drainFinished's step makes and a later .setTransport attaches",
+        "turnSide.releasedStandIn": "the binding token: the released stand-in the drain's end (drainEnded) makes and a later .setTransport attaches",
         "turnSide.teardownPort": "the binding token: the port the drain flow's begin captured, which its notify link tells (F5a, #698)",
         "turnSide.teardownRandom": "the step scope's generator: the drain flow's one detached copy, which its destroy handlers and AfterFinalize continue (F5a)",
         "turnSide.sharedBoundRequester": "the binding token",
@@ -586,8 +586,9 @@ struct KeeperCensusTests {
         // timer, now the barrier's (W7); the four test waits (`.awaitRequestedSyncWork`,
         // `.awaitInFlightWork`, `.awaitWaitCount`, `.awaitInputDrainIdle`) became `.awaitTest` (W4).
         // #954 step 5b: `.flowStep` came, 44 → 45. #954 F: the test-only `.flowForTesting`, 45 → 46.
-        // #954 F2: the drive's `.joinStepped` left with the drive, 46 → 45.
-        #expect(routed.count == 45 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
+        // #954 F2: the drive's `.joinStepped` left with the drive, 46 → 45. #1335 F5c: the drain
+        // drive's `.destroyHandlerResolved`, `.afterFinalizeReturned` and `.drainFinished`, 45 → 42.
+        #expect(routed.count == 42 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
         #expect(KeeperInputRoutes.deferred.values.allSatisfy { !$0.isEmpty })
         let queries = KeeperQueryRoutes.routed, deferredQueries = Set(KeeperQueryRoutes.deferred.keys)
         #expect(queries.isDisjoint(with: deferredQueries))

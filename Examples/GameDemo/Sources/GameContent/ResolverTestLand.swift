@@ -37,8 +37,9 @@ public enum ResolverTestEnvKeys {
     /// land's join count). The client gets `JOIN_DENIED` with the check's error,
     /// `Resolver 'JoinCheckResolver' failed: SimulatedMembershipFailure(kind: join, index: n)`. Default 0.
     public static let joinFailureRate = "RESOLVER_TEST_JOIN_FAILURE_RATE"
-    /// Share of leaves whose OnLeave resolver fails, `0...1`: the leave's handler doesn't run
-    /// (the framework's `onLeaveDropped`); the player is removed anyway. Default 0.
+    /// Share of leaves whose OnLeave resolver fails, `0...1`: the player is removed anyway, and
+    /// the land's `OnLeaveFailed` runs instead of OnLeave (the framework's
+    /// `onLeaveResolverFailures`, #1326). Default 0.
     public static let leaveFailureRate = "RESOLVER_TEST_LEAVE_FAILURE_RATE"
 }
 
@@ -214,12 +215,16 @@ public struct ResolverTestState: StateNodeProtocol, StateFromSnapshotDecodable {
     public var lastResult: String = ""
 
     /// Joins and leaves whose resolver succeeded and whose handler ran. A failed join never
-    /// joined; a failed leave's player is removed without its handler.
+    /// joined; a failed leave's player is removed, and `leaveFailures` counts its handler.
     @Sync(.broadcast)
     public var joins: Int = 0
 
     @Sync(.broadcast)
     public var leaves: Int = 0
+
+    /// Leaves whose OnLeave resolver failed: `OnLeaveFailed` ran instead of OnLeave (#1326).
+    @Sync(.broadcast)
+    public var leaveFailures: Int = 0
 
     /// Ticks between the last applied action's resolver start and its handler: about the
     /// service delay over the tick interval when the keeper keeps ticking while it waits.
@@ -324,7 +329,7 @@ public struct JoinCheckResolver: ContextResolver {
     }
 }
 
-/// OnLeave's check: fails at `RESOLVER_TEST_LEAVE_FAILURE_RATE`, so the leave is dropped.
+/// OnLeave's check: fails at `RESOLVER_TEST_LEAVE_FAILURE_RATE`, so `OnLeaveFailed` runs (#1326).
 public struct LeaveCheckResolver: ContextResolver {
     public typealias Output = MembershipCheck
 
@@ -401,6 +406,10 @@ public enum ResolverTest {
 
                 OnLeave(resolvers: LeaveCheckResolver.self) { state, _, _ in
                     state.leaves += 1
+                }
+
+                OnLeaveFailed { state, _, _ in
+                    state.leaveFailures += 1
                 }
 
                 // validate checks the resolver output and hands it to apply as the plan (#586).

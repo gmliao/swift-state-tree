@@ -1075,9 +1075,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             coreBehavior.sideStore = store
             coreBehavior.flowReads = KeeperFlowReads(drainFlag: drainFlag, notedFailure: landNotedFailure)
             coreBehavior.declareJoinFlow()
-            // The drain flow, the default since F5b; `KEEPER_DRAIN_PATH=drive` keeps the drive
-            // until F5c.
-            if KeeperDrainPath.forNewKeepers == .flow { coreBehavior.declareDrainFlow() }
+            // The drain flow, the live keeper's only drain since F5c.
+            coreBehavior.declareDrainFlow()
             // A join's input turn takes a record number only when it will be OnJoin's (#954
             // 5b-2b, case 12): a land without OnJoin records nothing for a join.
             self.model.membership.setJoinInputTurnTakesSequence(coreBehavior.ops.onJoin != nil && coreBehavior.config.mode != .reevaluation)
@@ -1783,7 +1782,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         twin.flowReads = KeeperFlowReads(drainFlag: side.sharedDrainFlag, notedFailure: side.sharedNotedFailure)
         // The twin's joins run the join flow too, as every core's do (#954 5c, F2).
         twin.declareJoinFlow()
-        if KeeperDrainPath.forNewKeepers == .flow { twin.declareDrainFlow() }
+        twin.declareDrainFlow()
         return (twinModel, twin, store, self)
     }
 
@@ -3127,6 +3126,9 @@ public struct PendingLifecycleItem: Sendable {
     /// The resolver outputs: produced live, or read from a record in replay.
     package let heldResolverOutputs: [String: HeldResolverOutput]
     public let resolvedAtTick: Int64
+    /// Why the item's resolvers failed (#1326): a leave whose OnLeave resolvers failed, applied
+    /// with OnLeaveFailed (or OnLeave with `ctx.resolverFailure`). `nil` otherwise.
+    package var resolverFailure: ResolverFailure? = nil
 
     public init(
         sequence: Int64,
@@ -4124,6 +4126,7 @@ extension KeeperModel {
         metadata: [String: String] = [:],
         tickId: Int64? = nil,
         resolverOutputs: [String: HeldResolverOutput] = [:],
+        resolverFailure: ResolverFailure? = nil,
         readsEntry: Bool = true
     ) -> LandContext {
         let ops = behavior.ops
@@ -4167,6 +4170,7 @@ extension KeeperModel {
                 lease.requestSync(broadcastOnly: true, tickId: eventRecordingTickId)
             },
             resolverOutputs: resolverOutputs,
+            resolverFailure: resolverFailure,
             serverInputs: side.serverInputs
         )
     }
@@ -5196,24 +5200,26 @@ extension KeeperModel {
         return .runOnLeaveResolvers(capture, resolverContext, ctx)
     }
 
-    /// The OnLeave resolvers failed. The player is already removed: its OnLeave is dropped (its
-    /// sequence is a gap replay steps over), and the player's game state stays behind.
+    /// L2 after OnLeave's resolvers failed (#1326): the leave still applies, through the same
+    /// append as a success, with no outputs and the failure. Its handler is OnLeaveFailed, or
+    /// OnLeave with `ctx.resolverFailure`. A drain that started during the resolvers drops it as
+    /// it drops a success.
     mutating func leaveResolversFailed(
         _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
         _ capture: KeeperLeaveCapture,
         error: any Error
-    ) {
-        endLeaveInFlight(&side, of: capture.playerID, generation: capture.entryGeneration)
-        ResolverDeadline.metrics.noteOnLeaveDropped()
-        behavior.logger.warning("OnLeave dropped: its resolvers failed", metadata: [
+    ) -> KeeperLeaveRequest {
+        behavior.logger.warning("OnLeave resolvers failed: the leave applies with the failure", metadata: [
             "playerID": .string(capture.playerID.rawValue),
             "error": .string("\(error)"),
         ])
-        // A drain that started during the resolvers destroys the land: `scheduleDestroyIfNeeded`
-        // arms no timer then (Review r4 on #1037; P-B1).
-        scheduleDestroyIfNeeded(behavior, &side, &outputs)
+        let request = leaveAppend(behavior, &side, &outputs, capture, resolverOutputs: [:],
+                                  resolverFailure: ResolverFailure(error), resolvedAtTick: lastCommittedTickId)
+        if case .droppedByDrain = request { return request }
+        ResolverDeadline.metrics.noteOnLeaveResolverFailed()
+        return request
     }
 
     /// L2: the OnLeave input's append. A tickless land waits for its input turn (L3 follows it);
@@ -5224,6 +5230,7 @@ extension KeeperModel {
         _ outputs: inout TurnOutputs,
         _ capture: KeeperLeaveCapture,
         resolverOutputs: [String: HeldResolverOutput],
+        resolverFailure: ResolverFailure? = nil,
         resolvedAtTick: Int64
     ) -> KeeperLeaveRequest {
         // The window stays open across the append (#1097 step 6, §4.7.1): it ends when the
@@ -5235,27 +5242,27 @@ extension KeeperModel {
         guard !side.isDraining else {
             // Dropped here: the window ends in this segment.
             endLeaveInFlight(&side, of: capture.playerID, generation: capture.entryGeneration)
+            ResolverDeadline.metrics.noteOnLeaveDropped()
             behavior.logger.warning("OnLeave dropped: the land started closing during its resolvers", metadata: [
                 "playerID": .string(capture.playerID.rawValue),
             ])
             return .droppedByDrain
         }
 
-        let pendingItem = KeeperPendingItem.lifecycle(
-            PendingLifecycleItem(
-                sequence: capture.sequence,
-                kind: .leave,
-                playerID: capture.playerID,
-                clientID: capture.clientID,
-                sessionID: capture.sessionID,
-                deviceID: capture.deviceID,
-                isGuest: capture.isGuest,
-                metadata: capture.metadata,
-                heldResolverOutputs: resolverOutputs,
-                resolvedAtTick: resolvedAtTick
-            )
+        var lifecycle = PendingLifecycleItem(
+            sequence: capture.sequence,
+            kind: .leave,
+            playerID: capture.playerID,
+            clientID: capture.clientID,
+            sessionID: capture.sessionID,
+            deviceID: capture.deviceID,
+            isGuest: capture.isGuest,
+            metadata: capture.metadata,
+            heldResolverOutputs: resolverOutputs,
+            resolvedAtTick: resolvedAtTick
         )
-        pendingItems.append(pendingItem)
+        lifecycle.resolverFailure = resolverFailure
+        pendingItems.append(.lifecycle(lifecycle))
 
         // A tickless land applies it now, in an input turn the caller waits for.
         if behavior.ops.tick == nil {
@@ -6046,7 +6053,7 @@ extension KeeperModel {
         // Recorded before the handler runs (see the action case). Its outputs are projected only
         // when something reads records, as the action case's are.
         let resolverOutputsDict = behavior.recordsInputs ? lifecycleItem.heldResolverOutputs.recordedEntries : [:]
-        let recordedLifecycleEvent = ReevaluationRecordedLifecycleEvent(
+        var recordedLifecycleEvent = ReevaluationRecordedLifecycleEvent(
             kind: lifecycleItem.kind.rawValue,
             sequence: lifecycleItem.sequence,
             tickId: executingTickId,
@@ -6059,6 +6066,7 @@ extension KeeperModel {
             resolverOutputs: resolverOutputsDict,
             resolvedAtTick: lifecycleItem.resolvedAtTick
         )
+        recordedLifecycleEvent.resolverFailure = lifecycleItem.resolverFailure
         applied.recordedLifecycleEvents.append(recordedLifecycleEvent)
         applied.appliedOrder.append(recordedLifecycleEvent.sequence)
 
@@ -6114,11 +6122,14 @@ extension KeeperModel {
                 runLifecycle(entry, &m.state, ctx)
             }
         case .leave:
+            // After a resolver failure (#1326): OnLeaveFailed if the land declares it, else
+            // OnLeave with the failure in its context.
+            let failure = lifecycleItem.resolverFailure
             guard
                 let playerID = lifecycleItem.playerID,
                 let clientID = lifecycleItem.clientID,
                 let sessionID = lifecycleItem.sessionID,
-                let entry = behavior.ops.onLeave
+                let entry = failure == nil ? behavior.ops.onLeave : (behavior.ops.onLeaveFailed ?? behavior.ops.onLeave)
             else { break }
             let ctx = makeContext(behavior, side,
                 playerID: playerID,
@@ -6128,7 +6139,8 @@ extension KeeperModel {
                 isGuest: lifecycleItem.isGuest,
                 metadata: lifecycleItem.metadata,
                 tickId: executingTickId,
-                resolverOutputs: lifecycleItem.heldResolverOutputs
+                resolverOutputs: lifecycleItem.heldResolverOutputs,
+                resolverFailure: failure
             )
             // The player is gone: the broadcast-only sync follows the pass, deferred until after
             // the pending items' removal.
@@ -6745,8 +6757,7 @@ extension KeeperModel {
     mutating func drainBegin(
         _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,
-        _ outputs: inout TurnOutputs,
-        dropFlowInputs: (inout KeeperModel) -> Void
+        _ outputs: inout TurnOutputs
     ) -> KeeperDrainRequest {
         side.cancelDestroy()
         if ticksInFlight > 0 {
@@ -6755,7 +6766,7 @@ extension KeeperModel {
             side.probe?("drain-waits-for-tick")
             return .waitForTick
         }
-        return drainAfterTicks(behavior, &side, &outputs, dropFlowInputs: dropFlowInputs)
+        return drainAfterTicks(behavior, &side, &outputs)
     }
 
     /// D2: no tick runs. Intake has been closed since `isDraining` was set, so the pending
@@ -6768,13 +6779,11 @@ extension KeeperModel {
     mutating func drainAfterTicks(
         _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,
-        _ outputs: inout TurnOutputs,
-        dropFlowInputs: (inout KeeperModel) -> Void
+        _ outputs: inout TurnOutputs
     ) -> KeeperDrainRequest {
-        // The flow items first, each in the engine's own drop step (MF-4), so their callers
-        // have `landClosed` before any destroy handler, as the other inputs' callers do (#954
-        // 5b-2a, Review r1 MF1). The queue is then empty for `assertDrainIsClosed`.
-        dropFlowInputs(&self)
+        // The reevaluation drain only (a live keeper's drain is the drain flow, F5c): it runs no
+        // flows (D37), so no flow item is pending.
+        KeeperModel.noFlowDrop(&self)
         dropPendingInputs(behavior, &side, reason: "drain")
         destroyHandlersStarted = true
         // OnInitialize must have applied (#946): a drain that beat it (a land failure during its

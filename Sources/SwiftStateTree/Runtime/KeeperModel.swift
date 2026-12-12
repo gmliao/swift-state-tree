@@ -204,11 +204,11 @@ struct KeeperModel: FlowHost {
     /// Set when the drain starts the destroy handlers; `applyPendingItem` applies nothing after.
     var destroyHandlersStarted: Bool = false
     /// The drain flow's begin is owed to the tick in flight (F5a): its record's step begins the
-    /// teardown once no tick is in flight. The drive's `drainPhase == .waitingForTick`, named.
+    /// teardown once no tick is in flight.
     var teardownOwedAfterTick: Bool = false
     /// The drain was started by the land's failure (`startFailureTeardownIfNeeded`, F5a): the
     /// drain flow's start carries the failure, and its notice link tells the port. An ordinary
-    /// drain the land failed during makes no `landDidFail` call, as on the drive.
+    /// drain the land failed during makes no `landDidFail` call.
     var teardownStartsOnFailure: Bool = false
     /// Set by the shutdown turn (#382). In re-evaluation, the tick that replays it runs no
     /// tick handler, so its state hash is the last tick's, as live recorded it.
@@ -330,9 +330,7 @@ struct KeeperBehavior: Sendable {
     var joinFlowIndex: Int?
     /// The join's answers when the land's end ended its flow at a link (#1278 F-b).
     var joinLandEndAnswers: KeeperJoinLandEndAnswers?
-    /// The drain flow's index in `flowDefinitions` (F5a), on a keeper created under
-    /// `KeeperDrainPath.flow` (the default since F5b); nil: the drain takes the drive
-    /// (`drainDrive`, until F5c).
+    /// The drain flow's index in `flowDefinitions` (F5a), on a live keeper.
     var drainFlowIndex: Int?
 }
 
@@ -601,19 +599,13 @@ struct KeeperSequenceCounter: Sendable, Equatable {
 extension KeeperModel: Sendable {}
 
 @PlainData
-/// The destroy drain's phase on the core (K2-2 commit 1b, the one-phase rule of plan §12). Each
-/// drain result step switches over every case: the one its request left runs.
+/// The destroy drain's phase on the core (K2-2 commit 1b; since F5c the drain flow's phases).
 enum DrainPhase: Equatable, Sendable {
     case notStarted
-    /// `.waitForTick`: the tick in flight's `.tickRecordTaken` resumes the drain.
+    /// A tick was in flight at `.drainStart`: its `.tickRecordTaken` begins the teardown.
     case waitingForTick
-    /// A destroy handler's resolvers run (its `KeeperDestroyHandlerKind.rawValue`).
-    case destroyResolving(kind: Int)
-    case afterFinalize
     /// The drain flow runs (F5a): the teardown instance, from its begin to its end.
     case flow
-    /// `onLandDestroyed` runs.
-    case notifyingTransport
     case finished
 }
 
@@ -628,7 +620,7 @@ enum StopPhase: Equatable, Sendable {
     case awaitingShutdownTurn
     /// A tick land's shutdown turn record is with the recorder.
     case recording
-    /// The drain runs (or one already running is joined); `.drainFinished` answers the callers.
+    /// The drain runs (or one already running is joined); its end (`drainEnded`) answers the callers.
     case draining
     /// The stop's flight returned (its drain finished, or it found players and ran none): a
     /// later stop is answered at once, as the keeper's finished `SingleFlight` returns.

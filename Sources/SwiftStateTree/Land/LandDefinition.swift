@@ -144,6 +144,9 @@ public struct LifetimeHandlers<State: StateNodeProtocol>: Sendable {
 
     /// OnLeave's stages, as the keeper runs them (#1097): `onLeave` reads and writes them.
     package var onLeaveEntry: (any StagedEntry)?
+
+    /// OnLeaveFailed's body (#1326): what runs instead of OnLeave when its resolvers fail.
+    package var onLeaveFailedEntry: (any StagedEntry)?
     
     /// Resolver executors for the onLeave handler (empty if no resolvers declared).
     public var onLeaveResolverExecutors: [any AnyResolverExecutor]

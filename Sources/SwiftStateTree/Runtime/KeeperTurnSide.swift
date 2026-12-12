@@ -183,14 +183,14 @@ package struct KeeperTurnSide {
     /// `keeper` is a `let`). False with no port or the released stand-in. Unused on the keeper's
     /// side, which asks the port at each use.
     var attachedSyncsInTurn = false
-    /// A core's released stand-in, made by `.drainFinished`'s step (the keeper's
+    /// A core's released stand-in, made by the drain's end (`drainEnded`, the keeper's
     /// `releasedTransport`): a later `.setTransport` attaches it.
     var releasedStandIn: ReleasedLandTransport?
     /// The drain flow's port (F5a, #698), captured by its begin, or by the land's failure for a
     /// failure start: its notice and `notify` links tell it.
     var teardownPort: (any LandKeeperTransport)?
     /// The drain flow's one detached generator (F5a), made by its begin: the destroy handlers
-    /// and AfterFinalize continue one sequence, as on the drive.
+    /// and AfterFinalize continue one sequence.
     var teardownRandom: DeterministicRngService?
 
     /// The keeper, for a body's staged starts only (D14): a staged action that starts a task

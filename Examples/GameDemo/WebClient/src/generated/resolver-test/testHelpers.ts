@@ -25,6 +25,7 @@ export function createMockState(overrides?: Partial<ResolverTestState>): Resolve
     lastResult: '',
     lastTag: '',
     lastTickAdvance: 0,
+    leaveFailures: 0,
     leaves: 0,
     tickCount: 0,
     ...overrides

@@ -118,6 +118,8 @@ package final class LandOps: Sendable {
     package let onDestroyWhenEmpty: (any StagedEntry)?
     package let onJoin: (any StagedEntry)?
     package let onLeave: (any StagedEntry)?
+    /// OnLeaveFailed (#1326): runs instead of OnLeave when its resolvers failed.
+    package let onLeaveFailed: (any StagedEntry)?
     package let canJoin: (any CanJoinEntry)?
     package let registration: Registration
     /// The land's configuration and the lifetime's data that isn't a handler (#1097 step 4): the
@@ -166,6 +168,7 @@ package final class LandOps: Sendable {
         onDestroyWhenEmpty = handlers.onDestroyWhenEmpty.map { TypedEntry<State, NoEntryInput, Void, Void, Void>(lifecycle: $0) }
         onJoin = handlers.onJoinEntry
         onLeave = handlers.onLeaveEntry
+        onLeaveFailed = handlers.onLeaveFailedEntry
         canJoin = handlers.canJoinEntry
         registration = Registration(
             syncProblems: SyncRegistration.cachedProblems(State.self),

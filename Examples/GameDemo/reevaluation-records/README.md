@@ -5,8 +5,12 @@
 Record format 3.7 (#521, #700): each record carries the land's schema fingerprint, and replay refuses a
 record whose fingerprint is missing or differs from the current definition's. From 3.7 each input's
 payload is recorded as the bytes the server decoded, and replay refuses a record from before 3.7. So re-create these
-with the current server whenever the record version changes, and whenever a change to the
+with the current server whenever replay stops accepting their version (`minimumReplayable`), and whenever a change to the
 hero-defense land's types changes its fingerprint (`RecordSchemaFingerprintTests` pins it).
+
+The files are 3.7 records. Format 3.8 (#1326) adds one optional field, a leave's resolver failure,
+and replay still accepts 3.7, so they stay 3.7: they show that a record older than the current
+format still replays.
 
 | File | Used by | How it is made |
 |------|---------|----------------|
