@@ -85,12 +85,15 @@ private func emptyRoomWithTimer(_ keeper: LandKeeper<JoinInFlightTimerState>) as
 /// Begins `player`'s join without stepping a tick and waits until it arrived and settled: on
 /// the join flow it then waits for the next tick.
 private func beginJoin(_ keeper: LandKeeper<JoinInFlightTimerState>, _ player: String) async -> Task<Void, any Error> {
-    let arrived = await keeper.testPort.standing().joinsArrived
-    let join = Task {
-        try await keeper.join(playerID: PlayerID(player), clientID: ClientID("c-\(player)"), sessionID: SessionID("s-\(player)"))
+    let handle = keeper.makeJoin(
+        session: PlayerSession(playerID: player, isVerified: true), clientID: ClientID("c-\(player)"),
+        sessionID: SessionID("s-\(player)"), services: LandServices(), admitThroughTransport: false)
+    // Its place in the keeper's order (#1154 D3: the join's intake), then a settle.
+    await handle.waitForIntake()
+    #expect(await keeper.testPort.settle(within: testHangBound) == .settled)
+    return Task {
+        if case let .deny(reason) = try await handle.outcome().decision { throw JoinError.custom(reason ?? "join denied") }
     }
-    #expect(await keeper.testPort.settle(joinsBegun: arrived + 1, within: testHangBound) == .settled)
-    return join
 }
 
 @Suite("The empty-room timer waits for the joins in flight (#954 5c)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)

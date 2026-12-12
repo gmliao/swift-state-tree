@@ -108,7 +108,10 @@ extension TurnActor {
 
     func registerPark(_ key: TurnParkKey, owner: UInt64, _ continuation: CheckedContinuation<Void, Never>) {
         let core = self.core
-        if core.releasedOwners.contains(owner) || core.releasedBeforePark.remove(key) != nil {
+        // Both reads, no short-circuit: an early release of this key is consumed even when its
+        // owner was released too, so the key can't let a later park of the same key through.
+        let releasedEarly = core.releasedBeforePark.remove(key) != nil
+        if core.releasedOwners.contains(owner) || releasedEarly {
             continuation.resume()
             return
         }
