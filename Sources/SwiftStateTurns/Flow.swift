@@ -207,15 +207,19 @@ package struct FlowCall: Sendable {
     let name: String
 }
 
-/// What a `.prepare` link's turn side files (#1321): the request's ask (plain, as every ask) and
-/// its worker's input by value, if any (`FlowCall.payload`).
-package struct FlowFiling: Sendable {
-    package let ask: any FlowValue
-    package let payload: (any Sendable)?
+/// What a `.prepare` link's turn side decides (#1321, #1417): a request, with its ask (plain, as
+/// every ask) and its worker's input by value if any (`FlowCall.payload`), or to pass the link's
+/// value on to the next link in the same entry, with no request and no worker call. The decision
+/// is made in the turn from the model and the link's input alone, so replay makes the same one;
+/// it has no record entry of its own.
+package enum FlowFiling: Sendable {
+    case request(ask: any FlowValue, payload: (any Sendable)?)
+    /// No request this time: the next link gets this value, in the same entry.
+    case passOn(any FlowValue)
 
+    /// A request with an optional payload.
     package init(_ ask: any FlowValue, payload: (any Sendable)? = nil) {
-        self.ask = ask
-        self.payload = payload
+        self = .request(ask: ask, payload: payload)
     }
 }
 
@@ -2370,7 +2374,7 @@ extension FlowHost {
                     parkAtGate(&record, id, key, .until(instant), &staging, &turn)
                     return
                 case .request(let ask, let deadline):
-                    stageRequest(&record, id, FlowFiling(ask), deadline, &staging, &turn)
+                    stageRequest(&record, id, ask, nil, deadline, &staging, &turn)
                     return
                 case .after(let delay):
                     stageTimer(&record, id, delay, &staging, &turn)
@@ -2381,21 +2385,35 @@ extension FlowHost {
                 return
             case .prepare(_, let deadline, _, let files, _, _):
                 FlowTripwire.userCode("a link's prepare")
-                stageRequest(&record, id, files(self, frame, record.value), deadline, &staging, &turn)
-                return
+                switch files(self, frame, record.value) {
+                case .request(let ask, let payload):
+                    stageRequest(&record, id, ask, payload, deadline, &staging, &turn)
+                    return
+                case .passOn(let value):
+                    // The builder gives a commit link no `passingOn`; only a hand-built one gets here.
+                    if definition.commitLink == record.link {
+                        fatalError("flow \(definition.name): link \(definition.links[record.link].label) is the commit link and can't pass on; its decision is the commit")
+                    }
+                    // #1417: nothing to resolve this time. The next link runs in this entry's
+                    // segment, so no seam check, supersede or drain lands between the two; its
+                    // generation check is the loop's own, before each link.
+                    record.value = value
+                    record.link += 1
+                    wake = .first
+                }
             }
         }
         exit(record, id, .done, &staging, &turn)
     }
 
     /// A link's or a gate's request: filed at the commit (MF-3), its deadline from part 1's sample.
-    mutating func stageRequest(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, _ filing: FlowFiling,
-                               _ deadline: Duration?, _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
+    mutating func stageRequest(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, _ ask: any FlowValue,
+                               _ payload: (any Sendable)?, _ deadline: Duration?, _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
         // The filed request is data (5d-pre item 4): which link of which definition, and its
         // ask. The worker finds the link's `run` in the host's definitions. Its payload (#1321)
         // rides in the call, never in the record.
         let declared = Self.flowDefinitions(turn.behavior)[record.definition]
-        let request = FlowCall(definition: record.definition, link: record.link, ask: filing.ask, payload: filing.payload,
+        let request = FlowCall(definition: record.definition, link: record.link, ask: ask, payload: payload,
                                owner: declared.owner, name: declared.name)
         if rule(.stageUntilCommit) {
             // D27: the deadline's base is the batch's clock sample, taken here, before

@@ -596,6 +596,11 @@ actor LiveLandTurns: TurnActor {
                 // holds and notes, before the worker's run.
                 await initializationFlowWork(call, behavior: behavior)
                 result = .flowStep(.result(seam, await flowRun(seam, call, behavior: behavior)))
+            } else if call.definition == behavior.leaveFlowIndex || call.definition == behavior.takeoverLeaveFlowIndex,
+                      behavior.flowDefinitions[call.definition].links[call.link].label == "resolve" {
+                // A leave flow's OnLeave resolvers (F4a): a harness holds them as the drive's
+                // `.leave` effect's, now by the seam's filing.
+                result = .flowStep(.result(seam, await harnessRun(.onLeave, filing: seam.filing) { await self.flowRun(seam, call, behavior: behavior) }))
             } else {
                 result = .flowStep(.result(seam, await flowRun(seam, call, behavior: behavior)))
             }

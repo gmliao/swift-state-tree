@@ -50,6 +50,7 @@ A handler or a link has four stages, each with one job.
   - no `prepare`: nothing is resolved;
   - no `validate`: the input is accepted with no plan (`Verdict<Void>.accept`);
   - the closure-only form: apply alone.
+- `prepare` may find nothing to resolve this time; the link then passes its value on in the same turn (a flow link's `passingOn` closure returns the value to pass, #1417). No request is filed, no worker runs, and the link's validate and apply don't run. A pass-on decision reads the model, the carried value and the behavior's fixed fields, never the side: its closure takes no frame, so the signature enforces it, and replay makes the same decision from the same inputs with no record entry of its own.
 
 **Why.** Each stage has one property the core relies on:
 - Only resolve awaits, so every wait sits before validate (rule 2).

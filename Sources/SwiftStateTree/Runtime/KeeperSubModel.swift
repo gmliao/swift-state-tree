@@ -29,6 +29,10 @@ package struct KeeperSubModelReport: Sendable {
     package let found: [String]
     /// `<label>: <violation>`, one per broken invariant.
     package let violations: [String]
+    /// The model-level invariants that tie sub-models and the rest of the model together
+    /// (`crossInvariantViolations`), `model: <violation>` each. Report-only: no harness fails on
+    /// them until each holds at every step end on the path that checks it.
+    package var crossViolations: [String] = []
 }
 
 extension KeeperModel {
@@ -39,7 +43,31 @@ extension KeeperModel {
     /// `withTestHooksIfBound`, never the side store itself (ModelHoldsLintTests' side-store rule).
     func reportSubModels(_ behavior: KeeperBehavior, route: @autoclosure () -> String) {
         guard let report = withTestHooksIfBound(behavior, { $0.subModelReport }) ?? nil else { return }
-        report(subModelReport(route: route()))
+        var built = subModelReport(route: route())
+        built.crossViolations = crossInvariantViolations(behavior).map { "model: \($0)" }
+        report(built)
+    }
+
+    /// The model-level invariants (#1382 §6, layer 2; #1335 F4a). Checked only where they
+    /// hold by construction:
+    /// - X1 (on the leave flow path): every leave in flight has an owner that ends it, a pending
+    ///   leave input of its player or a leave flow's unresolved window of that entry. On the
+    ///   drive, a running OnLeave effect owns it, which the model doesn't hold.
+    func crossInvariantViolations(_ behavior: KeeperBehavior) -> [String] {
+        var violations: [String] = []
+        if behavior.leaveFlowIndex != nil {
+            let pendingLeaves = Set(pendingItems.compactMap { item -> PlayerID? in
+                guard case let .lifecycle(lifecycle) = item, lifecycle.kind == .leave else { return nil }
+                return lifecycle.playerID
+            })
+            let windows = Set(membership.leaveFlowWindows.values.filter { !$0.resolved }.map { "\($0.player.rawValue)@\($0.generation)" })
+            for (player, generation) in membership.leavesInFlight.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+                if !pendingLeaves.contains(player) && !windows.contains("\(player.rawValue)@\(generation)") {
+                    violations.append("X1: \(player.rawValue)'s leave in flight (entry \(generation)) has no owner: no pending leave input, no leave flow's window")
+                }
+            }
+        }
+        return violations
     }
 
     /// Reads every sub-model among the model's direct stored properties. Reflection: only called

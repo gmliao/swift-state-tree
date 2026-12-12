@@ -820,6 +820,19 @@ extension LiveLandTurns {
         }
     }
 
+    /// The step a leave's OnLeave resolvers end in, by the keeper's leave path (#1335 F4a): the
+    /// drive's `leaveStepped`, or the leave flow's resolve result, a `flowStep`. Take the mark
+    /// before the resolvers are released; `waitForLeaveResolversStepped` waits for one more.
+    func leaveResolversStepMark() -> (name: String, count: Int) {
+        let name = KeeperLeavePath.forNewKeepers == .flow ? "flowStep" : "leaveStepped"
+        return (name, diff.steppedEvents.events.filter { $0 == name }.count)
+    }
+
+    /// Waits until the leave's resolvers' result has stepped, on either leave path.
+    func waitForLeaveResolversStepped(after mark: (name: String, count: Int), sourceLocation: SourceLocation = #_sourceLocation) async -> Bool {
+        await waitForInputs(named: mark.name, count: mark.count + 1, sourceLocation: sourceLocation)
+    }
+
     /// The twin's own recorder queue (tests that hold a submission ahead of the core's record).
     func recorderSubmissions() -> ReevaluationSubmissionTracker {
         store.withSide { side in side.submissionsForTesting }
@@ -1255,9 +1268,11 @@ struct CoreDiffDigest: Equatable, Sendable, CustomStringConvertible {
     ]
     /// Fields the projections above compare. `players`, `rejoinReservations` and `pendingItems`
     /// are compared whole too, in `otherModelFields` (metadata, guest and device identity,
-    /// reservation epochs, the items' kinds and payloads: Review round 2 on #938).
+    /// reservation epochs, the items' kinds and payloads: Review round 2 on #938). So is
+    /// `tickCounters` (#1382): its next ID and ticks in flight as before, and the committed tick,
+    /// which `lastCommittedTick` also projects for the message.
     static let digestedFields: Set<String> = [
-        "state", "sequence", "lastCommittedTickId", "debugInFlightWork", "inputDrainScheduled", "actionJobs",
+        "state", "sequence", "debugInFlightWork", "inputDrainScheduled", "actionJobs",
     ]
 
     /// The fields that differ from `other`, by name, for the failure message.
@@ -1662,8 +1677,9 @@ struct KeeperCoreDifferentialTests {
         let held = await pair.harness.differentialRead().model
         #expect(held.membership.leavesInFlight[PlayerID("p1")] != nil && held.players[PlayerID("p1")] == nil, "the leave is in flight, the rejoin not inserted")
 
+        let resolved = await pair.harness.leaveResolversStepMark()
         coreGate.release()
-        guard await pair.harness.waitForInputs(named: "leaveStepped", count: 1) else { return }
+        guard await pair.harness.waitForLeaveResolversStepped(after: resolved) else { return }
         // The leave's end is its input's apply (#1097 step 6): on a tick land, the tick's step.
         if tick { await pair.harness.drive(.tickDue(fold: nil, foldStart: nil)) }
         // The leave's end releases the rejoin in that step (b1, b8 fail here, not at the bound).
