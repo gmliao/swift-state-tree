@@ -878,7 +878,7 @@ extension KeeperModel {
             guard let caller else { preconditionFailure("#954: a join flow begins only from a call") }
             joinFlowBegin(behavior, store, &turn, call, caller: caller)
         case let .flowStep(step):
-            let handoffs = withFlowFrame(behavior, store) { m, frame in
+            let handoffs = withFlowFrame(behavior, store, handsOff: true) { m, frame in
                 guard let entry = m.flowRoute(input, &frame, &turn) else {
                     preconditionFailure("#1238: a .flowStep input is the engine's")
                 }
@@ -2417,12 +2417,15 @@ extension KeeperModel {
         if scheduleInputDrain() { turn.queue(.inputDrainDue, behind: .land) }
     }
 
-    /// Returns the entry's handoffs: only a `leave` flow's append answer (F4a), which the caller
-    /// parks or answers after this step returns.
+    /// With `handsOff`, returns the entry's handoffs: only a `leave` flow's append answer (F4a),
+    /// which the caller parks or answers after this step returns. Only the `.flowStep` route
+    /// takes them; every other entry hands none off, and a handoff there traps, so no caller can
+    /// drop a leave's answer by ignoring the result (Review on #1422).
     @discardableResult
     mutating func withFlowFrame(
         _ behavior: KeeperBehavior,
         _ store: KeeperSideStore,
+        handsOff: Bool = false,
         _ entry: (inout KeeperModel, inout KeeperFlowFrame) -> FlowEntryResult
     ) -> [FlowHandoff] {
         step(behavior, store) { m, side, outputs in
@@ -2445,6 +2448,7 @@ extension KeeperModel {
             // A handoff comes only from a commit. The join's commit runs in its input turn
             // (`applyInputs`, whose drain answers it): no join hands one off outside a batch. A
             // `leave` flow's append does (F4a): its caller is parked or answered by the host.
+            precondition(handsOff || result.handoffs.isEmpty, "#954: a keeper flow handed off a reply outside applyInputs' flow item and the .flowStep route")
             for handoff in result.handoffs {
                 guard case let .done(value) = handoff.reply, value is KeeperLeaveFlowAnswer else {
                     preconditionFailure("#954: a keeper flow handed off a reply outside applyInputs' flow item")

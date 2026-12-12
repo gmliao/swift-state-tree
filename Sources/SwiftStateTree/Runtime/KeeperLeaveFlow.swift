@@ -228,7 +228,10 @@ extension KeeperModel {
 
     /// The release of `leaveWindow`, on every exit of a leave flow's instance: an exit before
     /// the append (a drain at the resolve seam, the end walk) ends the window it opened and
-    /// counts the drop, as `leaveAppend`'s drain branch does for the drive.
+    /// counts the drop, as `leaveAppend`'s drain branch does for the drive. It wakes no join
+    /// parked on `.leaveEnd`: the release has no step's turn, and the drain sweep that set the
+    /// flag (`endAllLeavesInFlight`, whose step releases those joins) ran first. No join parks
+    /// after it, since a join on a draining land exits its own `onDrain` (plan rev 3.1).
     mutating func leaveFlowReleaseWindow(_ attempt: UInt64) {
         guard let window = membership.endLeaveFlow(attempt) else { return }
         _ = membership.endLeave(window.player, generation: window.generation)
