@@ -1,0 +1,2 @@
+# commit 5ba639ee717bec87cc750bdd473d969140a3ec9a · Apple Swift version 6.4.2
+Other.swift:3:41: error: cannot use mutating member on immutable value: 'sub' setter is inaccessible
