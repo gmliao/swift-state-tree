@@ -142,6 +142,7 @@ enum KeeperCensus {
             // #954 5b-2b: the join path switch and the join flow's index.
             "behavior.joinFlowIndex": .behavior,
             "behavior.drainFlowIndex": .behavior,
+            "behavior.initializationFlowIndex": .behavior,
             "behavior.joinLandEndAnswers": .behavior,
             // #1335 F4a: the leave flows' indices, behind KEEPER_LEAVE_PATH.
             "behavior.leaveFlowIndex": .behavior,
@@ -241,6 +242,7 @@ enum KeeperCensus {
             "model.stopCallersAfterEnd": .model,
             "model.actionJobWaitsParked": .model,
             "model.endsCoreAfterInitialization": .model,
+            "model.initializationInstance": .model,
             "model.drainRequested": .model,
             "model.loopEpoch": .model,
             "model.entryGenerations": .model,
