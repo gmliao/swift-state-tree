@@ -27,11 +27,11 @@ final class PlainActBehavior: Sendable {
         }
         definitions = [
             flow("plain act") { ask, worker in
-                let current = await worker.act { acts.bump() }
+                let current = await worker.interimAct { acts.bump() }
                 return current ? ask : 0
             },
             flow("value act") { ask, worker in
-                _ = await worker.act { _ -> Int in 1 }
+                _ = await worker.interimAct { _ -> Int in 1 }
                 return ask
             },
         ]

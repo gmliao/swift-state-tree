@@ -570,11 +570,11 @@ private final class FactsVisitor: SyntaxVisitor {
         if workerClosures.popLast() == true { workerDepth -= 1 }
     }
 
-    /// A call to `act`, as a member (`worker.act`) or by name.
+    /// A call to `act`, as a member (`worker.interimAct`) or by name.
     private func isActCall(_ call: FunctionCallExprSyntax?) -> Bool {
         guard let call else { return false }
-        if let member = call.calledExpression.as(MemberAccessExprSyntax.self) { return member.declName.baseName.text == "act" }
-        return call.calledExpression.as(DeclReferenceExprSyntax.self)?.baseName.text == "act"
+        if let member = call.calledExpression.as(MemberAccessExprSyntax.self) { return member.declName.baseName.text == "interimAct" }
+        return call.calledExpression.as(DeclReferenceExprSyntax.self)?.baseName.text == "interimAct"
     }
 
     /// Whether `closure` is a worker's body: an act's closure, a `run:` argument, or the closure

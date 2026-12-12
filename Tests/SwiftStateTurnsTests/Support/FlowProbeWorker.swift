@@ -27,18 +27,18 @@ let probeRun: FlowRun<FlowProbeMachine> = { ask, worker in
         // The act's body opens "act body <instance>": a test sees that it ran.
         #if DEBUG
         let current = request.holdsAct
-            ? await worker.act(before: {
+            ? await worker.interimAct(before: {
                 fixture.open("act hold")
                 await fixture.wait("act release")
             }) { fixture.open("act body \(seam.instance)") }
-            : await worker.act { fixture.open("act body \(seam.instance)") }
+            : await worker.interimAct { fixture.open("act body \(seam.instance)") }
         #else
-        let current = await worker.act { fixture.open("act body \(seam.instance)") }
+        let current = await worker.interimAct { fixture.open("act body \(seam.instance)") }
         #endif
         fixture.open("acted \(kit.acts.append(current))")
         await kit.returnHolds.at(.afterAct)
         if request.actsTwice {
-            let again = await worker.act { fixture.open("second act body \(seam.instance)") }
+            let again = await worker.interimAct { fixture.open("second act body \(seam.instance)") }
             fixture.open("acted \(kit.acts.append(again))")
         }
         if request.returnsNil == .afterAct { throw ProbeNoResult() }
