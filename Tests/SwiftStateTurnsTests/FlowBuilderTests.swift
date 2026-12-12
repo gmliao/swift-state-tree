@@ -1014,6 +1014,50 @@ struct FlowBuilderTests {
         #expect(text.contains("flow empty") && text.contains("no link"), "\(text)")
     }
 
+    @Test("A teardown needs .unsuperseded() and acquires nothing (#1380)")
+    func teardownCheck() {
+        #expect(flowTeardownError(isTeardown: false, unsuperseded: false, acquires: ["r"], flow: "plain") == nil)
+        #expect(flowTeardownError(isTeardown: true, unsuperseded: true, acquires: [], flow: "td") == nil)
+        let loose = flowTeardownError(isTeardown: true, unsuperseded: false, acquires: [], flow: "td") ?? ""
+        #expect(loose.contains("flow td") && loose.contains("unsuperseded"), "\(loose)")
+        let holding = flowTeardownError(isTeardown: true, unsuperseded: true, acquires: ["r"], flow: "td") ?? ""
+        #expect(holding.contains("flow td") && holding.contains("acquires"), "\(holding)")
+    }
+
+    @Test("end() stops on a .teardown() flow that isn't .unsuperseded(), naming it (#1380)")
+    func aSupersedableTeardownStops() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            _ = FlowProbeMachine.flow("td", trigger: Int.self)
+                .apply("done", yields: Int.self) { _, value in value }
+                .onDrain { _, _ in .done(0) }
+                .onSuperseded { _, _ in .done(0) }
+                .uncancellable()
+                .onFailure { _, _, error in .failed(error) }
+                .teardown()
+                .end()
+        }
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("flow td") && text.contains(".teardown() needs .unsuperseded()"), "\(text)")
+    }
+
+    @Test("end() stops on a .teardown() flow that acquires, naming it (#1380)")
+    func anAcquiringTeardownStops() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            _ = FlowProbeMachine.flow("td", call: Int.self)
+                .validate("intake", yields: Int.self, supersedes: nil, acquires: "reservation") { _, call -> FlowVerdict<Int> in .accept(call) }
+                    apply: { _, call, _ in call }
+                .onDrain { _, _ in .done(0) }
+                .unsuperseded()
+                .onCancelled { _, _ in .failed(CancellationError()) }
+                .onFailure { _, _, error in .failed(error) }
+                .acquires("reservation")
+                .teardown()
+                .end()
+        }
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("flow td") && text.contains("acquires nothing"), "\(text)")
+    }
+
     @Test("A start made by another set stops the process, naming its flow and the flow at its index")
     func startOfAnotherSet() async {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
