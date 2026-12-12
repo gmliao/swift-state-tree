@@ -923,4 +923,32 @@ extension InitAndDrainSegmentTests {
         #expect(first.destroyedCount == 1, "the transport the teardown began with never heard of the end")
         #expect(second.destroyedCount == 1)
     }
+    /// #698 for a failure start (Codex on #1362): `failLand` closed the port bound at the
+    /// failure, and a `setTransport` in the owner's window before the teardown begins (the
+    /// `.landFailedTeardown` hold, `.drainStart`) binds another. The failed port still hears
+    /// `landDidFail` and `onLandDestroyed`, as on the drive; the later one hears the end.
+    @Test("F5a (#698): a transport bound before a failure's teardown begins doesn't take the failed port's notices")
+    func transportReboundBeforeTheFailureTeardownBegins() async throws {
+        let (landID, gate) = segmentLandID("rebind")
+        defer { gate.release() }
+        let first = DrainFlowTransport()
+        let second = DrainFlowTransport()
+        let keeper = makeFlowSegmentKeeper(tick: true, landID: landID, transport: first)
+        await keeper.awaitInitialization()
+        let teardown = TestGate()
+        defer { teardown.open() }
+        await keeper.installHolds { point in
+            guard point == .landFailedTeardown else { return }
+            await teardown.arrive()
+        }
+        await keeper.failLandForTesting(drainFlowFailure)
+        guard await teardown.waitForArrivals(1) else { Issue.record("the teardown never reached its hold"); return }
+        await keeper.setTransport(second)
+        teardown.open()
+        await keeper.waitUntilDrained()
+        #expect(first.failedCount == 1, "the failed port never heard landDidFail")
+        #expect(first.destroyedCount == 1, "the failed port never heard of the end")
+        #expect(second.failedCount == 0, "the later port heard the failure")
+        #expect(second.destroyedCount == 1)
+    }
 }

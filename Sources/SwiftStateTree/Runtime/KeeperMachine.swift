@@ -2815,6 +2815,11 @@ extension KeeperModel {
         // The drain flow tells the port itself, in its notice link (F5a).
         let flow = behavior.drainFlowIndex != nil
         teardownStartsOnFailure = flow
+        // #698 on a failure start (Codex on #1362): the port `failLand` closed is the teardown's,
+        // captured here as the drive's task captures it. A `setTransport` in the owner's window
+        // before the begin (`.landFailedTeardown`, `.drainStart`, an owed tick record) binds a
+        // later port, which `notify` tells too; it doesn't take the failed port's notices.
+        if flow { store.withSide { $0.teardownPort = port } }
         turn.emit(.failureTeardown(failure, port: port, notifies: !flow), for: .land)
     }
 

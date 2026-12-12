@@ -180,9 +180,11 @@ extension KeeperModel {
     mutating func drainFlowBegin(_ behavior: KeeperBehavior, _ frame: inout KeeperFlowFrame, _ start: KeeperDrainFlowStart) -> KeeperDrainProgress {
         dropPendingInputs(behavior, &frame.side, reason: "drain")
         destroyHandlersStarted = true
-        // #698: the port the land is bound to now; `notify` tells it, and a later one too.
-        let port = frame.side.attachedTransport ?? frame.side.sharedBoundRequester.port
-        frame.side.teardownPort = port
+        // #698: the port the land is bound to now; `notify` tells it, and a later one too. A
+        // failure start keeps the port its failure captured (`startFailureTeardownIfNeeded`).
+        if start.failure == nil {
+            frame.side.teardownPort = frame.side.attachedTransport ?? frame.side.sharedBoundRequester.port
+        }
         // OnDestroyWhenEmpty, OnFinalize and AfterFinalize continue one sequence (the drive's).
         frame.side.teardownRandom = detachedRandom(behavior)
         let stateIsSetUp = initializationApplied || behavior.ops.initialize == nil
@@ -272,7 +274,8 @@ extension KeeperModel {
     }
 
     /// Whether `port` is a transport other than `captured`. Only an object has an identity to
-    /// compare; a value-type port is taken as the same one.
+    /// compare; a value-type port is taken as the same one, so a struct port that replaced
+    /// another struct mid-drain isn't told (only tests bind struct ports; Codex nit on #1362).
     static func drainFlowIsAnotherPort(_ port: (any LandKeeperTransport)?, than captured: (any LandKeeperTransport)?) -> Bool {
         guard let port else { return false }
         guard type(of: port) is AnyClass else { return captured == nil }
