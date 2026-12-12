@@ -71,16 +71,14 @@ func testFullSnapshotSendsEverySync(useSnapshotForSync: Bool) async throws {
     await adapter.onConnect(sessionID: session, clientID: client)
     let joined = try #require(try await harness.join(player.rawValue, session: session.rawValue, client: client.rawValue, connect: false))
     #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
-    try await Task.sleep(for: .milliseconds(100))
+    await adapter.waitForOutboundIdleForTesting()
     await transport.clear()
 
     // Two syncs with no state change at all.
     await adapter.syncNow()
     await adapter.waitForOutboundIdleForTesting()
-    try await Task.sleep(for: .milliseconds(100))
     await adapter.syncNow()
     await adapter.waitForOutboundIdleForTesting()
-    try await Task.sleep(for: .milliseconds(100))
 
     let updates = decodeStateUpdates(await transport.messages(for: session))
     #expect(updates.count == 2, "full-snapshot must send on every sync; got \(updates.count)")
@@ -119,16 +117,14 @@ func testDeltaSendsNothingWhenUnchanged(useSnapshotForSync: Bool) async throws {
     await adapter.onConnect(sessionID: session, clientID: client)
     let joined = try #require(try await harness.join("p1", session: session.rawValue, client: client.rawValue, connect: false))
     #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
-    try await Task.sleep(for: .milliseconds(100))
+    await adapter.waitForOutboundIdleForTesting()
     // First regular sync after join may emit firstSync bookkeeping; drain it.
     await adapter.syncNow()
     await adapter.waitForOutboundIdleForTesting()
-    try await Task.sleep(for: .milliseconds(100))
     await transport.clear()
 
     await adapter.syncNow()
     await adapter.waitForOutboundIdleForTesting()
-    try await Task.sleep(for: .milliseconds(100))
     let updates = decodeStateUpdates(await transport.messages(for: session))
     #expect(updates.isEmpty, "delta must not send when unchanged; got \(updates)")
     try await harness.land.finish()

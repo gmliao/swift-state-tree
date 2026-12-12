@@ -59,8 +59,6 @@ func testJoinFailsWithoutAuthInfoWhenRequired() async throws {
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: sessionID)
 
-    // Wait a bit for async processing
-    try await Task.sleep(for: .milliseconds(100))
 
     // Assert: Should use guest session (not fail)
     // Note: With guest mode, this should succeed using createGuestSession
@@ -125,8 +123,6 @@ func testJWTPayloadClearedOnDisconnectWithReconnect() async throws {
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: sessionID)
 
-    // Wait a bit for async processing
-    try await Task.sleep(for: .milliseconds(100))
 
     // Assert: Should use guest session (JWT payload was cleared)
     let state = await keeper.currentState()
@@ -180,8 +176,6 @@ func testJoinRequestMismatchedLandIDInJWTErrorSuite() async throws {
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: sessionID)
 
-    // Wait a bit for async processing
-    try await Task.sleep(for: .milliseconds(100))
 
     // Assert: Should not be joined
     let joined = await adapter.isJoined(sessionID: sessionID)
@@ -233,8 +227,6 @@ func testDuplicateJoinRequests() async throws {
     let joinData1 = try JSONEncoder().encode(joinRequest1)
     await adapter.onMessage(joinData1, from: sessionID)
 
-    // Wait a bit
-    try await Task.sleep(for: .milliseconds(100))
 
     // Act: Send second join request (duplicate)
     let joinRequest2 = TransportMessage.join(
@@ -247,8 +239,6 @@ func testDuplicateJoinRequests() async throws {
     let joinData2 = try JSONEncoder().encode(joinRequest2)
     await adapter.onMessage(joinData2, from: sessionID)
 
-    // Wait a bit
-    try await Task.sleep(for: .milliseconds(100))
 
     // Assert: Should only have one player (first join succeeded, second rejected)
     let state = await keeper.currentState()

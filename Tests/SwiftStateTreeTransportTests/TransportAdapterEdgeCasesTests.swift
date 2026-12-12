@@ -64,7 +64,6 @@ func testJoinWithCustomPlayerID() async throws {
     )
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: session1)
-    try await Task.sleep(for: .milliseconds(50))
 
     // Assert: Should be joined with custom playerID
     let joined = await adapter.isJoined(sessionID: session1)
@@ -123,7 +122,6 @@ func testJoinWithDeviceID() async throws {
     )
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: session1)
-    try await Task.sleep(for: .milliseconds(50))
 
     // Assert: Should be joined (deviceID is accepted even if not stored in state)
     let joined = await adapter.isJoined(sessionID: session1)
@@ -183,7 +181,6 @@ func testJoinWithMetadata() async throws {
     )
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: session1)
-    try await Task.sleep(for: .milliseconds(50))
 
     // Assert: Should be joined (metadata is accepted even if not stored in state)
     let joined = await adapter.isJoined(sessionID: session1)
@@ -236,7 +233,6 @@ func testJoinRequestWithoutConnection() async throws {
     )
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: session1)
-    try await Task.sleep(for: .milliseconds(50))
 
     // Assert: Should not be joined
     let joined = await adapter.isJoined(sessionID: session1)
@@ -291,7 +287,6 @@ func testJoinWithEmptyMetadata() async throws {
     )
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: session1)
-    try await Task.sleep(for: .milliseconds(50))
 
     // Assert: Should be joined
     let joined = await adapter.isJoined(sessionID: session1)
