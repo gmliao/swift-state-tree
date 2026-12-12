@@ -922,11 +922,42 @@ extension InitAndDrainSegmentTests {
         gate.release()
         guard await valueWithinHangBound(stop) != nil else { Issue.record("the stop never returned"); return }
         #expect(keeper.failure == nil, "a failure posted after the stop replaced its cause: \(String(describing: keeper.failure))")
-        #expect(await keeper.currentState().log.last == "finalize:7", "OnFinalize's result didn't commit on the failed land")
+        #expect(await keeper.currentState().log.last == "finalize:7", "OnFinalize's result didn't commit after the posted failure")
         #expect(keeper.destroyHandlerOutputsDropped.count == 1, "AfterFinalize didn't run")
         #expect(transport.failedCount == 0, "the stop is the first cause, so the port hears no landDidFail")
         #expect(transport.destroyedCount == 1)
         #expect(await keeper.lifecycleFlagsForTesting().destructionFinished)
+    }
+
+    /// T10 on the drain flow (F5-0 + F5a): a failure mail taken before OnInitialize applies
+    /// fails the land with its own cause at once, on a tick land and a tickless one (#999), and
+    /// the failure's teardown is the drain flow: the port hears `landDidFail` once, no destroy
+    /// handler runs on a state that was never set up, and the flow reaches its end.
+    /// Limits: "no destroy handler" is read only through the state's log (the segment land's
+    /// handlers write to it). On the tickless land the failure applies because its queued
+    /// `.landFailure` input takes a turn while the resolvers are held; F5-0's at-once branch is
+    /// the tick land's (`!behavior.isTickless`).
+    @Test("F5a: a failure mail before OnInitialize applies fails the land with its cause, and the drain flow tears it down", arguments: [false, true])
+    func failureMailBeforeOnInitializeAppliesOnTheDrainFlow(tick: Bool) async throws {
+        let (landID, gate) = segmentLandID("init")
+        defer { gate.release() }
+        let transport = DrainFlowTransport()
+        let keeper = makeFlowSegmentKeeper(tick: tick, landID: landID, transport: transport)
+        guard await gate.waitUntilEntered("OnInitialize's resolver") else { return }
+        await keeper.submitLandFailure(drainFlowFailure)
+        #expect(await keeper.waitForFailureForTesting(), "the failure didn't end the land during the resolvers")
+        // The submit stamps its own position, so the cause is matched by kind and detail.
+        #expect(keeper.failure?.kind == drainFlowFailure.kind && keeper.failure?.detail == drainFlowFailure.detail, "the land's cause: \(String(describing: keeper.failure))")
+        gate.release()
+        await keeper.awaitInitialization()
+        guard await withinHangBound({ await keeper.waitUntilDrained() }) else { Issue.record("the drain flow never ended"); return }
+        let flags = await keeper.lifecycleFlagsForTesting()
+        #expect(flags.destructionFinished)
+        #expect(flags.tickLoopConfigured == false)
+        let log = await keeper.currentState().log
+        #expect(log.isEmpty, "OnInitialize applied, or a destroy handler ran on a state never set up: \(log)")
+        #expect(transport.failedCount == 1, "landDidFail once for the failure start")
+        #expect(transport.destroyedCount == 1)
     }
 
     /// #698 with no port at the drain's start (Codex nit on #1362): the begin captures none, and
