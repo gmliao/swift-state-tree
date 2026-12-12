@@ -134,7 +134,7 @@ struct KeeperLeaveFlowTests {
             Issue.record("the leave never returned (\(path))"); return
         }
         #expect(throws: Never.self, "a failed leave answers success (\(path))") { try result.get() }
-        if tick { await keeper.stepTickOnce() }
+        if tick { await keeper.stepTickOnce() } // keeper-entry: allow the tick that applies the leave appended while its resolver was held, a call the harness's awaited leave can't interleave
         #expect(await keeper.currentState().log == ["join:p1:c1", "failed:p1:threw"], "\(path), tick \(tick)")
         #expect(await keeper.playerCount() == 0)
         // X1 at every step end (report-only on the model; checked on the flow path).
