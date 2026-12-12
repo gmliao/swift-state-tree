@@ -48,12 +48,12 @@ struct KeeperDrainHandlerAsk: FlowValue {
 }
 
 /// A destroy handler's resolvers' result. `outputs` nil with no `failure`: the handler doesn't
-/// run. A `failure` skips it (#593 (b), until the maintainer's answer).
+/// run. With a `failure`, the handler runs with no outputs and `ctx.resolverFailure` (#593 (a)).
 @PlainData
 struct KeeperDrainHandlerResolved: FlowValue {
     let progress: KeeperDrainProgress
     let outputs: [String: HeldResolverOutput]?
-    let failure: String?
+    let failure: ResolverFailure?
 }
 
 /// AfterFinalize's worker input: its step and the scope the prepare opened, which the run closes.
@@ -195,7 +195,7 @@ extension KeeperModel {
     }
 
     /// A destroy handler's resolvers, in the worker, with no deadline. Never throws: a failure is
-    /// the handler's skip, and the teardown goes on.
+    /// handed to the handler, and the teardown goes on.
     static func drainFlowRunHandlerResolvers(_ ask: KeeperDrainHandlerAsk, _ step: KeeperDestroyHandlerStep?) async -> KeeperDrainHandlerResolved {
         guard ask.runs, let step else { return KeeperDrainHandlerResolved(progress: ask.progress, outputs: nil, failure: nil) }
         guard !step.resolvers.isEmpty else { return KeeperDrainHandlerResolved(progress: ask.progress, outputs: [:], failure: nil) }
@@ -204,25 +204,29 @@ extension KeeperModel {
                 executors: step.resolvers, resolverContext: step.resolverContext, landContext: step.ctx)
             return KeeperDrainHandlerResolved(progress: ask.progress, outputs: ctx.getAllResolverOutputs(), failure: nil)
         } catch {
-            return KeeperDrainHandlerResolved(progress: ask.progress, outputs: nil, failure: String(describing: error))
+            return KeeperDrainHandlerResolved(progress: ask.progress, outputs: nil, failure: ResolverFailure(error))
         }
     }
 
-    /// A destroy handler's apply (the reevaluation drain's `destroyHandlerResolved`): a resolver failure is
-    /// logged and skips the handler.
+    /// A destroy handler's apply (the reevaluation drain's `destroyHandlerResolved`): a resolver
+    /// failure is logged, and the handler runs with no outputs and `ctx.resolverFailure`
+    /// (#593 (a)), as OnLeave does (#1326). The land is ending, so there is no other place left
+    /// to react to it.
     mutating func drainFlowApplyHandler(
         _ behavior: KeeperBehavior, _ frame: inout KeeperFlowFrame, _ kind: KeeperDestroyHandlerKind, _ resolved: KeeperDrainHandlerResolved
     ) -> KeeperDrainProgress {
         if let failure = resolved.failure {
-            behavior.logger.error("❌ \(kind.name) resolvers failed: the handler is skipped", metadata: ["error": .string(failure)])
-            return resolved.progress
+            behavior.logger.error("❌ \(kind.name) resolvers failed: the handler runs with the failure", metadata: [
+                "code": .string(failure.code), "error": .string(failure.description),
+            ])
         }
         // The destroy handler runs on a failed land too (LandFailureTests): the
         // one user code a teardown link enters, outside the commit flag.
-        guard let outputs = resolved.outputs, let random = frame.side.teardownRandom else { return resolved.progress }
+        guard let random = frame.side.teardownRandom else { return resolved.progress }
+        guard let outputs = resolved.outputs ?? (resolved.failure != nil ? [:] : nil) else { return resolved.progress }
         let ctx = makeContext(behavior, frame.side, playerID: behavior.config.systemPlayerID,
                               clientID: behavior.config.systemClientID, sessionID: behavior.config.systemSessionID,
-                              resolverOutputs: outputs)
+                              resolverOutputs: outputs, resolverFailure: resolved.failure)
         applyDestroyHandler(behavior, frame.side, kind, ctx: ctx, random: random)
         return resolved.progress
     }

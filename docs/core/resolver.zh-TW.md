@@ -184,6 +184,8 @@ Lifetime {
 
 `OnFinalize` 沒有 `validate` 階段：land 正在結束，拒絕也沒有對象可以作用。
 
+`OnFinalize` 的 resolver 拋出錯誤時，`apply` 照樣執行。它的輸出是 `nil`，`ctx.resolverFailure` 說明原因（`failure.code` 為 `"threw"`）。Land 正在結束，這是最後能反應的地方，例如記下結果沒有存成功。
+
 限制：在 `OnInitialize` 中，`ctx.metadata` 是空的。Land 的建立 metadata 不會傳到這裡。
 
 ### Join 的 Resolver

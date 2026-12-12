@@ -184,6 +184,8 @@ Lifetime {
 
 `OnFinalize` has no `validate` stage: the land is ending, so a refusal would have nothing to act on.
 
+When an `OnFinalize` resolver throws, `apply` still runs. Its output is `nil`, and `ctx.resolverFailure` says why (`failure.code` is `"threw"`). The land is ending, so this is the last place to react, for example to log that the results weren't saved.
+
 Limit: in `OnInitialize`, `ctx.metadata` is empty. The land's creation metadata doesn't reach it.
 
 ### Join Resolvers
