@@ -196,6 +196,45 @@ func detLeaveResolverLand() -> LandDefinition<DetState> {
     }
 }
 
+/// The leaving player's save refused (#1326). `nonce` puts a per-call value in its description.
+struct DetSaveRefused: Error, CustomStringConvertible {
+    let player: String
+    let nonce: Bool
+    var description: String { "save refused for \(player)" + (nonce ? " #\(UUID().uuidString)" : "") }
+}
+
+/// A leave resolver that always throws `DetSaveRefused`.
+struct DetFailingSaveResolver: ContextResolver {
+    typealias Output = DetSaved
+    static func resolve(ctx: ResolverContext) async throws -> DetSaved {
+        throw DetSaveRefused(player: ctx.playerID.rawValue, nonce: false)
+    }
+}
+
+/// As `DetFailingSaveResolver`, with a per-call value in the failure's description.
+struct DetNonceFailingSaveResolver: ContextResolver {
+    typealias Output = DetSaved
+    static func resolve(ctx: ResolverContext) async throws -> DetSaved {
+        throw DetSaveRefused(player: ctx.playerID.rawValue, nonce: true)
+    }
+}
+
+/// A tick land whose OnLeave resolver fails and whose `OnLeaveFailed` writes the failure (#1326).
+func detFailedLeaveLand<Save: ContextResolver>(_ save: Save.Type) -> LandDefinition<DetState> where Save.Output == DetSaved {
+    Land("determinism-failed-leave", using: DetState.self) {
+        Rules {
+            OnJoin { state, ctx in state.log.append("join:\(ctx.playerID.rawValue)") }
+            OnLeave(resolvers: save) { state, _, _ in state.log.append("left") }
+            OnLeaveFailed { state, failure, ctx in
+                state.log.append("failed:\(ctx.playerID.rawValue):\(failure.code):\(failure.description)")
+            }
+        }
+        Lifetime {
+            Tick(every: .seconds(3600)) { state, _ in state.counter += 1 }
+        }
+    }
+}
+
 /// A land with `Tick(every:)` and no body: the keeper runs it tickless.
 func detBodylessTickLand() -> LandDefinition<DetState> {
     Land("determinism-bodyless-tick", using: DetState.self) {
@@ -263,6 +302,33 @@ struct DeterminismCheckTests {
             script: [.join("p1"), .leave("p1"), .join("p1"), .ticks(1)], ticks: 1,
             environment: emptyEnvironment
         )
+    }
+
+    @Test("A leave whose OnLeave resolver throws runs OnLeaveFailed with the same failure on every keeper (#1326)")
+    func failedLeavePasses() async throws {
+        try await DeterminismCheck.run(
+            detFailedLeaveLand(DetFailingSaveResolver.self), initialState: DetState(),
+            script: [.join("p1"), .leave("p1"), .ticks(1)], ticks: 1,
+            environment: emptyEnvironment
+        )
+    }
+
+    @Test("A failure description with a per-call value diverges, naming log: the check compares what OnLeaveFailed wrote (#1326)")
+    func failedLeaveWithANonceFails() async throws {
+        do {
+            try await DeterminismCheck.run(
+                detFailedLeaveLand(DetNonceFailingSaveResolver.self), initialState: DetState(),
+                script: [.join("p1"), .leave("p1"), .ticks(1)], ticks: 1,
+                environment: emptyEnvironment
+            )
+            Issue.record("the check passed a description that differs per call")
+        } catch let failure as DeterminismFailure {
+            guard case let .diverged(_, between, _, fields, _, _) = failure else {
+                Issue.record("expected diverged, got \(failure)"); return
+            }
+            #expect(between == "A and B, session 1")
+            #expect(fields == ["log"])
+        }
     }
 
     @Test("A per-call nonce (a clock read) in an action fails between A and B at that action's tick, naming the field")

@@ -279,7 +279,11 @@ public enum ReevaluationRecordVersion {
     /// (`ReevaluationRecordMetadata.payloadEncoding`) or on an entry whose encoding differs.
     /// Replay decodes those bytes with that encoding's live decoder, so it refuses a record before
     /// 3.7 (`minimumReplayable`), whose payloads are trees; readers that don't replay still read it.
-    public static let current = "3.\(payloadBytesMinor)"
+    /// 3.8 records why a lifecycle event's resolvers failed
+    /// (`ReevaluationRecordedLifecycleEvent.resolverFailure`, #1326): a leave whose OnLeave
+    /// resolvers failed applies with the failure, and replay runs the same handler. A 3.7 record
+    /// has no failures, so replay still accepts it (`minimumReplayable` stays 3.7).
+    public static let current = "3.\(resolverFailureMinor)"
 
     /// The first 3.x minor whose records carry `rejected` (#586): from it a missing list means
     /// nothing was rejected, and replay compares it.
@@ -290,6 +294,9 @@ public enum ReevaluationRecordVersion {
 
     /// The first 3.x minor that records payloads as bytes (#700 K1a).
     public static let payloadBytesMinor = 7
+
+    /// The first 3.x minor that records a lifecycle event's resolver failure (#1326).
+    public static let resolverFailureMinor = 8
 
     /// The oldest version replay accepts: records before 3.6 carry no schema fingerprint, so they
     /// can't be shown to match the code (`ReevaluationRecordFingerprintError.missing`), and a 3.6
@@ -461,6 +468,10 @@ public struct ReevaluationRecordedLifecycleEvent: Codable, Sendable {
     public let metadata: [String: String]
     public let resolverOutputs: [String: ReevaluationRecordedResolverOutput]
     public let resolvedAtTick: Int64
+    /// Why the event's resolvers failed (#1326, record 3.8): a leave applied with OnLeaveFailed,
+    /// or with OnLeave and `ctx.resolverFailure`. Replay runs the same handler with it, without
+    /// the resolvers. Omitted when `nil`, so a record without failures encodes as before.
+    public var resolverFailure: ResolverFailure? = nil
 
     public init(
         kind: String,

@@ -560,7 +560,7 @@ struct TicklessReplayPassTests {
         #expect(turnPasses == (endsTurn ? passes.map { [$0] } : [passes]))
         let source = try ReevaluationRecordFile.openSource(filePath: path)
         #expect(try await source.getPasses(for: 0) == passes)
-        #expect(try await source.getMetadata().version == "3.7")
+        #expect(try await source.getMetadata().version == "3.8")
     }
 
     /// A 3.0 record is still read (no passes), but replay refuses it: it has no schema

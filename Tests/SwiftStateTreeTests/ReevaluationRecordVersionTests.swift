@@ -8,9 +8,9 @@ import Testing
 
 @Suite("Re-evaluation record version")
 struct ReevaluationRecordVersionTests {
-    @Test("The producer writes 3.7, reads 2.5 and later, and replays 3.7 and later")
+    @Test("The producer writes 3.8, reads 2.5 and later, and replays 3.7 and later")
     func currentVersion() {
-        #expect(ReevaluationRecordVersion.current == "3.7")
+        #expect(ReevaluationRecordVersion.current == "3.8")
         #expect(ReevaluationRecordVersion.minimumSupported == "2.5")
         #expect(ReevaluationRecordVersion.minimumReplayable == "3.7")
     }

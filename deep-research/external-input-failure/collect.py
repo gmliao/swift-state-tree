@@ -220,14 +220,20 @@ def evaluate(d, record):
             bad_joins.append(f"{land}: attempts {attempts}, expected failures {fail_j}, injected {injected_by_land[land]}, joins {values(land).get('joins')}")
         fail_l = expected_failures(seed, leaves_by_land[land], LEAVE_SALT, leave_rate)
         expected_leaves += fail_l
-        if values(land).get("leaves") != leaves_by_land[land] - fail_l:
-            bad_leaves.append(f"{land}: leaves {leaves_by_land[land]}, expected drops {fail_l}, handled {values(land).get('leaves')}")
-    # The leavers left before the quiet and drain waits, so every line holding their drops ends
-    # before the states were read; the first instance's own leaves come after its tail.
+        # Since #1326 a failed leave still applies: OnLeaveFailed runs instead of OnLeave.
+        if not (values(land).get("leaves") == leaves_by_land[land] - fail_l
+                and values(land).get("leaveFailures", 0) == fail_l):
+            bad_leaves.append(f"{land}: leaves {leaves_by_land[land]}, expected failures {fail_l}, "
+                              f"handled {values(land).get('leaves')}, failure handlers {values(land).get('leaveFailures')}")
+    # The leavers left before the quiet and drain waits, so every line holding their failures
+    # ends before the states were read; the first instance's own leaves come after its tail.
+    failed = sum(l["counters"].get("onLeaveResolverFailures", 0) for l in profile if l["ts"] <= read_at)
     dropped = sum(l["counters"]["onLeaveDropped"] for l in profile if l["ts"] <= read_at)
     gate("joins_per_room", not bad_joins, "; ".join(bad_joins[:5]))
     gate("leaves_per_room", not bad_leaves, "; ".join(bad_leaves[:5]))
-    gate("dropped_leaves_match_server", dropped == expected_leaves, f"server dropped {dropped}, expected {expected_leaves}")
+    # No drain happens before the read, so no leave is dropped (#1326).
+    gate("failed_leaves_match_server", failed == expected_leaves and dropped == 0,
+         f"server failures {failed}, dropped {dropped}; expected {expected_leaves} failures, 0 dropped")
     if leave_rate > 0:
         gate("leaves_happened", sum(leaves_by_land.values()) > 0, "no client left before the read")
 

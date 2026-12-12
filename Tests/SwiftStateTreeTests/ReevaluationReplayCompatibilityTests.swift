@@ -659,7 +659,7 @@ struct ReevaluationRecordVersionCompatibilityTests {
 
     /// Without a required version the runner still refuses a version it can't read: the
     /// fingerprint check refuses it first (#835 review).
-    @Test("A record whose version is malformed or newer than this build reads is refused by a runner that requires none", arguments: ["bogus", "3.7.1", "3.8", "4.0"])
+    @Test("A record whose version is malformed or newer than this build reads is refused by a runner that requires none", arguments: ["bogus", "3.8.1", "3.9", "4.0"])
     func unreadableVersionIsRefused(recorded: String) async throws {
         do {
             _ = try await runner(recorded: recorded, required: nil, recordsSyncStream: true)

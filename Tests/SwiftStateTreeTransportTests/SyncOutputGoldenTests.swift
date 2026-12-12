@@ -197,7 +197,9 @@ struct SyncOutputGoldenTests {
         let legacy = try ReevaluationRecordFile.openSource(filePath: Self.legacyRecordPath(golden))
         #expect(current is ReevaluationRecordLogSource)
         #expect(legacy is JSONReevaluationSource)
-        #expect(try await current.getMetadata().version == ReevaluationRecordVersion.current)
+        // The pre-flip record isn't re-recorded: it stays 3.7 through 3.8 (#1326), a record older
+        // than the current format that replay still accepts (`minimumReplayable`).
+        #expect(try await current.getMetadata().version == "3.7")
         #expect(try await legacy.getMetadata().version == "2.6")
         #expect(try await current.getRecordCompleteness() == .complete)
         let encoder = JSONEncoder()
