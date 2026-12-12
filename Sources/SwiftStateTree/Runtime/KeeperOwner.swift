@@ -246,6 +246,14 @@ extension LiveLandTurns {
             // keeper's leave doesn't throw for a draining land either (plan §15's closed-intake
             // row).
             return
+        } catch let error as FlowError {
+            // A `leave` flow's framework answer at the land's end (F4a): wherever the instance
+            // was, the drive's leave ends `landClosed` there (its append's drain check, or the
+            // pending inputs' drop).
+            switch error {
+            case .landFailed, .landClosed: throw LandInputRejection.landClosed
+            default: throw error
+            }
         }
         guard case .done = reply else {
             preconditionFailure("LiveLandTurns: .leave answers .done")

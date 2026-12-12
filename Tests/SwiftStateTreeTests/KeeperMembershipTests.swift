@@ -1,7 +1,7 @@
 // Tests/SwiftStateTreeTests/KeeperMembershipTests.swift
 //
 // The membership sub-model (#1382, Notes/design/keeper-submodels.md §7, step 1): its methods
-// keep I1–I3, the teardown's clear included, and a seeded run of random calls keeps them after
+// keep I1–I4, the teardown's clear included, and a seeded run of random calls keeps them after
 // every call.
 
 import Foundation
@@ -58,6 +58,72 @@ struct KeeperMembershipTests {
         // The attempt's later end is a no-op on the places.
         membership.endAttempt(1)
         #expect(membership.invariantViolations().isEmpty)
+    }
+
+    // MARK: The invariants break on purpose
+    //
+    // No order of the methods reaches a state that breaks I1–I4: a reservation is inserted only
+    // by `beginAttempt`, in the same call that sets the attempt's place from the same counter, and
+    // leaves only through `releasePlace` (which clears the attempt's place after it), `endAttempt`
+    // (which runs `releasePlace` first) and `clearForTeardown` (which clears both sides); the
+    // fields are `private(set)`. So each row below builds the broken state through the memberwise
+    // init (the only way in), and shows `invariantViolations()` names it: the rule the keeper
+    // checks at every step end can fail. The last row keeps the methods honest: a mutant that drops a release makes it red.
+
+    private func attempt(_ player: PlayerID, place: Epoch?) -> KeeperJoinAttempt {
+        KeeperJoinAttempt(requested: player, sessionID: SessionID("a"), sessionLeft: false, place: place)
+    }
+
+    @Test("I1: an attempt holding a place that isn't reserved is named")
+    func i1Breaks() {
+        var counter = EpochCounter()
+        let place = counter.next()
+        let membership = KeeperMembership(rejoinReservationEpochs: counter, joinAttempts: [1: attempt(p1, place: place)])
+        #expect(membership.invariantViolations().filter { $0.hasPrefix("I1") }.count == 1)
+    }
+
+    @Test("I2: a player with an empty reservation set is named")
+    func i2Breaks() {
+        let membership = KeeperMembership(rejoinReservations: [p1: []])
+        #expect(membership.invariantViolations().filter { $0.hasPrefix("I2") }.count == 1)
+    }
+
+    @Test("I3: a reservation or a place past the epoch counter is named")
+    func i3Breaks() {
+        var counter = EpochCounter()
+        let place = counter.next()
+        let fresh = EpochCounter()
+        let membership = KeeperMembership(
+            rejoinReservations: [p1: [place]], rejoinReservationEpochs: fresh, joinAttempts: [1: attempt(p1, place: place)]
+        )
+        #expect(membership.invariantViolations().filter { $0.hasPrefix("I3") }.count == 2)
+    }
+
+    @Test("I4: a reservation no attempt holds is named, whether the attempt is gone, another player's or holds another place")
+    func i4Breaks() {
+        var counter = EpochCounter()
+        let reserved = counter.next(), other = counter.next()
+        func violations(_ attempts: [UInt64: KeeperJoinAttempt]) -> [String] {
+            KeeperMembership(rejoinReservations: [p1: [reserved]], rejoinReservationEpochs: counter, joinAttempts: attempts)
+                .invariantViolations().filter { $0.hasPrefix("I4") }
+        }
+        #expect(violations([:]).count == 1, "no attempt at all")
+        #expect(violations([1: attempt(p2, place: reserved)]).count == 1, "another player's attempt holds the place")
+        #expect(violations([1: attempt(p1, place: other)]).count == 1, "the attempt holds another place")
+        #expect(violations([1: attempt(p1, place: nil)]).count == 1, "the attempt released it")
+        #expect(violations([1: attempt(p1, place: reserved)]).isEmpty, "a held place was named")
+    }
+
+    @Test("A released or ended attempt leaves no reservation behind (I4's mutant: a releasePlace that keeps the reservation)")
+    func releaseLeavesNoReservation() {
+        var membership = KeeperMembership()
+        membership.beginAttempt(1, requested: p1, sessionID: SessionID("a"), holdsPlace: true)
+        membership.releasePlace(1)
+        #expect(membership.invariantViolations().isEmpty, "a released place stayed reserved")
+        membership.beginAttempt(2, requested: p1, sessionID: SessionID("b"), holdsPlace: true)
+        membership.endAttempt(2)
+        #expect(membership.invariantViolations().isEmpty)
+        #expect(membership.rejoinReservations.isEmpty)
     }
 
     @Test("A leave's end matches its generation; the drain's start ends them all")

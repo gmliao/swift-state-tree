@@ -838,8 +838,9 @@ public enum InitializeResolverFailure: Sendable, Equatable {
 /// finalize event, so replay has nothing to check them against.
 ///
 /// The body can't throw (#593): the land is ending, so nothing would act on a refusal, and a
-/// body that calls throwing code handles its errors itself. A resolver that throws skips the
-/// body; the land's teardown goes on.
+/// body that calls throwing code handles its errors itself. A resolver that throws doesn't
+/// skip it: the body runs with no resolver output and `ctx.resolverFailure` set (#593 (a)),
+/// and the land's teardown goes on.
 ///
 /// Its context has no outputs (#893): an event it emits and a sync request it makes are dropped,
 /// because the land is ending and no tick or sync will run again. A server input it submits

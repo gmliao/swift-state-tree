@@ -369,6 +369,43 @@ extension Flow {
         .init(parts: parts.adding(label, carryingLink(label, deadline, runsIn, prepare, run, validate, apply), commits: false))
     }
 
+    /// A link with a request that may have nothing to resolve (#1417): `passingOn` runs first, in
+    /// the turn, and returns the value for the next link when there is nothing to ask. Then the
+    /// engine runs the next link in the same entry: no request, no worker, and this link's
+    /// `validate` and `apply` don't run. It returns nil when the link asks, and `prepare` builds
+    /// the request. `passingOn` takes the model and the carried value alone (no frame, so no
+    /// side store): a decision replay can make again from the same inputs. A commit link can't
+    /// pass on.
+    package func prepare<Ask: FlowValue, Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
+        _ label: String, resolving: Resolved.Type, yields: Next.Type,
+        passingOn: @escaping @Sendable (M, Carried) -> Next?,
+        deadline: Duration? = nil, runsIn: FlowRunsIn = .completion,
+        _ prepare: @escaping @Sendable (M, borrowing M.Frame, Carried) -> Ask,
+        run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
+        validate: @escaping @Sendable (M, borrowing M.Frame, Resolved) -> FlowVerdict<Plan>,
+        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> Next
+    ) -> Then<Next> {
+        .init(parts: parts.adding(label, skippableLink(label, deadline, runsIn, passingOn, { host, frame, carried in
+            FlowFiling(prepare(host, frame, carried))
+        }, run: eraseRun(label, run), validate, apply), commits: false))
+    }
+
+    /// `passingOn` (#1417), with the worker's input by value (#1321).
+    package func prepare<Ask: FlowValue, Payload: Sendable, Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
+        _ label: String, resolving: Resolved.Type, yields: Next.Type, carrying: Payload.Type,
+        passingOn: @escaping @Sendable (M, Carried) -> Next?,
+        deadline: Duration? = nil, runsIn: FlowRunsIn = .completion,
+        _ prepare: @escaping @Sendable (M, borrowing M.Frame, Carried) -> FlowAsk<Ask, Payload>,
+        run: @escaping @Sendable (Ask, Payload, FlowWorker<M>) async throws -> Resolved,
+        validate: @escaping @Sendable (M, borrowing M.Frame, Resolved) -> FlowVerdict<Plan>,
+        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> Next
+    ) -> Then<Next> {
+        .init(parts: parts.adding(label, skippableLink(label, deadline, runsIn, passingOn, { host, frame, carried in
+            let filing = prepare(host, frame, carried)
+            return FlowFiling(filing.ask, payload: filing.payload)
+        }, run: eraseRun(label, run), validate, apply), commits: false))
+    }
+
     /// A gate: its body reads and returns `.open`, `.wait` or `.after`; it runs again after each
     /// wait or timer, up to `maxRuns` times, and is told why (`wake`). The next link gets the
     /// opened value and whether the gate waited.
@@ -491,6 +528,27 @@ extension Flow {
         return .prepare(label, deadline: deadline, runsIn: runsIn,
                         files: { host, frame, erased in FlowFiling(prepare(host, frame, flowCast(erased, mismatch))) },
                         run: eraseRun(label, run),
+                        decision: FlowDecision(input: Resolved.self, mismatch: parts.mismatch(label, Resolved.self), validate: validate, apply: apply))
+    }
+
+    /// A `.prepare` whose turn side may pass on (#1417): `passingOn` is decided first from the model and the
+    /// carried value, `files` builds the request otherwise; both are typed on `Carried` and erased here.
+    func skippableLink<Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
+        _ label: String, _ deadline: Duration?, _ runsIn: FlowRunsIn,
+        _ passingOn: @escaping @Sendable (M, Carried) -> Next?,
+        _ files: @escaping @Sendable (M, borrowing M.Frame, Carried) -> FlowFiling,
+        run: @escaping FlowRun<M>,
+        _ validate: @escaping @Sendable (M, borrowing M.Frame, Resolved) -> FlowVerdict<Plan>,
+        _ apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> Next
+    ) -> FlowLink<M> {
+        let mismatch = parts.mismatch(label, Carried.self)
+        return .prepare(label, deadline: deadline, runsIn: runsIn,
+                        files: { host, frame, erased in
+                            let carried: Carried = flowCast(erased, mismatch)
+                            if let next = passingOn(host, carried) { return .passOn(next) }
+                            return files(host, frame, carried)
+                        },
+                        run: run,
                         decision: FlowDecision(input: Resolved.self, mismatch: parts.mismatch(label, Resolved.self), validate: validate, apply: apply))
     }
 
@@ -913,6 +971,40 @@ extension Flow where M.Frame == FlowNoFrame {
     ) -> Then<Next> {
         self.prepare(
             label, resolving: resolving, yields: yields, carrying: carrying, deadline: deadline, runsIn: runsIn,
+            { host, _, carried in prepare(host, carried) }, run: run,
+            validate: { host, _, resolved in validate(host, resolved) },
+            apply: { host, _, resolved, plan in apply(&host, resolved, plan) }
+        )
+    }
+
+    package func prepare<Ask: FlowValue, Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
+        _ label: String, resolving: Resolved.Type, yields: Next.Type,
+        passingOn: @escaping @Sendable (M, Carried) -> Next?,
+        deadline: Duration? = nil, runsIn: FlowRunsIn = .completion,
+        _ prepare: @escaping @Sendable (M, Carried) -> Ask,
+        run: @escaping @Sendable (Ask, FlowWorker<M>) async throws -> Resolved,
+        validate: @escaping @Sendable (M, Resolved) -> FlowVerdict<Plan>,
+        apply: @escaping @Sendable (inout M, Resolved, Plan) -> Next
+    ) -> Then<Next> {
+        self.prepare(
+            label, resolving: resolving, yields: yields, passingOn: passingOn, deadline: deadline, runsIn: runsIn,
+            { host, _, carried in prepare(host, carried) }, run: run,
+            validate: { host, _, resolved in validate(host, resolved) },
+            apply: { host, _, resolved, plan in apply(&host, resolved, plan) }
+        )
+    }
+
+    package func prepare<Ask: FlowValue, Payload: Sendable, Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
+        _ label: String, resolving: Resolved.Type, yields: Next.Type, carrying: Payload.Type,
+        passingOn: @escaping @Sendable (M, Carried) -> Next?,
+        deadline: Duration? = nil, runsIn: FlowRunsIn = .completion,
+        _ prepare: @escaping @Sendable (M, Carried) -> FlowAsk<Ask, Payload>,
+        run: @escaping @Sendable (Ask, Payload, FlowWorker<M>) async throws -> Resolved,
+        validate: @escaping @Sendable (M, Resolved) -> FlowVerdict<Plan>,
+        apply: @escaping @Sendable (inout M, Resolved, Plan) -> Next
+    ) -> Then<Next> {
+        self.prepare(
+            label, resolving: resolving, yields: yields, carrying: carrying, passingOn: passingOn, deadline: deadline, runsIn: runsIn,
             { host, _, carried in prepare(host, carried) }, run: run,
             validate: { host, _, resolved in validate(host, resolved) },
             apply: { host, _, resolved, plan in apply(&host, resolved, plan) }

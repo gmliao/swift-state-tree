@@ -60,7 +60,7 @@ struct KeeperCensusException {
 enum KeeperCensus {
     /// The groups `censusLabelsForTesting()` reflects.
     static let groups: Set<String> = [
-        "actor", "model", "model.membership", "behavior", "behavior.config", "turnSide", "turnSide.actions", "turnSide.replay", "behavior.reentrySentinel",
+        "actor", "model", "model.membership", "model.tickCounters", "model.syncCounters", "behavior", "behavior.config", "turnSide", "turnSide.actions", "turnSide.replay", "behavior.reentrySentinel",
     ]
 
     /// Every stored property, by storage path, with its home.
@@ -115,6 +115,8 @@ enum KeeperCensus {
             "actor.turnSide": .container,
             "behavior.config": .container,
             "model.membership": .container,
+            "model.tickCounters": .container,
+            "model.syncCounters": .container,
             "behavior.config.actualLandID": .behavior,
             "behavior.config.autoStartLoops": .behavior,
             "behavior.config.enableLiveStateHashRecording": .behavior,
@@ -142,6 +144,9 @@ enum KeeperCensus {
             "behavior.drainFlowIndex": .behavior,
             "behavior.initializationFlowIndex": .behavior,
             "behavior.joinLandEndAnswers": .behavior,
+            // #1335 F4a: the leave flows' indices, behind KEEPER_LEAVE_PATH.
+            "behavior.leaveFlowIndex": .behavior,
+            "behavior.takeoverLeaveFlowIndex": .behavior,
             // #546 row c (#1269): the entry notices' sink slot, a set-once, lock-guarded
             // reference (a listed exception below).
             "behavior.entryNotices": .behavior,
@@ -199,6 +204,9 @@ enum KeeperCensus {
             "turnSide.coreInputReplies": .replaced(by: "K2"),
             // #954 5b-2b: the takeovers' leaves intake started, driven by the `.join` step.
             "turnSide.joinTakeovers": .replaced(by: "K2"),
+            // #1335 F4a: a leave flow's resolver inputs and its callerless answers, within a step.
+            "turnSide.leaveFlowResolverInputs": .replaced(by: "K2"),
+            "turnSide.leaveFlowCallerlessAnswers": .replaced(by: "K2"),
             "turnSide.shutdownTurnWaiters": .replaced(by: "K2"),
             "turnSide.sharedAbandonmentCounter": .outside(.resolverAbandonment),
             "turnSide.serverInputs": .replaced(by: "K2"),
@@ -242,11 +250,11 @@ enum KeeperCensus {
             "model.sequence": .model,
             "model.syncRequestsByTick": .model,
             "model.failureTableMisses": .model,
-            "model.foldedSyncs": .model,
+            "model.syncCounters.foldedSyncs": .model,
             "model.hasHeldTransport": .model,
             "model.inFlightRecordResults": .model,
             "model.inFlightRecordSequences": .model,
-            "model.inTurnDeferredTurns": .model,
+            "model.syncCounters.inTurnDeferredTurns": .model,
             "model.inTurnDrainRetryBinding": .model,
             "model.inTurnSyncDue": .model,
             "model.inTurnSyncTurnKind": .model,
@@ -254,17 +262,17 @@ enum KeeperCensus {
             "model.inputDrainScheduled": .model,
             "model.inputTurnResults": .model,
             "model.inputsSkippedAfterDestroy": .model,
-            "model.joinSyncRequestTurnsForTesting": .model,
-            "model.joinSyncTicks": .model,
-            "model.joinSyncTurnBinding": .model,
-            "model.joinSyncTurnsForTesting": .model,
-            "model.joinSyncTurnsScheduledForTesting": .model,
-            "model.joinSyncWaitsForCommit": .model,
+            "model.syncCounters.joinSyncRequests": .model,
+            "model.syncCounters.joinSyncTicks": .model,
+            "model.syncCounters.joinSyncTurnBinding": .model,
+            "model.syncCounters.joinSyncTurnsRun": .model,
+            "model.syncCounters.joinSyncTurnsScheduled": .model,
+            "model.syncCounters.joinSyncWaitsForCommit": .model,
             "model.landRandom": .model,
-            "model.lastCommittedTickId": .model,
-            "model.lateFoldedSyncs": .model,
-            "model.nextTickId": .model,
-            "model.overdueFoldedSyncs": .model,
+            "model.tickCounters.lastCommitted": .model,
+            "model.syncCounters.lateFoldedSyncs": .model,
+            "model.tickCounters.next": .model,
+            "model.syncCounters.overdueFoldedSyncs": .model,
             "model.passInProgress": .model,
             "model.passOrdinal": .model,
             "model.pendingItemScans": .model,
@@ -279,6 +287,9 @@ enum KeeperCensus {
             // #954 5b-2b: the join flow's attempts.
             "model.membership.joinAttempts": .model,
             "model.membership.joinAttemptNumbers": .model,
+            // #1335 F4a: the leave flows' windows and their numbers.
+            "model.membership.leaveFlowWindows": .model,
+            "model.membership.leaveFlowNumbers": .model,
             "model.membership.joinInputTurnTakesSequence": .model,
             "model.membership.rejoinReservationEpochs": .model,
             "model.membership.rejoinReservations": .model,
@@ -298,7 +309,7 @@ enum KeeperCensus {
             "model.syncStreamCounter": .model,
             "model.ticklessJobTurns": .model,
             "model.ticklessJobWork": .model,
-            "model.ticksInFlight": .model,
+            "model.tickCounters.inFlight": .model,
             "model.transportRecordsFolds": .model,
             "turnSide.replay.recordedPassMismatches": .replay,
             "turnSide.replay.reevaluationSink": .replay,
@@ -354,7 +365,7 @@ enum KeeperCensus {
         ),
         // S3 (F8): `runSync` writes these outside a turn, until K2's `.syncDue` step.
         .init(
-            fields: ["model.foldedSyncs", "model.overdueFoldedSyncs", "model.inTurnSyncDue"],
+            fields: ["model.syncCounters.foldedSyncs", "model.syncCounters.overdueFoldedSyncs", "model.inTurnSyncDue"],
             home: .model, why: "S3: written by runSync outside a turn", endsIn: "K2"
         ),
     ]
@@ -372,6 +383,8 @@ extension KeeperCensus {
         "turnSide.failures": "the effect and the reply carry the failure (§4.3); the table only when nobody waits; while its record is in flight, model.inFlightRecordResults owns it (K22-Q5)",
         "turnSide.debugDrainWaiters": ".freeze's sendAndWait reply",
         "turnSide.inputTurnWaiters": "sendAndWait replies, answered in .recordTaken's step",
+        "turnSide.leaveFlowResolverInputs": "a leave flow's OnLeave resolver inputs (#1335 F4a), set by the host around the begin and taken by the resolve link's prepare in the same step; it goes with the side store (#700)",
+        "turnSide.leaveFlowCallerlessAnswers": "`takeoverLeave`'s append answers (#1335 F4a), left on the frame's side and continued by the host in the same step; it goes with the side store (#700)",
         "turnSide.joinTakeovers": "the join flow's takeover leaves (#954 5b-2b), filled by intake on the frame's side and drained by the `.join` step in the same step; it goes with the side store (#700)",
         "turnSide.coreInputReplies": "the core's waits, slot replies, job lane, refusals and held intakes, on the side until commit 4; the results ride .awaitRecordTaken and .recordTaken (§16 item 15)",
         "turnSide.debugHeldInputs": "the intake's own step is the barrier: coreInputReplies.heldWhileFrozen, stepped again at the thaw or the drain",
@@ -463,9 +476,9 @@ struct KeeperCensusTests {
             let container = KeeperCensus.groups.filter { path.hasPrefix($0 + ".") }.max { $0.count < $1.count }
                 ?? String(path.prefix { $0 != "." })
             switch (container, home) {
-            case ("model", .model), ("model.membership", .model), ("behavior", .behavior), ("behavior.config", .behavior), ("turnSide.replay", .replay):
+            case ("model", .model), ("model.membership", .model), ("model.tickCounters", .model), ("model.syncCounters", .model), ("behavior", .behavior), ("behavior.config", .behavior), ("turnSide.replay", .replay):
                 continue
-            case ("model", .container) where path == "model.membership":
+            case ("model", .container) where path == "model.membership" || path == "model.tickCounters" || path == "model.syncCounters":
                 continue
             case ("behavior", .container) where path == "behavior.config":
                 continue

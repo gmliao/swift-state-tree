@@ -31,10 +31,10 @@ A cache check belongs in the handler's `prepare` closure, which sees the State: 
 
 1. **Wrap.** The error is wrapped in `ResolverExecutionError.resolverFailed(name:underlyingError:)`. `name` is the resolver's base type name, without generic arguments (`"ProductInfo"`, not `"ProductInfo<ShopServices>"`).
 2. **Cancel the rest.** The entry's other resolvers, running in parallel, are cancelled.
-3. **Skip the handler.** The handler doesn't run. The exception is `OnInitialize(onResolverFailure: .continue)`, which runs without the outputs.
+3. **Skip the handler.** The handler doesn't run. The exceptions run without the outputs: `OnInitialize(onResolverFailure: .continue)`, and `OnLeave` (#1326), `OnFinalize` and `OnDestroyWhenEmpty` (#593), which run with `ctx.resolverFailure` set.
 4. **Tell the caller.** For an action, the transport sends an `ErrorPayload` to the client.
 
-The handler needs no error handling for its resolvers: it runs only after they succeeded, or, with `.continue`, gets `nil` outputs.
+The handler needs no error handling for its resolvers: it runs only after they succeeded, or gets `nil` outputs (with `.continue`, or in the handlers above, which can read `ctx.resolverFailure`).
 
 ```swift
 HandleAction(UpdateCart.self).prepare { _, action, _ in

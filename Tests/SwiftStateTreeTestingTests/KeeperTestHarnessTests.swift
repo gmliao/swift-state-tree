@@ -292,7 +292,10 @@ struct KeeperTestHarnessTests {
         for _ in 0 ..< 5 { _ = await land.keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) }
         let during = await land.port.standing()
         #expect(during.settleWaiters == 1, "the settle was answered while the save ran")
-        #expect(during.effectsInFlight == 1)
+        // The save is the takeover's OnLeave resolver: a core effect on the leave drive, a flow
+        // request on the leave flow (#1335 F4a).
+        let onFlow = KeeperLeavePath.forNewKeepers == .flow
+        #expect(during.effectsInFlight == (onFlow ? 0 : 1) && during.flowRequestsInFlight == (onFlow ? 1 : 0), "\(during)")
         #expect(during.parkedWorkers == 0)
         closed.open()
         #expect(await settle.value == .settled)
@@ -585,7 +588,7 @@ struct KeeperTestHarnessTests {
         let (land, _, _) = try await rig(tick: tick)
         // A sub-model nested in another struct, held as an optional or missing its conformance
         // drops out of this set.
-        #expect(land.subModelsFound == ["membership"])
+        #expect(land.subModelsFound == ["membership", "syncCounters", "tickCounters"])
         try land.checkSubModels("after the rig's join")
         try await land.leave("p1", client: "a")
         try await land.finish()
@@ -645,7 +648,7 @@ struct KeeperTestHarnessTests {
         await land.release(.onLeave)
         #expect(await rejoin.ended.wait(giveUp: rigGiveUp), "the shutdown left the rejoin parked")
         _ = try? await land.reply(of: rejoin, within: .ticks(1))
-        #expect(land.subModelsFound == ["membership"])
+        #expect(land.subModelsFound == ["membership", "syncCounters", "tickCounters"])
         #expect(throws: Never.self) { try land.checkSubModels("after the shutdown") }
         try await land.finish()
     }
@@ -725,7 +728,9 @@ struct KeeperTestHarnessTests {
             Issue.record("a tick was stepped with a save in flight")
         } catch let failure as HarnessFailure {
             #expect(failure.description.contains("not settled after"))
-            #expect(failure.description.contains("1 effect(s) and 0 flow request(s) in flight, 0 parked"), "\(failure)")
+            // The save: an effect on the leave drive, a flow request on the leave flow (F4a).
+            let inFlight = KeeperLeavePath.forNewKeepers == .flow ? "0 effect(s) and 1 flow request(s)" : "1 effect(s) and 0 flow request(s)"
+            #expect(failure.description.contains("\(inFlight) in flight, 0 parked"), "\(failure)")
             #expect(failure.description.contains("join(p1 as b)"))
         }
         #expect(land.ticksStepped == before)

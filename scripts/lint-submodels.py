@@ -7,9 +7,13 @@
             to `KeeperTurnSide`, `KeeperBehavior`, `Logger` or `probe`: a sub-model takes its
             inputs as parameters and returns its effects, so a `fileprivate` member or an
             extension in its file can't reach past its methods.
-  replace   no assignment replaces a whole sub-model (`membership = …`, `m.membership = …`)
-            anywhere under Sources/ or Tests/: a replacement skips every method's invariant.
-            A field's name is read from `KeeperModel`'s declarations whose type is a sub-model.
+  replace   no assignment replaces a whole sub-model anywhere under Sources/ or Tests/: a
+            replacement skips every method's invariant. A field's name is read from
+            `KeeperModel`'s declarations whose type is a sub-model. It counts through a model
+            value anywhere (`model.f = …`, `m.f = …`, any `…Model.f`/`…model.f`), and bare or
+            through `self.` only inside `KeeperModel`'s declaration or an extension of it, so a
+            land's own field of the same name (`state.ticks = …`) isn't one (Review on #1382).
+            Not seen: a model value under another name (`k.f = …`).
             Not seen: a replacement through `inout` (`reset(&m.membership)`) or `swap`, and one
             through a key path; a review catches those.
   entry     every machine entry of `KeeperModel` (`handle`, `handleAbandoned`,
@@ -93,13 +97,30 @@ def lint(root: pathlib.Path, out) -> int:
                 print(f"{path.relative_to(root)}:{number}: file: a sub-model's file ({type_name}) refers to '{hit.group(1)}'", file=out)
                 failures += 1
     if fields:
-        replace = re.compile(r"(?:^|[^\w.]|\.)(" + "|".join(sorted(fields)) + r")\s*=(?!=)")
+        names = "|".join(sorted(fields))
+        # Through a model value anywhere: `model.`, `m.`, or any `…Model.`/`…model.` receiver.
+        through_value = re.compile(r"(?:\b\w*[Mm]odel|\bm)\.(" + names + r")\s*=(?!=)")
+        # Bare or through `self.`: only inside `KeeperModel`'s own scope (its declaration or an
+        # extension), where the name is the model's field and not another type's.
+        in_scope = re.compile(r"(?:^|[^\w.]|\bself\.)(" + names + r")\s*=(?!=)")
+        opens_model = re.compile(r"\b(?:struct|extension)\s+KeeperModel\b")
         for path, text in texts.items():
+            depth = 0
+            model_depth = None  # the brace depth `KeeperModel`'s scope opened at, while inside it
+            opened = False      # its `{` has been seen (it may come on a later line)
             for number, line in enumerate(text.splitlines(), 1):
+                code = code_of(line)
+                if model_depth is None and opens_model.search(code):
+                    model_depth, opened = depth, False
+                inside = model_depth is not None
+                depth += code.count("{") - code.count("}")
+                if model_depth is not None:
+                    opened = opened or depth > model_depth
+                    if opened and depth <= model_depth:
+                        model_depth = None
                 if ALLOW in line:
                     continue
-                code = code_of(line)
-                match = replace.search(code)
+                match = through_value.search(code) or (in_scope.search(code) if inside else None)
                 if not match:
                     continue
                 # A declaration (`var membership = …`, `let membership = …`) isn't a replacement.
@@ -117,6 +138,8 @@ def lint(root: pathlib.Path, out) -> int:
 def self_test() -> int:
     model = "struct KeeperModel {\n    var membership: KeeperMembership = KeeperMembership()\n}\n"
     sub = "@PlainData @SubModel\nstruct KeeperMembership {\n    private(set) var a = 0\n}\n"
+    tick_model = "struct KeeperModel {\n    var ticks: KeeperTicks = KeeperTicks()\n}\n"
+    tick_sub = "@PlainData @SubModel\nstruct KeeperTicks {\n    private(set) var a = 0\n}\n"
     cases = [
         ("clean", {"Sources/M.swift": model, "Sources/S.swift": sub,
                    "Sources/U.swift": "func f(m: inout KeeperModel) { m.membership.endAllLeaves() }\n"}, 0),
@@ -150,6 +173,28 @@ def self_test() -> int:
                    "Sources/E.swift": "extension KeeperModel {\n    mutating func handleMail(_ m: KeeperMail, _ turn: inout MailTurn<KeeperModel>) {\n        work()\n    }\n}\n"}, 1),
         ("another machine's entry isn't the keeper's", {"Sources/M.swift": model, "Sources/S.swift": sub,
                    "Sources/E.swift": "// Turn<KeeperModel>\nextension Demo {\n    mutating func handle(_ i: Int, _ turn: inout Turn<Demo>) {\n        work()\n    }\n}\n"}, 0),
+        # The replacement rule reads the keeper model's receiver, not the bare name (Review on
+        # #1382): a land's own state field of a sub-model's name is the land's.
+        ("a land's state field of that name isn't the model's", {"Sources/M.swift": tick_model, "Sources/S.swift": tick_sub,
+                   "Tests/T.swift": "func f(state: inout Demo) { state.ticks = 1 }\n"}, 0),
+        ("bare, outside the model's scope, isn't the model's", {"Sources/M.swift": tick_model, "Sources/S.swift": tick_sub,
+                   "Tests/T.swift": "struct Demo { var ticks = 0; mutating func f() { ticks = 1 } }\n"}, 0),
+        ("replace through `model.`", {"Sources/M.swift": model, "Sources/S.swift": sub,
+                   "Sources/U.swift": "func f(model: inout KeeperModel, x: KeeperMembership) { model.membership = x }\n"}, 1),
+        ("replace through `m.`", {"Sources/M.swift": tick_model, "Sources/S.swift": tick_sub,
+                   "Tests/T.swift": "func f(m: inout KeeperModel, y: KeeperTicks) { m.ticks = y }\n"}, 1),
+        ("replace through another model value (`twinModel.`)", {"Sources/M.swift": model, "Sources/S.swift": sub,
+                   "Tests/T.swift": "func f(twinModel: inout KeeperModel) { twinModel.membership = .init() }\n"}, 1),
+        ("replace through `self.` in a model extension", {"Sources/M.swift": model, "Sources/S.swift": sub,
+                   "Sources/U.swift": "extension KeeperModel {\n    mutating func f() {\n        self.membership = .init()\n    }\n}\n"}, 1),
+        ("`self.` in another type isn't the model's", {"Sources/M.swift": model, "Sources/S.swift": sub,
+                   "Sources/U.swift": "struct Other {\n    var membership = 0\n    mutating func f() { self.membership = 1 }\n}\n"}, 0),
+        ("bare in a model extension after another type's scope closed", {"Sources/M.swift": model, "Sources/S.swift": sub,
+                   "Sources/U.swift": "struct Other { var a = 0 }\nextension KeeperModel {\n    mutating func f() {\n        membership = .init()\n    }\n}\n"}, 1),
+        ("bare in a model extension whose brace is on the next line", {"Sources/M.swift": model, "Sources/S.swift": sub,
+                   "Sources/U.swift": "extension KeeperModel\n{\n    mutating func f() {\n        membership = .init()\n    }\n}\n"}, 1),
+        ("bare after the model's extension closed isn't the model's", {"Sources/M.swift": model, "Sources/S.swift": sub,
+                   "Sources/U.swift": "extension KeeperModel {\n    func g() {}\n}\nstruct Other {\n    var membership = 0\n    mutating func f() { membership = 1 }\n}\n"}, 0),
         # Limit: a block comment spanning lines is read as code.
         ("limit: a multi-line block comment is code", {"Sources/M.swift": model, "Sources/S.swift": sub,
                    "Sources/U.swift": "/*\nm.membership = x\n*/\n"}, 1),

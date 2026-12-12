@@ -1079,6 +1079,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             coreBehavior.declareDrainFlow()
             // The initialization flow (F6a-1), until F6b makes it the default.
             if KeeperInitializationPath.forNewKeepers == .flow { coreBehavior.declareInitializationFlow() }
+            // The leave flows (F4a), behind `KEEPER_LEAVE_PATH` until F4b flips its default.
+            if KeeperLeavePath.forNewKeepers == .flow { coreBehavior.declareLeaveFlows() }
             // A join's input turn takes a record number only when it will be OnJoin's (#954
             // 5b-2b, case 12): a land without OnJoin records nothing for a join.
             self.model.membership.setJoinInputTurnTakesSequence(coreBehavior.ops.onJoin != nil && coreBehavior.config.mode != .reevaluation)
@@ -1786,6 +1788,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         twin.declareJoinFlow()
         twin.declareDrainFlow()
         if KeeperInitializationPath.forNewKeepers == .flow { twin.declareInitializationFlow() }
+        if KeeperLeavePath.forNewKeepers == .flow { twin.declareLeaveFlows() }
         return (twinModel, twin, store, self)
     }
 
@@ -1819,6 +1822,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             "actor": labels(self),
             "model": labels(model),
             "model.membership": labels(model.membership),
+            "model.tickCounters": labels(model.tickCounters),
+            "model.syncCounters": labels(model.syncCounters),
             "behavior": labels(behavior),
             "behavior.config": labels(behavior.config),
             "turnSide": labels(turnSide),
@@ -3521,7 +3526,9 @@ enum KeeperLeaveRequest: Sendable {
     case droppedByDrain
 }
 
-/// What the leave carries across its awaits: the outgoing entry, read in L1.
+/// What the leave carries across its awaits: the outgoing entry, read in L1. Plain data: a
+/// leave flow's start carries it (F4a).
+@PlainData
 struct KeeperLeaveCapture: Sendable {
     let playerID: PlayerID
     /// The leaving entry's generation: the leave in flight's marker (#943).
@@ -4731,6 +4738,12 @@ extension KeeperModel {
         side.probe?("leave-ended")
     }
 
+    /// A leave whose OnLeave never runs, dropped by the land's end: the one count of
+    /// `onLeaveDropped`, for the drive's append and a leave flow's release (F4a).
+    static func noteLeaveDropped() {
+        ResolverDeadline.metrics.noteOnLeaveDropped()
+    }
+
     /// The drain's start ends every leave in flight (#943), once the drain flag is set: the
     /// waiters resume and find the land draining (the join flow's drain seam). Called in the segment that sets the
     /// flag, after it: `failLand`, the live shutdown turn (`completeShutdownTurn`) and the idle
@@ -4765,17 +4778,7 @@ extension KeeperModel {
     /// The tick a tickless drain (or a pending-items pass) records under: `nextTickId - 1`,
     /// advancing `nextTickId` first when no tick has been taken yet, so records never use -1.
     mutating func executingTickIdForPendingItems() -> Int64 {
-        var executingTickId = nextTickId - 1
-        if executingTickId < 0 {
-            nextTickId = max(lastCommittedTickId + 1, 0)
-            executingTickId = nextTickId - 1
-            // If still negative (lastCommittedTickId was -1), use 0
-            if executingTickId < 0 {
-                nextTickId = 1
-                executingTickId = 0
-            }
-        }
-        return executingTickId
+        tickCounters.executingTickIdForPendingItems()
     }
 
     /// The held result as its caller gets it, taking the failure out of the table.
@@ -5223,15 +5226,27 @@ extension KeeperModel {
         _ capture: KeeperLeaveCapture,
         error: any Error
     ) -> KeeperLeaveRequest {
+        leaveResolversFailed(behavior, &side, &outputs, capture, failure: ResolverFailure(error), logged: "\(error)")
+    }
+
+    /// `leaveResolversFailed` with the failure already built: a leave flow's worker caught the
+    /// error and carried it as a value (F4a), with the text the warning logs.
+    mutating func leaveResolversFailed(
+        _ behavior: KeeperBehavior,
+        _ side: inout KeeperTurnSide,
+        _ outputs: inout TurnOutputs,
+        _ capture: KeeperLeaveCapture,
+        failure: ResolverFailure,
+        logged: String
+    ) -> KeeperLeaveRequest {
         behavior.logger.warning("OnLeave resolvers failed: the leave applies with the failure", metadata: [
             "playerID": .string(capture.playerID.rawValue),
-            "error": .string("\(error)"),
+            "error": .string(logged),
         ])
-        let request = leaveAppend(behavior, &side, &outputs, capture, resolverOutputs: [:],
-                                  resolverFailure: ResolverFailure(error), resolvedAtTick: lastCommittedTickId)
-        if case .droppedByDrain = request { return request }
-        ResolverDeadline.metrics.noteOnLeaveResolverFailed()
-        return request
+        // Counted when its item applies and the handler runs (`applyLifecycleItem`): a failed
+        // leave the land's end drops counts in `onLeaveDropped` only.
+        return leaveAppend(behavior, &side, &outputs, capture, resolverOutputs: [:],
+                           resolverFailure: failure, resolvedAtTick: lastCommittedTickId)
     }
 
     /// L2: the OnLeave input's append. A tickless land waits for its input turn (L3 follows it);
@@ -5254,7 +5269,7 @@ extension KeeperModel {
         guard !side.isDraining else {
             // Dropped here: the window ends in this segment.
             endLeaveInFlight(&side, of: capture.playerID, generation: capture.entryGeneration)
-            ResolverDeadline.metrics.noteOnLeaveDropped()
+            KeeperModel.noteLeaveDropped()
             behavior.logger.warning("OnLeave dropped: the land started closing during its resolvers", metadata: [
                 "playerID": .string(capture.playerID.rawValue),
             ])
@@ -5538,10 +5553,14 @@ extension KeeperModel {
         serverInputsInFlight = max(0, serverInputsInFlight - droppedServerInputs)
         var failed: [CheckedContinuation<InputOutcome, any Error>] = []
         for item in dropped {
-            // A dropped leave's window ends here (#1097 step 6, §4.7.1).
-            if case let .lifecycle(lifecycle) = item, lifecycle.kind == .leave,
-               let playerID = lifecycle.playerID, let generation = membership.leavesInFlight[playerID] {
-                endLeaveInFlight(&side, of: playerID, generation: generation)
+            // A dropped leave's window ends here (#1097 step 6, §4.7.1), and its OnLeave never
+            // runs: it counts once, as the append's drop does (#1335 F4a, plan rev 3, the third
+            // drain exit), on both leave paths. The drain mark may have ended the window first.
+            if case let .lifecycle(lifecycle) = item, lifecycle.kind == .leave {
+                if let playerID = lifecycle.playerID, let generation = membership.leavesInFlight[playerID] {
+                    endLeaveInFlight(&side, of: playerID, generation: generation)
+                }
+                if behavior.config.mode == .live { KeeperModel.noteLeaveDropped() }
             }
             if let waiter = side.inputTurnWaiters.removeValue(forKey: item.sequence) {
                 failed.append(waiter)
@@ -5766,7 +5785,7 @@ extension KeeperModel {
                 state.clearDirty()
             }
             inTurnSyncDue = false
-            joinSyncWaitsForCommit = false
+            syncCounters.noteCommitted()
             side.probe?("sync-committed")
             // Joins left over a commit's budget: the next sync-only turn completes them.
             if !behavior.hasPeriodicSync {
@@ -5783,8 +5802,7 @@ extension KeeperModel {
             inTurnSyncDue = false
         case .deferredBackPressure:
             inTurnSyncDue = false
-            inTurnDeferredTurns += 1
-            if joinSyncOnly { joinSyncWaitsForCommit = true }
+            syncCounters.noteDeferred(joinSyncOnly: joinSyncOnly)
             if !behavior.hasPeriodicSync {
                 retrySyncOnlyTurnAfterWriterDrain(&side, &outputs, transport: transport)
             }
@@ -5860,9 +5878,7 @@ extension KeeperModel {
         after delay: Duration,
         transport port: any LandKeeperTransport
     ) {
-        guard joinSyncTurnBinding != syncBinding.current else { return }
-        joinSyncTurnBinding = syncBinding.current
-        joinSyncTurnsScheduledForTesting += 1
+        guard syncCounters.scheduleJoinSyncTurn(binding: syncBinding.current) else { return }
         beginRequestedSyncWork()
         let followUp = SyncTurnFollowUp(port: port, binding: syncBinding.current)
         if stageCoreSyncFollowUp(&side, .joinSync(delay: delay), followUp) { return }
@@ -6062,6 +6078,11 @@ extension KeeperModel {
             endLeaveInFlight(&side, of: playerID, generation: generation)
         }
         if skipsAfterDestroy(behavior, .lifecycle(lifecycleItem)) { return }
+        // A leave whose resolvers failed: its handler runs now, with the failure (#1326). Counted
+        // here, where it runs, so a failed leave dropped before it applies counts only as a drop.
+        if lifecycleItem.kind == .leave, lifecycleItem.resolverFailure != nil, behavior.config.mode == .live {
+            ResolverDeadline.metrics.noteOnLeaveResolverFailed()
+        }
         // Recorded before the handler runs (see the action case). Its outputs are projected only
         // when something reads records, as the action case's are.
         let resolverOutputsDict = behavior.recordsInputs ? lifecycleItem.heldResolverOutputs.recordedEntries : [:]
@@ -6456,7 +6477,7 @@ extension KeeperModel {
                 flowFrameLent = true
                 let disposition = flowInputTurn(&self, &frame, flowItem)
                 flowFrameLent = false
-                side = frame.held.take()!
+                side = frame.returnSide()
                 switch disposition {
                 case .committed(let handoffs):
                     outputs.append(frame.outputs)
@@ -6596,7 +6617,7 @@ extension KeeperModel {
         if side.failure != nil {
             // The land failed in this batch (#535): no tick handler, no events, no sync. The
             // inputs applied before it are recorded; no state hash and no W2 (it never ran).
-            lastCommittedTickId = tickId
+            tickCounters.commit(tickId: tickId)
             // The prefix's events and sync requests are taken and not sent: no output after a
             // failure (§3.2 step 4).
             _ = takeEmittedEvents(side, forTick: tickId)
@@ -6617,7 +6638,7 @@ extension KeeperModel {
         withHandlerStep(behavior, side, ctx) { m, ctx in
             runLifecycle(handler, &m.state, ctx)
         }
-        lastCommittedTickId = tickId
+        tickCounters.commit(tickId: tickId)
 
         var stateHash: String?
         var stateSnapshot: StateSnapshot?
@@ -6656,7 +6677,7 @@ extension KeeperModel {
         if joinSync {
             // Tick and sync work in one turn that is not a fold: counted apart, so turn timing
             // can tell these turns from folded ones.
-            joinSyncTicks += 1
+            syncCounters.noteJoinOnlySyncTick()
             if transportRecordsFolds, let transport,
                case .refused = callOut(behavior, &side, &outputs, { _, _ in transport.noteInTurnJoinSyncTick() }) {
                 refused = true
@@ -6695,7 +6716,7 @@ extension KeeperModel {
             tickLateness: start - fold.deadline,
             coincidentWindow: behavior.coincidentSyncWindow
         )
-        if report.isLate { lateFoldedSyncs += 1 }
+        if report.isLate { syncCounters.noteLateFold() }
         // A refusal ends the land in the call (`callOut`), before the tick's inputs: the caller's
         // failure branch skips them and the handler, so the position says the failure ended
         // the tick's inputs (`endsInputs`), with none applied, and replay skips them too.
@@ -7547,8 +7568,7 @@ extension KeeperModel {
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs
     ) -> ReevaluationTickRecord? {
-        let tickId = nextTickId
-        nextTickId += 1
+        let tickId = tickCounters.takeTurnID()
         let item = KeeperPendingItem.shutdown(KeeperPendingShutdownItem(
             sequence: sequence.take(),
             resolvedAtTick: lastCommittedTickId
@@ -7557,7 +7577,7 @@ extension KeeperModel {
         let applied = applyInputs(behavior, &side, &outputs, [item], executingTickId: tickId, reportJoins: { m, side, outputs, results in
             m.reportJoinsInTurn(behavior, &side, &outputs, results)
         }, flowInputTurn: Self.noFlowInputTurn).applied
-        lastCommittedTickId = tickId
+        tickCounters.commit(tickId: tickId)
         guard behavior.reevaluationRecorder != nil else { return nil }
         var record = makeTurnRecord(behavior, tickId: tickId, applied: applied, emitted: [])
         if behavior.config.enableLiveStateHashRecording {

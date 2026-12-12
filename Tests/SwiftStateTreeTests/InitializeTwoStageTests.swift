@@ -441,13 +441,46 @@ private func hostedRun(_ definition: LandDefinition<RoomState>, _ path: String) 
 
 // MARK: - Destroy handlers (#593 §1)
 
-/// Throws, so the destroy handler it belongs to is skipped.
+/// How many times each land's `FailingFinalizeResolver` ran, keyed by land ID so parallel tests
+/// don't share a count.
+enum FailingFinalizeResolverRuns {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var runs: [String: Int] = [:]
+    static func note(_ landID: String) { lock.withLock { runs[landID, default: 0] += 1 } }
+    static func count(_ landID: String) -> Int { lock.withLock { runs[landID] ?? 0 } }
+}
+
+/// Throws, so the destroy handler it belongs to runs with `ctx.resolverFailure` (#593 (a)).
 @PlainData
 struct FailingFinalizeResolver: Resolver {
     typealias Dependencies = NoServices
     typealias Output = RoomConfigOutput
+    let landID: String
     func resolve(_ deps: NoServices) async throws -> RoomConfigOutput {
+        FailingFinalizeResolverRuns.note(landID)
         throw RoomSetupError.noConfig
+    }
+}
+
+/// OnFinalize's log line: "finalize", or with the failure's code when its resolvers failed.
+private func finalizeLine(_ ctx: LandContext) -> String {
+    ctx.resolverFailure.map { "finalize:\($0.code)" } ?? "finalize"
+}
+
+/// An initialization that always refuses, with OnFinalize's resolver failing: a land whose
+/// destroy handlers never run, so its resolvers never run either.
+private func makeRefusedDestroyDefinition() -> LandDefinition<RoomState> {
+    Land("destroy-refused", using: RoomState.self) {
+        Lifetime {
+            OnInitialize().prepare { _, ctx in RoomConfigResolver(landID: ctx.landID) } validate: { _, _, _ in
+                Verdict { () -> RoomConfigOutput in throw RoomSetupError.noConfig }
+            } apply: { state, _, config, _ in
+                state.maxPlayers = config.maxPlayers
+            }
+            OnFinalize().prepare { _, ctx in FailingFinalizeResolver(landID: ctx.landID) } apply: { state, _, ctx in
+                state.log.append(finalizeLine(ctx))
+            }
+        }
     }
 }
 
@@ -460,8 +493,8 @@ private func makeDestroyDefinition(failingResolver: Bool) -> LandDefinition<Room
         return Land("destroy-handlers", using: RoomState.self) {
             Lifetime {
                 destroyWhenEmpty
-                OnFinalize().prepare { _, _ in FailingFinalizeResolver() } apply: { state, _, _ in
-                    state.log.append("finalize")
+                OnFinalize().prepare { _, ctx in FailingFinalizeResolver(landID: ctx.landID) } apply: { state, _, ctx in
+                    state.log.append(finalizeLine(ctx))
                 }
             }
         }
@@ -708,13 +741,25 @@ struct InitializeTwoStageTests {
         #expect(refused.errorMessage.contains("OnInitialize's validate refused in replay"), "\(refused.errorMessage)")
     }
 
-    @Test("Destroy handlers: each runs exactly once; a resolver that throws skips its handler, and the teardown goes on", arguments: [false, true])
+    @Test("Destroy handlers: each runs exactly once; a resolver that throws still runs its handler, with ctx.resolverFailure, and the teardown goes on (#593 (a))", arguments: [false, true])
     func destroyHandlers(failingResolver: Bool) async throws {
         let transport = InitStageTransport()
         let keeper = try await makeKeeper(makeDestroyDefinition(failingResolver: failingResolver), landID: "destroy:\(UUID().uuidString)", transport: transport)
         try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
         await keeper.forceShutdown()
         #expect(transport.destroyed, "the teardown finished")
-        #expect(await keeper.currentState().log == (failingResolver ? ["destroyWhenEmpty"] : ["destroyWhenEmpty", "finalize"]))
+        #expect(await keeper.currentState().log == (failingResolver ? ["destroyWhenEmpty", "finalize:threw"] : ["destroyWhenEmpty", "finalize"]))
+    }
+
+    @Test("A land whose destroy handlers are skipped (a failed initialization) runs none of their resolvers either, so there is no resolver failure to run them with (#593 (a))")
+    func skippedDestroyHandlersRunNoResolvers() async throws {
+        let transport = InitStageTransport()
+        let landID = "destroy-refused:\(UUID().uuidString)"
+        let keeper = try await makeKeeper(makeRefusedDestroyDefinition(), landID: landID, transport: transport)
+        try await expectRefused(keeper, transport, with: RoomSetupError.noConfig)
+        await transport.waitUntilDestroyed()
+        let log = await keeper.currentState().log
+        #expect(!log.contains { $0.hasPrefix("finalize") }, "\(log)")
+        #expect(FailingFinalizeResolverRuns.count(landID) == 0, "OnFinalize's resolver ran on a land that skips its handlers")
     }
 }

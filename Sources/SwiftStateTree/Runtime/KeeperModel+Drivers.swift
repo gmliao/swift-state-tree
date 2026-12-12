@@ -43,16 +43,13 @@ extension KeeperModel {
     /// flight before it takes the pending inputs).
     mutating func tickStart(_ side: KeeperTurnSide) -> Int64? {
         guard !side.isDraining, !shutdownRequested else { return nil }
-        ticksInFlight += 1
-        defer { nextTickId += 1 }
-        return nextTickId
+        return tickCounters.start()
     }
 
     /// Ends a started tick: `true` when no tick is in flight any more, and the caller wakes
     /// whoever waits for that.
     mutating func tickEnd() -> Bool {
-        ticksInFlight -= 1
-        return ticksInFlight == 0
+        tickCounters.end()
     }
 
     // MARK: - The tickless input drain (`runInputDrain`)
@@ -118,9 +115,8 @@ extension KeeperModel {
     mutating func foldSyncIntoTick(now: ContinuousClock.Instant, deadline: ContinuousClock.Instant, foldPending: Bool) -> PendingFold? {
         var fold: PendingFold?
         if !foldPending {
-            foldedSyncs += 1
             let overdue = deadline < now
-            if overdue { overdueFoldedSyncs += 1 }
+            syncCounters.noteFold(overdue: overdue)
             fold = PendingFold(deadline: deadline, overdueAtFold: overdue)
         }
         inTurnSyncDue = true

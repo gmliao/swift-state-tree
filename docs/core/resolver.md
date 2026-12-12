@@ -12,7 +12,7 @@ Resolvers belong to actions (`HandleAction`), `CanJoin`, `OnJoin`, `OnLeave` and
 
 - **Handlers stay synchronous.** A handler doesn't await; its data has arrived before it runs.
 - **Parallel loading.** An entry's resolvers run in parallel.
-- **One failure stops the handler.** Any resolver that throws skips the handler (see [Error Handling](#error-handling)).
+- **One failure stops the handler.** Any resolver that throws skips the handler, except in the handlers that run anyway: `OnLeave` and the destroy handlers (see [Error Handling](#error-handling)).
 - **Typed outputs.** The handler receives each output as a typed parameter, in the order the resolvers are declared.
 
 Two forms exist today:
@@ -184,6 +184,8 @@ Lifetime {
 
 `OnFinalize` has no `validate` stage: the land is ending, so a refusal would have nothing to act on.
 
+When an `OnFinalize` resolver throws, `apply` still runs. Its output is `nil`, and `ctx.resolverFailure` says why (`failure.code` is `"threw"`). The land is ending, so this is the last place to react, for example to log that the results weren't saved.
+
 Limit: in `OnInitialize`, `ctx.metadata` is empty. The land's creation metadata doesn't reach it.
 
 ### Join Resolvers
@@ -255,7 +257,7 @@ When resolver execution fails:
 
 1. **All resolvers cancelled**: If any resolver fails, other parallel resolvers are automatically cancelled
 2. **Error wrapped**: Error is wrapped in `ResolverExecutionError`, including resolver name
-3. **Handler not executed**: If resolver fails, handler doesn't execute. The exception is `OnInitialize(onResolverFailure: .continue)`, which runs without the outputs (see [Deadline](#deadline))
+3. **Handler not executed**: If resolver fails, handler doesn't execute. The exceptions run without the outputs: `OnInitialize(onResolverFailure: .continue)` (see [Deadline](#deadline)), and `OnLeave`, `OnFinalize` and `OnDestroyWhenEmpty`, which run with `ctx.resolverFailure` set, since the player or the land goes either way
 4. **Error sent to client**: Error is automatically converted to `ErrorPayload` and sent to client
 
 ### Error Types
@@ -287,7 +289,7 @@ public enum ResolverExecutionError: Error, Sendable {
 
 ### Deadline
 
-One resolver group, meaning the resolvers of one action, join or leave, has a deadline. OnInitialize's resolvers have their own, longer one, `RESOLVER_INIT_TIMEOUT_MS` (Int, default 30000; 0 disables it), since every join, leave and action waits for the land's initialization. The destroy handlers' resolvers (OnFinalize, and the destroy-when-empty handler's when they are set on `LandDefinition`) have none: they run on the destroy path, outside every player's queue, and a cut-off one would skip its handler, such as a final save. The deadline is `RESOLVER_TIMEOUT_MS` (Int, default 5000; 0 disables it; a negative or non-integer value gives the default) (#104). A group still running at the deadline is cancelled, and the call throws `ResolverExecutionError.timedOut`, naming the resolvers still running. A timeout is handled like any resolver failure:
+One resolver group, meaning the resolvers of one action, join or leave, has a deadline. OnInitialize's resolvers have their own, longer one, `RESOLVER_INIT_TIMEOUT_MS` (Int, default 30000; 0 disables it), since every join, leave and action waits for the land's initialization. The destroy handlers' resolvers (OnFinalize, and the destroy-when-empty handler's when they are set on `LandDefinition`) have none: they run on the destroy path, outside every player's queue, and a cut-off one would leave its handler without its output, such as the data for a final save. The deadline is `RESOLVER_TIMEOUT_MS` (Int, default 5000; 0 disables it; a negative or non-integer value gives the default) (#104). A group still running at the deadline is cancelled, and the call throws `ResolverExecutionError.timedOut`, naming the resolvers still running. A timeout is handled like any resolver failure:
 
 | Where | On a failure or timeout |
 |---|---|

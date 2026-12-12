@@ -128,7 +128,8 @@ public enum ResolverExecutor {
 
     /// `executeResolvers` without the deadline, for the destroy handlers' resolvers
     /// (OnDestroyWhenEmpty, OnFinalize, #104). They run on the destroy path, outside every
-    /// player's queue, and a cut-off one would skip its handler (a final save, for example).
+    /// player's queue, and a cut-off one would leave its handler without its output (the data
+    /// for a final save, for example): the handler still runs, with `ctx.resolverFailure` (#593 (a)).
     package static func executeResolversWithoutDeadline(
         executors: [any AnyResolverExecutor],
         resolverContext: ResolverContext,

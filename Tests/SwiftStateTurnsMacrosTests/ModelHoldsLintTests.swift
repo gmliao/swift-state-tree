@@ -125,6 +125,8 @@ enum ModelHoldsLint {
         "applyLateReentryOutsideFrame": "the frame's backstop outside a frame: after a frame, after the sync handler and at a step's end; borrows the side for the failure, then for the flush (Review r1 on #997, MF1)",
         "leaveDrive": "the leave's driver: its next await as a run or a wait, or its end",
         "joinFlowBegin": "the join flow's `.join` step (#954 5b-2b): the engine's begin in the flow frame, the intake signal, then the takeovers' leaves, outside any body",
+        "leaveDriveOrFlow": "a begun leave on the keeper's leave path (#1335 F4a): a leave flow's begin in the flow frame, or the leave's driver",
+        "leaveFlowAnswers": "the leave flows' append answers (#1335 F4a): the callerless ones taken from the side, each continued by the leave's driver",
         "joinFlowDriveTakeovers": "the takeover leaves intake started (#954 5b-2b): the side's list taken, the old session's retirement as a step, each leave's driver",
         "continueAfterLeave": "a leave's end: the reply, or the kicking join's J3 and the rest of the join",
         "awaitCoreInputTurn": "a flow's input-turn wait: kept on the side, with the drain's schedule",
@@ -1777,7 +1779,7 @@ struct ModelHoldsLintTests {
         // renamed one can't leave a stale exception.
         let frame = Set(report.holders.filter { $0.path == ModelHoldsLint.sideStoreFramePath && !$0.name.contains(" body in ") }.map(\.name))
         #expect(Set(ModelHoldsLint.sideStoreFrame.keys).isSubset(of: frame), "frame members missing: \(Set(ModelHoldsLint.sideStoreFrame.keys).subtracting(frame).sorted())")
-        #expect(ModelHoldsLint.sideStoreFrame.count == 58, "the side-store frame: \(ModelHoldsLint.sideStoreFrame.keys.sorted())")
+        #expect(ModelHoldsLint.sideStoreFrame.count == 60, "the side-store frame: \(ModelHoldsLint.sideStoreFrame.keys.sorted())")
         #expect(report.holders.contains { $0.path == drivers && $0.name == "tickStart" },
                 "holders in \(drivers): \(report.holders.filter { $0.path == drivers }.map(\.name))")
         // Each family of closure holders is found: every member that gives a closure the model

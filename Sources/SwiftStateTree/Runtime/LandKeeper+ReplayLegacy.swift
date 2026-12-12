@@ -804,7 +804,7 @@ extension LandKeeper {
             // The land failed in this tick's inputs (#535, a legacy failure arrives here as a
             // `landFailure` item): no tick handler, no state hash, no W2 and no outputs, as the
             // in-turn tick (`runTickTurn`). The inputs applied before it were recorded.
-            model.lastCommittedTickId = tickId
+            model.tickCounters.commit(tickId: tickId)
             _ = model.takeEmittedEvents(turnSide, forTick: tickId)
             _ = model.syncRequestsByTick.removeValue(forKey: tickId)
             return
@@ -833,7 +833,7 @@ extension LandKeeper {
 
         // Update lastCommittedTickId after tick execution completes
         // This represents the world state's current committed tick
-        model.lastCommittedTickId = tickId
+        model.tickCounters.commit(tickId: tickId)
 
         // Flush deterministic outputs (emitted events + sync requests) for this tick.
         await flushOutputs(forTick: tickId)

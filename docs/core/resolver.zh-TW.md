@@ -12,7 +12,7 @@ Resolver 屬於 action（`HandleAction`）、`CanJoin`、`OnJoin`、`OnLeave` �
 
 - **handler 保持同步。** handler 不需要 await；它執行前資料已經到齊。
 - **並行載入。** 一個 entry 的 resolver 並行執行。
-- **一個失敗就中止 handler。** 任何 resolver 丟出錯誤，handler 就會被跳過（見[錯誤處理](#錯誤處理)）。
+- **一個失敗就中止 handler。** 任何 resolver 丟出錯誤，handler 就會被跳過；例外是照樣執行的 handler：`OnLeave` 與 destroy handler（見[錯誤處理](#錯誤處理)）。
 - **型別化的輸出。** handler 以有型別的參數接收每個輸出，順序與 resolver 的宣告順序相同。
 
 目前有兩種形式：
@@ -184,6 +184,8 @@ Lifetime {
 
 `OnFinalize` 沒有 `validate` 階段：land 正在結束，拒絕也沒有對象可以作用。
 
+`OnFinalize` 的 resolver 拋出錯誤時，`apply` 照樣執行。它的輸出是 `nil`，`ctx.resolverFailure` 說明原因（`failure.code` 為 `"threw"`）。Land 正在結束，這是最後能反應的地方，例如記下結果沒有存成功。
+
 限制：在 `OnInitialize` 中，`ctx.metadata` 是空的。Land 的建立 metadata 不會傳到這裡。
 
 ### Join 的 Resolver
@@ -255,7 +257,7 @@ sequenceDiagram
 
 1. **所有 resolver 被取消**：如果任何 resolver 失敗，其他並行的 resolver 會被自動取消
 2. **錯誤被包裝**：錯誤會被包裝在 `ResolverExecutionError` 中，包含 resolver 名稱
-3. **Handler 不執行**：如果 resolver 失敗，handler 不會執行。例外是 `OnInitialize(onResolverFailure: .continue)`，它會在沒有輸出的情況下執行（見[期限](#期限)）
+3. **Handler 不執行**：如果 resolver 失敗，handler 不會執行。例外會在沒有輸出的情況下執行：`OnInitialize(onResolverFailure: .continue)`（見[期限](#期限)），以及 `OnLeave`、`OnFinalize` 與 `OnDestroyWhenEmpty`，它們執行時會設定 `ctx.resolverFailure`，因為玩家或 land 無論如何都會離開
 4. **錯誤傳送到客戶端**：錯誤會自動轉換為 `ErrorPayload` 並發送到客戶端
 
 ### 錯誤類型
@@ -287,7 +289,7 @@ public enum ResolverExecutionError: Error, Sendable {
 
 ### 期限
 
-一組 resolver，也就是同一個 action、join 或 leave 的所有 resolver，有一個期限。OnInitialize 的 resolver 有自己較長的期限 `RESOLVER_INIT_TIMEOUT_MS`（Int，預設 30000；0 停用），因為每個 join、leave 與 action 都要等 land 初始化完成。銷毀 handler 的 resolver（OnFinalize，以及直接在 `LandDefinition` 上設定時的 destroy-when-empty handler）沒有期限：它們在銷毀流程上執行，不在任何玩家的佇列中，被中斷時會跳過 handler（例如最後一次存檔）。期限為 `RESOLVER_TIMEOUT_MS`（Int，預設 5000；0 停用；負數或非整數使用預設值）（#104）。到期仍在執行的 resolver 組會被取消，呼叫丟出 `ResolverExecutionError.timedOut`，列出仍在執行的 resolver。逾時的處理方式與任何 resolver 失敗相同：
+一組 resolver，也就是同一個 action、join 或 leave 的所有 resolver，有一個期限。OnInitialize 的 resolver 有自己較長的期限 `RESOLVER_INIT_TIMEOUT_MS`（Int，預設 30000；0 停用），因為每個 join、leave 與 action 都要等 land 初始化完成。銷毀 handler 的 resolver（OnFinalize，以及直接在 `LandDefinition` 上設定時的 destroy-when-empty handler）沒有期限：它們在銷毀流程上執行，不在任何玩家的佇列中，被中斷時 handler 會拿不到它的輸出（例如最後一次存檔要用的資料）。期限為 `RESOLVER_TIMEOUT_MS`（Int，預設 5000；0 停用；負數或非整數使用預設值）（#104）。到期仍在執行的 resolver 組會被取消，呼叫丟出 `ResolverExecutionError.timedOut`，列出仍在執行的 resolver。逾時的處理方式與任何 resolver 失敗相同：
 
 | 位置 | 失敗或逾時時 |
 |---|---|

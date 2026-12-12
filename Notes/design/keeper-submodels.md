@@ -80,7 +80,7 @@ become returned results first.
 | 3 | Membership (with players) | `players`, `entryGenerations`, `rejoinReservations`, `rejoinReservationEpochs`, `leavesInFlight`, `joinAttempts`, `joinAttemptNumbers`, `joinInputTurnTakesSequence` | I1–I4 below | co-written 8 times (every leave and teardown) | attempts part now; with players as step 2 (§7) |
 | 4 | Debug freeze | the freeze's active request, its held inputs | an active freeze ⇒ frozen | `resumeStep` moves the held inputs into `pendingItems` | after `resumeStep` returns the released items |
 | 5 | Sync | the fold counters, and the `joinSync*` fields moved out of membership | overdue ≤ folded | every `joinSync*` writer is a sync function | fold counters now |
-| 6 | Ticks | `lastCommitted`, `next`, `ticksInFlight` | `lastCommitted` < `next`; `ticksInFlight` ∈ {0, 1} | low | now |
+| 6 | Ticks | `lastCommittedTickId`, `nextTickId`, `ticksInFlight` (`KeeperTicks`) | `lastCommitted` < `next`; `ticksInFlight` ≥ 0, not ≤ 1: a second `.tickDue` starts a tick while the first one's record is held (KeeperCorePathTests' out-of-order records row, MF1; probe on #1382) | low | done |
 | 7 | Flows | `FlowTable` and its flags | the table is self-contained already | flags wait for F4–F6 | table now; flags later |
 | 8 | Input queue | `pendingItems`, `serverInputsInFlight` | `serverInputsInFlight` == the server items queued or held | F5 rewrites it | after F5 |
 | 9 | Reevaluation and record | the recorder's state | — | #612 | after #612 |
@@ -241,6 +241,14 @@ Three layers, from smallest to largest:
    expected one. The same row catches a sub-model whose type someone forgot to mark
    `@SubModel`. Whether the keeper itself also asserts them outside tests is open
    question 4.
+
+   The same report carries the model-level invariants that tie a sub-model to the rest of the
+   model, as `crossViolations` (`KeeperModel.crossInvariantViolations`). The first is X1
+   (#1335 F4a): every leave in flight has an owner that ends it, a pending leave input of its
+   player or a leave flow's unresolved window of that entry. It is checked on the leave flow
+   path only, because on the drive the owner is a running effect, which the model doesn't
+   hold. It is report-only. The harness doesn't fail on it, and the leave rows assert it at
+   every step.
 3. **Keeper tests for coordination.** The existing keeper and harness tests check what the
    coordinator does across sub-models (a join's intake against a draining land, a teardown).
    They check outcomes, not every field: whole-model equality tests are fragile above a leaf
@@ -308,6 +316,12 @@ Action jobs follow once their two leaks return results.
    coordinator-level invariant check), or do the two sub-models merge? This note merges
    where the fields are co-written (players into membership) and keeps the coordinator's list
    for the rest.
+
+   Answered by F4a (#1335). An invariant that also reads state outside the sub-models (the
+   pending inputs, or a flow's progress) lives on the coordinator, `KeeperModel`, as
+   `crossInvariantViolations`, and goes in the step's report beside the sub-models'. X1 is the
+   first. It reads membership's leaves in flight and leave flow windows and the model's pending
+   inputs, and merging cannot hold it, because the pending inputs aren't membership's.
 2. Effects: does a sub-model return the keeper's existing request types, or its own small result
    enum that `KeeperModel` maps? This note assumes small enums.
 3. Flows writing several sub-models: mostly answered by the co-write read (§2). Is the
