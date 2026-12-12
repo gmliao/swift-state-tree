@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fails on new wall-clock polls in the Swift tests (Tests/, Examples/*/Tests), #457.
+# Fails on new wall-clock polls and bare sleeps in the Swift tests (Tests/, Examples/*/Tests), #457.
 #
 # A test that polls state against a deadline fails on a loaded runner while the order it asserts
 # holds (#447). Tests wait on the event the code reports, or step a clock
@@ -9,6 +9,9 @@
 #               `clock.now`.
 #   yield-poll  a loop whose body spins on `Task.yield()`.
 #   sleep-poll  `Task.sleep` or `safeTaskSleep` inside a `while`, `repeat` or `for … in` loop.
+#   bare-sleep  `Task.sleep` or `safeTaskSleep` outside any loop: a fixed wait that stands in for
+#               an event (#1399). A deliberate one carries a marker like any other site; a
+#               sleep in a loop is a `sleep-poll`, not this.
 #   poll-helper a call to `pollUntil`, the shared condition poll (its own loop is marked). Prefer
 #               an event (`TestGate`, `HoldPoints`); a new call needs a stated reason, like any
 #               raised count (for example "no event to await").
@@ -136,6 +139,7 @@ scan_files() {
       else if (code ~ /(^|[^A-Za-z0-9_.])(while|guard|if)[ (!].*(ContinuousClock\.now|Date\(\)|[A-Za-z]*[cC]lock\.now)/) rule = "clock-poll"
       else if (isLoop && code ~ /\{[ \t]*(await[ \t]+)?Task\.yield\(\)[ \t]*\}/) rule = "yield-poll"
       else if (code ~ /(Task\.sleep|safeTaskSleep)\(/ && (nloops > 0 || isLoop)) rule = "sleep-poll"
+      else if (code ~ /(Task\.sleep|safeTaskSleep)\(/) rule = "bare-sleep"
       else if (code ~ /^[ \t]*(await[ \t]+)?Task\.yield\(\)/ && nloops > 0) rule = "yield-poll"
       if (rule != "" && mode == "collect") {
         # A poll that is marked still makes its function a polling helper: the marker allows
@@ -267,7 +271,7 @@ lint() {
 write_baseline() {
   local root=$1
   {
-    echo "# Wall-clock polls in tests that predate the check (#457), as <file> <rule> <count>."
+    echo "# Wall-clock polls and bare sleeps in tests that predate the check (#457, #1399), as <file> <rule> <count>."
     echo "# Counts only go down: rewrite a poll to wait on an event (#458), then lower its count."
     echo "# Regenerate with scripts/lint-wall-clock-tests.sh --write-baseline."
     scan "$root" | counts
@@ -318,6 +322,16 @@ SWIFT
   # `guardedMarked` and `guardedMarkedAbove` mark the call and don't. So is a wrapper around
   # `pollUntil` (`pollWrapper`): `wrapperUser` counts, `wrapperMarked` doesn't. A loop marked
   # `not-a-poll` keeps its function out (`stuckUser` doesn't count); one with no reason doesn't.
+  # A sleep outside a loop is a `bare-sleep`; a marked one (same line or the line above) isn't.
+  cat > "$tmp/t/Tests/A/Bare.swift" <<'SWIFT'
+func b() async throws {
+    try await Task.sleep(for: .seconds(1))
+    try await Task.sleep(for: .seconds(1)) // wall-clock: no event to await
+    // wall-clock: no event to await
+    try await safeTaskSleep(for: .seconds(1))
+    try? await safeTaskSleep(for: .seconds(1))
+}
+SWIFT
   cat > "$tmp/t/Tests/A/Helpers.swift" <<'SWIFT'
 func early() async {
     await waitFor(3)
@@ -406,6 +420,8 @@ Examples/G/Tests/B/E.swift:1: [clock-poll] while clock.now < deadline { await Ta
 Examples/G/Tests/B/Settle.swift:1: [sleep-poll] func settle() async { while busy { try? await Task.sleep(for: .seconds(1)) } }
 Examples/G/Tests/B/Settle.swift:2: [helper-poll] func near() async { await settle() }
 Examples/G/Tests/D/Drains.swift:1: [helper-poll] func drains() async { _ = await adapter.waitForOutboundDrain() }
+Tests/A/Bare.swift:2: [bare-sleep] try await Task.sleep(for: .seconds(1))
+Tests/A/Bare.swift:6: [bare-sleep] try? await safeTaskSleep(for: .seconds(1))
 Tests/A/Helpers.swift:2: [helper-poll] await waitFor(3)
 Tests/A/Helpers.swift:6: [sleep-poll] try? await Task.sleep(for: .milliseconds(5))
 Tests/A/Helpers.swift:14: [helper-poll] await waitFor(1)
@@ -421,10 +437,12 @@ Tests/A/Polls.swift:3: [sleep-poll] try? await Task.sleep(for: .milliseconds(5))
 Tests/A/Polls.swift:6: [yield-poll] while await !keeper.isDone() { await Task.yield() }
 Tests/A/Polls.swift:9: [yield-poll] await Task.yield()
 Tests/A/Polls.swift:11: [clock-poll] while Date() < end { }
+Tests/A/Polls.swift:17: [bare-sleep] try await Task.sleep(for: .milliseconds(5))
 Tests/A/Polls.swift:20: [sleep-poll] for x in xs { try await Task.sleep(for: .milliseconds(1)) }
 Tests/A/Polls.swift:21: [yield-poll] for _ in 0..<20 { await Task.yield() }
 Tests/A/Polls.swift:22: [clock-poll] while Date() < end { } // see "// wall-clock: in a string"
 Tests/A/Polls.swift:23: [clock-poll] while Date() < end { } // wall-clock:
+Tests/A/Polls.swift:27: [bare-sleep] try await Task.sleep(for: .milliseconds(5))
 Tests/A/Polls.swift:29: [poll-helper] try #require(await pollUntil { done })
 Tests/A/Shared.swift:3: [sleep-poll] while !held { try await Task.sleep(for: .milliseconds(1)) }
 OUT
@@ -438,7 +456,7 @@ OUT
   # The baseline as written passes.
   write_baseline "$tmp/t" > /dev/null
   set +e; out=$(lint "$tmp/t" ""); status=$?; set -e
-  if [[ $status -ne 0 || "$out" != "lint-wall-clock-tests: 25 hit(s), 25 in the baseline" ]]; then
+  if [[ $status -ne 0 || "$out" != "lint-wall-clock-tests: 29 hit(s), 29 in the baseline" ]]; then
     echo "lint-wall-clock-tests self-test FAILED: at the baseline (exit $status)"; echo "$out"
     return 1
   fi
