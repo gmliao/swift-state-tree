@@ -549,6 +549,8 @@ final class CoreDiffHooks: LiveLandTurnsTestHooks, @unchecked Sendable {
     /// How many times the owner started the loops, on either path: the drive's `.startLoops`
     /// answer, or the flow's loops act (Review on #1413, Codex T7).
     let loopStarts = CoreDiffCounter()
+    /// The flow's loops result, held after the act returned (#1426).
+    let loopsActedGate = CoreDiffArmedGate()
     /// Run once by the owner right after its next loop start, in the start's segment, on either
     /// path: after the drive's `.initializeDone`, after the flow's act body (MF1's window).
     private let afterLoopStartLock = NSLock()
@@ -609,6 +611,8 @@ final class CoreDiffHooks: LiveLandTurnsTestHooks, @unchecked Sendable {
             await startLoopsGate.take()?.enterAndWait()
         case .forceShutdownReturn:
             await forceShutdownReturnGate.take()?.enterAndWait()
+        case .initializeLoopsActed:
+            await loopsActedGate.take()?.enterAndWait()
         case .failureTeardown, .drainStart:
             break
         }
@@ -4277,14 +4281,24 @@ extension KeeperCoreDifferentialTests {
         var shape = CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false)
         shape.appliesWithDestroyHandlers = true
         let pair = await CoreDiffPair.make(shape, "init-loops-tick", initializes: false, autoStartLoops: true, initializationPath: path)
+        // The loop's first send: a task the start's segment started, as a loop task is. On the
+        // flow path the loops result is held after the act returned until that tick is in, so
+        // the tick reaches the core first unless the result is ordered ahead of it (#1426).
+        let acted = WatermarkGate()
+        defer { acted.release() }
+        if path == .flow { pair.harness.diff.loopsActedGate.arm(acted) }
         pair.harness.diff.armAfterLoopStart { turns, epoch in
-            turns.sendNoted(.tickDue(fold: nil, foldStart: nil, epoch: epoch))
+            Task { await turns.sendNoted(.tickDue(fold: nil, foldStart: nil, epoch: epoch)) }
         }
         let waiter = Task { try await pair.harness.call(.awaitInitialized) }
         guard await pair.harness.waitForInputs(named: "awaitInitialized", count: 1) else { return }
         await pair.harness.drive(.initialize)
-        guard case .success(.done)? = await resultWithinHangBound(waiter) else { Issue.record("the waiter wasn't answered .done"); return }
         guard await pair.harness.waitForInputs(named: "tickDue", count: 1) else { Issue.record("the tick was never sent"); return }
+        if path == .flow {
+            guard await acted.waitUntilEntered("the loops result, held after the act") else { return }
+            acted.release()
+        }
+        guard case .success(.done)? = await resultWithinHangBound(waiter) else { Issue.record("the waiter wasn't answered .done"); return }
         let read = await pair.harness.differentialRead()
         let inputs = await pair.harness.inputsSeen
         #expect((read.model.state as! CoreDiffState).log.contains("tick"), "control: the tick handler ran: \(inputs)")

@@ -56,6 +56,9 @@ enum LiveLandTurnsHoldPoint: Hashable, Sendable {
     /// Before the initialization flow's loops link acts (F6a-1): where the drive's owner
     /// answers `.startLoops`.
     case initializeLoops
+    /// After the loops link's act returned, before its result is submitted as a `.flowStep`
+    /// (#1426: the window a loop's first tick could step in).
+    case initializeLoopsActed
     /// Before the port hears of a land failure (the keeper's `.landFailedTeardown`).
     case failureTeardown
     /// Before `.drainStart` is sent for a `.drainStarting` output (the keeper's `.drainStart`).
@@ -595,7 +598,11 @@ actor LiveLandTurns: TurnActor {
                 // The initialization flow's requests (F6a-1): the owner's work, with the drive's
                 // holds and notes, before the worker's run.
                 await initializationFlowWork(call, behavior: behavior)
-                result = .flowStep(.result(seam, await flowRun(seam, call, behavior: behavior)))
+                let ran = await flowRun(seam, call, behavior: behavior)
+                if let hooks, behavior.flowDefinitions[call.definition].links[call.link].label == KeeperInitializationLink.loops {
+                    await hooks.hold(.initializeLoopsActed)
+                }
+                result = .flowStep(.result(seam, ran))
             } else {
                 result = .flowStep(.result(seam, await flowRun(seam, call, behavior: behavior)))
             }
