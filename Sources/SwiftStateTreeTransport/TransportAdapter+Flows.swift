@@ -252,13 +252,13 @@ package final class AdapterFlowBehavior: Sendable {
     private static func repair(followUpDelay: Duration, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowTrigger, Bool> {
         AdapterMachine.flow(AdapterFlows.repair, trigger: Bool.self)
             .prepare("ticket", resolving: SyncTurnTicket?.self, yields: SyncTurnTicket?.self) { _, _ in true } run: { _, worker in
-                await worker.act { access in access.syncTurnTicket() } ?? nil
+                await worker.interimAct { access in access.syncTurnTicket() } ?? nil
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, ticket, _ in ticket }
             .after("delay", delay: followUpDelay)
             .prepare("sync", resolving: Bool.self, yields: Bool.self) { _, ticket in ticket } run: { ticket, worker in
                 await holds.at(.failedPlanFollowUp)
                 guard let ticket else { return false }
-                return await worker.act { access in _ = access.syncTurnNow(reason: .behindCommitRepair, ticket: ticket) } != nil
+                return await worker.interimAct { access in _ = access.syncTurnNow(reason: .behindCommitRepair, ticket: ticket) } != nil
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, ran, _ in ran }
             .onDrain { _, _ in .done(false) }
             .unsuperseded()
@@ -272,10 +272,10 @@ package final class AdapterFlowBehavior: Sendable {
     private static func lagSync(holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowTrigger, UInt64> {
         AdapterMachine.flow(AdapterFlows.lagSync, trigger: UInt64.self)
             .prepare("sync", resolving: Bool.self, yields: Bool.self) { _, epoch in epoch } run: { _, worker in
-                let ticket = await worker.act { access in access.syncTurnTicket() } ?? nil
+                let ticket = await worker.interimAct { access in access.syncTurnTicket() } ?? nil
                 await holds.at(.syncLagTimerSync)
                 guard let ticket else { return false }
-                return await worker.act { access in _ = access.syncTurnNow(reason: .lagTimer, ticket: ticket) } != nil
+                return await worker.interimAct { access in _ = access.syncTurnNow(reason: .lagTimer, ticket: ticket) } != nil
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, ran, _ in ran }
             .onDrain { _, _ in
                 #if DEBUG
@@ -307,7 +307,7 @@ extension AdapterFlowBehavior {
                 gated.value
             }
             .prepare("timeout", resolving: Bool.self, yields: Bool.self) { _, item in item } run: { item, worker in
-                await worker.act { access in access.flipTimeoutAct(item) } != nil
+                await worker.interimAct { access in access.flipTimeoutAct(item) } != nil
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, ran, _ in ran }
             .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
             .unsuperseded()
@@ -337,14 +337,14 @@ extension AdapterFlowBehavior {
                 let none = LeavePlan(sessionID: item.session, clientID: item.clientID ?? ClientID(""), playerID: nil,
                                      memberEntry: nil, attemptInFlight: false, droppedPlayerEvents: 0)
                 guard let clientID = item.clientID else { return none }
-                return await worker.act { access in
+                return await worker.interimAct { access in
                     access.disconnectDetach(sessionID: item.session, clientID: clientID, generation: item.generation)
                 } ?? none
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, plan, _ in plan }
             .prepare("keeperLeave", resolving: Bool.self, yields: Bool.self, commits: .cancelContract) { _, plan in plan } run: { plan, worker in
                 guard plan.playerID != nil else { return false }
                 let failure = await TransportAdapter.keeperLeave(plan, keeper: keeper)
-                return await worker.act { access in access.disconnectClear(plan, leaveFailure: failure) } != nil
+                return await worker.interimAct { access in access.disconnectClear(plan, leaveFailure: failure) } != nil
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, cleared, _ in cleared }
             .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
             .unsuperseded()
@@ -386,7 +386,7 @@ extension AdapterFlowBehavior {
                 let noticeTicket = notices.ticket
                 let read = await keeper.entryRead(for: playerID)
                 await holds.at(.registrationAfterKeeperRead)
-                return await worker.act { access in access.registerCheck(item, read: read, noticeTicket: noticeTicket) } ?? none
+                return await worker.interimAct { access in access.registerCheck(item, read: read, noticeTicket: noticeTicket) } ?? none
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, plan, _ in plan }
             .prepare("transport", resolving: RegisterPlan.self, yields: RegisterPlan.self) { _, plan in plan } run: { plan, _ in
                 guard plan.proceeds else { return plan }
@@ -406,7 +406,7 @@ extension AdapterFlowBehavior {
             .prepare("bind", resolving: Bool.self, yields: Bool.self, commits: .cancelContract) { _, plan in plan } run: { plan, worker in
                 guard plan.proceeds else { return false }
                 // An ended chain's act doesn't run: nothing was bound, so a mapping is undone.
-                let undo = await worker.act { access in access.registerBind(plan) } ?? (plan.mappedGeneration != nil)
+                let undo = await worker.interimAct { access in access.registerBind(plan) } ?? (plan.mappedGeneration != nil)
                 if undo, let mapped = plan.mappedGeneration, let webSocketTransport = transport as? WebSocketTransport {
                     await webSocketTransport.unregisterSession(plan.sessionID, for: plan.playerID, connectionGeneration: mapped)
                 }
@@ -442,11 +442,11 @@ extension AdapterFlowBehavior {
         laneLinks(AdapterMachine.flow(AdapterFlows.joinEnd, call: MembershipItem.self), holds: holds)
             .prepare("decide", resolving: JoinEndPlan.self, yields: JoinEndPlan.self) { _, gated in gated.value } run: { item, worker in
                 let none = JoinEndPlan(key: item.key ?? 0, sessionID: item.session, playerID: item.playerID ?? PlayerID(""))
-                guard var plan = await worker.act({ access in access.joinEndDecide(item) }) else { return none }
+                guard var plan = await worker.interimAct({ access in access.joinEndDecide(item) }) else { return none }
                 if plan.needsEntryRead {
                     let entry = await keeper.entrySession(for: plan.playerID)
                     let read = plan
-                    plan = await worker.act { access in access.joinEndAdmit(read, entry: entry?.generation) } ?? none
+                    plan = await worker.interimAct { access in access.joinEndAdmit(read, entry: entry?.generation) } ?? none
                 }
                 if let leave = plan.leaveGeneration {
                     await leaveEntry(keeper, plan, leave, worker)
@@ -475,7 +475,7 @@ extension AdapterFlowBehavior {
             .prepare("bind", resolving: Bool.self, yields: Bool.self, commits: .cancelContract) { _, plan in plan } run: { plan, worker in
                 if plan.proceeds {
                     // An ended chain's act doesn't run: nothing was bound, so a mapping is undone.
-                    let followUp = await worker.act { access in access.joinEndBind(plan) }
+                    let followUp = await worker.interimAct { access in access.joinEndBind(plan) }
                         ?? JoinEndFollowUp(undoMapping: plan.mappedGeneration != nil)
                     if followUp.undoMapping, let mapped = plan.mappedGeneration, let webSocketTransport = transport as? WebSocketTransport {
                         await webSocketTransport.unregisterSession(plan.sessionID, for: plan.playerID, connectionGeneration: mapped)
@@ -484,18 +484,18 @@ extension AdapterFlowBehavior {
                         await leaveEntry(keeper, plan, leave, worker)
                     }
                     if followUp.undoClosed {
-                        _ = await worker.act { access in access.joinEndUndoClosed(plan) }
+                        _ = await worker.interimAct { access in access.joinEndUndoClosed(plan) }
                         if let generation = plan.entryGeneration {
                             await leaveEntry(keeper, plan, generation, worker)
                         }
-                        _ = await worker.act { access in access.joinEndClearPlayer(plan) }
+                        _ = await worker.interimAct { access in access.joinEndClearPlayer(plan) }
                     }
                     if followUp.requestSync {
                         await holds.at(.joinSyncRequested)
                         await keeper.requestJoinSyncTurn()
                     }
                 }
-                return await worker.act { access in access.joinEndFinish(plan) } != nil
+                return await worker.interimAct { access in access.joinEndFinish(plan) } != nil
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, finished, _ in finished }
             .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
             .unsuperseded()
@@ -524,7 +524,7 @@ extension AdapterFlowBehavior {
             }
             .prepare("start", resolving: Bool.self, yields: Bool.self) { _, item in item } run: { item, worker in
                 await holds.at(.joinStartEntry)
-                guard let started = await worker.act({ access in access.joinStartAct(item) }), let handle = started else { return false }
+                guard let started = await worker.interimAct({ access in access.joinStartAct(item) }), let handle = started else { return false }
                 await handle.waitForIntake()
                 return true
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, started, _ in started }
@@ -545,7 +545,7 @@ extension AdapterFlowBehavior {
         _ keeper: any AdapterKeeperPort, _ plan: JoinEndPlan, _ generation: Epoch, _ worker: FlowWorker<AdapterMachine>
     ) async {
         guard let failure = await TransportAdapter.leaveEntryForJoinEnd(keeper: keeper, playerID: plan.playerID, generation: generation) else { return }
-        _ = await worker.act { access in access.logJoinEndLeaveFailure(plan, failure) }
+        _ = await worker.interimAct { access in access.logJoinEndLeaveFailure(plan, failure) }
     }
 
     /// The index of the lane links' `wait` gate in every membership item's flow (`lane`,

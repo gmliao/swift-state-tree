@@ -9,7 +9,8 @@ import SwiftStateTurns
 /// The values between the initialization flow's links that aren't plain (F6a-1): OnInitialize's
 /// resolving (built in the begin's turn), its resolvers' result (from the owner's work before the
 /// worker), OnInitialize's outputs owed to the host (rule 6), and the initialize record's
-/// submission (made by the host step's flush, after the record gate filed its request). One per
+/// submission (made by the host step's flush, after the record gate filed its request), and the
+/// loops' start the end link owes the host (F6b). One per
 /// keeper, in `KeeperFlowReads`: the links and the owner reach it through the behavior. It
 /// goes when the links carry these as plain values (F6c).
 final class KeeperInitializationFlowBox: @unchecked Sendable {
@@ -19,8 +20,22 @@ final class KeeperInitializationFlowBox: @unchecked Sendable {
     private var stagedRecord = false
     private var owedOutputs: KeeperInitializeOwedOutputs?
     private var submission: RecorderSubmission?
+    private var owedLoopStart: UInt64?
 
     init() {}
+
+    /// The end link decided to start the loops at `epoch`: the host's commit effect, made in the
+    /// same step after the entry when the step committed (F6b, rule 6).
+    func oweLoopStart(epoch: UInt64) {
+        lock.withLock { owedLoopStart = epoch }
+    }
+
+    func takeOwedLoopStart() -> UInt64? {
+        lock.withLock {
+            defer { owedLoopStart = nil }
+            return owedLoopStart
+        }
+    }
 
     /// The begin's resolving, for the resolvers link's worker: kept until the result's apply.
     var pendingResolving: KeeperInitializeResolving? { lock.withLock { resolving } }
@@ -76,7 +91,7 @@ final class KeeperInitializationFlowBox: @unchecked Sendable {
     /// leaves the resolvers' resolving and result, or a staged record, that no link took.
     func clear() {
         lock.withLock {
-            resolving = nil; resolved = nil; stagedRecord = false; owedOutputs = nil; submission = nil
+            resolving = nil; resolved = nil; stagedRecord = false; owedOutputs = nil; submission = nil; owedLoopStart = nil
         }
     }
 
@@ -89,16 +104,12 @@ final class KeeperInitializationFlowBox: @unchecked Sendable {
 }
 
 /// What a keeper flow's worker may do on the keeper's actor through a fenced act (D64, plan §3.2
-/// (a)): start the initialization's loops. Never the actor itself.
+/// (a)): nothing yet. The initialization's loops were its one act until F6b made their start a
+/// commit effect; starting anything that later submits inputs is never an act (rule 6).
 struct KeeperFlowAccess {
     private unowned let turns: LiveLandTurns
 
     fileprivate init(_ turns: LiveLandTurns) { self.turns = turns }
-
-    /// Starts the owner's loops with `epoch`: the two flags `initializeDone` reads.
-    func startLoops(epoch: UInt64) -> KeeperLoopsStarted {
-        turns.assumeIsolated { $0.startLoopsForFlow(epoch: epoch) }
-    }
 }
 
 @available(*, unavailable) extension KeeperFlowAccess: Sendable {}
@@ -106,12 +117,6 @@ struct KeeperFlowAccess {
 /// No children: `Mirror(reflecting:)` doesn't hand out the core (D64's limits).
 extension KeeperFlowAccess: CustomReflectable {
     var customMirror: Mirror { Mirror(self, children: EmptyCollection<Mirror.Child>()) }
-}
-
-/// The loops a start configured.
-struct KeeperLoopsStarted: Sendable, Equatable {
-    let tick: Bool
-    let sync: Bool
 }
 
 /// The keeper's actor is its flows' fence host (#1227): workers act through the engine's fenced

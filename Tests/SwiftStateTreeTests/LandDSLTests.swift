@@ -1218,6 +1218,23 @@ private struct InitOrderGatedResolver: Resolver {
     }
 }
 
+/// F6b (M5 on #1420): `Tick(every:)` with no handler sets a tick interval and no tick handler.
+/// The loops' start reads `LandOps.tickLoopInterval` (`tick != nil ? tickInterval : nil`), so such
+/// a land runs no tick loop; its sync loop falls back to the tick interval. Both paths start the
+/// loops through `startLoopTasks` (`KEEPER_INITIALIZATION_PATH`).
+@Test("A tick interval with no tick handler starts no tick loop, only the sync loop at that interval", .timeLimit(.minutes(1)))
+func tickIntervalWithoutHandlerStartsNoTickLoop() async throws {
+    let definition = Land("tick-interval-no-handler", using: DemoLandState.self) {
+        Lifetime {
+            Tick(every: .seconds(3600))
+        }
+    }
+    let keeper = LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), services: LandServices()) // keeper-entry: allow the real keeper starts its own loops at its initialization
+    await keeper.awaitInitialization()
+    #expect(await keeper.hasTickLoopForTesting() == false, "a tick loop on a land with no tick handler")
+    #expect(await keeper.hasSyncLoopForTesting(), "the sync loop, at the tick interval")
+}
+
 @Test("OnInitialize completes before tick starts", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 func testOnInitializeBeforeTick() async throws {
     let definition = Land(
