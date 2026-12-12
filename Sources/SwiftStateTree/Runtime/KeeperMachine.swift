@@ -3306,7 +3306,15 @@ extension KeeperModel {
             // flow engine's final check) failed the land after intake filed its takeovers.
             // `failLand` cleared the entries and the leaves in flight; the old session's
             // retirement and its OnLeave belong to a land that no longer runs, so neither starts.
-            guard side.failure == nil else { return [] }
+            guard side.failure == nil else {
+                // Each such leave began (its entry is gone) and its OnLeave never runs: it counts
+                // as a drop. A leave with no resolvers already appended its input, which
+                // `failLand`'s drop counted.
+                for takeover in side.joinTakeovers {
+                    if case .runOnLeaveResolvers = takeover.request { KeeperModel.noteLeaveDropped() }
+                }
+                return []
+            }
             return side.joinTakeovers
         }
         for takeover in takeovers {

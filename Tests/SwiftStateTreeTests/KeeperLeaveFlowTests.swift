@@ -292,7 +292,12 @@ struct KeeperLeaveFlowTests {
                 keeper?.notePendingFailure(LandFailure(kind: .syncPlan, detail: "f4a-1414", position: LandFailurePosition(stage: .syncPhase)))
             }
         }
-        let joining = Task { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c2"), sessionID: SessionID("c2")) } // keeper-entry: allow the takeover join whose intake step posts the failure
+        let metrics = ResolverDeadlineMetrics()
+        let joining = Task {
+            try await ResolverDeadline.$metricsForTesting.withValue(metrics) {
+                try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c2"), sessionID: SessionID("c2")) // keeper-entry: allow the takeover join whose intake step posts the failure
+            }
+        }
         guard case .finished = await raceDeadline(.seconds(10), { await joining.result }) else {
             Issue.record("the takeover join never returned (\(path))"); return
         }
@@ -305,6 +310,8 @@ struct KeeperLeaveFlowTests {
         #expect(seen.contains("join-takeovers-driven failed=true"), "premise: \(seen) (\(path))")
         #expect(keeper.failure != nil, "control: the land failed (\(path))")
         #expect(box.gate.arrivalCount == 0, "the old entry's OnLeave resolver ran on a failed land (\(path))")
+        // The old entry's leave began and its OnLeave never runs: one drop.
+        #expect(metrics.snapshot.onLeaveDropped == 1, "the skipped takeover's leave counted \(metrics.snapshot.onLeaveDropped) (\(path))")
         #expect(await keeper.currentState().log == ["join:p1:c1"], "a handler ran on a failed land (\(path))")
     }
 
@@ -357,6 +364,34 @@ struct KeeperLeaveFlowTests {
         let windows = await keeper.leavesInFlightForTesting()
         #expect(windows.isEmpty, "the drop left the window (\(path))")
         #expect(metrics.snapshot.onLeaveDropped == 1, "the dropped leave counted \(metrics.snapshot.onLeaveDropped) (\(path))")
+        // Its resolver threw, but its handler never ran: a drop only (the counters are disjoint).
+        #expect(metrics.snapshot.onLeaveResolverFailures == 0, "a dropped failed leave counted as a failure (\(path))")
+    }
+
+    /// The release of `leaveWindow`, called directly (Codex on #1422): an unresolved window ends
+    /// with its leave in flight and counts one drop; a resolved one (its append ran, so the
+    /// pending input owns the leave) is only removed, with no count and the leave left open.
+    @Test("The leave window's release: an unresolved window ends its leave and counts a drop; a resolved one counts nothing", arguments: [false, true])
+    func releaseOfTheLeaveWindow(resolved: Bool) async throws {
+        let (keeper, box) = makeLeaveFlowKeeper(path: .flow, tick: false)
+        defer { box.gate.open() }
+        let twin = await KeeperLeavePath.$forNewKeepers.withValue(.flow) { await keeper.coreTwinForTesting() }
+        var model = twin.model
+        let player = PlayerID("p9"), entry = Epoch(rawValue: 3)
+        model.membership.noteLeaveBegan(player, generation: entry)
+        let number = model.membership.takeLeaveFlowNumber()
+        model.membership.beginLeaveFlow(number, of: player, generation: entry)
+        if resolved { model.membership.resolveLeaveFlow(number) }
+        let metrics = ResolverDeadlineMetrics()
+        ResolverDeadline.$metricsForTesting.withValue(metrics) { model.leaveFlowReleaseWindow(number) }
+        #expect(model.membership.leaveFlowWindows.isEmpty, "the window outlived its release")
+        if resolved {
+            #expect(model.membership.leavesInFlight[player] == entry, "the release ended a leave its pending input owns")
+            #expect(metrics.snapshot.onLeaveDropped == 0)
+        } else {
+            #expect(model.membership.leavesInFlight[player] == nil, "the release left the leave in flight")
+            #expect(metrics.snapshot.onLeaveDropped == 1)
+        }
     }
 }
 

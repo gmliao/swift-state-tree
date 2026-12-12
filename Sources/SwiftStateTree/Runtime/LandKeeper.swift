@@ -5239,11 +5239,10 @@ extension KeeperModel {
             "playerID": .string(capture.playerID.rawValue),
             "error": .string(logged),
         ])
-        let request = leaveAppend(behavior, &side, &outputs, capture, resolverOutputs: [:],
-                                  resolverFailure: failure, resolvedAtTick: lastCommittedTickId)
-        if case .droppedByDrain = request { return request }
-        ResolverDeadline.metrics.noteOnLeaveResolverFailed()
-        return request
+        // Counted when its item applies and the handler runs (`applyLifecycleItem`): a failed
+        // leave the land's end drops counts in `onLeaveDropped` only.
+        return leaveAppend(behavior, &side, &outputs, capture, resolverOutputs: [:],
+                           resolverFailure: failure, resolvedAtTick: lastCommittedTickId)
     }
 
     /// L2: the OnLeave input's append. A tickless land waits for its input turn (L3 follows it);
@@ -6078,6 +6077,11 @@ extension KeeperModel {
             endLeaveInFlight(&side, of: playerID, generation: generation)
         }
         if skipsAfterDestroy(behavior, .lifecycle(lifecycleItem)) { return }
+        // A leave whose resolvers failed: its handler runs now, with the failure (#1326). Counted
+        // here, where it runs, so a failed leave dropped before it applies counts only as a drop.
+        if lifecycleItem.kind == .leave, lifecycleItem.resolverFailure != nil, behavior.config.mode == .live {
+            ResolverDeadline.metrics.noteOnLeaveResolverFailed()
+        }
         // Recorded before the handler runs (see the action case). Its outputs are projected only
         // when something reads records, as the action case's are.
         let resolverOutputsDict = behavior.recordsInputs ? lifecycleItem.heldResolverOutputs.recordedEntries : [:]

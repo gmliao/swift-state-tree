@@ -242,8 +242,9 @@ struct OnLeaveFailedTests {
         #expect(try await land.state.log == ["join:p1", "failed:p1:threw:the profile store refused"], "answered before the item applied")
     }
 
-    @Test("A drain that starts during the failing resolvers still drops the leave: landClosed, no handler, counted in onLeaveDropped only")
-    func aDrainDuringTheFailingResolversDropsTheLeave() async throws {
+    @Test("A drain that starts during the failing resolvers still drops the leave: landClosed, no handler, counted in onLeaveDropped only",
+          arguments: [KeeperLeavePath.drive, .flow])
+    func aDrainDuringTheFailingResolversDropsTheLeave(path: KeeperLeavePath) async throws {
         let landID = "leave-fail:\(UUID().uuidString)"
         let box = LeaveFailBoxes.box(for: landID)
         box.waitsOnGate = true
@@ -252,8 +253,12 @@ struct OnLeaveFailedTests {
         defer { box.gate.open(); drainHold.open() }
         // Raw: the harness's leave refuses while a hold is armed, and the drain must start while
         // the resolver is held.
-        let keeper = LandKeeper<LeaveFailState>( // keeper-entry: allow a drain must start during a held OnLeave resolver, which the harness's leave can't wait through
-            definition: leaveFailDefinition(declaresFailed: true), initialState: LeaveFailState(), autoStartLoops: false, landID: landID)
+        // On both leave paths (#1335 F4a): the drive drops it at its append's drain check, the
+        // leave flow exits at the resolve seam and its release counts the drop.
+        let keeper = KeeperLeavePath.$forNewKeepers.withValue(path) {
+            LandKeeper<LeaveFailState>( // keeper-entry: allow a drain must start during a held OnLeave resolver, which the harness's leave can't wait through
+                definition: leaveFailDefinition(declaresFailed: true), initialState: LeaveFailState(), autoStartLoops: false, landID: landID)
+        }
         await keeper.installHolds(holdsDrainStart: true) { point in
             guard point == .drainStart else { return }
             await drainHold.arrive()
@@ -277,9 +282,9 @@ struct OnLeaveFailedTests {
         guard case let .failure(error) = result, case .landClosed? = error as? LandInputRejection else {
             Issue.record("the dropped leave answered \(result), not landClosed"); return
         }
-        #expect(metrics.snapshot.onLeaveDropped == 1)
-        #expect(metrics.snapshot.onLeaveResolverFailures == 0)
-        #expect(await keeper.currentState().log == ["join:p1"], "a handler ran for a dropped leave")
+        #expect(metrics.snapshot.onLeaveDropped == 1, "\(path)")
+        #expect(metrics.snapshot.onLeaveResolverFailures == 0, "\(path)")
+        #expect(await keeper.currentState().log == ["join:p1"], "a handler ran for a dropped leave (\(path))")
         drainHold.open()
         _ = await raceDeadline(.seconds(10), { await stopping.value })
     }
