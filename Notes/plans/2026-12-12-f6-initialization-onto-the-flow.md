@@ -213,7 +213,7 @@ mac-mini-3's premise read at #1413's head (36ad3e49) sizes the flip and corrects
 - 14 rows already take both paths (`CoreDiffInitPath.both`).
 - Ten KeeperCoreDifferentialTests rows take no path argument and read the drive's phases, so the flip runs them on the flow path in CI for the first time: `:3199`, `:3318`, `:3976`, `:4004`, `:4035`, `:4054`, `:4242`, `:4286`, `:4475`, `:4517` (line numbers at 36ad3e49). F6b reads each one: path-neutral as it is, given a path argument, or pinned to `.drive` until F6c-1.
 - `staleInitializeResolutionStops` (`:4242`) drives `.initializeResolved` itself (`:4261`), a drive input. It is pinned to `.drive` and goes with that input in F6c-1.
-- Before the flip, mac-mini-1 runs the whole `swift test` with `KEEPER_INITIALIZATION_PATH=flow`, as the path selector's solutions entry asks. F6b's PR quotes the run.
+- Before the flip, mac-mini-1 ran the whole `swift test` with `KEEPER_INITIALIZATION_PATH=flow` at #1413's head, as the path selector's solutions entry asks: all green (Probes, rev 0.5).
 
 **F6c in two.** §6 marked as "go" several symbols that are shared or still used:
 - `initializeBegin`, `initializeFinish`, `initializeDone` and `KeeperInitializeRequest` are also called by #612's `performInitialization` (`LandKeeper+ReplayLegacy.swift:182`, `:204`, `:213`). Of the request, only the `.runResolvers`, `.submitRecord` and `.finish` cases can go.
@@ -267,7 +267,13 @@ So F6c becomes two PRs:
 
 Rev 0.5:
 
-Probes: none — §4.2 is mac-mini-3's read of #1413's head (36ad3e49), with its call sites re-checked by grep on the same head: `KEEPER_INITIALIZATION_PATH` appears only in tests, the plan and its own source file; `LandKeeper+ReplayLegacy.swift:182`, `:204`, `:213` call the shared segments; `KeeperMachine.swift:1995` calls `endCoreAfterInitializationIfDue`; `staleInitializeResolutionStops` drives `.initializeResolved` at `:4261`. The flip's probe is mac-mini-1's whole `swift test` on the flow path, quoted in F6b's PR.
+Probes: none — §4.2 is mac-mini-3's read of #1413's head (36ad3e49), with its call sites re-checked by grep on the same head: `KEEPER_INITIALIZATION_PATH` appears only in tests, the plan and its own source file; `LandKeeper+ReplayLegacy.swift:182`, `:204`, `:213` call the shared segments; `KeeperMachine.swift:1995` calls `endCoreAfterInitializationIfDue`; `staleInitializeResolutionStops` drives `.initializeResolved` at `:4261`. The flip's probe is mac-mini-1's whole `swift test` with `KEEPER_INITIALIZATION_PATH=flow` at #1413's head 0d0dc456 (macOS, debug, mac-mini-1; F6b itself isn't on that head):
+```
+rc=0, wall 89 s, no ✘, 0 XCTest failures
+differential: 90/90 compared, 0 threw
+Swift Testing runs: 685/52, 144/13, 1284/192 (4 known), 1705/198 (6 known), 101/9, 399/63, 96/13, 146/2, 3/1
+```
+The 1705/198 against 1698/197 on #1413's earlier heads is main's merge (#1394's membership and harness rows), not the initialization path.
 
 Rev 0.4, Review's S1/S2 fold-in on #1413:
 
