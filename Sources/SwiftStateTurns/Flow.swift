@@ -2932,6 +2932,8 @@ extension FlowHost {
     }
 
     /// A failed final check (§4.8): nothing commits, and no exit body runs from here on.
+    /// It drops the step's handoffs and staging only: a link body's writes to the model stay.
+    /// So the host owns dropping work a link owed it in that step (rule 6; #1413, #1414).
     mutating func settle(_ staging: inout FlowStaging<Self>, _ failure: String, _ turn: inout Turn<Self>) {
         flows.settlements += 1
         staging.handoffs.removeAll()
