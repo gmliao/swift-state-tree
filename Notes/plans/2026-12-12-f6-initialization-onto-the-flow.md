@@ -1,6 +1,6 @@
 # F6: the keeper's initialization onto a flow (#1335 §5)
 
-Status: rev 0.1, plan only. Rev 0 GO assuming (A) (Review 6304774545); rev 0.1 folds in its two shoulds and a nit. Umbrella: #1335 §5. Its items:
+Status: rev 0.2, plan only. Rev 0 GO assuming (A) (Review 6304774545); rev 0.1 folds in its two shoulds and a nit. Rev 0.2: the maintainer chose (A) (2026-12-12); §3.2 settles the four things the engine looked to be missing (mac-mini-3's inventory at e7ebceaf), each with a probe; §4 splits F6a; §6 is the census. Umbrella: #1335 §5. Its items:
 - F6a, F6b, F6c;
 - checked at F6: #744 and #999;
 - #762 (the loops on core timers);
@@ -61,7 +61,7 @@ Options:
 
 **Recommendation: (A)**, for gain 1, the bug class that already bit twice. A failed initialization and a drained one become engine exits with rows, not phases. The cost is moderate: every step already exists as a core step with an effect, so F6a mostly maps the requests onto links.
 
-This premise is a **maintainer item**: whether F6 is worth it at all, (A) against (B).
+This premise was a **maintainer item**: whether F6 is worth it at all, (A) against (B). **Decision (2026-12-12): (A).** (B) and (C) are dropped.
 
 ## 3. Design (A)
 
@@ -98,14 +98,55 @@ Rows:
 - **The selector**: `declareInitializationFlow()`, as F1's and F5a's were, read by the core differential and the NIO harness.
 - **#1219**: `KeeperKey.initialization` is still unused once the flow keys its instance with `flowKey`, so F6c deletes it. `.entry` and `.syncBinding` are left to #1219's own step.
 
+### 3.2 Four design decisions (rev 0.2)
+
+mac-mini-3's inventory (read only, at e7ebceaf) found the live initialization already shaped as a flow: each synchronous segment returns a `KeeperInitializeRequest`, and the resolvers, the record and the loops are each a request and a turn input. It named four things the engine looked to be missing. The probes P-a, P-b and P-c (below, at ad3ccb18) settle what the engine does today. None of the four needs a new engine feature.
+
+**(a) The loops link: a request whose worker acts on the host.** Today `.startLoops(epoch)` is an emit to the owner, and the owner answers with a `.initializeDone` input that carries the two flags. Under (A), link 4 is a request. Its worker makes the owner's start with a fenced value act (`FlowWorker.act`, D64) through a keeper access, and the act's value is the two flags.
+- The access is a new `KeeperFlowAccess`, with one operation: configure the loops for `epoch` and return the flags. The adapter's `AdapterAccess` is the precedent. It carries the lint's `@available(*, unavailable) … : Sendable` and an empty `customMirror`.
+- `.startLoops` and `.initializeDone` go. The act runs on the core's actor in the fence's segment, the same isolation `configureLoops` has today.
+- `loopEpoch` stays: the loop tasks still carry it on every `.tickDue` and `.syncDue`. A stale loop's input is still dropped by epoch, and that is F6d's ground.
+- The flow itself matches nothing by epoch. A loops result from an earlier instance can't reach this one, because the seam fences the result.
+- **Limit, from P-a:** the act is not refused on a land whose failure the engine hasn't recorded yet. A failure posted while the worker runs lets the act configure the loops, and the instance settles at a later step (P-a "failed": `acts=[true]`, one live instance, no exit). Loops started that way are ended by the failure's flush (`cancelLoops()`, LiveLandTurns.swift ~:742-749), as today, so the flow claims no more than today's drive does.
+
+**(b) The drain's start after the initialization: one owed field, replacing `stopAwaitsInitialization` and `endsCoreAfterInitialization`.** Today a stop during the initialization parks (`stopAwaitsInitialization`, KeeperMachine.swift ~:1207). A drain that finishes in the loops window ends the core after the initialization (`endsCoreAfterInitialization`, ~:1177, r7 #1004). Under (A):
+- A stop during the initialization sets a host field, `drainOwedAfterInitialization`, with a census row. It keeps today's meaning: the stop waits for the initialization, and OnInitialize isn't cut by a stop.
+- The host begins the drain in the step where the initialization's instance ends, by any exit, read with `flowIsLive` after that step's entry. This is the pattern of F5a's `teardownOwedAfterTick`.
+- A land failure is the other way into a drain during the initialization. P-b shows that it always ends the instance at its next seam:
+  - a drain at the resolvers ends it with nothing applied (#946);
+  - at the record it keeps the commit, and neither the record's decision nor the loops run;
+  - at the loops it ends after the act;
+  - a drain that came first refuses the begin (#955).
+  
+  Each of these ends with exit `drain` and no live instance. So an owed drain always gets its step, and no second flag is needed for the core's end.
+- Both old fields go in F6c.
+
+**(c) One instance: the host's ticket, not an engine rule.** P-c shows that the engine runs two instances of one trigger definition side by side (`live true true`). So the keeper keeps it to one:
+- `startOwned` already sends `.initialize` once (`ownedInitialize`, LiveLandTurns.swift ~:521-525);
+- `.initialize`'s handler stores the begun instance (`initializationInstance: FlowInstanceID?`, census row), and a second `.initialize` that finds it set does nothing.
+
+The off-phase preconditions (KeeperMachine.swift ~:999, 1009, 1017, 1029, 1985) become checks of that ticket. `InitializationPhase` keeps `notStarted` (the keeper's twin copy, `coreTwin`, requires it, and `defersInitialization` relies on it), and `replaying` (#612).
+
+**(d) Reevaluation stays the keeper's actor code (#612).**
+- Only a live core begins the initialization: `LiveLandTurns.startOwned` is the one sender of `.initialize` (LiveLandTurns.swift:525). A reevaluation keeper runs `performInitialization` (LandKeeper+ReplayLegacy.swift:85, :181), which awaits the replay header check and the replay before tick zero.
+- F6 doesn't touch that path. The replay before tick 0 keeps its order by actor serialization, as today. Moving it onto the core needs an explicit barrier, which is #612's design, not F6's.
+- Every replay row stays unchanged (§5).
+
+**Kept exact:**
+- **#999's boundary.** F5-0's `landFailureBody` applies a failure at once on a tick land when `!initializationApplied, !didInitialize`. Under (A), `initializationApplied` is set by the commit link's apply, in the same step as today's `initializeApply`. The F5-0 row `failureSubmittedBeforeATickLandsStartFailsIt` runs on both paths in F6a.
+- **The lazy start.** A keeper built under `defersInitialization` (38 uses) sends no `.initialize` until its first entry, and that stays: the flow begins in `.initialize`'s step.
+
 ## 4. Pull requests
 
 | PR | Track | Carries |
 |---|---|---|
-| F6a | full | The initialization flow behind `declareInitializationFlow()`, with rows on both paths |
+| F6a-1 | full | `declareInitializationFlow()`; `KeeperFlowAccess` (§3.2 a); the flow with all five links; the instance ticket (§3.2 c); rows on both paths, the drain rows of P-b among them |
+| F6a-2 | full | The failed initialization's exit: `teardownOwed(.initializationFailed)` begins F5's drain flow (§3); `drainOwedAfterInitialization` (§3.2 b); the record-window row (#1372) flips on the flow path. Needs F5's drain flow live (F5b) |
 | F6b | full | The flip and its caller sweep |
-| F6c | light | Deleting `initializeDrive`, the phases it owned, `KeeperKey.initialization` and their census rows |
+| F6c | light | Deleting `initializeDrive`, the phases it owned, `stopAwaitsInitialization`, `endsCoreAfterInitialization`, `.startLoops`/`.initializeDone`, `KeeperKey.initialization` and their census rows (§6) |
 | F6d | full | #762: the tick and sync loops on core timers |
+
+F6a is split because its second half depends on F5b. The first half can land behind the selector while F5b is under review. A single F6a would wait for F5b.
 
 ## 5. Tests
 
@@ -124,7 +165,44 @@ Rows:
 - a land failure during the resolvers settles the flow, and the waiters get `LandInitializationError` from the teardown (#955's row through the engine);
 - a failed initialization begins F5's drain flow with `.initializationFailed`, which skips the destroy handlers.
 
+## 6. Census (rev 0.2, read at ad3ccb18 with mac-mini-3's inventory at e7ebceaf)
+
+| What | Under (A) |
+|---|---|
+| `initializationPhase`: `resolving`, `recording`, `finishing`, `startingLoops`, `done`, `failed`, `abandonedByDrain` | go (the engine's record and exit) |
+| `initializationPhase`: `notStarted`, `replaying` | stay (`coreTwin`, `defersInitialization`, #612) |
+| `didInitialize`, `initializationApplied` | stay; set by the end link and the commit link (#999, F5's `stateIsSetUp`, `drainAfterTicks`) |
+| `initializationFailure` | stays; written by the flow's exit, read by the waits |
+| `stopAwaitsInitialization`, `endsCoreAfterInitialization` | go; `drainOwedAfterInitialization` replaces both (§3.2 b) |
+| `loopEpoch` | stays (the loop tasks; F6d) |
+| `initializeResolversTask` (side) | goes; the request's own cancellation |
+| new `initializationInstance`, `drainOwedAfterInitialization`, `teardownOwed(.initializationFailed)` | host fields, each with a census row |
+| `.initialize`, `.awaitInitialized`, `.initialized` and `.stopAfterInitialization` waits | stay; answered at the flow's end or by F5's teardown |
+| `.initializeResolved`, `.initializeRecorded`, `.initializeDone`, `.startLoops` | go (F6c) |
+| `initializeDrive`, `endCoreAfterInitializationIfDue`, `tearDownAfterFailedInitialization`; LandKeeper's live `initializeBegin/Resolved/Apply/Recorded/Finish/Done/EndedByDrain/Fail/TurnBody` | go (F6c); their bodies become the links |
+| `initializeAfterReplayHeader`, `performInitialization` and its teardown | stay (#612) |
+
 ## Probes
+
+Rev 0.2:
+
+Probes: P-a, P-b and P-c, in `Notes/plans/probes/2026-12-12-f6-initialization-onto-the-flow/P-abc-init-flow-shape.swift`, appended to `Tests/SwiftStateTurnsTests/FlowEngineRuleTests.swift` at ad3ccb18 (Apple Swift 6.4.2, debug, `swift test --filter f6Probe`, 3 tests passed). The output (`P-abc-init-flow-shape.out`), quoted:
+```
+F6-Pa failed committed=[7] log=["resolvers 7", "record 7", "loops 7", "end 7"] acts=[true] liveInstances=1 exits=[]
+F6-Pa plain committed=[7] log=["resolvers 7", "record 7", "loops 7", "end 7"] acts=[true] liveInstances=0 exits=["f1 done"]
+F6-Pb drain-at-loops7  committed=[7] log=["resolvers 7", "record 7"] acts=[true] liveInstances=0 exits=["f1 drain"]
+F6-Pb drain-at-record7  committed=[7] log=["resolvers 7"] acts=[] liveInstances=0 exits=["f1 drain"]
+F6-Pb drain-at-resolvers7  committed=[] log=[] acts=[] liveInstances=0 exits=["f1 drain"]
+F6-Pb drain-first  committed=[] log=[] acts=[] liveInstances=0 exits=["f1 drain"]
+F6-Pc  committed=[] log=["begun Optional(f1) Optional(f2) live true true"] acts=[] liveInstances=2 exits=[]
+```
+- (a) is verified by P-a "plain": a trigger flow's request link acts on its host and goes on to its end. Its limit is verified by P-a "failed": a failure not yet recorded doesn't refuse the act.
+- (b) is verified by P-b: every drain ends the instance at its next seam, with none left live.
+- (c) is verified by P-c: the engine doesn't keep a definition to one instance.
+- (d) is from read code, not a probe: the one `.initialize` sender (LiveLandTurns.swift:525) and `performInitialization` (LandKeeper+ReplayLegacy.swift:85, :181), at ad3ccb18.
+- Assumption, not probed: that `KeeperFlowAccess` can call the owner's `configureLoops` inside the act. The adapter's access does the same for its own owner. F6a-1's first red row checks it.
+
+Rev 0.1 fold-in:
 
 Rev 0.1 fold-in:
 Probes: none — wording and design from read code (mac-mini-3's post-apply trace at a8727e7a; the record request filed in a committed step keeps running, as F5's P1b shows: a settled step drops only its own staging). The pre-row and the waiters' row are F6a's red-first cases.
