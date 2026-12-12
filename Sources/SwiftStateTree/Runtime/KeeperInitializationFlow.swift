@@ -86,6 +86,14 @@ struct KeeperInitializationLoops: FlowValue {
 
 // MARK: - The definition
 
+/// The labels of the gates whose requests the owner works on before their workers
+/// (`LiveLandTurns.initializationFlowWork`), shared by the definition and that dispatch.
+enum KeeperInitializationLink {
+    static let resolvers = "resolvers"
+    static let record = "record"
+    static let loops = "loops"
+}
+
 extension KeeperModel {
     static func initializationFlowDefinition(_ behavior: KeeperBehavior) -> FlowDefinition<KeeperModel> {
         // Each request is a gate's: it files one only when the segment before asked for its work,
@@ -97,7 +105,7 @@ extension KeeperModel {
                 let request = frame.withSideAndOutputs { side, outputs in m.initializeBegin(behavior, &side, &outputs) }
                 return m.initializationFlowNext(behavior, request)
             }
-            .gate("resolvers", resolving: KeeperInitializationProgress.self, yields: KeeperInitializationProgress.self,
+            .gate(KeeperInitializationLink.resolvers, resolving: KeeperInitializationProgress.self, yields: KeeperInitializationProgress.self,
                   run: { progress, _ in progress }) { _, _, progress, wake in
                 KeeperModel.initializationFlowGate(progress, wake, asks: .resolve)
             }
@@ -115,7 +123,7 @@ extension KeeperModel {
             }
             // Also without a record: the finish then runs in this result's step, after
             // OnInitialize's step and its late backstop (T11), as the drive's `.finish` does.
-            .gate("record", resolving: KeeperInitializationProgress.self, yields: KeeperInitializationProgress.self,
+            .gate(KeeperInitializationLink.record, resolving: KeeperInitializationProgress.self, yields: KeeperInitializationProgress.self,
                   run: { progress, _ in progress }) { _, _, progress, wake in
                 KeeperModel.initializationFlowGate(progress, wake, asks: .record)
             }
@@ -124,7 +132,7 @@ extension KeeperModel {
                 let request = frame.withSideAndOutputs { side, outputs in m.initializeRecorded(behavior, &side, &outputs) }
                 return m.initializationFlowNext(behavior, request)
             }
-            .gate("loops", resolving: KeeperInitializationLoops.self, yields: KeeperInitializationLoops.self, run: { progress, worker in
+            .gate(KeeperInitializationLink.loops, resolving: KeeperInitializationLoops.self, yields: KeeperInitializationLoops.self, run: { progress, worker in
                 // nil: refused, and the result's seam ends the flow.
                 let started = await worker.act { access in access.startLoops(epoch: progress.epoch) }
                 return KeeperInitializationLoops(progress: progress, tickLoopConfigured: started?.tick ?? false,

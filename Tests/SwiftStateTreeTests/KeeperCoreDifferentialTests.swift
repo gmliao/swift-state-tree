@@ -491,6 +491,9 @@ func coreDiffDefinition(_ shape: CoreDiffShape) -> LandDefinition<CoreDiffState>
             Lifetime {
                 OnInitialize().prepare { _, ctx in CoreDiffInitResolver(landID: ctx.landID) } apply: { state, output, ctx in
                     state.log.append("init:\(output?.value ?? -1)")
+                    // A T11 land also asks for a sync, so a port call made after the backstop
+                    // shows (Review on #1413, S1).
+                    if CoreDiffHandlerReentry.isArmed(ctx.landID) { ctx.requestSyncNow() }
                     CoreDiffHandlerReentry.fire(ctx.landID)
                 }
             }
@@ -4077,10 +4080,10 @@ extension KeeperCoreDifferentialTests {
         await pair.expectClean("after the drain during the resolvers")
     }
 
-    @Test("A drain flag set while the initialize record is held: OnInitialize still applied, the phase ends without starting loops, and the waiter is answered (Review on #966, MF2 (e), the keeper's T2b)")
-    func initializationDrainDuringRecord() async throws {
+    @Test("A drain flag set while the initialize record is held: OnInitialize still applied, the phase ends without starting loops, and the waiter is answered (Review on #966, MF2 (e), the keeper's T2b)", arguments: CoreDiffInitPath.both)
+    func initializationDrainDuringRecord(path: KeeperInitializationPath) async throws {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, onInitialize: true)
-        let pair = await CoreDiffPair.make(shape, "init-drain-record", initializes: false, records: true, autoStartLoops: true)
+        let pair = await CoreDiffPair.make(shape, "init-drain-record", initializes: false, records: true, autoStartLoops: true, initializationPath: path)
 
         let coreHold = WatermarkGate()
         defer { coreHold.release() }
@@ -4107,10 +4110,10 @@ extension KeeperCoreDifferentialTests {
     /// Pins today's drive: the record isn't cut, the phase still ends `.done`, and the waiter gets
     /// success (its later calls are refused). F6 under (A) answers it from the teardown instead,
     /// and this row flips there.
-    @Test("F6 pre-row: a land failure while the initialize record is held ends the phase .done without loops, and today the initialization's waiter is answered success")
-    func landFailureDuringInitializeRecordAnswersTheWaiter() async throws {
+    @Test("F6 pre-row: a land failure while the initialize record is held ends the phase .done without loops, and today the initialization's waiter is answered success", arguments: CoreDiffInitPath.both)
+    func landFailureDuringInitializeRecordAnswersTheWaiter(path: KeeperInitializationPath) async throws {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, onInitialize: true)
-        let pair = await CoreDiffPair.make(shape, "init-failure-record", initializes: false, records: true, autoStartLoops: true)
+        let pair = await CoreDiffPair.make(shape, "init-failure-record", initializes: false, records: true, autoStartLoops: true, initializationPath: path)
 
         let coreHold = WatermarkGate()
         defer { coreHold.release() }
@@ -4183,10 +4186,15 @@ extension KeeperCoreDifferentialTests {
         #expect(await pair.harness.barrierWaitersForTesting() == 0)
     }
 
-    @Test("OnInitialize's late re-entry (the keeper's T11): the backstop fails the land in OnInitialize's step, so the finish starts no loop; the initialization itself ended .done (Review on #966, MF2 (d))")
-    func initializationLateReentry() async throws {
+    @Test("OnInitialize's late re-entry (the keeper's T11): the backstop fails the land in OnInitialize's step, so the finish starts no loop; the initialization itself ended .done (Review on #966, MF2 (d)); on the flow path OnInitialize's owed port calls and record don't go out after it (Review on #1413, S1)", arguments: CoreDiffInitPath.both)
+    func initializationLateReentry(path: KeeperInitializationPath) async throws {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, onInitialize: true)
-        let pair = await CoreDiffPair.make(shape, "init-reentry", initializes: false, autoStartLoops: true)
+        // The flow path's port and recorder show what its host step after the entry makes; the
+        // drive's row keeps its original shape.
+        let coreTrace = CoreDiffTrace()
+        let corePort = CoreDiffTraceTransport(coreTrace)
+        let pair = await CoreDiffPair.make(shape, "init-reentry", initializes: false, records: path == .flow, autoStartLoops: true,
+                                           coreTransport: path == .flow ? corePort : nil, initializationPath: path)
         let source = try #require(pair.source)
         defer { CoreDiffHandlerReentry.clear(pair.landID) }
         CoreDiffHandlerReentry.register(pair.landID) { [source] in
@@ -4207,6 +4215,13 @@ extension KeeperCoreDifferentialTests {
         // answered `.done`: the land's failure, not the initialization's, ends what comes next.
         #expect(corePhase == .done, "core \(corePhase)")
         guard case .success(.done)? = answer else { Issue.record("the core's waiter: \(String(describing: answer))"); return }
+        // The drive makes OnInitialize's port calls inside its step, before the backstop. The
+        // flow path owes them to a host step after the entry, which must not make them, nor
+        // hand off the record, on the land the backstop failed (S1).
+        if path == .flow {
+            #expect(!coreTrace.all.contains { $0.hasPrefix("runSyncPhaseInTurn") }, "an in-turn sync after the backstop: \(coreTrace.all)")
+            #expect(pair.harness.recordHandOffs.events.isEmpty, "a record handed off after the backstop: \(pair.harness.recordHandOffs.events)")
+        }
     }
 
     @Test("autoStartLoops: the core's .startLoops is answered by the owner's .initializeDone, which ends the phase and answers the waiter (Review on #966, MF2 (c))", arguments: CoreDiffInitPath.both)
@@ -4386,8 +4401,8 @@ extension KeeperCoreDifferentialTests {
         #expect(after.initializationPhase == .done, "phase \(after.initializationPhase)")
     }
 
-    @Test("A land failure while OnInitialize's resolver is held, with the deadlines off, answers every initialization waiter with the land's failure before the resolver returns, whether the resolver honours cancellation or ignores it: the cancel reaches the resolver, the box is gone, and the group counts as abandoned, not timed out, until it ends (#955)", arguments: [false, true])
-    func landFailureDuringHeldInitializeResolversAnswersTheWaiters(honoursCancellation: Bool) async throws {
+    @Test("A land failure while OnInitialize's resolver is held, with the deadlines off, answers every initialization waiter with the land's failure before the resolver returns, whether the resolver honours cancellation or ignores it: the cancel reaches the resolver, the box is gone, and the group counts as abandoned, not timed out, until it ends (#955)", arguments: [false, true], CoreDiffInitPath.both)
+    func landFailureDuringHeldInitializeResolversAnswersTheWaiters(honoursCancellation: Bool, path: KeeperInitializationPath) async throws {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, onInitialize: true)
         let landID = "core-diff:init-held-failure:\(honoursCancellation):\(UUID().uuidString)"
         let failure = LandFailure(kind: .syncPlan, detail: "#955", position: LandFailurePosition(stage: .syncPhase))
@@ -4403,14 +4418,17 @@ extension KeeperCoreDifferentialTests {
         }
         CoreDiffInitGates.setHonoursCancellation(landID, honoursCancellation)
         #expect(ResolverDeadline.currentInit == nil, "the init deadline is on")
-        let source = LandKeeperTesting.$defersInitialization.withValue(true) {
-            LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID)
+        // Both initialization paths (Review on #1413, S2): read at the keeper's and the twin's inits.
+        let source = KeeperInitializationPath.$forNewKeepers.withValue(path) {
+            LandKeeperTesting.$defersInitialization.withValue(true) {
+                LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: landID)
+            }
         }
 
         // The failure is queued for the twin only, so the copy carries it, and the core's drain
         // applies it while the core's resolver is held.
         await source.queueLandFailureForTwinForTesting(failure)
-        let harness = KeeperCoreHarness(await source.coreTwinForTesting(initialized: false))
+        let harness = KeeperCoreHarness(await KeeperInitializationPath.$forNewKeepers.withValue(path) { await source.coreTwinForTesting(initialized: false) })
         await ResolverDeadline.$metricsForTesting.withValue(coreMetrics) { await harness.start() }
         CoreDiffInitGates.set(landID, coreGate)
         let coreEarly = Task { try await harness.call(.awaitInitialized) }
@@ -4544,10 +4562,10 @@ extension KeeperCoreDifferentialTests {
         #expect(!read.holdsInitializeResolversTask, "the side still holds the box")
     }
 
-    @Test("At the initialization's record the core's side no longer holds the resolvers' box (#955)")
-    func landFailureAtInitializeRecordCancelsNothing() async throws {
+    @Test("At the initialization's record the core's side no longer holds the resolvers' box (#955)", arguments: CoreDiffInitPath.both)
+    func landFailureAtInitializeRecordCancelsNothing(path: KeeperInitializationPath) async throws {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, onInitialize: true)
-        let pair = await CoreDiffPair.make(shape, "init-record-failure", initializes: false, records: true)
+        let pair = await CoreDiffPair.make(shape, "init-record-failure", initializes: false, records: true, initializationPath: path)
         let coreHold = WatermarkGate()
         defer { coreHold.release() }
 

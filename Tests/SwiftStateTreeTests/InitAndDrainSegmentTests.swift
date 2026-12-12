@@ -382,9 +382,10 @@ struct InitAndDrainSegmentTests {
     /// failure while the initialization's record is held at `.turnRecord`. The failure's drain
     /// finishes while the record is still held and runs the destroy handlers (OnInitialize had
     /// applied); after the release no loop is configured.
-    @Test("T2b on the core: a land that fails while its initialization is held at the record configures no loop, and its drain, finished while the record is still held, runs the destroy handlers")
-    func failedAtInitializeRecordStartsNoLoopOnTheCore() async throws {
-        let (keeper, holds) = await keeperHeldAtInitializeRecord(tick: true)
+    @Test("T2b on the core: a land that fails while its initialization is held at the record configures no loop, and its drain, finished while the record is still held, runs the destroy handlers", arguments: CoreDiffInitPath.both)
+    func failedAtInitializeRecordStartsNoLoopOnTheCore(path: KeeperInitializationPath) async throws {
+        // Both initialization paths (Review on #1413, S1): read at the keeper's init.
+        let (keeper, holds) = await KeeperInitializationPath.$forNewKeepers.withValue(path) { await keeperHeldAtInitializeRecord(tick: true) }
         guard let holds else { return }
         defer { holds.release() }
         #expect(keeper.liveTurns != nil, "control: the keeper runs on the core")
@@ -477,14 +478,17 @@ struct InitAndDrainSegmentTests {
         #expect(done.tickLoopConfigured == false)
     }
 
-    @Test("T12: a land failure whose drain destroys the land during OnInitialize's resolvers: whether the resolver then succeeds or throws, the initialization doesn't apply, no destroy handler runs, and every caller gets the land's failure (#946)", arguments: ["init", "initfail"])
-    func drainFinishedDuringInitializeResolvers(phase: String) async throws {
+    @Test("T12: a land failure whose drain destroys the land during OnInitialize's resolvers: whether the resolver then succeeds or throws, the initialization doesn't apply, no destroy handler runs, and every caller gets the land's failure (#946)", arguments: ["init", "initfail"], CoreDiffInitPath.both)
+    func drainFinishedDuringInitializeResolvers(phase: String, path: KeeperInitializationPath) async throws {
         // A tickless land applies the failure at once, during the resolvers; a tick land would
         // only apply it in a tick, and no tick runs before the initialization ends. "initfail"'s
         // resolver throws after the release, under `.failLand`: the exit a timeout takes too.
         let (landID, gate) = segmentLandID(phase)
         defer { gate.release() }
-        let keeper = makeSegmentKeeper(tick: false, landID: landID, autoStartLoops: true)
+        // Both initialization paths (Review on #1413, S2): read at the keeper's init.
+        let keeper = KeeperInitializationPath.$forNewKeepers.withValue(path) {
+            makeSegmentKeeper(tick: false, landID: landID, autoStartLoops: true)
+        }
         guard await gate.waitUntilEntered("OnInitialize's resolver") else { return }
         // A caller that waits for the initialization from before the failure.
         let waitingLeave = Task { () -> (any Error)? in
@@ -547,12 +551,15 @@ struct InitAndDrainSegmentTests {
         }
     }
 
-    @Test("T11: OnInitialize's late re-entry fails the land in its own turn, before the loop guard: no loop is configured")
-    func lateReentryInOnInitializeStartsNoLoop() async throws {
+    @Test("T11: OnInitialize's late re-entry fails the land in its own turn, before the loop guard: no loop is configured", arguments: CoreDiffInitPath.both)
+    func lateReentryInOnInitializeStartsNoLoop(path: KeeperInitializationPath) async throws {
         let (landID, gate) = segmentLandID("reinit")
         defer { gate.release() }
         // No recorder and no transport, with loops on: the guard follows OnInitialize's turn.
-        let keeper = makeSegmentKeeper(tick: true, landID: landID, autoStartLoops: true)
+        // Both initialization paths (Review on #1413, S1): read at the keeper's init.
+        let keeper = KeeperInitializationPath.$forNewKeepers.withValue(path) {
+            makeSegmentKeeper(tick: true, landID: landID, autoStartLoops: true)
+        }
         segmentReentryKeepers[landID] = keeper
         defer { segmentReentryKeepers[landID] = nil }
         guard await gate.waitUntilEntered("OnInitialize's resolver") else { return }

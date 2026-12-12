@@ -7215,6 +7215,10 @@ extension KeeperModel {
         _ outputs: inout TurnOutputs,
         _ owed: KeeperInitializeOwedOutputs
     ) {
+        // A land OnInitialize's step failed (its late backstop, T11) makes neither: on the
+        // drive they ran inside that step, before the backstop (Review on #1413, S1). The record
+        // gate then finds nothing staged.
+        guard side.failure == nil else { return }
         let marker = initializeTurnCallOuts(behavior, &side, &outputs, sequence: owed.sequence, tickId: owed.tickId)
         guard behavior.reevaluationRecorder != nil else { return }
         let record = initializeTickRecord(behavior, ctx: owed.ctx, sequence: owed.sequence,

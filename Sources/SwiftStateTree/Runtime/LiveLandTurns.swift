@@ -760,15 +760,15 @@ actor LiveLandTurns: TurnActor {
     private nonisolated func initializationFlowWork(_ call: FlowCall, behavior: KeeperBehavior) async {
         guard let box = behavior.flowReads?.initialization else { return }
         switch behavior.flowDefinitions[call.definition].links[call.link].label {
-        case "resolvers":
+        case KeeperInitializationLink.resolvers:
             guard let resolving = box.pendingResolving else { return }
             let (resolved, cancelled) = await runInitializeResolvers(resolving, counter: abandonmentCounter)
             box.holdResolved(resolved, cancelled: cancelled)
-        case "record":
+        case KeeperInitializationLink.record:
             let record = box.takeRecord()
             guard record.staged else { return }
             await awaitInitializeRecord(record.submission)
-        case "loops":
+        case KeeperInitializationLink.loops:
             if let hooks { await hooks.hold(.initializeLoops) }
         default:
             return
