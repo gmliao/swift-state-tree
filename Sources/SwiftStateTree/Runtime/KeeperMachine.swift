@@ -752,6 +752,7 @@ extension KeeperModel {
     }
 
     mutating func handle(_ input: KeeperInput, _ turn: inout Turn<KeeperModel>) {
+        defer { reportSubModels(turn.behavior, route: input.routeName) }
         let behavior = turn.behavior
         guard let store = behavior.sideStore else { preconditionFailure("K2-1: a core-driven keeper needs its side store") }
         // The step's own baseline, for `endOfStep`'s backstop (Review r1 on #997, MF1): step-local,
@@ -893,7 +894,7 @@ extension KeeperModel {
         case let .leave(who):
             let caller = turn.input
             let request = step(behavior, store) { m, side, outputs in
-                if let sessionID = who.sessionID { m.joinAttemptsNoteLeave(of: who.playerID, sessionID: sessionID) }
+                if let sessionID = who.sessionID { m.membership.noteSessionLeft(of: who.playerID, sessionID: sessionID) }
                 // A leave of one entry, by its generation (`leaveEntry`): the entry's own IDs
                 // are used, and an entry of another generation is left alone.
                 if case .entry(let generation) = who.ticket {
@@ -1036,7 +1037,7 @@ extension KeeperModel {
                 m.players.removeAll()
                 m.noteEntriesCleared(behavior)
                 side.playerServices.removeAll()
-                m.membership.rejoinReservations.removeAll()
+                m.membership.clearForTeardown()
             }
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case .takeSequenceWhileLentForTesting:
@@ -1208,6 +1209,14 @@ extension KeeperModel {
         return body(store.testHooks)
     }
 
+    /// `withTestHooks` for a reader that runs at every step's end (#1382, `reportSubModels`):
+    /// nil, without running `body`, while the side store isn't bound yet (a mail can step before
+    /// `.startLand` binds it). It hands `body` the hooks only, never the side.
+    func withTestHooksIfBound<R>(_ behavior: KeeperBehavior, _ body: (KeeperStoreTestHooks) -> R) -> R? {
+        guard let store = behavior.sideStore else { return nil }
+        return body(store.testHooks)
+    }
+
     /// What every step does at its end, an input's (`handle`) and a query's (`answer`) alike
     /// (Review r1 on #969, MF2: a query step can fail the land too).
     /// - The barrier's held intakes, when this step thawed or drained the land.
@@ -1226,6 +1235,7 @@ extension KeeperModel {
     /// as a pending item, as the keeper's awaited submit did. A mail step has no turn of its own
     /// to fail the land in with the step's epilogue, so it queues the input.
     mutating func handleMail(_ mail: KeeperMail, _ turn: inout MailTurn<KeeperModel>) {
+        defer { reportSubModels(turn.behavior, route: "mail") }
         switch mail {
         case let .landFailure(failure):
             guard let reads = turn.behavior.flowReads else { preconditionFailure("F5-0: a core-driven keeper's mail needs its flow reads") }
@@ -1263,6 +1273,7 @@ extension KeeperModel {
     }
 
     mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<KeeperModel>) {
+        defer { reportSubModels(turn.behavior, route: "abandoned") }
         // A flow's request first (#954): the engine owns its abandonment.
         if flowAbandoned(request, why, &turn) { return }
         // A flow host's own request whose worker returned no input comes here as `.noResult`
@@ -1370,6 +1381,7 @@ extension KeeperModel {
 
     /// A follow-up's wake after its request was abandoned: already ended there.
     mutating func handleLateResult(_ input: KeeperInput, _ turn: inout Turn<KeeperModel>) {
+        defer { reportSubModels(turn.behavior, route: "lateResult") }
         // A flow's request closed before its worker returned (#954): it only retires.
         flowRouteLate(input)
     }
@@ -1727,6 +1739,7 @@ extension KeeperModel {
     }
 
     mutating func answer(_ query: KeeperQuery, _ turn: inout Turn<KeeperModel>) -> KeeperAnswer {
+        defer { reportSubModels(turn.behavior, route: "query") }
         let behavior = turn.behavior
         guard let store = behavior.sideStore else { preconditionFailure("K2-1: a core-driven keeper needs its side store") }
         let stepBaseline = behavior.reentrySentinel.reentryViolations
@@ -2170,7 +2183,7 @@ extension KeeperModel {
         case .writerDrain:
             if inTurnDrainRetryBinding == record.followUp.binding { inTurnDrainRetryBinding = nil }
         case .joinSync:
-            if membership.joinSyncTurnBinding == record.followUp.binding { membership.joinSyncTurnBinding = nil }
+            if joinSyncTurnBinding == record.followUp.binding { joinSyncTurnBinding = nil }
         }
         endRequestedSyncWorkOnCore()
     }
@@ -2246,7 +2259,7 @@ extension KeeperModel {
             guard acceptsCoreFollowUp(behavior, side, record.followUp) else { return }
             _ = Self.syncOnlyTurnBody(&self, behavior, &side, &outputs, transport: record.followUp.port, joinSyncOnly: false)
         case .joinSync:
-            if membership.joinSyncTurnBinding == record.followUp.binding { membership.joinSyncTurnBinding = nil }
+            if joinSyncTurnBinding == record.followUp.binding { joinSyncTurnBinding = nil }
             endRequestedSyncWorkOnCore()
             guard !side.isDraining, let attached = side.attachedTransport else { return }
             let mark = recorderSubmissionCount
@@ -2256,7 +2269,7 @@ extension KeeperModel {
                 return
             }
             guard awaiting, acceptsCoreFollowUp(behavior, side, record.followUp) else { return }
-            membership.joinSyncTurnsForTesting += 1
+            joinSyncTurnsForTesting += 1
             _ = Self.syncOnlyTurnBody(&self, behavior, &side, &outputs, transport: record.followUp.port, joinSyncOnly: false)
         }
     }
@@ -2295,10 +2308,10 @@ extension KeeperModel {
                 return
             }
             guard allowed, !inTurnSyncDue else { return }
-            membership.joinSyncRequestTurnsForTesting += 1
+            joinSyncRequestTurnsForTesting += 1
             _ = Self.syncOnlyTurnBody(&self, behavior, &side, &outputs, transport: transport, joinSyncOnly: true)
         } else {
-            membership.joinSyncRequestTurnsForTesting += 1
+            joinSyncRequestTurnsForTesting += 1
             _ = Self.syncOnlyTurnBody(&self, behavior, &side, &outputs, transport: transport, joinSyncOnly: false)
         }
     }
@@ -2612,7 +2625,7 @@ extension KeeperModel {
                 m.players.removeAll()
                 m.noteEntriesCleared(behavior)
                 side.playerServices.removeAll()
-                m.membership.rejoinReservations.removeAll()
+                m.membership.clearForTeardown()
                 m.dropPendingInputs(behavior, &side, reason: "forceShutdown")
             }
             stopStartsDrain(behavior, store, &turn)
@@ -2698,7 +2711,7 @@ extension KeeperModel {
             m.players.removeAll()
             m.noteEntriesCleared(behavior)
             side.playerServices.removeAll()
-            m.membership.rejoinReservations.removeAll()
+            m.membership.clearForTeardown()
             m.dropPendingInputs(behavior, &side, reason: "initialization failed")
         }
         startDrainIfIdle(behavior, store, &turn, cause: .initializationFailed)
@@ -3061,6 +3074,7 @@ extension KeeperModel {
     /// token end, as the keeper's `defer` ends them on every exit. A withdrawn caller has the
     /// core's `CancellationError` already; an ended core answers `landShuttingDown`.
     mutating func handleWaitEnded(_ ended: ReleasedWait<KeeperModel>, _ why: WaitEnd, _ turn: inout Turn<KeeperModel>) {
+        defer { reportSubModels(turn.behavior, route: "waitEnded") }
         // The flows' waits first (FlowHost's rule): the engine ends its own, the rest are ours.
         if flowWaitEnded(ended, why, &turn) { return }
         let behavior = turn.behavior
@@ -3251,8 +3265,7 @@ extension KeeperModel {
         guard let reads = behavior.flowReads, let index = behavior.joinFlowIndex else {
             preconditionFailure("#954: a flow-path keeper declares its join flow and its reads")
         }
-        membership.joinAttemptNumbers += 1
-        let flowCall = KeeperJoinFlowCall(attempt: membership.joinAttemptNumbers, caller: caller, call)
+        let flowCall = KeeperJoinFlowCall(attempt: membership.takeAttemptNumber(), caller: caller, call)
         reads.registerJoin(caller, KeeperJoinCallRow(attempt: flowCall.attempt, services: call.services, inserted: call.inserted, replied: call.harnessMarks?.replied, resolverInputs: nil),
                            cancelled: { call.callerCancelled })
         withFlowFrame(behavior, store) { m, frame in m.flowBegin(index, caller: caller, value: flowCall, &frame, &turn) }

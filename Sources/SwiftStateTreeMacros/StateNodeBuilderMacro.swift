@@ -1670,6 +1670,7 @@ struct SwiftStateTreeMacrosPlugin: CompilerPlugin {
         StateNodeBuilderMacro.self,
         SnapshotConvertibleMacro.self,
         LandMacro.self,
-        PayloadMacro.self
+        PayloadMacro.self,
+        SubModelMacro.self
     ]
 }

@@ -26,6 +26,9 @@
 #               @TurnMachine, each outside its exact list, as does each use of the macro's
 #               opt-out (#1097 §8.1, #954 step 2b)
 #               (CI: build › Generic turn machines)
+#   submodels   scripts/lint-submodels.py --self-test, then the repository: no whole replacement of
+#               a keeper sub-model, and no side, behavior, logger, probe or fileprivate in a
+#               sub-model's file (#1382) (CI: build › Keeper sub-models)
 #   plan-index  scripts/check-plan-index.sh --self-test, then Notes/plans/README.md: one row per plan
 #               and no conflict marker, after a union merge (CI: the Plan index workflow)
 #   plan-probes scripts/check-plan-probes.sh --self-test, then the plans this push changes: as a
@@ -412,6 +415,7 @@ run fortesting fortesting
 run keeper-entry keeper_entry
 run turns-doc-blocks bash -c 'python3 scripts/check-turns-doc-blocks.py --self-test && python3 scripts/check-turns-doc-blocks.py'
 run turns-generic bash -c 'python3 -I scripts/check-turns-generic-machines.py --self-test && python3 -I scripts/check-turns-generic-machines.py'
+run submodels bash -c 'python3 -I scripts/lint-submodels.py --self-test && python3 -I scripts/lint-submodels.py'
 run plan-index bash -c 'scripts/check-plan-index.sh --self-test && scripts/check-plan-index.sh'
 run plan-probes plan_probes
 run prose-readers bash -c 'python3 -I scripts/check-prose-readers.py --self-test && python3 -I scripts/check-prose-readers.py'
