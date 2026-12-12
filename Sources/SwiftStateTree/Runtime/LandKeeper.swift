@@ -2771,7 +2771,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             // Inside a core step, that step fails on the sentinel's cause (`applyReentryFailure`);
             // a post would hand the cause a second consumer at the next boundary (F5-0, plan §3.1
             // (c)). The refusal's own call decided it, with no second read.
-            if !refusal.inStep { notePendingFailure(refusal.failure) }
+            // Outside one, post and submit, as the adapter's `failOutsideTurn` does (#1425 nit):
+            // the submit wakes a keeper with no step due.
+            if !refusal.inStep {
+                notePendingFailure(refusal.failure)
+                submitLandFailure(refusal.failure)
+            }
             return
         }
         let reported = sentinel.noteRefusal(through: entry)
