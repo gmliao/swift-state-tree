@@ -1270,6 +1270,7 @@ extension KeeperModel {
 
     mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<KeeperModel>) {
         defer { reportSubModels(turn.behavior, route: "abandoned") }
+        entryPrologue(&turn)
         // A flow's request first (#954): the engine owns its abandonment.
         if flowAbandoned(request, why, &turn) { return }
         // A flow host's own request whose worker returned no input comes here as `.noResult`
@@ -1378,6 +1379,9 @@ extension KeeperModel {
     /// A follow-up's wake after its request was abandoned: already ended there.
     mutating func handleLateResult(_ input: KeeperInput, _ turn: inout Turn<KeeperModel>) {
         defer { reportSubModels(turn.behavior, route: "lateResult") }
+        // No entry prologue (#1425): a late result only retires its closed request in the
+        // engine's table; it runs no step and acts on no land, so a noted failure waits for the
+        // next entry that does.
         // A flow's request closed before its worker returned (#954): it only retires.
         flowRouteLate(input)
     }
@@ -1738,6 +1742,9 @@ extension KeeperModel {
         defer { reportSubModels(turn.behavior, route: "query") }
         let behavior = turn.behavior
         guard let store = behavior.sideStore else { preconditionFailure("K2-1: a core-driven keeper needs its side store") }
+        // A query reads the land too (a live land's admission, its state): a failure already
+        // noted fails the land before the answer is read (#1425).
+        stepPrologue(behavior, store, &turn)
         let stepBaseline = behavior.reentrySentinel.reentryViolations
         // The facade's in-step debug reads answer from this copy (Review r4 on #1004).
         defer {
@@ -2479,6 +2486,13 @@ extension KeeperModel {
     /// mail step: a mail step (`handleMail`'s `MailTurn`) has no step of the land to fail it in.
     /// Not before `.startLand` (#999): the side store may be unbound, and the failure waits for
     /// the start (`failureSubmittedBeforeStart`).
+    /// The prologue at a machine entry that reaches its side store only on some routes
+    /// (`handleAbandoned`, `handleWaitEnded`): skipped while the store is unbound.
+    mutating func entryPrologue(_ turn: inout Turn<KeeperModel>) {
+        guard let store = turn.behavior.sideStore else { return }
+        stepPrologue(turn.behavior, store, &turn)
+    }
+
     mutating func stepPrologue(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
         guard behavior.config.mode == .live, turn.isLive(.land) else { return }
         KeeperModel.takeFailureMail(behavior, &turn)
@@ -3073,6 +3087,7 @@ extension KeeperModel {
     /// core's `CancellationError` already; an ended core answers `landShuttingDown`.
     mutating func handleWaitEnded(_ ended: ReleasedWait<KeeperModel>, _ why: WaitEnd, _ turn: inout Turn<KeeperModel>) {
         defer { reportSubModels(turn.behavior, route: "waitEnded") }
+        entryPrologue(&turn)
         // The flows' waits first (FlowHost's rule): the engine ends its own, the rest are ours.
         if flowWaitEnded(ended, why, &turn) { return }
         let behavior = turn.behavior

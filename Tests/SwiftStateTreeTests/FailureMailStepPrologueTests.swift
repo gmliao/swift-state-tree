@@ -162,22 +162,15 @@ struct FailureMailStepPrologueTests {
     /// applied it yet), then a join and an action arrive. Each step's prologue fails the land
     /// first, so neither is admitted: both get an error, no handler runs, and the state keeps its
     /// value.
-    @Test("A join and an action arriving with a failure already noted both answer an error: no handler runs, no write")
-    func joinAndActionAfterANotedFailure() async throws {
+    /// On a tick land the action's intake is a query (`.admitAction`), so this also covers the
+    /// query entry's prologue (#1425 (a)).
+    @Test("A join and an action arriving with a failure already noted both answer an error: no handler runs, no write", arguments: [false, true])
+    func joinAndActionAfterANotedFailure(tick: Bool) async throws {
         let ran = EventLog()
-        let definition = Land("prologue-answers", using: PrologueState.self) {
-            Rules {
-                OnJoin { _, ctx in ran.append("join:\(ctx.playerID.rawValue)") }
-                HandleAction(FailureMailBlockingAction.self) { state, action, _ in
-                    ran.append("action")
-                    state.value = action.value
-                    return FailureMailAck(ok: true)
-                }
-            }
-        }
+        let definition = answersDefinition(ran, tick: tick)
         let transport = PrologueCountingTransport()
         let keeper = LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false, landID: "prologue-answers:\(UUID().uuidString)", transport: transport) // keeper-entry: allow the failure must be noted, not applied, before the entries, which the harness has no seam for
-        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) // keeper-entry: allow the action's sender, joined before the failure
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) } // keeper-entry: allow the action's sender, joined before the failure
         let mailbox = try #require(keeper.liveTurns?.mailbox)
         keeper.notePendingFailure(prologueFailure)
         let stepped = await raceDeadline(testHangBound) { while !mailbox.isEmpty { await Task.yield() } } // wall-clock: the mailbox has no drain event to wait on; a condition poll, bounded
@@ -194,6 +187,33 @@ struct FailureMailStepPrologueTests {
         #expect(ran.events == before, "a handler ran after the failure was noted: \(ran.events)")
         #expect(await keeper.currentState().value == 0, "the action wrote the state")
         #expect(keeper.failure?.detail == prologueFailure.detail, "\(String(describing: keeper.failure))")
+    }
+}
+
+/// The answers row's land: OnJoin and the action log what ran; a tick land has a tick.
+private func answersDefinition(_ ran: EventLog, tick: Bool) -> LandDefinition<PrologueState> {
+    if tick {
+        return Land("prologue-answers-tick", using: PrologueState.self) {
+            Rules {
+                OnJoin { _, ctx in ran.append("join:\(ctx.playerID.rawValue)") }
+                HandleAction(FailureMailBlockingAction.self) { state, action, _ in
+                    ran.append("action")
+                    state.value = action.value
+                    return FailureMailAck(ok: true)
+                }
+            }
+            Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+        }
+    }
+    return Land("prologue-answers", using: PrologueState.self) {
+        Rules {
+            OnJoin { _, ctx in ran.append("join:\(ctx.playerID.rawValue)") }
+            HandleAction(FailureMailBlockingAction.self) { state, action, _ in
+                ran.append("action")
+                state.value = action.value
+                return FailureMailAck(ok: true)
+            }
+        }
     }
 }
 

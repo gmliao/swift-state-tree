@@ -451,6 +451,14 @@ struct InitAndDrainSegmentTests {
         #expect(keeper.destructionCause == .failed, "cause \(String(describing: keeper.destructionCause))")
         #expect(keeper.failure?.detail == failure.detail, "\(String(describing: keeper.failure))")
         #expect(transport.failureNotices == 1, "failure notices: \(transport.failureNotices)")
+        // A later `.landFailure` input on the failed land keeps the first cause (#1425 (c)).
+        let later = LandFailure(kind: .eventEncode, detail: "submitted after the failure", position: LandFailurePosition(stage: .eventFlush))
+        await keeper.submitLandFailure(later)
+        let drained = await raceDeadline(testHangBound) { while !mailbox.isEmpty { await Task.yield() } } // wall-clock: the mailbox has no drain event to wait on; a condition poll, bounded
+        guard case .finished = drained else { Issue.record("the later mail never stepped"); return }
+        _ = await keeper.currentState() // a step after the later mail: its input, if any, applied
+        #expect(keeper.failure?.detail == failure.detail, "the later failure replaced the first cause: \(String(describing: keeper.failure))")
+        #expect(transport.failureNotices == 1, "the later failure was announced: \(transport.failureNotices)")
     }
 
     @Test("T3: OnInitialize's resolver throws (.failLand) after the hold: the initialization fails and the waiting join gets landShuttingDown", arguments: [false, true])
