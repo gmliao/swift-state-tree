@@ -1,0 +1,7 @@
+# commit cfb8df1d505c777035fad795a856ac162bfcd203 · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# mac-mini-1, already built: swift test --skip-build --filter FlowBuilderTests 2>&1 | grep -E 'Test run with|A caller.s flow begun with no caller|A trigger.s flow begun with a caller'
+◇ Test "A trigger's flow begun with a caller is refused at the begin: the caller gets the framework's answer, not the flow's value" started.
+◇ Test "A caller's flow begun with no caller is refused at the begin: the framework's answer, and no link runs" started.
+✔ Test "A caller's flow begun with no caller is refused at the begin: the framework's answer, and no link runs" passed after 0.081 seconds.
+✔ Test "A trigger's flow begun with a caller is refused at the begin: the caller gets the framework's answer, not the flow's value" passed after 0.083 seconds.
+✔ Test run with 51 tests in 1 suite passed after 0.084 seconds.
