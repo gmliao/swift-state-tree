@@ -5813,8 +5813,10 @@ extension KeeperModel {
             }
         case .failed:
             // A transport that reports a thrown plan without its failure: the first throw ends
-            // the land, as `.landFailed` does (#535).
+            // the land, as `.landFailed` does (#535). A failure posted before it is older and
+            // wins: the mailbox is taken first (#1425 S1).
             inTurnSyncDue = false
+            if applyPendingTransportFailure(behavior, &side, &outputs) { return }
             failLand(behavior, &side, &outputs, LandFailure(
                 kind: .syncPlan,
                 detail: "the transport reported a failed sync plan",
@@ -5822,6 +5824,8 @@ extension KeeperModel {
             ))
         case let .landFailed(reported):
             inTurnSyncDue = false
+            // As `.failed`: an older posted failure is the land's cause (#1425 S1).
+            if applyPendingTransportFailure(behavior, &side, &outputs) { return }
             failLand(behavior, &side, &outputs, reported)
         case .notRequested, .unsupported:
             break
