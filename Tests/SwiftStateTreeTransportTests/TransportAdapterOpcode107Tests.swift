@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import SwiftStateTreeTestSupport
 import SwiftStateTreeMessagePack
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
@@ -73,28 +74,20 @@ func testTransportAdapterOnlyMergesBroadcastEventsIntoOpcode107() async throws {
     }
 
     let transport = Opcode107RecordingTransport()
-    let keeper = LandKeeper<Opcode107TestState>(definition: definition, initialState: Opcode107TestState())
     let encodingConfig = TransportEncodingConfig(message: .messagepack, stateUpdate: .opcodeMessagePack)
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "opcode107-test",
-        encodingConfig: encodingConfig
-    )
-    await transport.setDelegate(adapter)
-
     let sessionID = SessionID("sess-107")
     let clientID = ClientID("cli-107")
     let playerID = PlayerID("player-107")
-
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID)
-    try await simulateRouterJoin(
-        adapter: adapter,
-        keeper: keeper,
-        sessionID: sessionID,
-        clientID: clientID,
-        playerID: playerID
-    )
+    // Through the adapter harness (#1333): attached, its in-turn join, the config the bare
+    // adapter had.
+    let land = try await AdapterTestHarness(
+        definition, initialState: Opcode107TestState(), transport: transport, landID: "opcode107-test",
+        transportEnvConfig: AdapterTestHarness<Opcode107TestState>.bareAdapterEnvConfig(),
+        adapterOptions: AdapterTestOptions(encodingConfig: encodingConfig))
+    let adapter = land.adapter
+    let joined = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
+    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
     await transport.clearMessages()
 
     let clientEvent = AnyClientEvent(Opcode107IncrementEvent())
@@ -103,7 +96,8 @@ func testTransportAdapterOnlyMergesBroadcastEventsIntoOpcode107() async throws {
     let clientData = try encoder.encode(clientMessage)
     await adapter.onMessage(clientData, from: sessionID)
     await adapter.waitForOutboundIdleForTesting()
-    try await Task.sleep(for: .milliseconds(50))
+    // The event's turn runs on the attached keeper: settle it instead of sleeping.
+    #expect(await land.land.settle() == .settled)
 
     let serverEvent = AnyServerEvent(Opcode107MessageEvent(message: "hello"))
     await adapter.sendEvent(serverEvent, to: .client(clientID))
@@ -146,6 +140,7 @@ func testTransportAdapterOnlyMergesBroadcastEventsIntoOpcode107() async throws {
     #expect(opcode107Count == 1, "Expected one opcode 107 broadcast update")
     #expect(opcode103Count == 1, "Expected one standalone event frame")
     #expect(opcode107EventCount == 0, "Expected no merged targeted events")
+    try await land.land.finish()
 }
 
 @Test("TransportAdapter sends event as separate frame when opcode 107 is on but message encoder is JSON (encodeServerEventBody returns nil)")
@@ -171,28 +166,20 @@ func testSendEventFallbackWhenBodyEncodingFails() async throws {
     }
 
     let transport = Opcode107RecordingTransport()
-    let keeper = LandKeeper<Opcode107TestState>(definition: definition, initialState: Opcode107TestState())
     let encodingConfig = TransportEncodingConfig(message: .json, stateUpdate: .opcodeMessagePack)
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "opcode107-fallback-test",
-        encodingConfig: encodingConfig
-    )
-    await transport.setDelegate(adapter)
-
     let sessionID = SessionID("sess-fallback")
     let clientID = ClientID("cli-fallback")
     let playerID = PlayerID("player-fallback")
-
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID)
-    try await simulateRouterJoin(
-        adapter: adapter,
-        keeper: keeper,
-        sessionID: sessionID,
-        clientID: clientID,
-        playerID: playerID
-    )
+    // Through the adapter harness (#1333): attached, its in-turn join, the config the bare
+    // adapter had.
+    let land = try await AdapterTestHarness(
+        definition, initialState: Opcode107TestState(), transport: transport, landID: "opcode107-fallback-test",
+        transportEnvConfig: AdapterTestHarness<Opcode107TestState>.bareAdapterEnvConfig(),
+        adapterOptions: AdapterTestOptions(encodingConfig: encodingConfig))
+    let adapter = land.adapter
+    let joined = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
+    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
     await transport.clearMessages()
 
     let serverEvent = AnyServerEvent(Opcode107MessageEvent(message: "fallback-test"))
@@ -210,4 +197,5 @@ func testSendEventFallbackWhenBodyEncodingFails() async throws {
         break
     }
     #expect(foundEventFrame, "Event must be sent as a separate JSON frame when body encoding fails (no silent drop)")
+    try await land.land.finish()
 }

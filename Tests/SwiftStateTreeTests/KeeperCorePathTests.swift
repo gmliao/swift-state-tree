@@ -2218,7 +2218,9 @@ struct KeeperCoreLoopTests {
         var core: LiveLandTurns?
         do {
             let keeper = looping(clock, "orphan")
-            await boundedWait("the initialization") { await keeper.awaitInitialization() }
+            // Weak: the race's task keeps its closure until after it resumes this test, so a strong
+            // capture can outlive the scope and fail the release check below (#614, Linux).
+            await boundedWait("the initialization") { [weak keeper] in await keeper?.awaitInitialization() }
             core = keeper.liveTurns
             weakKeeper = keeper
         }

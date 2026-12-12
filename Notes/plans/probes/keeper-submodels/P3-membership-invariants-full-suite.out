@@ -1,0 +1,6 @@
+# commit 5ef276a21f5dda041d93a019904f2243601a9bd8 · Swift toolchain of mac-mini-1 (debug), version not recorded in the report
+swift test: exit 0
+SUBMODEL-INVARIANT lines: 18, all I1; no I2, I3 or I4
+by route: drainStart 9, shutdown 8, inputDrainDue 1
+lands (9): retire:one, join-flow x2, rejoin-hold, takeover-step6, harness-rig:tick x3
+sample: SUBMODEL-INVARIANT land=rejoin-hold:A863… route=shutdown I1 attempt 3 player p1 place epoch 1 not reserved

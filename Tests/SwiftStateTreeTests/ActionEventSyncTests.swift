@@ -198,9 +198,6 @@ func testActionModifiesState() async throws {
         sessionID: sessionID
     )
     
-    // A settled read: the input was applied in its turn.
-    _ = try await land.state
-    
     // Assert: Verify state was modified
     let state = try await land.state
     #expect(state.count == 5, "State count should be 5 after action")
@@ -266,9 +263,6 @@ func testEventModifiesState() async throws {
     let incrementEvent = AnyClientEvent(IncrementEvent(amount: 3))
     try await keeper.handleClientEvent(incrementEvent, playerID: playerID, clientID: clientID, sessionID: sessionID)
     
-    // A settled read: the input was applied in its turn.
-    _ = try await land.state
-    
     // Assert: Verify state was modified
     var state = try await land.state
     #expect(state.count == 3, "State count should be 3 after event")
@@ -282,9 +276,6 @@ func testEventModifiesState() async throws {
     // Act: Send set message event
     let setMessageEvent = AnyClientEvent(SetMessageEvent(message: "Hello World"))
     try await keeper.handleClientEvent(setMessageEvent, playerID: playerID, clientID: clientID, sessionID: sessionID)
-    
-    // A settled read: the input was applied in its turn.
-    _ = try await land.state
     
     // Assert: Verify state was modified
     state = try await land.state
@@ -356,8 +347,6 @@ func testMultipleActionsAndEventsModifyState() async throws {
     // Act: Execute another action
     let action2 = IncrementAction(amount: 1)
     _ = try await keeper.sendAction(action2, playerID: playerID, clientID: clientID, sessionID: sessionID)
-    // A settled read: the input was applied in its turn.
-    _ = try await land.state
     
     // Assert: Verify final state
     let state = try await land.state
@@ -596,7 +585,7 @@ func testHandleActionEnvelopeDecodesPayloadTypes() async throws {
         }
     }
     
-    // The keeper's harness (#1319): loops off, initialization awaited, the transport attached first.
+    // The keeper's harness (#1319): loops off, initialization awaited.
     let land = try await KeeperTestHarness(definition, initialState: ActionEventSyncTestState())
     let keeper = land.keeper
     
@@ -667,7 +656,7 @@ func testHandleActionEnvelopeTypeMismatch() async throws {
         }
     }
     
-    // The keeper's harness (#1319): loops off, initialization awaited, the transport attached first.
+    // The keeper's harness (#1319): loops off, initialization awaited.
     let land = try await KeeperTestHarness(definition, initialState: ActionEventSyncTestState())
     let keeper = land.keeper
     
