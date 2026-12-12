@@ -1224,9 +1224,11 @@ struct CoreDiffDigest: Equatable, Sendable, CustomStringConvertible {
     ]
     /// Fields the projections above compare. `players`, `rejoinReservations` and `pendingItems`
     /// are compared whole too, in `otherModelFields` (metadata, guest and device identity,
-    /// reservation epochs, the items' kinds and payloads: Review round 2 on #938).
+    /// reservation epochs, the items' kinds and payloads: Review round 2 on #938). So is
+    /// `tickCounters` (#1382): its next ID and ticks in flight as before, and the committed tick,
+    /// which `lastCommittedTick` also projects for the message.
     static let digestedFields: Set<String> = [
-        "state", "sequence", "lastCommittedTickId", "debugInFlightWork", "inputDrainScheduled", "actionJobs",
+        "state", "sequence", "debugInFlightWork", "inputDrainScheduled", "actionJobs",
     ]
 
     /// The fields that differ from `other`, by name, for the failure message.
