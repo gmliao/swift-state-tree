@@ -7207,11 +7207,22 @@ extension KeeperModel {
         _ outputs: inout TurnOutputs,
         _ owed: KeeperInitializeOwedOutputs
     ) {
-        // A land OnInitialize's step failed (its late backstop, T11) makes neither: on the
-        // drive they ran inside that step, before the backstop (Review on #1413, S1). The record
-        // gate then finds nothing staged.
-        guard side.failure == nil else { return }
-        let marker = initializeTurnCallOuts(behavior, &side, &outputs, sequence: owed.sequence, tickId: owed.tickId)
+        // A land OnInitialize's step failed (its late backstop, T11) makes no port call: on the
+        // drive they ran inside that step, before the backstop (Review on #1413, S1). Its record
+        // is still staged, with no sync marker, as the drive staged it before the backstop
+        // (Codex MF3): OnInitialize applied, and replay must see it.
+        let marker: ReevaluationRecordedSyncMarker?
+        if side.failure == nil {
+            marker = initializeTurnCallOuts(behavior, &side, &outputs, sequence: owed.sequence, tickId: owed.tickId)
+        } else {
+            marker = nil
+            // Taken and dropped, as the drive took them before its backstop (Codex S5): nothing
+            // after the failure delivers them.
+            if behavior.routesThroughTurn {
+                _ = takeEmittedEvents(side, forTick: owed.tickId)
+                _ = takeSyncRequest(side, forTick: owed.tickId, applied: nil)
+            }
+        }
         guard behavior.reevaluationRecorder != nil else { return }
         let record = initializeTickRecord(behavior, ctx: owed.ctx, sequence: owed.sequence,
                                           KeeperInitializeTurnOutput(record: owed.record, marker: marker))
@@ -7281,6 +7292,7 @@ extension KeeperModel {
         _ outputs: inout TurnOutputs
     ) {
         side.initializeResolversTask = nil
+        behavior.flowReads?.initialization.clear()
         switch initializationPhase {
         case .done, .failed, .abandonedByDrain:
             break

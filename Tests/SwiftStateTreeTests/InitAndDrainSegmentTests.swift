@@ -573,6 +573,31 @@ struct InitAndDrainSegmentTests {
         #expect(await keeper.lifecycleFlagsForTesting().tickLoopConfigured == false)
     }
 
+    @Test("T11 with a recorder: OnInitialize's record survives its late re-entry, the same on both paths: the drive stages it before the backstop fails the land (Review on #1413, Codex MF3)")
+    func lateReentryInOnInitializeKeepsItsRecord() async throws {
+        func run(_ path: KeeperInitializationPath) async throws -> [ReevaluationTickFrame]? {
+            let (landID, gate) = segmentLandID("reinit")
+            defer { gate.release() }
+            let keeper = KeeperInitializationPath.$forNewKeepers.withValue(path) {
+                makeSegmentKeeper(tick: true, landID: landID, recording: true, autoStartLoops: true)
+            }
+            segmentReentryKeepers[landID] = keeper
+            defer { segmentReentryKeepers[landID] = nil }
+            guard await gate.waitUntilEntered("OnInitialize's resolver") else { return nil }
+            gate.release()
+            await keeper.awaitInitialization()
+            #expect(keeper.failure?.kind == .keeperReentry, "\(path)")
+            await keeper.waitForRecorderSubmissionsForTesting()
+            return await (try #require(await keeper.getReevaluationRecorder())).getAllFrames()
+        }
+        guard let drive = try await run(.drive), let flow = try await run(.flow) else { return }
+        func summary(_ frames: [ReevaluationTickFrame]) -> [String] {
+            frames.map { "tick \($0.tickId) init=\($0.initialize.map { "seq \($0.sequence) events \($0.serverEvents.count) hash \($0.stateHash ?? "-")" } ?? "none") lifecycle=\($0.lifecycleEvents.map(\.kind))" }
+        }
+        #expect(drive.contains { $0.initialize != nil }, "control: the drive keeps it: \(summary(drive))")
+        #expect(summary(flow) == summary(drive), "flow \(summary(flow)) vs drive \(summary(drive))")
+    }
+
     // MARK: Drain
 
     /// T4 on the core (#1090; the actor drove its drain body directly). The empty-room timer's

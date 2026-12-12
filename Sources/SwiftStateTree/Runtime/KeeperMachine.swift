@@ -888,9 +888,11 @@ extension KeeperModel {
                 }
                 return entry
             }
+            // Read before any later entry clears it.
+            let settled = flows.stepSettled
             flowKickInputTurns(behavior, &turn)
             drainFlowEndIfDone(behavior, store, &turn)
-            initializationFlowAfterEntry(behavior, store, &turn)
+            initializationFlowAfterEntry(behavior, store, &turn, settled: settled)
         case let .leave(who):
             let caller = turn.input
             let request = step(behavior, store) { m, side, outputs in
@@ -1975,16 +1977,19 @@ extension KeeperModel {
             m.initializationInstance = result.begun
             return result
         }
-        initializationFlowAfterEntry(behavior, store, &turn)
+        initializationFlowAfterEntry(behavior, store, &turn, settled: flows.stepSettled)
     }
 
     /// After an entry that may have stepped the initialization: OnInitialize's port calls and
     /// record, owed by the link that applied it (rule 6), in a step of the host's right after the
     /// entry, whose submission goes to the record link's worker; then the acts owed to the end,
-    /// if due.
-    mutating func initializationFlowAfterEntry(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
+    /// if due. The owed outputs are always taken, so the box never keeps them. A `settled`
+    /// entry's are dropped: the engine refused that step's commit but keeps its links' writes,
+    /// so OnInitialize didn't apply (mac-mini-3's G1 (c)). A committed step on a land that
+    /// failed after it (T11) still stages its record (`initializeOwedOutputs`).
+    mutating func initializationFlowAfterEntry(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, settled: Bool) {
         guard initializationInstance != nil else { return }
-        if let box = behavior.flowReads?.initialization, let owed = box.takeOwedOutputs() {
+        if let box = behavior.flowReads?.initialization, let owed = box.takeOwedOutputs(), !settled {
             let submission = stepSubmitting(behavior, store) { m, side, outputs in
                 m.initializeOwedOutputs(behavior, &side, &outputs, owed)
             }.submission
