@@ -1984,14 +1984,15 @@ extension KeeperModel {
     /// record, owed by the link that applied it (rule 6), in a step of the host's right after the
     /// entry, whose submission goes to the record link's worker; then the acts owed to the end,
     /// if due. The owed outputs are always taken, so the box never keeps them. A `settled`
-    /// entry's are dropped: the engine refused that step's commit but keeps its links' writes,
-    /// so OnInitialize didn't apply (mac-mini-3's G1 (c)). A committed step on a land that
-    /// failed after it (T11) still stages its record (`initializeOwedOutputs`).
+    /// entry (its final check took a failure and refused the commit) keeps its links' writes, so
+    /// OnInitialize's state stays: like a committed step on a land that failed after it (T11),
+    /// it makes no port call and still stages its record (Review on #1413), as the drive, which
+    /// applied OnInitialize and recorded it before the failure applied.
     mutating func initializationFlowAfterEntry(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, settled: Bool) {
         guard initializationInstance != nil else { return }
-        if let box = behavior.flowReads?.initialization, let owed = box.takeOwedOutputs(), !settled {
+        if let box = behavior.flowReads?.initialization, let owed = box.takeOwedOutputs() {
             let submission = stepSubmitting(behavior, store) { m, side, outputs in
-                m.initializeOwedOutputs(behavior, &side, &outputs, owed)
+                m.initializeOwedOutputs(behavior, &side, &outputs, owed, settled: settled)
             }.submission
             box.fillSubmission(submission)
         }
