@@ -770,6 +770,10 @@ extension KeeperModel {
         // (#1278: a `.join` case that returned early skipped `endOfStep`, so a land failed in that
         // step never started its teardown). A `defer`, so no early return can skip it.
         defer { stepEpilogue(behavior, store, &turn, since: stepBaseline, failureNotedBefore: failureNotedBefore, route: input.routeName) }
+        // The entry's own prologue (#1425): a route reads the land's failure before its first
+        // step (the empty-room firing's `startFailureTeardownIfNeeded`), so a failure already
+        // noted fails the land before the route decides anything.
+        stepPrologue(behavior, store, &turn)
         switch input {
         case let .tickDue(fold, foldStart, epoch):
             // A tick from a loop the drain or a restart replaced: no step, no work (M5).
@@ -921,7 +925,7 @@ extension KeeperModel {
             }
         case let .syncDue(now, tickDeadline, foldPending, epoch):
             if let epoch, epoch != loopEpoch { break }
-            if let fold = syncDueStep(behavior, store, now: now, tickDeadline: tickDeadline, foldPending: foldPending) {
+            if let fold = syncDueStep(behavior, store, now: now, tickDeadline: tickDeadline, foldPending: foldPending, &turn) {
                 // `.land` is started by the owner at initialization (K2-1: the test harness's
                 // init; K2-2: the core's init), never by a step. An emit before that is a bug:
                 // loud in debug, and the core drops and counts it (`droppedOutputs`).
@@ -2425,35 +2429,28 @@ extension KeeperModel {
         // The entry reaches the turn through this pointer only: the step's own access is the
         // pointer's, so the entry's `&turn` doesn't overlap it.
         stepPrologue(behavior, store, &turn)
-        withUnsafeMutablePointer(to: &turn) { t in withFlowFrameCore(behavior, store, t, entry) }
-    }
-
-    private mutating func withFlowFrameCore(
-        _ behavior: KeeperBehavior,
-        _ store: KeeperSideStore,
-        _ turn: UnsafeMutablePointer<Turn<KeeperModel>>,
-        _ entry: (inout KeeperModel, inout KeeperFlowFrame, inout Turn<KeeperModel>) -> FlowEntryResult
-    ) {
-        stepCore(behavior, store) { m, side, outputs in
-            var frame = KeeperFlowFrame(held: consume side)
-            m.flowFrameLent = true
-            let result = entry(&m, &frame, &turn.pointee)
-            m.flowFrameLent = false
-            side = frame.returnSide()
-            if !m.flows.stepSettled { outputs.append(frame.outputs) }
-            // The step whose final check settles applies the failure, as `applyInputs` does
-            // (Review's ruling on #1278 case 4, fail-stop): the land fails where the failure is
-            // detected, not at the step a later submit wakes, which may never come. After the
-            // staging is dropped, so failLand's resumes go into this step's outputs.
-            if m.flows.stepSettled, side.failure == nil {
-                guard let cause = side.sharedNotedFailure.failure else {
-                    preconditionFailure("#954: a flow step settled with no failure in the mailbox or the drain flag")
+        withUnsafeMutablePointer(to: &turn) { t in
+            stepCore(behavior, store) { m, side, outputs in
+                var frame = KeeperFlowFrame(held: consume side)
+                m.flowFrameLent = true
+                let result = entry(&m, &frame, &t.pointee)
+                m.flowFrameLent = false
+                side = frame.returnSide()
+                if !m.flows.stepSettled { outputs.append(frame.outputs) }
+                // The step whose final check settles applies the failure, as `applyInputs` does
+                // (Review's ruling on #1278 case 4, fail-stop): the land fails where the failure is
+                // detected, not at the step a later submit wakes, which may never come. After the
+                // staging is dropped, so failLand's resumes go into this step's outputs.
+                if m.flows.stepSettled, side.failure == nil {
+                    guard let cause = side.sharedNotedFailure.failure else {
+                        preconditionFailure("#954: a flow step settled with no failure in the mailbox or the drain flag")
+                    }
+                    m.failLand(behavior, &side, &outputs, cause, endsInputs: true, appliedInputs: false)
                 }
-                m.failLand(behavior, &side, &outputs, cause, endsInputs: true, appliedInputs: false)
+                // A handoff comes only from a commit, and the join's commit runs in its input turn
+                // (`applyInputs`, whose drain answers it): no entry outside a batch hands one off.
+                precondition(result.handoffs.isEmpty, "#954: a keeper flow handed off a reply outside applyInputs' flow item")
             }
-            // A handoff comes only from a commit, and the join's commit runs in its input turn
-            // (`applyInputs`, whose drain answers it): no entry outside a batch hands one off.
-            precondition(result.handoffs.isEmpty, "#954: a keeper flow handed off a reply outside applyInputs' flow item")
         }
     }
 
@@ -2812,7 +2809,8 @@ extension KeeperModel {
         _ store: KeeperSideStore,
         now fixedNow: ContinuousClock.Instant?,
         tickDeadline: ContinuousClock.Instant?,
-        foldPending: Bool
+        foldPending: Bool,
+        _ turn: inout Turn<KeeperModel>
     ) -> PendingFold? {
         // The only sync while frozen is the settle cycle run by the transport.
         guard !debugFrozen else { return nil }

@@ -118,9 +118,11 @@ enum ModelHoldsLint {
         "syncDueStep": "the sync loop's driver segments (the handler, the fold decision, the failure guard) around its step",
         "ticklessTickStep": "the tickless tick's driver segments (tickAdmit, scheduleInputDrain, debugEndWork)",
         "inputDrainStep": "the input drain's loop: the batch, the record's submission and the waiters' resume around its steps",
-        "stepTaking": "the turn frame with the turn's failure take lent to the body (#1335 F5-0): calls `step`",
+        "stepTaking": "the turn frame with the turn's failure take lent to the body (#1335 F5-0): the prologue, then `stepCore`",
+        "stepCore": "the turn frame with no failure take (#1425): borrows the side for the body, the flush and the late re-entry; only the step helpers call it",
+        "stepPrologue": "every step's prologue (#1425): takes the failure mail and fails the land on a noted failure, through the backstop's own step",
         "failureMailBackstop": "a step's tail (#1335 F5-0): a failure this step's take noted, applied as a step, from stepEpilogue, outside any body",
-        "stepSubmitting": "the turn frame, returning the submission: borrows the side for the body, the flush and the late re-entry",
+        "stepSubmitting": "the turn frame, returning the submission: the prologue, then `stepCore` with the failure take lent to the whole body (#1425)",
         "withFlowFrame": "a flow engine entry in the turn frame (#954 plan §7.5): moves the side into the flow's frame for the entry",
         "applyLateReentryOutsideFrame": "the frame's backstop outside a frame: after a frame, after the sync handler and at a step's end; borrows the side for the failure, then for the flush (Review r1 on #997, MF1)",
         "leaveDrive": "the leave's driver: its next await as a run or a wait, or its end",
@@ -1774,7 +1776,7 @@ struct ModelHoldsLintTests {
         // renamed one can't leave a stale exception.
         let frame = Set(report.holders.filter { $0.path == ModelHoldsLint.sideStoreFramePath && !$0.name.contains(" body in ") }.map(\.name))
         #expect(Set(ModelHoldsLint.sideStoreFrame.keys).isSubset(of: frame), "frame members missing: \(Set(ModelHoldsLint.sideStoreFrame.keys).subtracting(frame).sorted())")
-        #expect(ModelHoldsLint.sideStoreFrame.count == 55, "the side-store frame: \(ModelHoldsLint.sideStoreFrame.keys.sorted())")
+        #expect(ModelHoldsLint.sideStoreFrame.count == 57, "the side-store frame: \(ModelHoldsLint.sideStoreFrame.keys.sorted())")
         #expect(report.holders.contains { $0.path == drivers && $0.name == "tickStart" },
                 "holders in \(drivers): \(report.holders.filter { $0.path == drivers }.map(\.name))")
         // Each family of closure holders is found: every member that gives a closure the model
