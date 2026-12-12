@@ -127,7 +127,7 @@ func logRoundTripsToTheLegacyFrames() async throws {
     let frames = await (source as! ReevaluationRecordLogSource).getAllFrames()
     #expect(try json(frames) == json(legacy))
     #expect(try await source.getMaxTickId() == 5)
-    #expect(try await source.getMetadata().version == "3.7")
+    #expect(try await source.getMetadata().version == "3.8")
     #expect(try await source.getSyncStream().map(\.streamIndex) == Array(0..<10))
     // The late seeds landed in their ticks.
     #expect(frames.first { $0.tickId == 0 }?.syncMarkers.map(\.streamIndex) == [0, 5])
@@ -455,7 +455,7 @@ func submissionDrainHasADeadline() async throws {
 
 @Test("Version rules for 3.x: 2.5+ and 3.x up to this build's minor read; a named requirement compares majors")
 func recordVersionRulesForThree() {
-    #expect(ReevaluationRecordVersion.current == "3.7")
+    #expect(ReevaluationRecordVersion.current == "3.8")
     #expect(ReevaluationRecordVersion.isReadable(recorded: "3.0"))
     #expect(ReevaluationRecordVersion.isReadable(recorded: "3.1"))
     #expect(ReevaluationRecordVersion.isReadable(recorded: "3.2"))
@@ -464,11 +464,12 @@ func recordVersionRulesForThree() {
     #expect(ReevaluationRecordVersion.isReadable(recorded: "3.5"))
     #expect(ReevaluationRecordVersion.isReadable(recorded: "3.6"))
     #expect(ReevaluationRecordVersion.isReadable(recorded: "3.7"))
+    #expect(ReevaluationRecordVersion.isReadable(recorded: "3.8"))
     #expect(ReevaluationRecordVersion.isCompatible(recorded: "3.0", required: "3.1"))
     // A newer minor may hold keys this build ignores (#387): refused.
-    #expect(!ReevaluationRecordVersion.isReadable(recorded: "3.8"))
     #expect(!ReevaluationRecordVersion.isReadable(recorded: "3.9"))
-    #expect(!ReevaluationRecordVersion.isCompatible(recorded: "3.8", required: "3.0"))
+    #expect(!ReevaluationRecordVersion.isReadable(recorded: "3.10"))
+    #expect(!ReevaluationRecordVersion.isCompatible(recorded: "3.9", required: "3.0"))
     #expect(ReevaluationRecordVersion.isReadable(recorded: "2.6"))
     #expect(ReevaluationRecordVersion.isReadable(recorded: "2.5"))
     #expect(!ReevaluationRecordVersion.isReadable(recorded: "2.4"))

@@ -25,6 +25,7 @@ enum LandBuilder {
         var onJoinResolverExecutors: [any AnyResolverExecutor] = []
         var onLeave: (any StagedEntry)?
         var onLeaveResolverExecutors: [any AnyResolverExecutor] = []
+        var onLeaveFailed: (any StagedEntry)?
         var actionHandlers: [AnyActionHandler<State>] = []
         var eventHandlers: [AnyClientEventHandler<State>] = []
         var serverInputHandlers: [String: AnyServerInputHandler<State>] = [:]
@@ -74,6 +75,10 @@ enum LandBuilder {
                     if claimOnce("OnLeave", at: leave.site) {
                         onLeave = leave.entry
                         onLeaveResolverExecutors = leave.resolverExecutors
+                    }
+                case let failed as OnLeaveFailedNode<State>:
+                    if claimOnce("OnLeaveFailed", at: failed.site) {
+                        onLeaveFailed = failed.entry
                     }
                 case let action as AnyActionHandler<State>:
                     if let first = actionHandlers.first(where: { $0.canHandle(action.handledType) }) {
@@ -260,6 +265,7 @@ enum LandBuilder {
         lifetimeHandlers.canJoinEntry = canJoin
         lifetimeHandlers.onJoinEntry = onJoin
         lifetimeHandlers.onLeaveEntry = onLeave
+        lifetimeHandlers.onLeaveFailedEntry = onLeaveFailed
         lifetimeHandlers.onFinalizeEntry = lifetimeConfig.onFinalizeEntry
 
         // The registries are keyed by event name: two registered types with one name would leave

@@ -3,8 +3,11 @@
 # Hero Defense replay fixtures
 
 錄製格式 3.7（#521、#700）：每份錄製都帶有該 land 的 schema fingerprint，replay 會拒絕 fingerprint 缺少或與
-目前定義不同的錄製。從 3.7 起，每個 input 的 payload 以 server 解碼的 bytes 錄製，replay 會拒絕 3.7 以前的錄製。因此每當錄製版本改變，或 hero-defense land 的型別改動使其 fingerprint 改變
+目前定義不同的錄製。從 3.7 起，每個 input 的 payload 以 server 解碼的 bytes 錄製，replay 會拒絕 3.7 以前的錄製。因此每當 replay 不再接受它們的版本（`minimumReplayable`），或 hero-defense land 的型別改動使其 fingerprint 改變
 （由 `RecordSchemaFingerprintTests` 固定），都要用目前版本的 server 重新產生這些檔案。
+
+這些檔案是 3.7 的錄製。格式 3.8（#1326）只多了一個選填欄位，即 leave 的 resolver 失敗原因，
+而 replay 仍接受 3.7，所以它們維持 3.7：用來證明比目前格式舊的錄製仍能 replay。
 
 | 檔案 | 使用者 | 產生方式 |
 |------|--------|----------|

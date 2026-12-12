@@ -22,7 +22,7 @@ struct RecordSchemaFingerprintTests {
                 try ReevaluationSchemaFingerprint.compute(for: VisibilityTest.makeLand(VisibilityTestBroadcastState.self)),
                 "cc2e49beb441b438"
             ),
-            ("resolver-test", try ReevaluationSchemaFingerprint.compute(for: ResolverTest.makeLand().definition), "b3f9fe2ca2424670"),
+            ("resolver-test", try ReevaluationSchemaFingerprint.compute(for: ResolverTest.makeLand().definition), "6cd82a67a32f1aeb"),
             ("card-game", try ReevaluationSchemaFingerprint.compute(for: CardGame.makeLand()), "1e311682d1720885"),
         ]
         for entry in fingerprints {
@@ -41,7 +41,13 @@ struct RecordSchemaFingerprintTests {
             .appendingPathComponent(fileName)
             .path
         let metadata = try await ReevaluationRecordFile.openSource(filePath: path).getMetadata()
-        #expect(metadata.version == ReevaluationRecordVersion.current)
+        // The tracked records stay 3.7 through 3.8 (#1326): 3.8 only adds an optional field, and
+        // replay accepts every record from `minimumReplayable` on, so they are backward-read
+        // fixtures, not re-recorded at each minor.
+        func parts(_ version: String?) -> [Int] { (version ?? "").split(separator: ".").compactMap { Int($0) } }
+        let recorded = parts(metadata.version)
+        let minimum = parts(ReevaluationRecordVersion.minimumReplayable)
+        #expect(recorded.count == 2 && recorded[0] == minimum[0] && recorded[1] >= minimum[1], "\(String(describing: metadata.version))")
         #expect(metadata.schemaFingerprint == (try ReevaluationSchemaFingerprint.compute(for: HeroDefense.makeLand())))
     }
 }

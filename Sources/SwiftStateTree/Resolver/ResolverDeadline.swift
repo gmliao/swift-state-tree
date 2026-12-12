@@ -122,8 +122,13 @@ public final class ResolverDeadlineMetrics: @unchecked Sendable {
         /// cancellation. It goes down when the task ends, so one that never ends shows. Every
         /// kind counts, and groups no land owns too.
         public var abandoned: Int
-        /// OnLeave inputs dropped because their resolvers failed or timed out.
+        /// Leaves whose OnLeave never ran: a drain that started during their resolvers dropped
+        /// them. Since #1326 a leave whose resolvers fail isn't dropped: it counts in
+        /// `onLeaveResolverFailures`, and its handler runs.
         public var onLeaveDropped: Int
+        /// Leaves whose OnLeave resolvers failed or timed out (#1326). Their handler still ran:
+        /// OnLeaveFailed, or OnLeave with `ctx.resolverFailure`.
+        public var onLeaveResolverFailures: Int
         /// A gauge: abandoned action jobs whose resolvers' task still runs (a subset of
         /// `abandoned`: actions only, not joins, leaves or OnInitialize). Capped by
         /// `RESOLVER_ABANDONED_ACTIONS_MAX`.
@@ -154,8 +159,10 @@ public final class ResolverDeadlineMetrics: @unchecked Sendable {
             abandonedOnJoin: Int = 0,
             abandonedOnLeave: Int = 0,
             abandonedOnInitialize: Int = 0,
-            landAbandonedLimitRejections: Int = 0
+            landAbandonedLimitRejections: Int = 0,
+            onLeaveResolverFailures: Int = 0
         ) {
+            self.onLeaveResolverFailures = onLeaveResolverFailures
             self.timeouts = timeouts
             self.initTimeouts = initTimeouts
             self.initFailures = initFailures
@@ -190,6 +197,11 @@ public final class ResolverDeadlineMetrics: @unchecked Sendable {
 
     func noteInitTimedOut() {
         lock.withLock { counts.initTimeouts += 1 }
+    }
+
+    /// A leave whose resolvers failed: its handler runs with the failure (#1326).
+    func noteOnLeaveResolverFailed() {
+        lock.withLock { counts.onLeaveResolverFailures += 1 }
     }
 
     func noteInitFailed() {
