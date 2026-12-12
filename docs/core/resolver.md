@@ -12,7 +12,7 @@ Resolvers belong to actions (`HandleAction`), `CanJoin`, `OnJoin`, `OnLeave` and
 
 - **Handlers stay synchronous.** A handler doesn't await; its data has arrived before it runs.
 - **Parallel loading.** An entry's resolvers run in parallel.
-- **One failure stops the handler.** Any resolver that throws skips the handler (see [Error Handling](#error-handling)).
+- **One failure stops the handler.** Any resolver that throws skips the handler, except in the handlers that run anyway: `OnLeave` and the destroy handlers (see [Error Handling](#error-handling)).
 - **Typed outputs.** The handler receives each output as a typed parameter, in the order the resolvers are declared.
 
 Two forms exist today:
@@ -257,7 +257,7 @@ When resolver execution fails:
 
 1. **All resolvers cancelled**: If any resolver fails, other parallel resolvers are automatically cancelled
 2. **Error wrapped**: Error is wrapped in `ResolverExecutionError`, including resolver name
-3. **Handler not executed**: If resolver fails, handler doesn't execute. The exception is `OnInitialize(onResolverFailure: .continue)`, which runs without the outputs (see [Deadline](#deadline))
+3. **Handler not executed**: If resolver fails, handler doesn't execute. The exceptions run without the outputs: `OnInitialize(onResolverFailure: .continue)` (see [Deadline](#deadline)), and `OnLeave`, `OnFinalize` and `OnDestroyWhenEmpty`, which run with `ctx.resolverFailure` set, since the player or the land goes either way
 4. **Error sent to client**: Error is automatically converted to `ErrorPayload` and sent to client
 
 ### Error Types

@@ -12,7 +12,7 @@ Resolver 屬於 action（`HandleAction`）、`CanJoin`、`OnJoin`、`OnLeave` �
 
 - **handler 保持同步。** handler 不需要 await；它執行前資料已經到齊。
 - **並行載入。** 一個 entry 的 resolver 並行執行。
-- **一個失敗就中止 handler。** 任何 resolver 丟出錯誤，handler 就會被跳過（見[錯誤處理](#錯誤處理)）。
+- **一個失敗就中止 handler。** 任何 resolver 丟出錯誤，handler 就會被跳過；例外是照樣執行的 handler：`OnLeave` 與 destroy handler（見[錯誤處理](#錯誤處理)）。
 - **型別化的輸出。** handler 以有型別的參數接收每個輸出，順序與 resolver 的宣告順序相同。
 
 目前有兩種形式：
@@ -257,7 +257,7 @@ sequenceDiagram
 
 1. **所有 resolver 被取消**：如果任何 resolver 失敗，其他並行的 resolver 會被自動取消
 2. **錯誤被包裝**：錯誤會被包裝在 `ResolverExecutionError` 中，包含 resolver 名稱
-3. **Handler 不執行**：如果 resolver 失敗，handler 不會執行。例外是 `OnInitialize(onResolverFailure: .continue)`，它會在沒有輸出的情況下執行（見[期限](#期限)）
+3. **Handler 不執行**：如果 resolver 失敗，handler 不會執行。例外會在沒有輸出的情況下執行：`OnInitialize(onResolverFailure: .continue)`（見[期限](#期限)），以及 `OnLeave`、`OnFinalize` 與 `OnDestroyWhenEmpty`，它們執行時會設定 `ctx.resolverFailure`，因為玩家或 land 無論如何都會離開
 4. **錯誤傳送到客戶端**：錯誤會自動轉換為 `ErrorPayload` 並發送到客戶端
 
 ### 錯誤類型
