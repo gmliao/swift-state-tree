@@ -462,7 +462,8 @@ func coreDiffDefinition(_ shape: CoreDiffShape) -> LandDefinition<CoreDiffState>
                 // can see that they didn't run (Review r2 on #969).
                 DestroyWhenEmpty(after: .seconds(3600)) { state, _ in state.log.append("destroyWhenEmpty") }
                 OnFinalize { state, _ in state.log.append("finalize") }
-                AfterFinalize { _, _ in }
+                // AfterFinalize writes no state, so its run is counted by land (F5b, Review).
+                AfterFinalize { _, ctx in CoreDiffAfterFinalizeRuns.note(ctx.landID) }
             }
         } else if shape.appliesWithDestroyHandlers {
             Lifetime {
@@ -846,6 +847,16 @@ extension LiveLandTurns {
 
 /// A tick handler's re-entry, by land ID: the case registers what its land's handler calls
 /// (parallel cases have their own land IDs).
+/// How many times each land's AfterFinalize ran (keyed by land ID): the witness that a failed
+/// initialization's teardown skips it, on either drain path (F5b, Review on #1409).
+enum CoreDiffAfterFinalizeRuns {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var runs: [String: Int] = [:]
+    static func note(_ landID: String) { lock.withLock { runs[landID, default: 0] += 1 } }
+    static func count(_ landID: String) -> Int { lock.withLock { runs[landID] ?? 0 } }
+    static func clear(_ landID: String) { _ = lock.withLock { runs.removeValue(forKey: landID) } }
+}
+
 enum CoreDiffHandlerReentry {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var hooks: [String: @Sendable () -> Void] = [:]
@@ -3231,15 +3242,18 @@ extension KeeperCoreDifferentialTests {
     func failedInitializationDrainFinishes() async throws {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, initializeRefuses: true)
         let pair = await CoreDiffPair.make(shape, "init-fail-drain", initializes: false)
+        CoreDiffAfterFinalizeRuns.clear(pair.landID)
+        defer { CoreDiffAfterFinalizeRuns.clear(pair.landID) }
         await pair.harness.drive(.initialize)
         guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the failed initialization's drain never finished"); return }
         let model = await pair.harness.differentialRead().model
         #expect(model.drainPhase == .finished && model.destructionFinished, "\(model.drainPhase)")
         // The teardown skips the handlers on a failed initialization (#104), on either drain
-        // path: neither destroy handler wrote to the state, and AfterFinalize dropped no output.
-        // (The drive's result input names were the witness before F5b; the drain flow sends
-        // none of them, so they can't tell.)
+        // path: neither destroy handler wrote to the state, and AfterFinalize didn't run (its
+        // per-land count). The drive's result input names were the witness before F5b; the drain
+        // flow sends none of them, so they can't tell.
         #expect(!(model.state as! CoreDiffState).log.contains("destroyWhenEmpty") && !(model.state as! CoreDiffState).log.contains("finalize"), "a destroy handler ran: \((model.state as! CoreDiffState).log)")
+        #expect(CoreDiffAfterFinalizeRuns.count(pair.landID) == 0, "AfterFinalize ran on a failed initialization")
         #expect(await pair.harness.destroyHandlerOutputsDropped() == 0)
         guard case .success(.done)? = await resultWithinHangBound(Task { try await pair.harness.call(.shutdown) }) else {
             Issue.record("the stop after the drain wasn't answered"); return
