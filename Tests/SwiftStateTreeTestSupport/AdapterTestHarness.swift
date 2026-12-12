@@ -41,16 +41,23 @@ package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
         return config
     }
 
-    /// The adapter a test builds itself, for the settings the harness doesn't take (an encoding,
-    /// path hashes, a logger): it gets the keeper, the transport, the land's ID and the harness's
-    /// transport config, and must build its adapter over them with that config, so no environment
-    /// variable reaches it (`scripts/check-variant-test-selection.sh`).
-    package typealias AdapterFactory = @Sendable (_ keeper: LandKeeper<State>, _ transport: any Transport, _ landID: String, _ transportEnvConfig: TransportEnvConfig) -> TransportAdapter
+    /// The config a bare `TransportAdapter(...)` gets (`fromEnvironment`'s defaults: snapshot sync
+    /// on), with the two environment flags pinned: for a migrated row that kept its adapter's
+    /// default config (#1333).
+    package static func bareAdapterEnvConfig() -> TransportEnvConfig {
+        let pinned = pinnedEnvConfig()
+        var config = TransportEnvConfig(enableDirtyTracking: true, useSnapshotForSync: true, syncStrategy: .delta, profilingConfig: nil)
+        config.useSyncTables = pinned.useSyncTables
+        config.typedLeafValues = pinned.typedLeafValues
+        return config
+    }
 
     /// Builds the keeper's harness, the adapter over `transport` (a `WebSocketTransport` when
-    /// nil, with `transportEnvConfig`), and attaches it. `makeAdapter`, when given, builds the
-    /// adapter instead (`AdapterFactory`). `configure` runs on the adapter before the attachment,
-    /// for the settings a test sets there (a freeze deadline, say).
+    /// nil, with `transportEnvConfig` and `adapterOptions`), and attaches it. The harness always
+    /// builds the adapter itself, over its own keeper, transport, land ID and config, so no
+    /// environment variable reaches it (`scripts/check-variant-test-selection.sh`); a test sets
+    /// only the extras (`AdapterTestOptions`). `configure` runs on the adapter before the
+    /// attachment, for the settings a test sets there (a freeze deadline, say).
     package init(
         _ definition: LandDefinition<State>,
         initialState: State,
@@ -60,7 +67,7 @@ package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
         recording: Bool = false,
         transportEnvConfig: TransportEnvConfig = AdapterTestHarness.pinnedEnvConfig(),
         hangBound: Duration = TurnDriver.hangBound,
-        makeAdapter: AdapterFactory? = nil,
+        adapterOptions: AdapterTestOptions = AdapterTestOptions(),
         configure: @Sendable (TransportAdapter) async -> Void = { _ in }
     ) async throws {
         let landID = landID ?? "\(definition.id):\(UUID().uuidString)"
@@ -68,8 +75,14 @@ package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
             definition, initialState: initialState, services: services, landID: landID,
             recording: recording, hangBound: hangBound)
         let transport = transport ?? WebSocketTransport()
-        let adapter = makeAdapter?(land.keeper, transport, landID, transportEnvConfig)
-            ?? TransportAdapter(keeper: land.keeper, transport: transport, landID: landID, transportEnvConfig: transportEnvConfig)
+        let options = adapterOptions
+        let adapter = TransportAdapter(
+            keeper: land.keeper, transport: transport, landID: landID,
+            enableLegacyJoin: options.enableLegacyJoin, transportEnvConfig: transportEnvConfig,
+            stateUpdateEncoder: options.stateUpdateEncoder ?? JSONStateUpdateEncoder(),
+            encodingConfig: options.encodingConfig, pathHashes: options.pathHashes,
+            suppressMissingPathHashesWarning: options.suppressMissingPathHashesWarning,
+            joinsThroughRouter: options.joinsThroughRouter, clock: options.clock)
         await Self.setDelegate(adapter, on: transport)
         await configure(adapter)
         await land.keeper.setTransport(adapter)
@@ -121,5 +134,36 @@ package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
     @discardableResult
     package func join(_ player: String, session: String, client: String? = nil, connect: Bool = true, verified: Bool = false, within bound: StepBound = .ticks(8)) async throws -> TransportAdapter.JoinResult? {
         try await reply(of: begin(join: player, session: session, client: client, connect: connect, verified: verified), within: bound)
+    }
+}
+
+/// The adapter settings a test may set on `AdapterTestHarness`'s adapter (#1333, Review on
+/// #1374): the harness builds the adapter, and these are the only parts left open. The
+/// defaults are `TransportAdapter.init(keeper:…)`'s.
+package struct AdapterTestOptions: Sendable {
+    package var encodingConfig: TransportEncodingConfig?
+    package var pathHashes: [String: UInt32]?
+    package var suppressMissingPathHashesWarning: Bool
+    package var stateUpdateEncoder: (any StateUpdateEncoder)?
+    package var enableLegacyJoin: Bool
+    package var joinsThroughRouter: Bool
+    package var clock: any TurnClock
+
+    package init(
+        encodingConfig: TransportEncodingConfig? = nil,
+        pathHashes: [String: UInt32]? = nil,
+        suppressMissingPathHashesWarning: Bool = false,
+        stateUpdateEncoder: (any StateUpdateEncoder)? = nil,
+        enableLegacyJoin: Bool = false,
+        joinsThroughRouter: Bool = false,
+        clock: any TurnClock = SystemTurnClock()
+    ) {
+        self.encodingConfig = encodingConfig
+        self.pathHashes = pathHashes
+        self.suppressMissingPathHashesWarning = suppressMissingPathHashesWarning
+        self.stateUpdateEncoder = stateUpdateEncoder
+        self.enableLegacyJoin = enableLegacyJoin
+        self.joinsThroughRouter = joinsThroughRouter
+        self.clock = clock
     }
 }

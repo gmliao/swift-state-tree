@@ -109,16 +109,11 @@ struct UntypedPayloadLand {
         let transport = UntypedPayloadTransport()
         // The adapter's default config had the snapshot path on; it stays on, with the two
         // environment flags pinned as the harness pins them.
-        let pinned = AdapterTestHarness<UntypedPayloadState>.pinnedEnvConfig()
-        var config = TransportEnvConfig(enableDirtyTracking: true, useSnapshotForSync: true, syncStrategy: .delta, profilingConfig: nil)
-        config.useSyncTables = pinned.useSyncTables
-        config.typedLeafValues = pinned.typedLeafValues
+        let config = AdapterTestHarness<UntypedPayloadState>.bareAdapterEnvConfig()
         let harness = try await AdapterTestHarness(
             definition, initialState: UntypedPayloadState(), transport: transport, landID: definition.id,
             services: services, transportEnvConfig: config,
-            makeAdapter: { keeper, transport, landID, config in
-                TransportAdapter(keeper: keeper, transport: transport, landID: landID, transportEnvConfig: config, encodingConfig: encoding.config)
-            })
+            adapterOptions: AdapterTestOptions(encodingConfig: encoding.config))
         let joined = try #require(try await harness.join(player.rawValue, session: session.rawValue, client: "c1"))
         #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
         // The join's frames (its JoinResponse, then firstSync) left the writer before a row
