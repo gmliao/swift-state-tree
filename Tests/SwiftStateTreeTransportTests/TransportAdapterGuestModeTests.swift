@@ -77,8 +77,6 @@ func testGuestSessionCreation() async throws {
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: sessionID)
 
-    // Wait a bit for async processing
-    try await Task.sleep(for: .milliseconds(100))
 
     // Assert: Guest session should be created
     let joined = await adapter.isJoined(sessionID: sessionID)
@@ -157,8 +155,6 @@ func testCustomGuestSession() async throws {
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: sessionID)
 
-    // Wait a bit for async processing
-    try await Task.sleep(for: .milliseconds(100))
 
     // Assert: Custom guest session should be used
     let didCallCustomGuestSession = customGuestSessionCalled.load(ordering: .relaxed)
@@ -226,8 +222,6 @@ func testJWTPayloadOverridesGuestSession() async throws {
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: sessionID)
 
-    // Wait a bit for async processing
-    try await Task.sleep(for: .milliseconds(100))
 
     // Assert: Should use JWT payload, not guest session
     let state = await keeper.currentState()
@@ -292,8 +286,6 @@ func testJoinMessageOverridesAll() async throws {
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: sessionID)
 
-    // Wait a bit for async processing
-    try await Task.sleep(for: .milliseconds(100))
 
     // Assert: Should use join message values, not guest session
     let state = await keeper.currentState()
@@ -359,8 +351,6 @@ func testMultipleGuestSessions() async throws {
         await adapter.onMessage(joinData, from: sessionID)
     }
 
-    // Wait a bit for async processing
-    try await Task.sleep(for: .milliseconds(200))
 
     // Assert: All guests should be in state
     let state = await keeper.currentState()
