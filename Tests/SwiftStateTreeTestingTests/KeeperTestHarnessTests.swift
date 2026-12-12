@@ -544,23 +544,30 @@ struct KeeperTestHarnessTests {
         try await land.finish()
     }
 
-    /// Review on #1394: the hook ran only at an input's and a query's end, so a step that ends
-    /// a join flow's instance outside them (its wait ended, its request abandoned) went
-    /// unchecked. The rejoin parked behind the old session's leave ends in such a step when the
-    /// land shuts down.
-    @Test("a step that ends a join flow's wait or request reports its sub-models too", arguments: [false, true])
-    func flowEndStepsReport(tick: Bool) async throws {
+    /// Review on #1394: the hook must run at the end of the step that ends a join flow's
+    /// instance, whatever entry that step came through. On a live keeper today that is an input
+    /// step (`flowStep`, here the drain's walk after the shutdown): the join's resolve link takes
+    /// no request deadline and its worker always returns a `.flowStep` input (no `.noResult`),
+    /// its takeover wait has no deadline and its call ignores cancellation (a cancel comes in as
+    /// `.joinCallerCancelled`), and the land's end walks the flows from an input step, so no join
+    /// instance ends through `handleAbandoned` or `handleWaitEnded`. The lint's `entry` rule
+    /// keeps those two entries reporting when one does.
+    @Test("the step that ends a rejoin's attempt at a shutdown reports its sub-models", arguments: [false, true])
+    func attemptEndStepReports(tick: Bool) async throws {
         let (land, _, _) = try await rig(tick: tick)
         land.hold(.onLeave)
         let rejoin = land.begin(join: "p1", client: "b", verified: true)
         #expect(await land.settle() == .settled)
+        let before = land.subModelRoutes.count
         await land.keeper.forceShutdown()
         await land.release(.onLeave)
         #expect(await rejoin.ended.wait(giveUp: rigGiveUp), "the shutdown left the rejoin parked")
         _ = try? await land.reply(of: rejoin, within: .ticks(1))
-        let routes = land.subModelRoutes
-        #expect(routes.contains("waitEnded") || routes.contains("abandoned"),
-                "no step that ends a wait or a request reported: \(routes)")
+        let after = Array(land.subModelRoutes.dropFirst(before))
+        // The shutdown, the drain's start, then the flow step whose walk ends the attempt.
+        #expect(after.contains("shutdown"), "\(after)")
+        #expect(after.contains("flowStep"), "the step that ended the attempt didn't report: \(after)")
+        #expect(throws: Never.self) { try land.checkSubModels("after the shutdown") }
         try await land.finish()
     }
 
