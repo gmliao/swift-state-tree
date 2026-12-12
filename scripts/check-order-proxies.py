@@ -14,7 +14,12 @@ Two shapes, each counted per test file against scripts/order-proxies-baseline.tx
                  counted work starts, so the negative read can pass before the work acts (#1399 M,
                  LandRouterJoinTimeoutTests' budget-check rows).
 
-A wait is a line with `waitFor`, `waitUntil`, `awaitPending` or an arrival (`arrive`, `Arrivals`).
+A wait is a line with `waitFor`, `waitUntil`, `awaitPending` or `Arrivals`; a hold's registration
+line (`installHolds(`, `.on(`) never is, though it names its gate's `arrive()`.
+
+Limit: the rules are necessary, not sufficient. Any wait in the window passes the row, even one
+that orders something other than what the row reads; a review still asks which event each read
+needs.
 Tests/ and Examples/ Swift files are read with `//` comments and one-line string literals
 stripped; a block comment is read as code. A row ordered by an event the lint can't see carries
 `// order: <event>` on the settle's or the poll's line; it isn't counted. A marker without an
@@ -35,7 +40,10 @@ import tempfile
 BASELINE = "scripts/order-proxies-baseline.txt"
 STRING = re.compile(r'"(?:\\.|[^"\\])*"')
 MARKER = re.compile(r"//\s*order:(.*)$")
-WAIT = re.compile(r"waitFor|waitUntil|awaitPending|\barrive\b|Arrivals")
+WAIT = re.compile(r"waitFor|waitUntil|awaitPending|Arrivals")
+# A hold's registration names its gate's `arrive()` (`installHolds(… { await gate.arrive() })`,
+# `.on(…)`): installing a gate waits for nothing (Review on #1405).
+REGISTRATION = re.compile(r"installHolds\(|\.on\(")
 FROZEN = re.compile(r"settle\(.*==\s*\.frozen")
 RELEASE = re.compile(r"\.open\(\)|\.advance\(|debugResume\(")
 READ = re.compile(r"\b(router|adapter|transport|connection|frames)\b")
@@ -50,6 +58,10 @@ def code_of(line: str) -> str:
     return line if cut < 0 else line[:cut]
 
 
+def is_wait(line: str) -> bool:
+    return bool(WAIT.search(line)) and not REGISTRATION.search(line)
+
+
 def scan(text: str):
     """The file's hits per rule (line numbers), and the lines whose marker names no event."""
     lines = text.splitlines()
@@ -60,7 +72,7 @@ def scan(text: str):
     for i, line in enumerate(code):
         if i in marked:
             continue
-        if FROZEN.search(line) and not any(WAIT.search(x) for x in code[max(0, i - 6):i]):
+        if FROZEN.search(line) and not any(is_wait(x) for x in code[max(0, i - 6):i]):
             for j in range(i + 1, min(len(code), i + 7)):
                 if RELEASE.search(code[j]):
                     if any(READ.search(x) for x in code[j + 1:j + 7]):
@@ -68,7 +80,7 @@ def scan(text: str):
                     break
         if POLL.search(line):
             for j in range(i + 1, min(len(code), i + 4)):
-                if WAIT.search(code[j]):
+                if is_wait(code[j]):
                     break
                 if NEGATIVE.search(code[j]) and not NOT_EMPTY.search(code[j]):
                     hits["count-poll"].append(i + 1)
@@ -171,6 +183,10 @@ def self_test() -> int:
         return {"Tests/T/Rows.swift": "func row() async {" + body + "}\n"}
     cases = [
         ("the frozen row's old shape", tree(FROZEN_ROW), "", 1),
+        ("the old shape with its gate's registration just above (Review on #1405)", tree(FROZEN_ROW.replace(
+            "        let join", "        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>().on(.joinBudgetExpired, arrival: 1) { await timer.arrive() }.hook)\n        let join", 1)), "", 1),
+        ("a registration on its own `.on(` line", tree(FROZEN_ROW.replace(
+            "        let join", "            .on(.beforeAdmit, arrival: 1) { await admission.arrive() }\n        let join", 1)), "", 1),
         ("the frozen row's fixed shape", tree(FROZEN_ROW_FIXED), "", 0),
         ("the old shape, baselined", tree(FROZEN_ROW), "1 frozen-settle Tests/T/Rows.swift  # reason\n", 0),
         ("a baseline above the count", tree(FROZEN_ROW_FIXED), "1 frozen-settle Tests/T/Rows.swift  # reason\n", 1),
