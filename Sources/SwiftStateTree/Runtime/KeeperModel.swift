@@ -331,7 +331,8 @@ struct KeeperBehavior: Sendable {
     /// The join's answers when the land's end ended its flow at a link (#1278 F-b).
     var joinLandEndAnswers: KeeperJoinLandEndAnswers?
     /// The drain flow's index in `flowDefinitions` (F5a), on a keeper created under
-    /// `KeeperDrainPath.flow`; nil: the drain takes the drive (`drainDrive`).
+    /// `KeeperDrainPath.flow` (the default since F5b); nil: the drain takes the drive
+    /// (`drainDrive`, until F5c).
     var drainFlowIndex: Int?
 }
 

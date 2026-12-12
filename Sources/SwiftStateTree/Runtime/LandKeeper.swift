@@ -1075,7 +1075,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             coreBehavior.sideStore = store
             coreBehavior.flowReads = KeeperFlowReads(drainFlag: drainFlag, notedFailure: landNotedFailure)
             coreBehavior.declareJoinFlow()
-            // F5a: the drain flow behind `KEEPER_DRAIN_PATH=flow`, until F5b makes it the default.
+            // The drain flow, the default since F5b; `KEEPER_DRAIN_PATH=drive` keeps the drive
+            // until F5c.
             if KeeperDrainPath.forNewKeepers == .flow { coreBehavior.declareDrainFlow() }
             // A join's input turn takes a record number only when it will be OnJoin's (#954
             // 5b-2b, case 12): a land without OnJoin records nothing for a join.

@@ -203,11 +203,7 @@ func testMessagesBeforeAndAfterJoin() async throws {
     // Act: Send event after join (should work)
     await adapter.onMessage(data, from: sessionID)
 
-    // Assert: State should change
-    // Note: We need to wait a tiny bit for async actor processing sometimes, but unit tests usually run fairly sequentially within actor context unless crossing boundaries.
-    // TransportAdapter calls keeper.processEvent which is async.
-    try await Task.sleep(for: .milliseconds(50))
-
+    // Assert: State should change. onMessage returns once the keeper applied the event.
     state = await keeper.currentState()
     #expect(state.ticks == 1, "State should change after join")
     try await harness.land.finish()

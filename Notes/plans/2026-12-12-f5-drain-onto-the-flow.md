@@ -1,6 +1,6 @@
 # F5: the keeper's drain and stop onto a flow, and the landFailure mail (#1335 §4)
 
-Status: rev 0.2, with F5-core's code. Rev 0 GO (Review 6304135013); rev 0.1 folded in its two shoulds and a nit. Rev 0.2, from Review's early read on F5-core: the teardown never waits on a key, so the host begins it once no tick is in flight; the commit rule keys on what a step touched, not on its entry; and `flowEndAll` refuses a live teardown. Umbrella: #1335 §4:
+Status: rev 0.3, with F5b's code (§3.3's note corrects two of F5c's premises). Rev 0.2 came with F5-core's code. Rev 0 GO (Review 6304135013); rev 0.1 folded in its two shoulds and a nit. Rev 0.2, from Review's early read on F5-core: the teardown never waits on a key, so the host begins it once no tick is in flight; the commit rule keys on what a step touched, not on its entry; and `flowEndAll` refuses a live teardown. Umbrella: #1335 §4:
 - F5a, F5b, F5c;
 - the `landFailure` mail from #700;
 - checked at F5: #698;
@@ -167,6 +167,36 @@ The links:
   - the drive's effects;
   - their census rows and the drive-only tests.
 
+**Rev 0.3 note (with F5b's code): two of F5c's premises above were wrong.** mac-mini-3's deletion inventory (read only, at the F5a head 854aa173) corrected them.
+1. **`KeeperDrainRequest` stays.** The reevaluation keeper's actor drain consumes it too: LandKeeper+ReplayLegacy.swift ~:1005-1030 (`destroyHandlerResolved` ~:1015, `drainFinished` ~:1030), which is #612's. Its producers are LandKeeper.swift ~:6757, :6780, :6812, :6876 and :6895. F5c deletes only the core's mapping: `drainDrive` (KeeperMachine.swift ~:2088) and its callers (~:1167, :1177, :1185, :2704). Moving the reevaluation drain is #612's job.
+2. **`drainPhase` stays, with fewer cases.** The flow and the logic both paths share read it:
+   - the flow: `drainEnded` sets `.finished` (~:2014), the begin sets `.flow` (~:2066), and the tick wait sets `.waitingForTick` (~:2054);
+   - `.awaitDrained` (~:871, :1118);
+   - the test waits (~:1414, :1454);
+   - `stopBegin` and `stopAfterTicks` (~:2716, :2760, :2768);
+   - `startDrainIfIdle` (~:2820, :2860).
+   
+   `DrainPhase` (KeeperModel.swift ~:625-640) shrinks to `notStarted`, `waitingForTick`, `flow` and `finished`, and the drive's arms at KeeperMachine.swift ~:1151-1195 go.
+
+F5c's list, per item:
+- **Delete:**
+  - the inputs `.destroyHandlerResolved`, `.afterFinalizeReturned` and `.drainFinished` (KeeperMachine, and their senders at LiveLandTurns.swift ~:687, :691, :694);
+  - the drive's effects (KeeperMachine.swift ~:2088-2106) and their workers in LiveLandTurns.
+- **Keep:** the model methods `destroyHandlerResolved` (LandKeeper.swift ~:6870) and `drainFinished` (~:6903). The flow's links and the reevaluation drain call them.
+- **Rows:**
+  - ModelHoldsLint's `drainDrive` frame entry goes, so `sideStoreFrame.count` drops by one;
+  - the census's `drainPhase` row stays;
+  - the census's route-name counts drop the three deleted inputs.
+- **Tests:**
+  - drive-only, deleted or rewritten: KeeperCoreDifferentialTests ~:2793, :2800, :2819 and :5972; KeeperCorePathTests ~:1746, and the drive twin at ~:1542; KeeperJoinFlowTests' `path` argument (~:425-427); the `.flow` wrapper in InitAndDrainSegmentTests (~:746);
+  - path-neutral `== .finished`, kept as they are: KeeperCoreDifferentialTests ~:2773, :2835, :2937, :3226, :3236, :3265, :3326, :3365, :3426, :3439 and :3483; KeeperCorePathTests ~:1864 and :1941.
+- **F6:** T2b survives, because `drainEnded` sets `endsCoreAfterInitialization` on the flow too. `stopBegin`'s arm 1 reads `.notStarted`, which the smaller `DrainPhase` keeps.
+
+**F5b, as done.**
+- **Default:** `KEEPER_DRAIN_PATH` now defaults to `flow`.
+- **Sweep:** nothing outside `Sources/` and `Tests/` names the path (Examples, Tools, scripts, `.github`, docker and docs; checked with `git grep`). There is no by-name sweep. Demo and GameDemo build and run under the new default, and CI's E2E drains them on shutdown.
+- **Rows:** the rows that read `drainPhase` hold on the flow by design. KeeperCoreDifferentialTests' failed-initialization drain row loses its drive-only witness, the absent result-input names, which the flow never sends. Its path-neutral witnesses remain: neither destroy handler wrote to the state, and AfterFinalize dropped no output.
+
 ### 3.4 #698: notify the transport the teardown closed
 
 This fix is internal, and it doesn't change `setTransport`'s public behavior.
@@ -255,6 +285,9 @@ Mac-mini-3's teardown trace (at eedc7bd8) names the rows that pin today's teardo
 Each flow's lost-wait check stays on.
 
 ## Probes
+
+Rev 0.3 note (F5b):
+Probes: none — read code at the F5a head, mac-mini-3's read-only deletion inventory (854aa173) and Code-3's flip inventory (`git grep`). The flip's own evidence is the full `KEEPER_DRAIN_PATH=flow swift test` on macOS at 854aa173 (all green) and F5b's CI run.
 
 Rev 0.2 fold-in (Codex on #1352, MF3 and S4):
 Probes: none — wording only, read from F5-core's code (`flowEndAll` answers the settled instances; `recordedAfterWalk` skips the final check).
