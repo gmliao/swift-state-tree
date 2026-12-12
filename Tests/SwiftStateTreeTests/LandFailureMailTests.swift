@@ -206,10 +206,13 @@ struct LandFailureMailTests {
         // The first forwarded entry binds and starts the land; its initialization's resolver hangs.
         let start = Task { _ = await keeper.currentState() } // keeper-entry: allow the first forwarded entry is the case's point
         defer { start.cancel() }
-        // The premise (#1425 S4): the initialization's resolver is the one that hangs.
-        #expect(await gate.waitForArrivals(1), "OnInitialize's resolver never ran: the row doesn't hold the initialization it claims")
-        #expect(gate.arrivalCount == 1)
         #expect(await keeper.waitForFailureForTesting(hangBound: testHangBound), "the failure waited for a tick behind the hung initialization")
+        // What the row pins (#1425 S4): the stashed failure is queued at `.startLand`, ahead of
+        // `.initialize`, so the land fails before OnInitialize's resolvers start and the
+        // initialization ends by the drain. The hanging resolver is never reached: it is the
+        // control that a resolver run, had one started, couldn't end the wait.
+        _ = await raceDeadline(testHangBound) { await keeper.awaitInitialization() } // keeper-entry: allow the initialization's end after the failure
+        #expect(gate.arrivalCount == 0, "OnInitialize's resolver ran on a land that had already failed")
         #expect(keeper.failure?.kind == .eventEncode, "\(String(describing: keeper.failure))")
     }
 
