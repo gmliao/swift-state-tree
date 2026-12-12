@@ -1221,6 +1221,7 @@ extension KeeperModel {
     /// caller's timeout, which the barrier steps outside `handle` (`handleWaitEnded`).
     mutating func stepEpilogue(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, since stepBaseline: Int, route: String) {
         endOfStep(behavior, store, &turn, since: stepBaseline)
+        probeMembershipInvariants(behavior, route: route) // PROBE #1382, throwaway
         store.withSide { side in side.onInputSteppedForTesting?(route) }
         updateDebugMirror(store.debugMirror, syncsInTurn: store.withSide { $0.syncsInTurn(behavior) })
     }
@@ -1788,6 +1789,7 @@ extension KeeperModel {
         // drop's failed waits and the rest of a step's end run here, as `handle`'s. A tick land's
         // job intake is this query's (`.admitAction`): its start runs here too.
         endOfStep(behavior, store, &turn, since: stepBaseline)
+        probeMembershipInvariants(behavior, route: "query") // PROBE #1382, throwaway
         return answer
     }
 
@@ -3192,6 +3194,44 @@ extension KeeperModel {
                 }
             }
             leaveDrive(behavior, store, &turn, takeover.request, .reply(nil))
+        }
+    }
+}
+
+
+// PROBE #1382 (throwaway, never merged): membership's invariants I1-I4 at each core step's end.
+// A violation prints one `SUBMODEL-INVARIANT` line to stderr and the run goes on.
+extension KeeperModel {
+    func probeMembershipInvariants(_ behavior: KeeperBehavior, route: String) {
+        var violations: [String] = []
+        let lastEpoch = membership.rejoinReservationEpochs.lastIssued
+        for (number, attempt) in membership.joinAttempts {
+            if let place = attempt.place {
+                // I1: an attempt's held place is in its player's reservations.
+                if !(membership.rejoinReservations[attempt.requested]?.contains(place) ?? false) {
+                    violations.append("I1 attempt \(number) player \(attempt.requested.rawValue) place \(place) not reserved")
+                }
+                if place > lastEpoch {
+                    violations.append("I3 attempt \(number) place \(place) > last issued \(lastEpoch)")
+                }
+            }
+        }
+        for (player, places) in membership.rejoinReservations {
+            // I2: no empty reservation set.
+            if places.isEmpty { violations.append("I2 player \(player.rawValue) has an empty reservation set") }
+            // I3: every epoch was issued by the counter.
+            for place in places where place > lastEpoch {
+                violations.append("I3 player \(player.rawValue) place \(place) > last issued \(lastEpoch)")
+            }
+        }
+        // I4: a player with a leave in flight has no entry.
+        for (player, generation) in membership.leavesInFlight where players[player] != nil {
+            violations.append("I4 player \(player.rawValue) leave \(generation) in flight but has an entry")
+        }
+        guard !violations.isEmpty else { return }
+        let land = "\(behavior.config.actualLandID ?? behavior.ops.landID)"
+        for violation in violations {
+            FileHandle.standardError.write(Data("SUBMODEL-INVARIANT land=\(land) route=\(route) \(violation)\n".utf8))
         }
     }
 }
