@@ -3,7 +3,7 @@
 # Regenerate with scripts/lint-wall-clock-tests.sh --write-baseline.
 Tests/SwiftStateTreeTransportTests/DrainsFixtureKeepersTrait.swift helper-poll 1
 Tests/SwiftStateTreeTransportTests/JoinPendingInboundTests.swift helper-poll 2
-Tests/SwiftStateTreeTransportTests/JoinPlayerIdentityTests.swift poll-helper 5
+Tests/SwiftStateTreeTransportTests/JoinPlayerIdentityTests.swift poll-helper 1
 Tests/SwiftStateTreeTransportTests/LandReleaseTests.swift helper-poll 8
 Tests/SwiftStateTreeTransportTests/LandRouterTests.swift helper-poll 3
 Tests/SwiftStateTreeTransportTests/RecorderReleaseTests.swift helper-poll 4
