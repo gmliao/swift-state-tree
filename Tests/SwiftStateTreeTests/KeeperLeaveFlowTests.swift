@@ -119,6 +119,7 @@ struct KeeperLeaveFlowTests {
     func leaveCallAppliesItsFailure(path: KeeperLeavePath, tick: Bool) async throws {
         let (keeper, box) = makeLeaveFlowKeeper(path: path, tick: tick)
         defer { box.gate.open() }
+        let cross = await collectCrossViolations(keeper)
         try await join(keeper, "p1", client: "c1")
         let leaving = Task { try await leave(keeper, "p1", client: "c1") }
         guard await box.gate.waitForArrivals(1) else { Issue.record("the OnLeave resolver never started (\(path))"); return }
@@ -136,6 +137,8 @@ struct KeeperLeaveFlowTests {
         if tick { await keeper.stepTickOnce() }
         #expect(await keeper.currentState().log == ["join:p1:c1", "failed:p1:threw"], "\(path), tick \(tick)")
         #expect(await keeper.playerCount() == 0)
+        // X1 at every step end (report-only on the model; checked on the flow path).
+        #expect(cross.labels.isEmpty, "\(cross.labels) (\(path))")
     }
 
     /// P3 on `takeoverLeave`: a verified rejoin takes over p1; the old entry's leave runs its
@@ -146,6 +149,7 @@ struct KeeperLeaveFlowTests {
     func takeoverLeaveAppliesItsFailure(path: KeeperLeavePath) async throws {
         let (keeper, box) = makeLeaveFlowKeeper(path: path, tick: false)
         defer { box.gate.open() }
+        let cross = await collectCrossViolations(keeper)
         try await join(keeper, "p1", client: "c1")
         let joining = Task { try await join(keeper, "p1", client: "c2") }
         guard await box.gate.waitForArrivals(1) else { Issue.record("the kicked entry's OnLeave resolver never started (\(path))"); return }
@@ -162,6 +166,7 @@ struct KeeperLeaveFlowTests {
         #expect(throws: Never.self, "the takeover join (\(path))") { try result.get() }
         #expect(await keeper.currentState().log == ["join:p1:c1", "failed:p1:threw", "join:p1:c2"], "\(path)")
         #expect(await keeper.playerCount() == 1)
+        #expect(cross.labels.isEmpty, "\(cross.labels) (\(path))")
     }
     /// Pins the drive's count on a failed land (Review's condition 2): the land fails while a
     /// leave's OnLeave resolver is held. The flow path must match what the drive does here.
@@ -235,6 +240,39 @@ struct KeeperLeaveFlowTests {
         }
     }
 
+    /// The plan's second drain exit with an ordinary stop (no failure): a leave whose OnLeave
+    /// resolvers run when the idle drain starts ends with the drain: its caller gets `landClosed`,
+    /// it counts `onLeaveDropped` once, and OnLeave never applies. The drive drops it at its
+    /// append's drain check; the flow exits at the resolve seam with `onDrain` and its release
+    /// counts the unresolved window.
+    @Test("A leave whose OnLeave resolvers run when a stop starts the idle drain answers landClosed and counts once",
+          arguments: [KeeperLeavePath.drive, .flow])
+    func stopDuringTheResolvers(path: KeeperLeavePath) async throws {
+        let (keeper, box) = makeLeaveFlowKeeper(path: path, tick: false)
+        defer { box.gate.open() }
+        let metrics = ResolverDeadlineMetrics()
+        try await join(keeper, "p1", client: "c1")
+        try await ResolverDeadline.$metricsForTesting.withValue(metrics) {
+            let leaving = Task { await Result { try await leave(keeper, "p1", client: "c1") } }
+            guard await box.gate.waitForArrivals(1) else { Issue.record("the OnLeave resolver never started (\(path))"); return }
+            // The stop runs to its end while the resolver is held: its idle drain starts (the
+            // entry is gone), so the resolvers' result arrives on a draining land.
+            guard case .finished = await raceDeadline(.seconds(10), { await keeper.forceShutdown() }) else {
+                Issue.record("the stop never returned (\(path))"); return
+            }
+            #expect(keeper.isDraining, "control: the stop started the drain (\(path))")
+            box.gate.open()
+            guard case let .finished(.success(result)) = await raceDeadline(.seconds(10), { await leaving.value }) else {
+                Issue.record("the leave never returned (\(path))"); return
+            }
+            guard case let .failure(error) = result, case .landClosed? = error as? LandInputRejection else {
+                Issue.record("the leave answered \(result), not landClosed (\(path))"); return
+            }
+        }
+        #expect(metrics.snapshot.onLeaveDropped == 1, "counted \(metrics.snapshot.onLeaveDropped) (\(path))")
+        #expect(await keeper.currentState().log == ["join:p1:c1"], "OnLeave applied on a draining land (\(path))")
+    }
+
     /// #1414's premise, checked first: a land failure posted while a takeover join's `.join` step
     /// runs (from another thread, as an adapter closing its gate does; here from the step's
     /// probe at the takeover's intake) is taken by that step's flow engine final check, so the
@@ -269,6 +307,57 @@ struct KeeperLeaveFlowTests {
         #expect(box.gate.arrivalCount == 0, "the old entry's OnLeave resolver ran on a failed land (\(path))")
         #expect(await keeper.currentState().log == ["join:p1:c1"], "a handler ran on a failed land (\(path))")
     }
+
+    /// X1's direct check (#1382 §6, layer 2): a leave in flight with no owner is reported on the
+    /// leave flow path, and an unresolved leave flow's window of that entry owns it. This is the
+    /// check of the release's window end, which no reachable state tells apart (the drain mark
+    /// leaves no player to leave): a release that kept the window would leave this entry.
+    @Test("X1: a leave in flight with no pending input and no leave flow's window is reported; a window owns it")
+    func x1ReportsALeaveWithNoOwner() async throws {
+        let (keeper, box) = makeLeaveFlowKeeper(path: .flow, tick: false)
+        defer { box.gate.open() }
+        let twin = await KeeperLeavePath.$forNewKeepers.withValue(.flow) { await keeper.coreTwinForTesting() }
+        var model = twin.model
+        #expect(model.crossInvariantViolations(twin.behavior).isEmpty, "control: a fresh model")
+        let ghost = PlayerID("ghost"), entry = Epoch(rawValue: 7)
+        model.membership.noteLeaveBegan(ghost, generation: entry)
+        #expect(model.crossInvariantViolations(twin.behavior) == ["X1: ghost's leave in flight (entry epoch 7) has no owner: no pending leave input, no leave flow's window"])
+        let number = model.membership.takeLeaveFlowNumber()
+        model.membership.beginLeaveFlow(number, of: ghost, generation: entry)
+        #expect(model.crossInvariantViolations(twin.behavior).isEmpty, "the window owns the leave")
+        // The append resolved the window and nothing else owns it: reported again.
+        model.membership.resolveLeaveFlow(number)
+        #expect(model.crossInvariantViolations(twin.behavior).count == 1)
+        // On the drive path the model can't see the running effect that owns it: not checked.
+        let (driveKeeper, driveBox) = makeLeaveFlowKeeper(path: .drive, tick: false)
+        defer { driveBox.gate.open() }
+        let drive = await KeeperLeavePath.$forNewKeepers.withValue(.drive) { await driveKeeper.coreTwinForTesting() }
+        var driveModel = drive.model
+        driveModel.membership.noteLeaveBegan(ghost, generation: entry)
+        #expect(driveModel.crossInvariantViolations(drive.behavior).isEmpty)
+    }
+
+    /// The plan's third drain exit (rev 3): a leave whose input waits in the pending inputs when
+    /// the land ends is dropped (`dropPendingInputs`), which ends its window and fails its waiter;
+    /// it counts `onLeaveDropped` once too, on both paths, so every leave whose OnLeave never runs
+    /// is counted. On a tick land the appended leave waits for the next tick; the land fails first.
+    @Test("A leave appended on a tick land and dropped by the land's failure before its tick counts onLeaveDropped once",
+          arguments: [KeeperLeavePath.drive, .flow])
+    func droppedPendingLeaveCounts(path: KeeperLeavePath) async throws {
+        let (keeper, box) = makeLeaveFlowKeeper(path: path, tick: true)
+        box.gate.open()
+        let metrics = ResolverDeadlineMetrics()
+        try await join(keeper, "p1", client: "c1")
+        try await ResolverDeadline.$metricsForTesting.withValue(metrics) {
+            // A tick land answers the leave at its append; its input waits for the tick.
+            try await leave(keeper, "p1", client: "c1")
+            await keeper.failLandForTesting(LandFailure(kind: .syncPlan, detail: "f4a-drop", position: LandFailurePosition(stage: .syncPhase)))
+        }
+        #expect(await keeper.currentState().log == ["join:p1:c1"], "control: the leave's input never applied (\(path))")
+        let windows = await keeper.leavesInFlightForTesting()
+        #expect(windows.isEmpty, "the drop left the window (\(path))")
+        #expect(metrics.snapshot.onLeaveDropped == 1, "the dropped leave counted \(metrics.snapshot.onLeaveDropped) (\(path))")
+    }
 }
 
 /// The labels a keeper's in-turn probe fired, in order.
@@ -277,4 +366,21 @@ private final class LeaveFlowProbes: @unchecked Sendable {
     private var seen: [String] = []
     func append(_ label: String) { lock.withLock { seen.append(label) } }
     var labels: [String] { lock.withLock { seen } }
+}
+
+/// The cross-model violations a keeper's sub-model report carries, step by step.
+private final class CrossViolations: @unchecked Sendable {
+    private let lock = NSLock()
+    private var seen: [String] = []
+    func append(_ more: [String]) { lock.withLock { seen += more } }
+    var labels: [String] { lock.withLock { seen } }
+}
+
+/// Collects `crossViolations` from every core step of `keeper` from now on.
+private func collectCrossViolations(_ keeper: LandKeeper<LeaveFlowState>) async -> CrossViolations {
+    let cross = CrossViolations()
+    await keeper.testPort.onSubModelReport { report in
+        if !report.crossViolations.isEmpty { cross.append(report.crossViolations.map { "\(report.route): \($0)" }) }
+    }
+    return cross
 }

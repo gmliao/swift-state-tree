@@ -5550,10 +5550,14 @@ extension KeeperModel {
         serverInputsInFlight = max(0, serverInputsInFlight - droppedServerInputs)
         var failed: [CheckedContinuation<InputOutcome, any Error>] = []
         for item in dropped {
-            // A dropped leave's window ends here (#1097 step 6, §4.7.1).
-            if case let .lifecycle(lifecycle) = item, lifecycle.kind == .leave,
-               let playerID = lifecycle.playerID, let generation = membership.leavesInFlight[playerID] {
-                endLeaveInFlight(&side, of: playerID, generation: generation)
+            // A dropped leave's window ends here (#1097 step 6, §4.7.1), and its OnLeave never
+            // runs: it counts once, as the append's drop does (#1335 F4a, plan rev 3, the third
+            // drain exit), on both leave paths. The drain mark may have ended the window first.
+            if case let .lifecycle(lifecycle) = item, lifecycle.kind == .leave {
+                if let playerID = lifecycle.playerID, let generation = membership.leavesInFlight[playerID] {
+                    endLeaveInFlight(&side, of: playerID, generation: generation)
+                }
+                if behavior.config.mode == .live { KeeperModel.noteLeaveDropped() }
             }
             if let waiter = side.inputTurnWaiters.removeValue(forKey: item.sequence) {
                 failed.append(waiter)
