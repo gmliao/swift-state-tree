@@ -150,19 +150,16 @@ struct KeeperModel: FlowHost {
     var inputsSkippedAfterDestroy: Int = 0
     /// Inputs rejected by `rejectSenderIfSuperseded` so far.
     var supersededSenderRejections: Int = 0
-    /// Next tick ID (0-based, increments with each tick) for deterministic replay.
-    /// This represents the ID that will be assigned to the next tick execution.
-    /// Using Int64 for long-running servers and replay compatibility.
-    var nextTickId: Int64 = 0
-    /// Last committed tick ID (the most recent tick that has completed execution).
-    /// This represents the world state's current committed tick.
-    /// Action/Event handlers should use this to bind to the committed world state.
-    /// Initialized to -1 to indicate no ticks have been committed yet.
-    var lastCommittedTickId: Int64 = -1
-    /// Ticks with a handler running (`runTick`), possibly suspended in their awaits. A count,
-    /// not a flag: a manual `stepTickOnce` can overlap a suspended tick, and the drain waits for
-    /// all of them.
-    var ticksInFlight: Int = 0
+    /// The tick IDs and the ticks in flight (#1382, group 6): a sub-model, changed only through
+    /// its methods.
+    var tickCounters: KeeperTicks = KeeperTicks()
+    /// The ID the next tick takes (`tickCounters.next`).
+    var nextTickId: Int64 { tickCounters.next }
+    /// The committed tick, which action and event handlers bind to; -1 before the first
+    /// (`tickCounters.lastCommitted`).
+    var lastCommittedTickId: Int64 { tickCounters.lastCommitted }
+    /// The ticks with a handler running (`tickCounters.inFlight`).
+    var ticksInFlight: Int { tickCounters.inFlight }
     /// Follow-ups armed and not yet run or retired: the writer-drain retry, the join-sync turn
     /// and a pending requested turn.
     var requestedSyncWork: Int = 0
