@@ -182,7 +182,7 @@ struct LandFailureMailTests {
     /// queued at `.startLand`, which steps before `.initialize`, so no resolver run is in flight
     /// yet. A tick land's pending item would wait for a tick that can't start while OnInitialize's
     /// resolver hangs; the failure applies at once instead, and `.initialize` ends by the drain.
-    @Test("#999: a failure submitted before a tick land's start, whose OnInitialize resolver hangs, fails the land with the deadline off")
+    @Test("#999: a failure submitted before a tick land's start fails it at the start, before OnInitialize runs, with the deadline off")
     func failureSubmittedBeforeATickLandsStartFailsIt() async throws {
         let key = "before-start:\(UUID().uuidString)"
         let gate = FailureMailStuckResolver.gate(key)
