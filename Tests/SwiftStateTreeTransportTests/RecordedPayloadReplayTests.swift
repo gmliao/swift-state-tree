@@ -144,25 +144,20 @@ private struct RecordedPayloadRun {
 private func runRecordedPayloadLand(
     encoding: TransportEncoding, inputs: [RecordedInput], recording: Bool = true, keepRunning: Bool = false
 ) async throws -> RecordedPayloadRun {
-    let keeper = LandKeeper<RecordedPayloadState>(
-        definition: makeRecordedPayloadLand(),
-        initialState: RecordedPayloadState(),
-        enableLiveStateHashRecording: recording,
-        autoStartLoops: false,
-        landID: recordedPayloadLandID
-    )
     let transport = VerifierTransport()
     let config: TransportEncodingConfig = switch encoding {
     case .json: .json
     case .opcodeJsonArray: .opcode
     case .messagepack: .messagepack
     }
-    let adapter = TransportAdapter(
-        keeper: keeper, transport: transport, landID: recordedPayloadLandID, encodingConfig: config
-    )
-    await transport.setDelegate(adapter)
-    await keeper.awaitInitialization()
-    await keeper.setTransport(adapter)
+    // Through the adapter harness (#1333): recording when `recording`, initialization awaited
+    // before the attach, the encoding in the adapter options, the config the bare adapter had.
+    let land = try await AdapterTestHarness(
+        makeRecordedPayloadLand(), initialState: RecordedPayloadState(), transport: transport,
+        landID: recordedPayloadLandID, recording: recording,
+        transportEnvConfig: AdapterTestHarness<RecordedPayloadState>.bareAdapterEnvConfig(),
+        adapterOptions: AdapterTestOptions(encodingConfig: config))
+    let keeper = land.keeper, adapter = land.adapter
     if recording {
         let recorder = try #require(await keeper.getReevaluationRecorder())
         await recorder.setMetadata(ReevaluationRecordMetadata(
@@ -180,10 +175,9 @@ private func runRecordedPayloadLand(
     }
 
     let session = SessionID("s-rp")
-    let client = ClientID("c-rp")
-    await adapter.onConnect(sessionID: session, clientID: client)
-    try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: PlayerID("p-rp"))
-    await keeper.stepTickOnce()
+    let joined = try #require(try await land.join("p-rp", session: session.rawValue, client: "c-rp"))
+    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    try await land.land.advance(ticks: 1)
 
     let codec = encoding.makeCodec()
     for (index, input) in inputs.enumerated() {
@@ -200,9 +194,9 @@ private func runRecordedPayloadLand(
         await adapter.onMessage(frame, from: session)
         // A job resolves off the keeper; the tick after it applies the action.
         await keeper.waitForActionJobsForTesting()
-        await keeper.stepTickOnce()
+        try await land.land.advance(ticks: 1)
     }
-    await keeper.stepTickOnce()
+    try await land.land.advance(ticks: 1)
 
     let path = FileManager.default.temporaryDirectory
         .appendingPathComponent("recorded-payload-\(UUID().uuidString).sstr").path
@@ -284,25 +278,18 @@ struct RecordedPayloadReplayTests {
     func nonRecordingItemsHoldNoBytes(encoding: TransportEncoding) async throws {
         for recording in [false, true] {
             // The inputs stay queued: no tick runs after them.
-            let keeper = LandKeeper<RecordedPayloadState>(
-                definition: makeRecordedPayloadLand(),
-                initialState: RecordedPayloadState(),
-                enableLiveStateHashRecording: recording,
-                autoStartLoops: false,
-                landID: recordedPayloadLandID
-            )
             let transport = VerifierTransport()
             let config: TransportEncodingConfig = encoding == .messagepack ? .messagepack : (encoding == .json ? .json : .opcode)
-            let adapter = TransportAdapter(
-                keeper: keeper, transport: transport, landID: recordedPayloadLandID, encodingConfig: config
-            )
-            await transport.setDelegate(adapter)
-            await keeper.awaitInitialization()
-            await keeper.setTransport(adapter)
+            let land = try await AdapterTestHarness(
+                makeRecordedPayloadLand(), initialState: RecordedPayloadState(), transport: transport,
+                landID: recordedPayloadLandID, recording: recording,
+                transportEnvConfig: AdapterTestHarness<RecordedPayloadState>.bareAdapterEnvConfig(),
+                adapterOptions: AdapterTestOptions(encodingConfig: config))
+            let keeper = land.keeper, adapter = land.adapter
             let session = SessionID("s-nr")
-            await adapter.onConnect(sessionID: session, clientID: ClientID("c-nr"))
-            try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: ClientID("c-nr"), playerID: PlayerID("p-nr"))
-            await keeper.stepTickOnce()
+            let joined = try #require(try await land.join("p-nr", session: session.rawValue, client: "c-nr"))
+            #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+            try await land.land.advance(ticks: 1)
             let codec = encoding.makeCodec()
             guard case .action(let type, let payload) = RecordedInput.plain else { return }
             await adapter.onMessage(try codec.encode(TransportMessage.action(
