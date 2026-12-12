@@ -4,7 +4,17 @@
 // same land, compared after every tick. Plan: Notes/plans/2026-12-03-determinism-test-helper.md.
 
 import Foundation
+import Synchronization
 import SwiftStateTree
+
+/// The joins each keeper replied to, by session (#1154 D3): set through the harness seam's
+/// `joinReplied`, in the keeper's segment that fixed the reply, so a tick land's join is
+/// answered by its own mark, not by a count of every join the keeper finished.
+private final class DeterminismJoinReplies: Sendable {
+    private let replies = Mutex<[SessionID: Int]>([:])
+    func mark(_ session: SessionID) { replies.withLock { $0[session, default: 0] += 1 } }
+    func count(_ session: SessionID) -> Int { replies.withLock { $0[session, default: 0] } }
+}
 
 /// Runs a land's handlers on one script several times and fails when two runs differ.
 ///
@@ -244,6 +254,11 @@ public enum DeterminismCheck {
         let between = expected == nil
             ? "\(labels.joined(separator: " and ")), session \(session)"
             : "A and \(labels[0]), session \(session)"
+        let replies = keepers.map { keeper in
+            let replies = DeterminismJoinReplies()
+            keeper.testPort.attach(KeeperHarnessSeams(joinReplied: { replies.mark($0) }))
+            return replies
+        }
         for (index, keeper) in keepers.enumerated() {
             do {
                 try await keeper.initialize()
@@ -291,13 +306,13 @@ public enum DeterminismCheck {
                 // other. The script's `ticks:` counts only its `.ticks` steps.
                 inputs.append("\(step.description) (its tick)")
                 var joins: [Task<Outcome, Never>] = []
-                var finished: [Int] = []
-                var arrived: [Int] = []
+                var repliedBefore: [Int] = []
                 var waiting = false
+                guard case let .join(player) = step.kind else { preconditionFailure("a join step") }
+                let session = ids(player).session
+                func answered(_ index: Int) -> Bool { replies[index].count(session) > repliedBefore[index] }
                 for (index, keeper) in keepers.enumerated() {
-                    let before = await keeper.testPort.standing()
-                    finished.append(before.joinsFinished)
-                    arrived.append(before.joinsArrived + 1)
+                    repliedBefore.append(replies[index].count(session))
                     let join = Task { await apply(step, to: keeper) }
                     joins.append(join)
                     // The join waits for the tick once its resolved input turn is pending; one
@@ -322,19 +337,18 @@ public enum DeterminismCheck {
                     stepped += 1
                     waiting = false
                     for (index, keeper) in keepers.enumerated() {
-                        let settled = await keeper.testPort.settle(joinsBegun: arrived[index], within: joinArrivalBound)
-                        if settled == .settled, await keeper.testPort.standing().joinsFinished <= finished[index],
+                        let settled = await keeper.testPort.settle(within: joinArrivalBound)
+                        if settled == .settled, !answered(index),
                            await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: .seconds(5)) {
                             waiting = true
                         }
                     }
                 }
                 // The answer can come in a step after the tick's (the admission's drain): the
-                // keeper settles, then the count says whether the ticks answered the join.
+                // keeper settles, then the join's own mark says whether the ticks answered it.
                 for (index, keeper) in keepers.enumerated() {
-                    let settled = await keeper.testPort.settle(joinsBegun: arrived[index], within: joinArrivalBound)
-                    guard settled == .settled || settled == .ended,
-                          await keeper.testPort.standing().joinsFinished > finished[index] else {
+                    let settled = await keeper.testPort.settle(within: joinArrivalBound)
+                    guard settled == .settled || settled == .ended, answered(index) else {
                         // Cancelled, not awaited: a cancelled join ends at its input turn, which
                         // on a tick land waits for a tick nobody steps now, so an await would turn
                         // this failure into a hang. The tasks end with their keepers.

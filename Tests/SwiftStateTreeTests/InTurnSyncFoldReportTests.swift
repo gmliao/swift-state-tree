@@ -468,13 +468,14 @@ struct InTurnSyncFoldReportTests {
             // the time it returns: the join that tick applies is begun here, settled, then armed.
             let keeper = try await makeKeeper(transport, onJoin: kind == .appliesJoin, joinsPlayer: kind != .appliesJoin)
             if kind == .appliesJoin {
-                let arrived = await keeper.testPort.standing().joinsArrived
                 // Its answer isn't read: the re-entry may end the land at its commit, and the
                 // keeper's shutdown below ends the task either way.
-                _ = Task {
-                    try await keeper.join(playerID: PlayerID("fold-player"), clientID: ClientID("fold-client"), sessionID: SessionID("fold-session"))
-                }
-                let settled = await keeper.testPort.settle(joinsBegun: arrived + 1, within: testHangBound)
+                let join = keeper.makeJoin(
+                    session: PlayerSession(playerID: "fold-player", isVerified: true), clientID: ClientID("fold-client"),
+                    sessionID: SessionID("fold-session"), services: LandServices(), admitThroughTransport: false)
+                // Its place in the keeper's order (#1154 D3: the join's intake), then a settle.
+                await join.waitForIntake()
+                let settled = await keeper.testPort.settle(within: testHangBound)
                 try #require(settled == .settled, "the join never arrived: \(settled)")
             }
             transport.armNthCallInBody(n, keeper: keeper, joinsWait: kind == .joinSync)

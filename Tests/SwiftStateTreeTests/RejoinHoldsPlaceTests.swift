@@ -157,20 +157,10 @@ private func join(_ land: KeeperTestHarness<RejoinState>, _ player: String, clie
 }
 
 /// A join made while a kick's OnLeave resolver is parked on the box's gate. A tick land
-/// answers it at a tick (#954 5c), a refusal too, which the stepper steps at a settled point; the
-/// parked resolver is noted as held so the land can settle, and the note is undone before the
-/// gate opens, on the failure path too.
+/// answers it at a tick (#954 5c), a refusal too, which the keeper's stepper steps when the join
+/// waits for it; the parked resolver doesn't stop it (the stepper waits for no settle).
 private func joinWhileKickHeld(_ keeper: LandKeeper<RejoinState>, _ player: String, client: String) async throws -> Outcome {
-    #expect(await keeper.testPort.noteHeldRuns(1))
-    let outcome: Outcome
-    do {
-        outcome = try await joinSteppingTicksOnTickLand(keeper) { try await join(keeper, player, client: client) }
-    } catch {
-        await keeper.testPort.noteHeldRuns(-1)
-        throw error
-    }
-    #expect(await keeper.testPort.noteHeldRuns(-1))
-    return outcome
+    try await joinSteppingTicksOnTickLand(keeper) { try await join(keeper, player, client: client) }
 }
 
 /// The OnLeave-dropped log line of `player` (#1326): a kick whose OnLeave resolvers fail still
@@ -215,11 +205,9 @@ struct RejoinHoldsPlaceTests {
         #expect(await box.gate.waitForArrivals(1), "the kick is held in OnLeave's resolver")
         // The old entry is gone, and the join hasn't inserted yet.
         #expect(await keeper.playerCount() == 1)
-        let stepper = await JoinTickStepper(keeper)
         box.gate.open()
         // Not during the kick, and not before the kick's leave applied (#1097 step 6).
-        try await stepper.step()
-        try await rejoin.value
+        try await joinSteppingTicks(keeper) { try await rejoin.value }
         #expect(await keeper.playerCount() == 2)
         await keeper.stepTickOnce() // keeper-entry: allow the join(playerID:) row steps the keeper itself
         #expect(await keeper.currentState().log == ["join:p1:p1-a", "join:p2:p2-a", "join:p1:p1-b"])
@@ -348,11 +336,10 @@ struct RejoinHoldsPlaceTests {
         }
         #expect(parked == 1, "the parked rejoin isn't counted")
         #expect(try await joinWhileKickHeld(keeper, "p3", client: "p3-a") == .roomIsFull, "the waiting rejoin's place was given to a newcomer")
-        let stepper = await JoinTickStepper(keeper)
         box.gate.open()
         try await leaving.value
         // The rejoin goes on once the leave applied (#1097 step 6).
-        try await stepper.step()
+        _ = try await joinSteppingTicks(keeper) { try await rejoin.value }
         #expect(try await rejoin.value == .admitted)
         #expect(await keeper.playerCount() == 2)
         await keeper.stepTickOnce() // keeper-entry: allow W7 steps the keeper itself
@@ -366,12 +353,13 @@ struct RejoinHoldsPlaceTests {
         let (keeper, _) = try await makeFullKeeper(withLeaveResolver: false)
         try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("p1-a"), sessionID: SessionID("p1-a")) // keeper-entry: allow W8 pins leavesInFlight right after the keeper's own leave
         #expect(await keeper.leavesInFlightForTesting().keys.map(\.rawValue) == ["p1"])
-        let stepper = await JoinTickStepper(keeper)
-        let rejoin = Task { try await join(keeper, "p1", client: "p1-b") }
         // The leave's tick, then the rejoin's own (#954 5c).
         let ticks = 2
-        #expect(try await stepper.step(begun: 1) == ticks, "the rejoin was answered without the leave's tick, or needed more than \(ticks)")
-        #expect(try await rejoin.value == .admitted)
+        let (outcome, stepped) = try await ticksStepped(on: keeper) {
+            try await joinSteppingTicks(keeper) { try await join(keeper, "p1", client: "p1-b") }
+        }
+        #expect(stepped == ticks, "the rejoin was answered without the leave's tick, or needed more than \(ticks)")
+        #expect(outcome == .admitted)
         #expect(await keeper.leavesInFlightForTesting().isEmpty)
         #expect(await keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 0)
         #expect(await keeper.playerCount() == 2)

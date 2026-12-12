@@ -268,10 +268,11 @@ private func beginTwoJoins(
     _ fixture: Fixture, _ a: (SessionID, PlayerID), _ b: (SessionID, PlayerID), failSecond: Bool = false
 ) async -> (first: Task<Void, any Error>, second: Task<Void, any Error>) {
     let flow = fixture.keeper.testPort.isTickLand
-    let arrived = await fixture.keeper.testPort.standing().joinsArrived
     let first = Task { try await joinInTurnUnstepped(fixture, session: a.0, player: a.1) }
     if flow {
-        #expect(await fixture.keeper.testPort.settle(joinsBegun: arrived + 1, within: testHangBound) == .settled)
+        // It waits for its tick at the keeper (#954 5c), then the land settles.
+        #expect(await fixture.keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: testHangBound))
+        #expect(await fixture.keeper.testPort.settle(within: testHangBound) == .settled)
     } else {
         await fixture.awaitRegistered(a.0.rawValue)
     }
@@ -283,7 +284,8 @@ private func beginTwoJoins(
         }
     }
     if flow {
-        #expect(await fixture.keeper.testPort.settle(joinsBegun: arrived + 2, within: testHangBound) == .settled)
+        #expect(await fixture.keeper.testPort.waitForJoinsAwaitingTick(atLeast: 2, within: testHangBound))
+        #expect(await fixture.keeper.testPort.settle(within: testHangBound) == .settled)
     } else {
         await fixture.awaitRegistered(b.0.rawValue)
     }

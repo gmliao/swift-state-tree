@@ -889,16 +889,14 @@ extension JoinTakeoverStep6Tests {
     }
 }
 
-/// Steps a keeper's ticks at settled points until `task` ended, at most `maxTicks` (#954 5c). For
-/// a join a `JoinTickStepper` can't count from a baseline: a takeover's join may count as
-/// finished at its intake's kick.
+/// Steps a keeper's ticks at settled points until `task` ended, at most `maxTicks` (#954 5c).
 private func stepTicks<State: StateNodeProtocol, T: Sendable>(
     _ keeper: LandKeeper<State>, until task: Task<T, any Error>, maxTicks: Int = 8
 ) async -> Bool {
     let ended = TaskEndFlag()
     Task { _ = await task.result; ended.set() }
     for _ in 0...maxTicks {
-        guard await keeper.testPort.settle(joinsBegun: 0, within: testHangBound) == .settled else { return false }
+        guard await keeper.testPort.settle(within: testHangBound) == .settled else { return false }
         if ended.isSet { return true }
         await keeper.stepTickOnce()
     }
