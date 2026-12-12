@@ -2007,14 +2007,18 @@ extension KeeperModel {
             }.submission
             box.fillSubmission(submission)
         }
-        // The loops' start the end link decided (F6b): emitted in this step, so the owner starts
-        // the tasks in its flush, in this segment, after the initialization is done; a loop's
-        // first send steps after it. None for a settled step or a land that failed in it.
-        if let box = behavior.flowReads?.initialization, let epoch = box.takeOwedLoopStart(), !settled,
+        // The loops' start the end link decided (F6b), taken before the end's acts clear the box.
+        let owedLoopStart = behavior.flowReads?.initialization.takeOwedLoopStart()
+        initializationFlowEndIfDue(behavior, store, &turn)
+        // Emitted in this step, so the owner starts the tasks in its flush, in this segment,
+        // after the initialization is done; a loop's first send steps after it. The guard reads
+        // the step's final state, after the end's owed acts: none for a settled step, a land
+        // that failed in it, or a stop the end admitted, which drains from this step on (Codex
+        // S1 on #1420), and none once the end ended the core.
+        if let epoch = owedLoopStart, !settled, turn.isLive(.land),
            store.withSide({ side in side.failure == nil && !side.isDraining }) {
             turn.emit(.startFlowLoops(KeeperFlowLoopStart(epoch: epoch)), for: .land)
         }
-        initializationFlowEndIfDue(behavior, store, &turn)
     }
 
     /// The acts owed to the initialization's end (§3.2 (b)), once its instance has no request in

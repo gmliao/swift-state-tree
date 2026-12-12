@@ -547,10 +547,10 @@ final class CoreDiffHooks: LiveLandTurnsTestHooks, @unchecked Sendable {
     /// Holds the next `.afterTurn` follow-up's wake once armed (K2-2 commit 3c).
     let followUpHold = CoreDiffArmedGate()
     /// How many times the owner started the loops, on either path: the drive's `.startLoops`
-    /// answer, or the flow's loops act (Review on #1413, Codex T7).
+    /// answer, or the flow's `.startFlowLoops` commit effect (Review on #1413, Codex T7; F6b).
     let loopStarts = CoreDiffCounter()
     /// Run once by the owner right after its next loop start, in the start's segment, on either
-    /// path: after the drive's `.initializeDone`, after the flow's act body (MF1's window).
+    /// path: the drive's `.startLoops` and the flow's `.startFlowLoops`, both in the flush (MF1).
     private let afterLoopStartLock = NSLock()
     private var afterLoopStartBody: (@Sendable (isolated LiveLandTurns, UInt64) -> Void)?
     func armAfterLoopStart(_ body: @escaping @Sendable (isolated LiveLandTurns, UInt64) -> Void) {
@@ -4093,6 +4093,8 @@ extension KeeperCoreDifferentialTests {
         // same (the phase is over).
         await expectInitializationCauses(pair, early: answer, "\(LandInputRejection.landClosed)")
         #expect(!(await pair.harness.flushed.contains { if case .startLoops = $0 { true } else { false } }), "no loop on a draining land")
+        // Either path's start (the flow's `.startFlowLoops` too; Codex S2 on #1420).
+        #expect(pair.harness.diff.loopStarts.value == 0, "loop starts on a draining land: \(pair.harness.diff.loopStarts.value)")
         let coreLog = await pair.digest().log
         #expect(coreLog.isEmpty, "core \(coreLog)")
         await pair.expectClean("after the drain during the resolvers")
@@ -4122,6 +4124,44 @@ extension KeeperCoreDifferentialTests {
         let coreLog = await pair.digest().log
         #expect(coreLog == ["init:1"], "still applied: core \(coreLog)")
         await pair.expectClean("after the drain during the record")
+    }
+
+    /// Codex S1 on #1420: a stop that arrived during the initialization is parked, and the
+    /// initialization's last step admits it (`initializationFlowEndIfDue`), which sets the drain
+    /// flag. The loops' start that step owes must not reach the owner: the land drains from that
+    /// step on. A tick land with auto loops, the initialize record held, a stop parked behind it,
+    /// then the record released. The drive starts the loops before its `.initializeDone` admits
+    /// the stop (its owner then cancels them at `.drainStarting`); the row records its count.
+    @Test("Codex S1: a stop parked during the held initialize record: the initialization's last step admits it, and no loop starts on the flow path", arguments: CoreDiffInitPath.both)
+    func parkedStopAtTheInitializationsEndStartsNoLoops(path: KeeperInitializationPath) async throws {
+        var shape = CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false)
+        shape.appliesWithDestroyHandlers = true
+        let pair = await CoreDiffPair.make(shape, "init-stop-record", initializes: false, records: true, autoStartLoops: true, initializationPath: path)
+
+        let coreHold = WatermarkGate()
+        defer { coreHold.release() }
+        pair.harness.armedRecordGate.arm(coreHold)
+        let waiter = Task { try await pair.harness.call(.awaitInitialized) }
+        guard await pair.harness.waitForInputs(named: "awaitInitialized", count: 1) else { return }
+        await pair.harness.drive(.initialize)
+        guard await coreHold.waitUntilEntered("the core's initialize record") else { return }
+        let stop = Task { try await pair.harness.call(.shutdown) }
+        guard await pair.harness.waitForInputs(named: "shutdown", count: 1) else { return }
+        #expect(await pair.harness.barrierWaitersForTesting(on: .stopAfterInitialization) == 1, "the stop isn't parked")
+        coreHold.release()
+        guard case .success(.done)? = await resultWithinHangBound(waiter) else { Issue.record("the waiter wasn't answered .done"); return }
+        guard case .success(.done)? = await resultWithinHangBound(stop) else { Issue.record("the stop wasn't answered"); return }
+        let model = await pair.harness.differentialRead().model
+        #expect(model.initializationPhase == .done, "phase \(model.initializationPhase)")
+        let starts = pair.harness.diff.loopStarts.value
+        let stepped = pair.harness.diff.steppedEvents.events
+        if path == .flow {
+            #expect(starts == 0, "loop starts on a land the initialization's last step began draining: \(starts); stepped \(stepped)")
+        } else {
+            // The drive's order: start, then `.initializeDone` admits the stop and its drain
+            // cancels the loops in the owner's flush.
+            #expect(starts == 1, "the drive's loop starts: \(starts); stepped \(stepped)")
+        }
     }
 
     /// F6's pre-row for the record window (#1335 §5; plan `2026-12-12-f6-initialization-onto-the-flow.md`
@@ -4167,6 +4207,8 @@ extension KeeperCoreDifferentialTests {
         let corePhase = await pair.harness.differentialRead().model.initializationPhase
         #expect(corePhase == .failed, "core \(corePhase)")
         #expect(!(await pair.harness.flushed.contains { if case .startLoops = $0 { true } else { false } }), "no loop after a refusal")
+        // Either path's start (the flow's `.startFlowLoops` too; Codex S2 on #1420).
+        #expect(pair.harness.diff.loopStarts.value == 0, "loop starts after a refusal: \(pair.harness.diff.loopStarts.value)")
         let coreLog = await pair.digest().log
         #expect(coreLog.isEmpty, "core \(coreLog)")
     }
