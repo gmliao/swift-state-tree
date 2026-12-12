@@ -3235,10 +3235,10 @@ extension KeeperCoreDifferentialTests {
         guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the failed initialization's drain never finished"); return }
         let model = await pair.harness.differentialRead().model
         #expect(model.drainPhase == .finished && model.destructionFinished, "\(model.drainPhase)")
-        // `drainAfterTicks` skips the handlers on a failed initialization (#104): no destroy
-        // resolver or AfterFinalize effect came back.
-        let seen = await pair.harness.inputsSeen
-        #expect(!seen.contains("destroyHandlerResolved") && !seen.contains("afterFinalizeReturned"), "\(seen)")
+        // The teardown skips the handlers on a failed initialization (#104), on either drain
+        // path: neither destroy handler wrote to the state, and AfterFinalize dropped no output.
+        // (The drive's result input names were the witness before F5b; the drain flow sends
+        // none of them, so they can't tell.)
         #expect(!(model.state as! CoreDiffState).log.contains("destroyWhenEmpty") && !(model.state as! CoreDiffState).log.contains("finalize"), "a destroy handler ran: \((model.state as! CoreDiffState).log)")
         #expect(await pair.harness.destroyHandlerOutputsDropped() == 0)
         guard case .success(.done)? = await resultWithinHangBound(Task { try await pair.harness.call(.shutdown) }) else {
