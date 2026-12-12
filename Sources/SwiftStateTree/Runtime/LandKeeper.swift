@@ -6486,8 +6486,11 @@ extension KeeperModel {
             }
         }
         if removingFromQueue { removePendingItems(items.prefix(consumed)) }
-        // A failure posted while the batch ran is taken before the reads below (F5-0).
-        takeFailureMail(&side)
+        // No take here (F5-0): each read below already sees a failure posted during the batch.
+        // A failure item's paired note was posted before its submit, so the mailbox holds it;
+        // a settled flow's engine took before its final check; and a refused join drain with an
+        // empty mailbox goes to `applyReentryFailure`, which takes first. A post that lands later
+        // in the step is taken by `finishApply`'s `applyPendingTransportFailure`.
         // A failure noted on the mailbox came first, even when another closer's submit queued its
         // item ahead of the noted one's (#704): the noted failure stays the cause. Applied before
         // the join report, so a re-entry refused in that report can't outrank it. (A batch holds

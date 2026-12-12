@@ -33,6 +33,33 @@ struct FailureMailStuckResolver: Resolver {
     }
 }
 
+@Payload
+struct FailureMailAck: ResponsePayload {
+    let ok: Bool
+}
+
+@Payload
+struct FailureMailBlockingAction: ActionPayload {
+    typealias Response = FailureMailAck
+    let value: Int
+}
+
+/// Holds the action's synchronous handler inside the keeper's step: it says it entered, then
+/// blocks its thread until the test releases it. A post from the test's thread then lands while
+/// the step runs.
+final class FailureMailStepHold: @unchecked Sendable {
+    static let shared = FailureMailStepHold()
+    let entered = EventLog()
+    private let release = DispatchSemaphore(value: 0)
+    /// Bounded: a release that never comes lets the thread go after the hang bound, so the row
+    /// can't hold a cooperative thread forever; it then fails on its expectations.
+    func block() {
+        entered.append("entered")
+        if release.wait(timeout: .now() + .seconds(60)) == .timedOut { entered.append("timed out") }
+    }
+    func open() { release.signal() }
+}
+
 private let mailFailure = LandFailure(kind: .syncPlan, detail: "f5-0", position: LandFailurePosition(stage: .syncPhase))
 
 @Suite("A land failure as the core's mail (#1335 F5-0)", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .serialized)
@@ -74,5 +101,47 @@ struct LandFailureMailTests {
         }
         let outcome = await join.value
         #expect(outcome != "joined", "a join on a land that failed during its initialization: \(outcome)")
+    }
+
+    /// A failure posted while a step runs (the adapter closes its gate on its own thread) is
+    /// taken by the step's own read at the end of its apply (`finishApply`): the land fails in
+    /// that step, with the failure ending the step's inputs, not in the mail step after it.
+    @Test("A failure posted from another thread while an action's step runs fails the land in that step: its position ends the step's inputs")
+    func failurePostedMidStepFailsThatStep() async throws {
+        let hold = FailureMailStepHold.shared
+        defer { hold.open() }
+        let definition = Land("failure-mail-mid-step", using: FailureMailState.self) {
+            Rules {
+                HandleAction(FailureMailBlockingAction.self) { state, action, _ in
+                    hold.block()
+                    state.value = action.value
+                    return FailureMailAck(ok: true)
+                }
+            }
+        }
+        let keeper = LandKeeper(definition: definition, initialState: FailureMailState()) // keeper-entry: allow the step must be held inside its synchronous handler, which the harness has no seam for
+        try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) // keeper-entry: allow the sender of the held action
+        let entries = hold.entered.events.count
+        let envelope = ActionEnvelope(
+            typeIdentifier: String(describing: FailureMailBlockingAction.self),
+            payload: AnyCodable(FailureMailBlockingAction(value: 1))
+        )
+        let action = Task {
+            try await keeper.handleActionEnvelope(envelope, playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) // keeper-entry: allow the action whose step is held
+        }
+        guard await hold.entered.waitFor({ $0.count > entries }) else {
+            Issue.record("the action's handler never ran"); return
+        }
+        // The step is blocked in the handler: this post lands while it runs. A note alone, as
+        // `closeAndNoteOutsideTurn`'s synchronous half posts before its submit: without the
+        // step's own take the note waits for a later step, and none comes here.
+        keeper.notePendingFailure(mailFailure)
+        hold.open()
+        _ = await action.result
+        #expect(!hold.entered.events.contains("timed out"), "the handler's hold ran out before the release")
+        #expect(await keeper.waitForFailureForTesting(hangBound: testHangBound), "the posted failure never failed the land")
+        let failure = keeper.failure
+        #expect(failure?.detail == mailFailure.detail, "\(String(describing: failure))")
+        #expect(failure?.position.endsInputs == true, "the failure was applied by a later step, not the held one: \(String(describing: failure?.position))")
     }
 }
