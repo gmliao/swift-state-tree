@@ -553,6 +553,34 @@ extension KeeperTurnSide {
 /// tick turn (CI's allocation budget on #1371). The take still goes through `Turn.takeMail`.
 struct KeeperFailureTake: @unchecked Sendable {
     let turn: UnsafeMutablePointer<Turn<KeeperModel>>
+    #if DEBUG
+    /// Set while a flow engine entry holds the step's frame (`KeeperFlowFrame`). The entry holds
+    /// the same `&turn` this take points at, so a take then is an exclusivity overlap that a
+    /// pointer doesn't report: debug builds trap it. A debug member only: a release build keeps
+    /// the one pointer and pays nothing.
+    let entry = KeeperTakeEntryGuard()
+    #endif
 
-    func call() { KeeperModel.takeFailureMail(turn.pointee.behavior, &turn.pointee) }
+    func call() {
+        #if DEBUG
+        assertOutsideEngineEntry()
+        #endif
+        KeeperModel.takeFailureMail(turn.pointee.behavior, &turn.pointee)
+    }
+
+    #if DEBUG
+    /// `fatalError`, not `precondition`: the message prints in an optimized debug-assert build too.
+    func assertOutsideEngineEntry() {
+        if entry.inEntry {
+            fatalError("#1371: a failure take ran inside a flow engine entry; the entry holds the step's turn (the engine takes through its own hook)")
+        }
+    }
+    #endif
 }
+
+#if DEBUG
+/// A flag the engine entry's frame sets and clears (`KeeperFlowFrame`), shared by the take's copies.
+final class KeeperTakeEntryGuard: @unchecked Sendable {
+    var inEntry = false
+}
+#endif
