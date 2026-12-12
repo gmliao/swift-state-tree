@@ -240,6 +240,10 @@ On a drain that ends the flow at the loops gate's seam, the host's end calls `in
 
 ## Probes
 
+Rev 0.4, Review's S1/S2 fold-in on #1413:
+
+Probes: none — the S1 guard's evidence is a mutant, not a plan probe: with `initializeOwedOutputs`' guard removed, KeeperCoreDifferentialTests' T11 row (`initializationLateReentry`, flow path) went red ("a record handed off after the backstop: [\"awaiting the hand-off\"]"), and with it back, the rows on both paths pass. That the engine keeps a link body's writes when it settles a step is Review's read of `Flow.swift` settle on main.
+
 Rev 0.4 (F6a-1 as built):
 
 Probes: none — rev 0.4 records what F6a-1 built and what mac-mini-3's premise check corrected (read code). Its evidence is F6a-1's rows: the six KeeperCoreDifferentialTests rows on both paths, and the initialization suites under `KEEPER_INITIALIZATION_PATH=flow`, run in the PR. The rule-6 deviation was found by `callOut`'s precondition on the first flow-path run.
