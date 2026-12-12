@@ -13,7 +13,7 @@ import SwiftStateTurns
 /// - I1: an attempt that holds a place has it in its player's reservations.
 /// - I2: no player maps to an empty reservation set.
 /// - I3: every reservation epoch, and every attempt's place, was issued by the epoch counter.
-/// - I4: every leave flow's window was keyed by a number the counter issued.
+/// - I5: every leave flow's window was keyed by a number the counter issued.
 @PlainData @SubModel
 struct KeeperMembership {
     /// Places reserved for duplicate logins that are between their cap check and their insert
@@ -171,7 +171,7 @@ struct KeeperMembership {
             }
         }
         for number in leaveFlowWindows.keys.sorted() where number > leaveFlowNumbers {
-            violations.append("I4: leave flow \(number)'s window is past the last number \(leaveFlowNumbers)")
+            violations.append("I5: leave flow \(number)'s window is past the last number \(leaveFlowNumbers)")
         }
         for (player, places) in rejoinReservations.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
             if places.isEmpty {
