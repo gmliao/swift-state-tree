@@ -690,9 +690,11 @@ struct LandRouterJoinTimeoutTests {
     func budgetExpiryWhileWaitingForTheTick() async throws {
         let h = try await TimeoutHarness.make(budget: short, tick: true)
         let keeper = h.container.keeper
-        let timer = TestGate()
-        defer { timer.open() }
-        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>().on(.joinBudgetExpired, arrival: 1) { await timer.arrive() }.hook)
+        let timer = TestGate(), left = TestGate()
+        defer { timer.open(); left.open() }
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.joinBudgetExpired, arrival: 1) { await timer.arrive() }
+            .on(.joinBudgetLeftToHandler, arrival: 1) { await left.arrive() }.hook)
         let session = SessionID("s-tick")
         let connection = await h.connect(session)
 
@@ -702,8 +704,8 @@ struct LandRouterJoinTimeoutTests {
         #expect(await keeper.testPort.settle(within: testHangBound) == .settled)
         #expect(await timer.waitForArrivals(1))
         timer.open()
-        // wall-clock: the budget check's count has no event; the check runs in the timer's Task once the hold opens
-        #expect(await pollUntil { await h.router.joinBudgetChecksForTesting == 1 })
+        // The check has acted once it left the join to its handler (the count only says it began).
+        #expect(await left.waitForArrivals(1))
         #expect(await keeper.testPort.settle(within: testHangBound) == .settled)
         #expect(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: testHangBound), "the cancel was answered before the tick")
         #expect(await connection.frames.isEmpty, "the client was answered before the tick")
@@ -724,20 +726,30 @@ struct LandRouterJoinTimeoutTests {
     func frozenLandAnswersAfterTheResume() async throws {
         let h = try await TimeoutHarness.make(budget: short, tick: true)
         let keeper = h.container.keeper
-        let timer = TestGate()
-        defer { timer.open() }
-        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>().on(.joinBudgetExpired, arrival: 1) { await timer.arrive() }.hook)
+        let timer = TestGate(), admission = TestGate(), left = TestGate()
+        defer { timer.open(); admission.open(); left.open() }
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.beforeAdmit, arrival: 1) { await admission.arrive() }
+            .on(.joinBudgetExpired, arrival: 1) { await timer.arrive() }
+            .on(.joinBudgetLeftToHandler, arrival: 1) { await left.arrive() }.hook)
         #expect(await keeper.debugFreeze(generation: 1, timeout: testHangBound))
         let session = SessionID("s-frozen")
         let connection = await h.connect(session)
 
         let join = try h.startJoin(session, player: "p1")
-        // The frozen land holds its intakes, so the join waits there: the core rests frozen.
+        // The budget's timer waits at its hold. Opening it before the router has bound the session
+        // (the land lookup) or before the adapter's attempt has started takes the budget's
+        // "admission hadn't started" branch: JOIN_DENIED at once, with no resume (#614). So the
+        // router is let through its bind and into the admission first, and the join is known to
+        // wait at the frozen keeper before the timer opens.
+        #expect(await admission.waitForArrivals(1))
+        admission.open()
+        #expect(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: testHangBound), "the join never reached the frozen keeper")
         #expect(await keeper.testPort.settle(within: testHangBound) == .frozen)
         #expect(await timer.waitForArrivals(1))
         timer.open()
-        // wall-clock: the budget check's count has no event; the check runs in the timer's Task once the hold opens
-        #expect(await pollUntil { await h.router.joinBudgetChecksForTesting == 1 })
+        // The check has acted once it left the join to its handler (the count only says it began).
+        #expect(await left.waitForArrivals(1))
         #expect(await keeper.testPort.settle(within: testHangBound) == .frozen)
         #expect(await connection.frames.isEmpty, "the client was answered while the land was frozen")
         #expect(!(await connection.closed), "the session was closed while the land was frozen")
@@ -757,9 +769,11 @@ struct LandRouterJoinTimeoutTests {
     @Test("A held OnJoin resolver: the budget voids the join, but the client is answered only after the resolver returns")
     func heldResolverAnswersAfterItReturns() async throws {
         let h = try await TimeoutHarness.make(budget: short, heldResolver: true)
-        let timer = TestGate()
-        defer { timer.open() }
-        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>().on(.joinBudgetExpired, arrival: 1) { await timer.arrive() }.hook)
+        let timer = TestGate(), left = TestGate()
+        defer { timer.open(); left.open() }
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.joinBudgetExpired, arrival: 1) { await timer.arrive() }
+            .on(.joinBudgetLeftToHandler, arrival: 1) { await left.arrive() }.hook)
         let session = JoinTimeoutResolverHold.gates.fresh { SessionID("s-resolver-\($0)") }
         let resolver = JoinTimeoutResolverHold.gates.gate(session)
         defer { resolver.open() }
@@ -769,8 +783,8 @@ struct LandRouterJoinTimeoutTests {
         #expect(await resolver.waitForArrivals(1), "the OnJoin resolver didn't run")
         #expect(await timer.waitForArrivals(1))
         timer.open()
-        // wall-clock: the budget check's count has no event; the check runs in the timer's Task once the hold opens
-        #expect(await pollUntil { await h.router.joinBudgetChecksForTesting == 1 })
+        // The check has acted once it left the join to its handler (the count only says it began).
+        #expect(await left.waitForArrivals(1))
         #expect(await connection.frames.isEmpty, "the client was answered while the resolver was held")
         #expect(!(await connection.closed), "the session was closed while the resolver was held")
 
