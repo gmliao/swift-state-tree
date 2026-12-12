@@ -833,6 +833,10 @@ extension KeeperModel {
             inputDrainStep(behavior, store, &turn, endsTickWork: false)
         case .startLand:
             _ = turn.start(.land)
+            if let failure = failureSubmittedBeforeStart {
+                failureSubmittedBeforeStart = nil
+                _ = turn.queue(.landFailure(failure), behind: .land)
+            }
         case let .setTransport(port, owner):
             step(behavior, store) { m, side, outputs in m.setTransportBody(behavior, &side, &outputs, port, owner: owner) }
         case let .syncFollowUpDue(id):
@@ -1293,6 +1297,11 @@ extension KeeperModel {
             guard let reads = turn.behavior.flowReads else { preconditionFailure("F5-0: a core-driven keeper's mail needs its flow reads") }
             reads.notedFailure.note(failure)
         case let .landFailureSubmitted(failure):
+            // Before `.startLand` the side store may be unbound: the input waits for the start.
+            guard turn.isLive(.land) else {
+                if failureSubmittedBeforeStart == nil { failureSubmittedBeforeStart = failure }
+                return
+            }
             _ = turn.queue(.landFailure(failure), behind: .land)
         }
     }
@@ -1305,6 +1314,7 @@ extension KeeperModel {
         for mail in turn.takeMail() {
             switch mail {
             case let .landFailure(failure): reads.notedFailure.note(failure)
+            // A take runs in a step of a started land: `.land` is live.
             case let .landFailureSubmitted(failure): _ = turn.queue(.landFailure(failure), behind: .land)
             }
         }

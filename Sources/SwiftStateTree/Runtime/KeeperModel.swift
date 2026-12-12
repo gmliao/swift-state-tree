@@ -208,6 +208,11 @@ struct KeeperModel: FlowHost {
     var stopPhase: StopPhase = .notStarted
     /// A `.shutdown` arrived before the initialization ended: the stop begins at its end.
     var stopAwaitsInitialization: Bool = false
+    /// A failure submitted as mail before `.startLand` (#1335 F5-0): queued as the `.landFailure`
+    /// input once the land starts, as the submit's input stepped after `.startLand` before F5-0.
+    /// The core steps a mail before the keeper binds its side store, so no input may step then.
+    /// The first cause wins.
+    var failureSubmittedBeforeStart: LandFailure?
     /// A stop's callers kept past the core's end (#953 §3.1): a barrier wait can't outlive
     /// `endAll`, so `endCore` moves the `.drained` waiters here while the stop still waits for
     /// its tick, its shutdown turn or its record (`stopKeepsCallersAfterTheEnd`), and a late

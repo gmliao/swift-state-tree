@@ -223,6 +223,7 @@ enum KeeperCensus {
             "model.drainPhase": .model,
             "model.stopPhase": .model,
             "model.stopAwaitsInitialization": .model,
+            "model.failureSubmittedBeforeStart": .model,
             "model.stopCallersAfterEnd": .model,
             "model.actionJobWaitsParked": .model,
             "model.endsCoreAfterInitialization": .model,

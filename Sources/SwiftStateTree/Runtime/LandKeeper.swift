@@ -5386,9 +5386,12 @@ extension KeeperModel {
             "gateClosed": .stringConvertible(behavior.reentrySentinel.reentryGateClosed),
         ])
         if side.failure == nil {
-            // The first cause: a failure posted before the refusal, taken now, else the
-            // sentinel's (F5-0, plan §3.1 (b)).
-            takeFailureMail(&side)
+            // The first cause: a failure the step already took, else the sentinel's (F5-0, plan
+            // §3.1 (b)). No take here: a mail posted before the step is taken at its start; one
+            // posted by a step's own code before a port call is taken by the join flow's drain
+            // re-reads (the join report's case) or by `finishApply` (the sync phase's); only a post
+            // from another thread racing the refusal could still be in the mailbox, and that race
+            // has no first cause to keep (cloud1's RF mutant on #1371 survived every forcible case).
             failLand(behavior, &side, &outputs, side.sharedNotedFailure.failure ?? reported, endsInputs: endsInputs, appliedInputs: appliedInputs)
         }
         return side.failure ?? reported

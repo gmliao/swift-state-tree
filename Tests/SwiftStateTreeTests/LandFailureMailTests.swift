@@ -45,10 +45,10 @@ struct FailureMailBlockingAction: ActionPayload {
 }
 
 /// Holds the action's synchronous handler inside the keeper's step: it says it entered, then
-/// blocks its thread until the test releases it. A post from the test's thread then lands while
+/// blocks its thread until the test releases it. One per row: a release left over from an
+/// earlier row would let the next row's handler through. A post from the test's thread then lands while
 /// the step runs.
 final class FailureMailStepHold: @unchecked Sendable {
-    static let shared = FailureMailStepHold()
     let entered = EventLog()
     private let release = DispatchSemaphore(value: 0)
     /// Bounded: a release that never comes lets the thread go after the hang bound, so the row
@@ -105,12 +105,73 @@ struct LandFailureMailTests {
         #expect(outcome != "joined", "a join on a land that failed during its initialization: \(outcome)")
     }
 
+    /// A failure posted mid-step, then a re-entry refused at a port call of the same step: the
+    /// join's OnJoin is held inside the batch, the failure is posted, and the batch's join report
+    /// re-enters. The join flow's drain re-reads take the mail before the report, so the posted
+    /// failure is the land's first cause, not the sentinel's `keeperReentry` (plan §3.1 (b)).
+    @Test("A failure posted while a join's batch runs, then its join report refused: the posted failure is the land's cause")
+    func failurePostedBeforeAnInStepRefusalIsTheCause() async throws {
+        let hold = FailureMailStepHold()
+        defer { hold.open() }
+        let definition = Land("failure-mail-then-reentry", using: CoreDiffState.self) {
+            Rules {
+                OnJoin { state, ctx in
+                    hold.block()
+                    state.log.append("join:\(ctx.playerID.rawValue)")
+                }
+            }
+        }
+        let keeper = LandKeeper(definition: definition, initialState: CoreDiffState()) // keeper-entry: allow the join's batch must be held inside its synchronous OnJoin, which the harness has no seam for
+        let trace = CoreDiffTrace()
+        let port = CoreDiffTraceTransport(trace)
+        await keeper.setTransport(port)
+        port.armReportReentry(keeper)
+        let entries = hold.entered.events.count
+        let join = Task {
+            try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) // keeper-entry: allow the join whose batch is held
+        }
+        guard await hold.entered.waitFor({ $0.count > entries }) else {
+            Issue.record("the join's OnJoin never ran"); return
+        }
+        keeper.notePendingFailure(mailFailure)
+        hold.open()
+        _ = await join.result
+        #expect(await keeper.waitForFailureForTesting(hangBound: testHangBound), "the land never failed")
+        #expect(trace.all.contains("re-enter submitSyncStream from the report"), "the join report didn't re-enter: \(trace.all)")
+        #expect(keeper.failure?.detail == mailFailure.detail, "the sentinel's cause won over the posted failure: \(String(describing: keeper.failure))")
+    }
+
+    /// A failure submitted before any forwarded entry: the core steps the mail before the keeper
+    /// binds its side store (the bind is lazy: the init's eager start task or the first forwarded
+    /// entry, whichever runs first), so the failure's
+    /// input must wait for `.startLand`, as the submit's input did before F5-0. Stepped at once,
+    /// it borrowed the unbound side and trapped the process (mini-1's serial runs on #1371).
+    @Test("A failure submitted before the keeper's first forwarded entry waits for the land's start, then fails the land")
+    func failureSubmittedBeforeTheFirstEntryWaitsForTheStart() async throws {
+        let definition = Land("failure-mail-before-start", using: FailureMailState.self) { Rules {} }
+        // No eager start either: the init's own `startOwned` task would race the mail's wake,
+        // which is the window this pins (it bound first in most runs).
+        let keeper = LandKeeperTesting.$defersInitialization.withValue(true) {
+            LandKeeper(definition: definition, initialState: FailureMailState(), autoStartLoops: false) // keeper-entry: allow the case needs a keeper with no forwarded entry and no eager start, which every harness entry is
+        }
+        let mailbox = try #require(keeper.liveTurns?.mailbox)
+        await keeper.submitLandFailure(mailFailure)
+        // The mail's own step runs first: nothing has bound the side store yet.
+        let stepped = await raceDeadline(testHangBound) { while !mailbox.isEmpty { await Task.yield() } } // wall-clock: the mailbox has no drain event to wait on; a condition poll, bounded
+        guard case .finished = stepped else { Issue.record("the mail never stepped"); return }
+        #expect(keeper.failure == nil, "the failure applied before the land started")
+        // The first forwarded entry binds and starts the land; the waiting failure then applies.
+        _ = await keeper.currentState() // keeper-entry: allow the first forwarded entry is the case's point
+        #expect(await keeper.waitForFailureForTesting(hangBound: testHangBound), "the failure submitted before the start never applied")
+        #expect(keeper.failure?.detail == mailFailure.detail, "\(String(describing: keeper.failure))")
+    }
+
     /// A failure posted while a step runs (the adapter closes its gate on its own thread) is
     /// taken by the step's own read at the end of its apply (`finishApply`): the land fails in
     /// that step, with the failure ending the step's inputs, not in the mail step after it.
     @Test("A failure posted from another thread while an action's step runs fails the land in that step: its position ends the step's inputs")
     func failurePostedMidStepFailsThatStep() async throws {
-        let hold = FailureMailStepHold.shared
+        let hold = FailureMailStepHold()
         defer { hold.open() }
         let definition = Land("failure-mail-mid-step", using: FailureMailState.self) {
             Rules {
