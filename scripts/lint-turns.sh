@@ -135,7 +135,7 @@ Sources/SwiftStateTreeTransport/TransportAdapter.swift 6 the adapter submits syn
 Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift 16 the adapter flow access (D64, B2-1) calls the adapter inside a worker act, which runs on the adapter (B3-1b adds the detach and the clear of the leave chain, the register chain adds its check and its bind, and the join end chain (#546 B3-2a) adds its decide, admit, bind, closed undo, player clear, leave-failure log and finish, and the join start chain (#546 B3-2b) its one act, and the flip timeout chain (#546 B3-2c) its one act, the interim fenced acts on the adapter state until the state moves into the model), and the nested-entry probe (tests, debug) calls it from a step
 Tests/SwiftStateTurnsTests/Support/FlowProbeActor.swift 1 the probe flow access (D64) reads the actor model inside a worker act, which runs on the actor
 Sources/SwiftStateTree/Runtime/KeeperOwner.swift 1 the synchronous keeper entries forward to its core on the executor they share (4d-5)
-Sources/SwiftStateTree/Runtime/LiveLandTurns+FlowAccess.swift 1 the keeper flow access (D64, F6a-1) starts the initialization's loops inside the loops link's worker act, which runs on the core
+Sources/SwiftStateTree/Runtime/LiveLandTurns+FlowAccess.swift 1 the keeper flow access (D64, F6a-1) starts the loops of the initialization inside the worker act of its loops gate, which runs on the core
 '
 
 # Files under Sources/ that start unstructured tasks (`Task {`, `Task.detached {`), with their
