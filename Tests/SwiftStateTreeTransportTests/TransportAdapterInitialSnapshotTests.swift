@@ -183,9 +183,6 @@ struct TransportAdapterInitialSnapshotTests {
         let data = try JSONEncoder().encode(joinMsg)
         await router.onMessage(data, from: sessionID)
         
-        // Wait for async processing
-        try await Task.sleep(for: .milliseconds(100))
-        
         // Assert: Session should be bound
         let boundLandID = await router.getBoundLandID(for: sessionID)
         #expect(boundLandID != nil, "Session should be bound to a land")

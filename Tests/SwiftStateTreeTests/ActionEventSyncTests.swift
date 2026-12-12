@@ -405,12 +405,8 @@ func testActionWithTickTriggersSync() async throws {
     // Join player
     try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
     
-    // Wait for OnInitialize and sync loop to start (sync interval is auto-configured to 20ms)
-    try await Task.sleep(for: .milliseconds(100))
-    
-    // Clear sync call counts
-    mockTransport.reset()
-    
+    // No reset: the wait below is for a sync that saw the new count, which only a sync after
+    // the change can log, so an earlier loop sync cannot satisfy it.
     // Act: Execute action
     let action = IncrementAction(amount: 5)
     _ = try await keeper.sendAction(action, playerID: playerID, clientID: clientID, sessionID: sessionID)
@@ -476,12 +472,8 @@ func testEventWithTickTriggersSync() async throws {
     // Join player
     try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
     
-    // Wait for OnInitialize and sync loop to start (sync interval is auto-configured to 20ms)
-    try await Task.sleep(for: .milliseconds(100))
-    
-    // Clear sync call counts
-    mockTransport.reset()
-    
+    // No reset: the wait below is for a sync that saw the new count, which only a sync after
+    // the change can log, so an earlier loop sync cannot satisfy it.
     // Act: Send event
     let event = AnyClientEvent(IncrementEvent(amount: 3))
     try await keeper.handleClientEvent(event, playerID: playerID, clientID: clientID, sessionID: sessionID)
