@@ -43,6 +43,8 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         /// the last check (#1382).
         var subModelsFound: [String]?
         var subModelViolations: [String] = []
+        /// The routes of the steps that reported, in order (Review on #1394).
+        var subModelRoutes: [String] = []
     }
 
     /// The lock's box: a call's task holds it, not the harness, so a parked call doesn't keep
@@ -108,6 +110,7 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         await port.onSubModelReport { [shared] report in
             shared.withLock { state in
                 state.subModelsFound = report.found
+                state.subModelRoutes.append(report.route)
                 state.subModelViolations += report.violations.map { "\(report.route): \($0)" }
             }
         }
@@ -175,6 +178,11 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
     /// The sub-models the last core step found (#1382): a test asserts the set, so a sub-model
     /// nested in another struct, held as an optional, or missing its conformance shows.
     package var subModelsFound: [String]? { shared.withLock { $0.subModelsFound } }
+
+    /// The routes of every core step that reported its sub-models, in order: a test checks that
+    /// a step kind reached the hook (an input's name, `query`, `abandoned`, `lateResult`,
+    /// `waitEnded`).
+    package var subModelRoutes: [String] { shared.withLock { $0.subModelRoutes } }
 
     /// Fails on the broken sub-model invariants reported since the last check, and clears them.
     package func checkSubModels(_ what: String) throws {

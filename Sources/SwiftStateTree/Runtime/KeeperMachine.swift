@@ -773,6 +773,7 @@ extension KeeperModel {
     }
 
     mutating func handle(_ input: KeeperInput, _ turn: inout Turn<KeeperModel>) {
+        defer { reportSubModels(turn.behavior, route: input.routeName) }
         let behavior = turn.behavior
         guard let store = behavior.sideStore else { preconditionFailure("K2-1: a core-driven keeper needs its side store") }
         // The step's own baseline, for `endOfStep`'s backstop (Review r1 on #997, MF1): step-local,
@@ -1221,8 +1222,6 @@ extension KeeperModel {
     /// caller's timeout, which the barrier steps outside `handle` (`handleWaitEnded`).
     mutating func stepEpilogue(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, since stepBaseline: Int, route: String) {
         endOfStep(behavior, store, &turn, since: stepBaseline)
-        // Tests: the sub-models' invariants at the step's end (#1382), read only with a hook.
-        if let report = store.testHooks.subModelReport { report(subModelReport(route: route)) }
         store.withSide { side in side.onInputSteppedForTesting?(route) }
         updateDebugMirror(store.debugMirror, syncsInTurn: store.withSide { $0.syncsInTurn(behavior) })
     }
@@ -1256,6 +1255,7 @@ extension KeeperModel {
     /// `.cancelled` when an attach or detach left a writer-drain retry on the old port. Its
     /// worker is cancelled (#988); its slot or binding and its work end here.
     mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<KeeperModel>) {
+        defer { reportSubModels(turn.behavior, route: "abandoned") }
         // A flow's request first (#954): the engine owns its abandonment.
         if flowAbandoned(request, why, &turn) { return }
         // A flow host's own request whose worker returned no input comes here as `.noResult`
@@ -1415,6 +1415,7 @@ extension KeeperModel {
 
     /// A follow-up's wake after its request was abandoned: already ended there.
     mutating func handleLateResult(_ input: KeeperInput, _ turn: inout Turn<KeeperModel>) {
+        defer { reportSubModels(turn.behavior, route: "lateResult") }
         // A flow's request closed before its worker returned (#954): it only retires.
         flowRouteLate(input)
     }
@@ -1776,6 +1777,7 @@ extension KeeperModel {
     }
 
     mutating func answer(_ query: KeeperQuery, _ turn: inout Turn<KeeperModel>) -> KeeperAnswer {
+        defer { reportSubModels(turn.behavior, route: "query") }
         let behavior = turn.behavior
         guard let store = behavior.sideStore else { preconditionFailure("K2-1: a core-driven keeper needs its side store") }
         let stepBaseline = behavior.reentrySentinel.reentryViolations
@@ -1790,7 +1792,6 @@ extension KeeperModel {
         // drop's failed waits and the rest of a step's end run here, as `handle`'s. A tick land's
         // job intake is this query's (`.admitAction`): its start runs here too.
         endOfStep(behavior, store, &turn, since: stepBaseline)
-        if let report = store.testHooks.subModelReport { report(subModelReport(route: "query")) }
         return answer
     }
 
@@ -2975,6 +2976,7 @@ extension KeeperModel {
     /// token end, as the keeper's `defer` ends them on every exit. A withdrawn caller has the
     /// core's `CancellationError` already; an ended core answers `landShuttingDown`.
     mutating func handleWaitEnded(_ ended: ReleasedWait<KeeperModel>, _ why: WaitEnd, _ turn: inout Turn<KeeperModel>) {
+        defer { reportSubModels(turn.behavior, route: "waitEnded") }
         // The flows' waits first (FlowHost's rule): the engine ends its own, the rest are ours.
         if flowWaitEnded(ended, why, &turn) { return }
         let behavior = turn.behavior

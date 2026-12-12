@@ -29,6 +29,13 @@ public struct SubModelMacro: ExtensionMacro {
         }
         var refused = false
         for member in structDecl.memberBlock.members {
+            // Members inside `#if` aren't walked: refuse the block rather than let a writable
+            // property in it pass (Review on #1394).
+            if member.decl.is(IfConfigDeclSyntax.self) {
+                context.diagnose(Diagnostic(node: member.decl, message: SubModelDiagnostic.conditionalMembers))
+                refused = true
+                continue
+            }
             guard let variable = member.decl.as(VariableDeclSyntax.self) else { continue }
             if variable.modifiers.contains(where: { $0.name.tokenKind == .keyword(.static) || $0.name.tokenKind == .keyword(.class) }) { continue }
             if variable.bindingSpecifier.tokenKind == .keyword(.let) { continue }
@@ -83,6 +90,7 @@ enum SubModelDiagnostic: DiagnosticMessage {
     case notStruct
     case missingPlainData
     case writable(String)
+    case conditionalMembers
 
     var message: String {
         switch self {
@@ -90,6 +98,8 @@ enum SubModelDiagnostic: DiagnosticMessage {
             return "@SubModel applies to a struct: a keeper sub-model is a value the model stores"
         case .missingPlainData:
             return "@SubModel needs @PlainData beside it (`@PlainData @SubModel struct …`): a sub-model is plain data, and @PlainData keeps that check"
+        case .conditionalMembers:
+            return "@SubModel: no `#if` among a sub-model's members; @SubModel can't check what it holds, so move the condition into a method's body"
         case .writable(let names):
             return "@SubModel: stored property '\(names)' can be written from outside the sub-model; make it `let`, `private var` or `private(set) var`, and change it through the sub-model's methods"
         }
@@ -100,6 +110,7 @@ enum SubModelDiagnostic: DiagnosticMessage {
         case .notStruct: return MessageID(domain: "SubModel", id: "notStruct")
         case .missingPlainData: return MessageID(domain: "SubModel", id: "missingPlainData")
         case .writable: return MessageID(domain: "SubModel", id: "writable")
+        case .conditionalMembers: return MessageID(domain: "SubModel", id: "conditionalMembers")
         }
     }
 

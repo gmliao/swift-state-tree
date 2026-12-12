@@ -87,6 +87,22 @@ struct SubModelMacroTests {
         #expect(expand("@PlainData @SubModel enum Membership { case a }").messages.first?.contains("applies to a struct") == true)
     }
 
+    @Test("a member block under #if is refused, even with a private(set) property in it")
+    func conditionalMembersRefused() {
+        let (text, messages) = expand("""
+            @PlainData @SubModel
+            struct Membership {
+                private(set) var a: Int = 0
+                #if DEBUG
+                var b: Int = 0
+                #endif
+            }
+            """)
+        #expect(messages.count == 1, "\(messages)")
+        #expect(messages.first?.contains("no `#if`") == true, "\(messages)")
+        #expect(!text.contains("KeeperSubModel"), "\(text)")
+    }
+
     @Test("a writable stored property is refused by name: var, internal var, fileprivate(set), observers")
     func writableRefused() {
         let (text, messages) = expand("""

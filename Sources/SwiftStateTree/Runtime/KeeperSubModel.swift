@@ -32,6 +32,15 @@ package struct KeeperSubModelReport: Sendable {
 }
 
 extension KeeperModel {
+    /// Tests: the sub-models' invariants at a step's end (#1382). Every machine entry opens with
+    /// `defer { reportSubModels(…) }` (`scripts/lint-submodels.py`, rule `entry`), so every step
+    /// kind reports, whatever way it exits. Unset, it is one optional load: `route` is a
+    /// non-escaping autoclosure, built only when the hook is set.
+    func reportSubModels(_ behavior: KeeperBehavior, route: @autoclosure () -> String) {
+        guard let report = behavior.sideStore?.testHooks.subModelReport else { return }
+        report(subModelReport(route: route()))
+    }
+
     /// Reads every sub-model among the model's direct stored properties. Reflection: only called
     /// when a test hook is installed.
     func subModelReport(route: String) -> KeeperSubModelReport {

@@ -10,6 +10,12 @@
   replace   no assignment replaces a whole sub-model (`membership = …`, `m.membership = …`)
             anywhere under Sources/ or Tests/: a replacement skips every method's invariant.
             A field's name is read from `KeeperModel`'s declarations whose type is a sub-model.
+            Not seen: a replacement through `inout` (`reset(&m.membership)`) or `swap`, and one
+            through a key path; a review catches those.
+  entry     every machine entry of `KeeperModel` (`handle`, `handleAbandoned`,
+            `handleLateResult`, `handleMail`, `handleWaitEnded`, `answer`) under Sources/ opens
+            with `defer { reportSubModels(`: the invariant hook runs at the end of every step
+            kind, whatever way the step exits (Review on #1394).
 
 Sub-models are read from Sources/ only; the replacement rule reads Sources/ and Tests/.
 
@@ -65,6 +71,19 @@ def lint(root: pathlib.Path, out) -> int:
             if type_name in submodels:
                 fields.add(name)
     failures = 0
+    entry = re.compile(r"\bmutating func (handle|handleAbandoned|handleLateResult|handleMail|handleWaitEnded|answer)\(")
+    for path, text in texts.items():
+        if path.relative_to(root).parts[0] != "Sources" or "Turn<KeeperModel>" not in text:
+            continue
+        lines = text.splitlines()
+        for number, line in enumerate(lines, 1):
+            match = entry.search(code_of(line))
+            if not match or "KeeperModel>" not in line or ALLOW in line:
+                continue
+            following = next((l.strip() for l in lines[number:] if l.strip() and not l.strip().startswith("//")), "")
+            if not following.startswith("defer { reportSubModels("):
+                print(f"{path.relative_to(root)}:{number}: entry: '{match.group(1)}' doesn't open with `defer {{ reportSubModels(`", file=out)
+                failures += 1
     for type_name, path in sorted(submodels.items()):
         for number, line in enumerate(texts[path].splitlines(), 1):
             if ALLOW in line:
@@ -125,6 +144,12 @@ def self_test() -> int:
                    "Sources/S.swift": "@PlainData\n@SubModel\nstruct KeeperMembership { let a: Logger }\n"}, 1),
         ("a sub-model in a test's string literal isn't one", {"Sources/M.swift": model, "Sources/S.swift": sub,
                    "Tests/T.swift": 'let source = """\n@PlainData @SubModel\nstruct X { fileprivate var a = 0 }\n"""\n'}, 0),
+        ("an entry that opens with the hook", {"Sources/M.swift": model, "Sources/S.swift": sub,
+                   "Sources/E.swift": "extension KeeperModel {\n    mutating func handleAbandoned(_ r: RequestID, _ turn: inout Turn<KeeperModel>) {\n        // why\n        defer { reportSubModels(turn.behavior, route: \"abandoned\") }\n    }\n}\n"}, 0),
+        ("an entry without the hook", {"Sources/M.swift": model, "Sources/S.swift": sub,
+                   "Sources/E.swift": "extension KeeperModel {\n    mutating func handleMail(_ m: KeeperMail, _ turn: inout MailTurn<KeeperModel>) {\n        work()\n    }\n}\n"}, 1),
+        ("another machine's entry isn't the keeper's", {"Sources/M.swift": model, "Sources/S.swift": sub,
+                   "Sources/E.swift": "// Turn<KeeperModel>\nextension Demo {\n    mutating func handle(_ i: Int, _ turn: inout Turn<Demo>) {\n        work()\n    }\n}\n"}, 0),
         # Limit: a block comment spanning lines is read as code.
         ("limit: a multi-line block comment is code", {"Sources/M.swift": model, "Sources/S.swift": sub,
                    "Sources/U.swift": "/*\nm.membership = x\n*/\n"}, 1),
