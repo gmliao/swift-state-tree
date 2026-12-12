@@ -770,6 +770,10 @@ extension KeeperModel {
         // (#1278: a `.join` case that returned early skipped `endOfStep`, so a land failed in that
         // step never started its teardown). A `defer`, so no early return can skip it.
         defer { stepEpilogue(behavior, store, &turn, since: stepBaseline, failureNotedBefore: failureNotedBefore, route: input.routeName) }
+        // The entry's own prologue (#1425): a route reads the land's failure before its first
+        // step (the empty-room firing's `startFailureTeardownIfNeeded`), so a failure already
+        // noted fails the land before the route decides anything.
+        stepPrologue(behavior, store, &turn)
         switch input {
         case let .tickDue(fold, foldStart, epoch):
             // A tick from a loop the drain or a restart replaced: no step, no work (M5).
@@ -804,7 +808,7 @@ extension KeeperModel {
                 _ = turn.queue(.landFailure(failure), behind: .land)
             }
         case let .setTransport(port, owner):
-            step(behavior, store) { m, side, outputs in m.setTransportBody(behavior, &side, &outputs, port, owner: owner) }
+            step(behavior, store, &turn) { m, side, outputs in m.setTransportBody(behavior, &side, &outputs, port, owner: owner) }
         case let .syncFollowUpDue(id):
             withUnsafeMutablePointer(to: &turn) { t in
                 stepTaking(behavior, store, t) { m, side, outputs in m.syncFollowUpDueBody(behavior, &side, &outputs, id: id) }
@@ -849,13 +853,13 @@ extension KeeperModel {
             }
         case let .landFailure(failure):
             let drainWasScheduled = inputDrainScheduled
-            step(behavior, store) { m, side, outputs in m.landFailureBody(behavior, &side, &outputs, failure) }
+            step(behavior, store, &turn) { m, side, outputs in m.landFailureBody(behavior, &side, &outputs, failure) }
             if !drainWasScheduled, inputDrainScheduled { turn.queue(.inputDrainDue, behind: .land) }
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case let .serverInput(input):
             precondition(behavior.isTickless, "a tick land's server input is the .admitServerInput query")
             let drainWasScheduled = inputDrainScheduled
-            let outcome = step(behavior, store) { m, side, outputs in m.serverInputBody(behavior, &side, &outputs, input) }
+            let outcome = step(behavior, store, &turn) { m, side, outputs in m.serverInputBody(behavior, &side, &outputs, input) }
             // The kick's drain, as `.actionResolved` queues it: on a core the kick only sets the flag.
             if !drainWasScheduled, inputDrainScheduled { turn.queue(.inputDrainDue, behind: .land) }
             if let caller = turn.input { turn.reply(to: caller, .success(.serverInput(outcome))) }
@@ -878,7 +882,7 @@ extension KeeperModel {
             guard let caller else { preconditionFailure("#954: a join flow begins only from a call") }
             joinFlowBegin(behavior, store, &turn, call, caller: caller)
         case let .flowStep(step):
-            withFlowFrame(behavior, store) { m, frame in
+            withFlowFrame(behavior, store, &turn) { m, frame, turn in
                 guard let entry = m.flowRoute(input, &frame, &turn) else {
                     preconditionFailure("#1238: a .flowStep input is the engine's")
                 }
@@ -892,7 +896,7 @@ extension KeeperModel {
             drainFlowEndIfDone(behavior, store, &turn)
         case let .leave(who):
             let caller = turn.input
-            let request = step(behavior, store) { m, side, outputs in
+            let request = step(behavior, store, &turn) { m, side, outputs in
                 if let sessionID = who.sessionID { m.membership.noteSessionLeft(of: who.playerID, sessionID: sessionID) }
                 // A leave of one entry, by its generation (`leaveEntry`): the entry's own IDs
                 // are used, and an entry of another generation is left alone.
@@ -910,10 +914,10 @@ extension KeeperModel {
             case let .failure(error):
                 // #1326: the leave applies with the failure, and answers as an applied leave does
                 // (plan §3.1 item 7, the proposal; the maintainer's choice is open).
-                let request = step(behavior, store) { m, side, outputs in m.leaveResolversFailed(behavior, &side, &outputs, capture, error: error) }
+                let request = step(behavior, store, &turn) { m, side, outputs in m.leaveResolversFailed(behavior, &side, &outputs, capture, error: error) }
                 leaveDrive(behavior, store, &turn, request, continuation)
             case let .success(resolverOutputs):
-                let request = step(behavior, store) { m, side, outputs in
+                let request = step(behavior, store, &turn) { m, side, outputs in
                     // The resolvers' outputs, and the tick they finished at.
                     m.leaveAppend(behavior, &side, &outputs, capture, resolverOutputs: resolverOutputs, resolvedAtTick: m.lastCommittedTickId)
                 }
@@ -921,7 +925,7 @@ extension KeeperModel {
             }
         case let .syncDue(now, tickDeadline, foldPending, epoch):
             if let epoch, epoch != loopEpoch { break }
-            if let fold = syncDueStep(behavior, store, now: now, tickDeadline: tickDeadline, foldPending: foldPending) {
+            if let fold = syncDueStep(behavior, store, now: now, tickDeadline: tickDeadline, foldPending: foldPending, &turn) {
                 // `.land` is started by the owner at initialization (K2-1: the test harness's
                 // init; K2-2: the core's init), never by a step. An emit before that is a bug:
                 // loud in debug, and the core drops and counts it (`droppedOutputs`).
@@ -932,7 +936,7 @@ extension KeeperModel {
             // The worker's segment (A2), after the keeper's `.actionComplete` hold (the harness
             // holds the run instead).
             let drainWasScheduled = inputDrainScheduled
-            step(behavior, store) { m, side, outputs in
+            step(behavior, store, &turn) { m, side, outputs in
                 m.completeActionBody(behavior, &side, &outputs, sequence: sequence, resolved: resolved)
             }
             // A delivered tickless job kicks the drain (K2-2 plan §3.2): on the core that kick is
@@ -940,7 +944,7 @@ extension KeeperModel {
             // on a core).
             if !drainWasScheduled, inputDrainScheduled { turn.queue(.inputDrainDue, behind: .land) }
         case let .actionJobReleased(sequence):
-            step(behavior, store) { m, side, outputs in m.releaseCompletedActionJobBody(behavior, &side, &outputs, sequence) }
+            step(behavior, store, &turn) { m, side, outputs in m.releaseCompletedActionJobBody(behavior, &side, &outputs, sequence) }
         case let .freeze(generation, timeout):
             let parked = freezeStep(&turn, generation: generation, timeout: timeout, assertsOnUnstartedLandKey: store.assertsOnUnstartedLandKey, landEnd: store.debugDrainLandEnd)
             // A registered freeze wait, counted for `.awaitWaitCount(.freezeRegistrations)` here,
@@ -949,7 +953,7 @@ extension KeeperModel {
         case let .resume(generation):
             if let kick = resumeStep(behavior, &turn, generation: generation, landEnd: store.debugDrainLandEnd) {
                 // The resume's kick wait (see `resumeStep`), on the side through the step frame.
-                step(behavior, store) { _, side, _ in side.coreInputReplies.waits[kick] = .serverInputKick }
+                step(behavior, store, &turn) { _, side, _ in side.coreInputReplies.waits[kick] = .serverInputKick }
             }
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         // The initialization's flow (K2-2 commit 1a). Each step switches over every phase: the
@@ -964,7 +968,7 @@ extension KeeperModel {
             // The keeper's `performInitialization`, its first segment.
             switch initializationPhase {
             case .notStarted:
-                let request = step(behavior, store) { m, side, outputs in m.initializeBegin(behavior, &side, &outputs) }
+                let request = step(behavior, store, &turn) { m, side, outputs in m.initializeBegin(behavior, &side, &outputs) }
                 initializeDrive(behavior, store, &turn, request)
             case .replaying, .resolving, .recording, .finishing, .startingLoops, .done, .failed, .abandonedByDrain:
                 preconditionFailure("the initialization runs once: .initialize in phase \(initializationPhase)")
@@ -972,7 +976,7 @@ extension KeeperModel {
         case let .initializeResolved(resolving, result, initializationTaskCancelled):
             switch initializationPhase {
             case let .resolving(sequence) where sequence == resolving.sequence:
-                let request = step(behavior, store) { m, side, outputs in
+                let request = step(behavior, store, &turn) { m, side, outputs in
                     m.initializeResolved(behavior, &side, &outputs, resolving, result, initializationTaskCancelled: initializationTaskCancelled)
                 }
                 initializeDrive(behavior, store, &turn, request)
@@ -982,7 +986,7 @@ extension KeeperModel {
         case .initializeRecorded:
             switch initializationPhase {
             case .recording:
-                let request = step(behavior, store) { m, side, outputs in m.initializeRecorded(behavior, &side, &outputs) }
+                let request = step(behavior, store, &turn) { m, side, outputs in m.initializeRecorded(behavior, &side, &outputs) }
                 initializeDrive(behavior, store, &turn, request)
             case .notStarted, .replaying, .resolving, .finishing, .startingLoops, .done, .failed, .abandonedByDrain:
                 preconditionFailure("the initialize record was taken in phase \(initializationPhase)")
@@ -990,7 +994,7 @@ extension KeeperModel {
         case let .initializeDone(tickLoopConfigured, syncLoopConfigured):
             switch initializationPhase {
             case .startingLoops:
-                step(behavior, store) { m, side, outputs in
+                step(behavior, store, &turn) { m, side, outputs in
                     m.initializeDone(behavior, &side, &outputs, tickLoopConfigured: tickLoopConfigured, syncLoopConfigured: syncLoopConfigured)
                 }
                 answerInitializationWaits(behavior, store, &turn)
@@ -1020,10 +1024,10 @@ extension KeeperModel {
         case let .awaitTest(wait):
             awaitTest(wait, behavior, &turn)
         case let .failLandForTesting(failure):
-            step(behavior, store) { m, side, outputs in m.failLand(behavior, &side, &outputs, failure) }
+            step(behavior, store, &turn) { m, side, outputs in m.failLand(behavior, &side, &outputs, failure) }
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case let .markDrainingForTesting(cause):
-            step(behavior, store) { m, side, _ in
+            step(behavior, store, &turn) { m, side, _ in
                 side.sharedDrainFlag.set(cause: cause)
                 m.players.removeAll()
                 m.noteEntriesCleared(behavior)
@@ -1032,17 +1036,17 @@ extension KeeperModel {
             }
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case .takeSequenceWhileLentForTesting:
-            step(behavior, store) { m, side, _ in m.takeSequenceWhileLentForTesting(behavior, side) }
+            step(behavior, store, &turn) { m, side, _ in m.takeSequenceWhileLentForTesting(behavior, side) }
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case let .flowForTesting(command):
             switch command {
             case let .begin(definition, value):
-                withFlowFrame(behavior, store) { m, frame in m.flowBegin(definition, caller: nil, value: value, &frame, &turn) }
+                withFlowFrame(behavior, store, &turn) { m, frame, turn in m.flowBegin(definition, caller: nil, value: value, &frame, &turn) }
                 if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
             case let .beginCalled(definition, value):
                 // The flow answers the caller when it ends.
                 let caller = turn.input
-                withFlowFrame(behavior, store) { m, frame in m.flowBegin(definition, caller: caller, value: value, &frame, &turn) }
+                withFlowFrame(behavior, store, &turn) { m, frame, turn in m.flowBegin(definition, caller: caller, value: value, &frame, &turn) }
             case .releaseAll:
                 flowRelease(where: { _ in true }, &turn)
                 if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
@@ -1087,7 +1091,7 @@ extension KeeperModel {
             // The keeper's `submitSyncStream` body: the drafts' factories run in the step, and one
             // that re-entered ends the land in this body, in place, as the keeper's does (no late
             // backstop: Review on #948).
-            step(behavior, store) { m, side, outputs in
+            step(behavior, store, &turn) { m, side, outputs in
                 let before = behavior.reentrySentinel.reentryViolations
                 m.recordSyncStream(behavior, side, drafts, outsideTurn: outsideTurn)
                 if behavior.reentrySentinel.reentryViolations != before { _ = m.applyReentryFailure(behavior, &side, &outputs) }
@@ -1101,7 +1105,7 @@ extension KeeperModel {
             // left to fill it (an early `endCore` with the job held), so it throws.
             let caller = turn.input
             let ended = !turn.isLive(.land)
-            let outcome = step(behavior, store) { m, side, _ -> Result<InputOutcome, any Error>? in
+            let outcome = step(behavior, store, &turn) { m, side, _ -> Result<InputOutcome, any Error>? in
                 if ended, let slot = m.actionSlots[sequence], slot.result == nil, !m.inFlightRecordSequences.contains(sequence) {
                     return .failure(ActionResultUnavailable(sequence: sequence))
                 }
@@ -1181,7 +1185,8 @@ extension KeeperModel {
     mutating func failureMailBackstop(_ behavior: KeeperBehavior, _ store: KeeperSideStore) {
         guard behavior.config.mode == .live else { return }
         guard let reads = behavior.flowReads, reads.notedFailure.failure != nil, reads.drainFlag.failure == nil else { return }
-        step(behavior, store) { m, side, outputs in _ = m.applyPendingTransportFailure(behavior, &side, &outputs) }
+        // The take-less core: this step is the failure's own, and its body is the apply.
+        stepCore(behavior, store) { m, side, outputs in _ = m.applyPendingTransportFailure(behavior, &side, &outputs) }
     }
 
     /// The facade's in-step debug reads answer from this copy (Review r4 on #1004). The frame
@@ -1265,6 +1270,7 @@ extension KeeperModel {
 
     mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<KeeperModel>) {
         defer { reportSubModels(turn.behavior, route: "abandoned") }
+        entryPrologue(&turn)
         // A flow's request first (#954): the engine owns its abandonment.
         if flowAbandoned(request, why, &turn) { return }
         // A flow host's own request whose worker returned no input comes here as `.noResult`
@@ -1274,7 +1280,7 @@ extension KeeperModel {
         if why == .noResult { return }
         let behavior = turn.behavior
         guard let store = behavior.sideStore else { preconditionFailure("K2-1: a core-driven keeper needs its side store") }
-        step(behavior, store) { m, side, _ in
+        step(behavior, store, &turn) { m, side, _ in
             guard let id = side.coreInputReplies.syncFollowUps.first(where: { $0.value.request == request })?.key else { return }
             m.endSyncFollowUp(&side, id: id)
         }
@@ -1373,6 +1379,9 @@ extension KeeperModel {
     /// A follow-up's wake after its request was abandoned: already ended there.
     mutating func handleLateResult(_ input: KeeperInput, _ turn: inout Turn<KeeperModel>) {
         defer { reportSubModels(turn.behavior, route: "lateResult") }
+        // No entry prologue (#1425): a late result only retires its closed request in the
+        // engine's table; it runs no step and acts on no land, so a noted failure waits for the
+        // next entry that does.
         // A flow's request closed before its worker returned (#954): it only retires.
         flowRouteLate(input)
     }
@@ -1401,7 +1410,7 @@ extension KeeperModel {
         // A firing ignored for a join in flight starts over, with the full delay, once the
         // last attempt has ended without a player (#954 5c). A committed join inserted its player: nothing is armed.
         if ended > 0, store.withSide({ $0.destroyFiringIgnored }) {
-            step(behavior, store) { m, side, outputs in m.rearmDestroyAfterIgnoredFiring(behavior, &side, &outputs) }
+            step(behavior, store, &turn) { m, side, outputs in m.rearmDestroyAfterIgnoredFiring(behavior, &side, &outputs) }
         }
         answerDroppedCoreInputWaits(behavior, store, &turn)
         let closesIntake = makeStagedSyncFollowUps(behavior, store, &turn)
@@ -1733,6 +1742,12 @@ extension KeeperModel {
         defer { reportSubModels(turn.behavior, route: "query") }
         let behavior = turn.behavior
         guard let store = behavior.sideStore else { preconditionFailure("K2-1: a core-driven keeper needs its side store") }
+        // A query reads the land too (a live land's admission, its state): a failure already
+        // noted fails the land before the answer is read (#1425). A failure this prologue
+        // applied is the query's own, answered as the query's body would have answered it.
+        let failedBefore = store.withSide { $0.failure != nil }
+        stepPrologue(behavior, store, &turn)
+        let appliedHere = failedBefore ? nil : store.withSide { $0.failure }
         let stepBaseline = behavior.reentrySentinel.reentryViolations
         // The facade's in-step debug reads answer from this copy (Review r4 on #1004).
         defer {
@@ -1740,7 +1755,7 @@ extension KeeperModel {
             store.debugMirror.lastCommittedTickId = lastCommittedTickId
             store.debugMirror.syncsInTurn = store.withSide { $0.syncsInTurn(behavior) }
         }
-        let answer = answerQuery(behavior, store, query)
+        let answer = answerQuery(behavior, store, query, &turn, appliedHere: appliedHere)
         // A query step can fail the land (a refused `callOut` → `failLand`): its teardown, the
         // drop's failed waits and the rest of a step's end run here, as `handle`'s. A tick land's
         // job intake is this query's (`.admitAction`): its start runs here too.
@@ -1748,13 +1763,13 @@ extension KeeperModel {
         return answer
     }
 
-    private mutating func answerQuery(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ query: KeeperQuery) -> KeeperAnswer {
+    private mutating func answerQuery(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ query: KeeperQuery, _ turn: inout Turn<KeeperModel>, appliedHere: LandFailure?) -> KeeperAnswer {
         switch query {
         case let .admitAction(envelope, caller, enforcingLimits, cancelled):
             // The keeper's `submit` on a tick land: the intake's segment, answered at once (the
             // append's ACK, or a job's `.pending`; jobs run on the core from K2-2).
             precondition(!behavior.isTickless, "K2-1: a tickless land's action is the .action input")
-            let result = step(behavior, store) { m, side, outputs in
+            let result = step(behavior, store, &turn) { m, side, outputs in
                 Result {
                     try m.actionIntakeBody(behavior, &side, &outputs, envelope, playerID: caller.playerID, clientID: caller.clientID,
                                            sessionID: caller.sessionID ?? behavior.config.systemSessionID, ticket: caller.ticket, enforcingLimits: enforcingLimits, isTickless: false,
@@ -1771,12 +1786,12 @@ extension KeeperModel {
             precondition(!behavior.isTickless, "a tickless land's server input is the .serverInput input")
             // The driver's segment S1 (`submitServerInputErased`): the check, the sequence and
             // the append in one body.
-            return .serverInput(step(behavior, store) { m, side, outputs in m.serverInputIntake(behavior, &side, &outputs, input) })
+            return .serverInput(step(behavior, store, &turn) { m, side, outputs in m.serverInputIntake(behavior, &side, &outputs, input) })
         case let .admitClientEvent(event, caller):
             // A tick land's event (the keeper's `handleClientEvent` with a tick handler): the
             // intake's segment C1, queued for the next tick. A tickless land's is `.clientEvent`.
             precondition(!behavior.isTickless, "a tickless land's event is the .clientEvent input")
-            let result = step(behavior, store) { m, side, _ in
+            let result = step(behavior, store, &turn) { m, side, _ in
                 Result {
                     let awaited = try m.clientEventIntake(behavior, &side, event, playerID: caller.playerID, clientID: caller.clientID,
                                                           sessionID: caller.sessionID ?? behavior.config.systemSessionID, ticket: caller.ticket)
@@ -1791,7 +1806,7 @@ extension KeeperModel {
             // from it is refused by the facade (`refusesDuringStep`), and the refusal ends the land
             // here, before any binding. A state refusal runs no frame.
             guard acceptsSyncTurnState(behavior, store) else { return .syncTurnTicket(nil) }
-            return .syncTurnTicket(step(behavior, store) { m, side, outputs in
+            return .syncTurnTicket(step(behavior, store, &turn) { m, side, outputs in
                 guard m.syncWitness(behavior, &side, &outputs, port, owner) else { return nil }
                 guard m.bindSyncRequester(behavior, side, port) else { return nil }
                 return m.syncBinding.current
@@ -1803,9 +1818,11 @@ extension KeeperModel {
             // MF1). The body's own reads (`syncsInTurn`) read the stored binding (K2-2 commit
             // 3a), which the attach's witness set.
             let stateAccepts = acceptsSyncTurnState(behavior, store)
-            return .syncTurn(step(behavior, store) { m, side, outputs in
+            return .syncTurn(step(behavior, store, &turn) { m, side, outputs in
                 m.requestedSyncTurnsForTesting[reason, default: 0] += 1
-                guard stateAccepts else { return .skipped }
+                // The failure the entry's prologue applied is this call's: its caller gets it, as
+                // the sync-only turn's own read answered before the prologue (#1425).
+                guard stateAccepts else { return appliedHere.map { .landFailed($0) } ?? .skipped }
                 guard m.syncWitness(behavior, &side, &outputs, port, owner) else {
                     // A re-entry from the witness ended the land in this call (`callOut`): its
                     // caller gets the failure, as a re-entry from the phase answers, not a skip
@@ -1832,7 +1849,7 @@ extension KeeperModel {
             // from it ends the land in this step (#948 round 2). `owner` stands in for the
             // keeper reference, which a core's side leaves empty: its staged closures must not
             // reach the source keeper.
-            return .settle(step(behavior, store) { m, side, outputs in
+            return .settle(step(behavior, store, &turn) { m, side, outputs in
                 m.settleBody(behavior, &side, &outputs, port: port, fence: fence, owner: owner)
             })
         }
@@ -1851,7 +1868,7 @@ extension KeeperModel {
         case let .runResolvers(resolving):
             turn.run(.initializeResolvers(resolving))
         case let .submitRecord(record):
-            let (_, submission) = stepSubmitting(behavior, store) { m, _, outputs in
+            let (_, submission) = stepSubmitting(behavior, store, &turn) { m, _, outputs in
                 m.stageRecorderSubmission(behavior, record, endsTurn: behavior.isTickless, outputs: &outputs)
             }
             turn.run(.initializeRecord(submission: submission))
@@ -1862,7 +1879,7 @@ extension KeeperModel {
             // (Review on #966). No queue, so no refusal to drop.
             switch initializationPhase {
             case .finishing:
-                let next = step(behavior, store) { m, side, outputs in m.initializeFinish(behavior, &side, &outputs) }
+                let next = step(behavior, store, &turn) { m, side, outputs in m.initializeFinish(behavior, &side, &outputs) }
                 initializeDrive(behavior, store, &turn, next)
             case .notStarted, .replaying, .resolving, .recording, .startingLoops, .done, .failed, .abandonedByDrain:
                 preconditionFailure("the initialization's finish in phase \(initializationPhase)")
@@ -1927,7 +1944,7 @@ extension KeeperModel {
     /// cancelled, then the teardown begins now, or at the tick in flight's record. The flow never
     /// waits on a key: a teardown has no caller to park.
     mutating func drainFlowStart(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
-        let waitsForTick = step(behavior, store) { m, side, _ in
+        let waitsForTick = step(behavior, store, &turn) { m, side, _ in
             side.cancelDestroy()
             guard m.ticksInFlight > 0 else { return false }
             // Tests: fired in this segment, as the reevaluation drain's `drainBegin` fires it.
@@ -1951,8 +1968,10 @@ extension KeeperModel {
         guard let index = behavior.drainFlowIndex else { preconditionFailure("F5a: a drain flow begun on a keeper that didn't declare it") }
         drainPhase = .flow
         let failure = teardownStartsOnFailure ? store.withSide { $0.failure } : nil
-        step(behavior, store) { m, _, _ in m.flowDropPendingInputTurns(&turn) }
-        withFlowFrame(behavior, store) { m, frame in
+        withUnsafeMutablePointer(to: &turn) { t in
+            stepTaking(behavior, store, t) { m, _, _ in m.flowDropPendingInputTurns(&t.pointee) }
+        }
+        withFlowFrame(behavior, store, &turn) { m, frame, turn in
             m.flowBeginTeardown(index, value: KeeperDrainFlowStart(failure: failure), &frame, &turn)
         }
         drainFlowEndIfDone(behavior, store, &turn)
@@ -1964,7 +1983,7 @@ extension KeeperModel {
     mutating func drainFlowEndIfDone(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
         guard drainPhase == .flow, !flows.records.values.contains(where: { $0.isTeardown }) else { return }
         if !destructionFinished {
-            step(behavior, store) { m, side, outputs in m.drainFinished(behavior, &side, &outputs) }
+            step(behavior, store, &turn) { m, side, outputs in m.drainFinished(behavior, &side, &outputs) }
         }
         drainEnded(behavior, store, &turn)
     }
@@ -2356,9 +2375,10 @@ extension KeeperModel {
     mutating func step<R>(
         _ behavior: KeeperBehavior,
         _ store: KeeperSideStore,
+        _ turn: inout Turn<KeeperModel>,
         _ body: (inout KeeperModel, inout KeeperTurnSide, inout TurnOutputs) -> R
     ) -> R {
-        stepSubmitting(behavior, store, body).result
+        stepSubmitting(behavior, store, &turn, body).result
     }
 
     /// `step` with the turn's failure take lent to the body (#1335 F5-0, plan §3.1): a reader in
@@ -2372,9 +2392,10 @@ extension KeeperModel {
         _ turn: UnsafeMutablePointer<Turn<KeeperModel>>,
         _ body: (inout KeeperModel, inout KeeperTurnSide, inout TurnOutputs) -> R
     ) -> R {
-        step(behavior, store) { m, side, outputs in
+        stepPrologue(behavior, store, &turn.pointee)
+        return stepCore(behavior, store) { m, side, outputs in
             side.withFailureTake(KeeperFailureTake(turn: turn)) { side in body(&m, &side, &outputs) }
-        }
+        }.result
     }
 
     /// One flow engine entry in a step's frame (#954 plan §7.5): the step's side is moved into
@@ -2414,34 +2435,79 @@ extension KeeperModel {
     mutating func withFlowFrame(
         _ behavior: KeeperBehavior,
         _ store: KeeperSideStore,
-        _ entry: (inout KeeperModel, inout KeeperFlowFrame) -> FlowEntryResult
+        _ turn: inout Turn<KeeperModel>,
+        _ entry: (inout KeeperModel, inout KeeperFlowFrame, inout Turn<KeeperModel>) -> FlowEntryResult
     ) {
-        step(behavior, store) { m, side, outputs in
-            var frame = KeeperFlowFrame(held: consume side)
-            m.flowFrameLent = true
-            let result = entry(&m, &frame)
-            m.flowFrameLent = false
-            side = frame.returnSide()
-            if !m.flows.stepSettled { outputs.append(frame.outputs) }
-            // The step whose final check settles applies the failure, as `applyInputs` does
-            // (Review's ruling on #1278 case 4, fail-stop): the land fails where the failure is
-            // detected, not at the step a later submit wakes, which may never come. After the
-            // staging is dropped, so failLand's resumes go into this step's outputs.
-            if m.flows.stepSettled, side.failure == nil {
-                guard let cause = side.sharedNotedFailure.failure else {
-                    preconditionFailure("#954: a flow step settled with no failure in the mailbox or the drain flag")
+        // The entry reaches the turn through this pointer only: the step's own access is the
+        // pointer's, so the entry's `&turn` doesn't overlap it.
+        stepPrologue(behavior, store, &turn)
+        withUnsafeMutablePointer(to: &turn) { t in
+            stepCore(behavior, store) { m, side, outputs in
+                var frame = KeeperFlowFrame(held: consume side)
+                m.flowFrameLent = true
+                let result = entry(&m, &frame, &t.pointee)
+                m.flowFrameLent = false
+                side = frame.returnSide()
+                if !m.flows.stepSettled { outputs.append(frame.outputs) }
+                // The step whose final check settles applies the failure, as `applyInputs` does
+                // (Review's ruling on #1278 case 4, fail-stop): the land fails where the failure is
+                // detected, not at the step a later submit wakes, which may never come. After the
+                // staging is dropped, so failLand's resumes go into this step's outputs.
+                if m.flows.stepSettled, side.failure == nil {
+                    guard let cause = side.sharedNotedFailure.failure else {
+                        preconditionFailure("#954: a flow step settled with no failure in the mailbox or the drain flag")
+                    }
+                    m.failLand(behavior, &side, &outputs, cause, endsInputs: true, appliedInputs: false)
                 }
-                m.failLand(behavior, &side, &outputs, cause, endsInputs: true, appliedInputs: false)
+                // A handoff comes only from a commit, and the join's commit runs in its input turn
+                // (`applyInputs`, whose drain answers it): no entry outside a batch hands one off.
+                precondition(result.handoffs.isEmpty, "#954: a keeper flow handed off a reply outside applyInputs' flow item")
             }
-            // A handoff comes only from a commit, and the join's commit runs in its input turn
-            // (`applyInputs`, whose drain answers it): no entry outside a batch hands one off.
-            precondition(result.handoffs.isEmpty, "#954: a keeper flow handed off a reply outside applyInputs' flow item")
         }
     }
 
     /// `step`, also returning the frame's last recorder submission (from any of its flushes), as
     /// the keeper's `withTurnSubmitting` does for the submission its caller awaits.
     mutating func stepSubmitting<R>(
+        _ behavior: KeeperBehavior,
+        _ store: KeeperSideStore,
+        _ turn: inout Turn<KeeperModel>,
+        _ body: (inout KeeperModel, inout KeeperTurnSide, inout TurnOutputs) -> R
+    ) -> (result: R, submission: RecorderSubmission?) {
+        stepPrologue(behavior, store, &turn)
+        // The whole body has the take (#1425 MF3): a failure posted while the body runs is
+        // taken by the body's own reader before anything of the step goes out.
+        return withUnsafeMutablePointer(to: &turn) { t in
+            stepCore(behavior, store) { m, side, outputs in
+                side.withFailureTake(KeeperFailureTake(turn: t)) { side in body(&m, &side, &outputs) }
+            }
+        }
+    }
+
+    /// Every keeper step's prologue (#1425): the system message first, as Erlang's `sys`
+    /// messages and Akka's `systemQueue` are handled before the next user message. A failure
+    /// already posted is taken, and a noted failure the land hasn't failed on yet fails it in
+    /// its own step, before this step's body acts on the land. It runs here, not in the core's
+    /// mail step: a mail step (`handleMail`'s `MailTurn`) has no step of the land to fail it in.
+    /// Not before `.startLand` (#999): the side store may be unbound, and the failure waits for
+    /// the start (`failureSubmittedBeforeStart`).
+    /// The prologue at a machine entry that reaches its side store only on some routes
+    /// (`handleAbandoned`, `handleWaitEnded`): skipped while the store is unbound.
+    mutating func entryPrologue(_ turn: inout Turn<KeeperModel>) {
+        guard let store = turn.behavior.sideStore else { return }
+        stepPrologue(turn.behavior, store, &turn)
+    }
+
+    mutating func stepPrologue(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
+        guard behavior.config.mode == .live, turn.isLive(.land) else { return }
+        KeeperModel.takeFailureMail(behavior, &turn)
+        failureMailBackstop(behavior, store)
+    }
+
+    /// A step's frame with no failure take (#1425): only the step helpers in this file call it
+    /// (`stepSubmitting`, `stepTaking`, `withFlowFrame`), and the backstop's own failing step
+    /// (`failureMailBackstop`), so no keeper entry runs a body the mailbox's failure can't reach.
+    fileprivate mutating func stepCore<R>(
         _ behavior: KeeperBehavior,
         _ store: KeeperSideStore,
         _ body: (inout KeeperModel, inout KeeperTurnSide, inout TurnOutputs) -> R
@@ -2521,7 +2587,7 @@ extension KeeperModel {
                                sendFlowReply: { caller, reply in t.pointee.reply(to: caller, reply) })
             }
         }
-        let (_, submission) = stepSubmitting(behavior, store) { m, _, outputs in
+        let (_, submission) = stepSubmitting(behavior, store, &turn) { m, _, outputs in
             m.stageRecorderSubmission(behavior, output.record, endsTurn: behavior.isTickless, outputs: &outputs)
         }
         // The tick-record hold (K2-2 commit 1b, plan §13.1): as `runTick` holds `ticksInFlight`
@@ -2571,7 +2637,7 @@ extension KeeperModel {
         // Arm 1: no turn when the drain has started, the initialization failed (#104), or in
         // re-evaluation. The players are cleared and the drain runs or is joined.
         guard drainPhase == .notStarted, !draining, initializationFailure == nil, behavior.config.mode == .live else {
-            step(behavior, store) { m, side, _ in
+            step(behavior, store, &turn) { m, side, _ in
                 m.players.removeAll()
                 m.noteEntriesCleared(behavior)
                 side.playerServices.removeAll()
@@ -2596,7 +2662,7 @@ extension KeeperModel {
                 stopAfterTicks(behavior, store, &turn)
             }
         } else {
-            step(behavior, store) { m, side, _ in
+            step(behavior, store, &turn) { m, side, _ in
                 let sequence = m.sequence.take()
                 m.pendingItems.append(.shutdown(KeeperPendingShutdownItem(sequence: sequence, resolvedAtTick: m.lastCommittedTickId)))
                 side.probe?("shutdown-queued")
@@ -2633,7 +2699,7 @@ extension KeeperModel {
             stopStartsDrain(behavior, store, &turn)
             return
         }
-        let (_, submission) = stepSubmitting(behavior, store) { m, _, outputs in
+        let (_, submission) = stepSubmitting(behavior, store, &turn) { m, _, outputs in
             m.stageRecorderSubmission(behavior, record, endsTurn: false, outputs: &outputs)
         }
         if let submission {
@@ -2657,7 +2723,7 @@ extension KeeperModel {
     /// that failed it, on the core (plan §13.2): the players are cleared, the pending inputs
     /// dropped, and the drain starts.
     mutating func tearDownAfterFailedInitialization(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
-        step(behavior, store) { m, side, _ in
+        step(behavior, store, &turn) { m, side, _ in
             m.players.removeAll()
             m.noteEntriesCleared(behavior)
             side.playerServices.removeAll()
@@ -2688,7 +2754,7 @@ extension KeeperModel {
             answerStopCallers(&turn)
             return
         }
-        step(behavior, store) { m, side, _ in
+        step(behavior, store, &turn) { m, side, _ in
             side.sharedDrainFlag.set(cause: cause)
             m.releaseHeldInputsForDrain(behavior, &side)
             m.endAllLeavesInFlight(&side)
@@ -2762,7 +2828,8 @@ extension KeeperModel {
         _ store: KeeperSideStore,
         now fixedNow: ContinuousClock.Instant?,
         tickDeadline: ContinuousClock.Instant?,
-        foldPending: Bool
+        foldPending: Bool,
+        _ turn: inout Turn<KeeperModel>
     ) -> PendingFold? {
         // The only sync while frozen is the settle cycle run by the transport.
         guard !debugFrozen else { return nil }
@@ -2785,7 +2852,7 @@ extension KeeperModel {
         }
         // The sync-only turn's guard: a failed land sends nothing more.
         guard store.withSide({ side in side.failure }) == nil else { return nil }
-        step(behavior, store) { m, side, outputs in
+        step(behavior, store, &turn) { m, side, outputs in
             _ = KeeperModel.syncOnlyTurnBody(&m, behavior, &side, &outputs, transport: transport, joinSyncOnly: false)
         }
         return nil
@@ -2856,7 +2923,7 @@ extension KeeperModel {
                 }
             }
             if !outcome.record.isEmpty {
-                let (_, submission) = stepSubmitting(behavior, store) { m, _, outputs in
+                let (_, submission) = stepSubmitting(behavior, store, &turn) { m, _, outputs in
                     m.stageRecorderSubmission(behavior, outcome.record, endsTurn: behavior.isTickless, outputs: &outputs)
                 }
                 // The results ride the effect (item 15): out of `inputTurnResults`, with each held
@@ -2948,7 +3015,7 @@ extension KeeperModel {
         // The keeper reads `Task.isCancelled` here, after `debugWaitWhileFrozen`: the send's read,
         // or the flag the caller's `onCancel` set since, synchronously (#948 round 3).
         let callerCancelled = cancelled || cancellation?.isSet == true
-        let intake = step(behavior, store) { m, side, outputs in
+        let intake = step(behavior, store, &turn) { m, side, outputs in
             Result {
                 try m.actionIntakeBody(behavior, &side, &outputs, envelope, playerID: who.playerID, clientID: who.clientID,
                                        sessionID: who.sessionID ?? behavior.config.systemSessionID, ticket: who.ticket, enforcingLimits: enforcingLimits, isTickless: true,
@@ -2998,7 +3065,7 @@ extension KeeperModel {
             }
         }
         if holdAtFreezeBarrier(store, .clientEvent(event, who, caller: caller)) { return }
-        let intake = step(behavior, store) { m, side, _ in
+        let intake = step(behavior, store, &turn) { m, side, _ in
             Result {
                 try m.clientEventIntake(behavior, &side, event, playerID: who.playerID, clientID: who.clientID,
                                         sessionID: who.sessionID ?? behavior.config.systemSessionID, ticket: who.ticket)
@@ -3025,6 +3092,7 @@ extension KeeperModel {
     /// core's `CancellationError` already; an ended core answers `landShuttingDown`.
     mutating func handleWaitEnded(_ ended: ReleasedWait<KeeperModel>, _ why: WaitEnd, _ turn: inout Turn<KeeperModel>) {
         defer { reportSubModels(turn.behavior, route: "waitEnded") }
+        entryPrologue(&turn)
         // The flows' waits first (FlowHost's rule): the engine ends its own, the rest are ours.
         if flowWaitEnded(ended, why, &turn) { return }
         let behavior = turn.behavior
@@ -3180,7 +3248,7 @@ extension KeeperModel {
             case let .failure(error):
                 continueAfterLeave(behavior, store, &turn, .failure(error), continuation)
             case .success:
-                step(behavior, store) { m, side, outputs in m.scheduleDestroyIfNeeded(behavior, &side, &outputs) }
+                step(behavior, store, &turn) { m, side, outputs in m.scheduleDestroyIfNeeded(behavior, &side, &outputs) }
                 continueAfterLeave(behavior, store, &turn, .success(()), continuation)
             }
         }
@@ -3218,7 +3286,7 @@ extension KeeperModel {
         let flowCall = KeeperJoinFlowCall(attempt: membership.takeAttemptNumber(), caller: caller, call)
         reads.registerJoin(caller, KeeperJoinCallRow(attempt: flowCall.attempt, services: call.services, inserted: call.inserted, replied: call.harnessMarks?.replied, resolverInputs: nil),
                            cancelled: { call.callerCancelled })
-        withFlowFrame(behavior, store) { m, frame in m.flowBegin(index, caller: caller, value: flowCall, &frame, &turn) }
+        withFlowFrame(behavior, store, &turn) { m, frame, turn in m.flowBegin(index, caller: caller, value: flowCall, &frame, &turn) }
         // The join has its place in the keeper's order (#1097, I1; D51): intake ran or the begin
         // ended it, in this step.
         call.intake?.fire()
@@ -3237,7 +3305,7 @@ extension KeeperModel {
         }
         for takeover in takeovers {
             if let old = takeover.oldSessionID, old != takeover.joiningSessionID {
-                step(behavior, store) { m, side, outputs in
+                step(behavior, store, &turn) { m, side, outputs in
                     guard m.players[takeover.player] == nil else { return }
                     m.retireKickedSessionBody(behavior, &side, &outputs, playerID: takeover.player, sessionID: old,
                                               joiningSessionID: takeover.joiningSessionID, entryGeneration: takeover.generation)

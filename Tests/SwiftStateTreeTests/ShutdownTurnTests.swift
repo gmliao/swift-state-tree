@@ -144,6 +144,10 @@ private final class ShutdownInTurnTransport: LandKeeperTransport, @unchecked Sen
         lock.withLock { events += 1 }
     }
     func onLandDestroyed() async {}
+    private var failures = 0
+    /// How many times the land told this transport it failed.
+    var failureNotices: Int { lock.withLock { failures } }
+    func landDidFail(_ failure: LandFailure) async { lock.withLock { failures += 1 } }
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
     func runSyncPhaseInTurn<S: StateNodeProtocol>(
         state: S,
@@ -421,6 +425,30 @@ struct ShutdownTurnTests {
     /// drops the shutdown input, which never applies, and the stop joins it: it stays parked
     /// while the drain is held at its start and returns once the destruction completes. The cause
     /// stays the empty-room timeout.
+    /// The #1411 audit's item 1: a land failure posted as mail (`notePendingFailure`) and not yet
+    /// taken when the empty-room timer fires. The timer's step reads the land's failure before it
+    /// claims the drain, so the failure's teardown is the drain: the cause is `.failed` and the
+    /// transport hears the failure once.
+    @Test("Tickless: an empty-room firing after a land failure was posted as mail ends the land as failed, with one failure notice")
+    func emptyRoomFiringAfterPostedFailure() async throws {
+        let transport = ShutdownInTurnTransport()
+        let keeper = try await makeKeeper(.inTurn, destroyWhenEmpty: true, transport: transport)
+        try await join(keeper, .inTurn, [(p1, c1, s1)])
+        try await keeper.leave(playerID: p1, clientID: c1, sessionID: s1) // keeper-entry: allow the last leave arms the empty-room timer, as emptyRoomDrainBeforeTheTurn
+        let core = try #require(keeper.liveTurns)
+        let ticket = try #require(await core.destroyTicketForTesting(), "the last leave arms the timer")
+        let failure = LandFailure(kind: .syncPlan, detail: "posted before the firing", position: LandFailurePosition(stage: .syncPhase))
+        await postFailureThenFireTimer(core, keeper, failure, ticket)
+        if case .timedOut = await raceDeadline(.seconds(10), { await keeper.waitUntilDrainStartedForTesting() }) {
+            Issue.record("no drain started"); return
+        }
+        if case .timedOut = await raceDeadline(.seconds(10), { await keeper.waitUntilDrained() }) {
+            Issue.record("the drain never ended"); return
+        }
+        #expect(keeper.destructionCause == .failed, "cause \(String(describing: keeper.destructionCause))")
+        #expect(transport.failureNotices == 1, "failure notices: \(transport.failureNotices)")
+    }
+
     @Test("Tickless: an empty-room drain that starts before the shutdown turn drops its input; forceShutdown waits for that drain")
     func emptyRoomDrainBeforeTheTurn() async throws {
         let keeper = try await makeKeeper(.inTurn, destroyWhenEmpty: true)
@@ -622,6 +650,13 @@ private func failAfterTheLeaveStep(_ core: isolated LiveLandTurns, _ failure: La
 /// At the end of the stop's step (`onInputSteppedForTesting`, step "shutdown"), posts the empty
 /// room timer's firing with `ticket` as the core's next input: it steps before the input drain the
 /// stop queued behind it.
+/// Posts the failure mail and the timer's firing in one segment on the core: no step runs
+/// between them, so the firing's step is the first that can see the mail.
+private func postFailureThenFireTimer(_ core: isolated LiveLandTurns, _ keeper: LandKeeper<ShutdownTurnState>, _ failure: LandFailure, _ ticket: DestroyTicket) {
+    keeper.notePendingFailure(failure)
+    core.sendNoted(.destroyTimerFired(ticket))
+}
+
 private func fireTimerAfterTheStopStep(_ core: isolated LiveLandTurns, _ ticket: DestroyTicket) {
     let fired = LeaveStepOnce()
     core.store.withSide { side in
