@@ -585,7 +585,7 @@ struct KeeperTestHarnessTests {
         let (land, _, _) = try await rig(tick: tick)
         // A sub-model nested in another struct, held as an optional or missing its conformance
         // drops out of this set.
-        #expect(land.subModelsFound == ["membership", "tickCounters"])
+        #expect(land.subModelsFound == ["membership", "syncCounters", "tickCounters"])
         try land.checkSubModels("after the rig's join")
         try await land.leave("p1", client: "a")
         try await land.finish()
@@ -645,7 +645,7 @@ struct KeeperTestHarnessTests {
         await land.release(.onLeave)
         #expect(await rejoin.ended.wait(giveUp: rigGiveUp), "the shutdown left the rejoin parked")
         _ = try? await land.reply(of: rejoin, within: .ticks(1))
-        #expect(land.subModelsFound == ["membership", "tickCounters"])
+        #expect(land.subModelsFound == ["membership", "syncCounters", "tickCounters"])
         #expect(throws: Never.self) { try land.checkSubModels("after the shutdown") }
         try await land.finish()
     }

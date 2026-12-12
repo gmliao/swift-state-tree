@@ -1817,6 +1817,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             "model": labels(model),
             "model.membership": labels(model.membership),
             "model.tickCounters": labels(model.tickCounters),
+            "model.syncCounters": labels(model.syncCounters),
             "behavior": labels(behavior),
             "behavior.config": labels(behavior.config),
             "turnSide": labels(turnSide),
@@ -5745,7 +5746,7 @@ extension KeeperModel {
                 state.clearDirty()
             }
             inTurnSyncDue = false
-            joinSyncWaitsForCommit = false
+            syncCounters.noteCommitted()
             side.probe?("sync-committed")
             // Joins left over a commit's budget: the next sync-only turn completes them.
             if !behavior.hasPeriodicSync {
@@ -5762,8 +5763,7 @@ extension KeeperModel {
             inTurnSyncDue = false
         case .deferredBackPressure:
             inTurnSyncDue = false
-            inTurnDeferredTurns += 1
-            if joinSyncOnly { joinSyncWaitsForCommit = true }
+            syncCounters.noteDeferred(joinSyncOnly: joinSyncOnly)
             if !behavior.hasPeriodicSync {
                 retrySyncOnlyTurnAfterWriterDrain(&side, &outputs, transport: transport)
             }
@@ -5839,9 +5839,7 @@ extension KeeperModel {
         after delay: Duration,
         transport port: any LandKeeperTransport
     ) {
-        guard joinSyncTurnBinding != syncBinding.current else { return }
-        joinSyncTurnBinding = syncBinding.current
-        joinSyncTurnsScheduledForTesting += 1
+        guard syncCounters.scheduleJoinSyncTurn(binding: syncBinding.current) else { return }
         beginRequestedSyncWork()
         let followUp = SyncTurnFollowUp(port: port, binding: syncBinding.current)
         if stageCoreSyncFollowUp(&side, .joinSync(delay: delay), followUp) { return }
@@ -6635,7 +6633,7 @@ extension KeeperModel {
         if joinSync {
             // Tick and sync work in one turn that is not a fold: counted apart, so turn timing
             // can tell these turns from folded ones.
-            joinSyncTicks += 1
+            syncCounters.noteJoinOnlySyncTick()
             if transportRecordsFolds, let transport,
                case .refused = callOut(behavior, &side, &outputs, { _, _ in transport.noteInTurnJoinSyncTick() }) {
                 refused = true
@@ -6674,7 +6672,7 @@ extension KeeperModel {
             tickLateness: start - fold.deadline,
             coincidentWindow: behavior.coincidentSyncWindow
         )
-        if report.isLate { lateFoldedSyncs += 1 }
+        if report.isLate { syncCounters.noteLateFold() }
         // A refusal ends the land in the call (`callOut`), before the tick's inputs: the caller's
         // failure branch skips them and the handler, so the position says the failure ended
         // the tick's inputs (`endsInputs`), with none applied, and replay skips them too.

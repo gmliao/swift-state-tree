@@ -36,21 +36,18 @@ struct KeeperModel: FlowHost {
     /// into a new field of the model.
     var membership: KeeperMembership = KeeperMembership()
 
-    // The join sync turns (#1382: moved out of membership; only sync functions write them).
-    /// A sync-only turn for waiting joins is scheduled: the binding generation it was scheduled
-    /// under (at most one per binding, as the drain retry).
-    var joinSyncTurnBinding: SyncTurnTicket?
-    /// Tick turns that ran their sync phase only for ready joins (no sync due by the cadence).
-    var joinSyncTicks: Int = 0
-    /// A join-only sync phase was deferred by back-pressure; cleared when a sync phase commits.
-    var joinSyncWaitsForCommit: Bool = false
-    /// Tests: requests that passed `requestJoinSyncTurn`'s own guards (counted before
-    /// the sync-only turn, whose guards may still skip the phase).
-    var joinSyncRequestTurnsForTesting: Int = 0
+    /// The sync loop's fold counters and the join sync turns (#1382, group 5): a sub-model,
+    /// changed only through its methods. The names below read it.
+    var syncCounters: KeeperSync = KeeperSync()
+    var joinSyncTurnBinding: SyncTurnTicket? { syncCounters.joinSyncTurnBinding }
+    var joinSyncTicks: Int { syncCounters.joinSyncTicks }
+    var joinSyncWaitsForCommit: Bool { syncCounters.joinSyncWaitsForCommit }
+    /// Tests: requests that passed `requestJoinSyncTurn`'s own guards.
+    var joinSyncRequestTurnsForTesting: Int { syncCounters.joinSyncRequests }
     /// Sync-only turns run for waiting joins (tests).
-    var joinSyncTurnsForTesting: Int = 0
+    var joinSyncTurnsForTesting: Int { syncCounters.joinSyncTurnsRun }
     /// Join sync turns scheduled after a committed phase (tests; #700 K1b-5a).
-    var joinSyncTurnsScheduledForTesting: Int = 0
+    var joinSyncTurnsScheduledForTesting: Int { syncCounters.joinSyncTurnsScheduled }
 
     // Queues, jobs and results.
     var pendingItems: [KeeperPendingItem] = []
@@ -132,16 +129,11 @@ struct KeeperModel: FlowHost {
     /// The ordinal of a tickless land's last pass, 0 before its first (#563). Replay counts the
     /// same passes; a sync output records the value it read after (`afterPass`).
     var passOrdinal: Int64 = 0
-    /// Syncs the sync loop folded into a coincident tick turn (diagnostics).
-    var foldedSyncs: Int = 0
-    /// Of `foldedSyncs`, those whose tick deadline had already passed at the fold. Mostly a race
-    /// between the phase-locked tick and sync loops, not tick lateness (#232; diagnostics).
-    var overdueFoldedSyncs: Int = 0
-    /// Folded syncs whose tick turn started later than `coincidentSyncWindow` after the deadline
-    /// the sync folded on (#232): counted when that turn starts (diagnostics).
-    var lateFoldedSyncs: Int = 0
-    /// Turns whose sync phase was deferred by writer back-pressure (diagnostics).
-    var inTurnDeferredTurns: Int = 0
+    /// The fold counters and the deferred turns (`syncCounters`, diagnostics).
+    var foldedSyncs: Int { syncCounters.foldedSyncs }
+    var overdueFoldedSyncs: Int { syncCounters.overdueFoldedSyncs }
+    var lateFoldedSyncs: Int { syncCounters.lateFoldedSyncs }
+    var inTurnDeferredTurns: Int { syncCounters.inTurnDeferredTurns }
     /// Recorder submissions enqueued so far: a turn compares it with its start to know whether
     /// it recorded anything (a tickless sync-only turn then ends its turn record, #327).
     var recorderSubmissionCount: Int = 0

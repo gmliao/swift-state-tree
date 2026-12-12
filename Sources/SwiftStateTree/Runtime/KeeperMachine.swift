@@ -2133,7 +2133,7 @@ extension KeeperModel {
         case .writerDrain:
             if inTurnDrainRetryBinding == record.followUp.binding { inTurnDrainRetryBinding = nil }
         case .joinSync:
-            if joinSyncTurnBinding == record.followUp.binding { joinSyncTurnBinding = nil }
+            syncCounters.endJoinSyncTurn(binding: record.followUp.binding)
         }
         endRequestedSyncWorkOnCore()
     }
@@ -2209,7 +2209,7 @@ extension KeeperModel {
             guard acceptsCoreFollowUp(behavior, side, record.followUp) else { return }
             _ = Self.syncOnlyTurnBody(&self, behavior, &side, &outputs, transport: record.followUp.port, joinSyncOnly: false)
         case .joinSync:
-            if joinSyncTurnBinding == record.followUp.binding { joinSyncTurnBinding = nil }
+            syncCounters.endJoinSyncTurn(binding: record.followUp.binding)
             endRequestedSyncWorkOnCore()
             guard !side.isDraining, let attached = side.attachedTransport else { return }
             let mark = recorderSubmissionCount
@@ -2219,7 +2219,7 @@ extension KeeperModel {
                 return
             }
             guard awaiting, acceptsCoreFollowUp(behavior, side, record.followUp) else { return }
-            joinSyncTurnsForTesting += 1
+            syncCounters.noteJoinSyncTurnRan()
             _ = Self.syncOnlyTurnBody(&self, behavior, &side, &outputs, transport: record.followUp.port, joinSyncOnly: false)
         }
     }
@@ -2258,10 +2258,10 @@ extension KeeperModel {
                 return
             }
             guard allowed, !inTurnSyncDue else { return }
-            joinSyncRequestTurnsForTesting += 1
+            syncCounters.noteJoinSyncTurnRequested()
             _ = Self.syncOnlyTurnBody(&self, behavior, &side, &outputs, transport: transport, joinSyncOnly: true)
         } else {
-            joinSyncRequestTurnsForTesting += 1
+            syncCounters.noteJoinSyncTurnRequested()
             _ = Self.syncOnlyTurnBody(&self, behavior, &side, &outputs, transport: transport, joinSyncOnly: false)
         }
     }
