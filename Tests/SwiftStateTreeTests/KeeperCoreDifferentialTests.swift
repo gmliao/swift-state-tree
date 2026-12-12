@@ -4164,6 +4164,33 @@ extension KeeperCoreDifferentialTests {
         }
     }
 
+    /// M1 on #1420: a land failure posted as mail while the initialization's end link runs. The
+    /// engine's final check takes the mail and settles that step (`flowTakeBeforeFinalCheck`).
+    /// By the time the host reads its guard (after the end's acts), the land has failed on it
+    /// and drains, so `!settled`, `failure == nil` and `!isDraining` each withhold the start;
+    /// the row pins the route, and a guard with none of them starts the loops here. The flow
+    /// path only: the drive has no end link (its start is the finish's `.startLoops`).
+    @Test("M1: a failure posted during the initialization's end step settles it, and the loops don't start")
+    func failurePostedDuringTheEndStepStartsNoLoops() async throws {
+        var shape = CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false)
+        shape.appliesWithDestroyHandlers = true
+        let pair = await CoreDiffPair.make(shape, "init-end-failure", initializes: false, autoStartLoops: true, initializationPath: .flow)
+        let core = pair.harness
+        let posted = CoreDiffCounter()
+        await pair.harness.setProbe { label in
+            guard label == "initialization-end" else { return }
+            posted.increment()
+            _ = core.post(.landFailure(LandFailure(kind: .syncPlan, detail: "posted during the end", position: LandFailurePosition(stage: .syncPhase))))
+        }
+        let waiter = Task { try await pair.harness.call(.awaitInitialized) }
+        guard await pair.harness.waitForInputs(named: "awaitInitialized", count: 1) else { return }
+        await pair.harness.drive(.initialize)
+        _ = await resultWithinHangBound(waiter)
+        await pair.harness.setProbe(nil)
+        #expect(posted.value == 1, "the end link's probe ran \(posted.value) times")
+        #expect(pair.harness.diff.loopStarts.value == 0, "loop starts after a failure settled the end's step: \(pair.harness.diff.loopStarts.value); stepped \(pair.harness.diff.steppedEvents.events)")
+    }
+
     /// F6's pre-row for the record window (#1335 §5; plan `2026-12-12-f6-initialization-onto-the-flow.md`
     /// §3.1, "the initialization's waiters"): a land failure while the initialize record is held.
     /// Pins today's drive: the record isn't cut, the phase still ends `.done`, and the waiter gets

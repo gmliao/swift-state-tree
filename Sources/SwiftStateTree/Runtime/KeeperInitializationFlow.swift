@@ -142,6 +142,8 @@ extension KeeperModel {
                 frame.withSideAndOutputs { side, outputs in
                     m.initializeDone(behavior, &side, &outputs, tickLoopConfigured: behavior.ops.tickLoopInterval != nil,
                                      syncLoopConfigured: behavior.ops.syncLoopInterval != nil)
+                    // A test's hook in the end's step (a failure posted while it runs settles it).
+                    side.probe?("initialization-end")
                 }
                 behavior.flowReads?.initialization.oweLoopStart(epoch: progress.epoch)
                 return KeeperInitializationProgress(next: .done, epoch: progress.epoch)
