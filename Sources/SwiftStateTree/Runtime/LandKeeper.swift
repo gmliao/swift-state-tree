@@ -1075,9 +1075,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             coreBehavior.sideStore = store
             coreBehavior.flowReads = KeeperFlowReads(drainFlag: drainFlag, notedFailure: landNotedFailure)
             coreBehavior.declareJoinFlow()
-            // The drain flow, the default since F5b; `KEEPER_DRAIN_PATH=drive` keeps the drive
-            // until F5c.
-            if KeeperDrainPath.forNewKeepers == .flow { coreBehavior.declareDrainFlow() }
+            // The drain flow, the live keeper's only drain since F5c.
+            coreBehavior.declareDrainFlow()
             // A join's input turn takes a record number only when it will be OnJoin's (#954
             // 5b-2b, case 12): a land without OnJoin records nothing for a join.
             self.model.membership.joinInputTurnTakesSequence = coreBehavior.ops.onJoin != nil && coreBehavior.config.mode != .reevaluation
@@ -1783,7 +1782,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         twin.flowReads = KeeperFlowReads(drainFlag: side.sharedDrainFlag, notedFailure: side.sharedNotedFailure)
         // The twin's joins run the join flow too, as every core's do (#954 5c, F2).
         twin.declareJoinFlow()
-        if KeeperDrainPath.forNewKeepers == .flow { twin.declareDrainFlow() }
+        twin.declareDrainFlow()
         return (twinModel, twin, store, self)
     }
 
@@ -6766,8 +6765,7 @@ extension KeeperModel {
     mutating func drainBegin(
         _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,
-        _ outputs: inout TurnOutputs,
-        dropFlowInputs: (inout KeeperModel) -> Void
+        _ outputs: inout TurnOutputs
     ) -> KeeperDrainRequest {
         side.cancelDestroy()
         if ticksInFlight > 0 {
@@ -6776,7 +6774,7 @@ extension KeeperModel {
             side.probe?("drain-waits-for-tick")
             return .waitForTick
         }
-        return drainAfterTicks(behavior, &side, &outputs, dropFlowInputs: dropFlowInputs)
+        return drainAfterTicks(behavior, &side, &outputs)
     }
 
     /// D2: no tick runs. Intake has been closed since `isDraining` was set, so the pending
@@ -6789,13 +6787,11 @@ extension KeeperModel {
     mutating func drainAfterTicks(
         _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,
-        _ outputs: inout TurnOutputs,
-        dropFlowInputs: (inout KeeperModel) -> Void
+        _ outputs: inout TurnOutputs
     ) -> KeeperDrainRequest {
-        // The flow items first, each in the engine's own drop step (MF-4), so their callers
-        // have `landClosed` before any destroy handler, as the other inputs' callers do (#954
-        // 5b-2a, Review r1 MF1). The queue is then empty for `assertDrainIsClosed`.
-        dropFlowInputs(&self)
+        // The reevaluation drain only (a live keeper's drain is the drain flow, F5c): it runs no
+        // flows (D37), so no flow item is pending.
+        KeeperModel.noFlowDrop(&self)
         dropPendingInputs(behavior, &side, reason: "drain")
         destroyHandlersStarted = true
         // OnInitialize must have applied (#946): a drain that beat it (a land failure during its
