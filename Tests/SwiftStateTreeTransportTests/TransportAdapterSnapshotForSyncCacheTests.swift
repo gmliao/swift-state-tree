@@ -13,14 +13,14 @@
 //    (truly unchanged) sync reported the previously-excluded broadcast fields as newly
 //    added again.
 //
-// This reproduces with the *default* adapter configuration: USE_SNAPSHOT_FOR_SYNC is
-// unset (defaults to the snapshotForSync path), so no `transportEnvConfig:` override
-// is needed here.
+// The snapshotForSync path is production's default (USE_SNAPSHOT_FOR_SYNC unset). The test
+// pins it explicitly: the harness passes its own env config, so nothing reads the environment.
 
 import Foundation
 import Testing
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
 
 @StateNodeBuilder
 private struct SnapshotCacheTestState: StateNodeProtocol {
@@ -60,21 +60,23 @@ func testSnapshotForSyncDoesNotReplayUnchangedBroadcastFieldsAfterPerPlayerOnlyD
         }
     }
     let transport = CacheTestRecordingTransport()
-    let keeper = LandKeeper<SnapshotCacheTestState>(definition: definition, initialState: SnapshotCacheTestState())
-    // Default init: no `transportEnvConfig:` override, so USE_SNAPSHOT_FOR_SYNC's default
-    // (the snapshotForSync path) is exercised, exactly as in production without env overrides.
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "snapshot-cache-test"
-    )
-    await transport.setDelegate(adapter)
+    // The harness's adapter-attached form (#1319): its join is the router's in-turn join (#1333).
+    // The path under test is pinned on: the harness's pinned config turns it off.
+    let pinned = AdapterTestHarness<SnapshotCacheTestState>.pinnedEnvConfig()
+    var envConfig = TransportEnvConfig(
+        enableDirtyTracking: true, useSnapshotForSync: true, syncStrategy: .delta, profilingConfig: nil)
+    envConfig.useSyncTables = pinned.useSyncTables
+    envConfig.typedLeafValues = pinned.typedLeafValues
+    let harness = try await AdapterTestHarness(
+        definition, initialState: SnapshotCacheTestState(), transport: transport,
+        landID: "snapshot-cache-test", transportEnvConfig: envConfig)
+    let adapter = harness.adapter
 
     let session = SessionID("s1")
     let client = ClientID("c1")
     let player = PlayerID("p1")
-    await adapter.onConnect(sessionID: session, clientID: client)
-    try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: player)
+    let joined = try #require(try await harness.join(player.rawValue, session: session.rawValue, client: client.rawValue))
+    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
     try await Task.sleep(for: .milliseconds(100))
     // Drop the initial join snapshot (which legitimately includes "tick") so the next decode
     // reflects only what the first *regular* sync below actually sent.
@@ -110,4 +112,5 @@ func testSnapshotForSyncDoesNotReplayUnchangedBroadcastFieldsAfterPerPlayerOnlyD
 
     let updates = (await transport.messages(for: session)).compactMap { try? decoder.decode(data: $0).update }
     #expect(updates.isEmpty, "unchanged sync must not resend previously-excluded broadcast fields; got \(updates)")
+    try await harness.land.finish()
 }

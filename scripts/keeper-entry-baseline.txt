@@ -13,8 +13,8 @@
 3 keeper-leave Tests/SwiftStateTreeTestingTests/JoinTakeoverStep6Tests.swift
 6 keeper-tick Tests/SwiftStateTreeTestingTests/JoinTakeoverStep6Tests.swift
 3 keeper-join Tests/SwiftStateTreeTestingTests/KeeperTestHarnessTests.swift
-8 keeper-init Tests/SwiftStateTreeTests/ActionEventSyncTests.swift
-8 keeper-join Tests/SwiftStateTreeTests/ActionEventSyncTests.swift
+2 keeper-init Tests/SwiftStateTreeTests/ActionEventSyncTests.swift
+2 keeper-join Tests/SwiftStateTreeTests/ActionEventSyncTests.swift
 2 keeper-init Tests/SwiftStateTreeTests/ActionHandlerIndexTests.swift
 4 keeper-init Tests/SwiftStateTreeTests/ActionJobTests.swift
 40 keeper-join Tests/SwiftStateTreeTests/ActionJobTests.swift
@@ -89,10 +89,6 @@
 3 keeper-tick Tests/SwiftStateTreeTests/KeeperFlowFrameTests.swift
 2 keeper-init Tests/SwiftStateTreeTests/KeeperJoinFlowTests.swift
 1 keeper-leave Tests/SwiftStateTreeTests/KeeperJoinFlowTests.swift
-1 keeper-init Tests/SwiftStateTreeTests/KeeperPlayerServicesTests.swift
-12 keeper-join Tests/SwiftStateTreeTests/KeeperPlayerServicesTests.swift
-2 keeper-leave Tests/SwiftStateTreeTests/KeeperPlayerServicesTests.swift
-6 keeper-tick Tests/SwiftStateTreeTests/KeeperPlayerServicesTests.swift
 2 keeper-init Tests/SwiftStateTreeTests/KeeperReentryTrapTests.swift
 1 keeper-join Tests/SwiftStateTreeTests/KeeperReentryTrapTests.swift
 1 keeper-tick Tests/SwiftStateTreeTests/KeeperReentryTrapTests.swift
@@ -197,8 +193,8 @@
 2 keeper-init Tests/SwiftStateTreeTests/ResolverOutputReplayTests.swift
 1 keeper-join Tests/SwiftStateTreeTests/ResolverOutputReplayTests.swift
 1 keeper-tick Tests/SwiftStateTreeTests/ResolverOutputReplayTests.swift
-7 keeper-init Tests/SwiftStateTreeTests/ResolverValueTests.swift
-6 keeper-join Tests/SwiftStateTreeTests/ResolverValueTests.swift
+6 keeper-init Tests/SwiftStateTreeTests/ResolverValueTests.swift
+5 keeper-join Tests/SwiftStateTreeTests/ResolverValueTests.swift
 3 keeper-leave Tests/SwiftStateTreeTests/ResolverValueTests.swift
 1 keeper-init Tests/SwiftStateTreeTests/SchemaFingerprintTests.swift
 1 keeper-tick Tests/SwiftStateTreeTests/SchemaFingerprintTests.swift
@@ -257,8 +253,6 @@
 5 keeper-tick Tests/SwiftStateTreeTransportTests/BenchmarkDiagnosticsTests.swift
 1 adapter-join Tests/SwiftStateTreeTransportTests/ClosedGatePendingFailureTests.swift
 3 keeper-tick Tests/SwiftStateTreeTransportTests/ClosedGatePendingFailureTests.swift
-1 keeper-init Tests/SwiftStateTreeTransportTests/CollidingKeysTests.swift
-2 keeper-tick Tests/SwiftStateTreeTransportTests/CollidingKeysTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/DifferentialHarnessHooksTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/DirtyTrackingByteIdentityTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/DrainsFixtureKeepersTraitTests.swift
@@ -340,7 +334,6 @@
 1 adapter-join Tests/SwiftStateTreeTransportTests/SyncOutputVerifierTests.swift
 2 keeper-init Tests/SwiftStateTreeTransportTests/SyncOutputVerifierTests.swift
 1 keeper-tick Tests/SwiftStateTreeTransportTests/SyncOutputVerifierTests.swift
-1 keeper-init Tests/SwiftStateTreeTransportTests/SyncStrategyEquivalenceTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/SyncStreamInitializeRecordTests.swift
 2 keeper-tick Tests/SwiftStateTreeTransportTests/SyncStreamInitializeRecordTests.swift
 2 adapter-join Tests/SwiftStateTreeTransportTests/SyncStreamLeaveReplayTests.swift
@@ -407,7 +400,6 @@
 2 keeper-join Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterRequestedSyncTurnTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterSkipConvergenceTests.swift
-1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterSnapshotForSyncCacheTests.swift
 5 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterStateManagementTests.swift
 4 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterStateTransitionTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterSyncBackPressureTests.swift
