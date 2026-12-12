@@ -1,6 +1,6 @@
 # F6: the keeper's initialization onto a flow (#1335 §5)
 
-Status: rev 0.2, plan only. Rev 0 GO assuming (A) (Review 6304774545); rev 0.1 folds in its two shoulds and a nit. Rev 0.2: the maintainer chose (A) (2026-12-12); §3.2 settles the four things the engine looked to be missing (mac-mini-3's inventory at e7ebceaf), each with a probe; §4 splits F6a; §6 is the census. Umbrella: #1335 §5. Its items:
+Status: rev 0.3, plan only. Rev 0 GO assuming (A) (Review 6304774545); rev 0.1 folds in its two shoulds and a nit. Rev 0.2: the maintainer chose (A) (2026-12-12); §3.2 settles the four things the engine looked to be missing (mac-mini-3's inventory at e7ebceaf), each with a probe; §4 splits F6a; §6 is the census. Rev 0.3 folds in Review's shape GO on rev 0.2: S1 and S2 (§3.2 (b) keeps two owed acts, not one), and three nits (a second `.initialize` traps, the allocation line in §4, and F6a-1's behavior before F6a-2). Umbrella: #1335 §5. Its items:
 - F6a, F6b, F6c;
 - checked at F6: #744 and #999;
 - #762 (the loops on core timers);
@@ -75,7 +75,7 @@ This premise was a **maintainer item**: whether F6 is worth it at all, (A) again
   - a follow-up input of its own begins the teardown with that start;
   - F5's drain flow skips the destroy handlers for that start, as `stateIsSetUp` does today (LandKeeper.swift ~:6733).
 - **Arrivals**: unchanged. They are host waits on `.initialized`. The flow's end answers them, and so does F5's teardown on a failed or drained land (`answerEndedPlainWait`).
-- **Stop during the initialization**: unchanged. It parks on `.stopAfterInitialization`, and the flow's end releases it.
+- **Stop during the initialization**: unchanged in what it does. It parks on `.stopAfterInitialization`, and the instance's end releases it into `admitStop` (§3.2 (b)).
 - **A land failure during the initialization**: the fail-stop settles the flow at its next event. The teardown is F5's failure start (`startFailureTeardownIfNeeded`), not the initialization's, so this flow begins nothing. A failed land skips the destroy handlers on an initialization that never applied (`stateIsSetUp`, LandKeeper.swift ~:6733), as today.
 - **The record**: the initialize record and tick 0's lifecycle item are unchanged. The record request carries the same submission.
 
@@ -109,21 +109,43 @@ mac-mini-3's inventory (read only, at e7ebceaf) found the live initialization al
 - The flow itself matches nothing by epoch. A loops result from an earlier instance can't reach this one, because the seam fences the result.
 - **Limit, from P-a:** the act is not refused on a land whose failure the engine hasn't recorded yet. A failure posted while the worker runs lets the act configure the loops, and the instance settles at a later step (P-a "failed": `acts=[true]`, one live instance, no exit). Loops started that way are ended by the failure's flush (`cancelLoops()`, LiveLandTurns.swift ~:742-749), as today, so the flow claims no more than today's drive does.
 
-**(b) The drain's start after the initialization: one owed field, replacing `stopAwaitsInitialization` and `endsCoreAfterInitialization`.** Today a stop during the initialization parks (`stopAwaitsInitialization`, KeeperMachine.swift ~:1207). A drain that finishes in the loops window ends the core after the initialization (`endsCoreAfterInitialization`, ~:1177, r7 #1004). Under (A):
-- A stop during the initialization sets a host field, `drainOwedAfterInitialization`, with a census row. It keeps today's meaning: the stop waits for the initialization, and OnInitialize isn't cut by a stop.
-- The host begins the drain in the step where the initialization's instance ends, by any exit, read with `flowIsLive` after that step's entry. This is the pattern of F5a's `teardownOwedAfterTick`.
-- A land failure is the other way into a drain during the initialization. P-b shows that it always ends the instance at its next seam:
-  - a drain at the resolvers ends it with nothing applied (#946);
-  - at the record it keeps the commit, and neither the record's decision nor the loops run;
-  - at the loops it ends after the act;
-  - a drain that came first refuses the begin (#955).
-  
-  Each of these ends with exit `drain` and no live instance. So an owed drain always gets its step, and no second flag is needed for the core's end.
-- Both old fields go in F6c.
+**(b) After the instance's end: two owed acts, each with its own consumer.** Rev 0.2 merged `stopAwaitsInitialization` and `endsCoreAfterInitialization` into one owed drain. Review's S1 and S2 showed that their consumers run different acts, so both stay, read at the instance's end instead of at phase `.done`.
+
+1. **The stop** (`stopAwaitsInitialization`, KeeperMachine.swift ~:1205). A stop during the initialization parks on `.stopAfterInitialization`, as today.
+   - Today `beginStopAfterInitialization` (~:2032) releases the parked callers into `admitStop`. `admitStop` runs the stop's arm 2, with its shutdown turn and the shutdown item in the record, and then the drain.
+   - Under (A) the same call runs in the step where the initialization's instance ends, by any exit. The host reads `flowIsLive` after that step's entry; this is the pattern of F5a's `teardownOwedAfterTick`.
+   - So a land stopped during the initialization still records its shutdown item. Beginning a bare drain would drop that item.
+   - The field keeps its name and gets a census row.
+   - P-b shows the instance always ends at its next seam once a drain begins, so a parked stop always gets its step:
+     - a drain at the resolvers ends it with nothing applied (#946);
+     - a drain at the record keeps the commit, and neither the record's decision nor the loops run;
+     - a drain at the loops ends it after the act;
+     - a drain that came first refuses the begin (#955).
+   - `stopBegin` (~:2528) keeps its three arms:
+     - arm 1, when a drain already started or the initialization failed, starts the drain with no record;
+     - a tick land records the shutdown entry (`stopAfterTicks`, ~:2582);
+     - a tickless land queues a `.shutdown` item, which its turn records (~:2557).
+   - Red-first row, F6a-1: a stop during the resolvers, on both paths and on a tick land and a tickless one, expects the shutdown entry in the record and the stop's callers answered after it.
+2. **The core's end** (`endsCoreAfterInitialization`, ~:1175). A teardown can finish before `didInitialize`: T2b, where a failure lands while the record is held. F5's drain flow then reaches its end, `drainEnded` finds `didInitialize` false, and the core's end is owed.
+   - P-b doesn't cover this case. On a failed land the instance doesn't exit at a seam: it settles at its next event and waits for the land's end (P-a "failed": one live instance, no exit). That next event is the record request's result, and the record's worker returns only after the recorder `taken()` it.
+   - Today the held record's `taken()` arrives as `.initializeRecorded` (~:1012). Then come finish and `.done`, and then `endCore` (~:1616).
+   - **What ends the core:** the host, in the step where the initialization's instance has no request in flight left. That is either the step that settles the instance at the record's (or the loops') result, or the step that finds the instance already gone.
+   - `endCore` then ends the settled instance with the rest (`flowEndAll`). So the record's `taken()` still comes before the terminal entry, as today.
+   - The field keeps its name, with the new consumer, and gets a census row.
+   - Probe: T2b on the flow path, in F6a-2, where the failure's teardown is F5's drain flow. It must show the record taken, then the core's end, with no step after the end. Its record dump also settles one open point: whether the initialize record sits before the failure's terminal entry in the log. It is staged at ~:1970, before the failure, so it likely does, but this is unverified.
+
+3. **Both set, in one order.** A land can hold both: a stop during the initialization, then a failure while the record is held, and then the teardown finishes.
+   - Today the initialization's end consumes them in one step, in this order: `answerInitializationWaits` → `beginStopAfterInitialization` → `endCoreAfterInitializationIfDue` (`.initializeDone`, ~:1024-1027; the drive's `.done`, ~:1997-2002, first tears down a failed initialization).
+   - In that case `admitStop` takes arm 1, since the drain is done, and its callers park on `.drained`. `endCore` then answers them. No shutdown entry is recorded.
+   - The stop must be admitted before the end. Otherwise `endCore` answers callers that never joined.
+   - Under (A), the instance's end runs the same three calls in the same order, in one step. The two fields stay separate and are read in that order. An enum carrying both would be equivalent; F6a picks whichever reads more simply.
+   - Red-first row, F6a-2: case 3 on the flow path. It expects no shutdown entry, the stop's callers answered by the core's end, and no step after the end.
+
+Review's lesson, kept for F6c: when two flags would become one, check that each flag's consumer runs the same act.
 
 **(c) One instance: the host's ticket, not an engine rule.** P-c shows that the engine runs two instances of one trigger definition side by side (`live true true`). So the keeper keeps it to one:
 - `startOwned` already sends `.initialize` once (`ownedInitialize`, LiveLandTurns.swift ~:521-525);
-- `.initialize`'s handler stores the begun instance (`initializationInstance: FlowInstanceID?`, census row), and a second `.initialize` that finds it set does nothing.
+- `.initialize`'s handler stores the begun instance (`initializationInstance: FlowInstanceID?`, census row). A second `.initialize` that finds it set traps (`preconditionFailure`), as today's off-phase `.initialize` does: no producer sends it, so a silent no-op would hide a broken sender.
 
 The off-phase preconditions (KeeperMachine.swift ~:999, 1009, 1017, 1029, 1985) become checks of that ticket. `InitializationPhase` keeps `notStarted` (the keeper's twin copy, `coreTwin`, requires it, and `defersInitialization` relies on it), and `replaying` (#612).
 
@@ -140,13 +162,21 @@ The off-phase preconditions (KeeperMachine.swift ~:999, 1009, 1017, 1029, 1985) 
 
 | PR | Track | Carries |
 |---|---|---|
-| F6a-1 | full | `declareInitializationFlow()`; `KeeperFlowAccess` (§3.2 a); the flow with all five links; the instance ticket (§3.2 c); rows on both paths, the drain rows of P-b among them |
-| F6a-2 | full | The failed initialization's exit: `teardownOwed(.initializationFailed)` begins F5's drain flow (§3); `drainOwedAfterInitialization` (§3.2 b); the record-window row (#1372) flips on the flow path. Needs F5's drain flow live (F5b) |
+| F6a-1 | full | `declareInitializationFlow()`; `KeeperFlowAccess` (§3.2 a); the flow with all five links; the instance ticket (§3.2 c); the stop owed at the instance's end (§3.2 b 1); rows on both paths, the drain rows of P-b and the stop row among them |
+| F6a-2 | full | The failed initialization's exit: `teardownOwed(.initializationFailed)` begins F5's drain flow (§3); the core's end owed at the instance's last request (§3.2 b 2), with T2b on the flow path as its probe; the record-window row (#1372) flips on the flow path. Needs F5's drain flow live (F5b) |
 | F6b | full | The flip and its caller sweep |
-| F6c | light | Deleting `initializeDrive`, the phases it owned, `stopAwaitsInitialization`, `endsCoreAfterInitialization`, `.startLoops`/`.initializeDone`, `KeeperKey.initialization` and their census rows (§6) |
+| F6c | light | Deleting `initializeDrive`, the phases it owned, `.startLoops`/`.initializeDone`, `KeeperKey.initialization` and their census rows (§6) |
 | F6d | full | #762: the tick and sync loops on core timers |
 
 F6a is split because its second half depends on F5b. The first half can land behind the selector while F5b is under review. A single F6a would wait for F5b.
+
+**F6a-1's flow path before F6a-2:**
+- A failed initialization: the host sees the instance end without its end link. It then calls today's `tearDownAfterFailedInitialization` (KeeperMachine.swift ~:2616) in that step, as the drive does at phase `.failed`.
+- A stop: it takes §3.2 (b) 1's path.
+- A teardown that finishes before `didInitialize` keeps today's `endCoreAfterInitializationIfDue`, run at the instance's end.
+- The rows that pin F6a-2's exit skip on the flow path until F6a-2, each with `.disabled("F6a-2")` naming the PR: the "begins F5's drain flow with `.initializationFailed`" row (§5), the waiters' row after a failure in the record window (§3.1, #1372's flip), and T2b's new ordering assertion. T2b's existing assertions run on both paths in F6a-1.
+
+**Allocation:** the flow adds one fenced act and one flow instance per initialization, and nothing per tick. Main has the cloud worker's `-c release` allocation run made on F6a-1's head before its GO, as for every per-step core change.
 
 ## 5. Tests
 
@@ -173,16 +203,21 @@ F6a is split because its second half depends on F5b. The first half can land beh
 | `initializationPhase`: `notStarted`, `replaying` | stay (`coreTwin`, `defersInitialization`, #612) |
 | `didInitialize`, `initializationApplied` | stay; set by the end link and the commit link (#999, F5's `stateIsSetUp`, `drainAfterTicks`) |
 | `initializationFailure` | stays; written by the flow's exit, read by the waits |
-| `stopAwaitsInitialization`, `endsCoreAfterInitialization` | go; `drainOwedAfterInitialization` replaces both (§3.2 b) |
+| `stopAwaitsInitialization` | stays; consumed at the instance's end by `beginStopAfterInitialization` → `admitStop` (§3.2 b 1) |
+| `endsCoreAfterInitialization` | stays; consumed when the instance has no request in flight left (§3.2 b 2) |
 | `loopEpoch` | stays (the loop tasks; F6d) |
 | `initializeResolversTask` (side) | goes; the request's own cancellation |
-| new `initializationInstance`, `drainOwedAfterInitialization`, `teardownOwed(.initializationFailed)` | host fields, each with a census row |
+| new `initializationInstance`, `teardownOwed(.initializationFailed)` | host fields, each with a census row |
 | `.initialize`, `.awaitInitialized`, `.initialized` and `.stopAfterInitialization` waits | stay; answered at the flow's end or by F5's teardown |
 | `.initializeResolved`, `.initializeRecorded`, `.initializeDone`, `.startLoops` | go (F6c) |
 | `initializeDrive`, `endCoreAfterInitializationIfDue`, `tearDownAfterFailedInitialization`; LandKeeper's live `initializeBegin/Resolved/Apply/Recorded/Finish/Done/EndedByDrain/Fail/TurnBody` | go (F6c); their bodies become the links |
 | `initializeAfterReplayHeader`, `performInitialization` and its teardown | stay (#612) |
 
 ## Probes
+
+Rev 0.3 fold-in:
+
+Probes: none — S1 and S2 are read code at origin/main, with mac-mini-3's read-only trace of both owed flags at e96abbd3 (KeeperMachine.swift ~:1170-1176, ~:1191-1206, ~:1932-1936, ~:2032-2038). S2's probe is T2b on the flow path, a red-first case in F6a-2. S1's probe is the stop row in F6a-1, and case 3's probe is its row in F6a-2.
 
 Rev 0.2:
 
@@ -197,7 +232,7 @@ F6-Pb drain-first  committed=[] log=[] acts=[] liveInstances=0 exits=["f1 drain"
 F6-Pc  committed=[] log=["begun Optional(f1) Optional(f2) live true true"] acts=[] liveInstances=2 exits=[]
 ```
 - (a) is verified by P-a "plain": a trigger flow's request link acts on its host and goes on to its end. Its limit is verified by P-a "failed": a failure not yet recorded doesn't refuse the act.
-- (b) is verified by P-b: every drain ends the instance at its next seam, with none left live.
+- (b) 1 is verified by P-b: every drain ends the instance at its next seam, with none left live. (b) 2 is not covered by P-b (rev 0.3, S2).
 - (c) is verified by P-c: the engine doesn't keep a definition to one instance.
 - (d) is from read code, not a probe: the one `.initialize` sender (LiveLandTurns.swift:525) and `performInitialization` (LandKeeper+ReplayLegacy.swift:85, :181), at ad3ccb18.
 - Assumption, not probed: that `KeeperFlowAccess` can call the owner's `configureLoops` inside the act. The adapter's access does the same for its own owner. F6a-1's first red row checks it.
