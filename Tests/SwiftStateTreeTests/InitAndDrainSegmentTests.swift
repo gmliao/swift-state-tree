@@ -221,10 +221,14 @@ private final class SegmentTransport: LandKeeperTransport, @unchecked Sendable {
     let gate: WatermarkGate?
     private let lock = NSLock()
     private var destroyed = 0
+    private var failures = 0
 
     init(gate: WatermarkGate? = nil) { self.gate = gate }
 
     var destroyedCount: Int { lock.withLock { destroyed } }
+    /// How many times the land told this transport it failed.
+    var failureNotices: Int { lock.withLock { failures } }
+    func landDidFail(_ failure: LandFailure) async { lock.withLock { failures += 1 } }
 
     func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
     func onLandDestroyed() async {
@@ -287,11 +291,11 @@ private let segS1 = SessionID("s1")
 /// A recording, auto-starting keeper whose initialization is held at its record. Its
 /// initialization starts at creation, so OnInitialize's resolver is held first, and the record
 /// hold is installed before it is released. `nil` holds when a hold was never reached.
-private func keeperHeldAtInitializeRecord(tick: Bool, holdingStarter: Bool = false) async -> (LandKeeper<SegmentState>, SegmentHolds?) {
+private func keeperHeldAtInitializeRecord(tick: Bool, holdingStarter: Bool = false, transport: (any LandKeeperTransport)? = nil) async -> (LandKeeper<SegmentState>, SegmentHolds?) {
     let (landID, resolverGate) = segmentLandID("init")
     // The resolver is released on every exit; a caller releases the returned holds itself.
     defer { resolverGate.release() }
-    let keeper = makeSegmentKeeper(tick: tick, landID: landID, recording: true, autoStartLoops: true)
+    let keeper = makeSegmentKeeper(tick: tick, landID: landID, recording: true, autoStartLoops: true, transport: transport)
     guard await resolverGate.waitUntilEntered("OnInitialize's resolver") else { return (keeper, nil) }
     let holds = SegmentHolds()
     holds.holdsStarter = holdingStarter
@@ -414,6 +418,39 @@ struct InitAndDrainSegmentTests {
             Issue.record("awaitInitialization never returned after the record was released"); return
         }
         #expect(await keeper.lifecycleFlagsForTesting().tickLoopConfigured == false, "the drain began during the record: no loop")
+    }
+
+    /// #1425 MF2: T2b with a real failure instead of `failLandForTesting`. The transport notes and
+    /// submits it while the initialization is held at its record (OnInitialize applied); the
+    /// submit waits as a pending item for a tick that can't start yet. A stop then parks behind
+    /// the initialization, and the record is released. The stop's shutdown batch must not drop
+    /// the failure: the land ends as failed, and the transport hears it once.
+    @Test("MF2 (#1425): a failure submitted while the initialization is held at its record, then a parked stop: the land ends as failed, with one failure notice")
+    func submittedFailureAtTheRecordOutlivesAParkedStop() async throws {
+        let transport = SegmentTransport()
+        let (keeper, holds) = await keeperHeldAtInitializeRecord(tick: true, transport: transport)
+        guard let holds else { return }
+        defer { holds.release() }
+        let held = await keeper.lifecycleFlagsForTesting()
+        #expect(held.initializationApplied && !held.didInitialize, "held at the record: \(held)")
+
+        let failure = LandFailure(kind: .syncPlan, detail: "submitted at the record", position: LandFailurePosition(stage: .syncPhase))
+        keeper.notePendingFailure(failure)
+        await keeper.submitLandFailure(failure)
+        let mailbox = try #require(keeper.liveTurns?.mailbox)
+        let stepped = await raceDeadline(testHangBound) { while !mailbox.isEmpty { await Task.yield() } } // wall-clock: the mailbox has no drain event to wait on; a condition poll, bounded
+        guard case .finished = stepped else { Issue.record("the mail never stepped"); return }
+
+        let waiters = await keeper.initializationWaitsForTesting()
+        let stopping = Task { await keeper.forceShutdown() }
+        #expect(await keeper.waitForInitializationWaitersForTesting(waiters + 1), "the stop never parked behind the initialization")
+        holds.gate.release()
+        guard case .finished = await raceDeadline(.seconds(10), { await stopping.value }) else {
+            Issue.record("the stop never returned after the record was released"); return
+        }
+        #expect(keeper.destructionCause == .failed, "cause \(String(describing: keeper.destructionCause))")
+        #expect(keeper.failure?.detail == failure.detail, "\(String(describing: keeper.failure))")
+        #expect(transport.failureNotices == 1, "failure notices: \(transport.failureNotices)")
     }
 
     @Test("T3: OnInitialize's resolver throws (.failLand) after the hold: the initialization fails and the waiting join gets landShuttingDown", arguments: [false, true])
