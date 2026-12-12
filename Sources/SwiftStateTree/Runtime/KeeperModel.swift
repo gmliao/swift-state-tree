@@ -166,6 +166,10 @@ struct KeeperModel: FlowHost {
     /// on the core switches over every phase, so a result that finds the flow elsewhere is a
     /// named case, not a missed exit.
     var initializationPhase: InitializationPhase = .notStarted
+    /// The initialization flow's instance (#1335 F6a-1, plan §3.2 (c)): set by `.initialize`'s
+    /// step, cleared once the acts owed to its end ran (`initializationFlowEndIfDue`). The engine
+    /// runs two instances of one trigger side by side, so the host keeps it to one.
+    var initializationInstance: FlowInstanceID?
     /// The initialization is over: done, failed, or ended by a drain.
     var didInitialize: Bool { initializationPhase.isOver }
     /// OnInitialize's body has applied (#946): the drain runs the destroy handlers only then (or
@@ -358,6 +362,9 @@ struct KeeperBehavior: Sendable {
     var joinLandEndAnswers: KeeperJoinLandEndAnswers?
     /// The drain flow's index in `flowDefinitions` (F5a), on a live keeper.
     var drainFlowIndex: Int?
+    /// The initialization flow's index in `flowDefinitions` (F6a-1), on a live keeper whose
+    /// initialization takes the flow (`KeeperInitializationPath`).
+    var initializationFlowIndex: Int?
 }
 
 /// What the behavior's fixed fields decide (#700 K1b-5 move, step 1): the reads a turn body made

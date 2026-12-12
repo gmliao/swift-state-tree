@@ -140,6 +140,7 @@ enum KeeperCensus {
             // #954 5b-2b: the join path switch and the join flow's index.
             "behavior.joinFlowIndex": .behavior,
             "behavior.drainFlowIndex": .behavior,
+            "behavior.initializationFlowIndex": .behavior,
             "behavior.joinLandEndAnswers": .behavior,
             // #546 row c (#1269): the entry notices' sink slot, a set-once, lock-guarded
             // reference (a listed exception below).
@@ -233,6 +234,7 @@ enum KeeperCensus {
             "model.stopCallersAfterEnd": .model,
             "model.actionJobWaitsParked": .model,
             "model.endsCoreAfterInitialization": .model,
+            "model.initializationInstance": .model,
             "model.drainRequested": .model,
             "model.loopEpoch": .model,
             "model.entryGenerations": .model,

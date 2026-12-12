@@ -582,6 +582,9 @@ final class CoreDiffHooks: LiveLandTurnsTestHooks, @unchecked Sendable {
             await armedRecordGate.take()?.enterAndWait()
         case .initializeStart:
             await initializeStartGate.take()?.enterAndWait()
+        case .initializeLoops:
+            // The flow path's loops act (F6a-1): where the drive's owner answers `.startLoops`.
+            await startLoopsGate.take()?.enterAndWait()
         case .forceShutdownReturn:
             await forceShutdownReturnGate.take()?.enterAndWait()
         case .failureTeardown, .drainStart:
@@ -639,6 +642,8 @@ extension LiveLandTurns {
                     turns.sendNoted(.initializeDone(tickLoopConfigured: true, syncLoopConfigured: true))
                 }
             },
+            // The flow path's act (F6a-1): the twin has no loops, so both stand configured.
+            startLoopsNow: { _, _ in KeeperLoopsStarted(tick: true, sync: true) },
             hooks: CoreDiffHooks(recordGate: recordGate)
         )
         let diff = hooks as! CoreDiffHooks
@@ -776,6 +781,26 @@ extension LiveLandTurns {
         let reached = await diff.steppedEvents.waitFor { $0.filter { $0 == name }.count >= count }
         if !reached { Issue.record("\(count) × \(name) never stepped: seen \(diff.inputsSeen), stepped \(diff.steppedEvents.events)", sourceLocation: sourceLocation) }
         return reached
+    }
+
+    /// Whether this core's initialization takes the flow (`KEEPER_INITIALIZATION_PATH=flow`, F6a-1).
+    nonisolated var initializesThroughTheFlow: Bool { keeperBehavior.initializationFlowIndex != nil }
+
+    /// The initialization's step that `driveInput` names on the drive. The flow path steps as
+    /// `flowStep`s (F6a-1), so there it waits, step by step, until the model `reached` accepts.
+    /// False, with an issue, at the hang bound.
+    func waitForInitializationStep(_ driveInput: String, until reached: (KeeperModel) -> Bool,
+                                   sourceLocation: SourceLocation = #_sourceLocation) async -> Bool {
+        guard initializesThroughTheFlow else { return await waitForInputs(named: driveInput, count: 1, sourceLocation: sourceLocation) }
+        while true {
+            // Counted before the read: a step that ends after the read raises the count.
+            let seen = diff.steppedEvents.events.count
+            if reached(differentialRead().model) { return true }
+            guard await diff.steppedEvents.waitFor({ $0.count > seen }) else {
+                Issue.record("the initialization's \(driveInput) step never came: stepped \(diff.steppedEvents.events)", sourceLocation: sourceLocation)
+                return false
+            }
+        }
     }
 
     /// The twin's own recorder queue (tests that hold a submission ahead of the core's record).
@@ -3224,7 +3249,8 @@ extension KeeperCoreDifferentialTests {
         case .doneStartingLoops: "initializeDone"
         case .done, .abandonedByDrain: "initializeResolved"
         }
-        guard await pair.harness.waitForInputs(named: lastStep, count: 1) else { return }
+        // The flow path: the initialization's end (F6a-1).
+        guard await pair.harness.waitForInitializationStep(lastStep, until: { $0.didInitialize }) else { return }
         let begun = await pair.harness.differentialRead().model
         // Every end begins the stop (`admitStop`); after a finished drain its arm 1 joins that
         // drain and is answered in the same step.
@@ -3313,7 +3339,7 @@ extension KeeperCoreDifferentialTests {
     func staleTickDueOnAnOpenLand() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "stale-open", initializes: false, autoStartLoops: true)
         await pair.harness.drive(.initialize)
-        guard await pair.harness.waitForInputs(named: "initializeDone", count: 1) else { return }
+        guard await pair.harness.waitForInitializationStep("initializeDone", until: { $0.didInitialize }) else { return }
         let current = await pair.harness.differentialRead().model.loopEpoch
         #expect(current > 0, "the initialization's finish bumped the epoch")
         let before = (await pair.harness.differentialRead().model.state as! CoreDiffState).log
@@ -3909,11 +3935,17 @@ extension KeeperCoreDifferentialTests {
         await pair.harness.drive(.initialize)
         guard case .success(.done)? = await resultWithinHangBound(coreWaiter) else { Issue.record("the waiter wasn't answered .done"); return }
         let seen = await pair.harness.inputsSeen
-        #expect(seen.contains("initializeResolved"), "the resolvers ran as an effect: \(seen)")
-        // The record's hand-off comes back as an input; without a record the finish is a second
-        // step in OnInitialize's handler, with no input of its own, so the phase's end is checked
-        // instead.
-        #expect(seen.contains("initializeRecorded") == records, "\(seen)")
+        // The resolvers ran as an effect, on either path: the owner noted their request.
+        #expect(pair.harness.initializeResolvingSeen.value != nil, "the resolvers ran as an effect: \(seen)")
+        // The record's hand-off, on either path; without a record there is none.
+        #expect(pair.harness.recordHandOffs.events == (records ? ["awaiting the hand-off"] : []), "\(pair.harness.recordHandOffs.events)")
+        if !pair.harness.initializesThroughTheFlow {
+            #expect(seen.contains("initializeResolved"), "the drive's result input: \(seen)")
+            // The record's hand-off comes back as an input; without a record the finish is a
+            // second step in OnInitialize's handler, with no input of its own, so the phase's end
+            // is checked instead.
+            #expect(seen.contains("initializeRecorded") == records, "\(seen)")
+        }
         #expect(await pair.harness.differentialRead().model.initializationPhase == .done)
         #expect(await pair.harness.barrierWaitersForTesting(on: .initialized) == 0)
         let coreLog = await pair.digest().log
@@ -4171,7 +4203,9 @@ extension KeeperCoreDifferentialTests {
         guard await pair.harness.waitForInputs(named: "awaitInitialized", count: 1) else { return }
         await pair.harness.drive(.initialize)
         guard case .success(.done)? = await resultWithinHangBound(waiter) else { Issue.record("the waiter wasn't answered .done"); return }
-        #expect(await pair.harness.inputsSeen.contains("initializeDone"), "the owner's answer to .startLoops")
+        // The drive's owner answers `.startLoops` with `.initializeDone`; the flow's loops act
+        // returns the flags to its gate, with no input of its own (F6a-1).
+        #expect(await pair.harness.inputsSeen.contains("initializeDone") == !pair.harness.initializesThroughTheFlow, "the owner's answer to .startLoops")
         #expect(await pair.harness.differentialRead().model.initializationPhase == .done)
         await pair.expectClean("after the loops' start")
     }
@@ -4287,7 +4321,7 @@ extension KeeperCoreDifferentialTests {
         if case let .failure(error)? = open, error as? TurnError == .closed { Issue.record("the intake closed before .initializeDone") }
         guard open != nil else { Issue.record("the ordinary input never answered"); return }
         loopsHold.release()
-        guard await pair.harness.waitForInputs(named: "initializeDone", count: 1) else { return }
+        guard await pair.harness.waitForInitializationStep("initializeDone", until: { $0.didInitialize }) else { return }
         let after = await pair.harness.differentialRead().model
         #expect(after.didInitialize && !after.endsCoreAfterInitialization, "phase \(after.initializationPhase), deferred \(after.endsCoreAfterInitialization)")
         let refused = await resultWithinHangBound(Task { try await pair.harness.call(.tickDue(fold: nil, foldStart: nil)) })
