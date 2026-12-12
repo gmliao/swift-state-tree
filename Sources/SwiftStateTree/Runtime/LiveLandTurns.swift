@@ -180,15 +180,32 @@ package enum KeeperResolverRunKind: Hashable, Sendable {
 
 /// What an attached test harness gives the keeper (#1136).
 package struct KeeperHarnessSeams: Sendable {
-    /// Awaited by a resolver run of the kind before it starts.
-    package var resolverHold: (@Sendable (KeeperResolverRunKind) async -> Void)?
+    /// Awaited by a resolver run of the kind before it starts. `filing`: the run's identity in
+    /// the core when it is a flow request's worker (`FlowSeam.filing`), which a hold parks it
+    /// under (`TurnParkKey.filing`); nil for an untracked run, which the harness names itself
+    /// (#1154 D2).
+    package var resolverHold: (@Sendable (KeeperResolverRunKind, _ filing: UInt64?) async -> Void)?
     /// Whether initialization, join, leave and action resolver runs take no deadline. A harness-built land is
     /// never settled with a wall-clock deadline armed under a run a test holds or gates.
     package var resolverDeadlinesOff = false
+    /// Called in the segment where a join takes its place in the keeper's order (the `.join`
+    /// step), or where the keeper refuses it before that: its arrival, by the joining session
+    /// (#1154 D3). Synchronous; never awaits, never sends the keeper an input.
+    package var joinTaken: (@Sendable (SessionID) -> Void)?
+    /// Called in the segment that fixes a join's reply (the step whose end prunes its row, or
+    /// the refusal before intake), by the joining session (#1154 D3, P8). Synchronous.
+    package var joinReplied: (@Sendable (SessionID) -> Void)?
 
-    package init(resolverHold: (@Sendable (KeeperResolverRunKind) async -> Void)? = nil, resolverDeadlinesOff: Bool = false) {
+    package init(
+        resolverHold: (@Sendable (KeeperResolverRunKind, _ filing: UInt64?) async -> Void)? = nil,
+        resolverDeadlinesOff: Bool = false,
+        joinTaken: (@Sendable (SessionID) -> Void)? = nil,
+        joinReplied: (@Sendable (SessionID) -> Void)? = nil
+    ) {
         self.resolverHold = resolverHold
         self.resolverDeadlinesOff = resolverDeadlinesOff
+        self.joinTaken = joinTaken
+        self.joinReplied = joinReplied
     }
 }
 
@@ -550,7 +567,7 @@ actor LiveLandTurns: TurnActor {
             if call.definition == behavior.joinFlowIndex, call.link == behavior.joinLandEndAnswers?.links["resolve"] {
                 // The join flow's merged resolvers (#954 5c, F1 seam a): a harness holds them as
                 // CanJoin's run, the group's deadline kind (F-d).
-                result = .flowStep(.result(seam, await harnessRun(.canJoin) { await self.flowRun(seam, call, behavior: behavior) }))
+                result = .flowStep(.result(seam, await harnessRun(.canJoin, filing: seam.filing) { await self.flowRun(seam, call, behavior: behavior) }))
             } else {
                 result = .flowStep(.result(seam, await flowRun(seam, call, behavior: behavior)))
             }
@@ -559,7 +576,7 @@ actor LiveLandTurns: TurnActor {
                 assertionFailure("LiveLandTurns: a leave effect that isn't a resolver run: \(request)")
                 return nil
             }
-            result = .leaveStepped(capture, continuation, await harnessRun(.onLeave) { await Self.resolve(handlers.onLeaveResolverExecutors, resolverContext, landContext, .onLeave, counter) })
+            result = .leaveStepped(capture, continuation, await harnessRun(.onLeave, filing: nil) { await Self.resolve(handlers.onLeaveResolverExecutors, resolverContext, landContext, .onLeave, counter) })
         case let .syncFollowUp(id, kind, port):
             // The follow-up's wake (K2-2 commit 3c), as the keeper's staged Task: at once, after
             // the delay, or once the writer drained; a cancelled wait returns early.
@@ -713,10 +730,12 @@ actor LiveLandTurns: TurnActor {
 
     /// A join's or a leave's resolver run, through an attached test harness's seams (#1136): its
     /// hold first, then the run, with resolver deadlines off when the harness asked. One atomic
-    /// load when no harness is attached.
-    private nonisolated func harnessRun<T: Sendable>(_ kind: KeeperResolverRunKind, _ run: @Sendable () async -> T) async -> T {
+    /// load when no harness is attached. `filing`: the flow request's filing when the run is a
+    /// flow's worker, so a hold parks it under its own identity (#1154 D2); nil for an
+    /// untracked run.
+    private nonisolated func harnessRun<T: Sendable>(_ kind: KeeperResolverRunKind, filing: UInt64?, _ run: @Sendable () async -> T) async -> T {
         guard let harness = keeperHolds.harness else { return await run() }
-        if let hold = harness.resolverHold { await hold(kind) }
+        if let hold = harness.resolverHold { await hold(kind, filing) }
         return await Self.withResolverDeadlines(off: harness.resolverDeadlinesOff, run)
     }
 

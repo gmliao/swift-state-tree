@@ -200,21 +200,13 @@ private func sendHeld(
 }
 
 /// A join made while `held` action resolvers are parked on this test's gates. On a tick land
-/// the join completes at a tick (#954 5c), which the stepper steps at a settled point; the
-/// parked resolvers are noted as held so the land can settle, and the note is undone before any
-/// gate opens, on the failure path too.
+/// the join completes at a tick (#954 5c), which the keeper's stepper steps when the join waits
+/// for it; the parked resolvers don't stop it (the stepper waits for no settle).
 private func joinWhileHeld(
     _ keeper: LandKeeper<DeliveryTestState>, held: Int = 1,
     _ join: @escaping @Sendable () async throws -> Void
 ) async throws {
-    #expect(await keeper.testPort.noteHeldRuns(held))
-    do {
-        try await joinSteppingTicksOnTickLand(keeper, join)
-    } catch {
-        await keeper.testPort.noteHeldRuns(-held)
-        throw error
-    }
-    #expect(await keeper.testPort.noteHeldRuns(-held))
+    try await joinSteppingTicksOnTickLand(keeper, join)
 }
 
 /// An accepted action's response: a tick land acknowledges at once (the handler runs in a

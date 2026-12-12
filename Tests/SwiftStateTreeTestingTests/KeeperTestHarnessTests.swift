@@ -200,6 +200,57 @@ struct KeeperTestHarnessTests {
         return (land, RigStores.store(for: landID), landID)
     }
 
+    // MARK: The reply fixed in the keeper's step (#1154 P8)
+
+    /// A settle can answer between the keeper's reply and the call's own end (P8). The reply is
+    /// read from the join's mark, set in the keeper's segment that fixed it, so `reply(of:)`
+    /// steps no tick past the join's own: here the call's task is held after the keeper answered
+    /// it, and is let go only once `reply(of:)` stopped advancing. With no mark the reply would
+    /// read the call as unanswered and step a second tick, past its bound of one.
+    @Test("a reply fixed in the keeper's step steps no further tick while the call's task hasn't ended")
+    func replyFixedInTheKeepersStep() async throws {
+        let (land, _, _) = try await rig(tick: true)
+        let keeper = land.keeper
+        let afterReply = HarnessGate()
+        land.onReplyFixed { afterReply.open() }
+        let call = land.begin(joinAs: "p2", client: "c") { client in
+            let decision = try await keeper.join(
+                session: PlayerSession(playerID: "p2", isVerified: true), clientID: ClientID(client),
+                sessionID: SessionID(client), services: LandServices())
+            // The keeper answered; the call's task ends only once the reply stopped advancing.
+            await afterReply.wait()
+            return decision
+        }
+        let before = land.ticksStepped
+        #expect(try await land.reply(of: call, within: .ticks(1)) == .allow)
+        #expect(land.ticksStepped - before == 1, "the reply stepped past the join's own tick")
+        try await land.finish()
+    }
+
+    /// The same, with the call's task held through the reply's await: once the keeper fixed the
+    /// reply, `reply(of:)` reads the call's value, bounded by the harness's hang bound, and a
+    /// call that never ends fails named instead of parking the test (#614; Codex on #1361).
+    @Test("a reply fixed in the keeper's step whose call never ends fails named within the hang bound")
+    func replyFixedButCallNeverEndsFailsNamed() async throws {
+        let (land, _, _) = try await rig(tick: true, hangBound: .seconds(1))
+        let keeper = land.keeper
+        let afterReply = HarnessGate()
+        defer { afterReply.open() }
+        let call = land.begin(joinAs: "p2", client: "c") { client in
+            let decision = try await keeper.join( // keeper-entry: allow the call under the harness is a raw join whose task the test holds, as the row above
+                session: PlayerSession(playerID: "p2", isVerified: true), clientID: ClientID(client),
+                sessionID: SessionID(client), services: LandServices())
+            // Kept closed through the reply's await.
+            await afterReply.wait()
+            return decision
+        }
+        let outcome = await raceDeadline(testHangBound) { try await land.reply(of: call, within: .ticks(1)) }
+        guard case .finished(.failure(let error)) = outcome else {
+            Issue.record("the reply didn't fail within the hang bound: \(outcome)"); return
+        }
+        #expect(error is HarnessFailure, "\(error)")
+    }
+
     // MARK: What P5 showed
 
     @Test("a run parked on a harness hold is at rest: the land settles, the state is read, no tick is stepped", arguments: [false, true])
@@ -213,12 +264,12 @@ struct KeeperTestHarnessTests {
         #expect(land.ticksStepped == before)
         #expect(!rejoin.isEnded)
         #expect(store.reads == ["p1:a=none"], "the rejoin read the store before the old session saved")
-        #expect(await land.port.standing().heldRuns == 1)
+        #expect(await land.port.standing().parkedWorkers == 1)
         await land.release(.onLeave)
         _ = try await land.reply(of: rejoin, within: .ticks(4))
         try await land.advance(until: "p1's load as b", within: .ticks(2)) { $0.loaded.count == 2 }
         #expect(try await land.state.loaded == ["p1:a=none", "p1:b=saved-by-a"])
-        #expect(await land.port.standing().heldRuns == 0)
+        #expect(await land.port.standing().parkedWorkers == 0)
         try await land.leave("p1", client: "b")
         try await land.finish()
     }
@@ -235,15 +286,14 @@ struct KeeperTestHarnessTests {
         #expect(await closed.waitForArrivals(1))
         let parked = HarnessGate()
         await land.port.onSettleWaitParked { parked.open() }
-        let before = await land.port.standing()
         let settle = Task { await land.settle() }
-        #expect(await parked.wait(giveUp: rigGiveUp), "the settle wait never parked in the keeper")
+        #expect(await parked.wait(giveUp: rigGiveUp), "the settle wait never registered in the core")
         // Each of these is a segment of the keeper's core, whose end re-checks the wait.
         for _ in 0 ..< 5 { _ = await land.keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) }
         let during = await land.port.standing()
-        #expect(during.settleWaitParks == before.settleWaitParks + 1)
-        #expect(during.settleWaitExits == before.settleWaitExits, "the settle was answered while the save ran")
+        #expect(during.settleWaiters == 1, "the settle was answered while the save ran")
         #expect(during.effectsInFlight == 1)
+        #expect(during.parkedWorkers == 0)
         closed.open()
         #expect(await settle.value == .settled)
         _ = try await land.reply(of: rejoin, within: .ticks(4))
@@ -269,7 +319,7 @@ struct KeeperTestHarnessTests {
         await land.release(.onLeave)
         go.open()
         #expect(await land.settle() == .settled)
-        #expect(await land.port.standing().heldRuns == 0)
+        #expect(await land.port.standing().parkedWorkers == 0)
         _ = try await land.reply(of: rejoin, within: .ticks(4))
         try await land.advance(until: "p1's load as b", within: .ticks(2)) { $0.loaded == ["p1:a=none", "p1:b=saved-by-a"] }
         try await land.finish()
@@ -283,12 +333,12 @@ struct KeeperTestHarnessTests {
         let first = land.begin(join: "p1", client: "b", verified: true)
         let second = land.begin(join: "p2", client: "d", verified: true)
         #expect(await land.settle() == .settled)
-        #expect(await land.port.standing().heldRuns == 2)
+        #expect(await land.port.standing().parkedWorkers == 2)
         #expect(!first.isEnded && !second.isEnded)
         await land.release(.onLeave)
         _ = try await land.reply(of: first, within: .ticks(4))
         _ = try await land.reply(of: second, within: .ticks(4))
-        #expect(await land.port.standing().heldRuns == 0)
+        #expect(await land.port.standing().parkedWorkers == 0)
         try await land.finish()
     }
 
@@ -305,11 +355,11 @@ struct KeeperTestHarnessTests {
         land.hold(.onLeave)
         let second = land.begin(join: "p1", client: "e", verified: true)
         #expect(await land.settle() == .settled)
-        #expect(await land.port.standing().heldRuns == 1)
+        #expect(await land.port.standing().parkedWorkers == 1)
         #expect(!second.isEnded)
         await land.release(.onLeave)
         _ = try await land.reply(of: second, within: .ticks(4))
-        #expect(await land.port.standing().heldRuns == 0)
+        #expect(await land.port.standing().parkedWorkers == 0)
         try await land.finish()
     }
 
@@ -322,7 +372,7 @@ struct KeeperTestHarnessTests {
         land.hold(.canJoin)
         let first = land.begin(join: "p2", client: "c", verified: true)
         #expect(await land.settle() == .settled)
-        #expect(await land.port.standing().heldRuns == 1)
+        #expect(await land.port.standing().parkedWorkers == 1)
         #expect(await land.keeper.playerCount() == 1, "p2 was inserted before its resolvers ran")
         #expect(!first.isEnded)
         #expect(store.reads == ["p1:a=none"], "OnJoin's resolver ran outside the held run")
@@ -330,7 +380,7 @@ struct KeeperTestHarnessTests {
         _ = try await land.reply(of: first, within: .ticks(4))
         try await land.advance(until: "p2's load", within: .ticks(2)) { $0.loaded.count == 2 }
         #expect(await land.keeper.playerCount() == 2)
-        #expect(await land.port.standing().heldRuns == 0)
+        #expect(await land.port.standing().parkedWorkers == 0)
         try await land.finish()
     }
 
@@ -341,11 +391,10 @@ struct KeeperTestHarnessTests {
     @Test("a login superseded before its launched run takes its inputs ends without its resolvers; the newer login commits", arguments: [false, true])
     func supersededBeforeTheRunTakesItsInputs(tick: Bool) async throws {
         let (land, store, _) = try await rig(tick: tick)
-        let finishedBefore = await land.port.standing().joinsFinished
         land.hold(.canJoin)
         let older = land.begin(join: "p2", client: "c", verified: true)
         #expect(await land.settle() == .settled)
-        #expect(await land.port.standing().heldRuns == 1)
+        #expect(await land.port.standing().parkedWorkers == 1)
         let newer = land.begin(join: "p2", client: "d", verified: true)
         #expect(await land.settle() == .settled)
         await land.release(.canJoin)
@@ -356,9 +405,9 @@ struct KeeperTestHarnessTests {
         try await land.advance(until: "p2's load", within: .ticks(2)) { $0.loaded.count == 2 }
         #expect(await land.keeper.playerCount() == 2)
         #expect(store.reads.filter { $0.hasPrefix("p2:") }.count == 1, "the superseded login's resolvers ran: \(store.reads)")
-        // Both logins finished once each, and the row kept for the older run's take went with it.
-        let standing = await land.port.standing()
-        #expect(standing.joinsFinished - finishedBefore == 2, "\(standing)")
+        // Both logins ended, and the row kept for the older run's take went with it.
+        #expect(older.isEnded && newer.isEnded)
+        #expect(await land.port.standing().parkedWorkers == 0)
         #expect(land.keeper.liveTurns?.keeperBehavior.flowReads?.joinRowCount == 0, "a kept row outlived its run's take")
         try await land.finish()
     }
@@ -375,15 +424,11 @@ struct KeeperTestHarnessTests {
         store.gate = save
         defer { save.open() }
         let keeper = land.keeper
-        let arrived = await land.port.standing().joinsArrived
-        let finishedBefore = await land.port.standing().joinsFinished
         // The takeover: "b" kicks "a", whose OnLeave save waits on the store's gate.
         let takeover = Task {
             try await keeper.join(session: PlayerSession(playerID: "p1", isVerified: true), clientID: ClientID("b"), sessionID: SessionID("b"), services: LandServices())
         }
         #expect(await save.waitForArrivals(1), "the kick's save never started")
-        // The parked save is a run the settle may treat as at rest.
-        await land.port.noteHeldRuns(1)
         takeover.cancel()
         let cancelled = await raceDeadline(testHangBound) { try await takeover.value }
         guard case .finished(.failure) = cancelled else {
@@ -392,21 +437,20 @@ struct KeeperTestHarnessTests {
         }
         // At once, a new login for the same player, while the old OnLeave's save still waits.
         // Through the keeper, as the takeover: the harness answers only the joins it began.
-        let stepper = await JoinTickStepper(keeper)
         let rejoin = Task {
             try await keeper.join(session: PlayerSession(playerID: "p1", isVerified: true), clientID: ClientID("c"), sessionID: SessionID("c"), services: LandServices())
         }
-        #expect(await land.port.settle(joinsBegun: arrived + 2, within: testHangBound) == .settled)
-        #expect(await land.port.standing().joinsFinished == 1 + finishedBefore, "the new login didn't wait for the old leave")
+        guard case .finished = await raceDeadline(testHangBound, { await keeper.waitForLeaveEndWaitersForTesting(PlayerID("p1"), count: 1) }) else {
+            Issue.record("the new login didn't wait for the old leave")
+            return
+        }
         #expect(!store.reads.contains { $0.hasPrefix("p1:c=") }, "the new login's OnJoin resolver ran before the old OnLeave: \(store.reads)")
         #expect(!keeper.isDraining, "the room was destroyed with a leave in flight")
 
-        await land.port.noteHeldRuns(-1)
         save.open()
         // The old OnLeave applies (on a tick land at a tick), then the new login commits.
-        try await stepper.step(untilAnswered: 1)
-        _ = try await rejoin.value
-        #expect(await land.port.settle(joinsBegun: arrived + 2, within: testHangBound) == .settled)
+        _ = try await joinSteppingTicks(keeper) { try await rejoin.value }
+        #expect(await land.port.settle(within: testHangBound) == .settled)
         #expect(await keeper.currentState().loaded == ["p1:a=none", "p1:c=saved-by-a"], "OnJoin(new) after OnLeave(old)")
         #expect(!keeper.isDraining)
     }
@@ -438,7 +482,6 @@ struct KeeperTestHarnessTests {
         var land: KeeperTestHarness<RigState>? = try await rig(tick: true).land
         let keeper = try #require(land).keeper
         land?.hold(.onLeave)
-        let stepper = await JoinTickStepper(keeper)
         let rejoin = try #require(land).begin(join: "p1", client: "b", verified: true)
         #expect(await land?.settle() == .settled)
         #expect(!rejoin.isEnded)
@@ -447,13 +490,14 @@ struct KeeperTestHarnessTests {
         let stillAlive = dropped != nil
         try #require(!stillAlive, "something still holds the dropped harness (the hold seam?)")
         #expect(!rejoin.isEnded, "the join ended with no tick stepped for the kick's leave")
-        // The keeper's count of held runs was the harness's to bring back, and the harness is
-        // gone (#1154): the test brings it back, so the land can settle. With the run still
-        // parked the land would not settle, and the stepper would throw.
-        await keeper.testPort.noteHeldRuns(-1)
-        let ticks = try await stepper.step(untilAnswered: 1, begun: 1)
+        // The dropped harness's parks were released in the core, for good (#1154 D2: its owner's
+        // release is sticky), so nothing is left for the test to undo: with the run still parked
+        // the join would never end, and the stepper would throw.
+        let (ended, ticks) = try await ticksStepped(on: keeper) {
+            try await joinSteppingTicks(keeper) { await rejoin.ended.wait(giveUp: rigGiveUp) }
+        }
         #expect(ticks >= 1, "the join was answered without the leave's tick")
-        #expect(await rejoin.ended.wait(giveUp: rigGiveUp), "the parked run was never let go")
+        #expect(ended, "the parked run was never let go")
         await keeper.forceShutdown()
     }
 
@@ -477,8 +521,30 @@ struct KeeperTestHarnessTests {
         guard case .finished(.failure(let error)) = outcome else {
             Issue.record("the stepper didn't throw within the hang bound: \(outcome)"); return
         }
-        #expect(error is JoinTickStepperFailure, "\(error)")
+        #expect(error is ManualTickError, "\(error)")
         #expect(await keeper.currentState().loaded.contains { $0.hasPrefix("p2:") }, "the join wasn't answered before the bound")
+        await keeper.forceShutdown()
+    }
+
+    /// The tickless branch: a join held in its CanJoin resolver is never answered; the stepper
+    /// throws, named, within its answer bound instead of parking the test (#614).
+    @Test("joinSteppingTicksOnTickLand: a tickless join that isn't answered throws, named, within the answer bound")
+    func joinSteppingTicksBoundsATicklessJoin() async throws {
+        let (land, _, _) = try await rig(tick: false)
+        let keeper = land.keeper
+        land.hold(.canJoin)
+        let outcome = await raceDeadline(testHangBound) {
+            try await joinSteppingTicksOnTickLand(keeper, answerBound: .seconds(1)) {
+                try await keeper.join( // keeper-entry: allow the stepper under test drives a raw join
+                    session: PlayerSession(playerID: "p2", isVerified: true), clientID: ClientID("p2"), sessionID: SessionID("p2"), services: LandServices()
+                )
+            }
+        }
+        await land.release(.canJoin)
+        guard case .finished(.failure(let error)) = outcome else {
+            Issue.record("the stepper didn't throw within the hang bound: \(outcome)"); return
+        }
+        #expect(error is ManualTickError, "\(error)")
         await keeper.forceShutdown()
     }
 
@@ -619,7 +685,7 @@ struct KeeperTestHarnessTests {
             Issue.record("a tick was stepped with a save in flight")
         } catch let failure as HarnessFailure {
             #expect(failure.description.contains("not settled after"))
-            #expect(failure.description.contains("1 effect(s) in flight, 0 held"))
+            #expect(failure.description.contains("1 effect(s) and 0 flow request(s) in flight, 0 parked"), "\(failure)")
             #expect(failure.description.contains("join(p1 as b)"))
         }
         #expect(land.ticksStepped == before)
@@ -676,21 +742,23 @@ struct KeeperTestHarnessTests {
     }
 
     /// On the join flow (#954 5c) a join on a tick land commits at the next tick, so the direct
-    /// join stays in flight; the settle names it once it arrived.
-    @Test("a join made on the keeper directly is refused by name at the next settle")
+    /// join stays in flight. With no count of joins (#1154 D3), a join the harness didn't begin
+    /// is not the harness's to name: its merged run is work in flight like any other, and once
+    /// it waits for its tick the land is at rest. Before #1154 the settle refused it by name, as
+    /// "one more arrival than it began".
+    @Test("a join made on the keeper directly is waited for as work in flight, not refused")
     func foreignJoinIsRefused() async throws {
         let (land, _, _) = try await rig(tick: true)
         let keeper = land.keeper
-        let foreign = Task { try await keeper.join(playerID: PlayerID("p9"), clientID: ClientID("z"), sessionID: SessionID("z")) }
-        defer { foreign.cancel() }
-        // The port's settle counts the direct join's arrival; the harness's settle then sees one
-        // more arrival than it began.
-        try #require(await keeper.testPort.settle(joinsBegun: 1, within: testHangBound) == .settled, "the direct join never arrived")
-        guard case let .unsupported(why) = await land.settle() else {
-            Issue.record("a join the harness didn't begin went unnoticed")
-            return
-        }
-        #expect(why.contains("didn't begin"))
+        let foreign = keeper.makeJoin(
+            session: PlayerSession(playerID: "p9", isVerified: true), clientID: ClientID("z"), sessionID: SessionID("z"),
+            services: LandServices(), admitThroughTransport: false)
+        await foreign.waitForIntake()
+        #expect(await land.settle() == .settled)
+        try await land.advance(ticks: 1)
+        #expect(try await foreign.outcome().decision == .allow)
+        #expect(await keeper.playerCount() == 2)
+        try await land.finish()
     }
 
     // MARK: Initialization
@@ -799,7 +867,7 @@ struct KeeperTestHarnessTests {
         // and then nothing would park.
         let rejoin = land.begin(join: "p1", client: "b", verified: true)
         #expect(await land.settle() == .settled)
-        #expect(await land.port.standing().heldRuns == 1, "the rejoin's kick didn't park on the OnLeave hold")
+        #expect(await land.port.standing().parkedWorkers == 1, "the rejoin's kick didn't park on the OnLeave hold")
         await land.keeper.forceShutdown()
         #expect(await land.settle() == .ended)
         let result: Result<JoinDecision, any Error>

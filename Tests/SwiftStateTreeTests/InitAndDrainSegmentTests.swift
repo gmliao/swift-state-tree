@@ -319,14 +319,12 @@ struct InitAndDrainSegmentTests {
 
         #expect(await keeper.currentState().log.isEmpty, "OnInitialize hasn't applied")
         #expect(await keeper.lifecycleFlagsForTesting().didInitialize == false)
-        let stepper = await JoinTickStepper(keeper)
         let join = Task { try await keeper.join(playerID: segP1, clientID: segC1, sessionID: segS1) }
         #expect(await keeper.waitForInitializationWaitersForTesting(1), "the join waits for the initialization")
 
         gate.release()
         // On a tick land the join completes at the next tick (#954 5c), stepped here.
-        if keeper.testPort.isTickLand { try await stepper.step(begun: 1) }
-        _ = try await withinDeadline("the join's answer") { try await join.value }
+        _ = try await joinSteppingTicksOnTickLand(keeper) { try await join.value }
         #expect(await keeper.currentState().log.first == "init:1")
         #expect(await keeper.lifecycleFlagsForTesting().didInitialize)
         await keeper.forceShutdown()

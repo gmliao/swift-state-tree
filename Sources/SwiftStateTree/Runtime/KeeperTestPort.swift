@@ -17,17 +17,49 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
         keeper.liveTurns?.keeperHolds.attachHarness(seams)
     }
 
-    /// Waits until the land is settled: the `joinsBegun` joins the harness began have arrived,
-    /// no input drain is scheduled, no sync work is requested, every untracked effect in flight
-    /// is a resolver run parked on a harness hold, and no teardown is pending. One wait,
-    /// answered in the step that leaves that true. `ended`: the land's core ended. `frozen`: the
-    /// land is in a debug freeze, read in the wait's own step. `hung`: `bound` ran out first.
-    package func settle(joinsBegun: Int, within bound: Duration) async -> KeeperSettleOutcome {
+    /// Waits until the land is settled, in the keeper's turn core (#1154 D1): no input drain is
+    /// scheduled, no sync work is requested, every untracked effect and flow request in flight
+    /// is a worker parked on a test gate (`park`), and no teardown is pending. One wait, answered
+    /// in the segment that leaves that true. `ended`: the land's core ended. `frozen`: the land is
+    /// in a debug freeze, read in the same check. `hung`: `bound` ran out first.
+    package func settle(within bound: Duration) async -> KeeperSettleOutcome {
         guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a test harness drives a live keeper") }
-        let call = Task { await core.settleForHarness(joinsBegun: joinsBegun) }
+        let call = Task { await Self.settle(core) }
         let timer = Task { try? await safeTaskSleep(for: bound); call.cancel() }
         defer { timer.cancel() }
         return await withTaskCancellationHandler { await call.value } onCancel: { call.cancel() } ?? .hung
+    }
+
+    private static func settle(_ core: isolated LiveLandTurns) async -> KeeperSettleOutcome? {
+        // Bound first: a deferred-initialization keeper's first entry has an unbound store.
+        core.bindOwned()
+        return await core.waitForSettle(KeeperModel.harnessSettle)
+    }
+
+    /// Parks the calling worker on a test gate under `key` until `release(key)` or
+    /// `releaseOwner(owner)` (#1154 D2). A worker parked so is at rest for `settle`. Returns at
+    /// once when the core has ended.
+    package func park(_ key: TurnParkKey, owner: UInt64) async {
+        guard let core = keeper.liveTurns else { return }
+        await core.parkWorker(key, owner: owner)
+    }
+
+    /// Lets `key`'s parked worker go; a release that comes before its park is kept.
+    package func release(_ key: TurnParkKey) async {
+        guard let core = keeper.liveTurns else { return }
+        await core.releaseParked(key)
+    }
+
+    /// Lets every worker `owner` parked go, and every one it parks from now on.
+    package func releaseOwner(_ owner: UInt64) async {
+        guard let core = keeper.liveTurns else { return }
+        await core.releaseOwner(owner)
+    }
+
+    /// The workers parked on a test gate now.
+    package func parkedWorkers() async -> Int {
+        guard let core = keeper.liveTurns else { return 0 }
+        return await core.parkedWorkersForTesting
     }
 
     /// The land has a `Tick`. A join on a tick land commits at the land's next tick (#954 5c),
@@ -53,14 +85,6 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
     package func standing() async -> KeeperHarnessStanding {
         guard let core = keeper.liveTurns else { return KeeperHarnessStanding() }
         return await core.standingForHarness()
-    }
-
-    /// Tells the keeper, in a step, that resolver runs parked on a harness hold (positive) or
-    /// were released from one. False when the core has ended.
-    @discardableResult
-    package func noteHeldRuns(_ delta: Int) async -> Bool {
-        guard let core = keeper.liveTurns else { return false }
-        return await core.noteForHarness(.heldRuns(delta))
     }
 
     /// #954 F: runs a test flow's `command` in a core step, stepped before the send returns
@@ -179,7 +203,6 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
         core.store.withSide { $0.failure }
     }
 
-    /// Calls `hook` in the step that parks a settle wait (tests of the harness itself).
     /// Installs (or, with nil, removes) the hook the core calls at the end of every step with the
     /// model's sub-models and their broken invariants (#1382).
     package func onSubModelReport(_ hook: (@Sendable (KeeperSubModelReport) -> Void)?) async {
@@ -187,35 +210,36 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
         await core.setSubModelReportHook(hook)
     }
 
+    /// Calls `hook` in the segment that registers a settle wait in the core (tests of the
+    /// harness itself).
     package func onSettleWaitParked(_ hook: (@Sendable () -> Void)?) async {
         guard let core = keeper.liveTurns else { return }
-        await core.setSettleWaitParkedHook(hook)
+        await Self.setSettleRegistrationHook(hook, core)
+    }
+
+    private static func setSettleRegistrationHook(_ hook: (@Sendable () -> Void)?, _ core: isolated LiveLandTurns) {
+        core.core.hooks.onQuiescenceRegistrationForTesting = hook
     }
 }
 
-/// Where a land stands for a test harness (`KeeperTestPort.standing`).
+/// Where a land stands for a test harness (`KeeperTestPort.standing`), read in one segment.
 package struct KeeperHarnessStanding: Sendable, Equatable {
-    /// Joins that arrived: their input stepped, or they returned without being taken.
-    package var joinsArrived = 0
-    /// Joins that ended: answered by a step, or returned without being taken.
-    package var joinsFinished = 0
-    /// Untracked effects in flight (`TurnWork.effects`).
+    /// Untracked effects in flight (`TurnWork.effects`), parked ones included.
     package var effectsInFlight = 0
-    /// Resolver runs parked on a harness hold, as the keeper was told.
-    package var heldRuns = 0
-    /// Settle waits that parked, and that left (answered, withdrawn or ended), since the start.
-    package var settleWaitParks = 0
-    package var settleWaitExits = 0
+    /// Flow requests in flight, parked ones included.
+    package var flowRequestsInFlight = 0
+    /// Workers parked on a test gate (#1154 D2).
+    package var parkedWorkers = 0
+    /// Settle waits registered in the core now.
+    package var settleWaiters = 0
 
     package init() {}
 
-    init(joinsArrived: Int, joinsFinished: Int, effectsInFlight: Int, heldRuns: Int, settleWaitParks: Int, settleWaitExits: Int) {
-        self.joinsArrived = joinsArrived
-        self.joinsFinished = joinsFinished
+    init(effectsInFlight: Int, flowRequestsInFlight: Int, parkedWorkers: Int, settleWaiters: Int) {
         self.effectsInFlight = effectsInFlight
-        self.heldRuns = heldRuns
-        self.settleWaitParks = settleWaitParks
-        self.settleWaitExits = settleWaitExits
+        self.flowRequestsInFlight = flowRequestsInFlight
+        self.parkedWorkers = parkedWorkers
+        self.settleWaiters = settleWaiters
     }
 }
 

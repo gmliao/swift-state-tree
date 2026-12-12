@@ -42,7 +42,7 @@
 4 keeper-leave Tests/SwiftStateTreeTests/DrainTurnTests.swift
 5 keeper-tick Tests/SwiftStateTreeTests/DrainTurnTests.swift
 1 keeper-init Tests/SwiftStateTreeTests/EmptyRoomTimerJoinInFlightTests.swift
-2 keeper-join Tests/SwiftStateTreeTests/EmptyRoomTimerJoinInFlightTests.swift
+1 keeper-join Tests/SwiftStateTreeTests/EmptyRoomTimerJoinInFlightTests.swift
 1 keeper-leave Tests/SwiftStateTreeTests/EmptyRoomTimerJoinInFlightTests.swift
 3 keeper-tick Tests/SwiftStateTreeTests/EmptyRoomTimerJoinInFlightTests.swift
 1 keeper-init Tests/SwiftStateTreeTests/EmptyRoomTimerLeaveInFlightTests.swift
@@ -64,7 +64,7 @@
 1 keeper-init Tests/SwiftStateTreeTests/HoldPointsIsolationTests.swift
 1 keeper-join Tests/SwiftStateTreeTests/HoldPointsIsolationTests.swift
 3 keeper-init Tests/SwiftStateTreeTests/InTurnSyncFoldReportTests.swift
-3 keeper-join Tests/SwiftStateTreeTests/InTurnSyncFoldReportTests.swift
+2 keeper-join Tests/SwiftStateTreeTests/InTurnSyncFoldReportTests.swift
 9 keeper-tick Tests/SwiftStateTreeTests/InTurnSyncFoldReportTests.swift
 1 keeper-init Tests/SwiftStateTreeTests/InitAndDrainSegmentTests.swift
 4 keeper-join Tests/SwiftStateTreeTests/InitAndDrainSegmentTests.swift
@@ -258,7 +258,6 @@
 1 keeper-init Tests/SwiftStateTreeTransportTests/EventFramePackBytesTests.swift
 1 keeper-tick Tests/SwiftStateTreeTransportTests/EventFramePackBytesTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/HybridEventFrameGoldenTests.swift
-1 keeper-join Tests/SwiftStateTreeTransportTests/HybridEventFrameGoldenTests.swift
 1 keeper-tick Tests/SwiftStateTreeTransportTests/HybridEventFrameGoldenTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/HybridEventsAtInitTests.swift
 1 keeper-join Tests/SwiftStateTreeTransportTests/HybridEventsAtInitTests.swift

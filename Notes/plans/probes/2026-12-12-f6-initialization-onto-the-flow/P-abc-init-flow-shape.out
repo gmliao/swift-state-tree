@@ -1,0 +1,10 @@
+# commit ad3ccb188f086e5ba867f08dc22bd6ccf865f83f · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# appended to Tests/SwiftStateTurnsTests/FlowEngineRuleTests.swift; swift test --skip-build --filter 'f6Probe' (debug)
+✔ Test run with 3 tests in 1 suite passed after 0.004 seconds.
+F6-Pa failed committed=[7] log=["resolvers 7", "record 7", "loops 7", "end 7"] acts=[true] liveInstances=1 exits=[]
+F6-Pa plain committed=[7] log=["resolvers 7", "record 7", "loops 7", "end 7"] acts=[true] liveInstances=0 exits=["f1 done"]
+F6-Pb drain-at-loops7  committed=[7] log=["resolvers 7", "record 7"] acts=[true] liveInstances=0 exits=["f1 drain"]
+F6-Pb drain-at-record7  committed=[7] log=["resolvers 7"] acts=[] liveInstances=0 exits=["f1 drain"]
+F6-Pb drain-at-resolvers7  committed=[] log=[] acts=[] liveInstances=0 exits=["f1 drain"]
+F6-Pb drain-first  committed=[] log=[] acts=[] liveInstances=0 exits=["f1 drain"]
+F6-Pc  committed=[] log=["begun Optional(f1) Optional(f2) live true true"] acts=[] liveInstances=2 exits=[]

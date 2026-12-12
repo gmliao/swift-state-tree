@@ -485,11 +485,10 @@ private func runLive(
             opsDone.append("op")
         }
     }
-    let joinsBegun = schedule.values.joined().filter { if case .join = $0 { true } else { false } }.count
     var nextTick = Int64(totalTicks)
     var waitTicks = 0
     while opsDone.events.count < opTasks.count {
-        let outcome = await keeper.testPort.settle(joinsBegun: joinsBegun, within: testHangBound)
+        let outcome = await keeper.testPort.settle(within: testHangBound)
         guard outcome == .settled else {
             throw LiveRunStalled(description: "the land answered \(outcome) instead of settling; \(opsDone.events.count) of \(opTasks.count) ops done")
         }

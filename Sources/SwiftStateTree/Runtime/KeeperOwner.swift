@@ -169,7 +169,7 @@ extension LiveLandTurns {
         do {
             try await ensureInitialized()
         } catch {
-            await noteJoinNotTakenForHarness()
+            markJoinRefusedBeforeIntake(sessionID)
             throw JoinError.landShuttingDown
         }
         // The keeper's `.join`. The core's steps are synchronous, so no hold can sit between a
@@ -178,7 +178,7 @@ extension LiveLandTurns {
         // (#555's harness on the core, K2-3).
         await keeperHolds.holds.at(.join)
         let cancellation = KeeperCallerCancellation()
-        let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, callerCancellation: cancellation, intake: intake, attemptEnded: attemptEnded, inserted: inserted)
+        let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, callerCancellation: cancellation, intake: intake, attemptEnded: attemptEnded, inserted: inserted, harnessMarks: KeeperHarnessJoinMarks(keeperHolds.harness, session: sessionID))
         let reply: KeeperReply
         do {
             reply = try await withTaskCancellationHandler {
@@ -190,12 +190,12 @@ extension LiveLandTurns {
             }
         } catch let error as TurnError where error == .closed {
             // A closed intake: the land is draining, the keeper's `landShuttingDown`.
-            await noteJoinNotTakenForHarness()
+            markJoinRefusedBeforeIntake(sessionID)
             throw JoinError.landShuttingDown
         } catch let error as TurnError where error == .queueFull || error == .withdrawn {
             // Refused before it stepped, as `.closed` above. `.timedOut` isn't: a call that
             // stepped can get it, and its step counted it already.
-            await noteJoinNotTakenForHarness()
+            markJoinRefusedBeforeIntake(sessionID)
             throw error
         } catch let error as FlowError {
             // The join flow's framework answer at the land's end (#1278 F-b): main's answer at
@@ -453,42 +453,11 @@ extension LiveLandTurns {
     // MARK: The test harness (#1136)
 
     /// A join that returns without its input being taken (a failed initialization, a refused
-    /// send): no step counted it, so an attached harness is told in a step of its own. On a
-    /// closed core that note is refused too; the harness's settle then answers `ended`.
-    private func noteJoinNotTakenForHarness() async {
-        guard keeperHolds.harness != nil else { return }
-        _ = await noteForHarness(.joinNotTaken)
-    }
-
-    /// A harness's note, in a step. False when the core refused it (it has ended).
-    @discardableResult
-    func noteForHarness(_ note: KeeperHarnessNote) async -> Bool {
-        (try? await callNoted(.awaitTest(.harnessNote(note)), cancellation: .ignoresCancel)) != nil
-    }
-
-    /// A harness's settle: one wait, answered at the end of the step that leaves its condition
-    /// true. `ended` when the core ended, or refused the wait; nil when the caller was cancelled
-    /// (the facade's bound).
-    func settleForHarness(joinsBegun: Int) async -> KeeperSettleOutcome? {
-        bindOwned()
-        do {
-            guard case let .settle(outcome) = try await callNoted(.awaitTest(.settled(joinsBegun: joinsBegun)), cancellation: .cancelsCall) else {
-                preconditionFailure("LiveLandTurns: a settle answers .settle")
-            }
-            return outcome
-        } catch is CancellationError {
-            return nil
-        } catch {
-            // `.closed` is the ended core. The other refusals (`.queueFull`, `.withdrawn`) are
-            // read as ended too: a harness makes one call at a time, so its settle doesn't
-            // meet a full mailbox, and either way the land can't be driven further.
-            return .ended
-        }
-    }
-
-    /// Tests of the harness: called in the step that parks a settle wait.
-    func setSettleWaitParkedHook(_ hook: (@Sendable () -> Void)?) {
-        store.testHooks.settleWaitParked = hook
+    /// send): an attached harness's marks are set here, where the keeper refuses it (#1154 D3).
+    private func markJoinRefusedBeforeIntake(_ sessionID: SessionID) {
+        guard let marks = KeeperHarnessJoinMarks(keeperHolds.harness, session: sessionID) else { return }
+        marks.taken()
+        marks.replied()
     }
 
     /// Tests: called at the end of every core step with the sub-models' report (#1382).
@@ -496,13 +465,11 @@ extension LiveLandTurns {
         store.testHooks.subModelReport = hook
     }
 
-    /// Where the land stands for a harness, read between steps.
+    /// Where the land stands for a harness, read in one segment.
     func standingForHarness() -> KeeperHarnessStanding {
-        let hooks = store.testHooks
-        return KeeperHarnessStanding(
-            joinsArrived: hooks.harnessJoinsArrived, joinsFinished: hooks.harnessJoinsFinished,
-            effectsInFlight: pendingWork(.effects), heldRuns: hooks.harnessHeldRuns,
-            settleWaitParks: hooks.testWaitParks[.settled, default: 0], settleWaitExits: hooks.testWaitExits[.settled, default: 0])
+        KeeperHarnessStanding(
+            effectsInFlight: pendingWork(.effects), flowRequestsInFlight: core.read { $0.flows.inFlight.count },
+            parkedWorkers: parkedWorkersForTesting, settleWaiters: settleWaitersForTesting)
     }
 
     /// `LandKeeper.leaveEndWaiterCountForTesting(_:)`: the joins parked on `player`'s leave in
