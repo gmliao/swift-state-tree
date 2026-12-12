@@ -532,29 +532,29 @@ struct TurnRulesBypassTests {
     private static let flowActCaughtCases: [(String, String, Int)] = [
         ("an act's trailing closure", """
         func f(_ w: W) async {
-            _ = await w.act { access in
+            _ = await w.interimAct { access in
                 nonisolated(unsafe) let u = copy access
                 return 0
             }
         }
         """, 3),
         ("an act's closure argument", """
-        func f(_ w: W) async { _ = await w.act({ access in nonisolated(unsafe) let u = copy access; return 0 }) }
+        func f(_ w: W) async { _ = await w.interimAct({ access in nonisolated(unsafe) let u = copy access; return 0 }) }
         """, 1),
         ("a held act's body, a local type", """
         func f(_ w: W) async {
-            _ = await w.act(before: {}) { access in
+            _ = await w.interimAct(before: {}) { access in
                 final class Box: @unchecked Sendable { var held: Any? }
                 return 0
             }
         }
         """, 3),
         ("a held act's hold", """
-        func f(_ w: W) async { _ = await w.act(before: { nonisolated(unsafe) var s = 0; s += 1 }) { _ in 0 } }
+        func f(_ w: W) async { _ = await w.interimAct(before: { nonisolated(unsafe) var s = 0; s += 1 }) { _ in 0 } }
         """, 1),
         ("a closure nested in an act's body", """
         func f(_ w: W) async {
-            _ = await w.act { access in
+            _ = await w.interimAct { access in
                 let c = {
                     nonisolated(unsafe) var s = 0
                     s += 1
@@ -597,14 +597,14 @@ struct TurnRulesBypassTests {
         """),
         ("a file-scope box the body writes into (the rule's limit)", """
         final class Box: @unchecked Sendable { var held: Any? }
-        func f(_ w: W, _ box: Box) async { _ = await w.act { access in box.held = 1; return 0 } }
+        func f(_ w: W, _ box: Box) async { _ = await w.interimAct { access in box.held = 1; return 0 } }
         """),
         ("a binding of another closure type", """
         let other: @Sendable (Int) -> Int = { x in nonisolated(unsafe) var s = x; return s }
         """),
         ("a comment and a string in an act's body", """
         func f(_ w: W) async {
-            _ = await w.act { access in
+            _ = await w.interimAct { access in
                 // nonisolated(unsafe) let u = access
                 let text = "final class Box: @unchecked Sendable {}"
                 return text.count

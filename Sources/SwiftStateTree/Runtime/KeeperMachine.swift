@@ -668,12 +668,23 @@ struct KeeperCoreSyncFollowUp: Sendable {
 
 /// What a step leaves for the adopter's flush (plan §4.4, §4.5): record drafts, and the writes
 /// to the binding token and the services table.
+/// The token of a flow's loops start (F6b): made only by `initializationFlowAfterEntry`, after a
+/// committed step, so a link body or an act can't start an input producer (rule 6).
+struct KeeperFlowLoopStart: Sendable {
+    let epoch: UInt64
+    fileprivate init(epoch: UInt64) { self.epoch = epoch }
+}
+
 enum KeeperOutput: Sendable {
     case record(ReevaluationTickRecord, endsTurn: Bool)
     /// The initialization's `.startLoops`: the owner configures its loops, then sends
     /// `.initializeDone` with the two flags (K2-2 commit 1a). `epoch`: the `loopEpoch` its loop
     /// Tasks capture (K2-2 commit 1b, M5).
     case startLoops(epoch: UInt64)
+    /// The initialization flow's start of the loops (F6b): the owner starts the loop tasks in
+    /// this output's flush, with no `.initializeDone`. Only the host's after-commit step makes
+    /// one: `KeeperFlowLoopStart`'s init is private to this file.
+    case startFlowLoops(KeeperFlowLoopStart)
     case services(PlayerID, Epoch, LandServices?)
     /// A sync folded into the tick due next (`.syncDue`): the driver keeps it, as the keeper's
     /// `pendingFold`, and passes it back on that tick's `.tickDue`.
@@ -1996,7 +2007,18 @@ extension KeeperModel {
             }.submission
             box.fillSubmission(submission)
         }
+        // The loops' start the end link decided (F6b), taken before the end's acts clear the box.
+        let owedLoopStart = behavior.flowReads?.initialization.takeOwedLoopStart()
         initializationFlowEndIfDue(behavior, store, &turn)
+        // Emitted in this step, so the owner starts the tasks in its flush, in this segment,
+        // after the initialization is done; a loop's first send steps after it. The guard reads
+        // the step's final state, after the end's owed acts: none for a settled step, a land
+        // that failed in it, or a stop the end admitted, which drains from this step on (Codex
+        // S1 on #1420), and none once the end ended the core.
+        if let epoch = owedLoopStart, !settled, turn.isLive(.land),
+           store.withSide({ side in side.failure == nil && !side.isDraining }) {
+            turn.emit(.startFlowLoops(KeeperFlowLoopStart(epoch: epoch)), for: .land)
+        }
     }
 
     /// The acts owed to the initialization's end (§3.2 (b)), once its instance has no request in

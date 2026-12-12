@@ -1,6 +1,6 @@
 # F6: the keeper's initialization onto a flow (#1335 §5)
 
-Status: rev 0.4, F6a-1 in review (§4.1 records it as built). Earlier revisions: Rev 0 GO assuming (A) (Review 6304774545); rev 0.1 folds in its two shoulds and a nit. Rev 0.2: the maintainer chose (A) (2026-12-12); §3.2 settles the four things the engine looked to be missing (mac-mini-3's inventory at e7ebceaf), each with a probe; §4 splits F6a; §6 is the census. Rev 0.3 folds in Review's shape GO on rev 0.2: S1 and S2 (§3.2 (b) keeps two owed acts, not one), and three nits (a second `.initialize` traps, the allocation line in §4, and F6a-1's behavior before F6a-2). Umbrella: #1335 §5. Its items:
+Status: rev 0.5, F6b next (§4.2: the flip, and F6c split in two). Rev 0.4: F6a-1 as built (§4.1). Earlier revisions: Rev 0 GO assuming (A) (Review 6304774545); rev 0.1 folds in its two shoulds and a nit. Rev 0.2: the maintainer chose (A) (2026-12-12); §3.2 settles the four things the engine looked to be missing (mac-mini-3's inventory at e7ebceaf), each with a probe; §4 splits F6a; §6 is the census. Rev 0.3 folds in Review's shape GO on rev 0.2: S1 and S2 (§3.2 (b) keeps two owed acts, not one), and three nits (a second `.initialize` traps, the allocation line in §4, and F6a-1's behavior before F6a-2). Umbrella: #1335 §5. Its items:
 - F6a, F6b, F6c;
 - checked at F6: #744 and #999;
 - #762 (the loops on core timers);
@@ -164,8 +164,9 @@ The off-phase preconditions (KeeperMachine.swift ~:999, 1009, 1017, 1029, 1985) 
 |---|---|---|
 | F6a-1 | full | `declareInitializationFlow()`; `KeeperFlowAccess` (§3.2 a); the flow with all five links; the instance ticket (§3.2 c); the stop owed at the instance's end (§3.2 b 1); rows on both paths, the drain rows of P-b and the stop row among them |
 | F6a-2 | full | The failed initialization's exit: `teardownOwed(.initializationFailed)` begins F5's drain flow (§3); the core's end owed at the instance's last request (§3.2 b 2), with T2b on the flow path as its probe; the record-window row (#1372) flips on the flow path. Needs F5's drain flow live (F5b) |
-| F6b | full | The flip and its caller sweep |
-| F6c | light | Deleting `initializeDrive`, the phases it owned, `.startLoops`/`.initializeDone`, `KeeperKey.initialization` and their census rows (§6) |
+| F6b | full | The flip and its caller sweep (rev 0.5, §4.2) |
+| F6c-1 | light | Deleting the drive's arms (rev 0.5, §4.2) |
+| F6c-2 | full | The phases and the box as link values (rev 0.5, §4.2) |
 | F6d | full | #762: the tick and sync loops on core timers |
 
 F6a is split because its second half depends on F5b. The first half can land behind the selector while F5b is under review. A single F6a would wait for F5b.
@@ -202,6 +203,32 @@ On a drain that ends the flow at the loops gate's seam, the host's end calls `in
 
 **Rows.** The KeeperCoreDifferentialTests and InitAndDrainSegmentTests rows that pin the initialization's steps take both paths as an argument (`CoreDiffInitPath.both`), so CI's default run covers the flow before F6b. These are the stop during the initialization (all four ends), the initialization on the core (with and without a record), autoStartLoops, the drain and the land failure during `.startingLoops`, the stale-epoch tick, and, after Review's S1 and S2: T11 (both suites), T2b, T12, #955's two rows, and the drain and the land failure during the record. The rows that waited for the drive's input names wait through a path-neutral helper. The rest of §5's list runs on the flow path under `KEEPER_INITIALIZATION_PATH=flow`, and becomes the default run at F6b.
 
+### 4.2 Rev 0.5: F6b, and F6c in two
+
+mac-mini-3's premise read at #1413's head (36ad3e49) sizes the flip and corrects §6's "go" list.
+
+**F6b, the flip.** It's small:
+- `KeeperInitializationPath.forNewKeepers` defaults to `.flow`.
+- Nothing outside the tests sets `KEEPER_INITIALIZATION_PATH`: no CI workflow, script or example.
+- 14 rows already take both paths (`CoreDiffInitPath.both`).
+- Ten KeeperCoreDifferentialTests rows take no path argument and read the drive's phases, so the flip runs them on the flow path in CI for the first time: `:3199`, `:3318`, `:3976`, `:4004`, `:4035`, `:4054`, `:4242`, `:4286`, `:4475`, `:4517` (line numbers at 36ad3e49). F6b reads each one: path-neutral as it is, given a path argument, or pinned to `.drive` until F6c-1.
+- `staleInitializeResolutionStops` (`:4242`) drives `.initializeResolved` itself (`:4261`), a drive input. It is pinned to `.drive` and goes with that input in F6c-1.
+- Before the flip, mac-mini-1 ran the whole `swift test` with `KEEPER_INITIALIZATION_PATH=flow` at #1413's head, as the path selector's solutions entry asks: all green (Probes, rev 0.5).
+
+**Differences the flip turns on** (Codex on #1413; each probed, and each gates F6b, not #1413):
+- **MF2, a failed land with no OnInitialize.** A land without OnInitialize whose failure applied before `.initialize`: the drive ends the initialization `.done` and answers its waiters success, while the flow ends it `.abandonedByDrain` and answers `LandInitializationError`. Probe: KeeperCoreDifferentialTests' `landFailureBeforeTheInitializationWithoutOnInitialize` runs both paths and compares. Output: `flow ["phase abandonedByDrain", "early failure LandInitializationError", "late failure LandInitializationError", "log []"] vs drive ["phase done", "early success done", "late success done", "log []"]`. The flow's answer looks right (the land failed before it initialized), but it changes what a caller sees, so it's the maintainer's decision. Until then the row is a known issue.
+- **MF1, a tick before the initialization's end: probed red, fixed in F6b.** The loops gate's act started the loop tasks, and its result reached the core as a later `.flowStep`, so a loop's first tick could step and run the tick handler before the initialization ended. Red row: `tickRightAfterTheLoopsStart` at c9bfca2d, `["startLand", "awaitInitialized", "initialize", "flowStep", "tickDue", "flowStep"]`. The fix makes the start a commit effect, the drive's own shape. The loops gate, its worker and the act are gone. The end link applies `initializeDone`, with flags from `LandOps.tickLoopInterval` and `syncLoopInterval`, the same helpers `startLoopTasks` reads. It owes the start to the host. The host emits `.startFlowLoops` in the committed step, and the owner starts the tasks in that step's flush, inside its segment. No submit can step before that segment ends (`TurnActor.submit` queues while `inSegment`). The row now passes on both paths, with the tick sent from a task and synchronously in the start's segment. A mail-posting act (#1426) was probed first: with a synchronous tick it stayed red, so that shape only narrowed the window. Only the host's after-commit step can make the start: `KeeperFlowLoopStart`'s init is `fileprivate`. A mutant that emits it from the end link's apply fails to compile with `'KeeperFlowLoopStart' initializer is inaccessible due to 'fileprivate' protection level`. The two `.startingLoops` rows (`drainDuringStartingLoopsDefersTheCoreEnd`, `landFailureDuringStartingLoops`) pin the drive only: the flow never rests in that phase.
+
+**F6c in two.** §6 marked as "go" several symbols that are shared or still used:
+- `initializeBegin`, `initializeFinish`, `initializeDone` and `KeeperInitializeRequest` are also called by #612's `performInitialization` (`LandKeeper+ReplayLegacy.swift:182`, `:204`, `:213`). Of the request, only the `.runResolvers`, `.submitRecord` and `.finish` cases can go.
+- `endCoreAfterInitializationIfDue` (`KeeperMachine.swift:1885`) is the flow host's too (`:1995`).
+- The phases `.resolving` … `.abandonedByDrain` drive `initializationFlowEnded`, and the box goes with them. Dropping them is a reshape (the phase as a link value), not a deletion.
+- `initializeResolversTask` is the flow's #955 cancel (census `:208`, `:370`).
+
+So F6c becomes two PRs:
+- **F6c-1 (light):** delete `initializeDrive`, the three drive inputs (`.initializeResolved`, `.initializeRecorded`, `.initializeDone`), the `.startLoops` output and its init parameter, and the drive's two effects, keeping their shared helpers (`runInitializeResolvers`, `awaitInitializeRecord`); delete `KeeperKey.initialization` and `KeeperInitializationPath`, sweeping `CoreDiffInitPath` and the `both` rows (InitAndDrainSegmentTests `:388`, `:489`, `:560` among them); delete census rows `:143`, `:225`, `:237`.
+- **F6c-2 (full):** the phases and `KeeperInitializationFlowBox` as link values, so the links carry the resolving, the result, the owed outputs and the record as plain values; `initializationFlowEnded` reads the instance's exit, not a phase. It also settles `initializeResolversTask`'s place as the #955 cancel.
+
 ## 5. Tests
 
 **Every initialization row runs on both paths**:
@@ -223,22 +250,42 @@ On a drain that ends the flow at the loops gate's seam, the host's end calls `in
 
 | What | Under (A) |
 |---|---|
-| `initializationPhase`: `resolving`, `recording`, `finishing`, `startingLoops`, `done`, `failed`, `abandonedByDrain` | go (the engine's record and exit) |
+| `initializationPhase`: `resolving`, `recording`, `finishing`, `startingLoops`, `done`, `failed`, `abandonedByDrain` | reshaped in F6c-2 (rev 0.5): they drive `initializationFlowEnded` today |
 | `initializationPhase`: `notStarted`, `replaying` | stay (`coreTwin`, `defersInitialization`, #612) |
 | `didInitialize`, `initializationApplied` | stay; set by the end link and the commit link (#999, F5's `stateIsSetUp`, `drainAfterTicks`) |
 | `initializationFailure` | stays; written by the flow's exit, read by the waits |
 | `stopAwaitsInitialization` | stays; consumed at the instance's end by `beginStopAfterInitialization` → `admitStop` (§3.2 b 1) |
 | `endsCoreAfterInitialization` | stays; consumed when the instance has no request in flight left (§3.2 b 2) |
 | `loopEpoch` | stays (the loop tasks; F6d) |
-| `initializeResolversTask` (side) | goes; the request's own cancellation |
+| `initializeResolversTask` (side) | stays to F6c-2 (rev 0.5): the flow's #955 cancel |
 | new `initializationInstance` | a host field, with a census row (rev 0.4: no `teardownOwed`) |
 | `.initialize`, `.awaitInitialized`, `.initialized` and `.stopAfterInitialization` waits | stay; answered at the flow's end or by F5's teardown |
-| `.initializeResolved`, `.initializeRecorded`, `.initializeDone`, `.startLoops` | go (F6c) |
+| `.initializeResolved`, `.initializeRecorded`, `.initializeDone`, `.startLoops` | go (F6c-1) |
 | `tearDownAfterFailedInitialization` | stays (rev 0.4): the failed initialization's teardown, run by the host at the instance's end |
-| `initializeDrive`, `endCoreAfterInitializationIfDue`; LandKeeper's live `initializeBegin/Resolved/Apply/Recorded/Finish/Done/EndedByDrain/Fail/TurnBody` | go (F6c); their bodies become the links |
+| `endCoreAfterInitializationIfDue` | stays (rev 0.5): the flow host calls it |
+| `initializeBegin`, `initializeFinish`, `initializeDone`, `KeeperInitializeRequest` | stay (rev 0.5): #612's `performInitialization` calls them; the request's `.runResolvers`, `.submitRecord` and `.finish` go in F6c-1 |
+| `initializeDrive`; LandKeeper's live `initializeBegin/Resolved/Apply/Recorded/Finish/Done/EndedByDrain/Fail/TurnBody` | go (F6c); their bodies become the links |
 | `initializeAfterReplayHeader`, `performInitialization` and its teardown | stay (#612) |
 
 ## Probes
+
+Rev 0.5, MF1 fixed (the loops' start as a commit effect):
+
+Probes: none — the evidence is rows and a compile mutant, run on the dev Mac (Swift 6.4.2, debug), quoted in §4.2's MF1 entry. KCD, IDS, KCP, the lints and the initialization set pass on both paths (650/75 with 1 known issue, MF2's; 82/30, 72/15, 65/3, 60/4, 62/7 with TurnRulesLint's list lowered).
+
+Rev 0.5, MF1 and MF2 probed:
+
+Probes: none — the evidence is rows, run on the dev Mac (Swift 6.4.2, debug) at #1420's head with #1413's 6030cc6f merged: MF1's `tickRightAfterTheLoopsStart` and MF2's `landFailureBeforeTheInitializationWithoutOnInitialize` (outputs quoted in §4.2), each a known issue on the flow path; KCD, IDS, KCP and the lint suites pass on both paths (262/15 with 2 known issues, 57/5).
+
+Rev 0.5:
+
+Probes: none — §4.2 is mac-mini-3's read of #1413's head (36ad3e49), with its call sites re-checked by grep on the same head: `KEEPER_INITIALIZATION_PATH` appears only in tests, the plan and its own source file; `LandKeeper+ReplayLegacy.swift:182`, `:204`, `:213` call the shared segments; `KeeperMachine.swift:1995` calls `endCoreAfterInitializationIfDue`; `staleInitializeResolutionStops` drives `.initializeResolved` at `:4261`. The flip's probe is mac-mini-1's whole `swift test` with `KEEPER_INITIALIZATION_PATH=flow` at #1413's head 0d0dc456 (macOS, debug, mac-mini-1; F6b itself isn't on that head):
+```
+rc=0, wall 89 s, no ✘, 0 XCTest failures
+differential: 90/90 compared, 0 threw
+Swift Testing runs: 685/52, 144/13, 1284/192 (4 known), 1705/198 (6 known), 101/9, 399/63, 96/13, 146/2, 3/1
+```
+The 1705/198 against 1698/197 on #1413's earlier heads is main's merge (#1394's membership and harness rows), not the initialization path.
 
 Rev 0.4, Review's settled-step follow-up on #1413:
 

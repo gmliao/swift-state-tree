@@ -250,17 +250,22 @@ package struct FlowWorker<M: FlowHost>: Sendable {
     }
     let fence: FlowFence<M.FlowAccess>
 
+    /// An interim exception (#1427): a fenced act runs host code from a worker, outside the
+    /// model's turns. It is removed once the adapter's state moves into its model (#546 B3).
+    /// New flows decide in an apply, leave effects owed to the host's after-commit step, and
+    /// return work as a worker's result (`Notes/design/handler-principles.md`, rules 6 and 7).
+    ///
     /// The fenced act (D20): `body` runs only while the seam is current. On `false` the worker
     /// doesn't act and doesn't retry; it returns its result as usual, whose seam ends the flow.
     /// It takes no access, so a host whose access is `Never` (the default) runs it too.
-    package func act(_ body: @escaping @Sendable () -> Void) async -> Bool {
+    package func interimAct(_ body: @escaping @Sendable () -> Void) async -> Bool {
         await fence.actPlain(body)
     }
 
     /// The fenced act with a value (B2, D64): `body` gets the host's access (`M.FlowAccess`),
     /// borrowed for the body's length, and runs only while the seam is current, in the fence's
     /// segment; its value comes back. `nil`: refused, and `body` didn't run. The contract on
-    /// `nil` is `act`'s on `false`.
+    /// `nil` is `interimAct`'s on `false`.
     ///
     /// The access is the host's choice: a non-`Sendable` value with the operations the host
     /// allows a worker (a keeper call that answers a ticket), never the actor. It can't be
@@ -275,18 +280,18 @@ package struct FlowWorker<M: FlowHost>: Sendable {
     /// stored actor (an access type answers an empty `customMirror` to close it), and
     /// `unsafeBitCast` reads anything. On a host whose access is `Never` this act stops the process
     /// (`withAccess`'s default there); its workers use the plain act.
-    package func act<T: Sendable>(_ body: @escaping @Sendable (borrowing M.FlowAccess) -> T) async -> T? {
+    package func interimAct<T: Sendable>(_ body: @escaping @Sendable (borrowing M.FlowAccess) -> T) async -> T? {
         await fence.act(body)
     }
 
     #if DEBUG
-    /// `act` behind a test's hold (plan §4.4): the hold is awaited, then the fence is read.
-    package func act(before hold: @escaping @Sendable () async -> Void, _ body: @escaping @Sendable () -> Void) async -> Bool {
+    /// `interimAct` behind a test's hold (plan §4.4): the hold is awaited, then the fence is read.
+    package func interimAct(before hold: @escaping @Sendable () async -> Void, _ body: @escaping @Sendable () -> Void) async -> Bool {
         await fence.actPlain(before: hold, body)
     }
 
-    /// `act(_:)` with a value, behind a test's hold: the hold is awaited, then the fence is read.
-    package func act<T: Sendable>(before hold: @escaping @Sendable () async -> Void,
+    /// `interimAct(_:)` with a value, behind a test's hold: the hold is awaited, then the fence is read.
+    package func interimAct<T: Sendable>(before hold: @escaping @Sendable () async -> Void,
                                   _ body: @escaping @Sendable (borrowing M.FlowAccess) -> T) async -> T? {
         await fence.act(before: hold, body)
     }
