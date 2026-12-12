@@ -35,9 +35,10 @@ extension KeeperModel {
     /// Tests: the sub-models' invariants at a step's end (#1382). Every machine entry opens with
     /// `defer { reportSubModels(…) }` (`scripts/lint-submodels.py`, rule `entry`), so every step
     /// kind reports, whatever way it exits. Unset, it is one optional load: `route` is a
-    /// non-escaping autoclosure, built only when the hook is set.
+    /// non-escaping autoclosure, built only when the hook is set. The hooks come through
+    /// `withTestHooksIfBound`, never the side store itself (ModelHoldsLintTests' side-store rule).
     func reportSubModels(_ behavior: KeeperBehavior, route: @autoclosure () -> String) {
-        guard let report = behavior.sideStore?.testHooks.subModelReport else { return }
+        guard let report = withTestHooksIfBound(behavior, { $0.subModelReport }) ?? nil else { return }
         report(subModelReport(route: route()))
     }
 

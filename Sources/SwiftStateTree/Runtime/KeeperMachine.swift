@@ -1257,6 +1257,14 @@ extension KeeperModel {
         return body(store.testHooks)
     }
 
+    /// `withTestHooks` for a reader that runs at every step's end (#1382, `reportSubModels`):
+    /// nil, without running `body`, while the side store isn't bound yet (a mail can step before
+    /// `.startLand` binds it). It hands `body` the hooks only, never the side.
+    func withTestHooksIfBound<R>(_ behavior: KeeperBehavior, _ body: (KeeperStoreTestHooks) -> R) -> R? {
+        guard let store = behavior.sideStore else { return nil }
+        return body(store.testHooks)
+    }
+
     /// What every step does at its end, an input's (`handle`) and a query's (`answer`) alike
     /// (Review r1 on #969, MF2: a query step can fail the land too).
     /// - The barrier's held intakes, when this step thawed or drained the land.
