@@ -730,16 +730,15 @@ struct LandRouterJoinTimeoutTests {
         #expect(await keeper.debugFreeze(generation: 1, timeout: testHangBound))
         let session = SessionID("s-frozen")
         let connection = await h.connect(session)
-        let arrived = await keeper.testPort.standing().joinsArrived
 
         let join = try h.startJoin(session, player: "p1")
         // The frozen land holds its intakes, so the join waits there: the core rests frozen.
-        #expect(await keeper.testPort.settle(joinsBegun: arrived + 1, within: testHangBound) == .frozen)
+        #expect(await keeper.testPort.settle(within: testHangBound) == .frozen)
         #expect(await timer.waitForArrivals(1))
         timer.open()
         // wall-clock: the budget check's count has no event; the check runs in the timer's Task once the hold opens
         #expect(await pollUntil { await h.router.joinBudgetChecksForTesting == 1 })
-        #expect(await keeper.testPort.settle(joinsBegun: arrived + 1, within: testHangBound) == .frozen)
+        #expect(await keeper.testPort.settle(within: testHangBound) == .frozen)
         #expect(await connection.frames.isEmpty, "the client was answered while the land was frozen")
         #expect(!(await connection.closed), "the session was closed while the land was frozen")
         #expect(await keeper.playerCount() == 0, "the voided join inserted its player")
