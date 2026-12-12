@@ -19,10 +19,11 @@ struct RouterTestState: StateNodeProtocol {
 
 // MARK: - Tests
 
-/// The join's flip has run (#1399 H2): the router binds the session inside `onMessage`, before
-/// the admission, and an admitted join's JoinResponse and firstSync go out from a task of its
-/// own; this waits for that task, the event a sleep stood in for. Bounded: a flip that never
-/// ends fails the row instead of hanging it.
+/// The join's flip has run (#1399 H2). The bind is final once `onMessage` returns: the router
+/// binds the session inside it, before the admission, and a refusal unbinds it there too. An
+/// admitted join's JoinResponse and firstSync go out from a task of its own (`awaitFlip`),
+/// which can still end the attempt; this waits for that task, so it doesn't outlive the row.
+/// Bounded: a flip that never ends fails the row instead of hanging it.
 private func joinFlipped(_ router: LandRouter<RouterTestState>, sourceLocation: SourceLocation = #_sourceLocation) async {
     if case .timedOut = await raceDeadline(testHangBound, { await router.waitForNoPendingFlipForTesting() }) {
         Issue.record("the join's flip never ended", sourceLocation: sourceLocation)
@@ -206,7 +207,6 @@ struct LandRouterTests {
         )
 
         await router.onMessage(try JSONEncoder().encode(joinMsg), from: sessionID)
-        try await Task.sleep(for: .milliseconds(50)) // wall-clock: a refused join: no bind may come later; the read passes falsely at worst
 
         // Session should NOT be bound
         let boundID = await router.getBoundLandID(for: sessionID)
@@ -231,7 +231,6 @@ struct LandRouterTests {
         )
 
         await router.onMessage(try JSONEncoder().encode(joinMsg), from: sessionID)
-        try await Task.sleep(for: .milliseconds(50)) // wall-clock: a refused join: no bind may come later; the read passes falsely at worst
 
         // Session should NOT be bound (join should be rejected)
         let boundID = await router.getBoundLandID(for: sessionID)
@@ -444,7 +443,6 @@ struct LandRouterTests {
         )
         
         await router.onMessage(try JSONEncoder().encode(actionMsg), from: sessionID)
-        try await Task.sleep(for: .milliseconds(50)) // wall-clock: an action refused in the handshake: no bind may come later; the read passes falsely at worst
         
         // Session should NOT be bound (action should be rejected during handshake)
         let boundID = await router.getBoundLandID(for: sessionID)
@@ -508,7 +506,6 @@ struct LandRouterTests {
         let msgpackData = try msgpackCodec.encode(joinMsg)
         
         await router.onMessage(msgpackData, from: sessionID)
-        try await Task.sleep(for: .milliseconds(50)) // wall-clock: a MessagePack join refused in the handshake: no bind may come later; the read passes falsely at worst
         
         // Session should NOT be bound (MessagePack should be rejected during handshake)
         let boundID = await router.getBoundLandID(for: sessionID)
@@ -899,7 +896,6 @@ struct LandRouterTests {
         
         let jsonData = try JSONEncoder().encode(joinMsg)
         await router.onMessage(jsonData, from: sessionID)
-        try await Task.sleep(for: .milliseconds(50)) // wall-clock: a refused join: no bind may come later; the read passes falsely at worst
         
         // Join should fail
         let boundID = await router.getBoundLandID(for: sessionID)
@@ -952,7 +948,6 @@ struct LandRouterTests {
             ))
         )
         await router.onMessage(try JSONEncoder().encode(actionMsg), from: session2)
-        try await Task.sleep(for: .milliseconds(50)) // wall-clock: an action refused in the handshake: no bind may come later; the read passes falsely at worst
         
         // Session 2 should still not be joined (action was rejected)
         let bound2After = await router.getBoundLandID(for: session2)
