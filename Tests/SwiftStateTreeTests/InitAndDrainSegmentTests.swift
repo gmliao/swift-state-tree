@@ -54,11 +54,18 @@ private final class SegmentReentryKeepers: @unchecked Sendable {
 }
 
 private let segmentReentryKeepers = SegmentReentryKeepers()
+/// The keepers whose OnInitialize posts a land failure as mail instead (`notePendingFailure`,
+/// no await): the step's final check takes it and settles the step (Review on #1413).
+private let segmentPostingKeepers = SegmentReentryKeepers()
 
 /// OnInitialize's body, after its log write: on a "reinit" land, a synchronous re-entry that the
 /// sentinel refuses. With no transport, nothing in the body's output path applies the refusal,
 /// so the turn's late backstop does, after the body.
 private func reenterIfAsked(_ ctx: LandContext) {
+    if let keeper = segmentPostingKeepers[ctx.landID] {
+        keeper.notePendingFailure(LandFailure(kind: .syncPlan, detail: "posted in OnInitialize", position: LandFailurePosition(stage: .syncPhase)))
+        return
+    }
     guard let keeper = segmentReentryKeepers[ctx.landID] else { return }
     keeper.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: the synchronous callback the sentinel refuses
 }
@@ -591,11 +598,40 @@ struct InitAndDrainSegmentTests {
             return await (try #require(await keeper.getReevaluationRecorder())).getAllFrames()
         }
         guard let drive = try await run(.drive), let flow = try await run(.flow) else { return }
-        func summary(_ frames: [ReevaluationTickFrame]) -> [String] {
-            frames.map { "tick \($0.tickId) init=\($0.initialize.map { "seq \($0.sequence) events \($0.serverEvents.count) hash \($0.stateHash ?? "-")" } ?? "none") lifecycle=\($0.lifecycleEvents.map(\.kind))" }
+        #expect(drive.contains { $0.initialize != nil }, "control: the drive keeps it: \(initFramesSummary(drive))")
+        #expect(initFramesSummary(flow) == initFramesSummary(drive), "flow \(initFramesSummary(flow)) vs drive \(initFramesSummary(drive))")
+    }
+
+    /// The settled-step route (Review on #1413, line comment at the `settled` guard): OnInitialize
+    /// posts a land failure as mail in its own step. On the flow path the engine's final check
+    /// takes it and settles the step, which keeps the link's writes; the frames and the state are
+    /// compared with the drive's.
+    @Test("A land failure posted as mail inside OnInitialize's step: the same frames and state on both paths (Review on #1413)")
+    func failurePostedInOnInitializeKeepsTheSameRecord() async throws {
+        func run(_ path: KeeperInitializationPath) async throws -> (frames: [ReevaluationTickFrame], rest: [String])? {
+            let (landID, gate) = segmentLandID("reinit")
+            defer { gate.release() }
+            let keeper = KeeperInitializationPath.$forNewKeepers.withValue(path) {
+                makeSegmentKeeper(tick: true, landID: landID, recording: true, autoStartLoops: true)
+            }
+            segmentPostingKeepers[landID] = keeper
+            defer { segmentPostingKeepers[landID] = nil }
+            guard await gate.waitUntilEntered("OnInitialize's resolver") else { return nil }
+            gate.release()
+            await keeper.awaitInitialization()
+            await keeper.waitForRecorderSubmissionsForTesting()
+            let frames = await (try #require(await keeper.getReevaluationRecorder())).getAllFrames()
+            return (frames, ["log \(await keeper.currentState().log)"])
         }
-        #expect(drive.contains { $0.initialize != nil }, "control: the drive keeps it: \(summary(drive))")
-        #expect(summary(flow) == summary(drive), "flow \(summary(flow)) vs drive \(summary(drive))")
+        guard let drive = try await run(.drive), let flow = try await run(.flow) else { return }
+        #expect(drive.frames.contains { $0.initialize != nil }, "control: the drive records it: \(initFramesSummary(drive.frames))")
+        let driveSummary = initFramesSummary(drive.frames) + drive.rest
+        let flowSummary = initFramesSummary(flow.frames) + flow.rest
+        #expect(flowSummary == driveSummary, "flow \(flowSummary) vs drive \(driveSummary)")
+    }
+
+    private func initFramesSummary(_ frames: [ReevaluationTickFrame]) -> [String] {
+        frames.map { "tick \($0.tickId) init=\($0.initialize.map { "seq \($0.sequence) events \($0.serverEvents.count) hash \($0.stateHash ?? "-")" } ?? "none") lifecycle=\($0.lifecycleEvents.map(\.kind))" }
     }
 
     // MARK: Drain

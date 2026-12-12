@@ -7205,14 +7205,16 @@ extension KeeperModel {
         _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        _ owed: KeeperInitializeOwedOutputs
+        _ owed: KeeperInitializeOwedOutputs,
+        settled: Bool
     ) {
-        // A land OnInitialize's step failed (its late backstop, T11) makes no port call: on the
-        // drive they ran inside that step, before the backstop (Review on #1413, S1). Its record
-        // is still staged, with no sync marker, as the drive staged it before the backstop
-        // (Codex MF3): OnInitialize applied, and replay must see it.
+        // A land OnInitialize's step failed (its late backstop, T11), or a step the engine
+        // settled on a failure its final check took, makes no port call: on the drive they ran
+        // inside that step, before the failure applied (Review on #1413, S1). Its record is
+        // still staged, with no sync marker, as the drive staged it (Codex MF3, and Review's
+        // settled-step row): OnInitialize's writes stay, and replay must see them.
         let marker: ReevaluationRecordedSyncMarker?
-        if side.failure == nil {
+        if side.failure == nil, !settled {
             marker = initializeTurnCallOuts(behavior, &side, &outputs, sequence: owed.sequence, tickId: owed.tickId)
         } else {
             marker = nil

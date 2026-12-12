@@ -1,5 +1,5 @@
 ---
-title: "The flow engine's settle keeps a link body's model writes: the host must not act on work a link owed it after a settled step"
+title: "The flow engine's settle keeps a link body's model writes: after a settled step the host makes none of the port calls a link owed it, but still records the writes that stayed"
 module: SwiftStateTurns
 date: 2026-12-12
 problem_type: bug_class
@@ -31,7 +31,7 @@ Rule 6 keeps port calls out of link bodies: a link that needs one leaves the wor
 
 ## Fix
 
-The host takes owed work after every entry, so nothing stays owed. It reads the entry's outcome right after it (`flows.stepSettled`): a settled step's owed work is dropped, since its apply didn't commit. A committed step on a land that failed after it makes no port call but keeps what the drive kept, such as the record of the apply that did happen (#1413, Codex MF3). In #1413 this is `initializationFlowAfterEntry` (`KeeperMachine.swift`) and `initializeOwedOutputs` (`LandKeeper.swift`).
+The host takes owed work after every entry, so nothing stays owed. It reads the entry's outcome right after it (`flows.stepSettled`). A settled step kept its links' writes, so dropping all its owed work would lose the record of state that stayed. A settled step and a committed step on a land that failed after it are treated alike: no port call, and the record of the apply is staged, as the drive staged it (#1413, Codex MF3 and Review's settled-step row). In #1413 this is `initializationFlowAfterEntry` (`KeeperMachine.swift`) and `initializeOwedOutputs` (`LandKeeper.swift`).
 
 ## Prevention
 
