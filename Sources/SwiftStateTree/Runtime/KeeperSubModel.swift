@@ -53,8 +53,24 @@ extension KeeperModel {
     /// - X1 (on the leave flow path): every leave in flight has an owner that ends it, a pending
     ///   leave input of its player or a leave flow's unresolved window of that entry. On the
     ///   drive, a running OnLeave effect owns it, which the model doesn't hold.
+    /// - X2 (on both leave paths): every join attempt in membership is held by a live join flow
+    ///   instance's `reservation`, and every such hold names an attempt membership has. The join
+    ///   is a flow on both paths: its intake begins the attempt and acquires the reservation in
+    ///   one apply, and the instance's exit releases it (`flowReleaseAcquired` → `endAttempt`).
     func crossInvariantViolations(_ behavior: KeeperBehavior) -> [String] {
         var violations: [String] = []
+        var holders: Set<UInt64> = []
+        for record in flows.records.values {
+            guard let call = record.call as? KeeperJoinFlowCall, record.acquired.contains("reservation") else { continue }
+            holders.insert(call.attempt)
+        }
+        let attempts = Set(membership.joinAttempts.keys)
+        for number in attempts.subtracting(holders).sorted() {
+            violations.append("X2: join attempt \(number) (\(membership.joinAttempts[number]?.requested.rawValue ?? "?")) has no join flow instance holding its reservation")
+        }
+        for number in holders.subtracting(attempts).sorted() {
+            violations.append("X2: a join flow instance holds attempt \(number)'s reservation, which membership has no record of")
+        }
         if behavior.leaveFlowIndex != nil {
             let pendingLeaves = Set(pendingItems.compactMap { item -> PlayerID? in
                 guard case let .lifecycle(lifecycle) = item, lifecycle.kind == .leave else { return nil }
