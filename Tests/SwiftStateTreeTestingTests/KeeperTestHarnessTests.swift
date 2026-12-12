@@ -502,6 +502,28 @@ struct KeeperTestHarnessTests {
         await keeper.forceShutdown()
     }
 
+    /// The tickless branch: a join held in its CanJoin resolver is never answered; the stepper
+    /// throws, named, within its answer bound instead of parking the test (#614).
+    @Test("joinSteppingTicksOnTickLand: a tickless join that isn't answered throws, named, within the answer bound")
+    func joinSteppingTicksBoundsATicklessJoin() async throws {
+        let (land, _, _) = try await rig(tick: false)
+        let keeper = land.keeper
+        land.hold(.canJoin)
+        let outcome = await raceDeadline(testHangBound) {
+            try await joinSteppingTicksOnTickLand(keeper, answerBound: .seconds(1)) {
+                try await keeper.join( // keeper-entry: allow the stepper under test drives a raw join
+                    session: PlayerSession(playerID: "p2", isVerified: true), clientID: ClientID("p2"), sessionID: SessionID("p2"), services: LandServices()
+                )
+            }
+        }
+        await land.release(.canJoin)
+        guard case .finished(.failure(let error)) = outcome else {
+            Issue.record("the stepper didn't throw within the hang bound: \(outcome)"); return
+        }
+        #expect(error is ManualTickError, "\(error)")
+        await keeper.forceShutdown()
+    }
+
     /// A join still waiting for the leave's tick when the land is shut down is answered by the
     /// shutdown, with no tick: nothing is left parked.
     @Test("a dropped harness on a tick land, then a shutdown: the join behind the leave is answered without a tick")
