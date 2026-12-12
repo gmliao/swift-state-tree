@@ -227,6 +227,30 @@ struct KeeperTestHarnessTests {
         try await land.finish()
     }
 
+    /// The same, with the call's task held through the reply's await: once the keeper fixed the
+    /// reply, `reply(of:)` reads the call's value, bounded by the harness's hang bound, and a
+    /// call that never ends fails named instead of parking the test (#614; Codex on #1361).
+    @Test("a reply fixed in the keeper's step whose call never ends fails named within the hang bound")
+    func replyFixedButCallNeverEndsFailsNamed() async throws {
+        let (land, _, _) = try await rig(tick: true, hangBound: .seconds(1))
+        let keeper = land.keeper
+        let afterReply = HarnessGate()
+        defer { afterReply.open() }
+        let call = land.begin(joinAs: "p2", client: "c") { client in
+            let decision = try await keeper.join( // keeper-entry: allow the call under the harness is a raw join whose task the test holds, as the row above
+                session: PlayerSession(playerID: "p2", isVerified: true), clientID: ClientID(client),
+                sessionID: SessionID(client), services: LandServices())
+            // Kept closed through the reply's await.
+            await afterReply.wait()
+            return decision
+        }
+        let outcome = await raceDeadline(testHangBound) { try await land.reply(of: call, within: .ticks(1)) }
+        guard case .finished(.failure(let error)) = outcome else {
+            Issue.record("the reply didn't fail within the hang bound: \(outcome)"); return
+        }
+        #expect(error is HarnessFailure, "\(error)")
+    }
+
     // MARK: What P5 showed
 
     @Test("a run parked on a harness hold is at rest: the land settles, the state is read, no tick is stepped", arguments: [false, true])

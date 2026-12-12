@@ -293,7 +293,14 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
             return await call.ended.wait(giveUp: giveUp)
         }
         shared.withLock { $0.onReplyFixed }?()
-        return try await call.reply
+        // Bounded (#614): the keeper fixed the reply, so the call's task ends at once unless the
+        // test holds it; one that never ends fails named instead of parking the test.
+        switch await raceDeadline(hangBound, { try await call.reply }) {
+        case let .finished(result):
+            return try result.get()
+        case .timedOut:
+            throw HarnessFailure("awaited \(call.label)'s reply; the keeper fixed it, but the call didn't end within \(hangBound); \(await standing())")
+        }
     }
 
     /// `begin`, then the reply.
