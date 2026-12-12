@@ -136,7 +136,11 @@ func testActionQueuingRealTick() async throws {
     }
     let alice = PlayerID("alice")
     // A tick land's join completes at its next tick (#954 5c): the loop's first tick, released here.
+    // The join must have arrived before that tick: released earlier, tick 0 runs without it, the
+    // join waits for tick 1, and nothing releases that tick's sleep (#614, Linux).
+    let arrived = await keeper.testPort.standing().joinsArrived
     let join = Task { try await keeper.join(playerID: alice, clientID: ClientID("c1"), sessionID: SessionID("s1")) }
+    #expect(await keeper.testPort.settle(joinsBegun: arrived + 1, within: testHangBound) == .settled, "the join never arrived")
     try #require(try await withinDeadline("the loop's first sleep", deadline: .seconds(60)) { await clock.waitForSleeps(1) } != nil)
     clock.releaseSleep()
     try #require(try await withinDeadline("the join's answer", deadline: .seconds(60)) { try await join.value } != nil)

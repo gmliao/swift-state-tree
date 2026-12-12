@@ -142,6 +142,10 @@ struct EmptyRoomTimerLeaveInFlightTests {
         // The ignored firing is spent: p2's end starts the timer over, and it drains.
         #expect(await holds.later.waitForArrivals(1), "the leave's end re-arms the timer")
         holds.later.open()
+        // As in the row below: the drain's start is the event `isDraining` reads (#614).
+        if case .timedOut = await raceDeadline(.seconds(10), { await keeper.waitUntilDrainStartedForTesting() }) {
+            Issue.record("the timer never started the drain")
+        }
         if case .timedOut = await raceDeadline(.seconds(10), { await keeper.waitUntilDrained() }) {
             Issue.record("the drain never ended")
         }
@@ -175,6 +179,12 @@ struct EmptyRoomTimerLeaveInFlightTests {
         #expect(await keeper.currentState().left == ["p2", "p1"])
         try #require(await holds.later.waitForArrivals(1, within: .seconds(10)), "the OnLeave apply didn't start the timer over")
         holds.later.open()
+        // The open only releases the timer's task. `waitUntilDrained` answers at once while no
+        // drain is requested, so it could return before the timer's firing lands (#614, Linux):
+        // wait for the drain's start first, the event the check below reads.
+        if case .timedOut = await raceDeadline(.seconds(10), { await keeper.waitUntilDrainStartedForTesting() }) {
+            Issue.record("the timer never started the drain")
+        }
         if case .timedOut = await raceDeadline(.seconds(10), { await keeper.waitUntilDrained() }) {
             Issue.record("the drain never ended")
         }
