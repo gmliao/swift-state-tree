@@ -332,6 +332,10 @@ struct KeeperBehavior: Sendable {
     var joinLandEndAnswers: KeeperJoinLandEndAnswers?
     /// The drain flow's index in `flowDefinitions` (F5a), on a live keeper.
     var drainFlowIndex: Int?
+    /// The leave flows' indices in `flowDefinitions` (F4a), on a live keeper whose leave path is
+    /// `.flow` (`KeeperLeavePath`): `leave` (a caller's) and `takeoverLeave` (no caller).
+    var leaveFlowIndex: Int?
+    var takeoverLeaveFlowIndex: Int?
 }
 
 /// What the behavior's fixed fields decide (#700 K1b-5 move, step 1): the reads a turn body made

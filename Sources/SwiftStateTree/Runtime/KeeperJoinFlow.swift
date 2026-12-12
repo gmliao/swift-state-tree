@@ -438,6 +438,8 @@ extension KeeperModel {
                 leaveBegin(behavior, &side, &outputs, playerID: player, clientID: clientID, sessionID: sessionID, entryGeneration: generation)
             }
             frame.side.joinTakeovers.append(KeeperJoinTakeover(request: request, player: player, oldSessionID: sessionID, joiningSessionID: call.sessionID, generation: generation))
+            // #1414: the takeover's leave is begun and filed for the `.join` step to drive.
+            frame.side.probe?("join-takeover-intake")
             leave = membership.leavesInFlight[player]
             holdsPlace = true
         }

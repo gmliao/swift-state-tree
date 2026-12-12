@@ -13,6 +13,7 @@ import SwiftStateTurns
 /// - I1: an attempt that holds a place has it in its player's reservations.
 /// - I2: no player maps to an empty reservation set.
 /// - I3: every reservation epoch, and every attempt's place, was issued by the epoch counter.
+/// - I4: every leave flow's window was keyed by a number the counter issued.
 @PlainData @SubModel
 struct KeeperMembership {
     /// Places reserved for duplicate logins that are between their cap check and their insert
@@ -36,6 +37,11 @@ struct KeeperMembership {
     /// Whether a join flow's input turn takes a record number: the land has OnJoin and is live
     /// (#954 5b-2b, case 12). Set once at the keeper's init.
     private(set) var joinInputTurnTakesSequence: Bool = true
+    /// The leave flows' windows (#1335 F4a), by the number their begin took
+    /// (`leaveFlowNumbers`): the leave in flight each opened, until its append resolved it or the
+    /// release of `leaveWindow` ended it.
+    private(set) var leaveFlowWindows: [UInt64: KeeperLeaveFlowWindow] = [:]
+    private(set) var leaveFlowNumbers: UInt64 = 0
 
     // MARK: Attempts
 
@@ -113,6 +119,31 @@ struct KeeperMembership {
         leavesInFlight.removeAll()
     }
 
+    // MARK: Leave flows
+
+    /// The next leave flow's number.
+    mutating func takeLeaveFlowNumber() -> UInt64 {
+        leaveFlowNumbers += 1
+        return leaveFlowNumbers
+    }
+
+    /// A leave flow's intake: the window its begin opened for `playerID`'s entry with `generation`.
+    mutating func beginLeaveFlow(_ number: UInt64, of playerID: PlayerID, generation: Epoch) {
+        leaveFlowWindows[number] = KeeperLeaveFlowWindow(player: playerID, generation: generation)
+    }
+
+    /// A leave flow's append ran: the pending item, or the append's own drop, owns the window.
+    mutating func resolveLeaveFlow(_ number: UInt64) {
+        leaveFlowWindows[number]?.resolved = true
+    }
+
+    /// The release of a leave flow's window, on every exit of its instance: the window it opened,
+    /// when no append resolved it (the caller ends it and counts the drop); nil otherwise.
+    mutating func endLeaveFlow(_ number: UInt64) -> KeeperLeaveFlowWindow? {
+        guard let window = leaveFlowWindows.removeValue(forKey: number), !window.resolved else { return nil }
+        return window
+    }
+
     // MARK: Teardown
 
     /// The teardown's clear: every reservation, and every attempt's place with it, so no attempt
@@ -138,6 +169,9 @@ struct KeeperMembership {
             if place > lastIssued {
                 violations.append("I3: attempt \(number)'s place \(place) is past the last issued \(lastIssued)")
             }
+        }
+        for number in leaveFlowWindows.keys.sorted() where number > leaveFlowNumbers {
+            violations.append("I4: leave flow \(number)'s window is past the last number \(leaveFlowNumbers)")
         }
         for (player, places) in rejoinReservations.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
             if places.isEmpty {
