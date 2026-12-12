@@ -247,6 +247,10 @@ private struct KeptEventsFixture {
     let adapter: TransportAdapter
     let transport: KeptEventsTransport
     let members: [KeptEventsMember]
+    /// The `.tickless` land's harness (#1333): it built and attached the adapter and joined the
+    /// members in turn. Held so the keeper lives as long as the fixture. Nil for `.periodicSync`,
+    /// which needs the keeper's loops (a harness gap) and keeps its raw keeper.
+    var harness: AdapterTestHarness<KeptEventsTestState>? = nil
 
     var a: KeptEventsMember { members[0] }
     var b: KeptEventsMember { members[1] }
@@ -298,6 +302,37 @@ private struct KeptEventsFixture {
             }
         }
         let transport = KeptEventsTransport()
+        // Fixed so env vars cannot change the sync path.
+        let envConfig = TransportEnvConfig(
+            enableDirtyTracking: true,
+            useSnapshotForSync: true,
+            syncStrategy: .delta,
+            profilingConfig: nil
+        )
+        let members = names.map(KeptEventsMember.init)
+        if case .tickless = land {
+            // Through the adapter harness (#1333): attached, its in-turn join. The freeze tests
+            // hold a settle: no deadline may fire inside the hold (#928).
+            let harness = try await AdapterTestHarness(
+                definition, initialState: KeptEventsTestState(), transport: transport, landID: "kept-events-test",
+                transportEnvConfig: envConfig,
+                adapterOptions: AdapterTestOptions(encodingConfig: .messagepack)
+            ) { adapter in
+                await adapter.setDebugFreezeSettleDeadline(freezeWithoutDeadline)
+                await adapter.setDebugFreezeAutoResumeTimeout(freezeWithoutDeadline)
+            }
+            for member in members {
+                let joined = try #require(try await harness.join(
+                    member.player.rawValue, session: member.session.rawValue, client: member.client.rawValue))
+                #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+            }
+            await harness.adapter.syncNow()
+            let fixture = KeptEventsFixture(
+                keeper: harness.land.keeper, adapter: harness.adapter, transport: transport, members: members, harness: harness)
+            await fixture.settle()
+            transport.recorder.clear()
+            return fixture
+        }
         let keeper = LandKeeper<KeptEventsTestState>(
             definition: definition,
             initialState: KeptEventsTestState()
@@ -306,20 +341,13 @@ private struct KeptEventsFixture {
             keeper: keeper,
             transport: transport,
             landID: "kept-events-test",
-            // Fixed so env vars cannot change the sync path.
-            transportEnvConfig: TransportEnvConfig(
-                enableDirtyTracking: true,
-                useSnapshotForSync: true,
-                syncStrategy: .delta,
-                profilingConfig: nil
-            ),
+            transportEnvConfig: envConfig,
             encodingConfig: .messagepack
         )
         await transport.setDelegate(adapter)
         // The freeze tests hold a settle: no deadline may fire inside the hold (#928).
         await adapter.setDebugFreezeSettleDeadline(freezeWithoutDeadline)
         await adapter.setDebugFreezeAutoResumeTimeout(freezeWithoutDeadline)
-        let members = names.map(KeptEventsMember.init)
         for member in members {
             await adapter.onConnect(sessionID: member.session, clientID: member.client)
             try await simulateRouterJoin(
@@ -671,8 +699,8 @@ struct TransportAdapterKeptEventsDebugFreezeTests {
     @Test("An event queued after the settle's commit arrives once after resume")
     func eventKeptBySettleArrivesAfterResume() async throws {
         let f = try await KeptEventsFixture.make(.tickless)
-        // The settle runs only through the keeper's attached transport (#546 L2d-1).
-        await f.keeper.setTransport(f.adapter)
+        // The settle runs only through the keeper's attached transport (#546 L2d-1): the
+        // harness attached it.
         try await f.set("score", 2)
 
         // The settle is the held one: the event is queued after its frame was built.
@@ -697,8 +725,8 @@ struct TransportAdapterKeptEventsDebugFreezeTests {
     @Test("A leave after the settle's commit sets membershipChanged")
     func leaveDuringSettleSendsFlagsMembership() async throws {
         let f = try await KeptEventsFixture.make(.tickless, members: ["a", "b"])
-        // The settle runs only through the keeper's attached transport (#546 L2d-1).
-        await f.keeper.setTransport(f.adapter)
+        // The settle runs only through the keeper's attached transport (#546 L2d-1): the
+        // harness attached it.
         try await f.set("score", 3)
 
         // Hold the settle after its commit: its state copy is already taken.
