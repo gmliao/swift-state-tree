@@ -132,28 +132,27 @@ struct HybridEventFrameGoldenTests {
         // `simulateRouterJoin`'s steps, waiting for the writer by its event instead of polling.
         // Both joins complete at the land's first tick (#954 5c), whose body returns at once: p1
         // arrives first, then p2, and one tick commits both.
-        let stepper = await JoinTickStepper(keeper)
-        var joins: [Task<JoinDecision, any Error>] = []
+        var joins: [KeeperJoinHandle] = []
         for n in 1 ... 2 {
             let (session, client) = (SessionID("s\(n)"), ClientID("c\(n)"))
             await adapter.onConnect(sessionID: session, clientID: client)
-            joins.append(Task {
-                try await keeper.join(
-                    session: PlayerSession(playerID: "p\(n)", deviceID: "dev-mock-p\(n)", metadata: [:]),
-                    clientID: client, sessionID: session, services: LandServices()
-                )
-            })
-            guard await keeper.testPort.settle(joinsBegun: n, within: testHangBound) == .settled else {
-                Issue.record("p\(n)'s join never arrived")
-                return AnyCodable("join never arrived")
-            }
+            let join = keeper.makeJoin(
+                session: PlayerSession(playerID: "p\(n)", deviceID: "dev-mock-p\(n)", metadata: [:]),
+                clientID: client, sessionID: session, services: LandServices(), admitThroughTransport: false)
+            joins.append(join)
+            // p1 has its place in the keeper's order before p2 begins (#1154 D3: its intake).
+            await join.waitForIntake()
         }
-        try await stepper.step(untilAnswered: 2, begun: 2)
+        let decisions = try await joinSteppingTicks(keeper) { [joins] in
+            var decisions: [JoinDecision] = []
+            for join in joins { decisions.append(try await join.outcome().decision) }
+            return decisions
+        }
         for n in 1 ... 2 {
             let (session, client) = (SessionID("s\(n)"), ClientID("c\(n)"))
             // The join joins as the player it requested (#1309).
             let player = PlayerID("p\(n)")
-            guard try await joins[n - 1].value == .allow else {
+            guard decisions[n - 1] == .allow else {
                 Issue.record("join denied")
                 return AnyCodable("join denied")
             }

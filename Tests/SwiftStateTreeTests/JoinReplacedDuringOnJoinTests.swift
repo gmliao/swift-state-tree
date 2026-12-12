@@ -219,7 +219,7 @@ struct JoinReplacedDuringResolveFlowTests {
         land.hold(.canJoin)
         let first = land.begin(join: "p1", client: "a", verified: true)
         #expect(await land.settle() == .settled)
-        #expect(await land.port.standing().heldRuns == 1, "the first join's merged run is held")
+        #expect(await land.port.standing().parkedWorkers == 1, "the first join's merged run is held")
         let second = land.begin(join: "p1", client: "b", verified: true)
         #expect(await land.settle() == .settled)
         await land.release(.canJoin)
