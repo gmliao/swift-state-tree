@@ -2770,32 +2770,39 @@ extension FlowEngineRuleTests {
         await actor.send(.hostStep { m, turn in m.flowBeginTeardown(0, value: 7, &turn) })
         #expect(await actor.committed.isEmpty)
         actor.clock.advance(to: 2)
-        #expect(await quiesces(actor))
+        // The wake comes from the timer's sleeper hopping to the actor: wait for it, bounded.
+        let quiet = Task { await actor.waitForQuiescence([.timers, .requests]) }
+        if case .success(true)? = await raceHangBound(quiet) {} else { Issue.record("the timer wake never settled") }
         #expect(await actor.committed == [7], "the teardown's timer wake was halted")
         #expect(await actor.flows.isEmpty)
         #expect(await actor.flows.landFailure == "land failed")
         await actor.send(.end)
     }
 
-    @Test("#1380: a begin-only drain flow and a teardown differ on a failed, draining land: the first is halted, the teardown's seams pass",
+    @Test("#1380: on a failed, draining land a flow that passes the drain's seams is halted at its result unless it is the teardown: isTeardown decides the halt, not passesDrainSeams",
           arguments: [true, false])
     func isTeardownDecidesTheHaltNotThePassedSeams(teardown: Bool) async throws {
         let fixture = Fixture()
         let definition = teardown ? teardownFlow([join()]) : drainRequestFlow(passesDrainSeams: true)
         let actor = FlowProbeActor([definition], fixture: fixture)
         defer { fixture.open("g7") }
-        await failAndRecord(actor, "land failed")
-        await actor.send(.drain)
         if teardown {
+            await failAndRecord(actor, "land failed")
+            await actor.send(.drain)
             await actor.send(.hostStep { m, turn in m.flowBeginTeardown(0, value: 7, &turn) })
         } else {
+            // Begun on a live land and held at its request, so the failure meets its resume.
             await actor.send(.trigger(definition: 0, value: 7))
+            try #require(await fixture.reach("at g7"))
+            await failAndRecord(actor, "land failed")
+            await actor.send(.drain)
         }
-        if teardown { try #require(await fixture.reach("at g7")) }
+        try #require(await fixture.reach("at g7"))
         fixture.open("g7")
         #expect(await quiesces(actor))
         #expect(await actor.committed == (teardown ? [7] : []), "isTeardown, not passesDrainSeams, decides the halt")
-        #expect(await actor.flows.isEmpty)
+        // The halted ordinary flow waits for the land's end (MF-3); the teardown has finished.
+        #expect(await actor.flows.isEmpty == teardown)
         await actor.send(.end)
     }
 }

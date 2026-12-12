@@ -594,6 +594,8 @@ package struct FlowDefinition<M: FlowHost>: Sendable {
     /// instance at a time. A recorded land failure doesn't halt it: its events still step and
     /// its steps commit, so its requests (a port call, a destroy handler's resolvers) leave the
     /// step on a failed land. Every other instance still settles. Implies `passesDrainSeams`.
+    /// `.teardown()` is checked by `end()` (`.unsuperseded()`, no acquires); a hand-built
+    /// `FlowDefinition(isTeardown: true)` bypasses that check.
     package let isTeardown: Bool
     /// The link that carries `commits: .cancelContract`: past it the caller's cancel isn't read.
     package let commitLink: Int?
@@ -1551,8 +1553,10 @@ extension FlowHost {
         // A teardown is begun only through `flowBeginTeardown`: `flowBegin` would halt it on a failed land
         // and skip the one-instance check. Read here, after the halted and ended exits, which read
         // no definition (D48), so a begin on a failed or ended land answers before this trap.
-        precondition(teardown || !declared.isTeardown,
-                     "#954 flow engine: flowBegin(\(definition)) names the teardown flow; begin it with flowBeginTeardown")
+        // `fatalError`, not `precondition`: its message prints in release builds too.
+        if !teardown, declared.isTeardown {
+            fatalError("#954 flow engine: flowBegin(\(definition)) names the teardown flow; begin it with flowBeginTeardown")
+        }
         record.passesDrainSeams = declared.passesDrainSeams
         var wrong: FlowError? = declared.call?.mismatch(value, link: 0)
         // The origin, next to the value: a caller's flow needs its caller before link 0 runs,
