@@ -41,7 +41,13 @@ struct RecordSchemaFingerprintTests {
             .appendingPathComponent(fileName)
             .path
         let metadata = try await ReevaluationRecordFile.openSource(filePath: path).getMetadata()
-        #expect(metadata.version == ReevaluationRecordVersion.current)
+        // The tracked records stay 3.7 through 3.8 (#1326): 3.8 only adds an optional field, and
+        // replay accepts every record from `minimumReplayable` on, so they are backward-read
+        // fixtures, not re-recorded at each minor.
+        func parts(_ version: String?) -> [Int] { (version ?? "").split(separator: ".").compactMap { Int($0) } }
+        let recorded = parts(metadata.version)
+        let minimum = parts(ReevaluationRecordVersion.minimumReplayable)
+        #expect(recorded.count == 2 && recorded[0] == minimum[0] && recorded[1] >= minimum[1], "\(String(describing: metadata.version))")
         #expect(metadata.schemaFingerprint == (try ReevaluationSchemaFingerprint.compute(for: HeroDefense.makeLand())))
     }
 }
