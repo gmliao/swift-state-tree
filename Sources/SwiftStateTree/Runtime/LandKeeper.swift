@@ -1816,6 +1816,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             "actor": labels(self),
             "model": labels(model),
             "model.membership": labels(model.membership),
+            "model.tickCounters": labels(model.tickCounters),
+            "model.syncCounters": labels(model.syncCounters),
             "behavior": labels(behavior),
             "behavior.config": labels(behavior.config),
             "turnSide": labels(turnSide),
@@ -4753,17 +4755,7 @@ extension KeeperModel {
     /// The tick a tickless drain (or a pending-items pass) records under: `nextTickId - 1`,
     /// advancing `nextTickId` first when no tick has been taken yet, so records never use -1.
     mutating func executingTickIdForPendingItems() -> Int64 {
-        var executingTickId = nextTickId - 1
-        if executingTickId < 0 {
-            nextTickId = max(lastCommittedTickId + 1, 0)
-            executingTickId = nextTickId - 1
-            // If still negative (lastCommittedTickId was -1), use 0
-            if executingTickId < 0 {
-                nextTickId = 1
-                executingTickId = 0
-            }
-        }
-        return executingTickId
+        tickCounters.executingTickIdForPendingItems()
     }
 
     /// The held result as its caller gets it, taking the failure out of the table.
@@ -5754,7 +5746,7 @@ extension KeeperModel {
                 state.clearDirty()
             }
             inTurnSyncDue = false
-            joinSyncWaitsForCommit = false
+            syncCounters.noteCommitted()
             side.probe?("sync-committed")
             // Joins left over a commit's budget: the next sync-only turn completes them.
             if !behavior.hasPeriodicSync {
@@ -5771,8 +5763,7 @@ extension KeeperModel {
             inTurnSyncDue = false
         case .deferredBackPressure:
             inTurnSyncDue = false
-            inTurnDeferredTurns += 1
-            if joinSyncOnly { joinSyncWaitsForCommit = true }
+            syncCounters.noteDeferred(joinSyncOnly: joinSyncOnly)
             if !behavior.hasPeriodicSync {
                 retrySyncOnlyTurnAfterWriterDrain(&side, &outputs, transport: transport)
             }
@@ -5848,9 +5839,7 @@ extension KeeperModel {
         after delay: Duration,
         transport port: any LandKeeperTransport
     ) {
-        guard joinSyncTurnBinding != syncBinding.current else { return }
-        joinSyncTurnBinding = syncBinding.current
-        joinSyncTurnsScheduledForTesting += 1
+        guard syncCounters.scheduleJoinSyncTurn(binding: syncBinding.current) else { return }
         beginRequestedSyncWork()
         let followUp = SyncTurnFollowUp(port: port, binding: syncBinding.current)
         if stageCoreSyncFollowUp(&side, .joinSync(delay: delay), followUp) { return }
@@ -6584,7 +6573,7 @@ extension KeeperModel {
         if side.failure != nil {
             // The land failed in this batch (#535): no tick handler, no events, no sync. The
             // inputs applied before it are recorded; no state hash and no W2 (it never ran).
-            lastCommittedTickId = tickId
+            tickCounters.commit(tickId: tickId)
             // The prefix's events and sync requests are taken and not sent: no output after a
             // failure (§3.2 step 4).
             _ = takeEmittedEvents(side, forTick: tickId)
@@ -6605,7 +6594,7 @@ extension KeeperModel {
         withHandlerStep(behavior, side, ctx) { m, ctx in
             runLifecycle(handler, &m.state, ctx)
         }
-        lastCommittedTickId = tickId
+        tickCounters.commit(tickId: tickId)
 
         var stateHash: String?
         var stateSnapshot: StateSnapshot?
@@ -6644,7 +6633,7 @@ extension KeeperModel {
         if joinSync {
             // Tick and sync work in one turn that is not a fold: counted apart, so turn timing
             // can tell these turns from folded ones.
-            joinSyncTicks += 1
+            syncCounters.noteJoinOnlySyncTick()
             if transportRecordsFolds, let transport,
                case .refused = callOut(behavior, &side, &outputs, { _, _ in transport.noteInTurnJoinSyncTick() }) {
                 refused = true
@@ -6683,7 +6672,7 @@ extension KeeperModel {
             tickLateness: start - fold.deadline,
             coincidentWindow: behavior.coincidentSyncWindow
         )
-        if report.isLate { lateFoldedSyncs += 1 }
+        if report.isLate { syncCounters.noteLateFold() }
         // A refusal ends the land in the call (`callOut`), before the tick's inputs: the caller's
         // failure branch skips them and the handler, so the position says the failure ended
         // the tick's inputs (`endsInputs`), with none applied, and replay skips them too.
@@ -7442,8 +7431,7 @@ extension KeeperModel {
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs
     ) -> ReevaluationTickRecord? {
-        let tickId = nextTickId
-        nextTickId += 1
+        let tickId = tickCounters.takeTurnID()
         let item = KeeperPendingItem.shutdown(KeeperPendingShutdownItem(
             sequence: sequence.take(),
             resolvedAtTick: lastCommittedTickId
@@ -7452,7 +7440,7 @@ extension KeeperModel {
         let applied = applyInputs(behavior, &side, &outputs, [item], executingTickId: tickId, reportJoins: { m, side, outputs, results in
             m.reportJoinsInTurn(behavior, &side, &outputs, results)
         }, flowInputTurn: Self.noFlowInputTurn).applied
-        lastCommittedTickId = tickId
+        tickCounters.commit(tickId: tickId)
         guard behavior.reevaluationRecorder != nil else { return nil }
         var record = makeTurnRecord(behavior, tickId: tickId, applied: applied, emitted: [])
         if behavior.config.enableLiveStateHashRecording {

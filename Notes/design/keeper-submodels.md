@@ -80,7 +80,7 @@ become returned results first.
 | 3 | Membership (with players) | `players`, `entryGenerations`, `rejoinReservations`, `rejoinReservationEpochs`, `leavesInFlight`, `joinAttempts`, `joinAttemptNumbers`, `joinInputTurnTakesSequence` | I1–I4 below | co-written 8 times (every leave and teardown) | attempts part now; with players as step 2 (§7) |
 | 4 | Debug freeze | the freeze's active request, its held inputs | an active freeze ⇒ frozen | `resumeStep` moves the held inputs into `pendingItems` | after `resumeStep` returns the released items |
 | 5 | Sync | the fold counters, and the `joinSync*` fields moved out of membership | overdue ≤ folded | every `joinSync*` writer is a sync function | fold counters now |
-| 6 | Ticks | `lastCommitted`, `next`, `ticksInFlight` | `lastCommitted` < `next`; `ticksInFlight` ∈ {0, 1} | low | now |
+| 6 | Ticks | `lastCommittedTickId`, `nextTickId`, `ticksInFlight` (`KeeperTicks`) | `lastCommitted` < `next`; `ticksInFlight` ≥ 0, not ≤ 1: a second `.tickDue` starts a tick while the first one's record is held (KeeperCorePathTests' out-of-order records row, MF1; probe on #1382) | low | done |
 | 7 | Flows | `FlowTable` and its flags | the table is self-contained already | flags wait for F4–F6 | table now; flags later |
 | 8 | Input queue | `pendingItems`, `serverInputsInFlight` | `serverInputsInFlight` == the server items queued or held | F5 rewrites it | after F5 |
 | 9 | Reevaluation and record | the recorder's state | — | #612 | after #612 |

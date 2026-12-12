@@ -60,7 +60,7 @@ struct KeeperCensusException {
 enum KeeperCensus {
     /// The groups `censusLabelsForTesting()` reflects.
     static let groups: Set<String> = [
-        "actor", "model", "model.membership", "behavior", "behavior.config", "turnSide", "turnSide.actions", "turnSide.replay", "behavior.reentrySentinel",
+        "actor", "model", "model.membership", "model.tickCounters", "model.syncCounters", "behavior", "behavior.config", "turnSide", "turnSide.actions", "turnSide.replay", "behavior.reentrySentinel",
     ]
 
     /// Every stored property, by storage path, with its home.
@@ -115,6 +115,8 @@ enum KeeperCensus {
             "actor.turnSide": .container,
             "behavior.config": .container,
             "model.membership": .container,
+            "model.tickCounters": .container,
+            "model.syncCounters": .container,
             "behavior.config.actualLandID": .behavior,
             "behavior.config.autoStartLoops": .behavior,
             "behavior.config.enableLiveStateHashRecording": .behavior,
@@ -240,11 +242,11 @@ enum KeeperCensus {
             "model.sequence": .model,
             "model.syncRequestsByTick": .model,
             "model.failureTableMisses": .model,
-            "model.foldedSyncs": .model,
+            "model.syncCounters.foldedSyncs": .model,
             "model.hasHeldTransport": .model,
             "model.inFlightRecordResults": .model,
             "model.inFlightRecordSequences": .model,
-            "model.inTurnDeferredTurns": .model,
+            "model.syncCounters.inTurnDeferredTurns": .model,
             "model.inTurnDrainRetryBinding": .model,
             "model.inTurnSyncDue": .model,
             "model.inTurnSyncTurnKind": .model,
@@ -252,17 +254,17 @@ enum KeeperCensus {
             "model.inputDrainScheduled": .model,
             "model.inputTurnResults": .model,
             "model.inputsSkippedAfterDestroy": .model,
-            "model.joinSyncRequestTurnsForTesting": .model,
-            "model.joinSyncTicks": .model,
-            "model.joinSyncTurnBinding": .model,
-            "model.joinSyncTurnsForTesting": .model,
-            "model.joinSyncTurnsScheduledForTesting": .model,
-            "model.joinSyncWaitsForCommit": .model,
+            "model.syncCounters.joinSyncRequests": .model,
+            "model.syncCounters.joinSyncTicks": .model,
+            "model.syncCounters.joinSyncTurnBinding": .model,
+            "model.syncCounters.joinSyncTurnsRun": .model,
+            "model.syncCounters.joinSyncTurnsScheduled": .model,
+            "model.syncCounters.joinSyncWaitsForCommit": .model,
             "model.landRandom": .model,
-            "model.lastCommittedTickId": .model,
-            "model.lateFoldedSyncs": .model,
-            "model.nextTickId": .model,
-            "model.overdueFoldedSyncs": .model,
+            "model.tickCounters.lastCommitted": .model,
+            "model.syncCounters.lateFoldedSyncs": .model,
+            "model.tickCounters.next": .model,
+            "model.syncCounters.overdueFoldedSyncs": .model,
             "model.passInProgress": .model,
             "model.passOrdinal": .model,
             "model.pendingItemScans": .model,
@@ -296,7 +298,7 @@ enum KeeperCensus {
             "model.syncStreamCounter": .model,
             "model.ticklessJobTurns": .model,
             "model.ticklessJobWork": .model,
-            "model.ticksInFlight": .model,
+            "model.tickCounters.inFlight": .model,
             "model.transportRecordsFolds": .model,
             "turnSide.replay.recordedPassMismatches": .replay,
             "turnSide.replay.reevaluationSink": .replay,
@@ -352,7 +354,7 @@ enum KeeperCensus {
         ),
         // S3 (F8): `runSync` writes these outside a turn, until K2's `.syncDue` step.
         .init(
-            fields: ["model.foldedSyncs", "model.overdueFoldedSyncs", "model.inTurnSyncDue"],
+            fields: ["model.syncCounters.foldedSyncs", "model.syncCounters.overdueFoldedSyncs", "model.inTurnSyncDue"],
             home: .model, why: "S3: written by runSync outside a turn", endsIn: "K2"
         ),
     ]
@@ -461,9 +463,9 @@ struct KeeperCensusTests {
             let container = KeeperCensus.groups.filter { path.hasPrefix($0 + ".") }.max { $0.count < $1.count }
                 ?? String(path.prefix { $0 != "." })
             switch (container, home) {
-            case ("model", .model), ("model.membership", .model), ("behavior", .behavior), ("behavior.config", .behavior), ("turnSide.replay", .replay):
+            case ("model", .model), ("model.membership", .model), ("model.tickCounters", .model), ("model.syncCounters", .model), ("behavior", .behavior), ("behavior.config", .behavior), ("turnSide.replay", .replay):
                 continue
-            case ("model", .container) where path == "model.membership":
+            case ("model", .container) where path == "model.membership" || path == "model.tickCounters" || path == "model.syncCounters":
                 continue
             case ("behavior", .container) where path == "behavior.config":
                 continue

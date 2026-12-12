@@ -36,21 +36,18 @@ struct KeeperModel: FlowHost {
     /// into a new field of the model.
     var membership: KeeperMembership = KeeperMembership()
 
-    // The join sync turns (#1382: moved out of membership; only sync functions write them).
-    /// A sync-only turn for waiting joins is scheduled: the binding generation it was scheduled
-    /// under (at most one per binding, as the drain retry).
-    var joinSyncTurnBinding: SyncTurnTicket?
-    /// Tick turns that ran their sync phase only for ready joins (no sync due by the cadence).
-    var joinSyncTicks: Int = 0
-    /// A join-only sync phase was deferred by back-pressure; cleared when a sync phase commits.
-    var joinSyncWaitsForCommit: Bool = false
-    /// Tests: requests that passed `requestJoinSyncTurn`'s own guards (counted before
-    /// the sync-only turn, whose guards may still skip the phase).
-    var joinSyncRequestTurnsForTesting: Int = 0
+    /// The sync loop's fold counters and the join sync turns (#1382, group 5): a sub-model,
+    /// changed only through its methods. The names below read it.
+    var syncCounters: KeeperSync = KeeperSync()
+    var joinSyncTurnBinding: SyncTurnTicket? { syncCounters.joinSyncTurnBinding }
+    var joinSyncTicks: Int { syncCounters.joinSyncTicks }
+    var joinSyncWaitsForCommit: Bool { syncCounters.joinSyncWaitsForCommit }
+    /// Tests: requests that passed `requestJoinSyncTurn`'s own guards.
+    var joinSyncRequestTurnsForTesting: Int { syncCounters.joinSyncRequests }
     /// Sync-only turns run for waiting joins (tests).
-    var joinSyncTurnsForTesting: Int = 0
+    var joinSyncTurnsForTesting: Int { syncCounters.joinSyncTurnsRun }
     /// Join sync turns scheduled after a committed phase (tests; #700 K1b-5a).
-    var joinSyncTurnsScheduledForTesting: Int = 0
+    var joinSyncTurnsScheduledForTesting: Int { syncCounters.joinSyncTurnsScheduled }
 
     // Queues, jobs and results.
     var pendingItems: [KeeperPendingItem] = []
@@ -132,16 +129,11 @@ struct KeeperModel: FlowHost {
     /// The ordinal of a tickless land's last pass, 0 before its first (#563). Replay counts the
     /// same passes; a sync output records the value it read after (`afterPass`).
     var passOrdinal: Int64 = 0
-    /// Syncs the sync loop folded into a coincident tick turn (diagnostics).
-    var foldedSyncs: Int = 0
-    /// Of `foldedSyncs`, those whose tick deadline had already passed at the fold. Mostly a race
-    /// between the phase-locked tick and sync loops, not tick lateness (#232; diagnostics).
-    var overdueFoldedSyncs: Int = 0
-    /// Folded syncs whose tick turn started later than `coincidentSyncWindow` after the deadline
-    /// the sync folded on (#232): counted when that turn starts (diagnostics).
-    var lateFoldedSyncs: Int = 0
-    /// Turns whose sync phase was deferred by writer back-pressure (diagnostics).
-    var inTurnDeferredTurns: Int = 0
+    /// The fold counters and the deferred turns (`syncCounters`, diagnostics).
+    var foldedSyncs: Int { syncCounters.foldedSyncs }
+    var overdueFoldedSyncs: Int { syncCounters.overdueFoldedSyncs }
+    var lateFoldedSyncs: Int { syncCounters.lateFoldedSyncs }
+    var inTurnDeferredTurns: Int { syncCounters.inTurnDeferredTurns }
     /// Recorder submissions enqueued so far: a turn compares it with its start to know whether
     /// it recorded anything (a tickless sync-only turn then ends its turn record, #327).
     var recorderSubmissionCount: Int = 0
@@ -150,19 +142,16 @@ struct KeeperModel: FlowHost {
     var inputsSkippedAfterDestroy: Int = 0
     /// Inputs rejected by `rejectSenderIfSuperseded` so far.
     var supersededSenderRejections: Int = 0
-    /// Next tick ID (0-based, increments with each tick) for deterministic replay.
-    /// This represents the ID that will be assigned to the next tick execution.
-    /// Using Int64 for long-running servers and replay compatibility.
-    var nextTickId: Int64 = 0
-    /// Last committed tick ID (the most recent tick that has completed execution).
-    /// This represents the world state's current committed tick.
-    /// Action/Event handlers should use this to bind to the committed world state.
-    /// Initialized to -1 to indicate no ticks have been committed yet.
-    var lastCommittedTickId: Int64 = -1
-    /// Ticks with a handler running (`runTick`), possibly suspended in their awaits. A count,
-    /// not a flag: a manual `stepTickOnce` can overlap a suspended tick, and the drain waits for
-    /// all of them.
-    var ticksInFlight: Int = 0
+    /// The tick IDs and the ticks in flight (#1382, group 6): a sub-model, changed only through
+    /// its methods.
+    var tickCounters: KeeperTicks = KeeperTicks()
+    /// The ID the next tick takes (`tickCounters.next`).
+    var nextTickId: Int64 { tickCounters.next }
+    /// The committed tick, which action and event handlers bind to; -1 before the first
+    /// (`tickCounters.lastCommitted`).
+    var lastCommittedTickId: Int64 { tickCounters.lastCommitted }
+    /// The ticks with a handler running (`tickCounters.inFlight`).
+    var ticksInFlight: Int { tickCounters.inFlight }
     /// Follow-ups armed and not yet run or retired: the writer-drain retry, the join-sync turn
     /// and a pending requested turn.
     var requestedSyncWork: Int = 0
