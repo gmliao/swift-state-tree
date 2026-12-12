@@ -28,16 +28,17 @@ private func answer(_ task: Task<Int, any Error>) async -> String {
 /// or more. "first" adds 1, "second" adds 10, and the commit's apply appends the result.
 private func twoLinks(_ runs: Runs, holdsSecond: Bool = false) -> FlowDefinition<FlowProbeMachine> {
     FlowProbeMachine.flow("Skip", call: Int.self)
-        .prepare("first", resolving: Int.self, yields: Int.self) { _, value -> FlowPrepared<Int, Void, Int> in
-            if value == 0 || value == 50 { return .passOn(value) }
-            return .request(value)
+        .prepare("first", resolving: Int.self, yields: Int.self,
+                 passingOn: { _, value in value == 0 || value == 50 ? value : nil }) { _, value in value
         } run: { ask, _ in
             runs.note("first \(ask)")
             return ask + 1
-        } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, resolved, _ in resolved }
-        .prepare("second", resolving: Int.self, yields: Int.self) { _, value -> FlowPrepared<Int, Void, Int> in
-            if value == 0 || value >= 100 { return .passOn(value) }
-            return .request(value)
+        } validate: { _, _ -> FlowVerdict<Void> in
+            runs.note("validate first")
+            return .accept(())
+        } apply: { _, resolved, _ in resolved }
+        .prepare("second", resolving: Int.self, yields: Int.self,
+                 passingOn: { _, value in value == 0 || value >= 100 ? value : nil }) { _, value in value
         } run: { [fixture = holdsSecond] ask, worker in
             runs.note("second \(ask)")
             if fixture {
@@ -45,7 +46,10 @@ private func twoLinks(_ runs: Runs, holdsSecond: Bool = false) -> FlowDefinition
                 _ = await worker.behavior.fixture.waitUnlessCancelled("second")
             }
             return ask + 10
-        } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { model, resolved, _ in
+        } validate: { _, _ -> FlowVerdict<Void> in
+            runs.note("validate second")
+            return .accept(())
+        } apply: { model, resolved, _ in
             model.committed.append(resolved)
             return resolved
         }
@@ -56,6 +60,7 @@ private func twoLinks(_ runs: Runs, holdsSecond: Bool = false) -> FlowDefinition
         .onSuperseded { _, _ in .refused(ProbeRefusal.superseded) }
         .onCancelled { _, _ in .failed(CancellationError()) }
         .onFailure { _, _, error in .failed(error) }
+        .runsDuringDrain(.begin)
         .end().definition
 }
 
@@ -68,7 +73,8 @@ struct FlowPrepareSkipTests {
         // 0 has nothing for the first link to resolve; the second link's work is asked for... except
         // that 0 has nothing for it either, so no request is filed at all.
         #expect(await answer(call(actor, 0)) == "success 0")
-        #expect(runs.all.isEmpty, "a worker ran for nothing: \(runs.all)")
+        // Neither a worker nor a skipped link's validate ran (the validate's own counter).
+        #expect(runs.all.isEmpty, "a worker or a skipped link's validate ran: \(runs.all)")
         #expect(await actor.flows.nextFiling == 0, "a request was filed for nothing")
         #expect(await actor.turnStats.openRequests == 0)
         #expect(await actor.flows.isEmpty)
@@ -81,7 +87,7 @@ struct FlowPrepareSkipTests {
         let runs = Runs()
         let actor = FlowProbeActor([twoLinks(runs)], fixture: Fixture())
         #expect(await answer(call(actor, 5)) == "success 16")
-        #expect(runs.all == ["first 5", "second 6"], "\(runs.all)")
+        #expect(runs.all == ["first 5", "validate first", "second 6", "validate second"], "\(runs.all)")
         #expect(await actor.flows.nextFiling == 2)
         #expect(await actor.read { $0.committed } == [16])
         await actor.send(.end)
@@ -93,8 +99,8 @@ struct FlowPrepareSkipTests {
         // The first link passes on only 0, which the second passes on too; so here the first
         // link's skip is followed by the second's request through a flow whose second link asks.
         let definition = FlowProbeMachine.flow("SkipThenAsk", call: Int.self)
-            .prepare("first", resolving: Int.self, yields: Int.self) { _, value -> FlowPrepared<Int, Void, Int> in
-                .passOn(value + 7)
+            .prepare("first", resolving: Int.self, yields: Int.self,
+                     passingOn: { _, value in value + 7 }) { _, value in value
             } run: { ask, _ in
                 runs.note("first \(ask)")
                 return ask
@@ -125,7 +131,7 @@ struct FlowPrepareSkipTests {
         let actor = FlowProbeActor([twoLinks(runs)], fixture: Fixture())
         // 99: the first link asks (99 → 100), the second passes 100 on and the flow ends with it.
         #expect(await answer(call(actor, 99)) == "success 100")
-        #expect(runs.all == ["first 99"], "\(runs.all)")
+        #expect(runs.all == ["first 99", "validate first"], "\(runs.all)")
         #expect(await actor.flows.nextFiling == 1)
         #expect(await actor.flows.isEmpty, "the instance stayed after the last link passed on")
         await actor.send(.end)
@@ -143,35 +149,76 @@ struct FlowPrepareSkipTests {
         let records = await actor.flows.records
         #expect(records.count == 1)
         #expect(records.values.first?.link == 1, "the instance is parked at link \(String(describing: records.values.first?.link)), not at the second")
-        #expect(runs.all == ["second 50"], "the first link's worker ran: \(runs.all)")
+        #expect(runs.all == ["second 50"], "the first link's worker or validate ran: \(runs.all)")
         #expect(await actor.flows.nextFiling == 1)
         await actor.send(.end)
         #expect(await answer(task) == outcome(.failure(ProbeRefusal.landShuttingDown)))
         #expect(runs.all.contains("drain at second"), "the drain's exit saw another link: \(runs.all)")
     }
 
-    @Test("a record and replay of a skipping flow takes the same path: the same calls, filings and model, and no divergence")
+    @Test("a record and replay of a skipping flow, with a mail taken between two calls, takes the same path: the same answers, filings and model, and no divergence")
     func replayTakesTheSamePath() async throws {
-        func run(_ actor: FlowProbeActor) async -> (answers: [String], committed: [Int], filings: UInt64) {
+        func run(_ actor: FlowProbeActor, replaying: Bool) async -> (answers: [String], committed: [Int], filings: UInt64, log: [String]) {
             var answers: [String] = []
-            for value in [0, 5, 99] { answers.append(await answer(call(actor, value))) }
+            answers.append(await answer(call(actor, 0)))
+            answers.append(await answer(call(actor, 5)))
+            // Live posts the mail inside the step, which takes it; a replay is served the recorded one there.
+            await actor.send(.hostStep { model, turn in
+                if !replaying { _ = actor.post(.drain) }
+                model.log.append("took \(turn.takeMail().count)")
+            })
+            answers.append(await answer(call(actor, 99)))
             let committed = await actor.read { $0.committed }
-            return (answers, committed, await actor.flows.nextFiling)
+            return (answers, committed, await actor.flows.nextFiling, await actor.log)
         }
         let live = FlowProbeActor([twoLinks(Runs())], fixture: Fixture())
         await live.recordMail()
-        let liveResult = await run(live)
+        let liveResult = await run(live, replaying: false)
         let tape = await live.recordedMail
+        try #require(!tape.isEmpty, "the tape is empty: the row replays no mail")
         await live.send(.end)
         let replay = FlowProbeActor([twoLinks(Runs())], fixture: Fixture())
         await replay.replay(tape)
-        let replayResult = await run(replay)
+        let replayResult = await run(replay, replaying: true)
         await replay.finishReplay()
-        #expect(liveResult.answers == ["success 0", "success 16", "success 100"])
+        #expect(liveResult.answers == ["success 0", "success 16", "success 100"], "\(liveResult.answers)")
+        #expect(liveResult.log == ["took 1"], "the mail was not taken: \(liveResult.log)")
         #expect(replayResult.answers == liveResult.answers)
         #expect(replayResult.committed == liveResult.committed)
         #expect(replayResult.filings == liveResult.filings, "the replay filed a different set of requests")
+        #expect(replayResult.log == liveResult.log)
         #expect(await replay.replayDivergences.isEmpty)
         await replay.send(.end)
+    }
+
+    @Test("a flow that runs during a drain's begin: pass-on then its terminal apply runs on a draining land, with no drain seam between them")
+    func passOnThenApplyDuringADrain() async {
+        let runs = Runs()
+        let definition = FlowProbeMachine.flow("DrainSkip", call: Int.self)
+            .prepare("first", resolving: Int.self, yields: Int.self,
+                     passingOn: { _, value in value }) { _, value in value
+            } run: { ask, _ in
+                runs.note("first \(ask)")
+                return ask
+            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, resolved, _ in resolved }
+            .apply("write", yields: Int.self) { model, value in
+                model.committed.append(value)
+                return value
+            }
+            .onDrain { _, label in
+                runs.note("drain at \(label)")
+                return .refused(ProbeRefusal.landShuttingDown)
+            }
+            .onSuperseded { _, _ in .refused(ProbeRefusal.superseded) }
+            .onCancelled { _, _ in .failed(CancellationError()) }
+            .onFailure { _, _, error in .failed(error) }
+            .runsDuringDrain(.begin)
+            .end().definition
+        let actor = FlowProbeActor([definition], fixture: Fixture())
+        await actor.send(.drain)
+        #expect(await answer(call(actor, 7)) == "success 7", "the terminal apply didn't run on the draining land: \(runs.all)")
+        #expect(await actor.read { $0.committed } == [7])
+        #expect(runs.all.isEmpty, "\(runs.all)")
+        await actor.send(.end)
     }
 }

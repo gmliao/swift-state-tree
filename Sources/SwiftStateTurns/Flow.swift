@@ -2390,6 +2390,10 @@ extension FlowHost {
                     stageRequest(&record, id, ask, payload, deadline, &staging, &turn)
                     return
                 case .passOn(let value):
+                    // The builder gives a commit link no `passingOn`; only a hand-built one gets here.
+                    if definition.commitLink == record.link {
+                        fatalError("flow \(definition.name): link \(definition.links[record.link].label) is the commit link and can't pass on; its decision is the commit")
+                    }
                     // #1417: nothing to resolve this time. The next link runs in this entry's
                     // segment, so no seam check, supersede or drain lands between the two; its
                     // generation check is the loop's own, before each link.
