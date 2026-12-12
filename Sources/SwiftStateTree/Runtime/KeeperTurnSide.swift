@@ -538,19 +538,21 @@ extension KeeperTurnSide {
     func takeFailureMail() { failureTake?.call() }
 
     /// Runs `body` with `take` lent as the step's failure take (F5-0, plan §3.1). The take
-    /// captures the step's `&turn`; it never outlives `body`.
-    mutating func withFailureTake<R>(_ take: () -> Void, _ body: (inout KeeperTurnSide) -> R) -> R {
-        withoutActuallyEscaping(take) { lent in
-            let previous = failureTake
-            failureTake = KeeperFailureTake(call: lent)
-            defer { failureTake = previous }
-            return body(&self)
-        }
+    /// points at the step's `turn`; it never outlives `body`.
+    mutating func withFailureTake<R>(_ take: KeeperFailureTake, _ body: (inout KeeperTurnSide) -> R) -> R {
+        let previous = failureTake
+        failureTake = take
+        defer { failureTake = previous }
+        return body(&self)
     }
 }
 
-/// A step's lent failure take (F5-0): a closure over the step's `&turn`, held only while the
-/// step's body runs on the core's executor, and never sent anywhere.
+/// A step's lent failure take (F5-0): the step's `turn`, by pointer, held only while the step's
+/// body runs on the core's executor, and never sent anywhere. A pointer, not a closure over
+/// `&turn`: a closure stored in the side is boxed on the heap at every step, one allocation per
+/// tick turn (CI's allocation budget on #1371). The take still goes through `Turn.takeMail`.
 struct KeeperFailureTake: @unchecked Sendable {
-    let call: () -> Void
+    let turn: UnsafeMutablePointer<Turn<KeeperModel>>
+
+    func call() { KeeperModel.takeFailureMail(turn.pointee.behavior, &turn.pointee) }
 }

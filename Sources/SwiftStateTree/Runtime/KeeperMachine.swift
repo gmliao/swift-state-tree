@@ -840,8 +840,9 @@ extension KeeperModel {
         case let .setTransport(port, owner):
             step(behavior, store) { m, side, outputs in m.setTransportBody(behavior, &side, &outputs, port, owner: owner) }
         case let .syncFollowUpDue(id):
-            func take() { Self.takeFailureMail(behavior, &turn) }
-            stepTaking(behavior, store, take) { m, side, outputs in m.syncFollowUpDueBody(behavior, &side, &outputs, id: id) }
+            withUnsafeMutablePointer(to: &turn) { t in
+                stepTaking(behavior, store, t) { m, side, outputs in m.syncFollowUpDueBody(behavior, &side, &outputs, id: id) }
+            }
         case let .destroyTimerFired(ticket):
             // After the core ended (`endCore`, `.land` not live), nothing answers `drainEnded`
             // again: answered at once (Review r4 on #1037).
@@ -893,8 +894,9 @@ extension KeeperModel {
             if !drainWasScheduled, inputDrainScheduled { turn.queue(.inputDrainDue, behind: .land) }
             if let caller = turn.input { turn.reply(to: caller, .success(.serverInput(outcome))) }
         case .requestJoinSyncTurn:
-            func take() { Self.takeFailureMail(behavior, &turn) }
-            stepTaking(behavior, store, take) { m, side, outputs in m.requestJoinSyncTurnBody(behavior, &side, &outputs) }
+            withUnsafeMutablePointer(to: &turn) { t in
+                stepTaking(behavior, store, t) { m, side, outputs in m.requestJoinSyncTurnBody(behavior, &side, &outputs) }
+            }
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case let .action(envelope, who, cancelled, cancellation, enforcingLimits):
             let caller = turn.input
@@ -2427,17 +2429,18 @@ extension KeeperModel {
     }
 
     /// `step` with the turn's failure take lent to the body (#1335 F5-0, plan §3.1): a reader in
-    /// the body takes a `landFailure` mail posted while the step runs. `take` captures the
-    /// step's `&turn`; the body never reaches the turn while it may call it, except through a
-    /// flow engine entry, which withdraws it (`applyInputs`).
+    /// the body takes a `landFailure` mail posted while the step runs. `turn` points at the
+    /// step's turn (the caller's `withUnsafeMutablePointer(to: &turn)`); the body reaches the
+    /// turn only through it, and never while it may take, except through a flow engine entry,
+    /// which withdraws the take (`applyInputs`).
     mutating func stepTaking<R>(
         _ behavior: KeeperBehavior,
         _ store: KeeperSideStore,
-        _ take: () -> Void,
+        _ turn: UnsafeMutablePointer<Turn<KeeperModel>>,
         _ body: (inout KeeperModel, inout KeeperTurnSide, inout TurnOutputs) -> R
     ) -> R {
         step(behavior, store) { m, side, outputs in
-            side.withFailureTake(take) { side in body(&m, &side, &outputs) }
+            side.withFailureTake(KeeperFailureTake(turn: turn)) { side in body(&m, &side, &outputs) }
         }
     }
 
@@ -2577,12 +2580,13 @@ extension KeeperModel {
         }
         // `runTick` fires it right before the turn; `tickTurnBody` fires only "turn-end".
         store.withSide { side in side.probe?("turn-begin") }
-        func take() { Self.takeFailureMail(behavior, &turn) }
-        let output = stepTaking(behavior, store, take) { m, side, outputs in
-            m.tickTurnBody(behavior, &side, &outputs, handler: handler, tickId: tickId,
-                           transport: side.storedSyncsInTurn ? side.attachedTransport : nil, fold: fold, foldStart: foldStart,
-                           flowInputTurn: { m, frame, item in m.flowInputTurnInBatch(item, &frame, &turn) },
-                           sendFlowReply: { caller, reply in turn.reply(to: caller, reply) })
+        let output = withUnsafeMutablePointer(to: &turn) { t in
+            stepTaking(behavior, store, t) { m, side, outputs in
+                m.tickTurnBody(behavior, &side, &outputs, handler: handler, tickId: tickId,
+                               transport: side.storedSyncsInTurn ? side.attachedTransport : nil, fold: fold, foldStart: foldStart,
+                               flowInputTurn: { m, frame, item in m.flowInputTurnInBatch(item, &frame, &t.pointee) },
+                               sendFlowReply: { caller, reply in t.pointee.reply(to: caller, reply) })
+            }
         }
         let (_, submission) = stepSubmitting(behavior, store) { m, _, outputs in
             m.stageRecorderSubmission(behavior, output.record, endsTurn: behavior.isTickless, outputs: &outputs)
@@ -2690,8 +2694,9 @@ extension KeeperModel {
             stopStartsDrain(behavior, store, &turn)
             return
         }
-        func take() { Self.takeFailureMail(behavior, &turn) }
-        let record = stepTaking(behavior, store, take) { m, side, outputs in m.shutdownTurnBetweenTicksBody(behavior, &side, &outputs) }
+        let record = withUnsafeMutablePointer(to: &turn) { t in
+            stepTaking(behavior, store, t) { m, side, outputs in m.shutdownTurnBetweenTicksBody(behavior, &side, &outputs) }
+        }
         guard let record else {
             stopStartsDrain(behavior, store, &turn)
             return
@@ -2904,11 +2909,12 @@ extension KeeperModel {
             let violationsBeforeEncode = behavior.reentrySentinel.reentryViolations
             let preparedRecordBytes = KeeperModel.prepareFallbackRecordBytes(behavior, batch)
             if applyLateReentryOutsideFrame(behavior, store, since: violationsBeforeEncode, endsTicklessTurn: true) { continue }
-            func take() { Self.takeFailureMail(behavior, &turn) }
-            let outcome = stepTaking(behavior, store, take) { m, side, outputs in
-                m.inputTurnBody(behavior, &side, &outputs, batch, removingFromQueue: true, preparedRecordBytes: preparedRecordBytes,
-                                flowInputTurn: { m, frame, item in m.flowInputTurnInBatch(item, &frame, &turn) },
-                                sendFlowReply: { caller, reply in turn.reply(to: caller, reply) })
+            let outcome = withUnsafeMutablePointer(to: &turn) { t in
+                stepTaking(behavior, store, t) { m, side, outputs in
+                    m.inputTurnBody(behavior, &side, &outputs, batch, removingFromQueue: true, preparedRecordBytes: preparedRecordBytes,
+                                    flowInputTurn: { m, frame, item in m.flowInputTurnInBatch(item, &frame, &t.pointee) },
+                                    sendFlowReply: { caller, reply in t.pointee.reply(to: caller, reply) })
+                }
             }
             if !outcome.record.isEmpty {
                 let (_, submission) = stepSubmitting(behavior, store) { m, _, outputs in
