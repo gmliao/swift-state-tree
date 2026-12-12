@@ -227,6 +227,42 @@ struct TakeoverRetiresOldSessionTests {
         #expect(await container.keeper.currentState().players.isEmpty, "the old session's OnLeave didn't apply")
     }
 
+    /// #1414: a land failure posted while the takeover join's `.join` step runs (here from the
+    /// step's probe at the takeover's intake; in production from the adapter's own thread) is
+    /// taken by that step, so the takeovers it filed belong to a failed land: the old session
+    /// isn't retired (no `superseded` close; the failure's teardown closes it), and its OnLeave
+    /// doesn't run.
+    @Test("#1414: a land failure taken in a takeover join's intake step: the old session isn't retired and its OnLeave doesn't run")
+    func failureInTakeoverIntakeRetiresNothing() async throws {
+        let (transport, router, manager) = try await retireRouter()
+        let log = EventLog()
+        let old = SessionID("s-old"), new = SessionID("s-new-\(UUID().uuidString)")
+        await transport.handleConnection(sessionID: old, connection: RetireConnection("old", log), authInfo: retireToken)
+        await transport.handleIncomingMessage(sessionID: old, data: retireJoin("join-old"))
+        #expect(await log.waitFor("old join ok"))
+        let landID = try #require(await router.getBoundLandID(for: old))
+        let container = try #require(await manager.getLand(landID: landID))
+        let keeper = container.keeper
+        let probes = EventLog()
+        await keeper.setInTurnProbeForTesting { [weak keeper] label in
+            probes.append(label)
+            if label == "join-takeover-intake" {
+                keeper?.notePendingFailure(LandFailure(kind: .syncPlan, detail: "retire-1414", position: LandFailurePosition(stage: .syncPhase)))
+            }
+        }
+
+        await transport.handleConnection(sessionID: new, connection: RetireConnection("new", log), authInfo: retireToken)
+        await transport.handleIncomingMessage(sessionID: new, data: retireJoin("join-new"))
+        #expect(await log.waitFor { $0.contains { $0.hasPrefix("new error") || $0 == "new join failed" } }, "the takeover join was never answered: \(log.events)")
+        #expect(await log.waitFor { $0.contains { $0.hasPrefix("old close") } }, "the failed land never closed the old socket: \(log.events)")
+        // The premise: the takeovers were driven after the failure was taken.
+        #expect(probes.events.contains("join-takeovers-driven failed=true"), "premise: \(probes.events)")
+        #expect(keeper.failure != nil, "control: the land failed")
+        let events = log.events
+        #expect(!events.contains("old close \(SessionClose.Code.superseded)"), "the old session was retired on a failed land: \(events)")
+        #expect(await keeper.currentState().players == [PlayerID("p1"): old.rawValue], "the old session's OnLeave ran on a failed land")
+    }
+
     /// Reusing a session ID across connections isn't a supported reconnect, and the stock
     /// transport doesn't let a routed join reach it: a connection whose ID is still held is
     /// closed at connect. The adapter's own guard for a transport that does reuse an ID is
