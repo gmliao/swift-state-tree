@@ -139,6 +139,7 @@ enum KeeperCensus {
             "behavior.flowReads": .behavior,
             // #954 5b-2b: the join path switch and the join flow's index.
             "behavior.joinFlowIndex": .behavior,
+            "behavior.drainFlowIndex": .behavior,
             "behavior.joinLandEndAnswers": .behavior,
             // #546 row c (#1269): the entry notices' sink slot, a set-once, lock-guarded
             // reference (a listed exception below).
@@ -173,6 +174,8 @@ enum KeeperCensus {
             "turnSide.attachedTransport": .outside(.bindingToken),
             "turnSide.attachedSyncsInTurn": .outside(.bindingToken),
             "turnSide.releasedStandIn": .outside(.bindingToken),
+            "turnSide.teardownPort": .outside(.bindingToken),
+            "turnSide.teardownRandom": .outside(.stepScope),
             "turnSide.sharedBoundRequester": .outside(.bindingToken),
             "turnSide.sharedAttachedGate": .outside(.bindingToken),
             "turnSide.keeperReference": .replaced(by: "K2"),
@@ -221,6 +224,9 @@ enum KeeperCensus {
             "model.initializationPhase": .model,
             // K2-2 commit 1b: the drain's and the stop's phases, the drain's start, the loops' epoch.
             "model.drainPhase": .model,
+            // F5a: the drain flow's begin owed to the tick in flight, and its failure start.
+            "model.teardownOwedAfterTick": .model,
+            "model.teardownStartsOnFailure": .model,
             "model.stopPhase": .model,
             "model.stopAwaitsInitialization": .model,
             "model.failureSubmittedBeforeStart": .model,
@@ -377,6 +383,8 @@ extension KeeperCensus {
         "turnSide.attachedTransport": "the binding token on the inputs that need the port",
         "turnSide.attachedSyncsInTurn": "the binding token: the stored witness answer, set by .setTransport's step (K2-2 commit 3a)",
         "turnSide.releasedStandIn": "the binding token: the released stand-in .drainFinished's step makes and a later .setTransport attaches",
+        "turnSide.teardownPort": "the binding token: the port the drain flow's begin captured, which its notify link tells (F5a, #698)",
+        "turnSide.teardownRandom": "the step scope's generator: the drain flow's one detached copy, which its destroy handlers and AfterFinalize continue (F5a)",
         "turnSide.sharedBoundRequester": "the binding token",
         "turnSide.sharedAttachedGate": "the binding token: the attached transport's copy a facade reads during a step (K2-2 commit 4, plan §14.2), written through attachedTransport's didSet",
         "turnSide.drainStartedWaitersForTesting": "test waiters on replies",

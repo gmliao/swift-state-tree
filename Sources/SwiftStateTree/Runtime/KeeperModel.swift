@@ -187,6 +187,13 @@ struct KeeperModel: FlowHost {
     var hasHeldTransport: Bool = false
     /// Set when the drain starts the destroy handlers; `applyPendingItem` applies nothing after.
     var destroyHandlersStarted: Bool = false
+    /// The drain flow's begin is owed to the tick in flight (F5a): its record's step begins the
+    /// teardown once no tick is in flight. The drive's `drainPhase == .waitingForTick`, named.
+    var teardownOwedAfterTick: Bool = false
+    /// The drain was started by the land's failure (`startFailureTeardownIfNeeded`, F5a): the
+    /// drain flow's start carries the failure, and its notice link tells the port. An ordinary
+    /// drain the land failed during makes no `landDidFail` call, as on the drive.
+    var teardownStartsOnFailure: Bool = false
     /// Set by the shutdown turn (#382). In re-evaluation, the tick that replays it runs no
     /// tick handler, so its state hash is the last tick's, as live recorded it.
     var shutdownTurnApplied: Bool = false
@@ -349,6 +356,9 @@ struct KeeperBehavior: Sendable {
     var joinFlowIndex: Int?
     /// The join's answers when the land's end ended its flow at a link (#1278 F-b).
     var joinLandEndAnswers: KeeperJoinLandEndAnswers?
+    /// The drain flow's index in `flowDefinitions` (F5a), on a keeper created under
+    /// `KeeperDrainPath.flow`; nil: the drain takes the drive (`drainDrive`).
+    var drainFlowIndex: Int?
 }
 
 /// What the behavior's fixed fields decide (#700 K1b-5 move, step 1): the reads a turn body made
@@ -625,6 +635,8 @@ enum DrainPhase: Equatable, Sendable {
     /// A destroy handler's resolvers run (its `KeeperDestroyHandlerKind.rawValue`).
     case destroyResolving(kind: Int)
     case afterFinalize
+    /// The drain flow runs (F5a): the teardown instance, from its begin to its end.
+    case flow
     /// `onLandDestroyed` runs.
     case notifyingTransport
     case finished

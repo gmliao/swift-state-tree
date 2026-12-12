@@ -1,0 +1,286 @@
+// The keeper's drain as a flow (#1335 F5a; plan `Notes/plans/2026-12-12-f5-drain-onto-the-flow.md`
+// §3.2): the host's teardown, behind `KeeperDrainPath` (default `.drive`, today's `drainDrive`).
+// F5b makes it the live default and F5c deletes the drive.
+//
+// The host begins it (`flowBeginTeardown`) once no tick is in flight: in `.drainStart`'s step, or
+// at the tick record's step when a tick was in flight (`teardownOwedAfterTick`). Its links carry
+// the drive's segments: the begin's drops and the initialization gate, the failure notice, one
+// request per destroy handler, AfterFinalize, the transport's notice and `drainFinished`. The
+// host's half of the end (the released stand-in, the stop callers, the core's end) runs where
+// the drive's `.drainFinished` runs it (`drainEnded`), once the instance is gone
+// (`drainFlowEndIfDone`).
+
+import Foundation
+import SwiftStateTurns
+
+/// Which path a keeper's drain takes (F5a): today's `drainDrive`, or the drain flow. A test and
+/// debug switch, read once at the keeper's init (`forNewKeepers`).
+package enum KeeperDrainPath: String, Sendable {
+    case drive
+    case flow
+
+    /// What a keeper created in this task uses. Its default is the `KEEPER_DRAIN_PATH`
+    /// environment variable (`drive` or `flow`), so a whole suite runs under either value.
+    @TaskLocal package static var forNewKeepers: KeeperDrainPath = fromEnvironment
+
+    package static var fromEnvironment: KeeperDrainPath {
+        let name = EnvHelpers.getEnvString(key: KeeperDrainPathEnvKeys.path, defaultValue: KeeperDrainPath.drive.rawValue)
+        guard let path = KeeperDrainPath(rawValue: name) else {
+            fatalError("\(KeeperDrainPathEnvKeys.path)=\(name): expected drive or flow")
+        }
+        return path
+    }
+}
+
+package enum KeeperDrainPathEnvKeys {
+    package static let path = "KEEPER_DRAIN_PATH"
+}
+
+extension KeeperBehavior {
+    /// Declares the drain flow (F5a), the host's one teardown. Called with the behavior's store
+    /// and reads set, as `declareJoinFlow`: the link bodies capture this copy.
+    mutating func declareDrainFlow() {
+        drainFlowIndex = flowDefinitions.count
+        flowDefinitions.append(KeeperModel.drainFlowDefinition(self))
+    }
+}
+
+// MARK: - The flow's values
+
+/// Why the drain began: a land failure carries it, and the failure notice link tells the port.
+/// A stop's or the empty-room timer's drain carries none.
+@PlainData
+struct KeeperDrainFlowStart: FlowValue {
+    let failure: LandFailure?
+}
+
+/// What every link after the begin carries.
+@PlainData
+struct KeeperDrainProgress: FlowValue {
+    let failure: LandFailure?
+    /// The destroy handlers run: false on a land whose initialization failed (#104) or never
+    /// applied OnInitialize (#946). A re-evaluation keeper has no core, so no flow.
+    let runsHandlers: Bool
+}
+
+/// A destroy handler's request: whether the handler runs at all (declared, and the land's gate
+/// lets it).
+@PlainData
+struct KeeperDrainHandlerAsk: FlowValue {
+    let progress: KeeperDrainProgress
+    let runs: Bool
+}
+
+/// A destroy handler's resolvers' result. `outputs` nil with no `failure`: the handler doesn't
+/// run. A `failure` skips it (#593 (b), until the maintainer's answer).
+@PlainData
+struct KeeperDrainHandlerResolved: FlowValue {
+    let progress: KeeperDrainProgress
+    let outputs: [String: HeldResolverOutput]?
+    let failure: String?
+}
+
+/// AfterFinalize's worker input: its step and the scope the prepare opened, which the run closes.
+struct KeeperDrainAfterFinalizePayload: Sendable {
+    let step: KeeperAfterFinalizeStep
+    let scoped: LandContext
+    let scope: StepScope
+}
+
+/// The transport notice's ports: the one the begin captured, and one `setTransport` bound since
+/// that differs from it (#698), each told once.
+struct KeeperDrainNotifyPayload: Sendable {
+    let captured: (any LandKeeperTransport)?
+    let later: (any LandKeeperTransport)?
+}
+
+// MARK: - The definition
+
+extension KeeperModel {
+    static func drainFlowDefinition(_ behavior: KeeperBehavior) -> FlowDefinition<KeeperModel> {
+        flow("drain", trigger: KeeperDrainFlowStart.self)
+            .apply("begin", yields: KeeperDrainProgress.self) { m, frame, start in
+                KeeperModel.drainFlowFramework(onFailedLand: frame.side.failure != nil) { m.drainFlowBegin(behavior, &frame, start) }
+            }
+            // A port call is a request, never a link body (rule 6). Only a failure start makes it.
+            .prepare("failureNotice", resolving: KeeperDrainProgress.self, yields: KeeperDrainProgress.self,
+                     carrying: Optional<any LandKeeperTransport>.self) { _, frame, progress in
+                FlowAsk(progress, payload: progress.failure == nil ? nil : frame.side.teardownPort)
+            } run: { progress, port, _ in
+                if let failure = progress.failure { await port?.landDidFail(failure) }
+                return progress
+            } validate: { _, _, _ in .accept(()) } apply: { _, _, progress, _ in progress }
+            .prepare("onDestroyWhenEmpty", resolving: KeeperDrainHandlerResolved.self, yields: KeeperDrainProgress.self,
+                     carrying: Optional<KeeperDestroyHandlerStep>.self) { m, frame, progress in
+                m.drainFlowHandlerAsk(behavior, frame, .onDestroyWhenEmpty, progress)
+            } run: { ask, step, _ in
+                await KeeperModel.drainFlowRunHandlerResolvers(ask, step)
+            } validate: { _, _, _ in .accept(()) } apply: { m, frame, resolved, _ in
+                m.drainFlowApplyHandler(behavior, &frame, .onDestroyWhenEmpty, resolved)
+            }
+            .prepare("onFinalize", resolving: KeeperDrainHandlerResolved.self, yields: KeeperDrainProgress.self,
+                     carrying: Optional<KeeperDestroyHandlerStep>.self) { m, frame, progress in
+                // Built from the State the handler will see: OnDestroyWhenEmpty's write is in.
+                m.drainFlowHandlerAsk(behavior, frame, .onFinalize, progress)
+            } run: { ask, step, _ in
+                await KeeperModel.drainFlowRunHandlerResolvers(ask, step)
+            } validate: { _, _, _ in .accept(()) } apply: { m, frame, resolved, _ in
+                m.drainFlowApplyHandler(behavior, &frame, .onFinalize, resolved)
+            }
+            .prepare("afterFinalize", resolving: KeeperDrainProgress.self, yields: KeeperDrainProgress.self,
+                     carrying: Optional<KeeperDrainAfterFinalizePayload>.self) { m, frame, progress in
+                FlowAsk(progress, payload: m.drainFlowAfterFinalizePayload(behavior, frame, progress))
+            } run: { progress, payload, _ in
+                if let payload {
+                    await payload.step.handler(payload.step.snapshot, payload.scoped)
+                    payload.scope.close()
+                }
+                return progress
+            } validate: { _, _, _ in .accept(()) } apply: { _, _, progress, _ in progress }
+            .prepare("notify", resolving: KeeperDrainProgress.self, yields: KeeperDrainProgress.self,
+                     carrying: KeeperDrainNotifyPayload.self) { _, frame, progress in
+                FlowAsk(progress, payload: KeeperModel.drainFlowNotifyPayload(frame.side))
+            } run: { progress, ports, _ in
+                await ports.captured?.onLandDestroyed()
+                await ports.later?.onLandDestroyed()
+                return progress
+            } validate: { _, _, _ in .accept(()) } apply: { _, _, progress, _ in progress }
+            .apply("end", yields: KeeperDrainProgress.self) { m, frame, progress in
+                KeeperModel.drainFlowFramework(onFailedLand: frame.side.failure != nil) {
+                    frame.withSideAndOutputs { side, outputs in m.drainFinished(behavior, &side, &outputs) }
+                }
+                // The transport goes with its last call (#346): the side keeps no port past the end.
+                frame.side.teardownPort = nil
+                frame.side.teardownRandom = nil
+                return progress
+            }
+            // The teardown passes every drain seam, so this exit has no path; nobody is answered.
+            .onDrain { _, _ in .refused(LandInputRejection.landClosed) }
+            .unsuperseded()
+            .uncancellable()
+            .onFailure { _, _, error in .failed(error) }
+            .teardown()
+            .end().definition
+    }
+}
+
+// MARK: - The links' bodies
+
+extension KeeperModel {
+    /// A teardown link's framework part on a failed land (F5-core rule b, D27): run as the
+    /// engine's part 3, so a land handler entered from it traps in debug builds. The destroy
+    /// handlers are the land's cleanup callback and run outside it (`drainFlowApplyHandler`).
+    static func drainFlowFramework<R>(onFailedLand failed: Bool, _ body: () -> R) -> R {
+        failed ? FlowTripwire.committing(body) : body()
+    }
+
+    /// The begin (the drive's `drainAfterTicks`, after the host dropped the flow items): the
+    /// pending inputs are dropped, the port and the drain's one detached generator are kept for
+    /// the later links, and the initialization's gate decides whether the destroy handlers run.
+    mutating func drainFlowBegin(_ behavior: KeeperBehavior, _ frame: inout KeeperFlowFrame, _ start: KeeperDrainFlowStart) -> KeeperDrainProgress {
+        dropPendingInputs(behavior, &frame.side, reason: "drain")
+        destroyHandlersStarted = true
+        // #698: the port the land is bound to now; `notify` tells it, and a later one too. A
+        // failure start keeps the port its failure captured (`startFailureTeardownIfNeeded`).
+        if start.failure == nil {
+            frame.side.teardownPort = frame.side.attachedTransport ?? frame.side.sharedBoundRequester.port
+        }
+        // OnDestroyWhenEmpty, OnFinalize and AfterFinalize continue one sequence (the drive's).
+        frame.side.teardownRandom = detachedRandom(behavior)
+        let stateIsSetUp = initializationApplied || behavior.ops.initialize == nil
+        return KeeperDrainProgress(failure: start.failure, runsHandlers: initializationFailure == nil && stateIsSetUp && behavior.config.mode == .live)
+    }
+
+    /// A destroy handler's request: its resolvers, built from the State it will see. None when
+    /// the land doesn't declare the handler or the gate skips the handlers.
+    func drainFlowHandlerAsk(
+        _ behavior: KeeperBehavior, _ frame: borrowing KeeperFlowFrame, _ kind: KeeperDestroyHandlerKind, _ progress: KeeperDrainProgress
+    ) -> FlowAsk<KeeperDrainHandlerAsk, KeeperDestroyHandlerStep?> {
+        let side = frame.side
+        guard progress.runsHandlers, let random = side.teardownRandom else {
+            return FlowAsk(KeeperDrainHandlerAsk(progress: progress, runs: false), payload: nil)
+        }
+        let ctx = makeContext(behavior, side, playerID: behavior.config.systemPlayerID,
+                              clientID: behavior.config.systemClientID, sessionID: behavior.config.systemSessionID)
+        let resolvers: [any AnyResolverExecutor]
+        switch kind {
+        case .onDestroyWhenEmpty:
+            guard behavior.ops.onDestroyWhenEmpty != nil else { return FlowAsk(KeeperDrainHandlerAsk(progress: progress, runs: false), payload: nil) }
+            resolvers = behavior.ops.onDestroyWhenEmptyResolverExecutors
+        case .onFinalize:
+            guard let entry = behavior.ops.onFinalize else { return FlowAsk(KeeperDrainHandlerAsk(progress: progress, runs: false), payload: nil) }
+            resolvers = entry.prepare(state, NoEntryInput(), ValidateContext(ctx))
+        case .afterFinalize:
+            preconditionFailure("F5a: AfterFinalize has its own link")
+        }
+        let step = KeeperDestroyHandlerStep(kind: kind, ctx: ctx, resolvers: resolvers,
+                                            resolverContext: makeResolverContext(behavior, ctx), random: random)
+        return FlowAsk(KeeperDrainHandlerAsk(progress: progress, runs: true), payload: step)
+    }
+
+    /// A destroy handler's resolvers, in the worker, with no deadline (the drive's
+    /// `.destroyResolvers`). Never throws: a failure is the handler's skip, and the teardown goes on.
+    static func drainFlowRunHandlerResolvers(_ ask: KeeperDrainHandlerAsk, _ step: KeeperDestroyHandlerStep?) async -> KeeperDrainHandlerResolved {
+        guard ask.runs, let step else { return KeeperDrainHandlerResolved(progress: ask.progress, outputs: nil, failure: nil) }
+        guard !step.resolvers.isEmpty else { return KeeperDrainHandlerResolved(progress: ask.progress, outputs: [:], failure: nil) }
+        do {
+            let ctx = try await ResolverExecutor.executeResolversWithoutDeadline(
+                executors: step.resolvers, resolverContext: step.resolverContext, landContext: step.ctx)
+            return KeeperDrainHandlerResolved(progress: ask.progress, outputs: ctx.getAllResolverOutputs(), failure: nil)
+        } catch {
+            return KeeperDrainHandlerResolved(progress: ask.progress, outputs: nil, failure: String(describing: error))
+        }
+    }
+
+    /// A destroy handler's apply (the drive's `destroyHandlerResolved`): a resolver failure is
+    /// logged and skips the handler.
+    mutating func drainFlowApplyHandler(
+        _ behavior: KeeperBehavior, _ frame: inout KeeperFlowFrame, _ kind: KeeperDestroyHandlerKind, _ resolved: KeeperDrainHandlerResolved
+    ) -> KeeperDrainProgress {
+        if let failure = resolved.failure {
+            behavior.logger.error("❌ \(kind.name) resolvers failed: the handler is skipped", metadata: ["error": .string(failure)])
+            return resolved.progress
+        }
+        // The destroy handler runs on a failed land too, as on the drive (LandFailureTests): the
+        // one user code a teardown link enters, outside the commit flag.
+        guard let outputs = resolved.outputs, let random = frame.side.teardownRandom else { return resolved.progress }
+        let ctx = makeContext(behavior, frame.side, playerID: behavior.config.systemPlayerID,
+                              clientID: behavior.config.systemClientID, sessionID: behavior.config.systemSessionID,
+                              resolverOutputs: outputs)
+        applyDestroyHandler(behavior, frame.side, kind, ctx: ctx, random: random)
+        return resolved.progress
+    }
+
+    /// AfterFinalize's step, with its scope opened here (the drive opens it in `drainDrive`) and
+    /// closed by the run. None when the land doesn't declare it or the gate skips the handlers.
+    func drainFlowAfterFinalizePayload(
+        _ behavior: KeeperBehavior, _ frame: borrowing KeeperFlowFrame, _ progress: KeeperDrainProgress
+    ) -> KeeperDrainAfterFinalizePayload? {
+        let side = frame.side
+        guard progress.runsHandlers, let handler = behavior.ops.afterFinalize, let random = side.teardownRandom else { return nil }
+        let ctx = makeContext(behavior, side, playerID: behavior.config.systemPlayerID,
+                              clientID: behavior.config.systemClientID, sessionID: behavior.config.systemSessionID)
+        let step = KeeperAfterFinalizeStep(snapshot: state, ctx: ctx, random: random, handler: handler)
+        let (scoped, scope) = side.openStepScope(ctx, random: random, droppingInto: side.sharedDestroyHandlerOutputsDropped)
+        return KeeperDrainAfterFinalizePayload(step: step, scoped: scoped, scope: scope)
+    }
+
+    /// #698: the captured port, and the port bound now when `setTransport` replaced it during
+    /// the teardown with another object, so each transport that was attached hears of the end.
+    static func drainFlowNotifyPayload(_ side: KeeperTurnSide) -> KeeperDrainNotifyPayload {
+        let captured = side.teardownPort
+        let current = side.attachedTransport ?? side.sharedBoundRequester.port
+        return KeeperDrainNotifyPayload(captured: captured, later: drainFlowIsAnotherPort(current, than: captured) ? current : nil)
+    }
+
+    /// Whether `port` is a transport other than `captured`. Only an object has an identity to
+    /// compare; a value-type port is taken as the same one, so a struct port that replaced
+    /// another struct mid-drain isn't told (only tests bind struct ports; Codex nit on #1362).
+    static func drainFlowIsAnotherPort(_ port: (any LandKeeperTransport)?, than captured: (any LandKeeperTransport)?) -> Bool {
+        guard let port else { return false }
+        guard type(of: port) is AnyClass else { return captured == nil }
+        guard let captured else { return true }
+        guard type(of: captured) is AnyClass else { return true }
+        return (port as AnyObject) !== (captured as AnyObject)
+    }
+}

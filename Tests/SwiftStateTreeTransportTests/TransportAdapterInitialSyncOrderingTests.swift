@@ -84,7 +84,7 @@ func testJoinResponseBeforeFirstSyncWhenSyncNowRuns() async throws {
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: sessionID)
     
-    try await Task.sleep(for: .milliseconds(100))
+    await adapter.waitForOutboundIdleForTesting()
     
     let messages = await transport.recordedMessages()
     let order = messageOrder(from: messages)
@@ -128,7 +128,7 @@ func testUiLeaveHomeRejoinSendsFirstSync() async throws {
     let joinData = try JSONEncoder().encode(joinRequest)
     await adapter.onMessage(joinData, from: sessionID)
     
-    try await Task.sleep(for: .milliseconds(100))
+    await adapter.waitForOutboundIdleForTesting()
     _ = await transport.recordedMessages()
     
     await adapter.onDisconnect(sessionID: sessionID, clientID: clientID)
@@ -148,7 +148,7 @@ func testUiLeaveHomeRejoinSendsFirstSync() async throws {
     let rejoinData = try JSONEncoder().encode(rejoinRequest)
     await adapter.onMessage(rejoinData, from: rejoinSessionID)
     
-    try await Task.sleep(for: .milliseconds(100))
+    await adapter.waitForOutboundIdleForTesting()
     
     let messages = await transport.recordedMessages()
     let order = messageOrder(from: messages)
@@ -206,7 +206,7 @@ func testSyncNowSkipsInitialSyncingPlayers() async throws {
     
     await adapter.onMessage(joinData, from: sessionID)
     
-    try await Task.sleep(for: .milliseconds(100))
+    await adapter.waitForOutboundIdleForTesting()
     
     let messages = await transport.recordedMessages()
     let order = messageOrder(from: messages)

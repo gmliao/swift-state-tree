@@ -419,6 +419,27 @@ struct KeeperJoinFlowTests {
         #expect(await keeper.testPort.joinHolds().attempts == 0, "the cancelled attempt outlived it")
     }
 
+    /// F5a (Review on #1362): the land fails while a join's CanJoin resolver is held. The
+    /// teardown runs beside the live join instance and never waits on it; the land's end
+    /// answers the join (two-phase termination). On both drain paths.
+    @Test("A land that fails while a join's CanJoin resolver is held drains within its bound, and the join is answered as the land ends", arguments: [KeeperDrainPath.drive, .flow])
+    func landFailureDuringHeldCanJoinDrains(path: KeeperDrainPath) async throws {
+        let (keeper, landID) = KeeperDrainPath.$forNewKeepers.withValue(path) { makeJoinFlowKeeper(JoinFlowLandShape(heldResolver: true)) }
+        let gate = JoinFlowGates.gate(landID)
+        defer { gate.open() }
+        let call = Task { await join(keeper, "p1", client: "a") }
+        guard await gate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the resolver is held: not reached"); return }
+        await keeper.failLandForTesting(LandFailure(kind: .syncPlan, detail: "f5a-join", position: LandFailurePosition(stage: .syncPhase)))
+        gate.open()
+        guard await withinHangBound({ await keeper.waitUntilDrained() }) else { Issue.record("the failed land never drained (\(path))"); return }
+        let answered = EventLog()
+        Task { _ = await call.value; answered.append("join") }
+        guard await answered.waitFor("join") else { Issue.record("the join was never answered (\(path))"); return }
+        let outcome = await call.value
+        #expect(outcome != .allowed("p1"), "a join on a failed land: \(outcome)")
+        #expect(await keeper.playerCount() == 0)
+    }
+
     /// #1109 item 3: an unverified join refused at intake (the identity rule, the opt-in off)
     /// takes nothing from the verified attempt in flight for the same player: the refusal
     /// supersedes no instance, and the active attempt joins (the engine's rule: #1182's
