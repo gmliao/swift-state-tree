@@ -39,6 +39,10 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         /// answering fails at once rather than at the hang bound.
         var repliesWaitingOnEnd = 0
         var onReplyWaitsOnEnd: (@Sendable () -> Void)?
+        /// The sub-models the last core step found, and every broken invariant reported since
+        /// the last check (#1382).
+        var subModelsFound: [String]?
+        var subModelViolations: [String] = []
     }
 
     /// The lock's box: a call's task holds it, not the harness, so a parked call doesn't keep
@@ -99,6 +103,14 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         port.attach(KeeperHarnessSeams(
             resolverHold: { [shared, weak keeper] kind in await Self.park(kind, shared, keeper) },
             resolverDeadlinesOff: true))
+        // The sub-models' invariants at the end of every core step (#1382): collected here, and
+        // a driving call or `finish` fails on any.
+        await port.onSubModelReport { [shared] report in
+            shared.withLock { state in
+                state.subModelsFound = report.found
+                state.subModelViolations += report.violations.map { "\(report.route): \($0)" }
+            }
+        }
         do {
             try await keeper.initialize()
         } catch {
@@ -160,9 +172,24 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         return parts.joined(separator: "; ")
     }
 
+    /// The sub-models the last core step found (#1382): a test asserts the set, so a sub-model
+    /// nested in another struct, held as an optional, or missing its conformance shows.
+    package var subModelsFound: [String]? { shared.withLock { $0.subModelsFound } }
+
+    /// Fails on the broken sub-model invariants reported since the last check, and clears them.
+    package func checkSubModels(_ what: String) throws {
+        let violations = shared.withLock { state in
+            defer { state.subModelViolations = [] }
+            return state.subModelViolations
+        }
+        if !violations.isEmpty {
+            throw HarnessFailure("\(what): a sub-model invariant broke: \(violations.joined(separator: "; "))")
+        }
+    }
+
     private func settled(_ what: String) async throws {
         switch await settle() {
-        case .settled: return
+        case .settled: try checkSubModels(what)
         case .ended: throw HarnessFailure("\(what): the land ended")
         case let .unsupported(why): throw HarnessFailure("\(what): \(why)")
         case .hung: throw HarnessFailure("\(what): not settled after \(hangBound); \(await standing()); hold it or let it finish")
@@ -414,6 +441,8 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         let (open, held) = shared.withLock { ($0.openCalls.values.sorted(), Array($0.armings.keys)) }
         for kind in held { await release(kind) }
         port.attach(nil)
+        await port.onSubModelReport(nil)
+        try checkSubModels("finish")
         if !held.isEmpty {
             throw HarnessFailure("finish: the hold on \(held.map { "\($0)" }.sorted().joined(separator: ", ")) was never released; it is released now")
         }

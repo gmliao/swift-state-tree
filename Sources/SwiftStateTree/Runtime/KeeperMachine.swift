@@ -904,7 +904,7 @@ extension KeeperModel {
         case let .leave(who):
             let caller = turn.input
             let request = step(behavior, store) { m, side, outputs in
-                if let sessionID = who.sessionID { m.joinAttemptsNoteLeave(of: who.playerID, sessionID: sessionID) }
+                if let sessionID = who.sessionID { m.membership.noteSessionLeft(of: who.playerID, sessionID: sessionID) }
                 // A leave of one entry, by its generation (`leaveEntry`): the entry's own IDs
                 // are used, and an entry of another generation is left alone.
                 if case .entry(let generation) = who.ticket {
@@ -1037,7 +1037,7 @@ extension KeeperModel {
                 m.players.removeAll()
                 m.noteEntriesCleared(behavior)
                 side.playerServices.removeAll()
-                m.membership.rejoinReservations.removeAll()
+                m.membership.clearForTeardown()
             }
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case .takeSequenceWhileLentForTesting:
@@ -1221,6 +1221,8 @@ extension KeeperModel {
     /// caller's timeout, which the barrier steps outside `handle` (`handleWaitEnded`).
     mutating func stepEpilogue(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, since stepBaseline: Int, route: String) {
         endOfStep(behavior, store, &turn, since: stepBaseline)
+        // Tests: the sub-models' invariants at the step's end (#1382), read only with a hook.
+        if let report = store.testHooks.subModelReport { report(subModelReport(route: route)) }
         store.withSide { side in side.onInputSteppedForTesting?(route) }
         updateDebugMirror(store.debugMirror, syncsInTurn: store.withSide { $0.syncsInTurn(behavior) })
     }
@@ -1788,6 +1790,7 @@ extension KeeperModel {
         // drop's failed waits and the rest of a step's end run here, as `handle`'s. A tick land's
         // job intake is this query's (`.admitAction`): its start runs here too.
         endOfStep(behavior, store, &turn, since: stepBaseline)
+        if let report = store.testHooks.subModelReport { report(subModelReport(route: "query")) }
         return answer
     }
 
@@ -2123,7 +2126,7 @@ extension KeeperModel {
         case .writerDrain:
             if inTurnDrainRetryBinding == record.followUp.binding { inTurnDrainRetryBinding = nil }
         case .joinSync:
-            if membership.joinSyncTurnBinding == record.followUp.binding { membership.joinSyncTurnBinding = nil }
+            if joinSyncTurnBinding == record.followUp.binding { joinSyncTurnBinding = nil }
         }
         endRequestedSyncWorkOnCore()
     }
@@ -2185,7 +2188,7 @@ extension KeeperModel {
             guard acceptsCoreFollowUp(behavior, side, record.followUp) else { return }
             _ = Self.syncOnlyTurnBody(&self, behavior, &side, &outputs, transport: record.followUp.port, joinSyncOnly: false)
         case .joinSync:
-            if membership.joinSyncTurnBinding == record.followUp.binding { membership.joinSyncTurnBinding = nil }
+            if joinSyncTurnBinding == record.followUp.binding { joinSyncTurnBinding = nil }
             endRequestedSyncWorkOnCore()
             guard !side.isDraining, let attached = side.attachedTransport else { return }
             let mark = recorderSubmissionCount
@@ -2195,7 +2198,7 @@ extension KeeperModel {
                 return
             }
             guard awaiting, acceptsCoreFollowUp(behavior, side, record.followUp) else { return }
-            membership.joinSyncTurnsForTesting += 1
+            joinSyncTurnsForTesting += 1
             _ = Self.syncOnlyTurnBody(&self, behavior, &side, &outputs, transport: record.followUp.port, joinSyncOnly: false)
         }
     }
@@ -2234,10 +2237,10 @@ extension KeeperModel {
                 return
             }
             guard allowed, !inTurnSyncDue else { return }
-            membership.joinSyncRequestTurnsForTesting += 1
+            joinSyncRequestTurnsForTesting += 1
             _ = Self.syncOnlyTurnBody(&self, behavior, &side, &outputs, transport: transport, joinSyncOnly: true)
         } else {
-            membership.joinSyncRequestTurnsForTesting += 1
+            joinSyncRequestTurnsForTesting += 1
             _ = Self.syncOnlyTurnBody(&self, behavior, &side, &outputs, transport: transport, joinSyncOnly: false)
         }
     }
@@ -2534,7 +2537,7 @@ extension KeeperModel {
                 m.players.removeAll()
                 m.noteEntriesCleared(behavior)
                 side.playerServices.removeAll()
-                m.membership.rejoinReservations.removeAll()
+                m.membership.clearForTeardown()
                 m.dropPendingInputs(behavior, &side, reason: "forceShutdown")
             }
             stopStartsDrain(behavior, store, &turn)
@@ -2618,7 +2621,7 @@ extension KeeperModel {
             m.players.removeAll()
             m.noteEntriesCleared(behavior)
             side.playerServices.removeAll()
-            m.membership.rejoinReservations.removeAll()
+            m.membership.clearForTeardown()
             m.dropPendingInputs(behavior, &side, reason: "initialization failed")
         }
         startDrainIfIdle(behavior, store, &turn, cause: .initializationFailed)
@@ -3163,8 +3166,7 @@ extension KeeperModel {
         guard let reads = behavior.flowReads, let index = behavior.joinFlowIndex else {
             preconditionFailure("#954: a flow-path keeper declares its join flow and its reads")
         }
-        membership.joinAttemptNumbers += 1
-        let flowCall = KeeperJoinFlowCall(attempt: membership.joinAttemptNumbers, caller: caller, call)
+        let flowCall = KeeperJoinFlowCall(attempt: membership.takeAttemptNumber(), caller: caller, call)
         reads.registerJoin(caller, KeeperJoinCallRow(attempt: flowCall.attempt, services: call.services, inserted: call.inserted, resolverInputs: nil),
                            cancelled: { call.callerCancelled })
         withFlowFrame(behavior, store) { m, frame in m.flowBegin(index, caller: caller, value: flowCall, &frame, &turn) }

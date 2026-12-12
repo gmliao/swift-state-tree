@@ -512,6 +512,38 @@ struct KeeperTestHarnessTests {
         #expect(await rejoin.ended.wait(giveUp: rigGiveUp), "the parked run was not let go")
     }
 
+    // MARK: The sub-models (#1382)
+
+    @Test("every core step reports the model's sub-models: the found set is membership's", arguments: [false, true])
+    func subModelsFound(tick: Bool) async throws {
+        let (land, _, _) = try await rig(tick: tick)
+        // A sub-model nested in another struct, held as an optional or missing its conformance
+        // drops out of this set.
+        #expect(land.subModelsFound == ["membership"])
+        try land.checkSubModels("after the rig's join")
+        try await land.leave("p1", client: "a")
+        try await land.finish()
+    }
+
+    /// P3's I1 break (18 lines over the full suite, all after a teardown): the teardown's clear
+    /// ended every reservation and left the place of a rejoin waiting behind the old session's
+    /// leave, which then named a place no longer reserved.
+    @Test("a shutdown while a rejoin holds its place leaves every sub-model invariant intact (I1)", arguments: [false, true])
+    func shutdownWithAPlaceHeld(tick: Bool) async throws {
+        let (land, _, _) = try await rig(tick: tick)
+        land.hold(.onLeave)
+        // The rejoin of p1 waits behind the old session's leave, holding p1's place.
+        let rejoin = land.begin(join: "p1", client: "b", verified: true)
+        #expect(await land.settle() == .settled)
+        await land.keeper.forceShutdown()
+        await land.release(.onLeave)
+        #expect(await rejoin.ended.wait(giveUp: rigGiveUp), "the shutdown left the rejoin parked")
+        _ = try? await land.reply(of: rejoin, within: .ticks(1))
+        #expect(land.subModelsFound == ["membership"])
+        #expect(throws: Never.self) { try land.checkSubModels("after the shutdown") }
+        try await land.finish()
+    }
+
     // MARK: The outcomes
 
     @Test("a join begun on an ended land throws the join's own refusal")

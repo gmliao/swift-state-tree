@@ -180,6 +180,13 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
     }
 
     /// Calls `hook` in the step that parks a settle wait (tests of the harness itself).
+    /// Installs (or, with nil, removes) the hook the core calls at the end of every step with the
+    /// model's sub-models and their broken invariants (#1382).
+    package func onSubModelReport(_ hook: (@Sendable (KeeperSubModelReport) -> Void)?) async {
+        guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a test harness drives a live keeper") }
+        await core.setSubModelReportHook(hook)
+    }
+
     package func onSettleWaitParked(_ hook: (@Sendable () -> Void)?) async {
         guard let core = keeper.liveTurns else { return }
         await core.setSettleWaitParkedHook(hook)

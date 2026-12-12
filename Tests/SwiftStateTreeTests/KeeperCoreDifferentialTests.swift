@@ -4626,13 +4626,13 @@ struct KeeperCoreAdmissionTests {
         guard case .success(.done)? = await resultWithinHangBound(Task { try await pair.harness.call(.requestJoinSyncTurn) }) else {
             Issue.record("the core's request wasn't answered .done"); return
         }
-        #expect(await pair.harness.differentialRead().model.membership.joinSyncRequestTurnsForTesting == 0)
+        #expect(await pair.harness.differentialRead().model.joinSyncRequestTurnsForTesting == 0)
         corePort.trace.clear()
         corePort.joinsAwaiting = true
         guard case .success(.done)? = await resultWithinHangBound(Task { try await pair.harness.call(.requestJoinSyncTurn) }) else {
             Issue.record("the core's request wasn't answered .done"); return
         }
-        let coreTurns = await pair.harness.differentialRead().model.membership.joinSyncRequestTurnsForTesting
+        let coreTurns = await pair.harness.differentialRead().model.joinSyncRequestTurnsForTesting
         #expect(coreTurns == 1, "turns: core \(coreTurns)")
         // The reads before the phase: the joins, then (periodic) `periodicJoinSyncAllowed`'s.
         let beforePhase = corePort.trace.all.prefix { !$0.hasPrefix("runSyncPhaseInTurn") }
@@ -4644,7 +4644,7 @@ struct KeeperCoreAdmissionTests {
             Issue.record("the draining core's request wasn't answered"); return
         }
         #expect(corePort.trace.all.isEmpty, "\(corePort.trace.all)")
-        #expect(await pair.harness.differentialRead().model.membership.joinSyncRequestTurnsForTesting == 1)
+        #expect(await pair.harness.differentialRead().model.joinSyncRequestTurnsForTesting == 1)
     }
 }
 
@@ -4655,7 +4655,7 @@ extension KeeperCoreDifferentialTests {
         let read = await harness.differentialRead()
         #expect(read.violations.isEmpty, "\(read.violations)", sourceLocation: sourceLocation)
         #expect(read.model.requestedSyncWork == 0 && read.pendingSyncTurnAfterTurn == "-", "work \(read.model.requestedSyncWork), slot \(read.pendingSyncTurnAfterTurn)", sourceLocation: sourceLocation)
-        #expect(read.model.membership.joinSyncTurnBinding == nil && read.model.inTurnDrainRetryBinding == nil, sourceLocation: sourceLocation)
+        #expect(read.model.joinSyncTurnBinding == nil && read.model.inTurnDrainRetryBinding == nil, sourceLocation: sourceLocation)
         #expect(read.coreWaitsLeft == 0, "waits \(read.coreWaitsLeft)", sourceLocation: sourceLocation)
     }
 
@@ -5314,7 +5314,7 @@ struct KeeperFacadeSyncEntryTests {
         corePort.joinsAwaiting = true
         await pair.harness.requestJoinSyncTurn()
         #expect(await pair.harness.steppedCount("requestJoinSyncTurn") == 1, "the join-sync turn stepped before the call returned")
-        #expect(await pair.harness.differentialRead().model.membership.joinSyncRequestTurnsForTesting == 1)
+        #expect(await pair.harness.differentialRead().model.joinSyncRequestTurnsForTesting == 1)
         corePort.joinsAwaiting = false
         await pair.expectClean("after a join-sync turn")
 

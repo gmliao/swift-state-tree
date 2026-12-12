@@ -36,6 +36,22 @@ struct KeeperModel: FlowHost {
     /// into a new field of the model.
     var membership: KeeperMembership = KeeperMembership()
 
+    // The join sync turns (#1382: moved out of membership; only sync functions write them).
+    /// A sync-only turn for waiting joins is scheduled: the binding generation it was scheduled
+    /// under (at most one per binding, as the drain retry).
+    var joinSyncTurnBinding: SyncTurnTicket?
+    /// Tick turns that ran their sync phase only for ready joins (no sync due by the cadence).
+    var joinSyncTicks: Int = 0
+    /// A join-only sync phase was deferred by back-pressure; cleared when a sync phase commits.
+    var joinSyncWaitsForCommit: Bool = false
+    /// Tests: requests that passed `requestJoinSyncTurn`'s own guards (counted before
+    /// the sync-only turn, whose guards may still skip the phase).
+    var joinSyncRequestTurnsForTesting: Int = 0
+    /// Sync-only turns run for waiting joins (tests).
+    var joinSyncTurnsForTesting: Int = 0
+    /// Join sync turns scheduled after a committed phase (tests; #700 K1b-5a).
+    var joinSyncTurnsScheduledForTesting: Int = 0
+
     // Queues, jobs and results.
     var pendingItems: [KeeperPendingItem] = []
     /// Server inputs accepted during a debug freeze, in submission order: queued at the resume
@@ -255,48 +271,6 @@ struct KeeperModel: FlowHost {
         self.state = state
         self.landRandom = landRandom
     }
-}
-
-/// The keeper's join and leave state (#954 F3, plan `2026-12-11-flip-join-to-flow.md` §6): plain
-/// data, no framework. Land state it needs comes in as parameters. The player entries
-/// (`KeeperModel.players`) and their generation counter stay on the model for now.
-@PlainData
-struct KeeperMembership {
-    /// Places reserved for duplicate logins that are between their cap check and their insert
-    /// (#852): one reservation per pending attempt, not one per player. The kick of the old
-    /// session awaits and the player's entry is gone meanwhile; a reservation keeps its place, so a
-    /// newcomer can't take it. Overlapping logins of one player each hold their own, so the end of
-    /// one never frees the place another still waits for. Only `joinReportingAdmission` reserves;
-    /// teardown clears them all.
-    var rejoinReservations: [PlayerID: Set<Epoch>] = [:]
-    var rejoinReservationEpochs: EpochCounter = EpochCounter()
-    /// The players whose leave is between its entry's removal and its OnLeave input's apply or
-    /// drop (#943; #1097 step 6, §4.7.1), by the leaving entry's generation: L1 sets it for
-    /// every leave that queues an input, and the segment that applies or drops that input ends
-    /// it. A join of the player meanwhile waits for it (the join flow's takeover gate), so the join's
-    /// resolvers start only after that OnLeave's write.
-    var leavesInFlight: [PlayerID: Epoch] = [:]
-    /// The join flow's attempts in flight (#954 5b-2b), by the attempt number its begin took
-    /// (`joinAttemptNumbers`): each one's requested player.
-    var joinAttempts: [UInt64: KeeperJoinAttempt] = [:]
-    var joinAttemptNumbers: UInt64 = 0
-    /// Whether a join flow's input turn takes a record number: the land has OnJoin and is live
-    /// (#954 5b-2b, case 12). Set once at the keeper's init.
-    var joinInputTurnTakesSequence: Bool = true
-    /// A sync-only turn for waiting joins is scheduled: the binding generation it was scheduled
-    /// under (at most one per binding, as the drain retry).
-    var joinSyncTurnBinding: SyncTurnTicket?
-    /// Tick turns that ran their sync phase only for ready joins (no sync due by the cadence).
-    var joinSyncTicks: Int = 0
-    /// A join-only sync phase was deferred by back-pressure; cleared when a sync phase commits.
-    var joinSyncWaitsForCommit: Bool = false
-    /// Tests: requests that passed `requestJoinSyncTurn`'s own guards (counted before
-    /// the sync-only turn, whose guards may still skip the phase).
-    var joinSyncRequestTurnsForTesting: Int = 0
-    /// Sync-only turns run for waiting joins (tests).
-    var joinSyncTurnsForTesting: Int = 0
-    /// Join sync turns scheduled after a committed phase (tests; #700 K1b-5a).
-    var joinSyncTurnsScheduledForTesting: Int = 0
 }
 
 /// What a keeper is fixed with at init (#700 K1b-4): its land's operations, its own

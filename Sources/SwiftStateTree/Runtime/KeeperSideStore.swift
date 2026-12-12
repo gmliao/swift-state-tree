@@ -206,6 +206,9 @@ final class KeeperStoreTestHooks: @unchecked Sendable {
     var waitCountWaitParked: (@Sendable () -> Void)?
     /// A test harness's settle wait (`.awaitTest(.settled)`) parked in the core's barrier.
     var settleWaitParked: (@Sendable () -> Void)?
+    /// Called at the end of every core step with the model's sub-models and their broken
+    /// invariants (#1382). Nil in production: the step then reads nothing.
+    var subModelReport: (@Sendable (KeeperSubModelReport) -> Void)?
     /// The test harness's counts (#1136), kept out of the model as the arrivals above are.
     /// Joins that arrived: their input stepped, or they returned without being taken.
     var harnessJoinsArrived = 0

@@ -59,6 +59,9 @@ public enum PlainDataAttributes {
             // conformance and its `_turnKeyCheck`, for a generic type that is plain data for
             // more parameters than it is a key for (`Ticket<Key>`).
             "TurnKey",
+            // `@SubModel` (#1382) adds only a `KeeperSubModel` conformance, never a member, and
+            // refuses a type without `@PlainData`. Allowed, not advertised.
+            "SubModel",
         ],
         advertised: ["PlainData", "SnapshotConvertible"],
         noun: "PlainData type"
