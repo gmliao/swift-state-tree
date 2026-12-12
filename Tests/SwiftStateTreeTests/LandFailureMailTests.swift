@@ -52,7 +52,9 @@ final class FailureMailStepHold: @unchecked Sendable {
     let entered = EventLog()
     private let release = DispatchSemaphore(value: 0)
     /// Bounded: a release that never comes lets the thread go after the hang bound, so the row
-    /// can't hold a cooperative thread forever; it then fails on its expectations.
+    /// can't hold a cooperative thread forever; it then fails on its expectations. Assumes the
+    /// cooperative pool has a second thread for the test's post and release: on a one-core
+    /// runner the row times out at the bound instead of hanging.
     func block() {
         entered.append("entered")
         if release.wait(timeout: .now() + .seconds(60)) == .timedOut { entered.append("timed out") }
