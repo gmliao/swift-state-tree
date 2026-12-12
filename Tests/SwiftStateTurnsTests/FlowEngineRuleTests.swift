@@ -1129,6 +1129,34 @@ extension FlowEngineRuleTests {
         await actor.send(.end)
     }
 
+    /// A trigger flow whose one link is a request (gate `g<value>`), run during a drain.
+    private func drainRequestFlow(passesDrainSeams: Bool) -> FlowDefinition<FlowProbeMachine> {
+        let e = ProbeExits()
+        return FlowDefinition<FlowProbeMachine>(
+            name: "drain", links: [join()], refusesDuringDrain: false, passesDrainSeams: passesDrainSeams, commitLink: 0,
+            onDrain: e.onDrain, onSuperseded: e.onSuperseded, onCancelled: e.onCancelled, onFailure: e.onFailure)
+    }
+
+    @Test("F5-core: a flow that passes the drain's seams commits its link when its request result arrives during the drain; the begin-only form exits there with onDrain",
+          arguments: [true, false])
+    func aRequestResultDuringTheDrain(passesDrainSeams: Bool) async throws {
+        let fixture = Fixture()
+        let actor = FlowProbeActor([drainRequestFlow(passesDrainSeams: passesDrainSeams)], fixture: fixture)
+        defer { fixture.open("g7") }
+        await actor.send(.drain)
+        await actor.send(.trigger(definition: 0, value: 7))
+        try #require(await fixture.reach("at g7"))
+        fixture.open("g7")
+        #expect(await quiesces(actor))
+        #expect(await actor.committed == (passesDrainSeams ? [7] : []))
+        #if DEBUG
+        let exits = await actor.flows.exitLog
+        #expect(exits.contains("f1 drain") == !passesDrainSeams, "\(exits)")
+        #endif
+        #expect(await actor.flows.isEmpty)
+        await actor.send(.end)
+    }
+
     @Test("#1208: a caller's flow that declares it refuses during a drain exits with onDrain before link 0, ahead of the caller's cancel")
     func aCallersFlowThatRefusesDuringADrainExitsBeforeLinkZero() async throws {
         let e = ProbeExits()
@@ -2599,5 +2627,125 @@ private extension FlowProbeActor {
             #expect(post(.end))
         }
         core.hooks.onEntryBoundaryForTesting = { once.take()?() }
+    }
+}
+
+// MARK: - F5-core: the host's teardown on a failed land
+
+/// The host's teardown (`.teardown()`'s definition) with `links`; its commit is its last link.
+private func teardownFlow(_ links: [FlowLink<FlowProbeMachine>]) -> FlowDefinition<FlowProbeMachine> {
+    let e = ProbeExits()
+    return FlowDefinition(name: "teardown", links: links, refusesDuringDrain: false, passesDrainSeams: true, isTeardown: true,
+                          commitLink: links.count - 1,
+                          onDrain: e.onDrain, onSuperseded: e.onSuperseded, onCancelled: e.onCancelled, onFailure: e.onFailure)
+}
+
+/// Fails the land and records it: the `.check` step's final check reads the failure.
+private func failAndRecord(_ actor: FlowProbeActor, _ reason: String) async {
+    actor.board.fail(reason)
+    await actor.send(.check)
+}
+
+extension FlowEngineRuleTests {
+    @Test("F5-core: a teardown begun on a failed land runs its request and its next link, and commits both")
+    func aTeardownOnAFailedLandCommits() async throws {
+        let fixture = Fixture()
+        let actor = FlowProbeActor([teardownFlow([join(), insert])], fixture: fixture)
+        defer { fixture.open("g7") }
+        await failAndRecord(actor, "land failed")
+        await actor.send(.hostStep { m, turn in m.flowBeginTeardown(0, value: 7, &turn) })
+        // The request left the begin's step: the step committed instead of settling.
+        try #require(await fixture.reach("at g7"))
+        fixture.open("g7")
+        #expect(await quiesces(actor))
+        #expect(await actor.committed == [7, 7])
+        #expect(await actor.flows.isEmpty, "the teardown didn't finish")
+        #expect(await actor.flows.landFailure == "land failed")
+        await actor.send(.end)
+    }
+
+    @Test("F5-core: on a failed land an ordinary flow's result still settles while the teardown's commits")
+    func anOrdinaryFlowSettlesBesideTheTeardown() async throws {
+        let fixture = Fixture()
+        let actor = FlowProbeActor([teardownFlow([join()]), definition([join()])], fixture: fixture)
+        defer {
+            fixture.open("g7")
+            fixture.open("g8")
+        }
+        let ordinary = call(actor, 8, definition: 1)
+        try #require(await fixture.reach("at g8"))
+        await failAndRecord(actor, "land failed")
+        await actor.send(.hostStep { m, turn in m.flowBeginTeardown(0, value: 7, &turn) })
+        try #require(await fixture.reach("at g7"))
+        fixture.open("g8")
+        fixture.open("g7")
+        #expect(await quiesces(actor))
+        #expect(await actor.committed == [7], "the ordinary flow committed on a failed land")
+        await actor.send(.end)
+        #expect(await answer(ordinary).contains("landFailed"))
+    }
+
+    @Test("F5-core: a teardown request that fails on a failed land takes its exit once: the step commits, no later link runs, and the end passes")
+    func aTeardownRequestFailureEndsItOnce() async throws {
+        let fixture = Fixture()
+        let actor = FlowProbeActor([teardownFlow([join(fails: true), insert])], fixture: fixture)
+        defer { fixture.open("g7") }
+        await failAndRecord(actor, "land failed")
+        await actor.send(.hostStep { m, turn in m.flowBeginTeardown(0, value: 7, &turn) })
+        try #require(await fixture.reach("at g7"))
+        fixture.open("g7")
+        #expect(await quiesces(actor))
+        #expect(await actor.committed.isEmpty, "a link ran after the teardown's request failed")
+        #expect(await actor.flows.isEmpty, "the failed teardown wasn't ended: its step settled")
+        #if DEBUG
+        let exits = await actor.flows.exitLog
+        #expect(exits == ["f1 framework(landFailed)"], "\(exits)")
+        #endif
+        // The end's precondition (no live teardown) holds.
+        await actor.send(.end)
+    }
+
+    @Test("F5-core: a teardown on a live land whose step's final check fails commits the step and records that failure, so a later ordinary flow is refused")
+    func aTeardownStepThatFailsRecordsTheFailure() async throws {
+        let fixture = Fixture()
+        let actor = FlowProbeActor([teardownFlow([join(), insert]), definition([insert])], fixture: fixture)
+        defer { fixture.open("g7") }
+        // Begun by a drain on a live land: no failure is recorded yet.
+        await actor.send(.hostStep { m, turn in m.flowBeginTeardown(0, value: 7, &turn) })
+        try #require(await fixture.reach("at g7"))
+        #expect(await actor.flows.landFailure == nil)
+        // The result's step finds a new failure in its final check: this step is the only place
+        // it is recorded.
+        actor.board.failOnce("found in the teardown's step")
+        fixture.open("g7")
+        #expect(await quiesces(actor))
+        #expect(await actor.committed == [7, 7], "the teardown's step settled")
+        #expect(await actor.flows.isEmpty)
+        #expect(await actor.flows.landFailure == "found in the teardown's step", "the failure found in the teardown's step was lost")
+        // The land is failed now: an ordinary flow afterwards commits nothing.
+        let ordinary = call(actor, 8, definition: 1)
+        #expect(await quiesces(actor))
+        #expect(await actor.committed == [7, 7], "an ordinary flow committed after the failure")
+        await actor.send(.end)
+        let ordinaryAnswer = await answer(ordinary)
+        #expect(ordinaryAnswer.contains("landFailed"), "\(ordinaryAnswer)")
+    }
+
+    @Test("F5-core: a failure while the teardown runs leaves it running; a later failure keeps the first cause")
+    func aFailureDuringTheTeardownLeavesItRunning() async throws {
+        let fixture = Fixture()
+        let actor = FlowProbeActor([teardownFlow([join(), insert])], fixture: fixture)
+        defer { fixture.open("g7") }
+        await actor.send(.hostStep { m, turn in m.flowBeginTeardown(0, value: 7, &turn) })
+        try #require(await fixture.reach("at g7"))
+        await failAndRecord(actor, "first")
+        // The result's step reads a different failure once.
+        actor.board.failOnce("second")
+        fixture.open("g7")
+        #expect(await quiesces(actor))
+        #expect(await actor.committed == [7, 7])
+        #expect(await actor.flows.isEmpty)
+        #expect(await actor.flows.landFailure == "first")
+        await actor.send(.end)
     }
 }

@@ -1,6 +1,6 @@
 # F5: the keeper's drain and stop onto a flow, and the landFailure mail (#1335 §4)
 
-Status: rev 0.1, plan only. Rev 0 GO (Review 6304135013); rev 0.1 folds in its two shoulds and a nit. Umbrella: #1335 §4:
+Status: rev 0.2, with F5-core's code. Rev 0 GO (Review 6304135013); rev 0.1 folded in its two shoulds and a nit. Rev 0.2, from Review's early read on F5-core: the teardown never waits on a key, so the host begins it once no tick is in flight; the commit rule keys on what a step touched, not on its entry; and `flowEndAll` refuses a live teardown. Umbrella: #1335 §4:
 - F5a, F5b, F5c;
 - the `landFailure` mail from #700;
 - checked at F5: #698;
@@ -97,17 +97,20 @@ The core is fixed first, in two halves (Review's early read, 2026-12-12). (B), k
 - It also runs the **destroy handlers on a failed land**. `drainAfterTicks` (LandKeeper.swift:6721-6740) skips them only on an initialization failure or in reevaluation mode, not on a land failure. OnFinalize can have resolvers (requests), and AfterFinalize is awaited. `LandFailureTests` pins this: "the destroy ran with both players' joins and the action, and no OnLeave" (LandFailureTests.swift:174, `finalized.all == ["finalize:join,join,action"]`).
 
 So a teardown flow commits links on a failed land. That needs the exemption, and these rows:
-- **(a) The settlement ends every instance except the teardown, whenever the failure comes.**
-  - On a failure start, the teardown begins only after the settlement has ended every other instance.
-  - A land can also fail during an ordinary drain (a stop or the empty-room timer). An example is a sync encode failure while OnFinalize's resolvers run. In that case the teardown is already running and leave flows may be live. The settlement ends those and keeps the teardown.
-  - Either way, the engine asserts that a teardown step touches no other instance.
+- **(a) The settlement settles every instance except the teardown, whenever the failure comes.** Settling doesn't end an instance: the settled instances are answered at `flowEndAll`, after the teardown, the same timing as the drive's (Codex on #1352, MF3).
+  - On a failure start, the teardown begins only after the settlement has settled every other instance.
+  - A land can also fail during an ordinary drain (a stop or the empty-room timer). An example is a sync encode failure while OnFinalize's resolvers run. In that case the teardown is already running and leave flows may be live. The settlement settles those and keeps the teardown.
+  - Either way, a step on a failed land commits exactly when its staging touched the teardown instance and no other, whatever its entry. A host input's step that begins the teardown commits too. A step that touched the teardown and another instance stops the process (a precondition).
   - Today `startFailureTeardownIfNeeded` returns on `drainRequested` (KeeperMachine.swift ~:2707), so that path makes no `landDidFail` call. F5a keeps that, with a row that pins it. Calling `landDidFail` there would be a separate behavior change, and it isn't made here.
 - **(b) No ordinary user code on a failed land.** The destroy handlers are the land's cleanup callback, as Erlang's `terminate/2` and Akka's `postStop` run after a failure, and they keep running, as `LandFailureTests` pins. No OnLeave, action, join or event handler runs after the failure, and no flow other than the teardown begins.
   - The teardown's link bodies run under D27's `FlowTripwire.committing`, except the destroy handlers' own apply, which the tripwire names.
   - **The destroy handlers keep running on a failed land, as today** (pinned by `LandFailureTests.swift:174`).
   - The alternative not taken: drop them on a failed land, so that half 2 shrinks to the two port calls. Nobody proposes changing the pinned behavior.
-- **(c) The final check still runs.** A second failure is recorded with the first cause kept. The teardown's own failure (a link that throws) ends it without a retry, and the host goes on to notify and end, as today's drain logs and goes on.
-- **(d) At most one teardown definition per host, begun only by the host.** The engine has a precondition for each, checked when the definitions are built and at begin.
+- **(c) The first cause is kept.** On a failed land the final check doesn't run when the walk already recorded a failure (`recordedAfterWalk` short-circuits it); either way the first cause stays (Codex on #1352, S4). The teardown's own failure (a link that throws) ends it without a retry, and the host goes on to notify and end, as today's drain logs and goes on.
+- **(d) At most one teardown definition per host, begun only by the host.**
+  - `flowBeginTeardown` has no caller parameter.
+  - Its preconditions: the definition is the host's only teardown, and no teardown instance is live.
+  - `flowEndAll` has a precondition that no teardown is live, so an early end can't answer the teardown `onDrain` and skip the transport's notice.
 - **(e) A teardown step on a failed land doesn't count as settled.** On the keeper, `withFlowFrame` appends `frame.outputs` only when `!flows.stepSettled` (KeeperMachine.swift:2391). If a teardown step counted as settled, its requests would never leave the step: `landDidFail`, the resolvers, AfterFinalize and `onLandDestroyed`. So the exemption is that a step whose only engine work is the teardown instance doesn't set `stepSettled`, and the failure is still recorded, as (c) requires. F5-core's half-2 row runs on a framed machine (`FramedFlowMachine`): the request is filed and the frame's outputs are kept.
 
 P1b shows the premise on main: a request flow on a land that fails during the request is settled, and it never gets past that link.
@@ -120,23 +123,31 @@ P1b shows the premise on main: a request flow on a land that fails during the re
 - **Mid-step readers** call `turn.takeMail()`. A failure taken there is applied in that segment, so `applyInputs` stops between inputs as it does today.
   - Each reader names its take in the census.
   - The take is recorded by step and take index, so a replay sees it at the same place.
+- **The core's end on a mail**: `flowEndAll(_ mail:)` must not end the core while a teardown is live. A failure during an ordinary drain finds the teardown running, so the mail's step records the failure and leaves the end to the teardown's end. Otherwise it trips F5-core's precondition that no teardown is live at `flowEndAll`. A row pins it: a failure mail while the teardown runs, then the teardown finishes and the core ends once.
 - **Deleted**: `LandFailureMailbox`, `pendingTransportFailure`, `sharedTransportFailure`, and the mailbox field in `KeeperFlowReads`.
 - **The record**: unchanged. The land failure is still recorded in the tick frame (`ReevaluationTickFrame.landFailure`, 3.4). The core's mail record is the core's own, so the keeper's record format doesn't move.
 
 ### 3.2 F5a: the drain flow (behind a selector, both paths)
 
-A `drain` flow on the keeper: `runsDuringDrain(.everySeam)` and the teardown declaration (§3.0), `.unsuperseded()`, `.uncancellable()`. One instance per land, keyed `drain`. Its start value says why it began: `.stop`, `.emptyRoom` or `.failure(LandFailure, port:)`.
+A `drain` flow on the keeper, declared `.teardown()` (§3.0, which implies `runsDuringDrain(.everySeam)`), `.unsuperseded()` and `.uncancellable()`. One instance per land, begun with `flowBeginTeardown`. Its start value says why it began: `.stop`, `.emptyRoom` or `.failure(LandFailure, port:)`.
 
-1. **begin** (act): `drainBegin`'s body.
+**Before the flow, in the host's step** (rev 0.2): the flow never waits on a key. A teardown has no caller, and `parkAtGate` ends a caller-less instance with `noCaller` (Flow.swift ~:2651).
+- `.drainStart` runs `drainBegin`'s host part: the destroy timer is cancelled and `loopEpoch` moves.
+- With no tick in flight, the step then calls `flowBeginTeardown`.
+- With a tick in flight, the step sets one named host field, `teardownOwedAfterTick` (it replaces `drainPhase == .waitingForTick`, and gets a census row). `.tickRecordTaken` calls `flowBeginTeardown` once `ticksInFlight` reaches 0.
+- A stop caller that arrives in that window is recorded and answered at the flow's end, as `drainFinished` does today.
+- The begin's step is a host input's step (`.drainStart` or `.tickRecordTaken`). It commits because its staging touched the teardown instance and no other (§3.0, rule a). On a failed land, the begin's own staging is enough to mark the step a teardown step.
+
+The links:
+1. **begin** (act): `drainAfterTicks`'s body. It drops the flows' input turns and the pending inputs, and applies the initialization gate on the destroy handlers.
    - **The port is captured here**, in the flow's value: `attachedTransport ?? sharedBoundRequester.port`. That is the #698 fix (§3.4).
-   - A failure start goes to link 2 with `landDidFail`; any other start goes to link 3.
+   - A failure start goes to link 2 with `landDidFail`. Any other start goes to link 3.
 2. **failure notice** (request; failure starts only): `port?.landDidFail(failure)`. It is a port call, so it is a request and not a link body (rule 6).
-3. **tick idle** (wait): parks on a host barrier key, `tickIdle`, which `.tickRecordTaken` releases when `ticksInFlight` reaches 0. With no tick in flight it passes at once.
-4. **destroy handlers** (one `prepare` per kind: OnDestroyWhenEmpty, then OnFinalize): the resolvers run as a request, and apply runs the handler.
+3. **destroy handlers** (one `prepare` per kind: OnDestroyWhenEmpty, then OnFinalize): the resolvers run as a request, and apply runs the handler.
    - A resolver failure follows §3.5.
-5. **after finalize** (request): `AfterFinalize`, in the step scope `drainDrive` opens today.
-6. **notify** (request): `onLandDestroyed` on the captured port, and on a later-bound port that differs from it (§3.4).
-7. **end** (act): `drainFinished`'s body:
+4. **after finalize** (request): `AfterFinalize`, in the step scope `drainDrive` opens today.
+5. **notify** (request): `onLandDestroyed` on the captured port, and on a later-bound port that differs from it (§3.4).
+6. **end** (act): `drainFinished`'s body:
    - the released stand-in;
    - `.detachTransport`;
    - the stop callers' and `.drainEnded` waits' answers.
@@ -159,8 +170,8 @@ A `drain` flow on the keeper: `runsDuringDrain(.everySeam)` and the teardown dec
 ### 3.4 #698: notify the transport the teardown closed
 
 This fix is internal, and it doesn't change `setTransport`'s public behavior.
-- The flow captures the port at its begin, and link 6 notifies that port.
-- If `setTransport` bound a different, non-stand-in transport during the drain, link 6 notifies it too, so each transport that was attached runs its destroy cleanup once.
+- The flow captures the port at its begin, and link 5 notifies that port.
+- If `setTransport` bound a different, non-stand-in transport during the drain, link 5 notifies it too, so each transport that was attached runs its destroy cleanup once.
 
 The rejected alternative refuses `setTransport` while failing or draining. That changes a public call's answer for a case production doesn't reach.
 
@@ -236,12 +247,17 @@ Mac-mini-3's teardown trace (at eedc7bd8) names the rows that pin today's teardo
 **F5a**:
 - every drain row runs on both paths: DrainTurnTests, InitAndDrainSegmentTests, ShutdownTurnTests, GracefulShutdownTests, the EmptyRoomTimer suites, LandFailureTests, and KeeperCoreDifferentialTests' drain cells;
 - #698's row;
-- a drain while a tick is in flight parks at link 3 and passes at that tick's record;
+- host side: a drain while a tick is in flight sets `teardownOwedAfterTick` and begins the flow at that tick's record;
+- end to end on a failed land: tick in flight → the land fails → the tick record is taken → the teardown begins and reaches the destroy handlers;
+- a stop that arrives while the begin is owed is answered after the destroy handlers;
 - a failure start calls `landDidFail` once, before the destroy handlers.
 
 Each flow's lost-wait check stays on.
 
 ## Probes
+
+Rev 0.2 fold-in (Codex on #1352, MF3 and S4):
+Probes: none — wording only, read from F5-core's code (`flowEndAll` answers the settled instances; `recordedAfterWalk` skips the final check).
 
 Run at 58cbe1c3 with Swift 6.4.2 (macOS). Their test code was appended to the suite files for the run and then removed.
 
@@ -252,6 +268,12 @@ Run at 58cbe1c3 with Swift 6.4.2 (macOS). Their test code was appended to the su
     - **Verified**: the step settles and the instance waits for the land's end, so a teardown flow can't go past its first request on a failed land.
     - **Correction to rev 0's first reading:** the link's apply ran, and a frameless host keeps its model write. The probe's first version expected nothing committed and was red on exactly that. §3.0 states what the settlement drops.
 - **P2** (`Notes/plans/probes/2026-12-12-f5-drain-onto-the-flow/P2-cross-thread-take.swift`, `.out` next to it): a step blocks on a semaphore that a Foundation `Thread` signals after posting. The step's `takeMail()` returns the post, and the step's output doesn't go out (`failed == .transportFailed`, `synced == 0`). **Verified**, with the order forced and no timing loop.
+Rev 0.2.1 (F5-0's note on the core's end on a mail):
+Probes: none — wording only. The precondition it names is F5-core's (`flowEndAll` with a live teardown, red in #1352), and the row is F5-0's red-first case.
+
+Rev 0.2:
+Probes: none — the facts it rests on are read (`parkAtGate` needs a caller, Flow.swift ~:2651), and F5-core's own rows (FlowEngineRuleTests' teardown rows, FlowHostFrameTests' framed teardown row) are red first in the PR that carries this revision.
+
 Rev 0.1 fold-in:
 Probes: none — wording only. The two rows it adds, a failure during an ordinary drain and a teardown step not counted as settled, are F5-core's and F5a's red-first rows. The lines it cites (`startFailureTeardownIfNeeded` returns on `drainRequested`; `withFlowFrame` appends outputs only when the step didn't settle) were read at 2361ec60.
 
