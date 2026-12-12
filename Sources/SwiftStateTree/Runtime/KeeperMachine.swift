@@ -2240,8 +2240,10 @@ extension KeeperModel {
         // The core notes it here, as a taker: a failure noted earlier stays the first cause.
         // Not only while the resolvers run: a failure submitted before the start is queued at
         // `.startLand`, before `.initialize` (Codex on #1371). Applied then, `.initialize` sees
-        // the drain and ends the initialization by it.
-        if !behavior.isTickless, !didInitialize {
+        // the drain and ends the initialization by it. Only before OnInitialize applied (the
+        // phases `.abandonedByDrain` ends): from `.recording` on a tick comes soon, and a drain
+        // begun in `.startingLoops` would start before the owner configures the loops (Review r4).
+        if !behavior.isTickless, !initializationApplied, !didInitialize {
             side.sharedNotedFailure.note(failure)
             _ = applyPendingTransportFailure(behavior, &side, &outputs)
             return
