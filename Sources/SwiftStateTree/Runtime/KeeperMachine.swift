@@ -2421,7 +2421,7 @@ extension KeeperModel {
             m.flowFrameLent = true
             let result = entry(&m, &frame)
             m.flowFrameLent = false
-            side = frame.held.take()!
+            side = frame.returnSide()
             if !m.flows.stepSettled { outputs.append(frame.outputs) }
             // The step whose final check settles applies the failure, as `applyInputs` does
             // (Review's ruling on #1278 case 4, fail-stop): the land fails where the failure is
