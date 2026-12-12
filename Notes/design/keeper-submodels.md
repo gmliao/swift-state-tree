@@ -1,0 +1,257 @@
+# Keeper sub-models
+
+Status: proposal for Review and the maintainer (#1382), 2026-12-12, at main `7f2e46a5`.
+#1382 stays open; this note is its design step. Related: #1335 §7 (the groups and their
+order), #1342 (F3, which moved the membership fields as fields only).
+
+## 1. What a sub-model is
+
+`KeeperModel` is the keeper's state: a value mutated only inside synchronous turns. It holds
+about a dozen groups of fields (members, action jobs, ticks, flows, the input queue, lifecycle,
+and so on). Today any `KeeperModel` method can write any field. After F3, for example, about 35
+methods still write `membership.` fields directly, and nothing keeps the rules that tie those
+fields together.
+
+A **sub-model** is a struct inside `KeeperModel` that owns one group's data and keeps that
+data's invariants. An invariant here is a statement about the fields that is true after every
+turn, such as "a join attempt that holds a place has that place in its player's reservations".
+
+A sub-model follows four rules (the maintainer's decision on #1382):
+
+1. **It keeps its own invariants.** Its fields change only through its own methods. Where
+   possible the fields are `private(set)`, so the compiler finds every direct write.
+2. **Callers state intent.** They call `begin`, `end`, `noteLeave` and the like. They don't
+   set fields.
+3. **Inputs come in as parameters; effects go out as return values.** A sub-model holds no
+   `KeeperTurnSide`, `KeeperBehavior`, logger or probe, and calls none. What the caller must do
+   next (log, probe, schedule a turn) comes back in the method's result.
+4. **It is testable alone.** Unit tests and invariant tests run without a keeper, and it has a
+   `checkInvariants()` that the harness calls after every turn.
+
+A sub-model exists only where a real invariant spans its fields. A group of counters with no
+rule between them is not a sub-model: it stays as plain fields (or one plain counters struct),
+and wrapping it in methods buys nothing. This is Vernon's "model true invariants in consistency
+boundaries", and his warning against grouping for convenience (Prior art, §8).
+
+## 2. The model as coordinator
+
+A decision that needs more than one sub-model stays on `KeeperModel`. For example:
+
+- a join's intake reads `players` (membership) and `isDraining` (lifecycle);
+- a teardown clears members, flows, the input queue and the action jobs.
+
+`KeeperModel` makes such a decision in one turn by reading the sub-models it needs and then
+calling their methods, in order. There is no message bus or per-sub-model action enum between
+sub-models: inside one synchronous turn every write is already atomic, so a method call is
+enough.
+
+Signals go upward as values. A sub-model method returns a small result, for example
+`.leaveEnded(player, generation)` or "these tickless turns ended", and `KeeperModel` acts on it:
+it logs, probes, or calls another sub-model. A sub-model never reaches into a sibling. (This
+is Elm's OutMsg, and TCA's delegate actions.)
+
+Sub-models refer to each other's records by ID (`PlayerID`, an attempt number, a sequence
+number), never by holding a copy of another sub-model's record.
+
+What the coordinator keeps, by the co-write read at `7f2e46a5`, is small:
+
+- **the sequence allocator.** The input queue and the recorder share one sequence counter.
+  It stays on `KeeperModel`; a sub-model that needs a number gets it as a parameter, or
+  returns "needs a number" to the caller.
+- **the teardown fan-out.** One coordinator method calls each sub-model's teardown
+  (`membership.clearForTeardown()` and the like).
+
+Each join link writes at most one group (its verdicts write none), so the join flow doesn't
+widen this API. Flows have one cross-write (`flowAppendInputTurn`: flows, queue and record),
+which goes through the allocator above.
+
+## 3. The groups
+
+From mini-3's inventory of every `KeeperModel` field and its direct writers at `7f2e46a5`,
+ranked by readiness. "Leaks" are writes from outside the group's own functions that must
+become returned results first.
+
+| # | Group | Fields (main ones) | Key invariant | Coupling and leaks | Ready |
+|---|---|---|---|---|---|
+| 1 | Failure counters | `failureIDs`, `failureTableMisses`, `stateHashUnavailableTotal`, `supersededSenderRejections` | each only grows | none | now; plain fields, not a sub-model (§1) |
+| 2 | Action jobs and slots | `actionJobs`, `actionSlots`, `ticklessJobWork`, `ticklessJobTurns`, `actionJobWaitsParked` | `checkActionTables` (already coded, `LandKeeper.swift:4263`); `ticklessJobWork` keys ⊆ `actionJobs` keys | writers in `LandKeeper.swift:4263–4960`; leaks: `ticklessJobTurns` from `resumeInputTurnWaiters` and `dropPendingInputs`, `actionJobWaitsParked` from `handle` and `endCore` | after the two leaks return results |
+| 3 | Membership (with players) | `players`, `entryGenerations`, `rejoinReservations`, `rejoinReservationEpochs`, `leavesInFlight`, `joinAttempts`, `joinAttemptNumbers`, `joinInputTurnTakesSequence` | I1–I4 below | co-written 8 times (every leave and teardown) | attempts part now; with players as step 2 (§6) |
+| 4 | Debug freeze | the freeze's active request, its held inputs | an active freeze ⇒ frozen | `resumeStep` moves the held inputs into `pendingItems` | after `resumeStep` returns the released items |
+| 5 | Sync | the fold counters, and the `joinSync*` fields moved out of membership | overdue ≤ folded | every `joinSync*` writer is a sync function | fold counters now |
+| 6 | Ticks | `lastCommitted`, `next`, `ticksInFlight` | `lastCommitted` < `next`; `ticksInFlight` ∈ {0, 1} | low | now |
+| 7 | Flows | `FlowTable` and its flags | the table is self-contained already | flags wait for F4–F6 | table now; flags later |
+| 8 | Input queue | `pendingItems`, `serverInputsInFlight` | `serverInputsInFlight` == the server items queued or held | F5 rewrites it | after F5 |
+| 9 | Reevaluation and record | the recorder's state | — | #612 | after #612 |
+| 10 | Lifecycle | `drainPhase`, `destroyHandlersStarted`, `destructionFinished` | finished ⇒ handlers started ⇒ `drainPhase` ≠ `.notStarted` | cross-writes in `stopBegin`, `handle`, `completeShutdownTurn` (F5 rewrites them) | last, after F5/F6 |
+
+Not placed: `landRandom`, `state` (the land's state, which handlers own), `testWaitsParked`,
+`requestedSyncTurnsForTesting`. The re-entry guard has no model field; it is on `KeeperBehavior`.
+
+**Membership's invariants.**
+
+- I1: an attempt that holds a place has it in its player's reservations:
+  `joinAttempts[a].place = p ⇒ p ∈ rejoinReservations[joinAttempts[a].requested]`.
+- I2: no player maps to an empty reservation set.
+- I3: every reservation epoch is below the epoch counter's next value.
+- I4: a player with a leave in flight has no entry: `leavesInFlight[p] ≠ nil ⇒ players[p] == nil`.
+
+I4 spans `players` and `leavesInFlight`. The two are written together in every leave and
+teardown (`leaveBegin`, `failLand`, `stopBegin`, both `tearDown`s, `runForceShutdown`,
+`applyPendingItem`, `handle`): eight co-writes. That is why membership takes `players` and
+`entryGenerations` with it (§6), and why the teardown's clear becomes one
+`membership.clearForTeardown()`.
+
+The `joinSync*` fields (`joinSyncTurnBinding`, `joinSyncTicks`, `joinSyncWaitsForCommit`
+and their test counters) move from membership to sync: every function that writes them is a
+sync function.
+
+## 4. Enforcement
+
+The question is how to make rule 1 (fields change only through the sub-model's methods) and
+rule 3 (no framework references) hold without relying on review. Three options:
+
+**A. A lint, in the style of `TurnRulesLint` and `ModelHoldsLint`.** A Swift Testing test on
+SwiftSyntax's tree (`Tests/SwiftStateTurnsMacrosTests/`), with a fast line-based pre-filter in
+`scripts/lint-turns.sh`. For each declared sub-model type:
+
+- no write to one of its fields outside its own file: an assignment, a compound assignment,
+  or a mutating call on `<x>.<subModel>.<field>`;
+- no assignment of the whole sub-model (`model.membership = …`) outside `KeeperModel`'s
+  initializer;
+- in the sub-model's file: no reference to `KeeperTurnSide`, `KeeperBehavior`, `Logger`, a
+  probe, or the keeper actor.
+
+It sees every file at once, so it finds writers in other files (§5, P1), and the lint can
+grow a rule at a time. Its limit is the one `ModelHoldsLint` states: it matches by name, not by
+resolved declaration, so a write through a renamed alias (`var m2 = model.membership; …`)
+escapes it. Such a write only changes a copy, though, so it can't break the stored sub-model.
+
+**B. `private(set)` and the compiler.** Inside the sub-model, fields are `private(set)`, and
+the sub-model lives in its own file with no `fileprivate`: then only its own methods (and its
+extensions in that file) can write them. The compiler checks this exactly, and `@testable
+import` doesn't open `private`, so tests go through the methods too, which is what rule 4
+wants.
+
+B alone leaves one hole: code that can write `KeeperModel` can still replace the whole
+sub-model (`model.membership = KeeperMembership()`). The usual fix is `private(set) var
+membership` on `KeeperModel`. That doesn't fit this code base now: `KeeperModel` is extended in
+seven files, and membership is written from four (P1), so a `private(set)` on the parent would
+also refuse every mutating method call from `KeeperMachine.swift`, `KeeperJoinFlow.swift` and
+`LandKeeper.swift`, which are `KeeperModel`'s own methods. The parent field stays `var`.
+
+**C. A macro.** A macro sees only the declaration it is attached to, so it can't find writes in
+other files; it can't enforce rule 1. It could generate the `checkInvariants()` plumbing or the
+read-only accessors, but those are a few lines each. No known Swift macro does this kind of
+enforcement either (Prior art, §6).
+
+**Recommendation: B inside each sub-model, A for what B can't see.** `private(set)` fields in
+the sub-model's own file from the first pilot; the lint for whole-sub-model replacement and
+for rule 3's references; no macro. One thing to check in the pilot: `KeeperMembership` is
+`@PlainData`, and its check must accept `private(set)` fields.
+
+## 5. Tests
+
+Three layers, from smallest to largest:
+
+1. **Unit and invariant tests on the sub-model, without a keeper.** Unit tests call one
+   method and check its result and the fields it changed. Invariant tests run a seeded random
+   sequence of intent calls (`begin`, `releasePlace`, `end`, `noteLeave`, …) on
+   `DeterministicRng`, with `checkInvariants()` after every call. A failure prints its seed and
+   the steps so far, which reproduces it. This is Hypothesis's rule-based state machine, written
+   by hand: about 50 lines per sub-model, without automatic shrinking. (A Swift library with
+   stateful property tests would add shrinking; none was confirmed, open question 5.)
+2. **`checkInvariants()` after every turn.** `KeeperTestHarness` calls `checkInvariants()` on
+   each sub-model after each turn step it drives, and records a failure as an issue naming the
+   sub-model, the invariant and the step. Every harness test then checks the invariants for
+   free. Whether the keeper itself also asserts them outside tests is open question 4.
+3. **Keeper tests for coordination.** The existing keeper and harness tests check what the
+   coordinator does across sub-models (a join's intake against a draining land, a teardown).
+   They check outcomes, not every field: whole-model equality tests are fragile above a leaf
+   (TCA's own advice).
+
+`checkInvariants()` returns its violations as values (rule 3). The harness turns them into test
+issues; the keeper's existing `checkActionTables` turns them into an error log and a count,
+which shows the shape group 2 already has.
+
+## 6. The pilot: membership
+
+**Step 1, the attempts part.** Move the five membership-only methods into `KeeperMembership`:
+`joinAttemptsNoteLeave`, `joinAttemptBegin`, `joinAttemptReleasePlace`, `joinAttemptEnd`,
+`endRejoinReservation`. The two leave-in-flight enders return a result instead of calling
+`side.probe`. Its fields become `private(set)`, and it gets `checkInvariants()` for I1–I3, unit
+tests, and an invariant test. The writers outside `KeeperModel` (P1: the actor's init at
+`LandKeeper.swift:1069`, the teardowns at `:2156` and `LandKeeper+ReplayLegacy.swift:116`) call
+membership methods instead (`setJoinInputTurnTakesSequence`, `clearForTeardown`).
+
+**Step 2, players.** `players` and `entryGenerations` move into membership, which adds I4 to
+`checkInvariants()`. The eight co-writes become membership methods (`beginLeave`,
+`clearForTeardown`, …).
+
+**Which goes first is for Review and the maintainer.** Two orders:
+
+- **Membership first** (the maintainer's pilot): the attempts part has real invariants (I1–I3)
+  and five self-contained methods, so it tests the whole rule, `private(set)` and the lint
+  included. Without step 2 right after, I4 stays unchecked.
+- **Failure counters and action jobs first**: the cleanest groups. Failure counters need no
+  sub-model (§1), and action jobs have their invariant coded already; they need their two leaks
+  turned into results first. They test the mechanics with less risk, but not a cross-field
+  invariant on a path that changes often.
+
+My recommendation: membership step 1, then step 2 in the next pull request, as #1382 says.
+Action jobs follow once their two leaks return results.
+
+## 7. Open questions
+
+1. An invariant that spans two sub-models: does it live on the coordinator (with a
+   coordinator-level `checkInvariants()`), or do the two sub-models merge? This note merges
+   where the fields are co-written (players into membership) and keeps the coordinator's list
+   for the rest.
+2. Effects: does a sub-model return the keeper's existing request types, or its own small result
+   enum that `KeeperModel` maps? This note assumes small enums.
+3. Flows writing several sub-models: mostly answered by the co-write read (§2). Is the
+   allocator-plus-teardown API enough for F4–F6?
+4. Should `checkInvariants()` also run outside tests: `assert` in debug builds at each turn
+   step, or behind a flag in release builds for replay and reevaluation runs?
+5. Is a stateful property-testing library worth adding, or is the hand-rolled seeded loop
+   enough?
+6. Performance: a sub-struct holding dictionaries, mutated through a stored property, should
+   change in place without copying. Measure it with the repository's A/B before the split
+   lands on a hot path (after merge, per the A/B rule).
+
+## 8. Prior art
+
+- **TCA** returns effects as values (rule 3) but doesn't make a child's fields write-only: a
+  parent can assign child state. Its docs advise helper methods over extra actions for shared
+  logic, and exhaustive `TestStore` tests only for leaf features.
+- **Elm** keeps an invariant with an opaque type (the module exports the type without its
+  constructor), and reports upward with OutMsg. The guide warns against splitting into
+  components by default.
+- **Redux** gives each slice its own state and treats actions as events, not setters; state is
+  normalized and records refer to each other by ID.
+- **DDD aggregates** (Vernon, 2011): a boundary only around a true invariant; keep it small;
+  refer to other aggregates by ID. Within one keeper turn everything commits atomically, so the
+  "one aggregate per transaction" rule doesn't apply; the "true invariant" test does.
+- **Hypothesis** `RuleBasedStateMachine`: random rule sequences, with invariants checked after
+  every step. The model for layer 1's invariant tests.
+- **Swift**: `private(set)`, one file per sub-model, no `fileprivate`; `@testable` doesn't open
+  `private`; no known macro or SwiftLint rule enforces "fields change only through methods".
+
+## Probes
+
+- `Notes/plans/probes/keeper-submodels/P1-membership-writers.sh`: `KeeperModel` is declared or
+  extended in seven files, and `membership.` fields are written from four
+  (`KeeperJoinFlow.swift` 5, `KeeperMachine.swift` 9, `LandKeeper.swift` 14,
+  `LandKeeper+ReplayLegacy.swift` 1), three of them outside a `KeeperModel` method (the actor's
+  init and two teardowns). This is why `private(set)` on the parent's field doesn't fit (§4).
+
+The groups, invariants and co-writes in §3 come from mini-3's inventory and co-write read at
+`7f2e46a5`; the pilot pull request re-derives the ones it touches from the code.
+
+## Pull requests
+
+- This note, as a draft for Review, before any code.
+- Pilot step 1: membership's attempts part (§6), one pull request with the lint rule for
+  membership.
+- Pilot step 2: players into membership, I4, the teardown's `clearForTeardown()`; its own pull
+  request after step 1 merges.
+- Then each group in §3's order, one pull request per group as its paths settle (#1335 §7).
