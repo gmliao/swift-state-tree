@@ -591,6 +591,46 @@ struct KeeperTestHarnessTests {
         try await land.finish()
     }
 
+    /// Review on #1394: a break a core step reports fails the driving call at its settle, not
+    /// only an explicit `checkSubModels`. The break rides a real step's report: the join's own
+    /// steps carry it, and the join's settle throws.
+    @Test("a broken invariant a step reports fails the driving call's settle", arguments: [false, true])
+    func brokenInvariantFailsTheSettle(tick: Bool) async throws {
+        let (land, _, _) = try await rig(tick: tick)
+        land.injectSubModelViolation("membership: I1: injected by the test")
+        let routes = land.subModelRoutes.count
+        let join = land.begin(join: "p2", client: "c")
+        do {
+            _ = try await land.reply(of: join)
+            Issue.record("the join's settle passed with a broken invariant reported")
+        } catch let failure as HarnessFailure {
+            #expect(failure.description.contains("a sub-model invariant broke"), "\(failure)")
+            #expect(failure.description.contains("injected by the test"), "\(failure)")
+        }
+        #expect(land.subModelRoutes.count > routes, "no core step reported during the join")
+        // The check cleared what it threw: the join's reply now comes as usual.
+        _ = try await land.reply(of: join)
+        try await land.finish()
+    }
+
+    /// The same through `settled` (a leave, a send, a tick, a state read): the leave's steps
+    /// carry the break, and the settle after the leave throws.
+    @Test("a broken invariant a step reports fails the settle after a leave", arguments: [false, true])
+    func brokenInvariantFailsTheSettleAfterALeave(tick: Bool) async throws {
+        let (land, _, _) = try await rig(tick: tick)
+        land.injectSubModelViolation("membership: I1: injected by the test")
+        let routes = land.subModelRoutes.count
+        do {
+            try await land.leave("p1", client: "a")
+            Issue.record("the leave's settle passed with a broken invariant reported")
+        } catch let failure as HarnessFailure {
+            #expect(failure.description.contains("after leave(p1 as a): a sub-model invariant broke"), "\(failure)")
+            #expect(failure.description.contains("injected by the test"), "\(failure)")
+        }
+        #expect(land.subModelRoutes.count > routes, "no core step reported during the leave")
+        try await land.finish()
+    }
+
     /// P3's I1 break (18 lines over the full suite, all after a teardown): the teardown's clear
     /// ended every reservation and left the place of a rejoin waiting behind the old session's
     /// leave, which then named a place no longer reserved.
