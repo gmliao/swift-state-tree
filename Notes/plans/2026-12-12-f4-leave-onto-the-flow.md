@@ -1,6 +1,6 @@
 # F4: the keeper's leave onto the flow, with OnLeaveFailed (#1335 §3, #1326)
 
-Status: rev 3, plan only. Rev 3 rewrites §3.2 for F4a against the engine as it stands after F5c (#1411): two flow definitions instead of one with two start values, the drain exit, no scope claim, and the selector. Rev 2 answered Review on rev 1: the reply to a failed leave, the takeover's start, the counter, the record wiring, `description`'s stability, and who reads the leave's outcome. Umbrella: #1335 §3 (F4a, F4b, F4c; checked at F4: #1326, #1069, #993; #1097 row 4.7.1). After #1238 PR 2: the leave flow is written against the core's router, not hand forwarding.
+Status: rev 3, plan only. F4-0 merged (#1360, 3e011f45). Rev 3 rewrites §3.2 for F4a against the engine as it stands after F5c (#1411): two flow definitions instead of one with two start values, the drain exit (which ends the leave's window), no scope claim, and the selector; it folds in mac-mini-3's premise read at 3e011f45. Rev 2 answered Review on rev 1: the reply to a failed leave, the takeover's start, the counter, the record wiring, `description`'s stability, and who reads the leave's outcome. Umbrella: #1335 §3 (F4a, F4b, F4c; checked at F4: #1326, #1069, #993; #1097 row 4.7.1). After #1238 PR 2: the leave flow is written against the core's router, not hand forwarding.
 
 ## 1. What exists (read at origin/main 8919214e; mac-mini-3's inventory at e8aeb23d)
 
@@ -15,6 +15,8 @@ Every live leave already runs inside core steps, as drive code: the plain leave,
 - **Success** (`leaveAppend`, LandKeeper.swift:5338): appends a `PendingLifecycleItem(kind: .leave)` with the outputs and `resolvedAtTick`.
   - A tickless land waits for its input turn (`.awaitInputTurn`).
   - A drain that started during the resolvers drops it (`.droppedByDrain` → `landClosed`).
+Since F4-0 (#1360, 3e011f45), §1's failure bullet below is history: `leaveResolversFailed` (LandKeeper.swift:5216) appends the leave with its failure (:5229-5233), and `leaveAppend`'s drain branch (:5236) ends the window and counts `onLeaveDropped` (:5248-5257). At 3e011f45 `leaveBegin` is at LandKeeper.swift:5100, `leaveDrive` at KeeperMachine.swift:3163, and `joinFlowDriveTakeovers` at :3303-3318. The bullets keep their rev 2 text and lines (8919214e).
+
 - **Failure, a throw or a deadline** (`leaveResolversFailed`, LandKeeper.swift:5318):
   - ends the window;
   - counts `onLeaveDropped`;
@@ -63,7 +65,7 @@ Reusable from the join flow:
    - It keeps the warning log, with new text: "OnLeave resolvers failed".
    - **The counters** (`ResolverDeadlineMetrics.Snapshot`, ResolverDeadline.swift:126). Both are additive and source-compatible: a new field and an init label with a default.
      - A new `onLeaveResolverFailures` counts the leaves whose resolvers failed. Their handler (OnLeave or OnLeaveFailed) still ran.
-     - `onLeaveDropped` keeps its literal meaning: a leave whose OnLeave never ran. From F4-0 it counts only the drain's drops. Today `leaveAppend`'s drain branch only logs (LandKeeper.swift:5354-5360); F4-0 counts there. It isn't deprecated.
+     - `onLeaveDropped` keeps its literal meaning: a leave whose OnLeave never ran. From F4-0 it counts only the drain's drops. Before F4-0, `leaveAppend`'s drain branch only logged (LandKeeper.swift:5354-5360 at 8919214e); F4-0 counts there (:5248-5257 at 3e011f45). It isn't deprecated.
      - The profiler's JSONL gets the new key beside `onLeaveDropped` (TransportProfilingActor.swift:424, :657).
      - The arithmetic: Σ applied leaves (OnLeave + OnLeaveFailed, failures included) + `onLeaveDropped` (drain only) == the leaves the clients sent. A failed leave counts in Σ applied leaves, not in `onLeaveDropped`.
    - **deep-research/external-input-failure** reads `onLeaveDropped` for its injected resolver failures (collect.py:227, gate `dropped_leaves_match_server` at :230), and `leaves_per_room` expects the land's OnLeave count to exclude them. After F4-0:
@@ -96,7 +98,7 @@ Reusable from the join flow:
    - **tickless land**: success after the item's input turn, as `answerCoreInputWait`'s `.leave` does (KeeperMachine.swift:3505-3512);
    - **drain wins**: unchanged. The drop throws `LandInputRejection.landClosed` to a `.reply` caller (#1167; DrainTurnTests:464, EmptyRoomTimerLeaveInFlightTests:184 and ShutdownTurnTests:463 keep their throw);
    - **a closed intake**: unchanged; the public `LandKeeper.leave` returns normally (KeeperOwner.swift:242-246);
-   - **a drive kick's `.joinAfterKick`** (on main until F2 merges; F2 deletes it): the kick succeeds, so the join goes on to J2c instead of failing with the leave's error.
+   - **a drive kick's `.joinAfterKick`**: gone; F2 deleted it before F4-0 merged (no match in `Sources/` at 3e011f45).
 
    Only the resolver-failure branch changes. Rows that flip:
    - `ResolverDeadlineTests` :407-413 expects the timeout's throw (and :416 counts `onLeaveDropped`); :545-552 and :570-576 use `try?` and change only their counter;
@@ -128,9 +130,11 @@ One link builder makes the links both definitions share (resolve, append, inputT
 4. **inputTurn** (tickless lands only): waits for the item's input turn.
 5. **end**: `leave` answers its caller; `takeoverLeave` answers no one. A tick land's flow ends after the append, and its item applies at the tick.
 
-**No scope claim** (P5). Neither definition declares `supersedes:`. The engine keys a claim by its scope alone, whatever the definition (`flows.latest[scope]`, Flow.swift:2509-2510, :2824). The join's intake claims `player:<requested>`, so a leave flow that claimed the same scope would be superseded by the takeover join that waits for it. A leave needs no supersede of its own: one leave per player is in flight at a time (`leavesInFlight`, asserted in `leaveBegin`).
+**No scope claim** (P5). Neither definition declares `supersedes:`. The engine keys a claim by its scope alone, whatever the definition (`flows.latest[scope]`, Flow.swift:2509-2510, :2824). The join's intake claims `player:<requested>`, so a leave flow that claimed the same scope would be superseded by the takeover join that waits for it. A leave needs no supersede of its own. The guard against a second leave of the same entry is the entry's removal: `leaveBegin` of a player with no entry returns `.done` (LandKeeper.swift:5115 at 3e011f45). `leavesInFlight` is only a debug assert there (:5187). The join's takeover reads it (KeeperJoinFlow.swift:446), and the commit refuses an insert while it is set (:588).
 
-**The drain.** Today's `leaveBegin` doesn't refuse on a draining land, so both definitions declare `.runsDuringDrain()` (the begin only). The engine names this case: a later seam exits with `onDrain` (Flow.swift:551). A drain during the resolvers therefore ends the instance at the resolve result's seam, before the append link, and the flow path never reaches `leaveAppend`'s drain branch. So `onDrain` does what that branch does: it counts `onLeaveDropped`, and `leave` answers its caller `LandInputRejection.landClosed` (#1167). The window ends at the drain's `endAllLeavesInFlight`, as today (KeeperMachine.swift:2761).
+**The drain.** Today's `leaveBegin` doesn't refuse on a draining land, so both definitions declare `.runsDuringDrain()` (the begin only). The engine names this case: a later seam exits with `onDrain` (Flow.swift:551). A drain during the resolvers therefore ends the instance at the resolve result's seam, before the append link, and the flow path never reaches `leaveAppend`'s drain branch. So `onDrain` does all of what that branch does (LandKeeper.swift:5248-5257 at 3e011f45): it **ends the leave's window** (`endLeaveInFlight(player, generation)`), counts `onLeaveDropped`, and `leave` answers its caller `LandInputRejection.landClosed` (#1167).
+
+The window end is not covered by the drain's own `endAllLeavesInFlight` (mac-mini-3's read at 3e011f45; read, not probed). A stop with players present runs the shutdown turn (`completeShutdownTurn`, LandKeeper.swift:5662-5675): it sets the drain flag and ends every leave in flight, but keeps the players, and `startDrainIfIdle` returns without a drain (KeeperMachine.swift:2756). A leave or disconnect after that begins under `.runsDuringDrain()` and opens its window (LandKeeper.swift:5188). If its `onDrain` didn't end the window, the stale `leavesInFlight` entry would block the empty-room drain (KeeperMachine.swift:850 needs it empty), and the re-arm would wait for a leave end that never comes: the land would never drain. No join parks forever here (a join on a draining land exits its own `onDrain`, KeeperJoinFlow.swift:427), and a failed land has no gap (`failLand` clears both, LandKeeper.swift:5470, :5476).
 
 **The reply and the `.leaveEnd` release are separate.**
 - The reply goes to the caller, when the flow ends: tick, after the append; tickless, after the input turn; §3.1 item 7.
@@ -218,6 +222,7 @@ F4-0 doesn't depend on #1238; F4a does (PR 2).
   - a `takeoverLeave` wakes the join parked on `.leaveEnd(player, generation)` on both of its exits, applied and dropped by a drain, so `endLeaveInFlight` runs on both;
   - a takeover join's intake doesn't supersede the `takeoverLeave` it waits for (P5's row: a mutant that adds the player's scope to the leave flow fails it);
   - a drain during `leave`'s resolvers: the caller gets `landClosed`, and `onLeaveDropped` counts it;
+  - a stop with a player present, then that player's leave: the leave's `onDrain` ends its window, and the land drains (the window gap above; a mutant that drops `endLeaveInFlight` from `onDrain` leaves the land undrained within the row's bound);
   - a takeover's leave flow begins from the begun leave and runs `leaveBegin` once. A drain while it runs answers the parked join `landShuttingDown`. Every leave row runs on both paths (the core differential's leave cells, plus `KeeperTestHarness`'s leave form). The census counts the flow's links. Every flow's lost-wait check stays on.
 
 ## Probes
@@ -229,6 +234,9 @@ F4-0 doesn't depend on #1238; F4a does (PR 2).
 - P5 (rev 3), read at cfb8df1d, not run: a scope claim supersedes the latest instance of that scope whatever its definition (`endSupersededByClaims`, Flow.swift:2507-2524, keyed by `flows.latest[scope]`; the commit sets it, :2824). F4a's no-supersede row checks it on the keeper.
 
 The call sites in §1 are read at 8919214e.
+
+Rev 3, the premise read at 3e011f45:
+Probes: none — mac-mini-3's read at 3e011f45 (the drain window gap, the guard against a second leave, the stale rows, and the live leave callers: KeeperMachine.swift:918, :923 and KeeperJoinFlow.swift:475; LandKeeper.swift:2100, :2114 are #612's actor leave) cites lines, and no claim depends on how Swift behaves; F4a's stop-then-leave row checks the gap.
 
 Rev 3:
 Probes: P4 run (FlowBuilderTests' caller-origin rows, output in the probes folder); P5 read at cfb8df1d, checked by F4a's no-supersede row.
