@@ -241,6 +241,14 @@ Three layers, from smallest to largest:
    expected one. The same row catches a sub-model whose type someone forgot to mark
    `@SubModel`. Whether the keeper itself also asserts them outside tests is open
    question 4.
+
+   The same report carries the model-level invariants that tie a sub-model to the rest of the
+   model, as `crossViolations` (`KeeperModel.crossInvariantViolations`). The first is X1
+   (#1335 F4a): every leave in flight has an owner that ends it, a pending leave input of its
+   player or a leave flow's unresolved window of that entry. It is checked on the leave flow
+   path only, because on the drive the owner is a running effect, which the model doesn't
+   hold. It is report-only. The harness doesn't fail on it, and the leave rows assert it at
+   every step.
 3. **Keeper tests for coordination.** The existing keeper and harness tests check what the
    coordinator does across sub-models (a join's intake against a draining land, a teardown).
    They check outcomes, not every field: whole-model equality tests are fragile above a leaf
@@ -308,6 +316,12 @@ Action jobs follow once their two leaks return results.
    coordinator-level invariant check), or do the two sub-models merge? This note merges
    where the fields are co-written (players into membership) and keeps the coordinator's list
    for the rest.
+
+   Answered by F4a (#1335). An invariant that also reads state outside the sub-models (the
+   pending inputs, or a flow's progress) lives on the coordinator, `KeeperModel`, as
+   `crossInvariantViolations`, and goes in the step's report beside the sub-models'. X1 is the
+   first. It reads membership's leaves in flight and leave flow windows and the model's pending
+   inputs, and merging cannot hold it, because the pending inputs aren't membership's.
 2. Effects: does a sub-model return the keeper's existing request types, or its own small result
    enum that `KeeperModel` maps? This note assumes small enums.
 3. Flows writing several sub-models: mostly answered by the co-write read (§2). Is the
