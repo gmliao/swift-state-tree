@@ -913,7 +913,8 @@ struct KeeperCorePathTests {
         let keeper = try await joinedKeeper()
         let failure = LandFailure(kind: .syncPlan, detail: "core-path", position: LandFailurePosition(stage: .syncPhase))
         await keeper.submitLandFailure(failure)
-        // The core steps `.landFailure` and its input turn before the submit returns.
+        // The submit posts the core's `landFailureSubmitted` mail (#1335 F5-0): the core steps it,
+        // then `.landFailure` and its input turn; the drain wait returns after them.
         await keeper.waitUntilDrained()
         #expect(keeper.isDraining)
         #expect(keeper.failure?.detail == "core-path", "\(String(describing: keeper.failure))")

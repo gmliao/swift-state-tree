@@ -338,6 +338,28 @@ struct FlowEngineRuleTests {
         #expect(await actor.reservations == 0)
     }
 
+    /// #1335 F5-0: a failure posted as mail while a step runs, after its part 1, still stops the
+    /// commit: the engine calls the host's take right before its final check, so a host whose
+    /// failure arrives as mail reads it there. Red without the take: the commit answers 7.
+    @Test("Fail-stop: a failure mail posted during a commit's step is taken before the final check and settles it")
+    func failStopTakesMailBeforeTheFinalCheck() async {
+        let poster = ProbeMailPoster()
+        let posting: FlowLink<FlowProbeMachine> = .validate("post", supersedes: nil, acquires: nil, decision: FlowDecision(
+            validate: { _, value in .accept(value) },
+            apply: { model, value, _ in
+                poster.post(.fail("posted"))
+                model.committed.append(int(value))
+                return value
+            }))
+        let actor = FlowProbeActor([definition([intake(), posting], commitLink: 1)])
+        poster.actor = actor
+        actor.board.takesFailureMail = true
+        let task = call(actor, 7)
+        #expect(await answer(task) != "7", "the commit went out with a failure posted in its step")
+        #expect(await actor.flows.landFailure == "posted", "the step recorded the posted failure")
+        await actor.send(.end)
+    }
+
     @Test("Fail-stop: a request's result after the failure was recorded runs no validate or apply")
     func failStopHaltsAnInFlightResult() async {
         let validates = Count()
@@ -2805,4 +2827,16 @@ extension FlowEngineRuleTests {
         #expect(await actor.flows.isEmpty == teardown)
         await actor.send(.end)
     }
+}
+
+/// Posts mail to a probe actor from a link body (#1335 F5-0's row): the actor is set after it is
+/// built, since the definitions are its init's argument.
+private final class ProbeMailPoster: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var stored: FlowProbeActor?
+    var actor: FlowProbeActor? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+    func post(_ mail: ProbeMail) { _ = actor?.post(mail) }
 }

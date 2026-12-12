@@ -160,7 +160,7 @@ struct KeeperDifferentialRead: Sendable {
         unlentCount = side.sharedSequenceLease.unlentCount
         failureIDs = side.failures.keys.map { "\($0)" }.sorted()
         isDraining = side.isDraining
-        mailboxFailure = side.sharedTransportFailure.failure
+        mailboxFailure = side.sharedNotedFailure.failure
         pendingSyncTurnAfterTurn = side.pendingSyncTurnAfterTurn.map { "\($0)" } ?? "-"
         holdsInitializeResolversTask = side.initializeResolversTask != nil
     }

@@ -301,11 +301,12 @@ enum KeeperInput: Sendable {
     /// keeper reference is empty by design, so the timer reaches the core through this input,
     /// not the keeper.
     case destroyTimerFired(DestroyTicket)
-    /// A land failure the transport found outside the keeper (`LandKeeper.submitLandFailure`,
-    /// #700 K2-2 4d-5 PR B: core gap, the core had no input for it). As the keeper's: on a live
-    /// land not yet ending, a pending `.landFailure` item at the next sequence, applied by the
-    /// next input turn (a tickless land's kick) or tick. A failure after the land started ending
-    /// is dropped; the first cause stays. Answers `.done` to a caller.
+    /// A land failure found outside the keeper, queued by its `landFailure` mail's step
+    /// (`handleMail`, #1335 F5-0), which noted it first. As the keeper's: on a live land not yet
+    /// ending, a pending `.landFailure` item at the next sequence, applied by the next input turn
+    /// (a tickless land's kick) or tick; a tick land still initializing fails at once, since no
+    /// tick starts before its initialization ends (#999). A failure after the land started
+    /// ending is dropped; the first cause stays.
     case landFailure(LandFailure)
     /// Tests only: `failLandForTesting`'s failure, applied in this step (`failLand`), as the
     /// keeper's hook applies it in a turn, before it returns (Review r1 on #1063, MF2). Not the
@@ -721,6 +722,18 @@ enum KeeperReply: Sendable {
     case serverInput(ServerInputOutcome)
 }
 
+/// The keeper core's mail (#1335 F5-0): posted from any thread with no await, stepped before the
+/// core's next step, or taken mid-step by a reader (`Turn.takeMail`).
+enum KeeperMail: Sendable {
+    /// A land failure found outside the keeper (an answer or event that didn't encode, a
+    /// joiner's first sync that failed, a nested core entry refused outside a step), noted for
+    /// the next step boundary (`notePendingFailure`).
+    case landFailure(LandFailure)
+    /// The transport's submit of a failure it noted (`submitLandFailure`): sequenced as a
+    /// pending `.landFailure` item, as the keeper's awaited submit was.
+    case landFailureSubmitted(LandFailure)
+}
+
 extension KeeperModel {
     typealias Input = KeeperInput
     typealias Effect = KeeperEffect
@@ -733,6 +746,7 @@ extension KeeperModel {
     typealias BarrierKey = KeeperBarrierKey
     typealias BarrierPayload = FlowWait<KeeperBarrierPayload>
     typealias HostWait = KeeperBarrierPayload
+    typealias Mail = KeeperMail
 
     /// `.awaitInitialized` is `.control` too (4d-4): once the core's intake is closed (no step
     /// closes it yet; the cutover's drain will), every later caller must still get the
@@ -759,6 +773,7 @@ extension KeeperModel {
         // The step's own baseline, for `endOfStep`'s backstop (Review r1 on #997, MF1): step-local,
         // so it is no model state (r2, S1).
         let stepBaseline = behavior.reentrySentinel.reentryViolations
+        let failureNotedBefore = behavior.flowReads?.notedFailure.failure != nil
         if let kind = coreRefusal(behavior, hasTransport: store.withSide({ side in side.holdsLivePort }), input) {
             store.withSide { side in side.coreInputReplies.refusals.append("\(input.routeName): \(kind.message)") }
             if let caller = turn.input { turn.reply(to: caller, .failure(KeeperCoreRefusal(kind: kind))) }
@@ -769,7 +784,7 @@ extension KeeperModel {
         // Every step that got past the refusal ends in its epilogue, whatever way its case exits
         // (#1278: a `.join` case that returned early skipped `endOfStep`, so a land failed in that
         // step never started its teardown). A `defer`, so no early return can skip it.
-        defer { stepEpilogue(behavior, store, &turn, since: stepBaseline, route: input.routeName) }
+        defer { stepEpilogue(behavior, store, &turn, since: stepBaseline, failureNotedBefore: failureNotedBefore, route: input.routeName) }
         switch input {
         case let .tickDue(fold, foldStart, epoch):
             // A tick from a loop the drain or a restart replaced: no step, no work (M5).
@@ -799,10 +814,16 @@ extension KeeperModel {
             inputDrainStep(behavior, store, &turn, endsTickWork: false)
         case .startLand:
             _ = turn.start(.land)
+            if let failure = failureSubmittedBeforeStart {
+                failureSubmittedBeforeStart = nil
+                _ = turn.queue(.landFailure(failure), behind: .land)
+            }
         case let .setTransport(port, owner):
             step(behavior, store) { m, side, outputs in m.setTransportBody(behavior, &side, &outputs, port, owner: owner) }
         case let .syncFollowUpDue(id):
-            step(behavior, store) { m, side, outputs in m.syncFollowUpDueBody(behavior, &side, &outputs, id: id) }
+            withUnsafeMutablePointer(to: &turn) { t in
+                stepTaking(behavior, store, t) { m, side, outputs in m.syncFollowUpDueBody(behavior, &side, &outputs, id: id) }
+            }
         case let .destroyTimerFired(ticket):
             // After the core ended (`endCore`, `.land` not live), nothing answers `drainEnded`
             // again: answered at once (Review r4 on #1037).
@@ -854,7 +875,9 @@ extension KeeperModel {
             if !drainWasScheduled, inputDrainScheduled { turn.queue(.inputDrainDue, behind: .land) }
             if let caller = turn.input { turn.reply(to: caller, .success(.serverInput(outcome))) }
         case .requestJoinSyncTurn:
-            step(behavior, store) { m, side, outputs in m.requestJoinSyncTurnBody(behavior, &side, &outputs) }
+            withUnsafeMutablePointer(to: &turn) { t in
+                stepTaking(behavior, store, t) { m, side, outputs in m.requestJoinSyncTurnBody(behavior, &side, &outputs) }
+            }
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case let .action(envelope, who, cancelled, cancellation, enforcingLimits):
             let caller = turn.input
@@ -1199,10 +1222,22 @@ extension KeeperModel {
     /// A step's tail (#953 W7, §2.1): `endOfStep`, the stepped-input hook, then the debug
     /// mirror, in that order. Every input's step ends here (`handle`), and so does a freeze
     /// caller's timeout, which the barrier steps outside `handle` (`handleWaitEnded`).
-    mutating func stepEpilogue(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, since stepBaseline: Int, route: String) {
+    mutating func stepEpilogue(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, since stepBaseline: Int, failureNotedBefore: Bool = true, route: String) {
+        if !failureNotedBefore { failureMailBackstop(behavior, store) }
         endOfStep(behavior, store, &turn, since: stepBaseline)
         store.withSide { side in side.onInputSteppedForTesting?(route) }
         updateDebugMirror(store.debugMirror, syncsInTurn: store.withSide { $0.syncsInTurn(behavior) })
+    }
+
+    /// The step-end backstop (#1335 F5-0, plan §3.1 (b)): a failure this step's take noted (the
+    /// box was empty when the step began) that the land hasn't failed on yet, because its taker
+    /// only refused on it (the flow engine's final check), fails the land in this step, before
+    /// `endOfStep` starts its teardown. Each failure has one consumer: a taken mail is never
+    /// stepped again. A failure noted before the step waits for its boundary reader, as before.
+    mutating func failureMailBackstop(_ behavior: KeeperBehavior, _ store: KeeperSideStore) {
+        guard behavior.config.mode == .live else { return }
+        guard let reads = behavior.flowReads, reads.notedFailure.failure != nil, reads.drainFlag.failure == nil else { return }
+        step(behavior, store) { m, side, outputs in _ = m.applyPendingTransportFailure(behavior, &side, &outputs) }
     }
 
     /// The facade's in-step debug reads answer from this copy (Review r4 on #1004). The frame
@@ -1233,6 +1268,48 @@ extension KeeperModel {
     /// A sync follow-up's request abandoned (K2-2 commit 3c): `.keyEnded` at the core's end, or
     /// `.cancelled` when an attach or detach left a writer-drain retry on the old port. Its
     /// worker is cancelled (#988); its slot or binding and its work end here.
+    /// The keeper's mail (#1335 F5-0, plan §3.1). `.landFailure` is noted in the land's set-once
+    /// box, which the next step boundary reads (a reader mid-step takes it first).
+    /// `.landFailureSubmitted` queues the `.landFailure` input behind `.land`, which sequences it
+    /// as a pending item, as the keeper's awaited submit did. A mail step has no turn of its own
+    /// to fail the land in with the step's epilogue, so it queues the input.
+    mutating func handleMail(_ mail: KeeperMail, _ turn: inout MailTurn<KeeperModel>) {
+        switch mail {
+        case let .landFailure(failure):
+            guard let reads = turn.behavior.flowReads else { preconditionFailure("F5-0: a core-driven keeper's mail needs its flow reads") }
+            reads.notedFailure.note(failure)
+        case let .landFailureSubmitted(failure):
+            // Before `.startLand` the side store may be unbound: the input waits for the start.
+            // After the land's end (`.land` retired) the stash is never read: the land already
+            // ended with its first cause, as a submit after the end went nowhere before F5-0.
+            guard turn.isLive(.land) else {
+                if failureSubmittedBeforeStart == nil { failureSubmittedBeforeStart = failure }
+                return
+            }
+            _ = turn.queue(.landFailure(failure), behind: .land)
+        }
+    }
+
+    /// A step's take of the `landFailure` mail (F5-0): every mail taken is noted in the land's
+    /// set-once box, which the reader that took it reads next. Lent to a body through
+    /// `KeeperTurnSide.withFailureTake`, and called before the flow engine's final check.
+    static func takeFailureMail(_ behavior: KeeperBehavior, _ turn: inout Turn<KeeperModel>) {
+        guard let reads = behavior.flowReads else { return }
+        for mail in turn.takeMail() {
+            switch mail {
+            case let .landFailure(failure): reads.notedFailure.note(failure)
+            // A take runs in a step of a started land: `.land` is live.
+            case let .landFailureSubmitted(failure): _ = turn.queue(.landFailure(failure), behind: .land)
+            }
+        }
+    }
+
+    /// The flow engine's take before its final check (F5-0): a failure posted during the step
+    /// stops the commit.
+    static func flowTakeBeforeFinalCheck(_ turn: inout Turn<KeeperModel>) {
+        takeFailureMail(turn.behavior, &turn)
+    }
+
     mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<KeeperModel>) {
         // A flow's request first (#954): the engine owns its abandonment.
         if flowAbandoned(request, why, &turn) { return }
@@ -2083,6 +2160,20 @@ extension KeeperModel {
             ])
             return
         }
+        // #999: a tick land's initialization holds back its ticks, so a pending item would wait
+        // for a tick that never starts while OnInitialize's resolver hangs. It fails here, which
+        // cancels that resolver run (`failLand`), and the initialization ends with the failure.
+        // The core notes it here, as a taker: a failure noted earlier stays the first cause.
+        // Not only while the resolvers run: a failure submitted before the start is queued at
+        // `.startLand`, before `.initialize` (Codex on #1371). Applied then, `.initialize` sees
+        // the drain and ends the initialization by it. Only before OnInitialize applied (the
+        // phases `.abandonedByDrain` ends): from `.recording` on a tick comes soon, and a drain
+        // begun in `.startingLoops` would start before the owner configures the loops (Review r4).
+        if !behavior.isTickless, !initializationApplied, !didInitialize {
+            side.sharedNotedFailure.note(failure)
+            _ = applyPendingTransportFailure(behavior, &side, &outputs)
+            return
+        }
         let sequence = self.sequence.take()
         pendingItems.append(.landFailure(KeeperPendingLandFailureItem(sequence: sequence, resolvedAtTick: lastCommittedTickId, failure: failure)))
         kickServerInputTurn(behavior, &side, &outputs, upTo: sequence)
@@ -2261,6 +2352,22 @@ extension KeeperModel {
         stepSubmitting(behavior, store, body).result
     }
 
+    /// `step` with the turn's failure take lent to the body (#1335 F5-0, plan §3.1): a reader in
+    /// the body takes a `landFailure` mail posted while the step runs. `turn` points at the
+    /// step's turn (the caller's `withUnsafeMutablePointer(to: &turn)`); the body reaches the
+    /// turn only through it, and never while it may take, except through a flow engine entry,
+    /// which withdraws the take (`applyInputs`).
+    mutating func stepTaking<R>(
+        _ behavior: KeeperBehavior,
+        _ store: KeeperSideStore,
+        _ turn: UnsafeMutablePointer<Turn<KeeperModel>>,
+        _ body: (inout KeeperModel, inout KeeperTurnSide, inout TurnOutputs) -> R
+    ) -> R {
+        step(behavior, store) { m, side, outputs in
+            side.withFailureTake(KeeperFailureTake(turn: turn)) { side in body(&m, &side, &outputs) }
+        }
+    }
+
     /// One flow engine entry in a step's frame (#954 plan §7.5): the step's side is moved into
     /// the flow's frame (`consume`, P22) for the entry, with a fresh staging. After the entry the
     /// side is moved back, on every path (a reinitializing `defer` is refused at SIL, P22), and the
@@ -2312,7 +2419,7 @@ extension KeeperModel {
             // detected, not at the step a later submit wakes, which may never come. After the
             // staging is dropped, so failLand's resumes go into this step's outputs.
             if m.flows.stepSettled, side.failure == nil {
-                guard let cause = side.sharedTransportFailure.failure else {
+                guard let cause = side.sharedNotedFailure.failure else {
                     preconditionFailure("#954: a flow step settled with no failure in the mailbox or the drain flag")
                 }
                 m.failLand(behavior, &side, &outputs, cause, endsInputs: true, appliedInputs: false)
@@ -2397,11 +2504,13 @@ extension KeeperModel {
         }
         // `runTick` fires it right before the turn; `tickTurnBody` fires only "turn-end".
         store.withSide { side in side.probe?("turn-begin") }
-        let output = step(behavior, store) { m, side, outputs in
-            m.tickTurnBody(behavior, &side, &outputs, handler: handler, tickId: tickId,
-                           transport: side.storedSyncsInTurn ? side.attachedTransport : nil, fold: fold, foldStart: foldStart,
-                           flowInputTurn: { m, frame, item in m.flowInputTurnInBatch(item, &frame, &turn) },
-                           sendFlowReply: { caller, reply in turn.reply(to: caller, reply) })
+        let output = withUnsafeMutablePointer(to: &turn) { t in
+            stepTaking(behavior, store, t) { m, side, outputs in
+                m.tickTurnBody(behavior, &side, &outputs, handler: handler, tickId: tickId,
+                               transport: side.storedSyncsInTurn ? side.attachedTransport : nil, fold: fold, foldStart: foldStart,
+                               flowInputTurn: { m, frame, item in m.flowInputTurnInBatch(item, &frame, &t.pointee) },
+                               sendFlowReply: { caller, reply in t.pointee.reply(to: caller, reply) })
+            }
         }
         let (_, submission) = stepSubmitting(behavior, store) { m, _, outputs in
             m.stageRecorderSubmission(behavior, output.record, endsTurn: behavior.isTickless, outputs: &outputs)
@@ -2509,7 +2618,9 @@ extension KeeperModel {
             stopStartsDrain(behavior, store, &turn)
             return
         }
-        let record = step(behavior, store) { m, side, outputs in m.shutdownTurnBetweenTicksBody(behavior, &side, &outputs) }
+        let record = withUnsafeMutablePointer(to: &turn) { t in
+            stepTaking(behavior, store, t) { m, side, outputs in m.shutdownTurnBetweenTicksBody(behavior, &side, &outputs) }
+        }
         guard let record else {
             stopStartsDrain(behavior, store, &turn)
             return
@@ -2722,10 +2833,12 @@ extension KeeperModel {
             let violationsBeforeEncode = behavior.reentrySentinel.reentryViolations
             let preparedRecordBytes = KeeperModel.prepareFallbackRecordBytes(behavior, batch)
             if applyLateReentryOutsideFrame(behavior, store, since: violationsBeforeEncode, endsTicklessTurn: true) { continue }
-            let outcome = step(behavior, store) { m, side, outputs in
-                m.inputTurnBody(behavior, &side, &outputs, batch, removingFromQueue: true, preparedRecordBytes: preparedRecordBytes,
-                                flowInputTurn: { m, frame, item in m.flowInputTurnInBatch(item, &frame, &turn) },
-                                sendFlowReply: { caller, reply in turn.reply(to: caller, reply) })
+            let outcome = withUnsafeMutablePointer(to: &turn) { t in
+                stepTaking(behavior, store, t) { m, side, outputs in
+                    m.inputTurnBody(behavior, &side, &outputs, batch, removingFromQueue: true, preparedRecordBytes: preparedRecordBytes,
+                                    flowInputTurn: { m, frame, item in m.flowInputTurnInBatch(item, &frame, &t.pointee) },
+                                    sendFlowReply: { caller, reply in t.pointee.reply(to: caller, reply) })
+                }
             }
             if !outcome.record.isEmpty {
                 let (_, submission) = stepSubmitting(behavior, store) { m, _, outputs in

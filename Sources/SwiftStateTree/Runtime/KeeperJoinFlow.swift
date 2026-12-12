@@ -702,7 +702,10 @@ extension KeeperModel {
                 admission = answer.admission
             }
         }
-        if side.sharedTransportFailure.failure != nil || side.failure != nil { return .refused(refused) }
+        // The #161 re-read after the admission: a failure posted meanwhile (the admission's own
+        // gate close) is taken first (#1335 F5-0). After the engine's entry, so the take is lent.
+        takeFailureMail(&side)
+        if side.sharedNotedFailure.failure != nil || side.failure != nil { return .refused(refused) }
         if let joinSequence {
             let lifecycle = PendingLifecycleItem(
                 sequence: joinSequence, kind: .join, playerID: committed.player, clientID: call.clientID, sessionID: call.sessionID,
@@ -711,7 +714,8 @@ extension KeeperModel {
             )
             applyLifecycleItem(behavior, &side, lifecycle, executingTickId: executingTickId, into: &applied)
             joinResults.append(JoinInputResult(sequence: joinSequence))
-            if side.sharedTransportFailure.failure != nil || side.failure != nil { return .refused(refused) }
+            takeFailureMail(&side)
+            if side.sharedNotedFailure.failure != nil || side.failure != nil { return .refused(refused) }
         }
         let answer = KeeperJoinFlowAnswer.committed(committed, admitted: admission.isAdmitted)
         return .answer(FlowHandoff(caller: handoff.caller, reply: .done(answer)))

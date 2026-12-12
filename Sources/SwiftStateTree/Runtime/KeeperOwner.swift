@@ -58,11 +58,14 @@ extension LiveLandTurns {
 
     /// `LandKeeper.refuseNestedQuery(through:closing:)`: refused whether or not a step runs (the
     /// adapter decided it), as `refusesDuringStep` refuses: counted, the sentinel's failure set,
-    /// `gate` (the refusing adapter) closed. Returns the failure for the keeper's mailbox.
-    func refuseNestedQuery(through entry: String, closing gate: any LandKeeperTransport) -> LandFailure {
+    /// `gate` (the refusing adapter) closed. Returns the failure, and whether the refusal landed
+    /// in a running step, read in this same synchronous call: that step fails on the sentinel's
+    /// cause, so the caller posts no mail for it (#1335 F5-0, plan §3.1 (c)).
+    func refuseNestedQuery(through entry: String, closing gate: any LandKeeperTransport) -> (failure: LandFailure, inStep: Bool) {
+        let inStep = core.isStepping || sentinel.bodyDepth > 0
         let reported = sentinel.noteRefusal(through: entry)
         sentinel.closeGate(gate, for: reported)
-        return reported
+        return (reported, inStep)
     }
 
     /// `LandKeeper.setTransport(_:)`: the `.setTransport` input, which steps now when no step
@@ -669,23 +672,6 @@ extension LiveLandTurns {
     /// of the last step's end, as the debug reads do, since the step holds the side.
     func isUsingInTurnSync() -> Bool {
         core.isStepping ? store.debugMirror.syncsInTurn : store.withSide { $0.syncsInTurn(keeperBehavior) }
-    }
-
-    /// `LandKeeper.submitLandFailure(_:)`: the `.landFailure` input (core gap: the core had no
-    /// input for it). Not refused during a step: the transport posts the failure that must be
-    /// seen first to the land's mailbox (`notePendingFailure`, read at the step boundaries), and
-    /// this send, queued behind a running step, only applies it, as the keeper's kick does.
-    ///
-    /// The tickless wake's order (Review r1 on #1063, nit): the step appends the pending failure
-    /// and queues `.inputDrainDue` behind `.land`, which an idle core steps before this send
-    /// returns. The keeper stages a kick task instead, so a server input submitted right after
-    /// this call can still be admitted there (its sequence after the failure's) and is then
-    /// dropped by the failure's drain (`landClosed`), where the core already refuses it at
-    /// admission (`.draining`). Both refuse an input that comes after the failure; only the
-    /// point and the answer differ. Kept: the core's order is the one the K2 plan targets (no
-    /// keeper task between a failure and its drain).
-    func submitLandFailure(_ failure: LandFailure) {
-        sendNoted(.landFailure(failure))
     }
 
     /// `LandKeeper.submitSyncStream(_:outsideTurn:)`: the `.syncStreamDraft` input, which steps

@@ -1215,6 +1215,10 @@ package protocol FlowHost: TurnMachine where BarrierPayload == FlowWait<HostWait
     func flowCallerFlag(_ caller: InputID, _ behavior: Behavior) -> Bool
     /// The final fail-stop check (§4.8, part 2): the land's failure, if it failed.
     func flowFinalCheck(_ behavior: Behavior) -> String?
+    /// Called right before the final check in a step's commit (`finishStep`), with the step's
+    /// turn: a host whose failure arrives as mail takes it here, so a post from another thread
+    /// during the step still stops the commit (#1335 F5-0). Default: nothing.
+    static func flowTakeBeforeFinalCheck(_ turn: inout Turn<Self>)
     /// Framework bookkeeping only (§4.8): releases what a link acquired (`acquires:`).
     mutating func flowReleaseAcquired(_ hold: String, of instance: FlowInstanceID, call: any FlowValue)
     /// Appends a `.inputTurn` link's result as the land's input `sequence`.
@@ -1382,6 +1386,8 @@ enum FlowExitKind {
 
 extension FlowHost {
     package func flowBeginTarget(for input: Input) -> (definition: Int, value: any FlowValue)? { nil }
+
+    package static func flowTakeBeforeFinalCheck(_ turn: inout Turn<Self>) {}
 
     /// A flow host's admission stamp (#1266): the generation of the fenced definition `input`
     /// begins, read when the core admits it. The begin compares it with the value in its own
@@ -2544,6 +2550,7 @@ extension FlowHost {
         // may have recorded a failure (#1263 r3), which settles the step whatever the check
         // reads now.
         let recordedAfterWalk = rule(.failStop) && !trustsCheck ? flows.landFailure : nil
+        if recordedAfterWalk == nil, checks { Self.flowTakeBeforeFinalCheck(&turn) }
         let failure = recordedAfterWalk ?? (checks ? flowFinalCheck(turn.behavior) : nil)
         // D48's one exception (F5-core): on a failed land, a step whose staging touched the
         // host's teardown instance and no other commits instead of settling, whatever its entry
