@@ -226,7 +226,22 @@ struct KeeperLeaveFlowTests {
             let heldWindows = await keeper.leavesInFlightForTesting().count
             #expect(await keeper.playerCount() == 0 && heldWindows == 1,
                     "control: the leave removed the entry and holds its window (\(path))")
-            guard case .finished = await raceDeadline(.seconds(10), { await keeper.forceShutdown() }) else {
+            // Read at the drain's start, the step that set the flag, not after the stop returns:
+            // the drain's end clears the leaves too, which would hide a start that kept one (the
+            // cloud's M3 survived the after-the-stop read).
+            let drainHold = TestGate()
+            defer { drainHold.open() }
+            await keeper.installHolds(holdsDrainStart: true) { point in
+                guard point == .drainStart else { return }
+                await drainHold.arrive()
+            }
+            let stopping = Task { await keeper.forceShutdown() }
+            guard await drainHold.waitForArrivals(1) else { Issue.record("the idle drain never started (\(path))"); return }
+            #expect(keeper.isDraining, "control: the idle drain's start set the flag (\(path))")
+            let atStart = await keeper.leavesInFlightForTesting()
+            #expect(atStart.isEmpty, "idleDrainStart left a leave in flight at the drain's start (\(path))")
+            drainHold.open()
+            guard case .finished = await raceDeadline(.seconds(10), { await stopping.value }) else {
                 Issue.record("the stop never returned (\(path))"); return
             }
         }
