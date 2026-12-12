@@ -1,7 +1,7 @@
 ---
 title: "The flow engine's settle keeps a link body's model writes: the host must not act on work a link owed it after a settled step"
 module: SwiftStateTurns
-date: 2026-12-13
+date: 2026-12-12
 problem_type: bug_class
 component: flow-engine-host
 symptoms:
