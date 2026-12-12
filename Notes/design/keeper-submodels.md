@@ -25,8 +25,9 @@ A sub-model follows four rules (the maintainer's decision on #1382):
 3. **Inputs come in as parameters; effects go out as return values.** A sub-model holds no
    `KeeperTurnSide`, `KeeperBehavior`, logger or probe, and calls none. What the caller must do
    next (log, probe, schedule a turn) comes back in the method's result.
-4. **It is testable alone.** Unit tests and invariant tests run without a keeper, and it has a
-   `checkInvariants()` that the harness calls after every turn.
+4. **It is testable alone.** Unit tests and invariant tests run without a keeper, and it reports
+   its broken invariants (`invariantViolations()`, §4) so the harness can check them after every
+   turn.
 
 A sub-model exists only where a real invariant spans its fields. A group of counters with no
 rule between them is not a sub-model: it stays as plain fields (or one plain counters struct),
@@ -140,14 +141,51 @@ also refuse every mutating method call from `KeeperMachine.swift`, `KeeperJoinFl
 `LandKeeper.swift`, which are `KeeperModel`'s own methods. The parent field stays `var`.
 
 **C. A macro.** A macro sees only the declaration it is attached to, so it can't find writes in
-other files; it can't enforce rule 1. It could generate the `checkInvariants()` plumbing or the
-read-only accessors, but those are a few lines each. No known Swift macro does this kind of
-enforcement either (Prior art, §6).
+other files. But it can see its own type's stored properties and their modifiers, so it can
+refuse a type whose fields aren't write-protected; then B's compiler check finds the writes. No
+known Swift macro does this already (Prior art, §8).
 
-**Recommendation: B inside each sub-model, A for what B can't see.** `private(set)` fields in
-the sub-model's own file from the first pilot; the lint for whole-sub-model replacement and
-for rule 3's references; no macro. One thing to check in the pilot: `KeeperMembership` is
-`@PlainData`, and its check must accept `private(set)` fields.
+**Decision (the maintainer, 2026-12-12): a protocol and a marker macro, with B's compiler
+check and A's lint.** Each tool owns one part:
+
+| Tool | Owns |
+|---|---|
+| the `@SubModel` macro | the declarations: every stored property is `let` or `private(set)` |
+| the compiler | the writes: a `private(set)` field is written only by the sub-model's own methods |
+| the lint | no whole-sub-model replacement; no framework references in a sub-model |
+
+*The protocol*, minimal:
+
+```swift
+protocol KeeperSubModel: Sendable {
+    /// The invariants that don't hold, one line each; empty when all hold.
+    func invariantViolations() -> [String]
+}
+```
+
+It has three uses:
+
+1. **The harness hook.** `KeeperTestHarness` goes over every sub-model on the model after each
+   turn and fails the row on any violation (§5). It finds them by their conformance, so a new
+   sub-model needs no harness edit.
+2. **The lint's target.** The lint checks the types that conform to `KeeperSubModel`: such a
+   type must not reference `KeeperTurnSide`, `KeeperBehavior` or a logger.
+3. **Discoverability.** The conformance says which structs are sub-models and keep invariants;
+   a plain struct of fields is not one.
+
+*The `@SubModel` macro* extends `@PlainData` (the type is still plain data), adds the
+`KeeperSubModel` conformance, and fails compilation unless every stored property of the type
+is `let` or `private(set)`. With every field write-protected, the compiler rejects a write from
+any other file. That closes the gap of B: a field that someone forgot to make `private(set)`.
+
+`private(set)` on the parent's field stays out (B above): the lint covers whole-sub-model
+replacement.
+
+*Deliberately not now: associated types.* A common shape such as `associatedtype Operation`
+and `associatedtype Effect` would let one generic stateful-test runner drive every sub-model.
+It would be designing the component before its uses; the Elm guide warns against building
+components by default (Prior art, §8). Revisit after two or three sub-models show real
+duplication in their tests. The membership pilot writes its seeded random-sequence test by hand.
 
 ## 5. Tests
 
@@ -156,20 +194,21 @@ Three layers, from smallest to largest:
 1. **Unit and invariant tests on the sub-model, without a keeper.** Unit tests call one
    method and check its result and the fields it changed. Invariant tests run a seeded random
    sequence of intent calls (`begin`, `releasePlace`, `end`, `noteLeave`, …) on
-   `DeterministicRng`, with `checkInvariants()` after every call. A failure prints its seed and
+   `DeterministicRng`, with `invariantViolations()` checked empty after every call. A failure prints its seed and
    the steps so far, which reproduces it. This is Hypothesis's rule-based state machine, written
    by hand: about 50 lines per sub-model, without automatic shrinking. (A Swift library with
    stateful property tests would add shrinking; none was confirmed, open question 5.)
-2. **`checkInvariants()` after every turn.** `KeeperTestHarness` calls `checkInvariants()` on
-   each sub-model after each turn step it drives, and records a failure as an issue naming the
-   sub-model, the invariant and the step. Every harness test then checks the invariants for
-   free. Whether the keeper itself also asserts them outside tests is open question 4.
+2. **`invariantViolations()` after every turn.** After each turn step it drives,
+   `KeeperTestHarness` goes over the model's stored properties that conform to
+   `KeeperSubModel` (by reflection, `Mirror`, in test code only) and records each violation as
+   an issue naming the sub-model, the invariant and the step. A new sub-model is checked without
+   a harness edit, and every harness test checks the invariants for free. Whether the keeper itself also asserts them outside tests is open question 4.
 3. **Keeper tests for coordination.** The existing keeper and harness tests check what the
    coordinator does across sub-models (a join's intake against a draining land, a teardown).
    They check outcomes, not every field: whole-model equality tests are fragile above a leaf
    (TCA's own advice).
 
-`checkInvariants()` returns its violations as values (rule 3). The harness turns them into test
+`invariantViolations()` returns its violations as values (rule 3). The harness turns them into test
 issues; the keeper's existing `checkActionTables` turns them into an error log and a count,
 which shows the shape group 2 already has.
 
@@ -178,13 +217,16 @@ which shows the shape group 2 already has.
 **Step 1, the attempts part.** Move the five membership-only methods into `KeeperMembership`:
 `joinAttemptsNoteLeave`, `joinAttemptBegin`, `joinAttemptReleasePlace`, `joinAttemptEnd`,
 `endRejoinReservation`. The two leave-in-flight enders return a result instead of calling
-`side.probe`. Its fields become `private(set)`, and it gets `checkInvariants()` for I1–I3, unit
-tests, and an invariant test. The writers outside `KeeperModel` (P1: the actor's init at
+`side.probe`. It becomes `@SubModel`, with `private(set)` fields and `invariantViolations()` for
+I1–I3, unit tests, and a hand-written seeded invariant test. The same pull request builds the
+`KeeperSubModel` protocol, the `@SubModel` macro (with its macro tests: a `var` field is
+refused, `let` and `private(set)` pass), the harness hook, and the lint rules for conforming
+types. It also confirms that `@PlainData`'s check accepts `private(set)` fields. The writers outside `KeeperModel` (P1: the actor's init at
 `LandKeeper.swift:1069`, the teardowns at `:2156` and `LandKeeper+ReplayLegacy.swift:116`) call
 membership methods instead (`setJoinInputTurnTakesSequence`, `clearForTeardown`).
 
 **Step 2, players.** `players` and `entryGenerations` move into membership, which adds I4 to
-`checkInvariants()`. The eight co-writes become membership methods (`beginLeave`,
+`invariantViolations()`. The eight co-writes become membership methods (`beginLeave`,
 `clearForTeardown`, …).
 
 **Which goes first is for Review and the maintainer.** Two orders:
@@ -203,14 +245,14 @@ Action jobs follow once their two leaks return results.
 ## 7. Open questions
 
 1. An invariant that spans two sub-models: does it live on the coordinator (with a
-   coordinator-level `checkInvariants()`), or do the two sub-models merge? This note merges
+   coordinator-level invariant check), or do the two sub-models merge? This note merges
    where the fields are co-written (players into membership) and keeps the coordinator's list
    for the rest.
 2. Effects: does a sub-model return the keeper's existing request types, or its own small result
    enum that `KeeperModel` maps? This note assumes small enums.
 3. Flows writing several sub-models: mostly answered by the co-write read (§2). Is the
    allocator-plus-teardown API enough for F4–F6?
-4. Should `checkInvariants()` also run outside tests: `assert` in debug builds at each turn
+4. Should `invariantViolations()` also be checked outside tests: `assert` in debug builds at each turn
    step, or behind a flag in release builds for replay and reevaluation runs?
 5. Is a stateful property-testing library worth adding, or is the hand-rolled seeded loop
    enough?
@@ -235,6 +277,8 @@ Action jobs follow once their two leaks return results.
   every step. The model for layer 1's invariant tests.
 - **Swift**: `private(set)`, one file per sub-model, no `fileprivate`; `@testable` doesn't open
   `private`; no known macro or SwiftLint rule enforces "fields change only through methods".
+  The `@SubModel` macro (§4) makes the compiler do it, by refusing fields that aren't
+  write-protected.
 
 ## Probes
 
@@ -244,14 +288,17 @@ Action jobs follow once their two leaks return results.
   `LandKeeper+ReplayLegacy.swift` 1), three of them outside a `KeeperModel` method (the actor's
   init and two teardowns). This is why `private(set)` on the parent's field doesn't fit (§4).
 
+Probes: none for the protocol and macro (§4) — the maintainer's decision fixes their shape,
+and the pilot pull request's macro tests are their acceptance tests.
+
 The groups, invariants and co-writes in §3 come from mini-3's inventory and co-write read at
 `7f2e46a5`; the pilot pull request re-derives the ones it touches from the code.
 
 ## Pull requests
 
 - This note, as a draft for Review, before any code.
-- Pilot step 1: membership's attempts part (§6), one pull request with the lint rule for
-  membership.
+- Pilot step 1: membership's attempts part (§6), in one pull request with the `KeeperSubModel`
+  protocol, the `@SubModel` macro, the harness hook and the lint rules for conforming types.
 - Pilot step 2: players into membership, I4, the teardown's `clearForTeardown()`; its own pull
   request after step 1 merges.
 - Then each group in §3's order, one pull request per group as its paths settle (#1335 §7).
