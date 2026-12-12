@@ -2,9 +2,10 @@
 //
 // #1326: a leave whose OnLeave resolvers fail (a throw, or the resolver deadline) still applies.
 // `OnLeaveFailed` runs instead of OnLeave when the land declares it; otherwise OnLeave runs with
-// no resolver outputs and `ctx.resolverFailure` set. The leave's reply is a separate decision
-// (plan `2026-12-12-f4-leave-onto-the-flow.md` §3.1 item 7), so these rows read the state, not
-// the reply. A stuck resolver waits on a `TestGate`, never on timing.
+// no resolver outputs and `ctx.resolverFailure` set. The leave's reply is success once the leave
+// applied (the maintainer's decision (a) on d1326-leave-reply, plan
+// `2026-12-12-f4-leave-onto-the-flow.md` §3.1 item 7): every row awaits the leave with `try`, so
+// a failed leave that throws fails the row. A stuck resolver waits on a `TestGate`, never on timing.
 
 import Foundation
 import Testing
@@ -93,20 +94,20 @@ private func leaveFailDefinition(declaresFailed: Bool, tick: Bool = false) -> La
     }
 }
 
-/// The land through the harness, after p1 joined and left with `metrics`; the leave's reply is
-/// ignored (see the file's header).
+/// The land through the harness, after p1 joined and left with `metrics`; the leave answers
+/// success (decision (a), the file's header).
 private func joinedAndLeft(declaresFailed: Bool, metrics: ResolverDeadlineMetrics = ResolverDeadlineMetrics()) async throws -> KeeperTestHarness<LeaveFailState> {
     let land = try await KeeperTestHarness(leaveFailDefinition(declaresFailed: declaresFailed), initialState: LeaveFailState(),
                                            landID: "leave-fail:\(UUID().uuidString)")
     _ = try await land.join("p1", client: "c1")
-    await ResolverDeadline.$metricsForTesting.withValue(metrics) {
-        _ = try? await land.leave("p1", client: "c1")
+    try await ResolverDeadline.$metricsForTesting.withValue(metrics) {
+        try await land.leave("p1", client: "c1")
     }
     return land
 }
 
 /// A raw keeper, for the timeout rows: the harness turns the resolver deadline off, and these
-/// rows need it on. p1 joins, then leaves with a 20 ms deadline; the reply is ignored.
+/// rows need it on. p1 joins, then leaves with a 20 ms deadline; the leave answers success.
 private func leftPastTheDeadline(declaresFailed: Bool, _ box: (LeaveFailBox) -> Void) async throws -> LandKeeper<LeaveFailState> {
     let landID = "leave-fail:\(UUID().uuidString)"
     box(LeaveFailBoxes.box(for: landID))
@@ -117,8 +118,8 @@ private func leftPastTheDeadline(declaresFailed: Bool, _ box: (LeaveFailBox) -> 
         landID: landID
     )
     try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) // keeper-entry: allow a timeout row needs the resolver deadline on, and KeeperTestHarness turns deadlines off by design (#1319 gap)
-    await ResolverDeadline.$overrideForTesting.withValue(.milliseconds(20)) {
-        _ = try? await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) // keeper-entry: allow a timeout row needs the resolver deadline on, and KeeperTestHarness turns deadlines off by design (#1319 gap)
+    try await ResolverDeadline.$overrideForTesting.withValue(.milliseconds(20)) {
+        try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) // keeper-entry: allow a timeout row needs the resolver deadline on, and KeeperTestHarness turns deadlines off by design (#1319 gap)
     }
     return keeper
 }
@@ -140,7 +141,7 @@ private func recordedFailedLeave(declaresFailed: Bool, tick: Bool) async throws 
         version: ReevaluationRecordVersion.current
     ))
     _ = try await land.join("p1", client: "c1")
-    _ = try? await land.leave("p1", client: "c1")
+    try await land.leave("p1", client: "c1")
     if tick { try await land.advance(ticks: 1) }
     let log = try await land.state.log
     await land.keeper.waitForRecorderSubmissionsForTesting()
@@ -214,7 +215,24 @@ struct OnLeaveFailedTests {
         }
     }
 
-    @Test("Reply (plan §3.1 item 7, the proposal; the maintainer's choice is open): a failed leave on a tickless land answers success once its input turn applied it")
+    @Test("Reply (decision (a)): a leave whose OnLeave resolver throws or times out answers success, once applied", arguments: [false, true])
+    func aFailedLeaveAnswersSuccess(timesOut: Bool) async throws {
+        // Both helpers await the leave with `try`: a throw fails here, named.
+        if timesOut {
+            var gate: TestGate?
+            defer { gate?.open() }
+            let keeper = try await leftPastTheDeadline(declaresFailed: true) { box in
+                box.waitsOnGate = true
+                gate = box.gate
+            }
+            #expect(await keeper.currentState().log == ["join:p1", "failed:p1:timeout:the resolver deadline passed"])
+        } else {
+            let land = try await joinedAndLeft(declaresFailed: true)
+            #expect(try await land.state.log == ["join:p1", "failed:p1:threw:the profile store refused"])
+        }
+    }
+
+    @Test("Reply (decision (a)): a failed leave on a tickless land answers success once its input turn applied it")
     func aFailedLeaveAnswersSuccessOnATicklessLand() async throws {
         let land = try await KeeperTestHarness(leaveFailDefinition(declaresFailed: true), initialState: LeaveFailState(),
                                                landID: "leave-fail:\(UUID().uuidString)")
