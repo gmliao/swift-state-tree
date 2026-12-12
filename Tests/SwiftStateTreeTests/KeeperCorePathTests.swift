@@ -913,7 +913,8 @@ struct KeeperCorePathTests {
         let keeper = try await joinedKeeper()
         let failure = LandFailure(kind: .syncPlan, detail: "core-path", position: LandFailurePosition(stage: .syncPhase))
         await keeper.submitLandFailure(failure)
-        // The core steps `.landFailure` and its input turn before the submit returns.
+        // The submit posts the core's `landFailureSubmitted` mail (#1335 F5-0): the core steps it,
+        // then `.landFailure` and its input turn; the drain wait returns after them.
         await keeper.waitUntilDrained()
         #expect(keeper.isDraining)
         #expect(keeper.failure?.detail == "core-path", "\(String(describing: keeper.failure))")
@@ -2217,7 +2218,9 @@ struct KeeperCoreLoopTests {
         var core: LiveLandTurns?
         do {
             let keeper = looping(clock, "orphan")
-            await boundedWait("the initialization") { await keeper.awaitInitialization() }
+            // Weak: the race's task keeps its closure until after it resumes this test, so a strong
+            // capture can outlive the scope and fail the release check below (#614, Linux).
+            await boundedWait("the initialization") { [weak keeper] in await keeper?.awaitInitialization() }
             core = keeper.liveTurns
             weakKeeper = keeper
         }

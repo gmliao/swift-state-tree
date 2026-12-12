@@ -75,10 +75,29 @@ private struct BPFixture {
     let session: SessionID
     let client: ClientID
     let player: PlayerID
+    /// The attached land's harness (#1333), held so the keeper lives as long as the fixture. Nil
+    /// for an unattached adapter, which the harness can't build yet (it always attaches).
+    var harness: AdapterTestHarness<BackPressureState>? = nil
 
-    /// The backlog retry is the keeper's writer-drain retry.
+    /// The backlog retry is the keeper's writer-drain retry. `keeperDrivesSync`: the keeper's
+    /// transport is the adapter, through the adapter harness and its in-turn join (#1333).
     static func make(_ id: String, encoding: TransportEncodingConfig, keeperDrivesSync: Bool = false) async throws -> BPFixture {
         let transport = BlockingTransport()
+        let session = SessionID("\(id)-session")
+        let client = ClientID("\(id)-client")
+        let player = PlayerID("\(id)-player")
+        if keeperDrivesSync {
+            let harness = try await AdapterTestHarness(
+                bpLand(id), initialState: BackPressureState(), transport: transport, landID: id,
+                transportEnvConfig: bpEnvConfig(), adapterOptions: AdapterTestOptions(encodingConfig: encoding))
+            let joined = try #require(try await harness.join(player.rawValue, session: session.rawValue, client: client.rawValue))
+            #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+            let adapter = harness.adapter
+            #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "the writer never went idle")
+            return BPFixture(
+                keeper: harness.land.keeper, adapter: adapter, transport: transport,
+                session: session, client: client, player: player, harness: harness)
+        }
         let keeper = LandKeeper<BackPressureState>(definition: bpLand(id), initialState: BackPressureState())
         let adapter = TransportAdapter(
             keeper: keeper,
@@ -87,11 +106,7 @@ private struct BPFixture {
             transportEnvConfig: bpEnvConfig(),
             encodingConfig: encoding
         )
-        if keeperDrivesSync { await keeper.setTransport(adapter) }
         await transport.setDelegate(adapter)
-        let session = SessionID("\(id)-session")
-        let client = ClientID("\(id)-client")
-        let player = PlayerID("\(id)-player")
         await adapter.onConnect(sessionID: session, clientID: client)
         try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: player)
         await adapter.waitForOutboundIdleForTesting()
@@ -252,9 +267,9 @@ struct TransportAdapterSyncBackPressureTests {
 
     @Test("the debug settle is not skipped: it waits for the writer to drain, then syncs")
     func settleWaitsForDrain() async throws {
-        let f = try await BPFixture.make("bp-settle", encoding: .json)
-        // The settle runs only through the keeper's attached transport (#546 L2d-1).
-        await f.keeper.setTransport(f.adapter)
+        // The settle runs only through the keeper's attached transport (#546 L2d-1): the
+        // harness attaches it, before the join.
+        let f = try await BPFixture.make("bp-settle", encoding: .json, keeperDrivesSync: true)
         try await f.blockWithCycleInWriter(stamp: 1)
         try await f.set(2)
         // The settle waits behind the held writer: no deadline may fire inside the hold (#928).
@@ -282,9 +297,9 @@ struct TransportAdapterSyncBackPressureTests {
 
     @Test("the debug settle behind a writer that never drains times out at its deadline and leaves no wait behind")
     func settleTimesOutBehindAStuckWriter() async throws {
-        let f = try await BPFixture.make("bp-settle-stuck", encoding: .json)
-        // The settle runs only through the keeper's attached transport (#546 L2d-1).
-        await f.keeper.setTransport(f.adapter)
+        // The settle runs only through the keeper's attached transport (#546 L2d-1): the
+        // harness attaches it, before the join.
+        let f = try await BPFixture.make("bp-settle-stuck", encoding: .json, keeperDrivesSync: true)
         defer { f.transport.release() }
         let writer = await f.adapter.outboundWriter
         let keeperRetry = try await f.blockWithKeeperDrainRetry(blocked: 1, deferred: 2, writer: writer)
@@ -305,9 +320,9 @@ struct TransportAdapterSyncBackPressureTests {
 
     @Test("a release ends a debug settle waiting behind a writer that never drains: released, at once, and no wait is left behind")
     func releaseEndsTheSettlesWriterWait() async throws {
-        let f = try await BPFixture.make("bp-settle-released", encoding: .json)
-        // The settle runs only through the keeper's attached transport (#546 L2d-1).
-        await f.keeper.setTransport(f.adapter)
+        // The settle runs only through the keeper's attached transport (#546 L2d-1): the
+        // harness attaches it, before the join.
+        let f = try await BPFixture.make("bp-settle-released", encoding: .json, keeperDrivesSync: true)
         defer { f.transport.release() }
         let writer = await f.adapter.outboundWriter
         let keeperRetry = try await f.blockWithKeeperDrainRetry(blocked: 1, deferred: 2, writer: writer)

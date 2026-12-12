@@ -154,10 +154,45 @@ private struct Fixture {
     let adapter: TransportAdapter
     let alice = (session: SessionID("s-alice"), client: ClientID("c-alice"), player: PlayerID("alice"))
     let bob = (session: SessionID("s-bob"), client: ClientID("c-bob"), player: PlayerID("bob"))
+    /// The attached land's harness (#1333), held so the keeper lives as long as the fixture.
+    /// Nil with `attach: false`, which the harness can't build (it always attaches).
+    let harness: AdapterTestHarness<DebugFreezeAdapterState>?
 
-    /// `attach: false` builds the adapter for the keeper but never calls `setTransport`.
+    /// `attach: false` builds the adapter for the keeper but never calls `setTransport`; the
+    /// attached fixture goes through the adapter harness and its in-turn join (#1333).
     /// `encodingConfig` nil keeps the adapter's default (JSON, events sent at once).
     init(attach: Bool = true, encodingConfig: TransportEncodingConfig? = nil) async throws {
+        let envConfig = TransportEnvConfig(
+            enableDirtyTracking: true,
+            useSnapshotForSync: true,
+            syncStrategy: .delta,
+            profilingConfig: nil
+        )
+        if attach {
+            // Tests hold work while frozen: no deadline may fire inside the hold. A test of a
+            // deadline sets its own short one (#928).
+            let harness = try await AdapterTestHarness(
+                makeDefinition(), initialState: DebugFreezeAdapterState(), transport: transport,
+                landID: "debug-freeze-adapter", transportEnvConfig: envConfig,
+                adapterOptions: AdapterTestOptions(encodingConfig: encodingConfig)
+            ) { adapter in
+                await adapter.setDebugFreezeSettleDeadline(freezeWithoutDeadline)
+                await adapter.setDebugFreezeAutoResumeTimeout(freezeWithoutDeadline)
+            }
+            for member in [alice, bob] {
+                let joined = try #require(try await harness.join(
+                    member.player.rawValue, session: member.session.rawValue, client: member.client.rawValue))
+                #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+            }
+            self.harness = harness
+            keeper = harness.land.keeper
+            adapter = harness.adapter
+            await adapter.syncNow()
+            await adapter.waitForOutboundIdleForTesting()
+            await transport.clear()
+            return
+        }
+        harness = nil
         keeper = LandKeeper<DebugFreezeAdapterState>(
             definition: makeDefinition(),
             initialState: DebugFreezeAdapterState()
@@ -166,12 +201,7 @@ private struct Fixture {
             keeper: keeper,
             transport: transport,
             landID: "debug-freeze-adapter",
-            transportEnvConfig: TransportEnvConfig(
-                enableDirtyTracking: true,
-                useSnapshotForSync: true,
-                syncStrategy: .delta,
-                profilingConfig: nil
-            ),
+            transportEnvConfig: envConfig,
             encodingConfig: encodingConfig
         )
         await transport.setDelegate(adapter)
@@ -179,7 +209,6 @@ private struct Fixture {
         // deadline sets its own short one (#928).
         await adapter.setDebugFreezeSettleDeadline(freezeWithoutDeadline)
         await adapter.setDebugFreezeAutoResumeTimeout(freezeWithoutDeadline)
-        if attach { await keeper.setTransport(adapter) }
         for member in [alice, bob] {
             await adapter.onConnect(sessionID: member.session, clientID: member.client)
             try await simulateRouterJoin(

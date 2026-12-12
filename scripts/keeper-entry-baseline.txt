@@ -69,7 +69,7 @@
 1 keeper-init Tests/SwiftStateTreeTests/InitAndDrainSegmentTests.swift
 4 keeper-join Tests/SwiftStateTreeTests/InitAndDrainSegmentTests.swift
 3 keeper-leave Tests/SwiftStateTreeTests/InitAndDrainSegmentTests.swift
-2 keeper-tick Tests/SwiftStateTreeTests/InitAndDrainSegmentTests.swift
+1 keeper-tick Tests/SwiftStateTreeTests/InitAndDrainSegmentTests.swift
 2 keeper-init Tests/SwiftStateTreeTests/InitializeResolverFailureTests.swift
 1 keeper-join Tests/SwiftStateTreeTests/InitializeResolverFailureTests.swift
 1 keeper-leave Tests/SwiftStateTreeTests/InitializeResolverFailureTests.swift
@@ -364,8 +364,6 @@
 7 keeper-tick Tests/SwiftStateTreeTransportTests/TransportAdapterInTurnSyncTests.swift
 1 adapter-join Tests/SwiftStateTreeTransportTests/TransportAdapterInitialSnapshotTests.swift
 2 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterInitialSnapshotTests.swift
-1 adapter-join Tests/SwiftStateTreeTransportTests/TransportAdapterInitialSyncEncodingTests.swift
-7 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterInitialSyncEncodingTests.swift
 3 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterInitialSyncOrderingTests.swift
 1 adapter-join Tests/SwiftStateTreeTransportTests/TransportAdapterInitialSyncStaleReadTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterInitialSyncStaleReadTests.swift
@@ -385,7 +383,6 @@
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterNewestWinsTests.swift
 2 keeper-join Tests/SwiftStateTreeTransportTests/TransportAdapterNewestWinsTests.swift
 2 keeper-leave Tests/SwiftStateTreeTransportTests/TransportAdapterNewestWinsTests.swift
-2 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterOpcode107Tests.swift
 3 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterOrderedSendTests.swift
 6 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterOutboundWriterTests.swift
 2 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterPendingEventsAcrossCyclesTests.swift

@@ -70,6 +70,8 @@ struct ProbeBehavior: Sendable {
 enum ProbeMail: Sendable {
     case drain
     case end
+    /// A land failure posted from outside the core (#1335 F5-0), noted on the board.
+    case fail(String)
 }
 
 /// A core-level host for #954's engine: begins flows, releases barrier keys, drains (dropping
@@ -295,6 +297,17 @@ struct FlowProbeMachine: FlowHost {
         switch mail {
         case .drain: draining = true
         case .end: flowEndAll(&turn)
+        case .fail(let reason): turn.behavior.board.fail(reason)
+        }
+    }
+
+    /// #1335 F5-0: a board that takes failure mail before the final check notes each `.fail`;
+    /// a board that doesn't leaves the mailbox to `handleMail`.
+    static func flowTakeBeforeFinalCheck(_ turn: inout Turn<FlowProbeMachine>) {
+        guard turn.behavior.board.takesFailureMail else { return }
+        for mail in turn.takeMail() {
+            guard case .fail(let reason) = mail else { preconditionFailure("F5-0's row posts only .fail") }
+            turn.behavior.board.fail(reason)
         }
     }
 
