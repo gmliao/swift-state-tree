@@ -9,6 +9,7 @@ symptoms:
   - "a test whose body is all `#if DEBUG` passes in release with nothing checked"
   - "a `...ForTesting` probe returns false, nil or at once in a release build"
   - "`swift build -c release` fails: module 'SwiftStateTreeTransport' was not compiled for testing"
+  - "release test build fails: cannot find 'Mutex' in scope, in a file wrapped in `#if DEBUG` (#1361)"
   - "release test build fails: value of type 'FlowTable<…>' has no member 'exitLog'"
   - "a release test run hangs at a fixture's `reach(...)` until the 60 s limit, for a hold or event only a debug build opens (#1213)"
 root_cause: test_asserts_on_a_probe_compiled_out_of_release
@@ -24,6 +25,7 @@ related:
   - "#748"
   - "#750"
   - "#1205"
+  - "#1361"
   - "#1213"
 ---
 
@@ -63,5 +65,7 @@ A test whose whole body is under `#if DEBUG` gates with the trait instead, so a 
 A probe that must work in release, because the test is about release behaviour, records in every build behind an off-by-default flag, with a bound on what it keeps.
 
 A member declared only under `#if DEBUG` (not a probe that answers a constant in release, but one that doesn't exist there, such as `FlowTable.exitLog`, `holdsReleased`, `retiredBy`, `waitLimits`) breaks the release test build, not one test. #1205 added `aPreCancelledCallReachesNoLink` with an unguarded `flows.exitLog` check; the Mac doesn't build release, so only CI's release job caught it. Before pushing a test that reads engine state, check each member it reads against its declaration, and guard the read and its expectation with `#if DEBUG`, keeping a check that works in every build outside it.
+
+The same trap at file scope: a file wrapped whole in `#if DEBUG` … `#endif`, imports included, compiles in release with nothing in it, so a declaration appended after the last `#endif` compiles with no imports. #1361 added `DiffJoinReplies` after `DiffRunner.swift`'s `#endif`; CI's release build failed with "cannot find 'Mutex' in scope". Before pushing, check that nothing but blank lines follows the last `#endif` of a file that opens with `#if`.
 
 A non-test target never uses `@testable import`. Give the hooks it needs `package` access, so a whole-package `swift build -c release` keeps building.

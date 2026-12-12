@@ -1069,7 +1069,6 @@ func bounded<T: Sendable>(_ what: String, _ work: @escaping @Sendable () async t
     case .timedOut: throw DiffRunFailure("\(what) didn't finish within \(diffWaitBound)")
     }
 }
-#endif
 
 /// The joins a keeper replied to, by session (#1154 D3).
 private final class DiffJoinReplies: Sendable {
@@ -1077,3 +1076,4 @@ private final class DiffJoinReplies: Sendable {
     func mark(_ session: SessionID) { replies.withLock { $0[session, default: 0] += 1 } }
     func count(_ session: SessionID) -> Int { replies.withLock { $0[session, default: 0] } }
 }
+#endif
