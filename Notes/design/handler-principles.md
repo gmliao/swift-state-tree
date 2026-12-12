@@ -89,6 +89,8 @@ External uncertainty is settled before validate: by resolvers, or by a link's re
 
 Starting anything that later submits inputs back to the keeper (its tick and sync loops, a timer, a task, a transport's stream) is such a commit effect too. It is never a port call in a link body and never a worker's act. The host starts it in the committed step, so the owner flushes the start in that step's segment, and nothing it starts can submit before the decision's effects (#1420, F6b's MF1). An act ran the start outside the segment: the act's result came back as a later step, and a loop's first tick could step before it.
 
+A flow worker's fenced act (`worker.interimAct`) is an interim exception, frozen by #1427 until the adapter's state moves into its model (#546 B3), and then removed. New flows decide in an apply, leave effects owed to the host's after-commit step, and return work as a worker's result. `ActFreezeLintTests` pins the call sites, so a new one fails with this reason.
+
 **Why.** A window between the decision and its effects is a state the rest of the system can see and act on: a cancel after the insert, a leave or a takeover before the admission, an answer stored for a turn that finds it stale. Each needs its own contract, and #954's plan found six of them in one review round (#1248 round 4) once the join's admission moved after the commit. Removing the window removes the contracts. A port call inside a link body is the same problem in small: its callee is the transport's or a user's code, which can re-enter the keeper while the decision's effects are staged but not yet committed.
 
 **Prior art.** Phoenix's channel `join/3` answers inside the callback, so a join is accepted or refused in one call. Akka Persistence's `persist` stashes new commands between the decision and its handler, so no command sees the half-applied state. Nakama's and Colyseus's matchmaking and room joins each carry window machinery (reservations with timeouts, seat states) once the reservation and the seat are two steps.
@@ -100,9 +102,29 @@ Starting anything that later submits inputs back to the keeper (its tick and syn
 - The keeper's `callOut` traps while the engine has a flow frame lent, in a release build too.
 - `FlowLinkCallOutLintTests` finds a `callOut` or a `flush` in a link body.
 - `KeeperFlowLoopStart`'s init is private to the keeper machine's file: only the host's after-commit step (`initializationFlowAfterEntry`) can emit the flow's loops start.
+- `ActFreezeLintTests` fails on a new `interimAct` call site (#1427).
 
 Each message names this rule.
 
 **Source.** The maintainer, 2026-12-10 (#161), on #954 plan §7.5; #1248 rounds 4–7.
 
 **Not yet.** The join's flow (#954 5b-2) is its first user: its admission runs in the commit's step through the host's drain.
+
+## 7. The model is the only source of truth; host state follows it
+
+Anything a decision reads lives in the model. The host keeps some state outside it: running tasks, timers, connections, and, until #546 B3, the adapter's session mappings. That state changes only as an effect the model owes: the apply decides, and the host runs it after the commit (rule 6). A worker never writes it. `interimAct` is the one exception, and it has an end date (#1427).
+
+The other direction is an input, never a write. When the outside world changes on its own (a connection drops, a timer fires, a loop ticks), the change reaches the model as an input, a notification as in rule 4, and a turn decides what it means.
+
+**Why.** A write the model hasn't decided opens a window: reality has changed and the model doesn't know it, so every turn in between decides on stale facts. F6b's MF1 was one: the initialization flow started its loops from a worker's act, and a tick handler ran before the initialization ended (#1420).
+
+**Prior art.** The Elm architecture: the model returns a `Cmd`, the runtime performs it, and its outcome comes back as a `Msg`. The transactional outbox: an effect is recorded with the decision and sent after the commit. Redux: state changes only through a reducer, and side effects run outside it.
+
+**Where it's enforced.**
+- `ActFreezeLintTests` pins the `interimAct` call sites (#1427).
+- A producer start needs a token only the host's after-commit step can make (`KeeperFlowLoopStart`, F6b).
+- The turn lint's `flow-act` rule checks what an `interimAct` body may hold.
+
+**Source.** The maintainer, 2026-12-12 (#1427).
+
+**Not yet.** The adapter's flows still write its session state through `interimAct` until #546 B3 moves that state into its model.
