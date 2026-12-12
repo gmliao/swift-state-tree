@@ -620,6 +620,9 @@ struct InitAndDrainSegmentTests {
             gate.release()
             await keeper.awaitInitialization()
             await keeper.waitForRecorderSubmissionsForTesting()
+            // The flow's final check took the mail, so its land failed: the step settled, which
+            // is the case the row is for (Review on #1413).
+            if path == .flow { #expect(keeper.failure != nil, "the flow's step didn't settle on the posted failure") }
             let frames = await (try #require(await keeper.getReevaluationRecorder())).getAllFrames()
             return (frames, ["log \(await keeper.currentState().log)"])
         }
