@@ -97,16 +97,16 @@ The core is fixed first, in two halves (Review's early read, 2026-12-12). (B), k
 - It also runs the **destroy handlers on a failed land**. `drainAfterTicks` (LandKeeper.swift:6721-6740) skips them only on an initialization failure or in reevaluation mode, not on a land failure. OnFinalize can have resolvers (requests), and AfterFinalize is awaited. `LandFailureTests` pins this: "the destroy ran with both players' joins and the action, and no OnLeave" (LandFailureTests.swift:174, `finalized.all == ["finalize:join,join,action"]`).
 
 So a teardown flow commits links on a failed land. That needs the exemption, and these rows:
-- **(a) The settlement ends every instance except the teardown, whenever the failure comes.**
-  - On a failure start, the teardown begins only after the settlement has ended every other instance.
-  - A land can also fail during an ordinary drain (a stop or the empty-room timer). An example is a sync encode failure while OnFinalize's resolvers run. In that case the teardown is already running and leave flows may be live. The settlement ends those and keeps the teardown.
+- **(a) The settlement settles every instance except the teardown, whenever the failure comes.** Settling doesn't end an instance: the settled instances are answered at `flowEndAll`, after the teardown, the same timing as the drive's (Codex on #1352, MF3).
+  - On a failure start, the teardown begins only after the settlement has settled every other instance.
+  - A land can also fail during an ordinary drain (a stop or the empty-room timer). An example is a sync encode failure while OnFinalize's resolvers run. In that case the teardown is already running and leave flows may be live. The settlement settles those and keeps the teardown.
   - Either way, a step on a failed land commits exactly when its staging touched the teardown instance and no other, whatever its entry. A host input's step that begins the teardown commits too. A step that touched the teardown and another instance stops the process (a precondition).
   - Today `startFailureTeardownIfNeeded` returns on `drainRequested` (KeeperMachine.swift ~:2707), so that path makes no `landDidFail` call. F5a keeps that, with a row that pins it. Calling `landDidFail` there would be a separate behavior change, and it isn't made here.
 - **(b) No ordinary user code on a failed land.** The destroy handlers are the land's cleanup callback, as Erlang's `terminate/2` and Akka's `postStop` run after a failure, and they keep running, as `LandFailureTests` pins. No OnLeave, action, join or event handler runs after the failure, and no flow other than the teardown begins.
   - The teardown's link bodies run under D27's `FlowTripwire.committing`, except the destroy handlers' own apply, which the tripwire names.
   - **The destroy handlers keep running on a failed land, as today** (pinned by `LandFailureTests.swift:174`).
   - The alternative not taken: drop them on a failed land, so that half 2 shrinks to the two port calls. Nobody proposes changing the pinned behavior.
-- **(c) The final check still runs.** A second failure is recorded with the first cause kept. The teardown's own failure (a link that throws) ends it without a retry, and the host goes on to notify and end, as today's drain logs and goes on.
+- **(c) The first cause is kept.** On a failed land the final check doesn't run when the walk already recorded a failure (`recordedAfterWalk` short-circuits it); either way the first cause stays (Codex on #1352, S4). The teardown's own failure (a link that throws) ends it without a retry, and the host goes on to notify and end, as today's drain logs and goes on.
 - **(d) At most one teardown definition per host, begun only by the host.**
   - `flowBeginTeardown` has no caller parameter.
   - Its preconditions: the definition is the host's only teardown, and no teardown instance is live.
@@ -255,6 +255,9 @@ Mac-mini-3's teardown trace (at eedc7bd8) names the rows that pin today's teardo
 Each flow's lost-wait check stays on.
 
 ## Probes
+
+Rev 0.2 fold-in (Codex on #1352, MF3 and S4):
+Probes: none — wording only, read from F5-core's code (`flowEndAll` answers the settled instances; `recordedAfterWalk` skips the final check).
 
 Run at 58cbe1c3 with Swift 6.4.2 (macOS). Their test code was appended to the suite files for the run and then removed.
 
