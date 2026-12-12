@@ -484,10 +484,16 @@ actor LiveLandTurns: TurnActor {
     /// workers are covered by the caller's order: it awaited `waitUntilDrained` first, so the
     /// worker that published `.drainFinished` has left its segment, and this call, a job on the
     /// same executor, can't overlap it.
+    ///
+    /// With the drain flow (F5a), the task only sends `.drainStart`; the port's notice and the
+    /// destroy handlers run on the flow's links. So the wait also waits for the drain's end, which
+    /// comes after the flow's last request has returned: "the teardown returned" keeps its
+    /// meaning on both paths.
     func waitForTeardownTasksForTesting() async {
         guard let task = failureTeardown.task else { return }
         store.testHooks.teardownWaitParked?()
         await task.value
+        if keeperBehavior.drainFlowIndex != nil { _ = try? await callNoted(.awaitDrained, cancellation: .ignoresCancel) }
     }
 
     deinit {
@@ -765,7 +771,7 @@ actor LiveLandTurns: TurnActor {
             default: break
             }
         }
-        for case let .failureTeardown(failure, port) in outputs {
+        for case let .failureTeardown(failure, port, notifies) in outputs {
             // A failing land sends `.drainStart` from this task and emits no `.drainStarting`:
             // its loops end here (Review r2 on #1037, S6).
             cancelLoops()
@@ -778,8 +784,11 @@ actor LiveLandTurns: TurnActor {
                 if let wait { await wait() }
                 // The keeper's `.landFailedTeardown` hold (4d-5 PR B, from PR C's e5996072): the
                 // failing step already cleared the players; the transport hasn't heard yet.
+                // On both drain paths the hold is here, before `.drainStart`: the teardown hasn't
+                // begun, so no teardown request is in flight while a test holds it (a test port's
+                // settle waits for requests). The drain flow tells the port on its notice link.
                 await holds.at(.landFailedTeardown)
-                await port?.landDidFail(failure)
+                if notifies { await port?.landDidFail(failure) }
                 // The keeper's `runFailureTeardown` drains through `drainAfterIdleCheck`, which
                 // takes `.drainStart` too (Review r2 on #1063): the same seam when a test asks.
                 if let detour { await detour.at(.drainStart) }

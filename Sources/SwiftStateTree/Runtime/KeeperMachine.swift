@@ -557,6 +557,9 @@ enum KeeperHeldIntake: Sendable {
     case clientEvent(AnyClientEvent, KeeperCaller, caller: InputID?)
 }
 
+/// Tests: `.endCoreForTesting` refused while the drain flow's teardown is live (F5a).
+struct KeeperEndDuringTeardownRefusal: Error, Sendable, Equatable {}
+
 struct KeeperCoreRefusal: Error, Sendable {
     let kind: KeeperCoreRefusalReason
     /// The refusal's message, as `refusals` records it.
@@ -696,14 +699,14 @@ enum KeeperOutput: Sendable {
     /// A freeze drops the fold the driver keeps (the keeper's `pendingFold = nil`, #232): the
     /// next sync iteration folds again.
     case dropFold
-    /// The drain finished (M10): the owner sets the released stand-in, then `setTransport(nil)`.
-    case detachTransport
     /// The drain's flag is set (M7): the owner holds `.drainStart`, cancels its loops, then
     /// sends `.drainStart`.
     case drainStarting
     /// A land failure's teardown (M7, the keeper's `runFailureTeardown`): the owner holds
-    /// `.landFailedTeardown`, calls `landDidFail` on the port, then starts the drain.
-    case failureTeardown(LandFailure, port: (any LandKeeperTransport)?)
+    /// `.landFailedTeardown`, calls `landDidFail` on the port, then starts the drain. With
+    /// `notifies` false (the drain flow, F5a) it only starts the drain: the flow's notice link
+    /// takes the hold and makes the call.
+    case failureTeardown(LandFailure, port: (any LandKeeperTransport)?, notifies: Bool)
 }
 
 /// Each `sendAndWait` entry's answer, and its failure as any error a caller gets today: a join
@@ -905,6 +908,7 @@ extension KeeperModel {
                 return entry
             }
             flowKickInputTurns(behavior, &turn)
+            drainFlowEndIfDone(behavior, store, &turn)
         case let .leave(who):
             let caller = turn.input
             let request = step(behavior, store) { m, side, outputs in
@@ -1062,6 +1066,14 @@ extension KeeperModel {
             }
             flowKickInputTurns(behavior, &turn)
         case .endCoreForTesting:
+            // The drain flow's teardown is live (F5a): the core ends only after it (F5-core's
+            // `flowEndAll` precondition), so an early end is refused here, as a test-only answer,
+            // never by the engine's trap. The drive's early end (a pre-4d-5 owner teardown) has
+            // no flow form; F5c deletes it.
+            if flows.records.values.contains(where: { $0.isTeardown }) {
+                if let caller = turn.input { turn.reply(to: caller, .failure(KeeperEndDuringTeardownRefusal())) }
+                break
+            }
             endCore(behavior, store, &turn)
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case let .countLeaveEndWaiters(player):
@@ -1126,11 +1138,15 @@ extension KeeperModel {
                 loopEpoch &+= 1
                 drainRequested = true
                 store.withSide { $0.sharedDrainFlag.noteDrainRequested() }
+                if behavior.drainFlowIndex != nil {
+                    drainFlowStart(behavior, store, &turn)
+                    break
+                }
                 let request = step(behavior, store) { m, side, outputs in
                     m.drainBegin(behavior, &side, &outputs, dropFlowInputs: { m in m.flowDropPendingInputTurns(&turn) })
                 }
                 drainDrive(behavior, store, &turn, request)
-            case .waitingForTick, .destroyResolving, .afterFinalize, .notifyingTransport, .finished:
+            case .waitingForTick, .destroyResolving, .afterFinalize, .flow, .notifyingTransport, .finished:
                 preconditionFailure("the drain starts once: .drainStart in phase \(drainPhase)")
             }
         case let .destroyHandlerResolved(destroyStep, result):
@@ -1140,7 +1156,7 @@ extension KeeperModel {
                     m.destroyHandlerResolved(behavior, &side, &outputs, destroyStep, result)
                 }
                 drainDrive(behavior, store, &turn, request)
-            case .notStarted, .waitingForTick, .destroyResolving, .afterFinalize, .notifyingTransport, .finished:
+            case .notStarted, .waitingForTick, .destroyResolving, .afterFinalize, .flow, .notifyingTransport, .finished:
                 preconditionFailure("a destroy handler's resolvers ended in phase \(drainPhase) (kind \(destroyStep.kind.rawValue))")
             }
         case .afterFinalizeReturned:
@@ -1148,37 +1164,15 @@ extension KeeperModel {
             case .afterFinalize:
                 let request = step(behavior, store) { m, side, outputs in m.drainAfterFinalize(behavior, &side, &outputs) }
                 drainDrive(behavior, store, &turn, request)
-            case .notStarted, .waitingForTick, .destroyResolving, .notifyingTransport, .finished:
+            case .notStarted, .waitingForTick, .destroyResolving, .flow, .notifyingTransport, .finished:
                 preconditionFailure("AfterFinalize returned in phase \(drainPhase)")
             }
         case .drainFinished:
             switch drainPhase {
             case .notifyingTransport:
                 step(behavior, store) { m, side, outputs in m.drainFinished(behavior, &side, &outputs) }
-                drainPhase = .finished
-                // The keeper's two calls after `onLandDestroyed` (M10), in this step: the released
-                // stand-in replaces the transport, so the adapter is let go (#346), and a later
-                // `.setTransport` attaches the stand-in too (`setTransportBody`).
-                store.withSide { side in
-                    let standIn = ReleasedLandTransport(landID: behavior.config.actualLandID ?? behavior.ops.landID, logger: behavior.logger)
-                    side.releasedStandIn = standIn
-                    store.releasedStandIn.transport = standIn
-                    side.attachedTransport = standIn
-                    side.attachedSyncsInTurn = false
-                }
-                transportRecordsFolds = false
-                turn.emit(.detachTransport, for: .land)
-                answerStopCallers(&turn)
-                for caller in releasePlainWaits(&turn, where: { $0 == .drainEnded }) { turn.reply(to: caller, .success(.done)) }
-                // The land is destroyed: the core ends here (4d-4, the owner's teardown), or at
-                // the initialization's end when the drain overtook it, whose waiters and parked
-                // stops that end answers (`.stopAfterInitialization`, Review r1 on #969, MF4).
-                if didInitialize {
-                    endCore(behavior, store, &turn)
-                } else {
-                    endsCoreAfterInitialization = true
-                }
-            case .notStarted, .waitingForTick, .destroyResolving, .afterFinalize, .finished:
+                drainEnded(behavior, store, &turn)
+            case .notStarted, .waitingForTick, .destroyResolving, .afterFinalize, .flow, .finished:
                 preconditionFailure("onLandDestroyed returned in phase \(drainPhase)")
             }
         case let .tickRecordTaken(tickId):
@@ -1949,6 +1943,83 @@ extension KeeperModel {
         endCore(behavior, store, &turn)
     }
 
+    /// The drain's end on the host (the drive's `.drainFinished` step, after `drainFinished`; the
+    /// drain flow's end once its instance is gone, F5a): the released stand-in replaces the
+    /// transport, then the stop callers and `.drainEnded` waits, and the core's end. (The step
+    /// emitted a `.detachTransport` output no owner ever read, since #969; F5a removed it.)
+    mutating func drainEnded(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
+        drainPhase = .finished
+        // The keeper's two calls after `onLandDestroyed` (M10), in this step: the released
+        // stand-in replaces the transport, so the adapter is let go (#346), and a later
+        // `.setTransport` attaches the stand-in too (`setTransportBody`).
+        store.withSide { side in
+            let standIn = ReleasedLandTransport(landID: behavior.config.actualLandID ?? behavior.ops.landID, logger: behavior.logger)
+            side.releasedStandIn = standIn
+            store.releasedStandIn.transport = standIn
+            side.attachedTransport = standIn
+            side.attachedSyncsInTurn = false
+        }
+        transportRecordsFolds = false
+        // Tests: the drain's end, in this step (the core differential's "drain finished").
+        store.testHooks.drainEnded?()
+        answerStopCallers(&turn)
+        for caller in releasePlainWaits(&turn, where: { $0 == .drainEnded }) { turn.reply(to: caller, .success(.done)) }
+        // The land is destroyed: the core ends here (4d-4, the owner's teardown), or at
+        // the initialization's end when the drain overtook it, whose waiters and parked
+        // stops that end answers (`.stopAfterInitialization`, Review r1 on #969, MF4).
+        if didInitialize {
+            endCore(behavior, store, &turn)
+        } else {
+            endsCoreAfterInitialization = true
+        }
+    }
+
+    /// The drain flow's start in `.drainStart`'s step (F5a, plan rev 0.2): the destroy timer is
+    /// cancelled, then the teardown begins now, or at the tick in flight's record. The flow never
+    /// waits on a key: a teardown has no caller to park.
+    mutating func drainFlowStart(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
+        let waitsForTick = step(behavior, store) { m, side, _ in
+            side.cancelDestroy()
+            guard m.ticksInFlight > 0 else { return false }
+            // Tests: fired in this segment, as the drive's `drainBegin` fires it.
+            side.probe?("drain-waits-for-tick")
+            return true
+        }
+        if waitsForTick {
+            teardownOwedAfterTick = true
+            // The phase the drive's readers know (a settle doesn't count the drain as pending).
+            drainPhase = .waitingForTick
+        } else {
+            drainFlowBeginTeardown(behavior, store, &turn)
+        }
+    }
+
+    /// Begins the drain flow, with no tick in flight: the flow items are dropped first, in the
+    /// engine's own drop steps (MF-4), so their callers have `landClosed` before any destroy
+    /// handler; the begin link drops the other pending inputs. A host input's step that touched
+    /// only the teardown commits, on a failed land too (F5-core rule a).
+    mutating func drainFlowBeginTeardown(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
+        guard let index = behavior.drainFlowIndex else { preconditionFailure("F5a: a drain flow begun on a keeper that didn't declare it") }
+        drainPhase = .flow
+        let failure = teardownStartsOnFailure ? store.withSide { $0.failure } : nil
+        step(behavior, store) { m, _, _ in m.flowDropPendingInputTurns(&turn) }
+        withFlowFrame(behavior, store) { m, frame in
+            m.flowBeginTeardown(index, value: KeeperDrainFlowStart(failure: failure), &frame, &turn)
+        }
+        drainFlowEndIfDone(behavior, store, &turn)
+    }
+
+    /// The drain flow's end on the host: once its instance is gone, the host's half of the end,
+    /// where the drive's `.drainFinished` step runs it (`drainEnded`). A teardown that ended
+    /// before its `end` link (a link that failed) still finishes the destruction here.
+    mutating func drainFlowEndIfDone(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
+        guard drainPhase == .flow, !flows.records.values.contains(where: { $0.isTeardown }) else { return }
+        if !destructionFinished {
+            step(behavior, store) { m, side, outputs in m.drainFinished(behavior, &side, &outputs) }
+        }
+        drainEnded(behavior, store, &turn)
+    }
+
     /// Maps one of the drain's requests (#944's `KeeperDrainRequest`) onto the core (plan §13.2), and
     /// sets the phase it leaves.
     mutating func drainDrive(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, _ request: KeeperDrainRequest) {
@@ -2559,7 +2630,11 @@ extension KeeperModel {
         // drain or the stop goes on in this step (Review r1 on #969). The side is read only when
         // a freeze caller is parked.
         if turn.waiterCount(on: .freeze) > 0 { answerCoreFreezeWaits(&turn, landEnd: store.debugDrainLandEnd) }
-        if idle, drainPhase == .waitingForTick {
+        if idle, drainPhase == .waitingForTick, teardownOwedAfterTick {
+            // The drain flow's begin, owed to the tick (F5a).
+            teardownOwedAfterTick = false
+            drainFlowBeginTeardown(behavior, store, &turn)
+        } else if idle, drainPhase == .waitingForTick {
             let request = step(behavior, store) { m, side, outputs in
                 m.drainAfterTicks(behavior, &side, &outputs, dropFlowInputs: { m in m.flowDropPendingInputTurns(&turn) })
             }
@@ -2750,7 +2825,15 @@ extension KeeperModel {
         guard let (failure, port) = store.withSide({ side in side.failure.map { ($0, side.attachedTransport ?? side.sharedBoundRequester.port) } }) else { return }
         drainRequested = true
         store.withSide { $0.sharedDrainFlag.noteDrainRequested() }
-        turn.emit(.failureTeardown(failure, port: port), for: .land)
+        // The drain flow tells the port itself, in its notice link (F5a).
+        let flow = behavior.drainFlowIndex != nil
+        teardownStartsOnFailure = flow
+        // #698 on a failure start (Codex on #1362): the port `failLand` closed is the teardown's,
+        // captured here as the drive's task captures it. A `setTransport` in the owner's window
+        // before the begin (`.landFailedTeardown`, `.drainStart`, an owed tick record) binds a
+        // later port, which `notify` tells too; it doesn't take the failed port's notices.
+        if flow { store.withSide { $0.teardownPort = port } }
+        turn.emit(.failureTeardown(failure, port: port, notifies: !flow), for: .land)
     }
 
     /// `.syncDue`: the driver's `runSync` with the same segments. Returns the fold the driver keeps

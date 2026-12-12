@@ -122,9 +122,21 @@ actor RecordingTransport: Transport {
 }
 
 /// The state-update frames of `frames`: without the JoinResponse, a `TransportMessage` the
-/// harness's in-turn join sends before firstSync (#1333).
-private func stateUpdateFrames(_ frames: [Data]) -> [Data] {
-    frames.filter { (try? JSONDecoder().decode(TransportMessage.self, from: $0)) == nil }
+/// harness's in-turn join sends before firstSync (#1333). Every caller makes one join, so the
+/// frames dropped are exactly one JoinResponse: a second `TransportMessage`, or another kind,
+/// fails the row instead of vanishing from what it reads.
+private func stateUpdateFrames(_ frames: [Data], sourceLocation: SourceLocation = #_sourceLocation) -> [Data] {
+    var updates: [Data] = []
+    var dropped: [MessageKind] = []
+    for frame in frames {
+        if let message = try? JSONDecoder().decode(TransportMessage.self, from: frame) {
+            dropped.append(message.kind)
+        } else {
+            updates.append(frame)
+        }
+    }
+    #expect(dropped == [.joinResponse], "the frames dropped as TransportMessages: \(dropped)", sourceLocation: sourceLocation)
+    return updates
 }
 
 private func decodeOpcodePatchPaths(from data: Data) throws -> [String] {

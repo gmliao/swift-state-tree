@@ -19,6 +19,17 @@ struct RouterTestState: StateNodeProtocol {
 
 // MARK: - Tests
 
+/// The join's flip has run (#1399 H2). The bind is final once `onMessage` returns: the router
+/// binds the session inside it, before the admission, and a refusal unbinds it there too. An
+/// admitted join's JoinResponse and firstSync go out from a task of its own (`awaitFlip`),
+/// which can still end the attempt; this waits for that task, so it doesn't outlive the row.
+/// Bounded: a flip that never ends fails the row instead of hanging it.
+private func joinFlipped(_ router: LandRouter<RouterTestState>, sourceLocation: SourceLocation = #_sourceLocation) async {
+    if case .timedOut = await raceDeadline(testHangBound, { await router.waitForNoPendingFlipForTesting() }) {
+        Issue.record("the join's flip never ended", sourceLocation: sourceLocation)
+    }
+}
+
 @Suite("LandRouter Tests")
 struct LandRouterTests {
 
@@ -118,8 +129,7 @@ struct LandRouterTests {
         let data = try JSONEncoder().encode(joinMsg)
         await router.onMessage(data, from: sessionID)
 
-        // Wait for async processing
-        try await Task.sleep(for: .milliseconds(100))
+        await joinFlipped(router)
 
         // 3. Verify Session is Bound
         let boundLandID = await router.getBoundLandID(for: sessionID)
@@ -146,7 +156,7 @@ struct LandRouterTests {
             metadata: StateUpdateFeature.joinMetadata
         )
         await router.onMessage(try JSONEncoder().encode(join1), from: session1)
-        try await Task.sleep(for: .milliseconds(50))
+        await joinFlipped(router)
 
         guard let landID = await router.getBoundLandID(for: session1) else {
             Issue.record("Failed to create land")
@@ -168,7 +178,7 @@ struct LandRouterTests {
             metadata: StateUpdateFeature.joinMetadata
         )
         await router.onMessage(try JSONEncoder().encode(join2), from: session2)
-        try await Task.sleep(for: .milliseconds(50))
+        await joinFlipped(router)
 
         // Assert: Session 2 is bound to same LandID
         let bound2 = await router.getBoundLandID(for: session2)
@@ -197,7 +207,6 @@ struct LandRouterTests {
         )
 
         await router.onMessage(try JSONEncoder().encode(joinMsg), from: sessionID)
-        try await Task.sleep(for: .milliseconds(50))
 
         // Session should NOT be bound
         let boundID = await router.getBoundLandID(for: sessionID)
@@ -222,7 +231,6 @@ struct LandRouterTests {
         )
 
         await router.onMessage(try JSONEncoder().encode(joinMsg), from: sessionID)
-        try await Task.sleep(for: .milliseconds(50))
 
         // Session should NOT be bound (join should be rejected)
         let boundID = await router.getBoundLandID(for: sessionID)
@@ -247,7 +255,7 @@ struct LandRouterTests {
         )
 
         await router.onMessage(try JSONEncoder().encode(joinMsg), from: sessionID)
-        try await Task.sleep(for: .milliseconds(50))
+        await joinFlipped(router)
 
         // Session should be bound (join should succeed)
         let boundID = await router.getBoundLandID(for: sessionID)
@@ -272,7 +280,7 @@ struct LandRouterTests {
             metadata: StateUpdateFeature.joinMetadata
         )
         await router.onMessage(try JSONEncoder().encode(joinMsg), from: sessionID)
-        try await Task.sleep(for: .milliseconds(50))
+        await joinFlipped(router)
 
         guard let landID = await router.getBoundLandID(for: sessionID) else {
             Issue.record("Expected bound land")
@@ -338,7 +346,7 @@ struct LandRouterTests {
             metadata: StateUpdateFeature.joinMetadata
         )
         await router.onMessage(try JSONEncoder().encode(joinMsg), from: sessionID)
-        try await Task.sleep(for: .milliseconds(100))
+        await joinFlipped(router)
 
         // Assert: Should be bound
         guard let landID = await router.getBoundLandID(for: sessionID) else {
@@ -435,7 +443,6 @@ struct LandRouterTests {
         )
         
         await router.onMessage(try JSONEncoder().encode(actionMsg), from: sessionID)
-        try await Task.sleep(for: .milliseconds(50))
         
         // Session should NOT be bound (action should be rejected during handshake)
         let boundID = await router.getBoundLandID(for: sessionID)
@@ -499,7 +506,6 @@ struct LandRouterTests {
         let msgpackData = try msgpackCodec.encode(joinMsg)
         
         await router.onMessage(msgpackData, from: sessionID)
-        try await Task.sleep(for: .milliseconds(50))
         
         // Session should NOT be bound (MessagePack should be rejected during handshake)
         let boundID = await router.getBoundLandID(for: sessionID)
@@ -558,7 +564,7 @@ struct LandRouterTests {
         // Encode as JSON
         let jsonData = try JSONEncoder().encode(joinMsg)
         await router.onMessage(jsonData, from: sessionID)
-        try await Task.sleep(for: .milliseconds(100))
+        await joinFlipped(router)
         
         // Session should be bound (JSON join should succeed during handshake)
         let boundID = await router.getBoundLandID(for: sessionID)
@@ -616,7 +622,7 @@ struct LandRouterTests {
         
         let jsonData = try JSONEncoder().encode(joinMsg)
         await router.onMessage(jsonData, from: sessionID)
-        try await Task.sleep(for: .milliseconds(100))
+        await joinFlipped(router)
         
         // Verify join succeeded
         let boundID = await router.getBoundLandID(for: sessionID)
@@ -674,7 +680,7 @@ struct LandRouterTests {
         
         let jsonObjectData = try JSONEncoder().encode(joinMsgObject)
         await router.onMessage(jsonObjectData, from: sessionID)
-        try await Task.sleep(for: .milliseconds(100))
+        await joinFlipped(router)
         
         let boundID1 = await router.getBoundLandID(for: sessionID)
         #expect(boundID1 != nil, "JSON object join should succeed in opcode mode")
@@ -689,7 +695,7 @@ struct LandRouterTests {
         let jsonArrayData = try JSONSerialization.data(withJSONObject: joinArray)
         
         await router.onMessage(jsonArrayData, from: sessionID)
-        try await Task.sleep(for: .milliseconds(100))
+        await joinFlipped(router)
         
         let boundID2 = await router.getBoundLandID(for: sessionID)
         #expect(boundID2 != nil, "JSON opcode array join should succeed in opcode mode")
@@ -745,7 +751,7 @@ struct LandRouterTests {
         
         let jsonData = try JSONEncoder().encode(joinMsg)
         await router.onMessage(jsonData, from: sessionID)
-        try await Task.sleep(for: .milliseconds(100))
+        await joinFlipped(router)
         
         // Verify join succeeded
         let boundID = await router.getBoundLandID(for: sessionID)
@@ -809,7 +815,7 @@ struct LandRouterTests {
         
         let jsonJoinData = try JSONEncoder().encode(joinMsg)
         await router.onMessage(jsonJoinData, from: sessionID)
-        try await Task.sleep(for: .milliseconds(100))
+        await joinFlipped(router)
         
         // Verify join succeeded
         let boundID = await router.getBoundLandID(for: sessionID)
@@ -835,7 +841,6 @@ struct LandRouterTests {
         
         // Should be accepted (no error thrown)
         await router.onMessage(msgpackActionData, from: sessionID)
-        try await Task.sleep(for: .milliseconds(50))
         
         // If we got here without error, messagepack was accepted post-handshake
         #expect(Bool(true), "MessagePack action should be accepted after handshake")
@@ -891,7 +896,6 @@ struct LandRouterTests {
         
         let jsonData = try JSONEncoder().encode(joinMsg)
         await router.onMessage(jsonData, from: sessionID)
-        try await Task.sleep(for: .milliseconds(50))
         
         // Join should fail
         let boundID = await router.getBoundLandID(for: sessionID)
@@ -919,7 +923,7 @@ struct LandRouterTests {
             metadata: StateUpdateFeature.joinMetadata
         )
         await router.onMessage(try JSONEncoder().encode(join1), from: session1)
-        try await Task.sleep(for: .milliseconds(50))
+        await joinFlipped(router)
         
         // Session 2: Connect but don't join yet (still in handshake)
         await router.onConnect(sessionID: session2, clientID: ClientID("cli-2"))
@@ -944,7 +948,6 @@ struct LandRouterTests {
             ))
         )
         await router.onMessage(try JSONEncoder().encode(actionMsg), from: session2)
-        try await Task.sleep(for: .milliseconds(50))
         
         // Session 2 should still not be joined (action was rejected)
         let bound2After = await router.getBoundLandID(for: session2)
