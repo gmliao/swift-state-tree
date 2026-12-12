@@ -1548,6 +1548,11 @@ extension FlowHost {
         // The value is the host's, paired with the definition by an index: checked before any
         // link reads it.
         let declared = Self.flowDefinitions(turn.behavior)[definition]
+        // A teardown is begun only through `flowBeginTeardown`: `flowBegin` would halt it on a failed land
+        // and skip the one-instance check. Read here, after the halted and ended exits, which read
+        // no definition (D48), so a begin on a failed or ended land answers before this trap.
+        precondition(teardown || !declared.isTeardown,
+                     "#954 flow engine: flowBegin(\(definition)) names the teardown flow; begin it with flowBeginTeardown")
         record.passesDrainSeams = declared.passesDrainSeams
         var wrong: FlowError? = declared.call?.mismatch(value, link: 0)
         // The origin, next to the value: a caller's flow needs its caller before link 0 runs,
