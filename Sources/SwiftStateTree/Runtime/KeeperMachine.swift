@@ -1298,6 +1298,8 @@ extension KeeperModel {
             reads.notedFailure.note(failure)
         case let .landFailureSubmitted(failure):
             // Before `.startLand` the side store may be unbound: the input waits for the start.
+            // After the land's end (`.land` retired) the stash is never read: the land already
+            // ended with its first cause, as a submit after the end went nowhere before F5-0.
             guard turn.isLive(.land) else {
                 if failureSubmittedBeforeStart == nil { failureSubmittedBeforeStart = failure }
                 return
@@ -2236,7 +2238,10 @@ extension KeeperModel {
         // for a tick that never starts while OnInitialize's resolver hangs. It fails here, which
         // cancels that resolver run (`failLand`), and the initialization ends with the failure.
         // The core notes it here, as a taker: a failure noted earlier stays the first cause.
-        if !behavior.isTickless, side.initializeResolversTask != nil {
+        // Not only while the resolvers run: a failure submitted before the start is queued at
+        // `.startLand`, before `.initialize` (Codex on #1371). Applied then, `.initialize` sees
+        // the drain and ends the initialization by it.
+        if !behavior.isTickless, !didInitialize {
             side.sharedNotedFailure.note(failure)
             _ = applyPendingTransportFailure(behavior, &side, &outputs)
             return

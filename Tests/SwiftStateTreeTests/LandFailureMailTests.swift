@@ -166,6 +166,36 @@ struct LandFailureMailTests {
         #expect(keeper.failure?.detail == mailFailure.detail, "\(String(describing: keeper.failure))")
     }
 
+    /// #999 for a failure submitted before the start (Codex on #1371): the stashed failure is
+    /// queued at `.startLand`, which steps before `.initialize`, so no resolver run is in flight
+    /// yet. A tick land's pending item would wait for a tick that can't start while OnInitialize's
+    /// resolver hangs; the failure applies at once instead, and `.initialize` ends by the drain.
+    @Test("#999: a failure submitted before a tick land's start, whose OnInitialize resolver hangs, fails the land with the deadline off")
+    func failureSubmittedBeforeATickLandsStartFailsIt() async throws {
+        defer { FailureMailStuckResolver.gate.open() }
+        let definition = Land("failure-mail-before-start-999", using: FailureMailState.self) {
+            Rules {}
+            Lifetime {
+                Tick(every: .seconds(3600)) { _, _ in }
+                OnInitialize().prepare { _, _ in FailureMailStuckResolver() } apply: { _, _, _ in }
+            }
+        }
+        #expect(ResolverDeadline.currentInit == nil, "the init deadline is on: the timeout would end the wait")
+        let failure = LandFailure(kind: .eventEncode, detail: "event lost before the bind", position: LandFailurePosition(stage: .eventFlush))
+        let keeper = LandKeeperTesting.$defersInitialization.withValue(true) {
+            LandKeeper(definition: definition, initialState: FailureMailState(), autoStartLoops: false) // keeper-entry: allow the case needs a keeper with no forwarded entry and no eager start, which every harness entry is
+        }
+        let mailbox = try #require(keeper.liveTurns?.mailbox)
+        await keeper.submitLandFailure(failure)
+        let stepped = await raceDeadline(testHangBound) { while !mailbox.isEmpty { await Task.yield() } } // wall-clock: the mailbox has no drain event to wait on; a condition poll, bounded
+        guard case .finished = stepped else { Issue.record("the mail never stepped"); return }
+        // The first forwarded entry binds and starts the land; its initialization's resolver hangs.
+        let start = Task { _ = await keeper.currentState() } // keeper-entry: allow the first forwarded entry is the case's point
+        defer { start.cancel() }
+        #expect(await keeper.waitForFailureForTesting(hangBound: testHangBound), "the failure waited for a tick behind the hung initialization")
+        #expect(keeper.failure?.kind == .eventEncode, "\(String(describing: keeper.failure))")
+    }
+
     /// A failure posted while a step runs (the adapter closes its gate on its own thread) is
     /// taken by the step's own read at the end of its apply (`finishApply`): the land fails in
     /// that step, with the failure ending the step's inputs, not in the mail step after it.
