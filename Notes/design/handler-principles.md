@@ -116,6 +116,25 @@ Anything a decision reads lives in the model. The host keeps some state outside 
 
 The other direction is an input, never a write. When the outside world changes on its own (a connection drops, a timer fires, a loop ticks), the change reaches the model as an input, a notification as in rule 4, and a turn decides what it means.
 
+The four ways a flow meets the outside world:
+
+| Way | Direction | When | For | Today |
+|---|---|---|---|---|
+| request | out; the answer comes back as an input | before the decision | uncertainty the decision needs | `.prepare`, a gate's `.request` |
+| command | out | after the commit, in the same step | a one-shot effect | owed outputs (`.startFlowLoops`, sends) |
+| wanted | out, declared | reconciled after each commit | a long-lived resource (loops, timers, subscriptions) | proposed, #1428 |
+| input | in | queued into a turn | the outside world changed on its own | turn inputs, notifications |
+
+Which one to use:
+- You need an answer before you can decide: a request.
+- You decided, and something should happen once: a command.
+- You decided, and something should keep existing: wanted.
+- The world changed: an input.
+
+There is no fifth way. Writing state outside the model from outside a turn (`interimAct`) is an exception with an end date (#1427).
+
+In Elm's terms: a request is a `Cmd` that returns a `Msg`, a command is a `Cmd` with no `Msg`, wanted is a `Sub`, and an input is a `Msg`.
+
 **Why.** A write the model hasn't decided opens a window: reality has changed and the model doesn't know it, so every turn in between decides on stale facts. F6b's MF1 was one: the initialization flow started its loops from a worker's act, and a tick handler ran before the initialization ended (#1420).
 
 **Prior art.** The Elm architecture: the model returns a `Cmd`, the runtime performs it, and its outcome comes back as a `Msg`. The transactional outbox: an effect is recorded with the decision and sent after the commit. Redux: state changes only through a reducer, and side effects run outside it.
