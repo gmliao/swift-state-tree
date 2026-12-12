@@ -12,7 +12,7 @@ Tests/SwiftStateTreeTransportTests/TransportAdapterInTurnSyncTests.swift sleep-p
 Tests/SwiftStateTreeTransportTests/TransportAdapterJoiningAdmissionTests.swift helper-poll 11
 Tests/SwiftStateTreeTransportTests/TransportAdapterMembershipTests.swift helper-poll 5
 Tests/SwiftStateTreeTransportTests/TransportAdapterOrderedSendTests.swift clock-poll 1
-Tests/SwiftStateTreeTransportTests/TransportAdapterOrderedSendTests.swift sleep-poll 2
+Tests/SwiftStateTreeTransportTests/TransportAdapterOrderedSendTests.swift sleep-poll 1
 Tests/SwiftStateTreeTransportTests/TransportTestHelpers.swift clock-poll 1
 Tests/SwiftStateTreeTransportTests/TransportTestHelpers.swift helper-poll 1
 Tests/SwiftStateTreeTransportTests/TransportTestHelpers.swift sleep-poll 1
