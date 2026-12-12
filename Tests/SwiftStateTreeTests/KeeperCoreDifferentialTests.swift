@@ -697,6 +697,8 @@ extension LiveLandTurns {
     /// The core's open requests and queued inputs, read between steps: a case checks a step's
     /// effect at once instead of waiting for an event that a broken step never sends.
     var openRequests: Int { core.stats.openRequests }
+    /// The core's live keys: 0 once it ended (`endAll`).
+    var liveKeys: Int { core.stats.liveKeys }
     var queuedInputs: Int { core.stats.queued }
     var syncFollowUpRecords: Int { store.withSide { side in side.coreInputReplies.syncFollowUps.count } }
 
@@ -3228,6 +3230,14 @@ extension KeeperCoreDifferentialTests {
         // drain and is answered in the same step.
         #expect(await pair.harness.barrierWaitersForTesting(on: .stopAfterInitialization) == 0, "the stop is still parked")
         #expect(begun.stopPhase != .notStarted, "the stop wasn't begun: \(begun.stopPhase)")
+        if end == .abandonedByDrain {
+            // Both owed acts, in one step and in order (F6 plan §3.2 (b) 3): the drain finished
+            // before the initialization did, so the same last step that admits the stop also
+            // ends the core. The stop is admitted first, so its caller joins the finished drain
+            // and is answered (or kept for the end), and then `.land` ends.
+            #expect(!begun.endsCoreAfterInitialization, "the core's end is still owed after the initialization's end")
+            #expect(await pair.harness.liveKeys == 0, "the core didn't end in the initialization's last step")
+        }
         guard case .success(.done)? = await resultWithinHangBound(stop) else { Issue.record("the stop wasn't answered after the initialization"); return }
         let after = await pair.harness.differentialRead().model
         let expectedPhase: InitializationPhase = switch end {
