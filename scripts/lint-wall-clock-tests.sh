@@ -11,7 +11,9 @@
 #   sleep-poll  `Task.sleep` or `safeTaskSleep` inside a `while`, `repeat` or `for … in` loop.
 #   bare-sleep  `Task.sleep` or `safeTaskSleep` outside any loop: a fixed wait that stands in for
 #               an event (#1399). A deliberate one carries a marker like any other site; a
-#               sleep in a loop is a `sleep-poll`, not this.
+#               sleep in a loop is a `sleep-poll`, not this. A marker on a sleep inside a
+#               helper lets every caller of that helper through, on purpose: counting callers
+#               would count every `raceDeadline` caller through HangBound's deadline sleep.
 #   poll-helper a call to `pollUntil`, the shared condition poll (its own loop is marked). Prefer
 #               an event (`TestGate`, `HoldPoints`); a new call needs a stated reason, like any
 #               raised count (for example "no event to await").
