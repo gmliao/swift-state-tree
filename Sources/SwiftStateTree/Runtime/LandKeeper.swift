@@ -1812,6 +1812,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             "actor": labels(self),
             "model": labels(model),
             "model.membership": labels(model.membership),
+            "model.tickCounters": labels(model.tickCounters),
             "behavior": labels(behavior),
             "behavior.config": labels(behavior.config),
             "turnSide": labels(turnSide),

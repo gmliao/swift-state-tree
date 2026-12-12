@@ -60,7 +60,7 @@ struct KeeperCensusException {
 enum KeeperCensus {
     /// The groups `censusLabelsForTesting()` reflects.
     static let groups: Set<String> = [
-        "actor", "model", "model.membership", "behavior", "behavior.config", "turnSide", "turnSide.actions", "turnSide.replay", "behavior.reentrySentinel",
+        "actor", "model", "model.membership", "model.tickCounters", "behavior", "behavior.config", "turnSide", "turnSide.actions", "turnSide.replay", "behavior.reentrySentinel",
     ]
 
     /// Every stored property, by storage path, with its home.
@@ -115,6 +115,7 @@ enum KeeperCensus {
             "actor.turnSide": .container,
             "behavior.config": .container,
             "model.membership": .container,
+            "model.tickCounters": .container,
             "behavior.config.actualLandID": .behavior,
             "behavior.config.autoStartLoops": .behavior,
             "behavior.config.enableLiveStateHashRecording": .behavior,
@@ -253,9 +254,9 @@ enum KeeperCensus {
             "model.joinSyncTurnsScheduledForTesting": .model,
             "model.joinSyncWaitsForCommit": .model,
             "model.landRandom": .model,
-            "model.lastCommittedTickId": .model,
+            "model.tickCounters.lastCommitted": .model,
             "model.lateFoldedSyncs": .model,
-            "model.nextTickId": .model,
+            "model.tickCounters.next": .model,
             "model.overdueFoldedSyncs": .model,
             "model.passInProgress": .model,
             "model.passOrdinal": .model,
@@ -290,7 +291,7 @@ enum KeeperCensus {
             "model.syncStreamCounter": .model,
             "model.ticklessJobTurns": .model,
             "model.ticklessJobWork": .model,
-            "model.ticksInFlight": .model,
+            "model.tickCounters.inFlight": .model,
             "model.transportRecordsFolds": .model,
             "turnSide.replay.recordedPassMismatches": .replay,
             "turnSide.replay.reevaluationSink": .replay,
@@ -453,9 +454,9 @@ struct KeeperCensusTests {
             let container = KeeperCensus.groups.filter { path.hasPrefix($0 + ".") }.max { $0.count < $1.count }
                 ?? String(path.prefix { $0 != "." })
             switch (container, home) {
-            case ("model", .model), ("model.membership", .model), ("behavior", .behavior), ("behavior.config", .behavior), ("turnSide.replay", .replay):
+            case ("model", .model), ("model.membership", .model), ("model.tickCounters", .model), ("behavior", .behavior), ("behavior.config", .behavior), ("turnSide.replay", .replay):
                 continue
-            case ("model", .container) where path == "model.membership":
+            case ("model", .container) where path == "model.membership" || path == "model.tickCounters":
                 continue
             case ("behavior", .container) where path == "behavior.config":
                 continue
