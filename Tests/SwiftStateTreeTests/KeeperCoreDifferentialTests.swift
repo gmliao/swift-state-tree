@@ -845,10 +845,8 @@ extension LiveLandTurns {
     }
 }
 
-/// A tick handler's re-entry, by land ID: the case registers what its land's handler calls
-/// (parallel cases have their own land IDs).
 /// How many times each land's AfterFinalize ran (keyed by land ID): the witness that a failed
-/// initialization's teardown skips it, on either drain path (F5b, Review on #1409).
+/// initialization's teardown skips it (F5b, Review on #1409).
 enum CoreDiffAfterFinalizeRuns {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var runs: [String: Int] = [:]
@@ -857,6 +855,8 @@ enum CoreDiffAfterFinalizeRuns {
     static func clear(_ landID: String) { _ = lock.withLock { runs.removeValue(forKey: landID) } }
 }
 
+/// A tick handler's re-entry, by land ID: the case registers what its land's handler calls
+/// (parallel cases have their own land IDs).
 enum CoreDiffHandlerReentry {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var hooks: [String: @Sendable () -> Void] = [:]
@@ -1387,7 +1387,7 @@ private enum CoreDiffJoinResult: Equatable {
 
 /// Runs `step`, a step that fails the land, with the teardown the failure starts held, then
 /// `read` while it is held, then releases it. Unheld, the harness's `.failureTeardown` task
-/// drives `.drainStart`, and `.drainFinished` can store the released stand-in (or the drain
+/// drives `.drainStart`, and the drain's end can store the released stand-in (or the drain
 /// change other state) before the read (Review r2 on #990, MF).
 private func readHoldingFailureTeardown<R>(
     _ pair: CoreDiffPair,
@@ -2840,7 +2840,7 @@ extension KeeperCoreDifferentialTests {
         #expect(after == before, "differ in \(after.differingFields(from: before))")
 
         coreHold.release()
-        // `.drainFinished`'s step itself, not the port's call before it (Review r1 on #969).
+        // The drain's end itself (`drainEnded`), not the port's call before it (Review r1 on #969).
         guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the core's drain never ended: \(pair.coreTrace.all)"); return }
         #expect(await pair.harness.differentialRead().model.drainPhase == .finished)
     }
@@ -3331,7 +3331,7 @@ extension KeeperCoreDifferentialTests {
         guard await pair.harness.waitForInputs(named: "shutdown", count: 2) else { return }
         #expect(await pair.harness.barrierWaitersForTesting(on: .drained) == 2, "both stops wait for the one drain")
         hold.release()
-        // `.drainFinished`'s step answers both: read right after it, so a lost answer fails
+        // The drain's end (`drainEnded`) answers both: read right after it, so a lost answer fails
         // here, not at the hang bound (mutant m6 at db097c23).
         guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the drain never finished"); return }
         #expect(await pair.harness.barrierWaitersForTesting(on: .drained) == 0, "the drain's end left its callers waiting")
@@ -3367,7 +3367,7 @@ extension KeeperCoreDifferentialTests {
         let coreStop = Task { try await pair.harness.call(.shutdown) }
         guard await coreHold.waitUntilEntered("the core's drain start") else { return }
         let coreHeld = await pair.digest()
-        // The stop's caller waits on the barrier's `.drained`, answered by `.drainFinished`.
+        // The stop's caller waits on the barrier's `.drained`, answered by the drain's end (`drainEnded`).
         #expect(await pair.harness.barrierWaitersForTesting(on: .drained) == 1, "the core's stop caller waits for the drain")
         #expect(coreHeld.players.isEmpty && coreHeld.pendingSequences.isEmpty && coreHeld.isDraining, "\(coreHeld)")
         let heldLog = coreHeld.log
@@ -5982,9 +5982,8 @@ struct KeeperFacadeDrainWaitTests {
         corePort.destroyedHold.arm(coreHold)
         let coreStop = Task { try await pair.harness.call(.shutdown) }
         guard await coreHold.waitUntilEntered("the core's onLandDestroyed") else { return }
-        // The drive names this segment; the drain flow runs it as its notify link (F5a).
-        let heldPhase: DrainPhase = pair.harness.keeperBehavior.drainFlowIndex == nil ? .notifyingTransport : .flow
-        #expect(await pair.harness.differentialRead().model.drainPhase == heldPhase)
+        // The drain flow runs this segment as its notify link (F5a).
+        #expect(await pair.harness.differentialRead().model.drainPhase == .flow)
         let coreWait = Task { await pair.harness.waitUntilDrained(); coreTrace.append("drain waited") }
         guard await pair.harness.waitForInputs(named: "awaitDrained", count: 2) else { return }
         #expect(await pair.harness.barrierWaitersForTesting(on: .drainEnded) == 1, "the wait isn't parked while the drain runs")

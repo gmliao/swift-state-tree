@@ -479,21 +479,15 @@ actor LiveLandTurns: TurnActor {
         startLoopTasks(epoch: epoch)
     }
 
-    /// Tests: waits until the failure teardown's task, if one was started, has returned. That
-    /// task holds the port (so the transport) until it has sent `.drainStart`. The effect
-    /// workers are covered by the caller's order: it awaited `waitUntilDrained` first, so the
-    /// worker that published `.drainFinished` has left its segment, and this call, a job on the
-    /// same executor, can't overlap it.
-    ///
-    /// With the drain flow (F5a), the task only sends `.drainStart`; the port's notice and the
-    /// destroy handlers run on the flow's links. So the wait also waits for the drain's end, which
-    /// comes after the flow's last request has returned: "the teardown returned" keeps its
-    /// meaning on both paths.
+    /// Tests: waits until the failure teardown's task, if one was started, has returned, and then
+    /// for the drain's end. The task only sends `.drainStart`; the port's notice and the destroy
+    /// handlers run on the drain flow's links (F5a), so "the teardown returned" means the drain
+    /// ended, which comes after the flow's last request has returned.
     func waitForTeardownTasksForTesting() async {
         guard let task = failureTeardown.task else { return }
         store.testHooks.teardownWaitParked?()
         await task.value
-        if keeperBehavior.drainFlowIndex != nil { _ = try? await callNoted(.awaitDrained, cancellation: .ignoresCancel) }
+        _ = try? await callNoted(.awaitDrained, cancellation: .ignoresCancel)
     }
 
     deinit {
@@ -692,23 +686,6 @@ actor LiveLandTurns: TurnActor {
             if submission != nil { await keeperHolds.holds.at(.turnRecord) }
             await submission?.taken()
             result = .initializeRecorded
-        case let .destroyResolvers(destroyStep):
-            // As the keeper's drain: no deadline, a failure skips the handler in the next step.
-            let resolved: Result<LandContext, any Error>
-            do {
-                resolved = .success(try await ResolverExecutor.executeResolversWithoutDeadline(
-                    executors: destroyStep.resolvers, resolverContext: destroyStep.resolverContext, landContext: destroyStep.ctx))
-            } catch {
-                resolved = .failure(error)
-            }
-            result = .destroyHandlerResolved(destroyStep, resolved)
-        case let .afterFinalize(finalizeStep, scoped, scope):
-            await finalizeStep.handler(finalizeStep.snapshot, scoped)
-            scope.close()
-            result = .afterFinalizeReturned
-        case let .notifyTransport(port):
-            await port?.onLandDestroyed()
-            result = .drainFinished
         case let .awaitTickRecord(submission, tickId):
             if let hooks { await hooks.hold(.recordHandOff) }
             // A live keeper's `.turnRecord` (4d-5 PR B, from PR C's 0da11d62): the seam
@@ -771,12 +748,12 @@ actor LiveLandTurns: TurnActor {
             default: break
             }
         }
-        for case let .failureTeardown(failure, port, notifies) in outputs {
+        for case .failureTeardown in outputs {
             // A failing land sends `.drainStart` from this task and emits no `.drainStarting`:
             // its loops end here (Review r2 on #1037, S6).
             cancelLoops()
-            // The keeper's `runFailureTeardown`: the port hears of the failure, then the drain.
-            // Kept, so a test can await it: it holds the port until it returns.
+            // The keeper's `runFailureTeardown`: the drain, whose notice link tells the port of the
+            // failure. Kept, so a test can await it.
             let wait = hooks?.takeFlushHold(.failureTeardown)
             let holds = keeperHolds.holds
             let detour = keeperHolds.drainStartDetour
@@ -784,11 +761,10 @@ actor LiveLandTurns: TurnActor {
                 if let wait { await wait() }
                 // The keeper's `.landFailedTeardown` hold (4d-5 PR B, from PR C's e5996072): the
                 // failing step already cleared the players; the transport hasn't heard yet.
-                // On both drain paths the hold is here, before `.drainStart`: the teardown hasn't
-                // begun, so no teardown request is in flight while a test holds it (a test port's
-                // settle waits for requests). The drain flow tells the port on its notice link.
+                // The hold is here, before `.drainStart`: the teardown hasn't begun, so no
+                // teardown request is in flight while a test holds it (a test port's settle waits
+                // for requests). The drain flow tells the port on its notice link.
                 await holds.at(.landFailedTeardown)
-                if notifies { await port?.landDidFail(failure) }
                 // The keeper's `runFailureTeardown` drains through `drainAfterIdleCheck`, which
                 // takes `.drainStart` too (Review r2 on #1063): the same seam when a test asks.
                 if let detour { await detour.at(.drainStart) }

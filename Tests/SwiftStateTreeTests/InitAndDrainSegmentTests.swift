@@ -741,16 +741,6 @@ struct InitAndDrainSegmentTests {
 
 // MARK: - The drain flow (#1335 F5a)
 
-/// A segment keeper on the drain flow, whatever `KEEPER_DRAIN_PATH` says (the default since F5b;
-/// F5c drops this wrapper with the drive).
-private func makeFlowSegmentKeeper(
-    tick: Bool, landID: String, recording: Bool = false, transport: (any LandKeeperTransport)? = nil
-) -> LandKeeper<SegmentState> {
-    KeeperDrainPath.$forNewKeepers.withValue(.flow) {
-        makeSegmentKeeper(tick: tick, landID: landID, recording: recording, transport: transport)
-    }
-}
-
 /// A transport that commits every in-turn sync phase, sends nothing, and counts its
 /// `landDidFail` and `onLandDestroyed` calls.
 private final class DrainFlowTransport: LandKeeperTransport, @unchecked Sendable {
@@ -786,7 +776,7 @@ extension InitAndDrainSegmentTests {
     @Test("F5a: a drain while a tick is in flight owes the teardown's begin to the tick's record; a drained-wait parked meanwhile is answered after the destroy handlers")
     func drainFlowOwedToTheTickRecord() async throws {
         let (landID, _) = segmentLandID("tick")
-        let keeper = makeFlowSegmentKeeper(tick: true, landID: landID, recording: true)
+        let keeper = makeSegmentKeeper(tick: true, landID: landID, recording: true)
         await keeper.awaitInitialization()
         try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: segP1, clientID: segC1, sessionID: segS1) } // keeper-entry: allow the flow's T4 twin joins as T4 does, on the drain path's own keeper
         try await keeper.leave(playerID: segP1, clientID: segC1) // keeper-entry: allow the flow's T4 twin's last leave arms the empty-room timer
@@ -837,7 +827,7 @@ extension InitAndDrainSegmentTests {
     func failureDuringATickReachesTheDestroyHandlers() async throws {
         let (landID, _) = segmentLandID("tickfail")
         let transport = DrainFlowTransport()
-        let keeper = makeFlowSegmentKeeper(tick: true, landID: landID, recording: true, transport: transport)
+        let keeper = makeSegmentKeeper(tick: true, landID: landID, recording: true, transport: transport)
         await keeper.awaitInitialization()
         let holds = SegmentHolds()
         defer { holds.release() }
@@ -870,7 +860,7 @@ extension InitAndDrainSegmentTests {
         let (landID, gate) = segmentLandID("fin")
         defer { gate.release() }
         let transport = DrainFlowTransport()
-        let keeper = makeFlowSegmentKeeper(tick: true, landID: landID, transport: transport)
+        let keeper = makeSegmentKeeper(tick: true, landID: landID, transport: transport)
         await keeper.awaitInitialization()
         await keeper.failLandForTesting(drainFlowFailure)
         guard await gate.waitUntilEntered("OnFinalize's resolver") else { return }
@@ -891,7 +881,7 @@ extension InitAndDrainSegmentTests {
         let (landID, gate) = segmentLandID("fin")
         defer { gate.release() }
         let transport = DrainFlowTransport()
-        let keeper = makeFlowSegmentKeeper(tick: true, landID: landID, transport: transport)
+        let keeper = makeSegmentKeeper(tick: true, landID: landID, transport: transport)
         await keeper.awaitInitialization()
         let stop = Task { await keeper.forceShutdown() }
         guard await gate.waitUntilEntered("OnFinalize's resolver") else { return }
@@ -915,7 +905,7 @@ extension InitAndDrainSegmentTests {
         let (landID, gate) = segmentLandID("fin")
         defer { gate.release() }
         let transport = DrainFlowTransport()
-        let keeper = makeFlowSegmentKeeper(tick: true, landID: landID, transport: transport)
+        let keeper = makeSegmentKeeper(tick: true, landID: landID, transport: transport)
         await keeper.awaitInitialization()
         let stop = Task { await keeper.forceShutdown() }
         guard await gate.waitUntilEntered("OnFinalize's resolver") else { return }
@@ -943,7 +933,7 @@ extension InitAndDrainSegmentTests {
         let (landID, gate) = segmentLandID("init")
         defer { gate.release() }
         let transport = DrainFlowTransport()
-        let keeper = makeFlowSegmentKeeper(tick: tick, landID: landID, transport: transport)
+        let keeper = makeSegmentKeeper(tick: tick, landID: landID, transport: transport)
         guard await gate.waitUntilEntered("OnInitialize's resolver") else { return }
         await keeper.submitLandFailure(drainFlowFailure)
         #expect(await keeper.waitForFailureForTesting(), "the failure didn't end the land during the resolvers")
@@ -968,7 +958,7 @@ extension InitAndDrainSegmentTests {
         let (landID, gate) = segmentLandID("fin")
         defer { gate.release() }
         let late = DrainFlowTransport()
-        let keeper = makeFlowSegmentKeeper(tick: true, landID: landID)
+        let keeper = makeSegmentKeeper(tick: true, landID: landID)
         await keeper.awaitInitialization()
         let stop = Task { await keeper.forceShutdown() }
         guard await gate.waitUntilEntered("OnFinalize's resolver") else { return }
@@ -988,7 +978,7 @@ extension InitAndDrainSegmentTests {
         defer { gate.release() }
         let first = DrainFlowTransport()
         let second = DrainFlowTransport()
-        let keeper = makeFlowSegmentKeeper(tick: true, landID: landID, transport: first)
+        let keeper = makeSegmentKeeper(tick: true, landID: landID, transport: first)
         await keeper.awaitInitialization()
         await keeper.failLandForTesting(drainFlowFailure)
         guard await gate.waitUntilEntered("OnFinalize's resolver") else { return }
@@ -1009,7 +999,7 @@ extension InitAndDrainSegmentTests {
         defer { gate.release() }
         let first = DrainFlowTransport()
         let second = DrainFlowTransport()
-        let keeper = makeFlowSegmentKeeper(tick: true, landID: landID, transport: first)
+        let keeper = makeSegmentKeeper(tick: true, landID: landID, transport: first)
         await keeper.awaitInitialization()
         let teardown = TestGate()
         defer { teardown.open() }

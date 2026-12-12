@@ -32,7 +32,7 @@ enum KeeperBarrierKey: Hashable, Sendable {
     /// (`answerInitializationWaits`) with its answer.
     case initialized
     /// `waitUntilDrained`'s callers and the empty-room timer's firing that started or found a
-    /// drain (#953 step 2): released by `.drainFinished`'s step.
+    /// drain (#953 step 2): released when the drain ends (`drainEnded`).
     case drainEnded
     /// `stepTickOnce`'s callers (#953 step 2), by the tick's ID: answered once the tick's in-flight
     /// work ended, as the keeper's `runTick` returns. On a tick land that is the tick's
@@ -201,8 +201,8 @@ enum KeeperInput: Sendable {
     case shutdown
     case awaitInitialized
     /// The keeper's `waitUntilDrained` (K2-2 commit 4d-4): answered `.done` at once when no
-    /// drain was requested or the drain finished, else by `.drainFinished`'s step, once the
-    /// port's `onLandDestroyed` returned. It starts nothing. A `.control` input, so the closed
+    /// drain was requested or the drain finished, else when the drain ends (`drainEnded`), once
+    /// the port's `onLandDestroyed` returned. It starts nothing. A `.control` input, so the closed
     /// intake of a draining land never refuses it.
     case awaitDrained
     /// The keeper's `waitForActionJobs` (4d-5 PR B, B2): answered `.done` once every action job
@@ -210,7 +210,7 @@ enum KeeperInput: Sendable {
     /// released), at once when there is none. Observation only: it releases nothing. A `.control`
     /// input, as `.awaitDrained`: a draining land's closed intake never refuses it.
     case awaitActionJobs
-    /// Tests only: ends the core as `.drainFinished`'s step does (`endCore`), on a land whose
+    /// Tests only: ends the core as the drain's end does (`endCore`), on a land whose
     /// drain hasn't finished, for the barrier arms a drain can't reach (b6, b7: the drain's
     /// start ends every leave in flight first, `endAllLeavesInFlight`). A `.control` input.
     case endCoreForTesting
@@ -250,13 +250,9 @@ enum KeeperInput: Sendable {
     case initializeRecorded
     /// The owner configured its loops (`.startLoops`): the two flags it read.
     case initializeDone(tickLoopConfigured: Bool, syncLoopConfigured: Bool)
-    /// The destroy drain (K2-2 commit 1b). `.drainStart`: the owner held the drain's start and
-    /// cancelled its loops (M7); the step runs `drainBegin`. A destroy handler's resolvers
-    /// returned, with the step `nextDestroyStep` built (closures, a context: never the model's).
+    /// The destroy drain: the owner held the drain's start and cancelled its loops (M7); the
+    /// step begins the drain flow (F5c: the only drain path).
     case drainStart
-    case destroyHandlerResolved(KeeperDestroyHandlerStep, Result<LandContext, any Error>)
-    /// AfterFinalize returned (its outputs dropped, #893).
-    case afterFinalizeReturned
     /// A tick land's tick record was taken by the recorder: the tick's in-flight work ends here,
     /// not in the tick's step (the tick-record hold, plan §13.1).
     case tickRecordTaken(tickId: Int64)
@@ -269,8 +265,6 @@ enum KeeperInput: Sendable {
     /// An input drain a flow's wait scheduled (the keeper's `scheduleInputDrain` task), queued
     /// behind `.land`.
     case inputDrainDue
-    /// `onLandDestroyed` returned (`.notifyTransport`'s run).
-    case drainFinished
     /// The owner attaches a transport, or detaches it with nil: the keeper's `setTransport`, as a
     /// step (K2-2 commit 3a). `owner` stands in for the keeper reference the witness is asked
     /// about. A `.control` input, so a closed intake never drops it. Commit 4's facade is its
@@ -349,7 +343,7 @@ enum KeeperInputRoutes {
         .freeze, .resume, .awaitInitialized, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled,
         .syncStreamDraft,
         .initialize, .initializeResolved, .initializeRecorded, .initializeDone,
-        .shutdown, .drainStart, .destroyHandlerResolved, .afterFinalizeReturned, .drainFinished,
+        .shutdown, .drainStart,
         .tickRecordTaken, .shutdownRecorded, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue,
         .serverInput,
         // 4d-5: the empty-room timer's firing (core gap: the core had no input for it).
@@ -400,7 +394,7 @@ extension KeeperQuery {
 /// Each `KeeperInput` case by name: `route` is exhaustive, so a new case needs a route here, and
 /// the census checks that every route is routed or deferred.
 enum KeeperInputRoute: String, CaseIterable, Sendable {
-    case action, clientEvent, join, leave, flowStep, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, destroyHandlerResolved, recordTaken, inputDrainDue, drainFinished, startLand, drainStart, afterFinalizeReturned, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitTest, countLeaveEndWaiters, markDrainingForTesting, takeSequenceWhileLentForTesting, flowForTesting
+    case action, clientEvent, join, leave, flowStep, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, recordTaken, inputDrainDue, startLand, drainStart, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitTest, countLeaveEndWaiters, markDrainingForTesting, takeSequenceWhileLentForTesting, flowForTesting
 }
 
 extension KeeperInput {
@@ -431,13 +425,10 @@ extension KeeperInput {
         case .initializeResolved: .initializeResolved
         case .initializeRecorded: .initializeRecorded
         case .initializeDone: .initializeDone
-        case .destroyHandlerResolved: .destroyHandlerResolved
         case .recordTaken: .recordTaken
         case .inputDrainDue: .inputDrainDue
-        case .drainFinished: .drainFinished
         case .startLand: .startLand
         case .drainStart: .drainStart
-        case .afterFinalizeReturned: .afterFinalizeReturned
         case .tickRecordTaken: .tickRecordTaken
         case .shutdownRecorded: .shutdownRecorded
         case .setTransport: .setTransport
@@ -639,15 +630,6 @@ enum KeeperEffect: Sendable {
     /// The initialize record's submission, awaited off the core: `perform` returns
     /// `.initializeRecorded`.
     case initializeRecord(submission: RecorderSubmission?)
-    /// A destroy handler's resolvers (`.runDestroyResolvers`): `perform` runs them without a
-    /// deadline and returns `.destroyHandlerResolved` with the step (M8).
-    case destroyResolvers(KeeperDestroyHandlerStep)
-    /// AfterFinalize (`.runAfterFinalize`), in the scope its step opened with the side's drop
-    /// counter (M9): `perform` runs the handler, closes the scope, returns `.afterFinalizeReturned`.
-    case afterFinalize(KeeperAfterFinalizeStep, scoped: LandContext, scope: StepScope)
-    /// `onLandDestroyed` on the port the step read, `transport ?? boundSyncRequester` (M10):
-    /// `perform` returns `.drainFinished`.
-    case notifyTransport(port: (any LandKeeperTransport)?)
     /// A tick land's tick record, awaited off the core (the tick-record hold): `perform` returns
     /// `.tickRecordTaken`.
     case awaitTickRecord(submission: RecorderSubmission?, tickId: Int64)
@@ -703,10 +685,9 @@ enum KeeperOutput: Sendable {
     /// sends `.drainStart`.
     case drainStarting
     /// A land failure's teardown (M7, the keeper's `runFailureTeardown`): the owner holds
-    /// `.landFailedTeardown`, calls `landDidFail` on the port, then starts the drain. With
-    /// `notifies` false (the drain flow, F5a) it only starts the drain: the flow's notice link
-    /// takes the hold and makes the call.
-    case failureTeardown(LandFailure, port: (any LandKeeperTransport)?, notifies: Bool)
+    /// `.landFailedTeardown`, then starts the drain. The drain flow's notice link calls
+    /// `landDidFail` on the port (F5a).
+    case failureTeardown
 }
 
 /// Each `sendAndWait` entry's answer, and its failure as any error a caller gets today: a join
@@ -765,7 +746,7 @@ extension KeeperModel {
     /// depends on the input alone, as `TurnMachine.inputPolicy` requires.
     func inputPolicy(for input: KeeperInput) -> InputPolicy<KeeperKey> {
         switch input {
-        case .flowStep, .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .drainFinished, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .failLandForTesting, .awaitActionResult, .awaitTest, .countLeaveEndWaiters, .markDrainingForTesting, .takeSequenceWhileLentForTesting, .flowForTesting: .control
+        case .flowStep, .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .failLandForTesting, .awaitActionResult, .awaitTest, .countLeaveEndWaiters, .markDrainingForTesting, .takeSequenceWhileLentForTesting, .flowForTesting: .control
         default: .normal(waitsFor: nil, belongsTo: nil)
         }
     }
@@ -1067,8 +1048,7 @@ extension KeeperModel {
         case .endCoreForTesting:
             // The drain flow's teardown is live (F5a): the core ends only after it (F5-core's
             // `flowEndAll` precondition), so an early end is refused here, as a test-only answer,
-            // never by the engine's trap. The drive's early end (a pre-4d-5 owner teardown) has
-            // no flow form; F5c deletes it.
+            // never by the engine's trap.
             if flows.records.values.contains(where: { $0.isTeardown }) {
                 if let caller = turn.input { turn.reply(to: caller, .failure(KeeperEndDuringTeardownRefusal())) }
                 break
@@ -1137,42 +1117,9 @@ extension KeeperModel {
                 loopEpoch &+= 1
                 drainRequested = true
                 store.withSide { $0.sharedDrainFlag.noteDrainRequested() }
-                if behavior.drainFlowIndex != nil {
-                    drainFlowStart(behavior, store, &turn)
-                    break
-                }
-                let request = step(behavior, store) { m, side, outputs in
-                    m.drainBegin(behavior, &side, &outputs, dropFlowInputs: { m in m.flowDropPendingInputTurns(&turn) })
-                }
-                drainDrive(behavior, store, &turn, request)
-            case .waitingForTick, .destroyResolving, .afterFinalize, .flow, .notifyingTransport, .finished:
+                drainFlowStart(behavior, store, &turn)
+            case .waitingForTick, .flow, .finished:
                 preconditionFailure("the drain starts once: .drainStart in phase \(drainPhase)")
-            }
-        case let .destroyHandlerResolved(destroyStep, result):
-            switch drainPhase {
-            case let .destroyResolving(kind) where kind == destroyStep.kind.rawValue:
-                let request = step(behavior, store) { m, side, outputs in
-                    m.destroyHandlerResolved(behavior, &side, &outputs, destroyStep, result)
-                }
-                drainDrive(behavior, store, &turn, request)
-            case .notStarted, .waitingForTick, .destroyResolving, .afterFinalize, .flow, .notifyingTransport, .finished:
-                preconditionFailure("a destroy handler's resolvers ended in phase \(drainPhase) (kind \(destroyStep.kind.rawValue))")
-            }
-        case .afterFinalizeReturned:
-            switch drainPhase {
-            case .afterFinalize:
-                let request = step(behavior, store) { m, side, outputs in m.drainAfterFinalize(behavior, &side, &outputs) }
-                drainDrive(behavior, store, &turn, request)
-            case .notStarted, .waitingForTick, .destroyResolving, .flow, .notifyingTransport, .finished:
-                preconditionFailure("AfterFinalize returned in phase \(drainPhase)")
-            }
-        case .drainFinished:
-            switch drainPhase {
-            case .notifyingTransport:
-                step(behavior, store) { m, side, outputs in m.drainFinished(behavior, &side, &outputs) }
-                drainEnded(behavior, store, &turn)
-            case .notStarted, .waitingForTick, .destroyResolving, .afterFinalize, .flow, .finished:
-                preconditionFailure("onLandDestroyed returned in phase \(drainPhase)")
             }
         case let .tickRecordTaken(tickId):
             // The tick-record hold (plan §13.1): the tick's in-flight work ends here, once.
@@ -1930,9 +1877,9 @@ extension KeeperModel {
         endCore(behavior, store, &turn)
     }
 
-    /// The drain's end on the host (the drive's `.drainFinished` step, after `drainFinished`; the
-    /// drain flow's end once its instance is gone, F5a): the released stand-in replaces the
-    /// transport, then the stop callers and `.drainEnded` waits, and the core's end. (The step
+    /// The drain's end on the host (the drain flow's end once its instance is gone, F5a): the
+    /// released stand-in replaces the transport, then the stop callers and `.drainEnded` waits,
+    /// and the core's end. (The step
     /// emitted a `.detachTransport` output no owner ever read, since #969; F5a removed it.)
     mutating func drainEnded(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
         drainPhase = .finished
@@ -1968,13 +1915,13 @@ extension KeeperModel {
         let waitsForTick = step(behavior, store) { m, side, _ in
             side.cancelDestroy()
             guard m.ticksInFlight > 0 else { return false }
-            // Tests: fired in this segment, as the drive's `drainBegin` fires it.
+            // Tests: fired in this segment, as the reevaluation drain's `drainBegin` fires it.
             side.probe?("drain-waits-for-tick")
             return true
         }
         if waitsForTick {
             teardownOwedAfterTick = true
-            // The phase the drive's readers know (a settle doesn't count the drain as pending).
+            // The tick record's step begins the teardown (a settle doesn't count the drain as pending).
             drainPhase = .waitingForTick
         } else {
             drainFlowBeginTeardown(behavior, store, &turn)
@@ -1996,39 +1943,15 @@ extension KeeperModel {
         drainFlowEndIfDone(behavior, store, &turn)
     }
 
-    /// The drain flow's end on the host: once its instance is gone, the host's half of the end,
-    /// where the drive's `.drainFinished` step runs it (`drainEnded`). A teardown that ended
-    /// before its `end` link (a link that failed) still finishes the destruction here.
+    /// The drain flow's end on the host: once its instance is gone, the host's half of the end
+    /// (`drainEnded`). A teardown that ended before its `end` link (a link that failed) still
+    /// finishes the destruction here.
     mutating func drainFlowEndIfDone(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
         guard drainPhase == .flow, !flows.records.values.contains(where: { $0.isTeardown }) else { return }
         if !destructionFinished {
             step(behavior, store) { m, side, outputs in m.drainFinished(behavior, &side, &outputs) }
         }
         drainEnded(behavior, store, &turn)
-    }
-
-    /// Maps one of the drain's requests (#944's `KeeperDrainRequest`) onto the core (plan §13.2), and
-    /// sets the phase it leaves.
-    mutating func drainDrive(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, _ request: KeeperDrainRequest) {
-        switch request {
-        case .waitForTick:
-            // `.tickRecordTaken` resumes the drain once no tick is in flight.
-            drainPhase = .waitingForTick
-        case let .runDestroyResolvers(destroyStep):
-            drainPhase = .destroyResolving(kind: destroyStep.kind.rawValue)
-            turn.run(.destroyResolvers(destroyStep))
-        case let .runAfterFinalize(finalizeStep):
-            drainPhase = .afterFinalize
-            // The scope opens here, with the side's drop counter (M9); the effect closes it.
-            let (scoped, scope) = store.withSide { side in
-                side.openStepScope(finalizeStep.ctx, random: finalizeStep.random, droppingInto: side.sharedDestroyHandlerOutputsDropped)
-            }
-            turn.run(.afterFinalize(finalizeStep, scoped: scoped, scope: scope))
-        case .notifyTransport:
-            drainPhase = .notifyingTransport
-            let port = store.withSide { side in side.attachedTransport ?? side.sharedBoundRequester.port }
-            turn.run(.notifyTransport(port: port))
-        }
     }
 
     /// Parks `caller` on a production key with a `.plain` payload (#953 step 2): true when it
@@ -2621,11 +2544,6 @@ extension KeeperModel {
             // The drain flow's begin, owed to the tick (F5a).
             teardownOwedAfterTick = false
             drainFlowBeginTeardown(behavior, store, &turn)
-        } else if idle, drainPhase == .waitingForTick {
-            let request = step(behavior, store) { m, side, outputs in
-                m.drainAfterTicks(behavior, &side, &outputs, dropFlowInputs: { m in m.flowDropPendingInputTurns(&turn) })
-            }
-            drainDrive(behavior, store, &turn, request)
         }
         if idle, stopPhase == .waitingForTick {
             stopAfterTicks(behavior, store, &turn)
@@ -2736,7 +2654,7 @@ extension KeeperModel {
 
     /// `shutdownIfIdle(cause:)` on the core.
     mutating func startDrainIfIdle(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, cause: LandDestructionCause) {
-        // A drain in progress is joined: its `.drainFinished` answers the callers. Keyed on the
+        // A drain in progress is joined: its end (`drainEnded`) answers the callers. Keyed on the
         // drain's request, as the keeper's on `drainTask`, not on `isDraining`: the shutdown turn
         // (`completeShutdownTurn`) sets the flag before any drain runs.
         guard !drainRequested else {
@@ -2813,14 +2731,13 @@ extension KeeperModel {
         drainRequested = true
         store.withSide { $0.sharedDrainFlag.noteDrainRequested() }
         // The drain flow tells the port itself, in its notice link (F5a).
-        let flow = behavior.drainFlowIndex != nil
-        teardownStartsOnFailure = flow
+        teardownStartsOnFailure = true
         // #698 on a failure start (Codex on #1362): the port `failLand` closed is the teardown's,
-        // captured here as the drive's task captures it. A `setTransport` in the owner's window
+        // captured here. A `setTransport` in the owner's window
         // before the begin (`.landFailedTeardown`, `.drainStart`, an owed tick record) binds a
         // later port, which `notify` tells too; it doesn't take the failed port's notices.
-        if flow { store.withSide { $0.teardownPort = port } }
-        turn.emit(.failureTeardown(failure, port: port, notifies: !flow), for: .land)
+        store.withSide { $0.teardownPort = port }
+        turn.emit(.failureTeardown, for: .land)
     }
 
     /// `.syncDue`: the driver's `runSync` with the same segments. Returns the fold the driver keeps

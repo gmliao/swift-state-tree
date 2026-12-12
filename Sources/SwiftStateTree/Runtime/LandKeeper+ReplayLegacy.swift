@@ -994,13 +994,13 @@ extension LandKeeper {
         syncTask?.cancel()
         syncTask = nil
 
-        var request = withTurn { m, side, outputs in m.drainBegin(behavior, &side, &outputs, dropFlowInputs: KeeperModel.noFlowDrop) }
+        var request = withTurn { m, side, outputs in m.drainBegin(behavior, &side, &outputs) }
         while true {
             switch request {
             case .waitForTick:
                 // No tick starts from now on (`isDraining`); one already running finishes whole.
                 await waitForTickInFlight()
-                request = withTurn { m, side, outputs in m.drainAfterTicks(behavior, &side, &outputs, dropFlowInputs: KeeperModel.noFlowDrop) }
+                request = withTurn { m, side, outputs in m.drainAfterTicks(behavior, &side, &outputs) }
             case let .runDestroyResolvers(step):
                 let result: Result<LandContext, any Error>
                 do {

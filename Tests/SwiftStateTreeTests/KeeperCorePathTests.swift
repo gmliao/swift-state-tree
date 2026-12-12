@@ -1532,37 +1532,14 @@ struct KeeperCorePathTests {
         #expect(exits.releases == 1 && exits.backstops == 0, "endCore's release didn't answer it: \(exits)")
     }
 
-    /// The drive only: an end mid-drain (a pre-4d-5 owner teardown) has no flow form, where the
-    /// core ends only after its teardown (F5-core); F5c deletes this row with the drive.
-    @Test("An ended core answers waitUntilDrained while the drain it ended early never finishes (the drive's drain)")
-    func endedCoreAnswersTheDrainWait() async throws {
-        let gate = TestGate()
-        defer { gate.open() }
-        let transport = GatedDestroyTransport(gate: gate, order: OrderLog())
-        let keeper = KeeperDrainPath.$forNewKeepers.withValue(.drive) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false, transport: transport)
-        }
-        let core = try #require(keeper.liveTurns)
-        let stopping = Task { await keeper.forceShutdown() }
-        guard await gate.waitForArrivals(1) else { Issue.record("the drain never reached the transport's notice"); return }
-        await core.endCoreForTesting()
-        if case .timedOut = await raceDeadline(.seconds(10), { await core.waitUntilDrained() }) {
-            Issue.record("waitUntilDrained parked on an ended core")
-        }
-        gate.open()
-        _ = await raceDeadline(.seconds(10)) { await stopping.value }
-    }
-
-    /// The drain flow's twin (F5a): with its teardown live, `.endCoreForTesting` is refused as a
+    /// With the drain flow's teardown live (F5a), `.endCoreForTesting` is refused as a
     /// test-only answer, not by the engine's trap, and the drain finishes once the notice returns.
     @Test("With the drain flow, ending the core while its teardown is live is refused, and the drain then finishes")
     func endDuringTheDrainFlowIsRefused() async throws {
         let gate = TestGate()
         defer { gate.open() }
         let transport = GatedDestroyTransport(gate: gate, order: OrderLog())
-        let keeper = KeeperDrainPath.$forNewKeepers.withValue(.flow) {
-            LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false, transport: transport) // keeper-entry: allow the flow twin's keeper, on the drain flow explicitly
-        }
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false, transport: transport) // keeper-entry: allow the keeper whose drain flow the row ends early
         let core = try #require(keeper.liveTurns)
         let stopping = Task { await keeper.forceShutdown() }
         guard await gate.waitForArrivals(1) else { Issue.record("the drain never reached the transport's notice"); return }
