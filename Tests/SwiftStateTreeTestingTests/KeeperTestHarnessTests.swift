@@ -578,6 +578,105 @@ struct KeeperTestHarnessTests {
         #expect(await rejoin.ended.wait(giveUp: rigGiveUp), "the parked run was not let go")
     }
 
+    // MARK: The sub-models (#1382)
+
+    @Test("every core step reports the model's sub-models: the found set is membership's", arguments: [false, true])
+    func subModelsFound(tick: Bool) async throws {
+        let (land, _, _) = try await rig(tick: tick)
+        // A sub-model nested in another struct, held as an optional or missing its conformance
+        // drops out of this set.
+        #expect(land.subModelsFound == ["membership"])
+        try land.checkSubModels("after the rig's join")
+        try await land.leave("p1", client: "a")
+        try await land.finish()
+    }
+
+    /// Review on #1394: a break a core step reports fails the driving call at its settle, not
+    /// only an explicit `checkSubModels`. The break rides a real step's report: the join's own
+    /// steps carry it, and the join's settle throws.
+    @Test("a broken invariant a step reports fails the driving call's settle", arguments: [false, true])
+    func brokenInvariantFailsTheSettle(tick: Bool) async throws {
+        let (land, _, _) = try await rig(tick: tick)
+        land.injectSubModelViolation("membership: I1: injected by the test")
+        let routes = land.subModelRoutes.count
+        let join = land.begin(join: "p2", client: "c")
+        do {
+            _ = try await land.reply(of: join)
+            Issue.record("the join's settle passed with a broken invariant reported")
+        } catch let failure as HarnessFailure {
+            #expect(failure.description.contains("a sub-model invariant broke"), "\(failure)")
+            #expect(failure.description.contains("injected by the test"), "\(failure)")
+        }
+        #expect(land.subModelRoutes.count > routes, "no core step reported during the join")
+        // The check cleared what it threw: the join's reply now comes as usual.
+        _ = try await land.reply(of: join)
+        try await land.finish()
+    }
+
+    /// The same through `settled` (a leave, a send, a tick, a state read): the leave's steps
+    /// carry the break, and the settle after the leave throws.
+    @Test("a broken invariant a step reports fails the settle after a leave", arguments: [false, true])
+    func brokenInvariantFailsTheSettleAfterALeave(tick: Bool) async throws {
+        let (land, _, _) = try await rig(tick: tick)
+        land.injectSubModelViolation("membership: I1: injected by the test")
+        let routes = land.subModelRoutes.count
+        do {
+            try await land.leave("p1", client: "a")
+            Issue.record("the leave's settle passed with a broken invariant reported")
+        } catch let failure as HarnessFailure {
+            #expect(failure.description.contains("after leave(p1 as a): a sub-model invariant broke"), "\(failure)")
+            #expect(failure.description.contains("injected by the test"), "\(failure)")
+        }
+        #expect(land.subModelRoutes.count > routes, "no core step reported during the leave")
+        try await land.finish()
+    }
+
+    /// P3's I1 break (18 lines over the full suite, all after a teardown): the teardown's clear
+    /// ended every reservation and left the place of a rejoin waiting behind the old session's
+    /// leave, which then named a place no longer reserved.
+    @Test("a shutdown while a rejoin holds its place leaves every sub-model invariant intact (I1)", arguments: [false, true])
+    func shutdownWithAPlaceHeld(tick: Bool) async throws {
+        let (land, _, _) = try await rig(tick: tick)
+        land.hold(.onLeave)
+        // The rejoin of p1 waits behind the old session's leave, holding p1's place.
+        let rejoin = land.begin(join: "p1", client: "b", verified: true)
+        #expect(await land.settle() == .settled)
+        await land.keeper.forceShutdown()
+        await land.release(.onLeave)
+        #expect(await rejoin.ended.wait(giveUp: rigGiveUp), "the shutdown left the rejoin parked")
+        _ = try? await land.reply(of: rejoin, within: .ticks(1))
+        #expect(land.subModelsFound == ["membership"])
+        #expect(throws: Never.self) { try land.checkSubModels("after the shutdown") }
+        try await land.finish()
+    }
+
+    /// Review on #1394: the hook must run at the end of the step that ends a join flow's
+    /// instance, whatever entry that step came through. On a live keeper today that is an input
+    /// step (`flowStep`, here the drain's walk after the shutdown): the join's resolve link takes
+    /// no request deadline and its worker always returns a `.flowStep` input (no `.noResult`),
+    /// its takeover wait has no deadline and its call ignores cancellation (a cancel comes in as
+    /// `.joinCallerCancelled`), and the land's end walks the flows from an input step, so no join
+    /// instance ends through `handleAbandoned` or `handleWaitEnded`. The lint's `entry` rule
+    /// keeps those two entries reporting when one does.
+    @Test("the step that ends a rejoin's attempt at a shutdown reports its sub-models", arguments: [false, true])
+    func attemptEndStepReports(tick: Bool) async throws {
+        let (land, _, _) = try await rig(tick: tick)
+        land.hold(.onLeave)
+        let rejoin = land.begin(join: "p1", client: "b", verified: true)
+        #expect(await land.settle() == .settled)
+        let before = land.subModelRoutes.count
+        await land.keeper.forceShutdown()
+        await land.release(.onLeave)
+        #expect(await rejoin.ended.wait(giveUp: rigGiveUp), "the shutdown left the rejoin parked")
+        _ = try? await land.reply(of: rejoin, within: .ticks(1))
+        let after = Array(land.subModelRoutes.dropFirst(before))
+        // The shutdown, the drain's start, then the flow step whose walk ends the attempt.
+        #expect(after.contains("shutdown"), "\(after)")
+        #expect(after.contains("flowStep"), "the step that ended the attempt didn't report: \(after)")
+        #expect(throws: Never.self) { try land.checkSubModels("after the shutdown") }
+        try await land.finish()
+    }
+
     // MARK: The outcomes
 
     @Test("a join begun on an ended land throws the join's own refusal")

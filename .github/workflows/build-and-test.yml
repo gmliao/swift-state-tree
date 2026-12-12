@@ -731,6 +731,13 @@ jobs:
         scripts/lint-turns.sh --self-test
         scripts/lint-turns.sh
 
+    # The keeper sub-models' rules the compiler can't check (#1382): no whole replacement, and
+    # no side, behavior, logger, probe or fileprivate in a sub-model's file.
+    - name: Keeper sub-models
+      run: |
+        python3 -I scripts/lint-submodels.py --self-test
+        python3 -I scripts/lint-submodels.py
+
     - name: Generic turn machines
       run: |
         python3 -I scripts/check-turns-generic-machines.py --self-test

@@ -31,7 +31,7 @@ Rule 6 keeps port calls out of link bodies: a link that needs one leaves the wor
 
 ## Fix
 
-The host takes owed work after every entry, so nothing stays owed, and drops it when the land failed (`side.failure != nil`) before any port call or record. In #1413 this is the guard in `initializeOwedOutputs` (`LandKeeper.swift`).
+The host takes owed work after every entry, so nothing stays owed. It reads the entry's outcome right after it (`flows.stepSettled`): a settled step's owed work is dropped, since its apply didn't commit. A committed step on a land that failed after it makes no port call but keeps what the drive kept, such as the record of the apply that did happen (#1413, Codex MF3). In #1413 this is `initializationFlowAfterEntry` (`KeeperMachine.swift`) and `initializeOwedOutputs` (`LandKeeper.swift`).
 
 ## Prevention
 

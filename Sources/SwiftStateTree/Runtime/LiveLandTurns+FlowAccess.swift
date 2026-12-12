@@ -72,6 +72,14 @@ final class KeeperInitializationFlowBox: @unchecked Sendable {
 
     /// The record link's worker: the staged record's submission, or nil when the link carries
     /// no record (a land without a recorder, whose finish only needs the step).
+    /// Drops every slot at the instance's end (Codex S4): a drain that ended the flow at a seam
+    /// leaves the resolvers' resolving and result, or a staged record, that no link took.
+    func clear() {
+        lock.withLock {
+            resolving = nil; resolved = nil; stagedRecord = false; owedOutputs = nil; submission = nil
+        }
+    }
+
     func takeRecord() -> (submission: RecorderSubmission?, staged: Bool) {
         lock.withLock {
             defer { submission = nil; stagedRecord = false }

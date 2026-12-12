@@ -324,7 +324,7 @@ extension LiveLandTurns {
     /// The core's state log (tests), on a `RoutingPinState` land.
     func logForTesting() -> [String] { core.read { ($0.state as! RoutingPinState).log } }
     func lastCommittedTickIdForTesting() -> Int64 { core.read { $0.lastCommittedTickId } }
-    func joinSyncRequestTurnsForTesting() -> Int { core.read { $0.membership.joinSyncRequestTurnsForTesting } }
+    func joinSyncRequestTurnsForTesting() -> Int { core.read { $0.joinSyncRequestTurnsForTesting } }
     /// The ticks the parked `stepTickOnce` callers wait for (tests).
     func tickWaitsForTesting() -> [Int64?] { core.barrierKeysForTesting.compactMap { if case let .tick(id) = $0 { id } else { nil } } }
 }
