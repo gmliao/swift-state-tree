@@ -796,7 +796,7 @@ struct RowAddressingAdapterTests {
         _ = try await run.read("p1")
         // Within the ack timeout: the reader gets the step.
         await run.tick { $0.units["a"]?.hp = 2 }
-        #expect(!(try await run.read("p1").patches.isEmpty), "a step within resyncAfter reaches the reader")
+        #expect(!(try await run.read("p1").patches.isEmpty), "a step within the ack timeout reaches the reader")
         #expect(try run.view("p1") == (try await run.liveView()))
         // Past the ack timeout, with no ack: the next step's plan closes the reader.
         clock.advance(11)

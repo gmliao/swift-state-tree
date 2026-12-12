@@ -6,6 +6,7 @@
 
 import Foundation
 import Testing
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 
@@ -65,13 +66,9 @@ struct MergedBroadcastCase: Sendable, CustomTestStringConvertible {
         encodingName
     }
 
+    /// Snapshot sync on, dirty tracking on, delta; the two environment flags pinned (#1333).
     var envConfig: TransportEnvConfig {
-        TransportEnvConfig(
-            enableDirtyTracking: true,
-            useSnapshotForSync: true,
-            syncStrategy: .delta,
-            profilingConfig: nil
-        )
+        AdapterTestHarness<MergedBroadcastTestState>.bareAdapterEnvConfig()
     }
 }
 
@@ -181,25 +178,19 @@ private struct BroadcastDelivery {
 /// followed by an idle sync so a duplicate event send would show up.
 private func runBroadcastCycle(_ testCase: MergedBroadcastCase) async throws -> BroadcastDelivery {
     let transport = MergedBroadcastRecordingTransport()
-    let keeper = LandKeeper<MergedBroadcastTestState>(
-        definition: makeMergedBroadcastDefinition(),
-        initialState: MergedBroadcastTestState()
-    )
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "merged-broadcast-test",
-        transportEnvConfig: testCase.envConfig,
-        encodingConfig: testCase.encoding
-    )
-    await transport.setDelegate(adapter)
-    await keeper.setTransport(adapter)
+    // Through the adapter harness (#1333): its in-turn join, the case's encoding in the adapter
+    // options.
+    let land = try await AdapterTestHarness(
+        makeMergedBroadcastDefinition(), initialState: MergedBroadcastTestState(), transport: transport,
+        landID: "merged-broadcast-test", transportEnvConfig: testCase.envConfig,
+        adapterOptions: AdapterTestOptions(encodingConfig: testCase.encoding))
+    let keeper = land.keeper, adapter = land.adapter
 
     let session = SessionID("s1")
     let client = ClientID("c1")
     let player = PlayerID("p1")
-    await adapter.onConnect(sessionID: session, clientID: client)
-    try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: player)
+    let joined = try #require(try await land.join(player.rawValue, session: session.rawValue, client: client.rawValue))
+    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
     await adapter.syncNow()
     await adapter.waitForOutboundIdleForTesting()
     await transport.clear()
@@ -230,6 +221,7 @@ private func runBroadcastCycle(_ testCase: MergedBroadcastCase) async throws -> 
     await adapter.syncNow()
     await adapter.waitForOutboundIdleForTesting()
     let eventFrameCount = frameCount(await transport.frames(for: session, playerID: player), containing: announcement)
+    try await land.land.finish()
 
     return BroadcastDelivery(
         stateChangeDelivered: stateChangeDelivered,
