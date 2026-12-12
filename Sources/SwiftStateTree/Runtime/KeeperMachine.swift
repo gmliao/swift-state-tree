@@ -1743,8 +1743,11 @@ extension KeeperModel {
         let behavior = turn.behavior
         guard let store = behavior.sideStore else { preconditionFailure("K2-1: a core-driven keeper needs its side store") }
         // A query reads the land too (a live land's admission, its state): a failure already
-        // noted fails the land before the answer is read (#1425).
+        // noted fails the land before the answer is read (#1425). A failure this prologue
+        // applied is the query's own, answered as the query's body would have answered it.
+        let failedBefore = store.withSide { $0.failure != nil }
         stepPrologue(behavior, store, &turn)
+        let appliedHere = failedBefore ? nil : store.withSide { $0.failure }
         let stepBaseline = behavior.reentrySentinel.reentryViolations
         // The facade's in-step debug reads answer from this copy (Review r4 on #1004).
         defer {
@@ -1752,7 +1755,7 @@ extension KeeperModel {
             store.debugMirror.lastCommittedTickId = lastCommittedTickId
             store.debugMirror.syncsInTurn = store.withSide { $0.syncsInTurn(behavior) }
         }
-        let answer = answerQuery(behavior, store, query, &turn)
+        let answer = answerQuery(behavior, store, query, &turn, appliedHere: appliedHere)
         // A query step can fail the land (a refused `callOut` → `failLand`): its teardown, the
         // drop's failed waits and the rest of a step's end run here, as `handle`'s. A tick land's
         // job intake is this query's (`.admitAction`): its start runs here too.
@@ -1760,7 +1763,7 @@ extension KeeperModel {
         return answer
     }
 
-    private mutating func answerQuery(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ query: KeeperQuery, _ turn: inout Turn<KeeperModel>) -> KeeperAnswer {
+    private mutating func answerQuery(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ query: KeeperQuery, _ turn: inout Turn<KeeperModel>, appliedHere: LandFailure?) -> KeeperAnswer {
         switch query {
         case let .admitAction(envelope, caller, enforcingLimits, cancelled):
             // The keeper's `submit` on a tick land: the intake's segment, answered at once (the
@@ -1817,7 +1820,9 @@ extension KeeperModel {
             let stateAccepts = acceptsSyncTurnState(behavior, store)
             return .syncTurn(step(behavior, store, &turn) { m, side, outputs in
                 m.requestedSyncTurnsForTesting[reason, default: 0] += 1
-                guard stateAccepts else { return .skipped }
+                // The failure the entry's prologue applied is this call's: its caller gets it, as
+                // the sync-only turn's own read answered before the prologue (#1425).
+                guard stateAccepts else { return appliedHere.map { .landFailed($0) } ?? .skipped }
                 guard m.syncWitness(behavior, &side, &outputs, port, owner) else {
                     // A re-entry from the witness ended the land in this call (`callOut`): its
                     // caller gets the failure, as a re-entry from the phase answers, not a skip
