@@ -27,6 +27,11 @@
     /// Of those, the ones parked on a test gate.
     package var parkedUntracked: Int { core.parkedUntracked }
     package func isParked(_ key: TurnParkKey) -> Bool { core.parked[key] != nil }
+    /// Whether a released, parked input is left to step: a batch steps at most `maxReleasesPerBatch`
+    /// of them and runs the rest in the next one, an actor job of its own (#1386). A check counts it
+    /// as work: the inputs are due, though nothing is in flight. Read on demand; no step path pays
+    /// for it (the read only drops a released key with nothing left, as the driver does).
+    package var releasableInputsLeft: Bool { core.rt.nextReleasable() != nil }
 }
 
 /// A settle caller. `tryAnswer` runs the caller's check and, when it has an answer, resumes the

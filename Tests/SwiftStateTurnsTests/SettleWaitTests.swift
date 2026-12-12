@@ -240,6 +240,32 @@ struct SettleWaitTests {
         f.open("finish p1")
         #expect(await answer(of: quiet) == .some(true))
     }
+
+    @Test("#1386: a settle wait isn't answered while releasable inputs wait for the next batch (more than maxReleasesPerBatch)")
+    func remainderPastTheBatchCapIsWork() async {
+        let f = Fixture()
+        let a = SettleActor(fixture: f)
+        defer { f.open("release hold") }
+        // A hold on "h" with 20 inputs queued behind it: when it closes, the first batch steps
+        // 16 (the actor's cap) and 4 are left for the next one.
+        await a.go(.start("k"))
+        await a.go(.start("h"))
+        await a.go(.hold("hold"))
+        for n in 0 ..< 20 { await a.go(.parked("q\(n)", runs: false)) }
+        let settled = Task {
+            await a.settle { view in
+                let stepped = view.machine.log.filter { $0.hasPrefix("parked") }.count
+                // Nothing before the hold closes; then the check a harness makes.
+                guard stepped > 0 else { return nil }
+                if view.releasableInputsLeft { return nil }
+                return settledWhenUnparkedRunsAreDone(view) == nil ? nil : "settled after \(stepped)"
+            }
+        }
+        defer { settled.cancel() }
+        guard await f.reach("registered #1") else { return }
+        f.open("release hold")
+        #expect(await answer(of: settled) == .some("settled after 20"), "the wait answered with inputs still due")
+    }
 }
 
 /// A settle task's answer, or nil (an issue recorded) when it never ended within the hang bound.
