@@ -903,6 +903,50 @@ extension InitAndDrainSegmentTests {
         #expect(await keeper.lifecycleFlagsForTesting().destructionFinished)
     }
 
+    /// A real failure during an ordinary drain (Codex on #1362): the transport posts one (the
+    /// adapter closing its gate) while OnFinalize's resolvers are held. The post goes the way
+    /// `failLandForTesting` goes: the step that takes it reaches `failLand`, whose `setFailed`
+    /// keeps the stop as the first cause, so the land records no failure and the engine never
+    /// enters fail-stop mid-drain. The teardown's results still commit with the box set:
+    /// OnFinalize, then AfterFinalize, one transport notice and one end, and no `landDidFail`.
+    @Test("F5a: a failure posted during an ordinary drain's OnFinalize resolvers keeps the stop as the cause, and the teardown still runs OnFinalize, AfterFinalize and one end")
+    func failurePostedDuringAnOrdinaryDrainCommitsTheTeardown() async throws {
+        let (landID, gate) = segmentLandID("fin")
+        defer { gate.release() }
+        let transport = DrainFlowTransport()
+        let keeper = makeFlowSegmentKeeper(tick: true, landID: landID, transport: transport)
+        await keeper.awaitInitialization()
+        let stop = Task { await keeper.forceShutdown() }
+        guard await gate.waitUntilEntered("OnFinalize's resolver") else { return }
+        keeper.notePendingFailure(drainFlowFailure)
+        gate.release()
+        guard await valueWithinHangBound(stop) != nil else { Issue.record("the stop never returned"); return }
+        #expect(keeper.failure == nil, "a failure posted after the stop replaced its cause: \(String(describing: keeper.failure))")
+        #expect(await keeper.currentState().log.last == "finalize:7", "OnFinalize's result didn't commit on the failed land")
+        #expect(keeper.destroyHandlerOutputsDropped.count == 1, "AfterFinalize didn't run")
+        #expect(transport.failedCount == 0, "the stop is the first cause, so the port hears no landDidFail")
+        #expect(transport.destroyedCount == 1)
+        #expect(await keeper.lifecycleFlagsForTesting().destructionFinished)
+    }
+
+    /// #698 with no port at the drain's start (Codex nit on #1362): the begin captures none, and
+    /// a transport attached while OnFinalize's resolver is held is the later port, told once.
+    @Test("F5a (#698): a transport attached during a drain that began with none hears onLandDestroyed once")
+    func transportAttachedDuringAPortlessDrainHears() async throws {
+        let (landID, gate) = segmentLandID("fin")
+        defer { gate.release() }
+        let late = DrainFlowTransport()
+        let keeper = makeFlowSegmentKeeper(tick: true, landID: landID)
+        await keeper.awaitInitialization()
+        let stop = Task { await keeper.forceShutdown() }
+        guard await gate.waitUntilEntered("OnFinalize's resolver") else { return }
+        await keeper.setTransport(late)
+        gate.release()
+        guard await valueWithinHangBound(stop) != nil else { Issue.record("the stop never returned"); return }
+        #expect(late.destroyedCount == 1, "the transport attached during the drain never heard of the end")
+        #expect(late.failedCount == 0)
+    }
+
     /// #698: a `setTransport` while the failed land's teardown runs binds another transport.
     /// The drive tells only the one bound at its notice, so the closed one never runs its
     /// destroy cleanup; the flow tells the port its begin captured and the later one, once each.

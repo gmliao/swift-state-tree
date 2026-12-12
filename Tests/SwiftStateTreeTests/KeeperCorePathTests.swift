@@ -280,8 +280,14 @@ extension LiveLandTurns {
         store.testHooks.awaitDrainedParked = hook
     }
     /// Ends the core (`.endCoreForTesting`), as the differential's harness does.
+    /// A refusal (the drain flow's live teardown, `KeeperEndDuringTeardownRefusal`) is recorded
+    /// as an issue, so a row that ends the core mid-teardown fails loudly (Review on #1362).
     func endCoreForTesting() async {
-        _ = try? await callNoted(.endCoreForTesting, cancellation: .ignoresCancel)
+        do {
+            _ = try await callNoted(.endCoreForTesting, cancellation: .ignoresCancel)
+        } catch {
+            Issue.record("endCoreForTesting was refused: \(error)")
+        }
     }
     /// Closes the core's intake at the end of an `.awaitInitialized` step (the test-only close).
     func closeIntakeForTesting() async {
