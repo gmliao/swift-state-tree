@@ -888,11 +888,14 @@ extension KeeperModel {
                 }
                 return entry
             }
+            // Read before any later entry clears it.
+            let settled = flows.stepSettled
             // A `leave` flow's append hands its caller to the host (F4a): parked or answered
             // here, after the frame's step, in the same core turn.
             leaveFlowAnswers(behavior, store, &turn, handoffs)
             flowKickInputTurns(behavior, &turn)
             drainFlowEndIfDone(behavior, store, &turn)
+            initializationFlowAfterEntry(behavior, store, &turn, settled: settled)
         case let .leave(who):
             let caller = turn.input
             let request = step(behavior, store) { m, side, outputs in
@@ -967,6 +970,14 @@ extension KeeperModel {
             // The keeper's `performInitialization`, its first segment.
             switch initializationPhase {
             case .notStarted:
+                guard initializationInstance == nil else {
+                    preconditionFailure("the initialization runs once: .initialize while its flow instance is live")
+                }
+                // The initialization flow (F6a-1), on a keeper that declared it.
+                if let index = behavior.initializationFlowIndex {
+                    initializationFlowStart(behavior, store, &turn, index)
+                    break
+                }
                 let request = step(behavior, store) { m, side, outputs in m.initializeBegin(behavior, &side, &outputs) }
                 initializeDrive(behavior, store, &turn, request)
             case .replaying, .resolving, .recording, .finishing, .startingLoops, .done, .failed, .abandonedByDrain:
@@ -1962,6 +1973,51 @@ extension KeeperModel {
             m.flowBeginTeardown(index, value: KeeperDrainFlowStart(failure: failure), &frame, &turn)
         }
         drainFlowEndIfDone(behavior, store, &turn)
+    }
+
+    /// `.initialize`'s step on the flow path: the instance begins, and the host keeps its ticket
+    /// (§3.2 (c)): no producer sends a second `.initialize`, which traps.
+    mutating func initializationFlowStart(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, _ index: Int) {
+        withFlowFrame(behavior, store) { m, frame in
+            let result = m.flowBegin(index, caller: nil, value: KeeperInitializationStart(live: true), &frame, &turn)
+            m.initializationInstance = result.begun
+            return result
+        }
+        initializationFlowAfterEntry(behavior, store, &turn, settled: flows.stepSettled)
+    }
+
+    /// After an entry that may have stepped the initialization: OnInitialize's port calls and
+    /// record, owed by the link that applied it (rule 6), in a step of the host's right after the
+    /// entry, whose submission goes to the record link's worker; then the acts owed to the end,
+    /// if due. The owed outputs are always taken, so the box never keeps them. A `settled`
+    /// entry (its final check took a failure and refused the commit) keeps its links' writes, so
+    /// OnInitialize's state stays: like a committed step on a land that failed after it (T11),
+    /// it makes no port call and still stages its record (Review on #1413), as the drive, which
+    /// applied OnInitialize and recorded it before the failure applied.
+    mutating func initializationFlowAfterEntry(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, settled: Bool) {
+        guard initializationInstance != nil else { return }
+        if let box = behavior.flowReads?.initialization, let owed = box.takeOwedOutputs() {
+            let submission = stepSubmitting(behavior, store) { m, side, outputs in
+                m.initializeOwedOutputs(behavior, &side, &outputs, owed, settled: settled)
+            }.submission
+            box.fillSubmission(submission)
+        }
+        initializationFlowEndIfDue(behavior, store, &turn)
+    }
+
+    /// The acts owed to the initialization's end (§3.2 (b)), once its instance has no request in
+    /// flight left: it is gone (by its end link or an exit), or a failed land settled it at a
+    /// result and it waits for the land's end. In the drive's order: the waiters, a failed
+    /// initialization's teardown, the stop that waited, then the core's end a drain left for it.
+    mutating func initializationFlowEndIfDue(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
+        guard let instance = initializationInstance else { return }
+        if let record = flows.records[instance], !(record.awaitingEnd && record.inFlight == nil) { return }
+        initializationInstance = nil
+        step(behavior, store) { m, side, outputs in m.initializationFlowEnded(behavior, &side, &outputs) }
+        answerInitializationWaits(behavior, store, &turn)
+        if initializationPhase == .failed { tearDownAfterFailedInitialization(behavior, store, &turn) }
+        beginStopAfterInitialization(behavior, store, &turn)
+        endCoreAfterInitializationIfDue(behavior, store, &turn)
     }
 
     /// The drain flow's end on the host: once its instance is gone, the host's half of the end

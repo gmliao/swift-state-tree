@@ -146,6 +146,9 @@ enum ModelHoldsLint {
         "drainFlowStart": "the drain flow's start in .drainStart's step (F5a): the timer's cancel as a step, then the begin now or owed to the tick in flight",
         "drainFlowBeginTeardown": "the drain flow's begin (F5a): the side's failure read for its start, the flow items dropped as a step, the engine's begin in the flow frame",
         "drainFlowEndIfDone": "the drain flow's end on the host (F5a): drainFinished as a step if the teardown ended before its end link, then drainEnded",
+        "initializationFlowStart": "the initialization flow's begin in .initialize's step (F6a-1): the engine's begin in the flow frame, then the entry's follow-up",
+        "initializationFlowAfterEntry": "after an entry that may have stepped the initialization flow (F6a-1): OnInitialize's owed port calls and record as a step, its submission handed to the flow's box, then the owed acts",
+        "initializationFlowEndIfDue": "the acts owed to the initialization's end (F6a-1, plan §3.2 (b)): its end as a step, then the waiters, the teardown, the stop and the core's end, each outside any body",
         "beginStopAfterInitialization": "a stop that waited for the initialization: begins after its end, as a step, outside any body",
         "endCore": "the core's end (4d-4): the barrier waits answered from the side's land end and failure, outside any body, then endAll",
         "endCoreAfterInitializationIfDue": "a drain that finished during the initialization: the core's end at the initialization's end, outside any body",
@@ -1776,7 +1779,7 @@ struct ModelHoldsLintTests {
         // renamed one can't leave a stale exception.
         let frame = Set(report.holders.filter { $0.path == ModelHoldsLint.sideStoreFramePath && !$0.name.contains(" body in ") }.map(\.name))
         #expect(Set(ModelHoldsLint.sideStoreFrame.keys).isSubset(of: frame), "frame members missing: \(Set(ModelHoldsLint.sideStoreFrame.keys).subtracting(frame).sorted())")
-        #expect(ModelHoldsLint.sideStoreFrame.count == 57, "the side-store frame: \(ModelHoldsLint.sideStoreFrame.keys.sorted())")
+        #expect(ModelHoldsLint.sideStoreFrame.count == 60, "the side-store frame: \(ModelHoldsLint.sideStoreFrame.keys.sorted())")
         #expect(report.holders.contains { $0.path == drivers && $0.name == "tickStart" },
                 "holders in \(drivers): \(report.holders.filter { $0.path == drivers }.map(\.name))")
         // Each family of closure holders is found: every member that gives a closure the model
