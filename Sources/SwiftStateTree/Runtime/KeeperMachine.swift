@@ -94,13 +94,6 @@ enum KeeperTestWait: Hashable, Sendable {
     /// Once `KeeperWaitCount`'s count is at least `atLeast`; `.initialization` also when the
     /// initialization has ended (Review r1 on #1074).
     case waitCount(KeeperWaitCount, atLeast: Int)
-    /// A test harness's settle (#1136): once the joins it began have arrived, no input drain is
-    /// scheduled, no sync work is requested, and every untracked effect in flight is a resolver
-    /// run parked on a harness hold. Answered `.settle`: settled, or ended when the core ended.
-    case settled(joinsBegun: Int)
-    /// A test harness's note (#1136), which never waits: it changes a count the settle reads, in
-    /// a step, so the settle is re-checked at that step's end.
-    case harnessNote(KeeperHarnessNote)
 
     var kind: KeeperTestWaitKind {
         switch self {
@@ -108,21 +101,11 @@ enum KeeperTestWait: Hashable, Sendable {
         case .inputDrainIdle: .inputDrainIdle
         case .requestedSyncWork: .requestedSyncWork
         case .waitCount: .waitCount
-        case .settled, .harnessNote: .settled
         }
     }
 }
 
-/// What a test harness tells the keeper in a step of its own (`KeeperTestWait.harnessNote`).
-@TurnKey
-enum KeeperHarnessNote: Hashable, Sendable {
-    /// Resolver runs that parked on a harness hold (positive) or were released from one.
-    case heldRuns(Int)
-    /// A join that returned without its input being taken: it arrived and ended.
-    case joinNotTaken
-}
-
-/// How a test harness's settle wait ended (`KeeperTestWait.settled`).
+/// How a test harness's settle wait ended (`KeeperTestPort.settle`, #1154 D1).
 package enum KeeperSettleOutcome: Sendable, Equatable {
     /// Nothing can run without the test.
     case settled
@@ -139,7 +122,7 @@ package enum KeeperSettleOutcome: Sendable, Equatable {
 /// A `KeeperTestWait`'s case, without its bound: what `answerTestWaits` releases at each of its
 /// call sites, and the per-kind witness's key.
 enum KeeperTestWaitKind: Hashable, Sendable {
-    case inFlightWorkIdle, inputDrainIdle, requestedSyncWork, waitCount, settled
+    case inFlightWorkIdle, inputDrainIdle, requestedSyncWork, waitCount
 }
 
 /// The waiter counts a test can wait for (`.awaitWaitCount`), each the core's twin of a keeper
@@ -734,8 +717,6 @@ enum KeeperReply: Sendable {
     case done
     /// A test count (`.countLeaveEndWaiters`).
     case count(Int)
-    /// A test harness's settle (`.awaitTest(.settled)`).
-    case settle(KeeperSettleOutcome)
     /// A tickless server input's outcome (`.serverInput`).
     case serverInput(ServerInputOutcome)
 }
@@ -883,7 +864,6 @@ extension KeeperModel {
             clientEventStep(behavior, store, &turn, event, who, caller: caller)
         case let .join(call):
             let caller = turn.input
-            withTestHooks(behavior) { $0.harnessJoinsArrived += 1 }
             // Every join is a call (Review's c2 on 5b-2b-1): its caller keys the flow's row.
             // No early return: the step ends in `stepEpilogue` as every input's does, so its
             // `endOfStep` (the failure's teardown, the row prune) runs after the begin.
@@ -1268,9 +1248,8 @@ extension KeeperModel {
             m.endSyncFollowUp(&side, id: id)
         }
         // Not a step through `handle`, so no `endOfStep`: the work it ended answers its waiters
-        // here (Review r2 on #1063, MF2). Only those: no later input may come to wake them. A
-        // harness's settle reads the requested sync work too (#1136).
-        answerTestWaits(behavior, &turn, kinds: [.requestedSyncWork, .settled])
+        // here (Review r2 on #1063, MF2). Only those: no later input may come to wake them.
+        answerTestWaits(behavior, &turn, kinds: [.requestedSyncWork])
     }
 
     /// `.awaitTest`'s step (#953 W4): the caller is answered at once when its condition already
@@ -1279,30 +1258,7 @@ extension KeeperModel {
     /// (`answerTestWaits`), or withdrawn when cancelled.
     mutating func awaitTest(_ wait: KeeperTestWait, _ behavior: KeeperBehavior, _ turn: inout Turn<KeeperModel>) {
         guard let caller = turn.input else { return }
-        if case let .harnessNote(note) = wait {
-            withTestHooks(behavior) { hooks in
-                switch note {
-                case let .heldRuns(delta): hooks.harnessHeldRuns += delta
-                case .joinNotTaken:
-                    hooks.harnessJoinsArrived += 1
-                    hooks.harnessJoinsFinished += 1
-                }
-            }
-            turn.reply(to: caller, .success(.done))
-            return
-        }
-        if case .settled = wait {
-            // The end first: an ended land has nothing in flight either, and a harness that read
-            // it as settled would step a land that is gone.
-            if !turn.isLive(.land) {
-                turn.reply(to: caller, .success(.settle(.ended)))
-                return
-            }
-            if testWaitHolds(wait, behavior, &turn) {
-                turn.reply(to: caller, .success(.settle(debugFrozen ? .frozen : .settled)))
-                return
-            }
-        } else if testWaitHolds(wait, behavior, &turn) || !turn.isLive(.land) {
+        if testWaitHolds(wait, behavior, &turn) || !turn.isLive(.land) {
             turn.reply(to: caller, .success(.done))
             return
         }
@@ -1316,13 +1272,12 @@ extension KeeperModel {
                 case .waitCount: hooks.waitCountWaitParked?()
                 case .inFlightWorkIdle: hooks.inFlightWorkWaitParked?()
                 case .inputDrainIdle: hooks.inputDrainIdleWaitParked?()
-                case .settled: hooks.settleWaitParked?()
                 }
             }
         case .refused(_, .cancelled):
             turn.reply(to: caller, .failure(CancellationError()))
         case .refused(_, .ended):
-            if case .settled = wait { turn.reply(to: caller, .success(.settle(.ended))) } else { turn.reply(to: caller, .success(.done)) }
+            turn.reply(to: caller, .success(.done))
         case .refused(_, .noWaiter):
             break
         case .expired:
@@ -1336,27 +1291,9 @@ extension KeeperModel {
         case .inFlightWorkIdle: debugInFlightWork == 0
         case .inputDrainIdle: !inputDrainScheduled
         case let .requestedSyncWork(atMost): requestedSyncWork <= atMost
-        case let .settled(joinsBegun):
-            // A frozen land answers at once, as frozen: it holds its intakes until a resume.
-            debugFrozen || Self.isSettled(joinsBegun: joinsBegun, arrived: withTestHooks(behavior) { $0.harnessJoinsArrived }, drainScheduled: inputDrainScheduled,
-                           syncWork: requestedSyncWork, effects: turn.untrackedEffectsInFlight + flows.inFlight.count, held: withTestHooks(behavior) { $0.harnessHeldRuns },
-                           teardownPending: drainRequested && drainPhase == .notStarted)
-        case .harnessNote: true
         case let .waitCount(kind, atLeast):
             waitCountReached(kind, atLeast: atLeast, arrivals: withTestHooks(behavior) { ($0.initializationArrivals, $0.freezeArrivals) }, &turn)
         }
-    }
-
-    /// A test harness's settle condition (#1136): the joins it began arrived, no input drain is
-    /// scheduled, no sync work is requested, every untracked effect in flight is a resolver run
-    /// parked on a harness hold, and no teardown is pending.
-    ///
-    /// `teardownPending`: a drain was requested and hasn't started. The step that fails the land
-    /// hands the teardown to an owner task, which sends `.drainStart` later; nothing else is
-    /// non-zero in between, so the hand-off itself is counted, in the step that makes it
-    /// (Notes/solutions/2026-12-08-a-settle-predicate-counts-a-hand-off-in-the-step-that-makes-it.md).
-    static func isSettled(joinsBegun: Int, arrived: Int, drainScheduled: Bool, syncWork: Int, effects: Int, held: Int, teardownPending: Bool) -> Bool {
-        arrived >= joinsBegun && !drainScheduled && syncWork == 0 && effects - held == 0 && !teardownPending
     }
 
     /// Answers the parked test waits of `kinds` whose condition now holds, kind by kind in the
@@ -1376,27 +1313,18 @@ extension KeeperModel {
             if kind == .waitCount, leaveEndWaiters == nil { leaveEndWaiters = leaveEndWaiterCounts(&turn) }
             let counts = leaveEndWaiters ?? [:]
             let joinsAwaitingTick = joinsAwaitingTick(leaveEndWaiters: counts)
-            // A flow's requests are tracked (the engine owns them), so the core's untracked count
-            // misses them; a join flow's resolvers are such a request (#954 5b-2b).
-            let effects = turn.untrackedEffectsInFlight + flows.inFlight.count
-            let harness = withTestHooks(behavior) { (arrived: $0.harnessJoinsArrived, held: $0.harnessHeldRuns) }
-            let teardownPending = drainRequested && drainPhase == .notStarted
-            let frozen = debugFrozen
             let released = flowHostRelease(where: { key in
                 guard case let .test(wait) = key, wait.kind == kind else { return false }
                 switch wait {
                 case .inFlightWorkIdle: return inFlight == 0
                 case .inputDrainIdle: return !drainScheduled
                 case let .requestedSyncWork(atMost): return work <= atMost
-                case let .settled(joinsBegun):
-                    return frozen || Self.isSettled(joinsBegun: joinsBegun, arrived: harness.arrived, drainScheduled: drainScheduled, syncWork: work, effects: effects, held: harness.held, teardownPending: teardownPending)
-                case .harnessNote: return true
                 case let .waitCount(count, atLeast):
                     return Self.waitCountReached(count, atLeast: atLeast, initialization: initialization, freezes: freezes, joinsAwaitingTick: joinsAwaitingTick, leaveEndWaiters: counts)
                 }
             }, &turn)
             endTestWaits(released, behavior)
-            for wait in released { turn.reply(to: wait.caller, .success(kind == .settled ? .settle(debugFrozen ? .frozen : .settled) : .done)) }
+            for wait in released { turn.reply(to: wait.caller, .success(.done)) }
         }
     }
 
@@ -1438,8 +1366,6 @@ extension KeeperModel {
         // The one end hook of the join rows (c1): an attempt with no record left.
         let attempts = membership.joinAttempts
         let ended = behavior.flowReads?.pruneJoinRows(live: { attempts[$0] != nil }) ?? 0
-        // A harness counts finished joins, one per pruned row.
-        if ended > 0 { withTestHooks(behavior) { $0.harnessJoinsFinished += ended } }
         // A firing ignored for a join in flight starts over, with the full delay, once the
         // last attempt has ended without a player (#954 5c). A committed join inserted its player: nothing is armed.
         if ended > 0, store.withSide({ $0.destroyFiringIgnored }) {
@@ -1456,7 +1382,7 @@ extension KeeperModel {
         if turn.waiterCount(on: .freeze) > 0 { answerCoreFreezeWaits(&turn, landEnd: store.debugDrainLandEnd) }
         if actionJobWaitsParked > 0 { answerActionJobWaits(&turn) }
         // Test-only, in the order they were answered before (#953 S-e).
-        answerTestWaits(behavior, &turn, kinds: [.waitCount, .inFlightWorkIdle, .inputDrainIdle, .settled])
+        answerTestWaits(behavior, &turn, kinds: [.waitCount, .inFlightWorkIdle, .inputDrainIdle])
         // The attached gate's copy agrees with the port (plan §14.2): a writer that bypassed
         // `attachedTransport` would leave a refusal during a step closing the wrong gate.
         assert(store.withSide { $0.attachedGateMatches }, "KeeperModel: the attached gate's copy differs from the attached transport")
@@ -1643,8 +1569,6 @@ extension KeeperModel {
         done += jobWaiters
         done += endedTestWaits(.inFlightWorkIdle, behavior, &turn)
         done += endedTestWaits(.inputDrainIdle, behavior, &turn)
-        // A harness's settle is told the land ended, not that it settled (#1136).
-        for caller in endedTestWaits(.settled, behavior, &turn) { turn.reply(to: caller, .success(.settle(.ended))) }
         // An ended core takes no record and ends no drain: its ticks' callers return.
         done += releasePlainWaits(&turn, where: { if case .tick = $0 { true } else { false } })
         // `endAll` closes every follow-up: no requested sync work is left to wait for. Its
@@ -3024,8 +2948,7 @@ extension KeeperModel {
             endTestWaits([ended], behavior)
             switch why {
             case .ended:
-                // A harness's settle is told the land ended, in its own reply's type (#1136).
-                if case .test(.settled) = ended.key { turn.reply(to: ended.caller, .success(.settle(.ended))) } else { turn.reply(to: ended.caller, .success(.done)) }
+                turn.reply(to: ended.caller, .success(.done))
             case .withdrawn, .answered: break
             case .timedOut: preconditionFailure("#953: a test wait has no timeout")
             }
@@ -3165,12 +3088,13 @@ extension KeeperModel {
         }
         membership.joinAttemptNumbers += 1
         let flowCall = KeeperJoinFlowCall(attempt: membership.joinAttemptNumbers, caller: caller, call)
-        reads.registerJoin(caller, KeeperJoinCallRow(attempt: flowCall.attempt, services: call.services, inserted: call.inserted, resolverInputs: nil),
+        reads.registerJoin(caller, KeeperJoinCallRow(attempt: flowCall.attempt, services: call.services, inserted: call.inserted, replied: call.harnessMarks?.replied, resolverInputs: nil),
                            cancelled: { call.callerCancelled })
         withFlowFrame(behavior, store) { m, frame in m.flowBegin(index, caller: caller, value: flowCall, &frame, &turn) }
         // The join has its place in the keeper's order (#1097, I1; D51): intake ran or the begin
         // ended it, in this step.
         call.intake?.fire()
+        call.harnessMarks?.taken()
         joinFlowDriveTakeovers(behavior, store, &turn)
         flowKickInputTurns(behavior, &turn)
     }

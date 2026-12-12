@@ -431,17 +431,9 @@ struct ActionJobTests {
 
         // Same player, client and session again: only the entry's generation tells them apart.
         try await keeper.leave(playerID: p1, clientID: c1, sessionID: s1)
-        // The rejoin completes at a tick (#954 5c). The old and other resolvers are parked on
-        // this test's gates: noted as held so the rejoin's tick can settle. The note is undone
-        // before any gate opens, on the failure path too.
-        #expect(await keeper.testPort.noteHeldRuns(2))
-        do {
-            try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
-        } catch {
-            await keeper.testPort.noteHeldRuns(-2)
-            throw error
-        }
-        #expect(await keeper.testPort.noteHeldRuns(-2))
+        // The rejoin completes at a tick (#954 5c), which the keeper's stepper steps when the
+        // join waits for it; the old and other resolvers parked on this test's gates don't stop it.
+        try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) }
         let newerSequence = try await submitPending(keeper, newer)
 
         // Rejected while its resolver still holds (its gate is released only at the end).

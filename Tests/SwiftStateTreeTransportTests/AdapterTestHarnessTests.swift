@@ -82,10 +82,10 @@ struct AdapterTestHarnessTests {
         try await harness.land.finish()
     }
 
-    /// The control: a join made on the adapter outside the harness reaches the keeper without
-    /// being begun, and the next settle refuses it by name. Through the harness the same join
-    /// settles (the rows above), so the count of begun joins is what the form adds.
-    @Test("a join made on the adapter directly is refused by name at the next settle")
+    /// A join made on the adapter outside the harness reaches the keeper without being begun.
+    /// With no count of joins (#1154 D3) it isn't the harness's to name: it is work in flight
+    /// like any other, and the settle waits for it. Before #1154 the settle refused it by name.
+    @Test("a join made on the adapter directly is waited for as work in flight, not refused")
     func aDirectAdapterJoinIsRefusedByName() async throws {
         let harness = try await AdapterTestHarness(adapterHarnessLand(tick: false), initialState: AdapterHarnessState(), hangBound: testHangBound)
         let adapter = harness.adapter
@@ -94,13 +94,44 @@ struct AdapterTestHarnessTests {
             try await adapter.performJoin( // keeper-entry: allow the control: a join the harness didn't begin
                 playerSession: PlayerSession(playerID: "p9"), clientID: ClientID("s9"), sessionID: SessionID("s9"), authInfo: nil)
         }
-        defer { direct.cancel() }
-        _ = await raceDeadline(testHangBound) { try await direct.value }
-        switch await harness.land.settle() {
-        case let .unsupported(why):
-            #expect(why.contains("didn't begin"), "\(why)")
-        case let other:
-            Issue.record("a join the harness didn't begin was settled: \(other)")
+        guard case .finished(.success(let result?)) = await raceDeadline(testHangBound, { try await direct.value }) else {
+            Issue.record("the direct join wasn't answered")
+            return
         }
+        #expect(result.playerID == PlayerID("p9"))
+        #expect(await harness.land.settle() == .settled)
+        #expect(try await harness.land.state.joins == 1)
+        try await harness.land.finish()
+    }
+
+    /// The adapter form's join is marked by its session when the keeper takes it (#1154 D3): on
+    /// a tick land the join's task waits for its tick, so its end can't stand in for the
+    /// arrival, and a settle that didn't wait for the mark would answer before the join reached
+    /// the keeper, or (with no mark at all) never.
+    @Test("an adapter-form join's settle waits for its intake at the keeper")
+    func adapterJoinSettleWaitsForItsIntake() async throws {
+        let harness = try await AdapterTestHarness(adapterHarnessLand(tick: true), initialState: AdapterHarnessState(), hangBound: testHangBound)
+        let call = harness.begin(join: "p1", session: "s1")
+        #expect(await harness.land.settle() == .settled)
+        // Settled with the join at the keeper, waiting for its tick, and no tick stepped.
+        #expect(await harness.keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: testHangBound), "the settle answered before the join reached the keeper")
+        #expect(harness.land.ticksStepped == 0)
+        #expect(!call.isEnded)
+        #expect(try await harness.reply(of: call, within: .ticks(1))?.playerID == PlayerID("p1"))
+        try await harness.land.finish()
+    }
+
+    /// A join the adapter refuses before the keeper sees it sets no mark: its task's end is its
+    /// arrival (#1154 D3), so the settle doesn't wait for a mark that never comes.
+    @Test("an adapter-level refusal before the keeper ends the settle's wait for that join")
+    func adapterRefusalBeforeTheKeeperEndsTheWait() async throws {
+        let harness = try await AdapterTestHarness(adapterHarnessLand(tick: true), initialState: AdapterHarnessState(), hangBound: testHangBound)
+        // The server's own player ID: the adapter refuses it before the keeper's join (#1062).
+        let call = harness.begin(join: LandContext.systemPlayerID.rawValue, session: "s-system")
+        #expect(await harness.land.settle() == .settled)
+        #expect(harness.land.ticksStepped == 0)
+        await #expect(throws: JoinError.self) { _ = try await harness.reply(of: call, within: .ticks(0)) }
+        #expect(try await harness.land.state.joins == 0)
+        try await harness.land.finish()
     }
 }
