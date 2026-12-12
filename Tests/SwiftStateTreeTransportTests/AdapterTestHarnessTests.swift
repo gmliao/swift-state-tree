@@ -5,6 +5,7 @@
 // as the keeper harness steps its own.
 
 import Foundation
+import Synchronization
 import Testing
 @testable import SwiftStateTree
 import SwiftStateTreeTestSupport
@@ -51,6 +52,34 @@ struct AdapterTestHarnessTests {
         let harness = try await AdapterTestHarness(adapterHarnessLand(tick: tick), initialState: AdapterHarnessState(), hangBound: testHangBound)
         let result = try #require(try await harness.join("p1", session: "s1"), "the adapter's join returned no result")
         #expect(result.completedInTurn, "the harness's join took the not-in-turn path (#1333)")
+        try await harness.land.finish()
+    }
+
+    /// The adapter factory (#1333 batch B): the harness attaches the adapter the factory built,
+    /// and hands it the harness's transport config, so a test's own adapter settings (here a
+    /// MessagePack encoding) reach the join while the environment flags stay pinned.
+    @Test("a factory's adapter is the one the harness attaches, built with the harness's transport config")
+    func factoryBuildsTheAdapter() async throws {
+        let built = Mutex<TransportAdapter?>(nil)
+        let seenConfig = Mutex<TransportEnvConfig?>(nil)
+        let harness = try await AdapterTestHarness(
+            adapterHarnessLand(tick: false), initialState: AdapterHarnessState(), hangBound: testHangBound,
+            makeAdapter: { keeper, transport, landID, config in
+                let adapter = TransportAdapter(
+                    keeper: keeper, transport: transport, landID: landID, transportEnvConfig: config, encodingConfig: .messagepack)
+                built.withLock { $0 = adapter }
+                seenConfig.withLock { $0 = config }
+                return adapter
+            })
+        #expect(harness.adapter === built.withLock { $0 }, "the harness attached an adapter of its own")
+        let pinned = AdapterTestHarness<AdapterHarnessState>.pinnedEnvConfig()
+        let seen = try #require(seenConfig.withLock { $0 }, "the factory got no config")
+        #expect(seen.useSnapshotForSync == pinned.useSnapshotForSync && seen.syncStrategy == pinned.syncStrategy)
+        #expect(seen.useSyncTables == pinned.useSyncTables && seen.typedLeafValues == pinned.typedLeafValues)
+        #expect(await harness.adapter.getMessageEncoding() == TransportEncodingConfig.messagepack.message.rawValue)
+        let joined = try #require(try await harness.join("p1", session: "s1"))
+        #expect(joined.completedInTurn)
+        try await harness.land.advance(until: "p1's OnJoin", within: .ticks(2)) { $0.joins == 1 }
         try await harness.land.finish()
     }
 

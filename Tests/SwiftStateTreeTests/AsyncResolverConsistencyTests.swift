@@ -8,6 +8,7 @@ import Foundation
 import Testing
 @testable import SwiftStateTree
 import Logging
+import SwiftStateTreeTestSupport
 
 // MARK: - Test State
 
@@ -40,10 +41,22 @@ struct IncrementCounterConsistencyResponse: ResponsePayload {
 
 // MARK: - Async Resolver
 
+/// Resolver holds by player ID. Only a row that holds a join registers one, under a player name
+/// no other row uses, so the randomized row runs unheld.
+private enum ConsistencyResolverHolds {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var gates: [String: TestGate] = [:]
+    static func gate(for player: String) -> TestGate? { lock.withLock { gates[player] } }
+    static func set(_ gate: TestGate?, for player: String) { lock.withLock { gates[player] = gate } }
+}
+
+
 struct SlowDeterministicConsistencyResolver: ContextResolver {
     typealias Output = SlowDeterministicConsistencyOutput
 
     static func resolve(ctx: ResolverContext) async throws -> SlowDeterministicConsistencyOutput {
+        // A row that holds this player's resolver past the live loop's ticks.
+        if let hold = ConsistencyResolverHolds.gate(for: ctx.playerID.rawValue) { await hold.arrive() }
         // Simulate async latency; important: actor yields while sleeping.
         try await Task.sleep(for: .milliseconds(25))
 
@@ -279,6 +292,40 @@ func testAsyncResolverConsistency() async throws {
     #expect(mismatches.isEmpty, "All ticks should match between live and replay modes")
 }
 
+@Test("A join whose OnJoin resolver outlasts the live loop's ticks is still answered: the wait for the scheduled ops steps the tick its join commits at (#954 5c), instead of parking forever", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
+func heldJoinOutlastsTheTickLoop() async throws {
+    let player = "held-\(UUID().uuidString)"
+    let hold = TestGate()
+    ConsistencyResolverHolds.set(hold, for: player)
+    defer {
+        hold.open()
+        ConsistencyResolverHolds.set(nil, for: player)
+    }
+    let recordingFile = FileManager.default.temporaryDirectory.appendingPathComponent("async-resolver-held-\(UUID().uuidString).json")
+    defer { try? FileManager.default.removeItem(at: recordingFile) }
+    let rejections = RejectionLog()
+    let logger = createColoredLogger(loggerIdentifier: "com.swiftstatetree.async-test", scope: "AsyncResolverConsistencyTest")
+    // The join's resolver is held until every scheduled tick has run, then released.
+    let returned = await withinHangBound {
+        do {
+            _ = try await runLive(
+            totalTicks: 2, seed: 1, players: [player], schedule: [0: [.join(player: player)]],
+            recordingFile: recordingFile.path, rejections: rejections, logger: logger,
+            afterTickLoop: {
+                guard await hold.waitForArrivals(1, within: testHangBound) else {
+                    Issue.record("the held join's resolver never ran"); return
+                }
+                hold.open()
+            }
+        )
+        } catch {
+            Issue.record("the live run threw: \(error)")
+        }
+    }
+    #expect(returned, "the live run parked on its op tasks: the held join's commit tick never came")
+    #expect(await rejections.finalPlayers.contains(player), "the held join isn't in the final state")
+}
+
 // MARK: - Helper Functions
 
 /// The actions rejected at delivery in the live run.
@@ -321,6 +368,11 @@ private actor RejectionLog {
     }
 }
 
+/// The live run's wait for its ops gave up: thrown, so the test fails where it waited.
+private struct LiveRunStalled: Error, CustomStringConvertible {
+    let description: String
+}
+
 private func runLive(
     totalTicks: Int,
     seed: UInt64,
@@ -328,7 +380,8 @@ private func runLive(
     schedule: [Int: [ScheduledOp]],
     recordingFile: String,
     rejections: RejectionLog,
-    logger: Logger
+    logger: Logger,
+    afterTickLoop: @Sendable () async -> Void = {}
 ) async throws -> [Int64: String] {
     let definition = createConsistencyTestLandDefinition()
     let keeper = LandKeeper<AsyncResolverConsistencyTestState>(
@@ -420,14 +473,44 @@ private func runLive(
         hashes[Int64(tick)] = hashState(state)
     }
 
-    // Wait for all async resolver tasks to complete, then flush a few more ticks.
+    await afterTickLoop()
+
+    // Wait for the ops, stepping ticks at settled points: a tick land's join commits at the
+    // land's next tick (#954 5c), so a join whose resolvers outlast the loop above is answered
+    // only by a tick stepped here; a bare wait on its task parks forever. Bounded (#614).
+    let opsDone = EventLog()
+    for t in opTasks {
+        Task {
+            _ = try? await t.value
+            opsDone.append("op")
+        }
+    }
+    let joinsBegun = schedule.values.joined().filter { if case .join = $0 { true } else { false } }.count
+    var nextTick = Int64(totalTicks)
+    var waitTicks = 0
+    while opsDone.events.count < opTasks.count {
+        let outcome = await keeper.testPort.settle(joinsBegun: joinsBegun, within: testHangBound)
+        guard outcome == .settled else {
+            throw LiveRunStalled(description: "the land answered \(outcome) instead of settling; \(opsDone.events.count) of \(opTasks.count) ops done")
+        }
+        if opsDone.events.count >= opTasks.count { break }
+        guard waitTicks < 16 else {
+            throw LiveRunStalled(description: "\(opsDone.events.count) of \(opTasks.count) ops done after \(waitTicks) extra ticks")
+        }
+        await keeper.stepTickOnce() // keeper-entry: allow the live run steps its own ticks, as the loops above and below do
+        hashes[nextTick] = hashState(await keeper.currentState())
+        nextTick += 1
+        waitTicks += 1
+    }
     for t in opTasks {
         _ = try await t.value
     }
 
-    for i in 0..<10 {
+    // Flush a few more ticks.
+    for _ in 0..<10 {
         await keeper.stepTickOnce()
-        let tickId = Int64(totalTicks + i)
+        let tickId = nextTick
+        nextTick += 1
         let state = await keeper.currentState()
         hashes[tickId] = hashState(state)
     }

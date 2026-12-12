@@ -674,6 +674,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     ///                sync phase in turn for it stops the process, as `setTransport(_:)` does; a
     ///                `TransportAdapter` needs the keeper first, so attach it with
     ///                `setTransport(_:)`.
+    ///   - autoStartLoops: Start the tick and sync loops with the keeper. With `false` the keeper
+    ///     never ticks on its own: on a land with a `Tick`, a join commits at a tick, so it waits
+    ///     until the caller steps one (`stepTickOnce()`).
     ///   - logger: Optional logger instance. If not provided, a default logger will be created.
     public init(
         definition: LandDefinition<State>,

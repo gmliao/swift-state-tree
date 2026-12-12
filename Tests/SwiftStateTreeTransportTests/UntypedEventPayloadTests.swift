@@ -89,10 +89,12 @@ actor UntypedPayloadTransport: Transport {
     func closeSession(_ sessionID: SessionID) async { plainCloses.append(sessionID) }
 }
 
-/// One land on its own keeper and adapter, with one joined session.
+/// One land on its own keeper and adapter, with one joined session, built through the keeper's
+/// harness with the adapter attached (#1319 §3.2): its join is the router's in-turn join (#1333).
 struct UntypedPayloadLand {
-    let keeper: LandKeeper<UntypedPayloadState>
-    let adapter: TransportAdapter
+    let harness: AdapterTestHarness<UntypedPayloadState>
+    var keeper: LandKeeper<UntypedPayloadState> { harness.keeper }
+    var adapter: TransportAdapter { harness.adapter }
     let transport: UntypedPayloadTransport
     let encoding: UntypedPayloadEncoding
     static let session = SessionID("s1")
@@ -105,17 +107,25 @@ struct UntypedPayloadLand {
         waitsByEvent: Bool = false
     ) async throws -> UntypedPayloadLand {
         let transport = UntypedPayloadTransport()
-        let keeper = LandKeeper<UntypedPayloadState>(
-            definition: definition, initialState: UntypedPayloadState(), services: services)
-        let adapter = TransportAdapter(
-            keeper: keeper, transport: transport, landID: definition.id, encodingConfig: encoding.config)
-        await transport.setDelegate(adapter)
-        await keeper.setTransport(adapter)
-        let client = ClientID("c1")
-        await adapter.onConnect(sessionID: session, clientID: client)
-        try await simulateRouterJoin(
-            adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: player, waitsByEvent: waitsByEvent)
-        return UntypedPayloadLand(keeper: keeper, adapter: adapter, transport: transport, encoding: encoding)
+        // The adapter's default config had the snapshot path on; it stays on, with the two
+        // environment flags pinned as the harness pins them.
+        let pinned = AdapterTestHarness<UntypedPayloadState>.pinnedEnvConfig()
+        var config = TransportEnvConfig(enableDirtyTracking: true, useSnapshotForSync: true, syncStrategy: .delta, profilingConfig: nil)
+        config.useSyncTables = pinned.useSyncTables
+        config.typedLeafValues = pinned.typedLeafValues
+        let harness = try await AdapterTestHarness(
+            definition, initialState: UntypedPayloadState(), transport: transport, landID: definition.id,
+            services: services, transportEnvConfig: config,
+            makeAdapter: { keeper, transport, landID, config in
+                TransportAdapter(keeper: keeper, transport: transport, landID: landID, transportEnvConfig: config, encodingConfig: encoding.config)
+            })
+        let joined = try #require(try await harness.join(player.rawValue, session: session.rawValue, client: "c1"))
+        #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+        // The join's frames (its JoinResponse, then firstSync) left the writer before a row
+        // counts its own: the bounded idle wait, for either `waitsByEvent` (the poll it chose
+        // between is gone with `simulateRouterJoin`).
+        #expect(await withinHangBound { await harness.adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
+        return UntypedPayloadLand(harness: harness, transport: transport, encoding: encoding)
     }
 
     /// Sends one `UnencodableResponseAction` from the session, as a client frame; returns once
