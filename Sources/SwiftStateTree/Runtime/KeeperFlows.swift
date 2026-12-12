@@ -58,6 +58,18 @@ struct KeeperFlowFrame {
 
     init(held: consuming KeeperTurnSide) {
         self.held = held
+        #if DEBUG
+        self.held?.failureTake?.entry.inEntry = true
+        #endif
+    }
+
+    /// The side back from the entry, ending its span: the take is allowed again (debug guard,
+    /// `KeeperFailureTake`). Every path that moves the side out of the frame goes through here.
+    mutating func returnSide() -> KeeperTurnSide {
+        #if DEBUG
+        held?.failureTake?.entry.inEntry = false
+        #endif
+        return held.take()!
     }
 
     /// The side, in place: a link body reads and writes `frame.side`.

@@ -6444,7 +6444,7 @@ extension KeeperModel {
                 flowFrameLent = true
                 let disposition = flowInputTurn(&self, &frame, flowItem)
                 flowFrameLent = false
-                side = frame.held.take()!
+                side = frame.returnSide()
                 switch disposition {
                 case .committed(let handoffs):
                     outputs.append(frame.outputs)
