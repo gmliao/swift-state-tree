@@ -196,19 +196,6 @@ struct KeeperPlayerServicesTests {
         try await land.finish()
     }
 
-    // The production join (`join(session:…)`, through `joinReportingAdmission`), the path the
-    // adapter's join takes; the harness's join is that path.
-
-    @Test("A session join's insert writes the table; the player's action sees its services")
-    func sessionJoinThenAction() async throws {
-        let land = try await makeHarness("ps-session-join")
-        try await join(land, services("player"))
-        await expectAligned(land.keeper, "joined")
-        try await act(land)
-        #expect(try await land.state.seen == ["join:player", "action:player"])
-        try await land.finish()
-    }
-
     @Test("A session join that kicks the player's older session (#862): the newer entry's services replace the older's")
     func sessionKickAndRejoin() async throws {
         let id = "ps-session-kick"

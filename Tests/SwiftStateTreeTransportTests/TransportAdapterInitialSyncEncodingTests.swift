@@ -4,6 +4,7 @@
 
 import Foundation
 import Testing
+import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 
@@ -120,6 +121,12 @@ actor RecordingTransport: Transport {
     }
 }
 
+/// The state-update frames of `frames`: without the JoinResponse, a `TransportMessage` the
+/// harness's in-turn join sends before firstSync (#1333).
+private func stateUpdateFrames(_ frames: [Data]) -> [Data] {
+    frames.filter { (try? JSONDecoder().decode(TransportMessage.self, from: $0)) == nil }
+}
+
 private func decodeOpcodePatchPaths(from data: Data) throws -> [String] {
     guard let payload = try JSONSerialization.jsonObject(with: data) as? [Any] else {
         throw NSError(domain: "TestError", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid opcode payload"])
@@ -192,30 +199,22 @@ func testTransportAdapterInitialSyncJsonObjectIncludesBroadcastAndPerPlayer() as
     }
     
     let transport = RecordingTransport()
-    let keeper = LandKeeper(definition: definition, initialState: InitialSyncEncodingTestState())
     let encodingConfig = TransportEncodingConfig(message: .json, stateUpdate: .jsonObject)
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "encoding-test",
-        encodingConfig: encodingConfig
-    )
-    await transport.setDelegate(adapter)
-    
     let sessionID = SessionID("sess-1")
     let clientID = ClientID("cli-1")
     let playerID = PlayerID("player-1")
+    // Through the adapter harness (#1333): attached, its in-turn join, the config the bare
+    // adapter had. The join's JoinResponse is a frame of its own, before firstSync.
+    let land = try await AdapterTestHarness(
+        definition, initialState: InitialSyncEncodingTestState(), transport: transport, landID: "encoding-test",
+        transportEnvConfig: AdapterTestHarness<InitialSyncEncodingTestState>.bareAdapterEnvConfig(),
+        adapterOptions: AdapterTestOptions(encodingConfig: encodingConfig))
+    let adapter = land.adapter
+    let joined = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
+    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
     
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID)
-    try await simulateRouterJoin(
-        adapter: adapter,
-        keeper: keeper,
-        sessionID: sessionID,
-        clientID: clientID,
-        playerID: playerID
-    )
-    
-    let messages = await transport.recordedMessages()
+    let messages = stateUpdateFrames(await transport.recordedMessages())
     #expect(messages.count == 1, "Expected one initial sync message")
     
     let update = try JSONDecoder().decode(StateUpdate.self, from: messages[0])
@@ -227,6 +226,7 @@ func testTransportAdapterInitialSyncJsonObjectIncludesBroadcastAndPerPlayer() as
     default:
         Issue.record("Expected .firstSync for initial sync, got: \(update)")
     }
+    try await land.land.finish()
 }
 
 @Test("TransportAdapter initial sync encodes broadcast and per-player fields (opcodeJsonArray)")
@@ -244,30 +244,22 @@ func testTransportAdapterInitialSyncOpcodeIncludesBroadcastAndPerPlayer() async 
     }
     
     let transport = RecordingTransport()
-    let keeper = LandKeeper(definition: definition, initialState: InitialSyncEncodingTestState())
     let encodingConfig = TransportEncodingConfig(message: .json, stateUpdate: .opcodeJsonArray)
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "encoding-test",
-        encodingConfig: encodingConfig
-    )
-    await transport.setDelegate(adapter)
-    
     let sessionID = SessionID("sess-1")
     let clientID = ClientID("cli-1")
     let playerID = PlayerID("player-1")
+    // Through the adapter harness (#1333): attached, its in-turn join, the config the bare
+    // adapter had. The join's JoinResponse is a frame of its own, before firstSync.
+    let land = try await AdapterTestHarness(
+        definition, initialState: InitialSyncEncodingTestState(), transport: transport, landID: "encoding-test",
+        transportEnvConfig: AdapterTestHarness<InitialSyncEncodingTestState>.bareAdapterEnvConfig(),
+        adapterOptions: AdapterTestOptions(encodingConfig: encodingConfig))
+    let adapter = land.adapter
+    let joined = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
+    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
     
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID)
-    try await simulateRouterJoin(
-        adapter: adapter,
-        keeper: keeper,
-        sessionID: sessionID,
-        clientID: clientID,
-        playerID: playerID
-    )
-    
-    let messages = await transport.recordedMessages()
+    let messages = stateUpdateFrames(await transport.recordedMessages())
     #expect(messages.count == 1, "Expected one initial sync message")
     
     let payload = try JSONSerialization.jsonObject(with: messages[0]) as? [Any]
@@ -277,9 +269,10 @@ func testTransportAdapterInitialSyncOpcodeIncludesBroadcastAndPerPlayer() async 
     let paths = try decodeOpcodePatchPaths(from: messages[0])
     #expect(paths.contains("/ticks"), "Expected broadcast field patch in opcode payload")
     #expect(paths.contains("/playerScores"), "Expected per-player field patch in opcode payload")
+    try await land.land.finish()
 }
 
-@Test("TransportAdapter uses playerSlot in opcode encoding for compression")
+@Test("TransportAdapter's join allocates a playerSlot, and its opcode firstSync carries no playerID string")
 func testTransportAdapterUsesPlayerSlotInOpcodeEncoding() async throws {
     let definition = Land(
         "playerSlot-test",
@@ -292,82 +285,63 @@ func testTransportAdapterUsesPlayerSlotInOpcodeEncoding() async throws {
             }
         }
     }
-    
+
     let transport = RecordingTransport()
-    let keeper = LandKeeper(definition: definition, initialState: InitialSyncEncodingTestState())
     let encodingConfig = TransportEncodingConfig(message: .json, stateUpdate: .opcodeJsonArray)
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "playerSlot-test",
-        encodingConfig: encodingConfig
-    )
-    await transport.setDelegate(adapter)
-    
     let sessionID = SessionID("sess-slot-1")
-    let clientID = ClientID("cli-1")
     let playerID = PlayerID("player-very-long-id-string-for-compression-test")
-    
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID)
-    
-    // Use performJoin to get the actual join result with playerSlot
-    let playerSession = PlayerSession(
-        playerID: playerID.rawValue,
-        deviceID: "dev-1",
-        metadata: [:]
-    )
-    let joinResult = try await adapter.performJoin(
-        playerSession: playerSession,
-        clientID: clientID,
-        sessionID: sessionID,
-        authInfo: nil
-    )
-    
-    guard let result = joinResult else {
-        Issue.record("Join should succeed")
-        return
-    }
-    
+    // Through the adapter harness (#1333): attached, its in-turn join (which sends the firstSync
+    // itself), the config the bare adapter had.
+    let land = try await AdapterTestHarness(
+        definition, initialState: InitialSyncEncodingTestState(), transport: transport, landID: "playerSlot-test",
+        transportEnvConfig: AdapterTestHarness<InitialSyncEncodingTestState>.bareAdapterEnvConfig(),
+        adapterOptions: AdapterTestOptions(encodingConfig: encodingConfig))
+    let adapter = land.adapter
+    let result = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: "cli-1"), "Join should succeed")
+    #expect(result.completedInTurn, "the join took the not-in-turn path (#1333)")
+    #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
+
     // Verify playerSlot was allocated
     let allocatedSlot = await adapter.getPlayerSlot(for: result.playerID)
     #expect(allocatedSlot != nil, "playerSlot should be allocated after join")
     #expect(allocatedSlot == result.playerSlot, "playerSlot from join result should match getPlayerSlot")
-    
-    // Send initial sync (this should use playerSlot in encoding)
-    await adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
-    await adapter.waitForOutboundIdleForTesting()
-    
-    let messages = await transport.recordedMessages()
+
+    let messages = stateUpdateFrames(await transport.recordedMessages())
     #expect(messages.count >= 1, "Expected at least one message (initial sync)")
-    
-    // Decode the first sync message and verify it uses playerSlot (Int) not playerID (String)
+
+    // Decode the first sync message and verify it carries no playerID string.
     guard let payload = try JSONSerialization.jsonObject(with: messages[0]) as? [Any] else {
         Issue.record("Failed to decode payload")
         return
     }
     #expect(payload.count >= 2, "Payload should have at least opcode and one patch")
-    
+
     let opcode = payload[0] as? Int
     #expect(opcode == StateUpdateOpcode.firstSync.rawValue, "Expected firstSync opcode")
-    
+
     // NOTE: playerID/playerSlot was removed from the state update payload.
     // payload[1] is the first patch entry.
     #expect(!(payload[1] is String), "StateUpdate payload should not include playerID string")
-    
-    // Verify compression: compare size with and without playerSlot
-    // Create a message without playerSlot for comparison (playerSlot is currently not included in payload)
+    try await land.land.finish()
+}
+
+/// The encoder half of the playerSlot row, which needs no keeper: the opcode state-update
+/// encoder ignores a playerSlot (no player identifier field in a state update).
+@Test("The opcode state-update encoder ignores a playerSlot: same size, no playerID string")
+func opcodeStateUpdateEncoderIgnoresPlayerSlot() throws {
+    let playerID = PlayerID("player-very-long-id-string-for-compression-test")
     let encoder = OpcodeJSONStateUpdateEncoder()
     let update = StateUpdate.firstSync([
         StatePatch(path: "/ticks", operation: .set(.int(10))),
         StatePatch(path: "/playerScores", operation: .set(.object([playerID.rawValue: .int(100)])))
     ])
-    
+
     let dataWithoutSlot = try encoder.encode(update: update, landID: "playerSlot-test", playerID: playerID)
-    let dataWithSlot = try encoder.encode(update: update, landID: "playerSlot-test", playerID: playerID, playerSlot: allocatedSlot)
-    
+    let dataWithSlot = try encoder.encode(update: update, landID: "playerSlot-test", playerID: playerID, playerSlot: 7)
+
     // Verify current behavior: playerSlot is ignored for opcodeJsonArray state updates (no player identifier field).
     #expect(dataWithSlot.count == dataWithoutSlot.count, "playerSlot should not affect encoded size for state updates")
-    
+
     // Verify the payload shape remains stable
     guard let payloadWithSlot = try JSONSerialization.jsonObject(with: dataWithSlot) as? [Any] else {
         Issue.record("Failed to decode payload with slot")
@@ -397,30 +371,22 @@ func testTransportAdapterFirstSyncIncludesNestedPositionV() async throws {
     }
 
     let transport = RecordingTransport()
-    let keeper = LandKeeper(definition: definition, initialState: NestedInitialSyncState())
     let encodingConfig = TransportEncodingConfig(message: .json, stateUpdate: .jsonObject)
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "nested-first-sync-test",
-        encodingConfig: encodingConfig
-    )
-    await transport.setDelegate(adapter)
-
     let sessionID = SessionID("nested-sess-1")
     let clientID = ClientID("nested-cli-1")
     let playerID = PlayerID("nested-player-1")
+    // Through the adapter harness (#1333): attached, its in-turn join, the config the bare
+    // adapter had. The join's JoinResponse is a frame of its own, before firstSync.
+    let land = try await AdapterTestHarness(
+        definition, initialState: NestedInitialSyncState(), transport: transport, landID: "nested-first-sync-test",
+        transportEnvConfig: AdapterTestHarness<NestedInitialSyncState>.bareAdapterEnvConfig(),
+        adapterOptions: AdapterTestOptions(encodingConfig: encodingConfig))
+    let adapter = land.adapter
+    let joined = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
+    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
 
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID)
-    try await simulateRouterJoin(
-        adapter: adapter,
-        keeper: keeper,
-        sessionID: sessionID,
-        clientID: clientID,
-        playerID: playerID
-    )
-
-    let messages = await transport.recordedMessages()
+    let messages = stateUpdateFrames(await transport.recordedMessages())
     #expect(messages.count == 1, "Expected one firstSync message")
 
     let update = try JSONDecoder().decode(StateUpdate.self, from: messages[0])
@@ -439,6 +405,7 @@ func testTransportAdapterFirstSyncIncludesNestedPositionV() async throws {
     default:
         Issue.record("Expected .firstSync for initial sync")
     }
+    try await land.land.finish()
 }
 
 @Test("TransportAdapter diff after firstSync keeps base.position.v shape")
@@ -463,28 +430,20 @@ func testTransportAdapterDiffAfterFirstSyncKeepsNestedPositionV() async throws {
     }
 
     let transport = RecordingTransport()
-    let keeper = LandKeeper(definition: definition, initialState: NestedInitialSyncState())
     let encodingConfig = TransportEncodingConfig(message: .json, stateUpdate: .jsonObject)
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "nested-diff-shape-test",
-        encodingConfig: encodingConfig
-    )
-    await transport.setDelegate(adapter)
-
     let sessionID = SessionID("nested-diff-sess-1")
     let clientID = ClientID("nested-diff-cli-1")
     let playerID = PlayerID("nested-diff-player-1")
-
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID)
-    try await simulateRouterJoin(
-        adapter: adapter,
-        keeper: keeper,
-        sessionID: sessionID,
-        clientID: clientID,
-        playerID: playerID
-    )
+    // Through the adapter harness (#1333): attached, its in-turn join, the config the bare
+    // adapter had. The join's JoinResponse is a frame of its own, before firstSync.
+    let land = try await AdapterTestHarness(
+        definition, initialState: NestedInitialSyncState(), transport: transport, landID: "nested-diff-shape-test",
+        transportEnvConfig: AdapterTestHarness<NestedInitialSyncState>.bareAdapterEnvConfig(),
+        adapterOptions: AdapterTestOptions(encodingConfig: encodingConfig))
+    let adapter = land.adapter
+    let joined = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
+    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
     await transport.clearMessages()
 
     let moveEvent = AnyClientEvent(NestedMoveBaseEvent(x: 70000, y: 71000))
@@ -492,10 +451,10 @@ func testTransportAdapterDiffAfterFirstSyncKeepsNestedPositionV() async throws {
     let moveData = try JSONEncoder().encode(moveMessage)
     await adapter.onMessage(moveData, from: sessionID)
     await adapter.waitForOutboundIdleForTesting()
-    try await Task.sleep(for: .milliseconds(20))
+    // The event's turn runs on the attached keeper: settle it instead of sleeping.
+    #expect(await land.land.settle() == .settled)
     await adapter.syncNow()
-    await adapter.waitForOutboundIdleForTesting()
-    try await Task.sleep(for: .milliseconds(50))
+    #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
 
     let messages = await transport.recordedMessages()
     #expect(!messages.isEmpty, "Expected at least one diff after move event")
@@ -551,6 +510,7 @@ func testTransportAdapterDiffAfterFirstSyncKeepsNestedPositionV() async throws {
         return false
     }
     #expect(hasPositionV, "Diff should keep base.position.v shape after firstSync. Patches: \(patchSummary)")
+    try await land.land.finish()
 }
 
 // MARK: - Action then diff (Counter-like) – reproduces e2e json/jsonOpcode state sync behavior
@@ -570,28 +530,20 @@ func testTransportAdapterSendsDiffAfterIncrementActionJsonObject() async throws 
     }
 
     let transport = RecordingTransport()
-    let keeper = LandKeeper(definition: definition, initialState: ActionSyncCounterState())
     let encodingConfig = TransportEncodingConfig(message: .json, stateUpdate: .jsonObject)
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "action-sync-counter",
-        encodingConfig: encodingConfig
-    )
-    await transport.setDelegate(adapter)
-
     let sessionID = SessionID("action-sync-sess-1")
     let clientID = ClientID("action-sync-cli-1")
     let playerID = PlayerID("action-sync-player-1")
-
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID)
-    try await simulateRouterJoin(
-        adapter: adapter,
-        keeper: keeper,
-        sessionID: sessionID,
-        clientID: clientID,
-        playerID: playerID
-    )
+    // Through the adapter harness (#1333): attached, its in-turn join, the config the bare
+    // adapter had. The join's JoinResponse is a frame of its own, before firstSync.
+    let land = try await AdapterTestHarness(
+        definition, initialState: ActionSyncCounterState(), transport: transport, landID: "action-sync-counter",
+        transportEnvConfig: AdapterTestHarness<ActionSyncCounterState>.bareAdapterEnvConfig(),
+        adapterOptions: AdapterTestOptions(encodingConfig: encodingConfig))
+    let adapter = land.adapter
+    let joined = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
+    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
     await transport.clearMessages()
 
     let actionEnvelope = ActionEnvelope(typeIdentifier: "ActionSyncIncrementAction", payload: AnyCodable([:]))
@@ -599,10 +551,10 @@ func testTransportAdapterSendsDiffAfterIncrementActionJsonObject() async throws 
     let actionData = try JSONEncoder().encode(actionMessage)
     await adapter.onMessage(actionData, from: sessionID)
     await adapter.waitForOutboundIdleForTesting()
-    try await Task.sleep(for: .milliseconds(20))
+    // The event's turn runs on the attached keeper: settle it instead of sleeping.
+    #expect(await land.land.settle() == .settled)
     await adapter.syncNow()
-    await adapter.waitForOutboundIdleForTesting()
-    try await Task.sleep(for: .milliseconds(50))
+    #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
 
     let messages = await transport.recordedMessages()
     #expect(!messages.isEmpty, "Expected at least one message after Increment (actionResponse or diff)")
@@ -622,6 +574,7 @@ func testTransportAdapterSendsDiffAfterIncrementActionJsonObject() async throws 
     } else {
         Issue.record("Expected /count patch with .set(.int(1)), got \(String(describing: countPatch))")
     }
+    try await land.land.finish()
 }
 
 @Test("TransportAdapter sends diff with count after Increment action (opcodeJsonArray state encoding)")
@@ -639,28 +592,20 @@ func testTransportAdapterSendsDiffAfterIncrementActionOpcodeJsonArray() async th
     }
 
     let transport = RecordingTransport()
-    let keeper = LandKeeper(definition: definition, initialState: ActionSyncCounterState())
     let encodingConfig = TransportEncodingConfig(message: .json, stateUpdate: .opcodeJsonArray)
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "action-sync-counter-opcode",
-        encodingConfig: encodingConfig
-    )
-    await transport.setDelegate(adapter)
-
     let sessionID = SessionID("action-sync-sess-2")
     let clientID = ClientID("action-sync-cli-2")
     let playerID = PlayerID("action-sync-player-2")
-
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID)
-    try await simulateRouterJoin(
-        adapter: adapter,
-        keeper: keeper,
-        sessionID: sessionID,
-        clientID: clientID,
-        playerID: playerID
-    )
+    // Through the adapter harness (#1333): attached, its in-turn join, the config the bare
+    // adapter had. The join's JoinResponse is a frame of its own, before firstSync.
+    let land = try await AdapterTestHarness(
+        definition, initialState: ActionSyncCounterState(), transport: transport, landID: "action-sync-counter-opcode",
+        transportEnvConfig: AdapterTestHarness<ActionSyncCounterState>.bareAdapterEnvConfig(),
+        adapterOptions: AdapterTestOptions(encodingConfig: encodingConfig))
+    let adapter = land.adapter
+    let joined = try #require(try await land.join(playerID.rawValue, session: sessionID.rawValue, client: clientID.rawValue))
+    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
     await transport.clearMessages()
 
     let actionEnvelope = ActionEnvelope(typeIdentifier: "ActionSyncIncrementAction", payload: AnyCodable([:]))
@@ -668,10 +613,10 @@ func testTransportAdapterSendsDiffAfterIncrementActionOpcodeJsonArray() async th
     let actionData = try JSONEncoder().encode(actionMessage)
     await adapter.onMessage(actionData, from: sessionID)
     await adapter.waitForOutboundIdleForTesting()
-    try await Task.sleep(for: .milliseconds(20))
+    // The event's turn runs on the attached keeper: settle it instead of sleeping.
+    #expect(await land.land.settle() == .settled)
     await adapter.syncNow()
-    await adapter.waitForOutboundIdleForTesting()
-    try await Task.sleep(for: .milliseconds(50))
+    #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
 
     let messages = await transport.recordedMessages()
     #expect(!messages.isEmpty, "Expected at least one message after Increment (opcodeJsonArray)")
@@ -706,4 +651,5 @@ func testTransportAdapterSendsDiffAfterIncrementActionOpcodeJsonArray() async th
         }
     }
     #expect(foundCountOne, "Expected one patch with /count set to 1 in opcode diff")
+    try await land.land.finish()
 }

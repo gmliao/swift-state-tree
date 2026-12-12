@@ -1,0 +1,18 @@
+# commit 7f2e46a5a937303db61f9ec2b0712d52f5c1ed6a · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+KeeperModel declaration and extensions, by file:
+  Sources/SwiftStateTree/Runtime/KeeperFlows.swift
+  Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift
+  Sources/SwiftStateTree/Runtime/KeeperMachine.swift
+  Sources/SwiftStateTree/Runtime/KeeperModel.swift
+  Sources/SwiftStateTree/Runtime/KeeperModel+Drivers.swift
+  Sources/SwiftStateTree/Runtime/KeeperTurnFrame.swift
+  Sources/SwiftStateTree/Runtime/LandKeeper.swift
+Files that write a membership field (lines):
+  Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift 5
+  Sources/SwiftStateTree/Runtime/KeeperMachine.swift 9
+  Sources/SwiftStateTree/Runtime/LandKeeper.swift 14
+  Sources/SwiftStateTree/Runtime/LandKeeper+ReplayLegacy.swift 1
+Writes from the LandKeeper actor itself (self.model./model. outside a KeeperModel method):
+  Sources/SwiftStateTree/Runtime/LandKeeper.swift:1069  self.model.membership.joinInputTurnTakesSequence = coreBehavior.ops.onJoin != nil &&
+  Sources/SwiftStateTree/Runtime/LandKeeper.swift:2156  model.membership.rejoinReservations.removeAll()
+  Sources/SwiftStateTree/Runtime/LandKeeper+ReplayLegacy.swift:116  model.membership.rejoinReservations.removeAll()

@@ -89,26 +89,20 @@ private struct KeyNormalizationRun {
 private func recordKeyNormalizationRun(
     encoding: TransportEncoding, spelling: KeySpelling, clientEvent: Bool
 ) async throws -> KeyNormalizationRun {
-    let keeper = LandKeeper<KeyNormalizationState>(
-        definition: makeKeyNormalizationLand(),
-        initialState: KeyNormalizationState(),
-        enableLiveStateHashRecording: true,
-        autoStartLoops: false,
-        landID: keyNormalizationLandID
-    )
-    let recorder = try #require(await keeper.getReevaluationRecorder())
     let transport = VerifierTransport()
     let config: TransportEncodingConfig = switch encoding {
     case .json: .json
     case .opcodeJsonArray: .opcode
     case .messagepack: .messagepack
     }
-    let adapter = TransportAdapter(
-        keeper: keeper, transport: transport, landID: keyNormalizationLandID, encodingConfig: config
-    )
-    await transport.setDelegate(adapter)
-    await keeper.awaitInitialization()
-    await keeper.setTransport(adapter)
+    // Through the adapter harness (#1333): recording, initialization awaited before the attach,
+    // the encoding through the adapter options, the config the bare adapter had.
+    let land = try await AdapterTestHarness(
+        makeKeyNormalizationLand(), initialState: KeyNormalizationState(), transport: transport,
+        landID: keyNormalizationLandID, recording: true, transportEnvConfig: AdapterTestHarness<KeyNormalizationState>.bareAdapterEnvConfig(),
+        adapterOptions: AdapterTestOptions(encodingConfig: config))
+    let keeper = land.keeper, adapter = land.adapter
+    let recorder = try #require(await keeper.getReevaluationRecorder())
     await recorder.setMetadata(ReevaluationRecordMetadata(
         landID: keyNormalizationLandID,
         landType: "key-normalization",
@@ -123,10 +117,9 @@ private func recordKeyNormalizationRun(
 
     // A tick land joins through the router's path, as ActionJobReplayOrderTests' does.
     let session = SessionID("s-key")
-    let client = ClientID("c-key")
-    await adapter.onConnect(sessionID: session, clientID: client)
-    try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: PlayerID("p-key"))
-    await keeper.stepTickOnce()
+    let joined = try #require(try await land.join("p-key", session: session.rawValue, client: "c-key"))
+    #expect(joined.completedInTurn, "the join took the not-in-turn path (#1333)")
+    try await land.land.advance(ticks: 1)
 
     let codec = encoding.makeCodec()
     let payload = AnyCodable([spelling.rawValue: "x"] as [String: Any])
@@ -139,8 +132,7 @@ private func recordKeyNormalizationRun(
         frame = try codec.encode(TransportMessage.action(requestID: "a-key", action: envelope))
     }
     await adapter.onMessage(frame, from: session)
-    await keeper.stepTickOnce()
-    await keeper.stepTickOnce()
+    try await land.land.advance(ticks: 2)
     // The frames go to a transport that drops them; the record is what this reads.
     await keeper.waitForRecorderSubmissionsForTesting()
 
