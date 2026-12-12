@@ -1,6 +1,6 @@
 // The keeper's drain as a flow (#1335 F5a; plan `Notes/plans/2026-12-12-f5-drain-onto-the-flow.md`
-// §3.2): the host's teardown, behind `KeeperDrainPath` (default `.drive`, today's `drainDrive`).
-// F5b makes it the live default and F5c deletes the drive.
+// §3.2): the host's teardown, the live default since F5b; `KeeperDrainPath.drive` keeps the old
+// `drainDrive` for the twin rows until F5c deletes it.
 //
 // The host begins it (`flowBeginTeardown`) once no tick is in flight: in `.drainStart`'s step, or
 // at the tick record's step when a tick was in flight (`teardownOwedAfterTick`). Its links carry
@@ -13,8 +13,9 @@
 import Foundation
 import SwiftStateTurns
 
-/// Which path a keeper's drain takes (F5a): today's `drainDrive`, or the drain flow. A test and
-/// debug switch, read once at the keeper's init (`forNewKeepers`).
+/// Which path a keeper's drain takes: the drain flow (the default since F5b), or the old
+/// `drainDrive` until F5c deletes it. A test and debug switch, read once at the keeper's init
+/// (`forNewKeepers`).
 package enum KeeperDrainPath: String, Sendable {
     case drive
     case flow
@@ -24,7 +25,7 @@ package enum KeeperDrainPath: String, Sendable {
     @TaskLocal package static var forNewKeepers: KeeperDrainPath = fromEnvironment
 
     package static var fromEnvironment: KeeperDrainPath {
-        let name = EnvHelpers.getEnvString(key: KeeperDrainPathEnvKeys.path, defaultValue: KeeperDrainPath.drive.rawValue)
+        let name = EnvHelpers.getEnvString(key: KeeperDrainPathEnvKeys.path, defaultValue: KeeperDrainPath.flow.rawValue)
         guard let path = KeeperDrainPath(rawValue: name) else {
             fatalError("\(KeeperDrainPathEnvKeys.path)=\(name): expected drive or flow")
         }

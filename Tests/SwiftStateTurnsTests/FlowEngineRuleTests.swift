@@ -2770,6 +2770,63 @@ extension FlowEngineRuleTests {
         #expect(await actor.flows.landFailure == "first")
         await actor.send(.end)
     }
+}
+
+// MARK: - #1380: the teardown contract, enforced and pinned
+
+extension FlowEngineRuleTests {
+    @Test("#1380: flowBegin on the teardown definition stops the process; only flowBeginTeardown begins it")
+    func flowBeginRefusesTheTeardown() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let actor = FlowProbeActor([teardownFlow([join()])], fixture: Fixture())
+            await actor.send(.hostStep { m, turn in m.flowBegin(0, caller: nil, value: 7, &turn) })
+        }
+        let text = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(text.contains("flowBegin(0) names the teardown flow"), "\(text)")
+    }
+
+    @Test("#1380: a teardown's timer wakes it on a failed land and its next link commits (it parks on no barrier key: it has no caller)")
+    func aTeardownTimerWakesOnAFailedLand() async throws {
+        let actor = FlowProbeActor([teardownFlow([.after("pause", delay: .seconds(2)), insert])], fixture: Fixture())
+        await failAndRecord(actor, "land failed")
+        await actor.send(.hostStep { m, turn in m.flowBeginTeardown(0, value: 7, &turn) })
+        #expect(await actor.committed.isEmpty)
+        actor.clock.advance(to: 2)
+        // The wake comes from the timer's sleeper hopping to the actor: wait for it, bounded.
+        let quiet = Task { await actor.waitForQuiescence([.timers, .requests]) }
+        if case .success(true)? = await raceHangBound(quiet) {} else { Issue.record("the timer wake never settled") }
+        #expect(await actor.committed == [7], "the teardown's timer wake was halted")
+        #expect(await actor.flows.isEmpty)
+        #expect(await actor.flows.landFailure == "land failed")
+        await actor.send(.end)
+    }
+
+    @Test("#1380: on a failed, draining land a flow that passes the drain's seams is halted at its result unless it is the teardown: isTeardown decides the halt, not passesDrainSeams",
+          arguments: [true, false])
+    func isTeardownDecidesTheHaltNotThePassedSeams(teardown: Bool) async throws {
+        let fixture = Fixture()
+        let definition = teardown ? teardownFlow([join()]) : drainRequestFlow(passesDrainSeams: true)
+        let actor = FlowProbeActor([definition], fixture: fixture)
+        defer { fixture.open("g7") }
+        if teardown {
+            await failAndRecord(actor, "land failed")
+            await actor.send(.drain)
+            await actor.send(.hostStep { m, turn in m.flowBeginTeardown(0, value: 7, &turn) })
+        } else {
+            // Begun on a live land and held at its request, so the failure meets its resume.
+            await actor.send(.trigger(definition: 0, value: 7))
+            try #require(await fixture.reach("at g7"))
+            await failAndRecord(actor, "land failed")
+            await actor.send(.drain)
+        }
+        try #require(await fixture.reach("at g7"))
+        fixture.open("g7")
+        #expect(await quiesces(actor))
+        #expect(await actor.committed == (teardown ? [7] : []), "isTeardown, not passesDrainSeams, decides the halt")
+        // The halted ordinary flow waits for the land's end (MF-3); the teardown has finished.
+        #expect(await actor.flows.isEmpty == teardown)
+        await actor.send(.end)
+    }
 }
 
 /// Posts mail to a probe actor from a link body (#1335 F5-0's row): the actor is set after it is

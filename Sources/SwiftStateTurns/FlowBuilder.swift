@@ -172,6 +172,16 @@ package func flowScopeError(unsuperseded: Bool, claimsScope: Bool, flow: String)
     return "flow \(flow): .unsuperseded() on a flow with a link that claims a scope (supersedes:)"
 }
 
+/// What is wrong with a host's teardown (`.teardown()`), or nil: it is `.unsuperseded()` (no
+/// other instance may supersede it, and it claims no scope) and acquires nothing (a teardown
+/// that fails the land must not wait on a resource another instance holds).
+package func flowTeardownError(isTeardown: Bool, unsuperseded: Bool, acquires: [String], flow: String) -> String? {
+    guard isTeardown else { return nil }
+    if !unsuperseded { return "flow \(flow): .teardown() needs .unsuperseded()" }
+    if !acquires.isEmpty { return "flow \(flow): .teardown() flow acquires \(acquires); a teardown acquires nothing" }
+    return nil
+}
+
 /// What is wrong with a flow's claims, or nil: at most one link claims a scope (`supersedes:`).
 /// An instance has one scope, and the engine keeps the first claim, so a second link's claim
 /// would be dropped without a word (#954's D46).
@@ -677,6 +687,8 @@ extension FlowEnding where Drain == DrainExit, Superseded == SupersededExit, Can
             fatalError(error)
         }
         if let error = flowClaimsError(claims: parts.claims, flow: parts.name) { fatalError(error) }
+        if let error = flowTeardownError(isTeardown: parts.isTeardown, unsuperseded: parts.unsuperseded,
+                                         acquires: parts.acquires, flow: parts.name) { fatalError(error) }
         if let error = flowAcquiresError(declared: parts.acquires, taken: parts.acquiredByLinks, flow: parts.name) { fatalError(error) }
         guard let onDrain = parts.onDrain, let onSuperseded = parts.onSuperseded,
               let onCancelled = parts.onCancelled, let onFailure = parts.onFailure else {
