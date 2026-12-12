@@ -621,16 +621,6 @@ func orderedWaitUntil(
     }
 }
 
-func waitUntilTransportIdle(_ transport: BlockingTransport) async throws {
-    var last = -1
-    for _ in 0..<100 {
-        let now = transport.frameCount
-        if now == last { return }
-        last = now
-        try await Task.sleep(for: .milliseconds(20))
-    }
-}
-
 /// Lock-protected state of `BlockingTransport`, readable from the test without hopping onto it.
 final class BlockingTransportBox: @unchecked Sendable {
     private let lock = NSLock()
