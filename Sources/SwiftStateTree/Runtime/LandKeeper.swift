@@ -1077,6 +1077,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             coreBehavior.declareJoinFlow()
             // The drain flow, the live keeper's only drain since F5c.
             coreBehavior.declareDrainFlow()
+            // The leave flows (F4a), behind `KEEPER_LEAVE_PATH` until F4b flips its default.
+            if KeeperLeavePath.forNewKeepers == .flow { coreBehavior.declareLeaveFlows() }
             // A join's input turn takes a record number only when it will be OnJoin's (#954
             // 5b-2b, case 12): a land without OnJoin records nothing for a join.
             self.model.membership.setJoinInputTurnTakesSequence(coreBehavior.ops.onJoin != nil && coreBehavior.config.mode != .reevaluation)
@@ -1783,6 +1785,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // The twin's joins run the join flow too, as every core's do (#954 5c, F2).
         twin.declareJoinFlow()
         twin.declareDrainFlow()
+        if KeeperLeavePath.forNewKeepers == .flow { twin.declareLeaveFlows() }
         return (twinModel, twin, store, self)
     }
 
@@ -3520,7 +3523,9 @@ enum KeeperLeaveRequest: Sendable {
     case droppedByDrain
 }
 
-/// What the leave carries across its awaits: the outgoing entry, read in L1.
+/// What the leave carries across its awaits: the outgoing entry, read in L1. Plain data: a
+/// leave flow's start carries it (F4a).
+@PlainData
 struct KeeperLeaveCapture: Sendable {
     let playerID: PlayerID
     /// The leaving entry's generation: the leave in flight's marker (#943).
@@ -4721,6 +4726,12 @@ extension KeeperModel {
         side.probe?("leave-ended")
     }
 
+    /// A leave whose OnLeave never runs, dropped by the land's end: the one count of
+    /// `onLeaveDropped`, for the drive's append and a leave flow's release (F4a).
+    static func noteLeaveDropped() {
+        ResolverDeadline.metrics.noteOnLeaveDropped()
+    }
+
     /// The drain's start ends every leave in flight (#943), once the drain flag is set: the
     /// waiters resume and find the land draining (the join flow's drain seam). Called in the segment that sets the
     /// flag, after it: `failLand`, the live shutdown turn (`completeShutdownTurn`) and the idle
@@ -5203,15 +5214,27 @@ extension KeeperModel {
         _ capture: KeeperLeaveCapture,
         error: any Error
     ) -> KeeperLeaveRequest {
+        leaveResolversFailed(behavior, &side, &outputs, capture, failure: ResolverFailure(error), logged: "\(error)")
+    }
+
+    /// `leaveResolversFailed` with the failure already built: a leave flow's worker caught the
+    /// error and carried it as a value (F4a), with the text the warning logs.
+    mutating func leaveResolversFailed(
+        _ behavior: KeeperBehavior,
+        _ side: inout KeeperTurnSide,
+        _ outputs: inout TurnOutputs,
+        _ capture: KeeperLeaveCapture,
+        failure: ResolverFailure,
+        logged: String
+    ) -> KeeperLeaveRequest {
         behavior.logger.warning("OnLeave resolvers failed: the leave applies with the failure", metadata: [
             "playerID": .string(capture.playerID.rawValue),
-            "error": .string("\(error)"),
+            "error": .string(logged),
         ])
-        let request = leaveAppend(behavior, &side, &outputs, capture, resolverOutputs: [:],
-                                  resolverFailure: ResolverFailure(error), resolvedAtTick: lastCommittedTickId)
-        if case .droppedByDrain = request { return request }
-        ResolverDeadline.metrics.noteOnLeaveResolverFailed()
-        return request
+        // Counted when its item applies and the handler runs (`applyLifecycleItem`): a failed
+        // leave the land's end drops counts in `onLeaveDropped` only.
+        return leaveAppend(behavior, &side, &outputs, capture, resolverOutputs: [:],
+                           resolverFailure: failure, resolvedAtTick: lastCommittedTickId)
     }
 
     /// L2: the OnLeave input's append. A tickless land waits for its input turn (L3 follows it);
@@ -5234,7 +5257,7 @@ extension KeeperModel {
         guard !side.isDraining else {
             // Dropped here: the window ends in this segment.
             endLeaveInFlight(&side, of: capture.playerID, generation: capture.entryGeneration)
-            ResolverDeadline.metrics.noteOnLeaveDropped()
+            KeeperModel.noteLeaveDropped()
             behavior.logger.warning("OnLeave dropped: the land started closing during its resolvers", metadata: [
                 "playerID": .string(capture.playerID.rawValue),
             ])
@@ -5518,10 +5541,14 @@ extension KeeperModel {
         serverInputsInFlight = max(0, serverInputsInFlight - droppedServerInputs)
         var failed: [CheckedContinuation<InputOutcome, any Error>] = []
         for item in dropped {
-            // A dropped leave's window ends here (#1097 step 6, §4.7.1).
-            if case let .lifecycle(lifecycle) = item, lifecycle.kind == .leave,
-               let playerID = lifecycle.playerID, let generation = membership.leavesInFlight[playerID] {
-                endLeaveInFlight(&side, of: playerID, generation: generation)
+            // A dropped leave's window ends here (#1097 step 6, §4.7.1), and its OnLeave never
+            // runs: it counts once, as the append's drop does (#1335 F4a, plan rev 3, the third
+            // drain exit), on both leave paths. The drain mark may have ended the window first.
+            if case let .lifecycle(lifecycle) = item, lifecycle.kind == .leave {
+                if let playerID = lifecycle.playerID, let generation = membership.leavesInFlight[playerID] {
+                    endLeaveInFlight(&side, of: playerID, generation: generation)
+                }
+                if behavior.config.mode == .live { KeeperModel.noteLeaveDropped() }
             }
             if let waiter = side.inputTurnWaiters.removeValue(forKey: item.sequence) {
                 failed.append(waiter)
@@ -6039,6 +6066,11 @@ extension KeeperModel {
             endLeaveInFlight(&side, of: playerID, generation: generation)
         }
         if skipsAfterDestroy(behavior, .lifecycle(lifecycleItem)) { return }
+        // A leave whose resolvers failed: its handler runs now, with the failure (#1326). Counted
+        // here, where it runs, so a failed leave dropped before it applies counts only as a drop.
+        if lifecycleItem.kind == .leave, lifecycleItem.resolverFailure != nil, behavior.config.mode == .live {
+            ResolverDeadline.metrics.noteOnLeaveResolverFailed()
+        }
         // Recorded before the handler runs (see the action case). Its outputs are projected only
         // when something reads records, as the action case's are.
         let resolverOutputsDict = behavior.recordsInputs ? lifecycleItem.heldResolverOutputs.recordedEntries : [:]

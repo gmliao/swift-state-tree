@@ -128,11 +128,17 @@ extension KeeperModel {
     /// The join flow's reservation (#954 5b-2b), released on every exit of its instance: the
     /// attempt's record and its place. Its row in
     /// `KeeperFlowReads` goes at the step's end (`pruneJoinRows`), which has the behavior.
+    /// The leave flows' window (F4a), released on every exit of their instance: an unresolved
+    /// window ends and counts as a drop (`leaveFlowReleaseWindow`).
     mutating func flowReleaseAcquired(_ hold: String, of instance: FlowInstanceID, call: any FlowValue) {
-        guard hold == "reservation", let call = call as? KeeperJoinFlowCall else {
+        switch (hold, call) {
+        case let ("reservation", call as KeeperJoinFlowCall):
+            membership.endAttempt(call.attempt)
+        case let ("leaveWindow", start as KeeperLeaveFlowStart):
+            leaveFlowReleaseWindow(start.attempt)
+        default:
             preconditionFailure("#954: a keeper flow released \(hold) of \(instance) with a \(type(of: call)) call")
         }
-        membership.endAttempt(call.attempt)
     }
 
     /// The input turn takes a keeper sequence here and waits in `pendingItems` in the land's

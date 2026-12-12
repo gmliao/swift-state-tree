@@ -143,6 +143,9 @@ enum KeeperCensus {
             "behavior.joinFlowIndex": .behavior,
             "behavior.drainFlowIndex": .behavior,
             "behavior.joinLandEndAnswers": .behavior,
+            // #1335 F4a: the leave flows' indices, behind KEEPER_LEAVE_PATH.
+            "behavior.leaveFlowIndex": .behavior,
+            "behavior.takeoverLeaveFlowIndex": .behavior,
             // #546 row c (#1269): the entry notices' sink slot, a set-once, lock-guarded
             // reference (a listed exception below).
             "behavior.entryNotices": .behavior,
@@ -200,6 +203,9 @@ enum KeeperCensus {
             "turnSide.coreInputReplies": .replaced(by: "K2"),
             // #954 5b-2b: the takeovers' leaves intake started, driven by the `.join` step.
             "turnSide.joinTakeovers": .replaced(by: "K2"),
+            // #1335 F4a: a leave flow's resolver inputs and its callerless answers, within a step.
+            "turnSide.leaveFlowResolverInputs": .replaced(by: "K2"),
+            "turnSide.leaveFlowCallerlessAnswers": .replaced(by: "K2"),
             "turnSide.shutdownTurnWaiters": .replaced(by: "K2"),
             "turnSide.sharedAbandonmentCounter": .outside(.resolverAbandonment),
             "turnSide.serverInputs": .replaced(by: "K2"),
@@ -279,6 +285,9 @@ enum KeeperCensus {
             // #954 5b-2b: the join flow's attempts.
             "model.membership.joinAttempts": .model,
             "model.membership.joinAttemptNumbers": .model,
+            // #1335 F4a: the leave flows' windows and their numbers.
+            "model.membership.leaveFlowWindows": .model,
+            "model.membership.leaveFlowNumbers": .model,
             "model.membership.joinInputTurnTakesSequence": .model,
             "model.membership.rejoinReservationEpochs": .model,
             "model.membership.rejoinReservations": .model,
@@ -372,6 +381,8 @@ extension KeeperCensus {
         "turnSide.failures": "the effect and the reply carry the failure (§4.3); the table only when nobody waits; while its record is in flight, model.inFlightRecordResults owns it (K22-Q5)",
         "turnSide.debugDrainWaiters": ".freeze's sendAndWait reply",
         "turnSide.inputTurnWaiters": "sendAndWait replies, answered in .recordTaken's step",
+        "turnSide.leaveFlowResolverInputs": "a leave flow's OnLeave resolver inputs (#1335 F4a), set by the host around the begin and taken by the resolve link's prepare in the same step; it goes with the side store (#700)",
+        "turnSide.leaveFlowCallerlessAnswers": "`takeoverLeave`'s append answers (#1335 F4a), left on the frame's side and continued by the host in the same step; it goes with the side store (#700)",
         "turnSide.joinTakeovers": "the join flow's takeover leaves (#954 5b-2b), filled by intake on the frame's side and drained by the `.join` step in the same step; it goes with the side store (#700)",
         "turnSide.coreInputReplies": "the core's waits, slot replies, job lane, refusals and held intakes, on the side until commit 4; the results ride .awaitRecordTaken and .recordTaken (§16 item 15)",
         "turnSide.debugHeldInputs": "the intake's own step is the barrier: coreInputReplies.heldWhileFrozen, stepped again at the thaw or the drain",
