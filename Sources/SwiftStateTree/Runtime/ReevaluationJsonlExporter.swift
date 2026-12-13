@@ -57,9 +57,7 @@ public actor ReevaluationJsonlExporter {
         // of the verifier's comparison (#714) do another job and stay out of a readable export.
         // A string "nan" and a NaN look alike here; that is fine, verification reads the record,
         // not the export.
-        encoder.nonConformingFloatEncodingStrategy = .convertToString(
-            positiveInfinity: "+inf", negativeInfinity: "-inf", nan: "nan"
-        )
+        encoder.nonConformingFloatEncodingStrategy = .readableNonFiniteTokens
         self.encoder = encoder
     }
     

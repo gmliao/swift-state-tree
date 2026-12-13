@@ -218,9 +218,7 @@ public enum ReevaluationEngine {
     static func diffComputedState(_ snapshot: StateSnapshot) -> [String: Any]? {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        encoder.nonConformingFloatEncodingStrategy = .convertToString(
-            positiveInfinity: "+inf", negativeInfinity: "-inf", nan: "nan"
-        )
+        encoder.nonConformingFloatEncodingStrategy = .readableNonFiniteTokens
         guard let data = try? encoder.encode(snapshot) else { return nil }
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
