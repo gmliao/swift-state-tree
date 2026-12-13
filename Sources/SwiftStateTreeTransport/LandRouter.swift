@@ -323,7 +323,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     
     // MARK: - Connection Management
     
-    /// Called when a client connects via WebSocket.
+    /// Called when a client connects via WebSocket. `sessionID` is never reused across connections: a host or transport passes a fresh ID for every connection, also after the old one is fully gone (the contract, #652).
     ///
     /// - Parameters:
     ///   - sessionID: The session identifier
@@ -1038,9 +1038,18 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // keeper's join error, so `landShuttingDown` stays a retryable JOIN_DENIED here too.
             guard isCurrent(sessionID, attempt: attempt) else { return }
             endAttempt(sessionID)
-            let (errorCode, errorMessage) = (error as? JoinError).map(AdapterErrorMapping.joinErrorResponse)
+            let (errorCode, errorMessage) = (error as? UnservedLandType).map { (ErrorCode.joinLandTypeNotFound, "Land type not served: \($0.landType)") }
+                ?? (error as? JoinError).map(AdapterErrorMapping.joinErrorResponse)
                 ?? (ErrorCode.joinRoomNotFound, "\(error)")
             await sendJoinError(requestID: requestID, sessionID: sessionID, refusing: frame.unlessServerCaused(error), code: errorCode, message: errorMessage)
+            if let unserved = error as? UnservedLandType {
+                // A client's bad input, not a server failure.
+                logger.warning("Join refused: land type not served", metadata: [
+                    "sessionID": .string(sessionID.rawValue),
+                    "landType": .string(unserved.landType)
+                ])
+                return
+            }
             logger.error("Join failed (land creation or replay load)", metadata: [
                 "sessionID": .string(sessionID.rawValue),
                 "error": .string("\(error)")
@@ -1319,8 +1328,23 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         }
     }
 
+    /// A join for a land type the registry doesn't serve (#1490): thrown before any creation.
+    private struct UnservedLandType: Error {
+        let landType: String
+    }
+
+    /// The registry's definition for `landType`, checked before a creation: the land type is
+    /// the one the client's join frame names, and the registry may not serve it (#1490).
+    private func servedDefinition(landType: String, landID: LandID) throws -> LandDefinition<State> {
+        guard let definition = landTypeRegistry.definition(servedFor: landType, landID: landID) else {
+            throw UnservedLandType(landType: landType)
+        }
+        return definition
+    }
+
     /// The land a join goes to: an existing one, or a new one where creation is allowed. `nil`
-    /// when it doesn't exist and may not be created.
+    /// when it doesn't exist and may not be created. Throws `UnservedLandType` before creating a
+    /// land of a type the registry doesn't serve.
     private func lookUpLand(landType: String, landInstanceId: String?, sessionID: SessionID) async throws -> (LandID, LandContainer<State>)? {
         if let instanceId = landInstanceId {
             // Case A: Join existing land, or create if allowed and doesn't exist
@@ -1346,7 +1370,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // Land doesn't exist, but auto-create is allowed (for demo/testing)
             let container = try await landManager.getOrCreateLand(
                 landID: landID,
-                definition: landTypeRegistry.getLandDefinition(landType: landType, landID: landID),
+                definition: try servedDefinition(landType: landType, landID: landID),
                 initialState: landTypeRegistry.initialStateFactory(landType, landID),
                 metadata: [:]
             )
@@ -1370,7 +1394,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         let landID = LandID.generate(landType: landType)
         let container = try await landManager.getOrCreateLand(
             landID: landID,
-            definition: landTypeRegistry.getLandDefinition(landType: landType, landID: landID),
+            definition: try servedDefinition(landType: landType, landID: landID),
             initialState: landTypeRegistry.initialStateFactory(landType, landID),
             metadata: [:]
         )

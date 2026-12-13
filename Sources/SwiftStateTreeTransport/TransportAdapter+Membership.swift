@@ -2,6 +2,7 @@ import Foundation
 import SwiftStateTree
 
 extension TransportAdapter {
+    /// A client connected. `sessionID` is never reused across connections: a host or transport passes a fresh ID for every connection, also after the old one is fully gone (the contract, #652).
     public func onConnect(sessionID: SessionID, clientID: ClientID, authInfo: AuthenticatedInfo? = nil) async {
         await _onConnectImpl(sessionID: sessionID, clientID: clientID, authInfo: authInfo)
     }

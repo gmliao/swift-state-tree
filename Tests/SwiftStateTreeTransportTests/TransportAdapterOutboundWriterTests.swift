@@ -306,6 +306,7 @@ struct TransportAdapterOutboundWriterTests {
         }
         await adapter.waitForOutboundIdleForTesting()
 
+        await adapter.trackDetachedClosesForTesting()
         transport.block()
         // A's events only: the first element blocks in the transport, the rest wait in the writer
         // until the ceiling drops one.
@@ -320,8 +321,9 @@ struct TransportAdapterOutboundWriterTests {
 
         transport.release()
         await adapter.waitForOutboundIdleForTesting()
-        // wall-clock: the ceiling's close is issued from a detached Task (`writeElement`) that reports no event; the transport records the call, and a passing run leaves at once
-        #expect(await pollUntil { transport.closedSessions.contains(sessionA) }, "A to be closed")
+        // Every close the ceiling started has returned from the transport (tracked since the
+        // fill), so the list is complete: only the addressed session is closed.
+        await adapter.waitForDetachedClosesForTesting()
         #expect(transport.closedSessions == [sessionA], "only the addressed session is closed: \(transport.closedSessions)")
 
         // Kept frames stay in issue order; nothing after the drop reaches A.

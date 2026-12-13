@@ -249,11 +249,21 @@ public actor WebSocketTransport: Transport {
     /// Runs `expire` after `deadline`: in a Task after a sleep, or, in tests, whenever the test
     /// calls it, so the order against the disconnect callback is the test's.
     typealias ServerCloseExpiry = @Sendable (_ deadline: Duration, _ expire: @escaping @Sendable () async -> Void) -> Void
-    private var scheduleServerCloseExpiry: ServerCloseExpiry = { deadline, expire in
-        Task {
-            try? await safeTaskSleep(for: deadline)
-            await expire()
-        }
+    /// A test's schedule (`setServerCloseExpiryForTesting`); nil: the default, a Task after a
+    /// sleep, kept in `serverCloseExpiries` so a confirmed close cancels it.
+    private var scheduleServerCloseExpiry: ServerCloseExpiry?
+    /// The default schedule's expiry Task per server-closed session, until the close is confirmed
+    /// (then cancelled, #110) or it expires.
+    /// Each entry carries the token its Task was armed with: a late expiry removes or expires
+    /// only its own entry, never a later close's (keyed state isn't removed by key alone from a
+    /// Task that can outlive its instance).
+    private var serverCloseExpiries: [SessionID: (token: UInt64, task: Task<Void, Never>)] = [:]
+    private var nextServerCloseExpiryToken: UInt64 = 0
+    /// Tests (#110): awaited by a default expiry Task after its sleep, before it hops back to
+    /// expire, so a row can order a re-close between the two.
+    private var serverCloseExpiryHold: (@Sendable () async -> Void)?
+    func setServerCloseExpiryHoldForTesting(_ hold: (@Sendable () async -> Void)?) {
+        serverCloseExpiryHold = hold
     }
 
     /// Tests: names each connection's `ClientID` by its connection generation (1 for the first
@@ -268,6 +278,11 @@ public actor WebSocketTransport: Transport {
 
     func setServerCloseExpiryForTesting(_ schedule: @escaping ServerCloseExpiry) {
         scheduleServerCloseExpiry = schedule
+    }
+
+    /// Tests (#110): the default schedule's expiry Task for `sessionID`, nil once confirmed or expired.
+    func serverCloseExpiryForTesting(_ sessionID: SessionID) -> Task<Void, Never>? {
+        serverCloseExpiries[sessionID]?.task
     }
 
     /// Server closes expired without their disconnect callback (tests).
@@ -570,7 +585,9 @@ public actor WebSocketTransport: Transport {
 
     public func handleDisconnection(sessionID: SessionID) async {
         if sessionQueues[sessionID] == nil, serverClosedSessions.remove(sessionID) != nil {
-            // Already handled by `closeSession`; this is the server's own callback for it.
+            // Already handled by `closeSession`; this is the server's own callback for it. The
+            // close is confirmed: its expiry goes now, not at its deadline (#110).
+            serverCloseExpiries.removeValue(forKey: sessionID)?.task.cancel()
             return
         }
         closingSessions.insert(sessionID)
@@ -863,8 +880,21 @@ public actor WebSocketTransport: Transport {
         } else {
             try? await queue.connection.close(with: close)
         }
-        scheduleServerCloseExpiry(serverCloseConfirmDeadline(for: close)) { [weak self] in
-            await self?.expireUnconfirmedServerClose(sessionID)
+        let deadline = serverCloseConfirmDeadline(for: close)
+        if let schedule = scheduleServerCloseExpiry {
+            schedule(deadline) { [weak self] in
+                await self?.expireUnconfirmedServerClose(sessionID)
+            }
+        } else {
+            serverCloseExpiries[sessionID]?.task.cancel()
+            nextServerCloseExpiryToken += 1
+            let token = nextServerCloseExpiryToken
+            let hold = serverCloseExpiryHold
+            serverCloseExpiries[sessionID] = (token, Task { [weak self] in
+                guard (try? await safeTaskSleep(for: deadline)) != nil else { return }
+                await hold?()
+                await self?.expireUnconfirmedServerClose(sessionID, token: token)
+            })
         }
         // Waits only: nothing here reads or changes this transport's state after it.
         if awaitingClosed, let connection = queue.connection as? any ClosedAwaitingConnection {
@@ -880,7 +910,14 @@ public actor WebSocketTransport: Transport {
 
     /// The server never reported the closed connection as disconnected: log it and stop
     /// waiting, so the set does not grow with connections whose callback never comes.
-    private func expireUnconfirmedServerClose(_ sessionID: SessionID) {
+    /// `token`: the default schedule's, checked against the session's current entry, so an expiry
+    /// that outlived its close (confirmed, then the session reconnected and was closed again)
+    /// leaves the newer close alone. Nil: a test's schedule, by key as before.
+    private func expireUnconfirmedServerClose(_ sessionID: SessionID, token: UInt64? = nil) {
+        if let token {
+            guard serverCloseExpiries[sessionID]?.token == token else { return }
+        }
+        serverCloseExpiries.removeValue(forKey: sessionID)
         guard sessionQueues[sessionID] == nil, serverClosedSessions.remove(sessionID) != nil else { return }
         unconfirmedServerClosesForTesting += 1
         logger.warning("Server-closed session was not confirmed by a disconnect callback", metadata: [

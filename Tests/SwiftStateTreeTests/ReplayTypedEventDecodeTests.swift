@@ -178,7 +178,7 @@ private func recordOneTick<S: StateNodeProtocol>(_ definition: LandDefinition<S>
 }
 
 private func tempPath(_ ext: String) -> String {
-    FileManager.default.temporaryDirectory.appendingPathComponent("replay-decode-\(UUID().uuidString).\(ext)").path
+    ReplayTestTempFiles.path("replay-decode", ext)
 }
 
 /// The record formats a replay reads: a saved record, and its JSON view.

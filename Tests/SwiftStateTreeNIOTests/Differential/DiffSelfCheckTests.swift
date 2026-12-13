@@ -124,7 +124,7 @@ extension DifferentialHarness {
                     payload: Data(payloadJSON.utf8), payloadEncoding: .json,
                     playerID: "p", clientID: "c", sessionID: "s", resolverOutputs: [:], resolvedAtTick: 0
                 )], clientEvents: [], lifecycleEvents: [])
-                let path = FileManager.default.temporaryDirectory.appendingPathComponent("self-check-\(UUID().uuidString).sstr").path
+                let path = ReplayTestTempFiles.path("self-check", "sstr")
                 defer { try? FileManager.default.removeItem(atPath: path) }
                 try await recorder.save(to: path)
                 let bytes = try Data(contentsOf: URL(fileURLWithPath: path))
@@ -166,7 +166,7 @@ extension DifferentialHarness {
                     tickId: 0, actions: [], clientEvents: [], lifecycleEvents: [],
                     serverInputs: [ReevaluationRecordedServerInput(sequence: 0, typeIdentifier: "SelfCheckInput", payload: bytes, resolvedAtTick: 0)]
                 )
-                let path = FileManager.default.temporaryDirectory.appendingPathComponent("self-check-\(UUID().uuidString).sstr").path
+                let path = ReplayTestTempFiles.path("self-check", "sstr")
                 defer { try? FileManager.default.removeItem(atPath: path) }
                 try await recorder.save(to: path)
                 let contents = try ReevaluationRecordLog.decodeForTesting(Array(try Data(contentsOf: URL(fileURLWithPath: path))))

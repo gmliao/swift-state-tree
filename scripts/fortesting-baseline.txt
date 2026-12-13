@@ -31,13 +31,13 @@
 1 Sources/SwiftStateTreeTransport/Diagnostics/TransportProfilingActor.swift
 8 Sources/SwiftStateTreeTransport/LandManager.swift
 13 Sources/SwiftStateTreeTransport/LandRouter.swift
-6 Sources/SwiftStateTreeTransport/OutboundWriter.swift
+7 Sources/SwiftStateTreeTransport/OutboundWriter.swift
 1 Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift
 1 Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift
 2 Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift
 5 Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift
 90 Sources/SwiftStateTreeTransport/TransportAdapter.swift
-15 Sources/SwiftStateTreeTransport/WebSocketTransport.swift
+17 Sources/SwiftStateTreeTransport/WebSocketTransport.swift
 8 Sources/SwiftStateTurns/Barrier.swift
 2 Sources/SwiftStateTurns/SettleWait.swift
 1 Sources/SwiftStateTurns/TurnActor.swift

@@ -34,7 +34,7 @@ function setup() {
   ;(runtime as any).ws = { send: (data: unknown) => sent.push(data), close: () => {} }
   ;(runtime as any).isConnected = true
   runtime.updateStateUpdateFeatures([StateUpdateFeatures.syncSequence])
-  const handle = (frame: unknown) => (runtime as any).handleMessage(JSON.stringify(frame))
+  const handle = (frame: unknown) => (runtime as any).handleMessage(JSON.stringify(frame), () => true)
   return { runtime, view, sent, handle, onStateUpdate }
 }
 

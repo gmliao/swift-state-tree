@@ -929,6 +929,10 @@ struct KeeperCorePathTests {
         // `waitUntilDrained` returns at once when no drain has started, and the failure's mail is
         // taken by a step of its own: wait for the failure first. A resolver-less join leaves no
         // trailing step to take the mail ahead of the wait (#1424), which this row used to rely on.
+        // That is `waitUntilDrained`'s documented contract ("Returns at once when no destruction
+        // started"), not a lost failure: without this wait the row is red or green with
+        // where the post's wake lands against the wait's entries, and the failure applies either
+        // way (#1105, from #1431).
         #expect(await keeper.waitForFailureForTesting(), "the submitted failure was never applied")
         await keeper.waitUntilDrained()
         #expect(keeper.isDraining)
