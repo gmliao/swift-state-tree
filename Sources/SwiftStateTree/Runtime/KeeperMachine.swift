@@ -1072,6 +1072,8 @@ extension KeeperModel {
             stepRunningOnFailure(behavior, store, &turn) { m, side, _ in m.takeSequenceWhileLentForTesting(behavior, side) }
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case let .flowForTesting(command):
+            // Tests: a failure posted here is the flow frame's prologue's to take (#1425).
+            store.withSide { side in side.probe?("flow-for-testing") }
             switch command {
             case let .begin(definition, value):
                 withFlowFrameUnlessFailed(behavior, store, &turn) { m, frame, turn in m.flowBegin(definition, caller: nil, value: value, &frame, &turn) }

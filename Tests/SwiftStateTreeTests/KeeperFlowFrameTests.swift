@@ -287,6 +287,34 @@ struct KeeperFlowFrameTests {
         #expect(await keeper.testPort.flowFrameLent() == false)
     }
 
+    /// #1425 (Codex r3 on #1430): a called begin whose frame's prologue fails the land begins no
+    /// instance and answers its caller `landClosed` in that step.
+    @Test("A called flow begin whose frame's prologue failed the land answers landClosed and begins no instance")
+    func calledBeginOnAFailedPrologue() async throws {
+        let log = FlowFrameLog()
+        let keeper = makeKeeper(log)
+        await keeper.awaitInitialization()
+        // The initialization's own flow exits on the flow path: only exits after it count.
+        let exitsBefore = await keeper.testPort.flowExitLog()
+        await keeper.setInTurnProbeForTesting { [weak keeper] label in
+            if label == "flow-for-testing", keeper?.failure == nil {
+                keeper?.notePendingFailure(LandFailure(kind: .syncPlan, detail: "at the flow's begin", position: LandFailurePosition(stage: .syncPhase)))
+            }
+        }
+        let outcome: Result<KeeperReply, any Error>
+        do { outcome = .success(try await keeper.testPort.calledFlow(definition: 0, value: 7)) } catch { outcome = .failure(error) }
+        await keeper.setInTurnProbeForTesting(nil)
+        #expect(keeper.failure?.detail == "at the flow's begin")
+        guard case let .failure(error) = outcome else {
+            Issue.record("the begin answered \(outcome)")
+            return
+        }
+        #expect(error as? LandInputRejection == .landClosed, "\(error)")
+        let exits = await keeper.testPort.flowExitLog()
+        #expect(exits == exitsBefore, "no instance began: \(exits)")
+        #expect(log.all.isEmpty, "\(log.all)")
+    }
+
     // MARK: - 5b-2a: a flow item in the land's input turn (#954 plan §7.5)
 
     @Test("A flow item's input turn runs in the batch's frame, commits its staging, and the tickless drain answers its handoff (16a, 16b)")

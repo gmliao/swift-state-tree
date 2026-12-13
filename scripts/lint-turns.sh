@@ -195,6 +195,7 @@ FACADE_EXCEPTIONS='
 # Test files that carry allow markers, with their counts.
 ALLOW_MARKERS='
 Tests/SwiftStateTurnsTests/Support/DemoActor.swift 6 the runtime stops (reentry, a replaced core, a class machine and its checks)
+Tests/SwiftStateTreeTests/PrologueR3RowsTests.swift 1 the empty room's re-arm re-enters its keeper during its flush, which the sentinel refuses, so its late re-entry backstop fails the land in the re-arm's step (#1425, Codex r3 on #1430)
 Tests/SwiftStateTreeTests/KeeperReentryTrapTests.swift 1 a handler that re-enters its keeper, to show the exclusivity trap of the model access (LandKeeper.withHandlerStep)
 Tests/SwiftStateTreeTests/DecimalRegistrationTests.swift 1 a Decimal in state for the registration walk (#597), which keeps guarding hand-written witnesses
 Tests/SwiftStateTreeTests/KeeperTurnSkeletonTests.swift 5 the keeper refuses a synchronous re-entry from a transport or a staged effect during a turn body, its backstop applies one (and refuses the intake whose input it dropped), and an attach from the callback is refused (#700)
