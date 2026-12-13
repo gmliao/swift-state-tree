@@ -1,6 +1,6 @@
 # D0: credited mail in `TurnMailbox` — a post that a reservation made can't be refused (#546, before B3-3d)
 
-Rev 1, plan only. Rev 0 (af23cea3) got NOT GO from Review (2 must, 3 should) and Codex (4 must, ~8 should), folded in §8. **The scope narrows to the primitive**: the mailbox's credits and their API. Its adopters — the keeper's land-failure observation, the join's coalesced void wake, and the adapter's `.joinAnswered` — each have a protocol of their own (Codex M1–M3, Review must 2), and they move to B3-3d (#1454 rev 5), which names each one's receiving mailbox, its limit and its rows. D0 promises them a credit that holds a slot and posts once.
+Rev 1.1 (§9: Review's ruling on the credit's lifetime and Codex's shoulds on rev 1, folded with PR 0's code). Rev 1, plan only. Rev 0 (af23cea3) got NOT GO from Review (2 must, 3 should) and Codex (4 must, ~8 should), folded in §8. **The scope narrows to the primitive**: the mailbox's credits and their API. Its adopters — the keeper's land-failure observation, the join's coalesced void wake, and the adapter's `.joinAnswered` — each have a protocol of their own (Codex M1–M3, Review must 2), and they move to B3-3d (#1454 rev 5), which names each one's receiving mailbox, its limit and its rows. D0 promises them a credit that holds a slot and posts once.
 
 Split out of `2026-12-13-b3-3d-one-join-chain.md` rev 4's D0 (Main's and Review's call on #1454), so it lands first as PR 0, and B3-3d cites its contract.
 
@@ -46,14 +46,16 @@ Three counts: `ordinaryQueued`, `reservedUnspent`, `creditedQueued`. **Every mut
 ### 3.3 Order, budget and replay
 
 - **Order.** A credited mail takes the next sequence number at its spend: FIFO with ordinary mail by post order. A reservation holds no place; an accepted ordinary post can't be overtaken.
-- **Budget (Review should 2, Codex's wording).** The per-entry budget stays `capacity`, the ordinary quota, shared across the entry's checks. Credited mail beyond it waits for the next entry, as ordinary overflow does today: FIFO holds, and the remainder wake (#1093) schedules the next entry. Rev 0 raised the budget to `capacity + creditLimit`, which would have roughly doubled an adapter's per-entry mail; nothing needs it, because a credit's promise is that its mail is stored, not that it steps in the current entry. Rev 0's "the 1025th mail" case is row d4: the credited mail steps at the next entry, never lost.
+- **Budget (Review should 2, Codex's wording).** The per-entry budget stays `capacity`, the ordinary quota, shared across the entry's checks. Credited mail beyond it is stepped FIFO over as many fresh-budget entries as needed, unless an in-step take consumes it first, on a live actor, as ordinary overflow is today: the remainder wake (#1093) schedules the next entry. Rev 0 raised the budget to `capacity + creditLimit`, which would have roughly doubled an adapter's per-entry mail; nothing needs it, because a credit's promise is that its mail is stored, not that it steps in the current entry. Rev 0's "the 1025th mail" case is row d4: the credited mail steps at the next entry, never lost; row d4b is rev 0's refill case, an in-step take consuming it.
 - **Replay keys don't change.** `MailRecordKey` is `.before(step: nextOrdinal, index)`, counting hand-outs since the last dispatch across checks, or `.inside(step: currentOrdinal, take: takeIndex)`, keying a whole `takeMail()`; an empty in-step take still advances the take index (TurnMailbox:169–192, 207–219). A credited mail records and replays like any other: its key is where it was handed out, not its sequence number or class (Main's question). Row d5.
+- **During a replay** (Codex should f): a credited post from replayed work is stored, not stepped, as an ordinary one: a replay core hands out its record, never physical mail (`mailboxWoke` returns while `mailReplay` is set). Reservations stay physical and the counts move as live. A replay core never turns live (`finishReplay` reports leftover record entries; nothing clears `mailReplay`, TurnCore:627), so physical mail of both classes stays stored to the core's end, and a stored credited mail keeps counting against the limit. Row f.
 
 ### 3.4 The credit: structural, one mailbox (Review must 1, Codex M4; P1, P2)
 
 Review's Q1 call: a credit that can only post where it was reserved, by construction. **`public final class MailCredit<Mail: Sendable>: Sendable`** holds its mailbox strongly and posts there:
 - `credit.post(_ mail: Mail)`: the spend of §3.2. A credit reserved on mailbox A can't reach mailbox B: there is no API that takes a credit and a mailbox. `TurnActor.post(_:spending:)` is dropped. Same machine type, different land: still A's mailbox, because the credit holds A's instance. P2 shows the generic shape compiles.
-- After the spend, the credit's own job is done; waking the core is the mailbox's (`post`'s `needsWake` path), so `credit.post` also schedules the edge wake through a closure the mailbox's owner installs at reservation (the actor's `ownJob(.edgeWake)`), not by naming an actor.
+- **The wake** (Codex should e): the spend reads the ordinary post's predicate, `count == 0 && !checking`, under the mailbox's lock before the credited append, and runs the wake after the lock is dropped. The closure says where to wake (the actor's `ownJob(.edgeWake)`), never whether. Row e: empty, non-empty, a span checking, after the close.
+- **The actor's lifetime (Review's ruling, strong while outstanding).** An unspent credit holds its actor strongly through the wake closure it owns, the shape of today's edge task (TurnActor:177), as Tokio's `Permit<'_, T>` borrows its channel: a credit exists so its post can't be lost, and a weak capture would strand the mail with no core to step it. The mailbox never stores an actor-capturing closure. The spend takes the closure from the credit under the lock and hands it to the edge task; an unspent drop releases the slot and the closure; a spent or dropped credit retains only its mailbox and its flag. The one cycle, an actor storing its own unspent credit, is the adopter's to break in teardown (#1454 rev 5 defines it for the keeper's failure entitlement and the void wake). Rows d13, d13b.
 - **A second spend is a precondition failure** (`fatalError`, so the message prints in release; row d8, cloud). The spent flag is read and set under the mailbox's lock.
 - **Release vs spend can't race** (Review): `deinit` runs only after the last reference is gone, so it happens-after any spend through that reference; it reads the flag under the lock and releases only an unspent credit. Two credits spent and dropped concurrently move their own counts under the lock (row d12).
 - `deinit` reclaims the slot, but it can't discharge the obligation the credit was for (a router answer, a mapping settlement): that is the adopter's, in B3-3d's ownership table (Codex should f).
@@ -99,7 +101,13 @@ extension TurnActor {
 - d9: a credit dropped unspent (its task cancelled before the post) gives its slot back.
 - d10: a spent credit still counts against the limit until its mail is taken.
 - d11: the wrapped mixed ring (C=2, K=1): A, B in; take A; spend X; post C → B, X, C, through `removeHead` and `removeAll`.
-- d12: two credits, one spent and one dropped concurrently, from two threads: the counts end at zero.
+- d12: two credits, one spent and one dropped concurrently, from two threads: the counts are (0, 0, 1), and after the take (0, 0, 0).
+- d4b: an in-step take consumes a credited mail past the entry's budget.
+- e: the spend's wake predicate: a post into an empty mailbox owns the wake; into a non-empty one, or while a span owes its closing check, it doesn't; after the close it does again.
+- f: during a replay, a credited post is stored, not stepped, and stays counted after `finishReplay`.
+- d13: the actor's external owner lets go with a credit outstanding; the credit's post is stepped (the actor lived until the hand-off).
+- d13b: the same, the credit dropped unspent: its slot is reclaimed and the actor freed.
+- Two actors: a credit posts to the mailbox it was reserved from; the other's counts and reservations are untouched (replaces a foreign-credit trap row, which has no call to make).
 
 ## 6. Mutants
 
@@ -108,7 +116,10 @@ extension TurnActor {
 - M-D0c: credited mail in a side queue stepped first (Akka's order) → d3 red.
 - M-D0d: the limit released at the spend, not the take → d10 red.
 - M-D0e: `% capacity` left in one index → d11 red.
-- M-D0f: the unspent release outside the lock → d12 red (run under TSan as well).
+- M-D0f: the unspent release outside the lock → d12 red (run under TSan, on the cloud).
+- M-D0g: the spend's wake predicate without `!checking` → e red.
+- M-D0h: the wake captures the actor weakly → d13 red.
+- M-D0i: an unspent drop doesn't release → d1, d9 red.
 
 ## 7. Questions
 
@@ -127,11 +138,22 @@ extension TurnActor {
 - **Codex should f (ownership table):** B3-3d (§3.5).
 - **Main's questions:** foreign spend (structural, §3.4); `deinit` from any thread (§3.2, §3.4); `reserveMail` vs a concurrent take (§3.2); the replay key (§3.3).
 
+## 9. Rev 1.1: Review's ruling and Codex's shoulds on rev 1
+
+- **The credit's lifetime:** strong while outstanding (§3.4), Review's ruling over its own weak-capture should, after Codex's must on rev 1 (a weak capture strands an owed answer). Rows d13, d13b; mutant M-D0h.
+- **Codex should d (budget wording):** FIFO over as many fresh-budget entries as needed, unless an in-step take consumes it (§3.3); row d4b.
+- **Codex should e (the spend's wake):** the ordinary predicate under the lock, the wake after it (§3.4); row e, mutant M-D0g.
+- **Codex should f (replay):** a credited post from replayed work is stored, not stepped; a replay core never turns live, so it stays counted (§3.3); row f. Review's row asked that it not count against the next live reservation "once replay ends": no replay core goes live, so the row checks the opposite, which is what the code does.
+- **Nit d12:** (0, 0, 1) before the take, (0, 0, 0) after.
+- **The foreign-credit row:** replaced by the positive two-actor row.
+
 ## Pull requests
 
 - PR 0 (this plan's code): `TurnMailbox`'s classes, counts, credit storage and physical modulus; `MailCredit<Mail>`; `TurnActor.reserveMail`; `TurnCore`'s `mailCreditLimit`; rows d1–d12, mutants M-D0a–f. B3-3d (#1454 rev 5) depends on it.
 
 ## Probes
+
+Probes: none — rev 1.1 states Review's ruling and Codex's shoulds; each claim is a row in PR 0's code (its round comment quotes their output), and the replay claim cites TurnCore:627 and `finishReplay`.
 
 Probes: P2 — `Notes/plans/probes/2026-12-13-d0-credited-mail/P2-generic-credit.sh` (sources `P2-generic-credit.swift`, `P2-generic-credit-mismatch.swift`), output `P2-generic-credit.out`, `swiftc -emit-sil` on the dev Mac: a generic final-class `MailCredit<Mail>` holding its mailbox, posted from an escaping `Task`, compiles; a credit takes only its own mail type (P2b fails to compile); no API takes a credit and a mailbox, so same-type misuse has no call to make (§3.4; rev 1).
 
