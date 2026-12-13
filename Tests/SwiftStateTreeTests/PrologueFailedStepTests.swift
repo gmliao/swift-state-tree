@@ -136,6 +136,26 @@ struct PrologueFailedStepTests {
         #expect(calls.events.contains("landDidFail"), "the teardown's close reached the attached port: \(calls.events)")
         #expect(Set(calls.events).isSubset(of: ["landDidFail", "onLandDestroyed"]), "\(calls.events)")
     }
+
+    /// Codex r2 F2 (#698's rule): the attach's entry prologue fails the land with port A
+    /// attached and closes A's gate; the attach then binds B, or detaches. A, the port the
+    /// failure closed, is the teardown's: it hears the failure and the destruction.
+    @Test("the port a failure closed at an attach's prologue is told the failure and the end", arguments: [false, true])
+    func attachAfterPrologueFailureTellsTheClosedPort(detach: Bool) async throws {
+        let definition = Land("review-attach-old-port", using: PrologueState.self) { Rules {} }
+        let oldCalls = EventLog()
+        let newCalls = EventLog()
+        let old = CensusTransport(calls: oldCalls)
+        let keeper = LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false, transport: old) // keeper-entry: allow the row drives the raw keeper's core, ports or hooks at a chosen point (#1425)
+        await keeper.awaitInitialization()
+        let core = try #require(keeper.liveTurns)
+        await postAndAttach(core, keeper, detach ? nil : CensusTransport(calls: newCalls))
+        #expect(keeper.failure?.detail == "attach mail")
+        try #require(await withinHangBound { await keeper.waitUntilDrained() }, "the land never drained")
+        #expect(oldCalls.events.filter { $0 == "landDidFail" }.count == 1, "the closed port's notices: \(oldCalls.events)")
+        #expect(oldCalls.events.filter { $0 == "onLandDestroyed" }.count == 1, "the closed port's notices: \(oldCalls.events)")
+        #expect(!newCalls.events.contains("landDidFail"), "the port bound after the failure took its notice: \(newCalls.events)")
+    }
 }
 
 private func postAndSettle(_ core: isolated LiveLandTurns, _ keeper: LandKeeper<PrologueState>, _ port: CensusTransport) -> KeeperSettleTurnOutcome {
@@ -143,7 +163,7 @@ private func postAndSettle(_ core: isolated LiveLandTurns, _ keeper: LandKeeper<
     return core.settleTurn(via: port, fence: KeeperSettleFence(generation: 1, deadline: .now.advanced(by: .seconds(1))))
 }
 
-private func postAndAttach(_ core: isolated LiveLandTurns, _ keeper: LandKeeper<PrologueState>, _ port: CensusTransport) {
+private func postAndAttach(_ core: isolated LiveLandTurns, _ keeper: LandKeeper<PrologueState>, _ port: CensusTransport?) {
     keeper.notePendingFailure(censusFailure("attach mail"))
     core.setTransport(port)
 }

@@ -970,6 +970,8 @@ extension KeeperModel {
             if parked { store.testHooks.freezeArrivals += 1 }
         case let .resume(generation):
             if let kick = resumeStep(behavior, &turn, generation: generation, landEnd: store.debugDrainLandEnd) {
+                // Tests: a failure posted here is the kick wait's step's prologue's to take.
+                store.withSide { side in side.probe?("resume-kick-registration") }
                 // The resume's kick wait (see `resumeStep`), on the side through the step frame.
                 stepRunningOnFailure(behavior, store, &turn) { _, side, _ in side.coreInputReplies.waits[kick] = .serverInputKick }
             }
