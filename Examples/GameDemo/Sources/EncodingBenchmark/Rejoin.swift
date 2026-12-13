@@ -5,10 +5,12 @@
 // firstSync). Without it, every join happens before any monster spawns, and the measured
 // iterations plan no full view with entries in the room's maps. Unset, nothing here runs.
 //
-// The leave and the admission run before the iteration's timed span (and its perf window); the
-// joiner's firstSync runs inside it, with the room's `syncNow()`. It is the standalone firstSync
-// (`syncStateForNewPlayer`, a late-join snapshot), not an in-turn joiner's: the admission passes no
-// JoinResponse builder, so the join doesn't complete in a turn.
+// The leave and the join run before the iteration's timed span (and its perf window). The join
+// completes in a turn, as the router's does (#1333): its JoinResponse and firstSync go out in the
+// join's flip, so the joiner's full view is sent outside the timed span, and the measured
+// iteration's sync carries the populated room's diff only. Until #1333 PR C-0 the firstSync was the
+// standalone one (`syncStateForNewPlayer`), sent inside the timed span: numbers from before that
+// aren't comparable.
 
 import Foundation
 @_spi(Testing) import SwiftStateTree
@@ -50,7 +52,7 @@ struct RejoiningPlayer {
     private(set) var rejoins = 0
     /// FirstSyncs sent to a rejoined session: the run's `done`.
     private(set) var firstSyncsSent = 0
-    /// Admitted, not yet sent its firstSync.
+    /// Joined, its firstSync not yet counted.
     private(set) var pendingFirstSync: (PlayerID, SessionID)?
 
     init(roomIndex: Int) {
@@ -79,9 +81,10 @@ struct RejoiningPlayer {
             playerSession: playerSession,
             clientID: clientID,
             sessionID: sessionID,
-            authInfo: nil as AuthenticatedInfo?
-        ) }), !result.completedInTurn else {
-            fail("room \(roomIndex): rejoin \(rejoins) was refused or completed in a turn")
+            authInfo: nil as AuthenticatedInfo?,
+            joinResponse: benchmarkJoinResponse(landID: room.landID.stringValue)
+        ) }), result.completedInTurn else {
+            fail("room \(roomIndex): rejoin \(rejoins) was refused or didn't complete in a turn")
         }
         let players = await room.keeper.playerCount()
         guard players == playersPerRoom else {
@@ -90,11 +93,11 @@ struct RejoiningPlayer {
         pendingFirstSync = (result.playerID, sessionID)
     }
 
-    /// Inside the timed span, before the room's `syncNow()`: the joiner's firstSync, a full view.
+    /// Inside the timed span, before the room's `syncNow()`: counts the joiner's firstSync, which
+    /// its join's flip already sent (outside the span, #1333).
     mutating func sendFirstSync(room: HeroDefenseRoomContext) async {
-        guard let (playerID, sessionID) = pendingFirstSync else { return }
+        guard pendingFirstSync != nil else { return }
         pendingFirstSync = nil
-        await room.adapter.syncStateForNewPlayer(playerID: playerID, sessionID: sessionID)
         firstSyncsSent += 1
     }
 

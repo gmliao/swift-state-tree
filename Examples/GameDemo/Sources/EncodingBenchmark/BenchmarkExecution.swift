@@ -326,14 +326,13 @@ enum BenchmarkRunner {
                 deviceID: "device-\(roomIndex)-\(playerIndex)",
                 metadata: [:]
             )
-            if let result = try? await keeper.stepTicks(until: { try await adapter.performJoin(
+            _ = try? await keeper.stepTicks(until: { try await adapter.performJoin(
                 playerSession: playerSession,
                 clientID: clientID,
                 sessionID: sessionID,
-                authInfo: nil as AuthenticatedInfo?
-            ) }) {
-                await adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
-            }
+                authInfo: nil as AuthenticatedInfo?,
+                joinResponse: benchmarkJoinResponse(landID: landID.stringValue)
+            ) })
         }
         
         // Initial sync
@@ -529,14 +528,13 @@ enum BenchmarkRunner {
                     deviceID: "device-\(roomIndex)-\(playerIndex)",
                     metadata: [:]
                 )
-                if let result = try? await room.keeper.stepTicks(until: { try await room.adapter.performJoin(
+                _ = try? await room.keeper.stepTicks(until: { try await room.adapter.performJoin(
                     playerSession: playerSession,
                     clientID: clientID,
                     sessionID: sessionID,
-                    authInfo: nil as AuthenticatedInfo?
-                ) }) {
-                    await room.adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
-                }
+                    authInfo: nil as AuthenticatedInfo?,
+                    joinResponse: benchmarkJoinResponse(landID: room.landID.stringValue)
+                ) })
             }
         }
         
@@ -724,14 +722,13 @@ enum BenchmarkRunner {
                     deviceID: "device-\(roomIndex)-\(playerIndex)",
                     metadata: [:]
                 )
-                if let result = try? await room.keeper.stepTicks(until: { try await room.adapter.performJoin(
+                _ = try? await room.keeper.stepTicks(until: { try await room.adapter.performJoin(
                     playerSession: playerSession,
                     clientID: clientID,
                     sessionID: sessionID,
-                    authInfo: nil as AuthenticatedInfo?
-                ) }) {
-                    await room.adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
-                }
+                    authInfo: nil as AuthenticatedInfo?,
+                    joinResponse: benchmarkJoinResponse(landID: room.landID.stringValue)
+                ) })
             }
         }
         
@@ -920,14 +917,13 @@ enum BenchmarkRunner {
                 deviceID: "device-\(roomIndex)-\(playerIndex)",
                 metadata: [:]
             )
-            if let result = try? await keeper.stepTicks(until: { try await adapter.performJoin(
+            _ = try? await keeper.stepTicks(until: { try await adapter.performJoin(
                 playerSession: playerSession,
                 clientID: clientID,
                 sessionID: sessionID,
-                authInfo: nil as AuthenticatedInfo?
-            ) }) {
-                await adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
-            }
+                authInfo: nil as AuthenticatedInfo?,
+                joinResponse: benchmarkJoinResponse(landID: landID.stringValue)
+            ) })
         }
         
         // Fail loudly if the land's join policy rejected any player
@@ -1153,14 +1149,13 @@ enum BenchmarkRunner {
             deviceID: "device-\(index)",
             metadata: [:]
         )
-        if let result = try? await keeper.stepTicks(until: { try await adapter.performJoin(
+        _ = try? await keeper.stepTicks(until: { try await adapter.performJoin(
             playerSession: playerSession,
             clientID: clientID,
             sessionID: sessionID,
-            authInfo: nil as AuthenticatedInfo?
-        ) }) {
-            await adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
-        }
+            authInfo: nil as AuthenticatedInfo?,
+            joinResponse: benchmarkJoinResponse(landID: "benchmark-land")
+        ) })
     }
 
     // Initial sync
