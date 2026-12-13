@@ -7,7 +7,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
-@testable import SwiftStateTreeTransport
+@_spi(Diagnostics) @testable import SwiftStateTreeTransport
 import SwiftStateTreeTestSupport
 
 /// A connection that records every frame it is sent and its closes.
@@ -173,8 +173,19 @@ struct RouterJoinHarness<State: StateNodeProtocol> {
         ))
     }
 
-    /// Sends `session`'s join frame to the router and returns when the router's handler does:
-    /// an admitted join has had its JoinResponse and firstSync sent by then.
+    /// Waits until every frame sent so far has reached its connection: the in-turn joins' flips
+    /// (the router's handler returns after a join's admission, before its flip), then the
+    /// adapter's writer, then the transport's per-session send queues. Call it before reading a
+    /// connection's frames.
+    func settle() async {
+        await router.waitForNoPendingFlipForTesting()
+        await adapter.waitForOutboundIdleForTesting()
+        await transport.flushSessionQueues()
+    }
+
+    /// Sends `session`'s join frame to the router and returns when the router's handler does,
+    /// after the join's admission (OnJoin applied, the session joined). Its JoinResponse and
+    /// firstSync go out at the flip, after it: `settle()` waits for them.
     func join(
         _ session: SessionID,
         requestID: String = "join-1",

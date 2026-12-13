@@ -119,7 +119,7 @@ func testMultipleStateTransitions() async throws {
             metadata: nil
         )
         let joinData = try JSONEncoder().encode(joinRequest)
-        // The router's handler returns after the join's flip.
+        // The router's handler returns after the join's admission: the session is joined.
         await h.send(joinData, from: session1)
 
         let joined = await adapter.isJoined(sessionID: session1)

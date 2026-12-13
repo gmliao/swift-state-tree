@@ -102,7 +102,7 @@ func testTransportAdapterSyncNow() async throws {
 
     // A sync after the join runs without error and leaves the session joined.
     await h.adapter.syncNow()
-    await h.adapter.waitForOutboundIdleForTesting()
+    await h.settle()
     #expect(await h.adapter.isJoined(sessionID: sessionID))
     #expect(await connection.messages.contains { $0.kind == .joinResponse }, "no JoinResponse was sent")
 }

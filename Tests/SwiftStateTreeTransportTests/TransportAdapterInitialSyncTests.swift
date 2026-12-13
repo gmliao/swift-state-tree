@@ -222,12 +222,12 @@ func testTwoPlayersJoinAndSync_DoesNotCrash() async throws {
         metadata: nil
     )
     await h.send(try JSONEncoder().encode(join1), from: session1)
-    await adapter.waitForOutboundIdleForTesting()
+    await h.settle()
     await h.send(try JSONEncoder().encode(join2), from: session2)
-    await adapter.waitForOutboundIdleForTesting()
+    await h.settle()
 
     await adapter.syncNow()
-    await adapter.waitForOutboundIdleForTesting()
+    await h.settle()
 
     #expect(await adapter.isJoined(sessionID: session1))
     #expect(await adapter.isJoined(sessionID: session2))

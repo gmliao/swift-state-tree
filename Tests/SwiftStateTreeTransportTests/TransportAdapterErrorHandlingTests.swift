@@ -239,7 +239,8 @@ func testJoinAfterDisconnect() async throws {
 }
 
 // "Join request with mismatched landID is rejected" retired with the adapter's join frame (#1333 PR C, D1):
-// the router routes a join by its land type, so a join naming another land never reaches this
-// land's adapter; LandRouterTests' "Join non-existent instance returns error when
-// allowAutoCreateOnJoin is false" covers a join the router can't route.
+// the adapter's land-ID check ran on that frame only. A router join names a land type, and the
+// router has no refusal of a land type it doesn't serve yet: its registry only asserts that the
+// factory's definition matches (LandTypeRegistry.getLandDefinition). That gap is the router's,
+// tracked on its own; no row here pins it.
 

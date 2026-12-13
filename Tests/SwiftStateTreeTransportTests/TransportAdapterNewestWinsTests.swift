@@ -404,8 +404,14 @@ struct TransportAdapterNewestWinsTests {
         for (session, client) in [(s1, c1), (s2, c2)] {
             connections.append(await h.connect(session, clientID: client))
             try await h.join(session, requestID: "join-\(session.rawValue)", playerID: player.rawValue, deviceID: "dev")
-            // The router's handler returns after the join's flip: its JoinResponse and firstSync went out.
-            #expect(await h.adapter.isJoined(sessionID: session), "\(session) didn't join")
+            // The router's handler returns after the join's admission; the first sync goes out at
+            // the flip, after it, so wait for that before the next join (as the old row did).
+            await h.settle()
+            let firstSyncs = await connections.last!.frames.filter {
+                if case .firstSync = try? JSONDecoder().decode(StateUpdate.self, from: $0) { return true }
+                return false
+            }
+            #expect(firstSyncs.count == 1, "\(session)'s first sync didn't go out")
         }
         #expect(await h.adapter.membershipSessionIDs(for: player) == [s2])
         #expect(await connections[0].waitUntilClosed(), "the superseded session is closed")

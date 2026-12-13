@@ -1,6 +1,10 @@
 // Tests/SwiftStateTreeTransportTests/TransportAdapterInitialSyncOrderingTests.swift
 //
 // Verifies join response and initial sync ordering, including rejoin after UI leave.
+//
+// The rows join with the shared in-turn builder join on a recording transport (#1333 PR C, D1:
+// the adapter's own join frame is gone): their point is the adapter's send order, which the
+// recording transport sees as the adapter sends.
 
 import Foundation
 import Testing
@@ -50,36 +54,32 @@ func testJoinResponseBeforeFirstSyncWhenSyncNowRuns() async throws {
         }
     }
     
-    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
-    let h = try await RouterJoinHarness.make(definition, initialState: { InitialSyncOrderingTestState() })
-    let adapter = h.adapter
+    let transport = RecordingTransport()
+    let keeper = LandKeeper(definition: definition, initialState: InitialSyncOrderingTestState()) // keeper-entry: allow the adapter under test sends through a recording transport, whose send order is the row's point
+    let adapter = TransportAdapter(
+        keeper: keeper,
+        transport: transport,
+        landID: "ordering-test"
+    )
+    await transport.setDelegate(adapter)
     
     let sessionID = SessionID("sess-1")
     let clientID = ClientID("cli-1")
     
-    let connection = await h.connect(sessionID, clientID: clientID)
+    await adapter.onConnect(sessionID: sessionID, clientID: clientID)
     
-    await connection.setOnSend { data in
+    await transport.setOnSend { data, _ in
         if let msg = try? JSONDecoder().decode(TransportMessage.self, from: data),
            msg.kind == .joinResponse {
             await adapter.syncNow()
         }
     }
     
-    let joinRequest = TransportMessage.join(
-        requestID: "req-1",
-        landType: "ordering-test",
-        landInstanceId: nil,
-        playerID: "player-1",
-        deviceID: "device-1",
-        metadata: nil
-    )
-    let joinData = try JSONEncoder().encode(joinRequest)
-    await h.send(joinData, from: sessionID)
+    try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: sessionID, clientID: clientID, playerID: PlayerID("player-1"))
     
     await adapter.waitForOutboundIdleForTesting()
     
-    let messages = await connection.frames
+    let messages = await transport.recordedMessages()
     let order = messageOrder(from: messages)
     
     #expect(order == ["joinResponse", "firstSync"], "Expected joinResponse before firstSync, got \(order)")
@@ -95,47 +95,35 @@ func testUiLeaveHomeRejoinSendsFirstSync() async throws {
         }
     }
     
-    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
-    let h = try await RouterJoinHarness.make(definition, initialState: { InitialSyncOrderingTestState() })
-    let adapter = h.adapter
+    let transport = RecordingTransport()
+    let keeper = LandKeeper(definition: definition, initialState: InitialSyncOrderingTestState()) // keeper-entry: allow the adapter under test sends through a recording transport, whose send order is the row's point
+    let adapter = TransportAdapter(
+        keeper: keeper,
+        transport: transport,
+        landID: "rejoin-test"
+    )
+    await transport.setDelegate(adapter)
     
     let sessionID = SessionID("sess-1")
     let clientID = ClientID("cli-1")
     
-    let connection = await h.connect(sessionID, clientID: clientID)
-    let joinRequest = TransportMessage.join(
-        requestID: "req-1",
-        landType: "rejoin-test",
-        landInstanceId: nil,
-        playerID: "player-1",
-        deviceID: "device-1",
-        metadata: nil
-    )
-    let joinData = try JSONEncoder().encode(joinRequest)
-    await h.send(joinData, from: sessionID)
+    await adapter.onConnect(sessionID: sessionID, clientID: clientID)
+    try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: sessionID, clientID: clientID, playerID: PlayerID("player-1"))
     
     await adapter.waitForOutboundIdleForTesting()
+    _ = await transport.recordedMessages()
     
-    await h.disconnect(sessionID)
+    await adapter.onDisconnect(sessionID: sessionID, clientID: clientID)
     
     let rejoinSessionID = SessionID("sess-2")
     let rejoinClientID = ClientID("cli-2")
     
-    let rejoinConnection = await h.connect(rejoinSessionID, clientID: rejoinClientID)
-    let rejoinRequest = TransportMessage.join(
-        requestID: "req-2",
-        landType: "rejoin-test",
-        landInstanceId: nil,
-        playerID: "player-1",
-        deviceID: "device-2",
-        metadata: nil
-    )
-    let rejoinData = try JSONEncoder().encode(rejoinRequest)
-    await h.send(rejoinData, from: rejoinSessionID)
+    await adapter.onConnect(sessionID: rejoinSessionID, clientID: rejoinClientID)
+    try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: rejoinSessionID, clientID: rejoinClientID, playerID: PlayerID("player-1"))
     
     await adapter.waitForOutboundIdleForTesting()
     
-    let messages = await rejoinConnection.frames
+    let messages = await transport.recordedMessages()
     let order = messageOrder(from: messages)
     let lastTwo = Array(order.suffix(2))
     
@@ -152,29 +140,25 @@ func testSyncNowSkipsInitialSyncingPlayers() async throws {
         }
     }
     
-    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
-    let h = try await RouterJoinHarness.make(definition, initialState: { InitialSyncOrderingTestState() })
-    let adapter = h.adapter
+    let transport = RecordingTransport()
+    let keeper = LandKeeper(definition: definition, initialState: InitialSyncOrderingTestState()) // keeper-entry: allow the adapter under test sends through a recording transport, whose send order is the row's point
+    let adapter = TransportAdapter(
+        keeper: keeper,
+        transport: transport,
+        landID: "skip-test"
+    )
+    await transport.setDelegate(adapter)
     
     let sessionID = SessionID("sess-1")
     let clientID = ClientID("cli-1")
     
-    let connection = await h.connect(sessionID, clientID: clientID)
+    await adapter.onConnect(sessionID: sessionID, clientID: clientID)
     
     // Start join process
-    let joinRequest = TransportMessage.join(
-        requestID: "req-1",
-        landType: "skip-test",
-        landInstanceId: nil,
-        playerID: "player-1",
-        deviceID: "device-1",
-        metadata: nil
-    )
-    let joinData = try JSONEncoder().encode(joinRequest)
     
     // Trigger syncNow during join (simulating concurrent sync)
     // This should be called right after joinResponse is sent, while firstSync is being prepared
-    await connection.setOnSend { data in
+    await transport.setOnSend { data, target in
         if let msg = try? JSONDecoder().decode(TransportMessage.self, from: data),
            msg.kind == .joinResponse {
             // Trigger syncNow right after joinResponse, while player is initial syncing
@@ -182,11 +166,11 @@ func testSyncNowSkipsInitialSyncingPlayers() async throws {
         }
     }
     
-    await h.send(joinData, from: sessionID)
+    try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: sessionID, clientID: clientID, playerID: PlayerID("player-1"))
     
     await adapter.waitForOutboundIdleForTesting()
     
-    let messages = await connection.frames
+    let messages = await transport.recordedMessages()
     let order = messageOrder(from: messages)
     
     // Verify: Should have joinResponse and firstSync

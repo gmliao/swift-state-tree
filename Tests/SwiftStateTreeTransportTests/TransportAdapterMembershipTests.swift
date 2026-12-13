@@ -160,6 +160,7 @@ func testQueuedTargetedEventDroppedAfterDuplicateLoginKick() async throws {
     )
     await h.send(try JSONEncoder().encode(joinA), from: sessionA)
     #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
+    await h.settle()
     let sentToABefore = await connectionA.frames.count
 
     await adapter.sendEvent(
@@ -180,6 +181,7 @@ func testQueuedTargetedEventDroppedAfterDuplicateLoginKick() async throws {
     )
     await h.send(try JSONEncoder().encode(joinB), from: sessionB)
     #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
+    await h.settle()
 
     // Verify lifecycle state
     let isJoinedB = await adapter.isJoined(sessionID: sessionB)
@@ -213,6 +215,7 @@ func testQueuedTargetedEventDroppedAfterDuplicateLoginKick() async throws {
 
     await adapter.syncNow()
     #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
+    await h.settle()
 
     // Session B's frames since: the active target's.
     let frames = await Array(connectionB.frames.dropFirst(sentToBBefore))

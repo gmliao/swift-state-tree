@@ -365,6 +365,7 @@ struct LandRouterTests {
         // Assert: TransportAdapter should have session
         let joinedBefore = await adapter.isJoined(sessionID: sessionID)
         #expect(joinedBefore, "TransportAdapter should have session joined")
+        #expect(await container.keeper.currentState().players[PlayerID("player-1")] == "Joined", "OnJoin didn't add the player")
 
         // 3. Disconnect
         await router.onDisconnect(sessionID: sessionID, clientID: clientID)
@@ -550,7 +551,8 @@ struct LandRouterTests {
         await transport.setDelegate(router)
         
         let sessionID = SessionID("sess-1")
-        await router.onConnect(sessionID: sessionID, clientID: ClientID("cli-1"))
+        let connection = PathIndexReplyConnection()
+        await transport.handleConnection(sessionID: sessionID, connection: connection, authInfo: nil)
         
         // Send JSON join (should succeed even though server is configured for messagepack)
         let joinMsg = TransportMessage.join(
@@ -571,6 +573,13 @@ struct LandRouterTests {
         let boundID = await router.getBoundLandID(for: sessionID)
         #expect(boundID != nil, "JSON join should succeed during handshake even in messagepack mode")
         #expect(boundID?.landType == "basic-test")
+        // The answer is a JSON JoinResponse: the land's MessagePack frames start after it.
+        let reply = try JSONDecoder().decode(TransportMessage.self, from: await connection.firstMessage())
+        guard case .joinResponse(let response) = reply.payload else {
+            Issue.record("the join's answer isn't a JoinResponse: \(reply.kind)")
+            return
+        }
+        #expect(response.success)
     }
     
     // MARK: - Encoding Mode Tests
