@@ -166,7 +166,7 @@ Sources/SwiftStateTreeNIO/HostShutdown.swift 2 existing at #1253
 Sources/SwiftStateTreeNIO/InboundTaskChain.swift 1 existing at #1253
 Sources/SwiftStateTreeNIO/NIOLandHost.swift 4 existing at #1253
 Sources/SwiftStateTreeNIO/NIOLandServer.swift 3 existing at #1253
-Sources/SwiftStateTreeNIO/NIOWebSocketServer.swift 1 existing at #1253
+Sources/SwiftStateTreeNIO/NIOWebSocketServer.swift 3 existing at #1253; two are the Lifecycle start and stop tasks (#101)
 Sources/SwiftStateTreeNIO/ReevaluationFeature.swift 1 existing at #1253
 Sources/SwiftStateTreeNIOProvisioning/ProvisioningMiddleware.swift 1 existing at #1253
 Sources/SwiftStateTreeReevaluationMonitor/ReevaluationRunnerService.swift 2 existing at #1253
