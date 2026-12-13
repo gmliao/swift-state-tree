@@ -1,0 +1,14 @@
+# commit ad3d1659a10f0ece20b6280ca8e83536cacda34b · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== P1a-task-capture.swift: swiftc -swift-version 6 -emit-sil
+exit=1
+P1a-task-capture.swift:10:12: error: noncopyable 'c' cannot be consumed when captured by an escaping closure or borrowed by a non-Escapable type
+== P1b-async-carry.swift: swiftc -swift-version 6 -emit-sil
+exit=0
+== P1c-capture-list.swift: swiftc -swift-version 6 -emit-sil
+exit=1
+P1c-capture-list.swift:9:42: error: noncopyable 'c' cannot be consumed when captured by an escaping closure or borrowed by a non-Escapable type
+== P1d-class-credit.swift: swiftc -swift-version 6 -emit-sil
+exit=0
+== P1e-discard-strong-ref.swift: swiftc -swift-version 6 -emit-sil
+exit=1
+P1e-discard-strong-ref.swift:5:46: error: can only 'discard' type 'Credit' if it contains trivially-destroyed stored properties at this time
