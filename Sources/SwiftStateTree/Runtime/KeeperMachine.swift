@@ -1452,6 +1452,8 @@ extension KeeperModel {
         // nothing it stores in this step.
         if !flows.records.isEmpty {
             let inFlight = membership.leavesInFlight
+            // Tests: a failure posted here is the release's engine take's (Codex r3 on #1430).
+            store.withSide { side in side.probe?("end-of-step-flow-release") }
             flowRelease(where: { key in
                 if case let .leaveEnd(player, generation) = key { inFlight[player] != generation } else { false }
             }, &turn)
