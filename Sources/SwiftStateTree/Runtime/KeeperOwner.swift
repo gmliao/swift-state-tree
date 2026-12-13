@@ -427,9 +427,8 @@ extension LiveLandTurns {
     func stepTickOnce() async {
         guard (try? await ensureInitialized()) != nil else { return }
         guard !Task.isCancelled else { return }
-        // As the keeper's `runTickTurn`: the pending fold goes with the tick (4e).
-        let (fold, foldStart) = takePendingFold()
-        _ = try? await callNoted(.tickDue(fold: fold, foldStart: foldStart), cancellation: .ignoresCancel)
+        // The pending fold goes with the tick, taken in its step (`KeeperModel.loopFold`, F6d).
+        _ = try? await callNoted(.tickDue(), cancellation: .ignoresCancel)
     }
 
     /// `LandKeeper.waitForActionJobs()`: returns once every action job registered when it
@@ -517,10 +516,10 @@ extension LiveLandTurns {
     /// destruction, its released stand-in).
     func attachedTransportForTesting() -> (any LandKeeperTransport)? { store.withSide { $0.attachedTransport } }
 
-    /// `LandKeeper.hasTickLoopForTesting` / `hasSyncLoopForTesting`: the core's loop tasks.
+    /// `LandKeeper.hasTickLoopForTesting` / `hasSyncLoopForTesting`: the loops' schedule.
     func hasLoopsForTesting() -> (tick: Bool, sync: Bool) {
-        let tasks = loopTasksForTesting()
-        return (tasks.tick != nil, tasks.sync != nil)
+        let loops = loopScheduleForTesting()
+        return (loops?.tickInterval != nil, loops?.syncInterval != nil)
     }
 
     /// `LandKeeper.watchActionSlotForTesting`: a watcher on the core side's slot table, which the

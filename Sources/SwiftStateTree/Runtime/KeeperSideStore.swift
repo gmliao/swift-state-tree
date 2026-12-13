@@ -31,6 +31,9 @@ final class KeeperSideStore: @unchecked Sendable {
     /// Whether an output for `.land` before the owner started that key stops a debug build;
     /// the test that pins the counted drop turns it off.
     var assertsOnUnstartedLandKey = true
+    /// Whether the keeper that owns this core has been released (`LiveLandTurnsOwnerBox`), set
+    /// once by the core's init: the loops' fire reads it and ends them (F6d). Nil: never released.
+    var ownerReleased: (@Sendable () -> Bool)?
 
     /// A box for one core. `side` is the core's own fresh side, never the keeper's `turnSide`.
     init(side: KeeperTurnSide) {

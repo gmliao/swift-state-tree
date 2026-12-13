@@ -64,7 +64,7 @@ enum KeeperInitializationLink {
 
 extension LandOps {
     /// The tick loop's interval when the land runs one: a tick handler and its interval. One
-    /// source for the owner's start (`startLoopTasks`) and the flow's flags (F6b).
+    /// source for the loops' start (`KeeperModel.startLoops`) and the flow's flags (F6b).
     var tickLoopInterval: Duration? { tick != nil ? tickInterval : nil }
     /// The sync loop's interval: the sync interval, else the tick interval.
     var syncLoopInterval: Duration? { syncInterval ?? tickInterval }
@@ -159,7 +159,7 @@ extension KeeperModel {
             // land has none: the record gate, whose result's step runs the finish.
             return KeeperInitializationProgress(next: .record, epoch: 0)
         case .startLoops:
-            // The loop tasks carry it on every `.tickDue` and `.syncDue` (F6d's ground).
+            // The loops' start reads it (F6d removes it in its last commit).
             loopEpoch &+= 1
             return KeeperInitializationProgress(next: .loops, epoch: loopEpoch)
         case .done:
