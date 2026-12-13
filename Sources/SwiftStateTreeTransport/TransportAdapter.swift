@@ -284,6 +284,19 @@ package actor TransportAdapter: TransportDelegate {
         for frame in frames { outboundInputForTesting?[frame.sessionID, default: []].append(frame) }
     }
 
+    /// Tests only (#546 B3-3d rows r23h, r23i-writer): the next element `writeElement` hands the
+    /// writer is answered as dropped over the writer's ceiling, without reaching it; the drop's
+    /// close then runs as for a real one.
+    private var dropsNextWriterElementForTesting = false
+
+    /// Arms `dropsNextWriterElementForTesting` (tests only).
+    package func dropNextWriterElementForTesting() { dropsNextWriterElementForTesting = true }
+
+    func takeWriterDropForTesting() -> Bool {
+        defer { dropsNextWriterElementForTesting = false }
+        return dropsNextWriterElementForTesting
+    }
+
     /// Installs a `commitSeamsForTesting` entry (tests only).
     package func setCommitSeamForTesting(_ point: CommitSeamPoint, _ seam: (@Sendable (isolated TransportAdapter) -> Void)?) {
         commitSeamsForTesting[point] = seam

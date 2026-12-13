@@ -1067,3 +1067,60 @@ struct RoutedJoinLateAnswerAfterReconnectTests {
         await adapter.setJoinFlipHeldForTesting(false)
     }
 }
+
+/// B3-3d plan §R6.2 rows r23h (the writer's drop close) and r23i-writer (rev 11): the writer drops
+/// an element over its ceiling (a one-shot seam answers the next element as dropped), and the drop
+/// closes every session it addressed by ID. r23h: the element is a frame addressed to A while A's
+/// routed join is in flight (admitted, its flip held). r23i-writer: the element is A's flip
+/// commit (JoinResponse, firstSync). Expect A closed, no JoinResponse, and no router frame. The
+/// obligation-state half (the close, or the commit, took the answer) comes with the take.
+@Suite("A routed join whose writer element is dropped (#546 B3-3d r23h, r23i-writer)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+struct RoutedJoinWriterDropTests {
+    enum Dropped { case frameToTheJoiningSession, flipCommit }
+
+    private func dropWhileJoining(_ dropped: Dropped) async throws -> [String] {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        await adapter.recordOutboundInputForTesting()
+        await adapter.setJoinFlipHeldForTesting(true)
+        let admitted = TestGate()
+        admitted.open()
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.afterAdmit, arrival: 1) { await admitted.arrive() }
+            .hook)
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        guard await admitted.waitForArrivals(1) else { Issue.record("the routed join was never admitted"); return [] }
+        await adapter.dropNextWriterElementForTesting()
+        switch dropped {
+        case .frameToTheJoiningSession:
+            await adapter.enqueueOutbound(Data("{}".utf8), to: session, kind: .text)
+        case .flipCommit:
+            await adapter.setJoinFlipHeldForTesting(false)
+        }
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        #expect(closed, "the drop didn't close the session")
+        #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "the router's flip answer didn't end")
+        #expect(await withinHangBound { await routedEnded.waitForArrivals(1) }, "the routed join's handling didn't end")
+        #expect(await adapter.outboundCeilingDisconnectCount() == 1)
+        await adapter.setJoinFlipHeldForTesting(false)
+        return await connection.events
+    }
+
+    @Test("r23h (writer drop): a frame to the joining session is dropped over the ceiling: the close, and nothing after it")
+    func writerDropClosesTheJoinOnce() async throws {
+        let events = try await dropWhileJoining(.frameToTheJoiningSession)
+        #expect(events.count == 1 && events.last?.hasPrefix("close:") == true, "\(events)")
+    }
+
+    @Test("r23i-writer: the flip commit's element is dropped over the ceiling: no JoinResponse, the close, no router frame")
+    func flipCommitDroppedClosesTheJoinOnce() async throws {
+        let events = try await dropWhileJoining(.flipCommit)
+        #expect(events.count == 1 && events.last?.hasPrefix("close:") == true, "\(events)")
+    }
+}
+

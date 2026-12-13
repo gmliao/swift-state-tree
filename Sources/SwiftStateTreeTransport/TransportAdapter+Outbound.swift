@@ -66,7 +66,13 @@ extension TransportAdapter {
     /// Its log lines, the writer's included, wait for the end of the sync commit in progress
     /// (`logAfterCommit`, #1105).
     func writeElement(_ frames: [SessionFrame], isSyncCycle: Bool = false) {
+        #if DEBUG
+        let enqueued = takeWriterDropForTesting()
+            ? .droppedOverCeiling
+            : outboundWriter.enqueue(frames, isSyncCycle: isSyncCycle, log: { logAfterCommit($0) })
+        #else
         let enqueued = outboundWriter.enqueue(frames, isSyncCycle: isSyncCycle, log: { logAfterCommit($0) })
+        #endif
         guard enqueued == .droppedOverCeiling else { return }
         var addressed: [SessionID] = []
         var seen = Set<SessionID>()
