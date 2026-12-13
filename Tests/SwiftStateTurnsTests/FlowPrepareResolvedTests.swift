@@ -207,6 +207,107 @@ struct FlowPrepareResolvedTests {
         await actor.send(.end)
     }
 
+    /// The builder gives a commit link no `resolvedInTurn`, because its decision is the commit and a
+    /// commit is never decided inside the link before it. A hand-built one that resolves stops the
+    /// process by name (the same stop #1417 gives `.passOn`).
+    @Test("R6: a hand-built commit link that resolves in the turn stops the process")
+    func commitLinkThatResolvesStopsTheProcess() async {
+        await #expect(processExitsWith: .failure) {
+            let link: FlowLink<FlowProbeMachine> = .prepare(
+                "commit", deadline: nil, runsIn: .completion,
+                files: { _, _, _ in .resolved(5) },
+                run: { ask, _ in ask },
+                decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { _, value, _ in value }))
+            let definition = FlowDefinition<FlowProbeMachine>(
+                name: "ResolvedCommit", links: [link], commitLink: 0,
+                onDrain: { _, _ in .refused(ProbeRefusal.landShuttingDown) },
+                onSuperseded: { _, _ in .refused(ProbeRefusal.superseded) },
+                onCancelled: { _, _ in .failed(CancellationError()) },
+                onFailure: { _, _, error in .failed(error) })
+            let actor = FlowProbeActor([definition], fixture: Fixture())
+            _ = await answer(call(actor, 5))
+        }
+    }
+
+    /// The hand-built join shape (an intake with a reservation, a link that resolves in the turn,
+    /// the commit link). `onIntake` runs inside the intake's apply: a test's stand-in for a cancel
+    /// that lands from another thread in the middle of the segment.
+    private func joinShape(_ runs: Runs, runsIn: FlowRunsIn, onIntake: @escaping @Sendable () -> Void) -> FlowDefinition<FlowProbeMachine> {
+        let intake: FlowLink<FlowProbeMachine> = .validate(
+            "intake", supersedes: nil, acquires: "reservation",
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { model, value, _ in
+                model.reservations += 1
+                onIntake()
+                return value
+            }))
+        let resolve: FlowLink<FlowProbeMachine> = .prepare(
+            "resolve", deadline: nil, runsIn: runsIn,
+            files: { _, _, _ in .resolved(7) },
+            run: { ask, _ in ask },
+            decision: FlowDecision(
+                validate: { _, value in
+                    runs.note("validate")
+                    return .accept(value)
+                },
+                apply: { _, value, _ in
+                    runs.note("apply")
+                    return value
+                }))
+        let commit: FlowLink<FlowProbeMachine> = .validate(
+            "insert", supersedes: nil, acquires: nil,
+            decision: FlowDecision(validate: { _, value in .accept(value) }, apply: { model, value, _ in
+                model.committed.append((value as? Int) ?? -1)
+                return value
+            }))
+        return FlowDefinition<FlowProbeMachine>(
+            name: "ResolvedJoin", links: [intake, resolve, commit], commitLink: 2, acquires: ["reservation"],
+            onDrain: { _, _ in .refused(ProbeRefusal.landShuttingDown) },
+            onSuperseded: { _, _ in .refused(ProbeRefusal.superseded) },
+            onCancelled: { _, _ in .failed(CancellationError()) },
+            onFailure: { _, _, error in .failed(error) })
+    }
+
+    @Test("S1: a cancel that lands mid-segment ends a link that resolves in the turn cancelled, before its decision; no input turn is appended and the reservation is released in that entry", arguments: [FlowRunsIn.completion, .inputTurn])
+    func cancelInTheSegmentEndsTheInstance(_ runsIn: FlowRunsIn) async {
+        let runs = Runs()
+        let board = ProbeBoard()
+        let actor = FlowProbeActor([joinShape(runs, runsIn: runsIn, onIntake: { board.cancelEveryone() })], fixture: Fixture(), board: board)
+        // No tick is stepped: the answer comes from the begin's own seam.
+        #expect(await answer(call(actor, 3)) == "cancelled")
+        #expect(runs.all.isEmpty, "\(runs.all)")
+        #expect(await actor.reservations == 0)
+        #expect(await actor.read { $0.pendingLand }.isEmpty, "an input turn was appended for a cancelled call")
+        #expect(await actor.read { $0.committed }.isEmpty)
+        #expect(await actor.flows.isEmpty)
+        #expect(await actor.flows.nextFiling == 0)
+        await actor.send(.end)
+    }
+
+    @Test("S2: a caller that cancels after its input turn was appended is refused at the input turn: no decision runs, nothing is committed, the reservation is released")
+    func cancelBeforeTheInputTurnIsRefused() async {
+        let runs = Runs()
+        let board = ProbeBoard()
+        let actor = FlowProbeActor([joinShape(runs, runsIn: .inputTurn, onIntake: {})], fixture: Fixture(), board: board)
+        let task = call(actor, 3)
+        guard await waitUntil(actor, { !$0.records.isEmpty }) else {
+            Issue.record("the call never began")
+            return
+        }
+        #expect(await actor.read { $0.pendingLand }.count == 1, "the input turn was not appended")
+        guard let caller = await actor.flows.records.first?.value.caller else {
+            Issue.record("the instance has no caller")
+            return
+        }
+        board.cancel(caller)
+        await actor.send(.tick)
+        #expect(await answer(task) == "cancelled")
+        #expect(runs.all.isEmpty, "\(runs.all)")
+        #expect(await actor.reservations == 0)
+        #expect(await actor.read { $0.committed }.isEmpty)
+        #expect(await actor.flows.isEmpty)
+        await actor.send(.end)
+    }
+
     @Test("R8: the seam a result would have met runs when a link resolves in the turn: on a draining land an .inputTurn link is answered the drain at once, before any input turn", arguments: [FlowRunsIn.completion, .inputTurn])
     func drainSeamRunsAtOnce(_ runsIn: FlowRunsIn) async {
         let runs = Runs()

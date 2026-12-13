@@ -22,6 +22,20 @@ struct ResolvedDrainState: StateNodeProtocol {
     @Sync(.broadcast) var log: [String] = []
 }
 
+@PlainData
+struct ResolvedLoaded: ResolverOutput {
+    let value: String
+}
+
+/// An OnJoin resolver that loads a value: a land with it must still ask.
+struct ResolvedLoadResolver: ContextResolver {
+    typealias Output = ResolvedLoaded
+
+    static func resolve(ctx: ResolverContext) async throws -> ResolvedLoaded {
+        ResolvedLoaded(value: "loaded-\(ctx.playerID.rawValue)")
+    }
+}
+
 private let giveUp: @Sendable () async -> Void = { try? await safeTaskSleep(for: testHangBound) } // wall-clock: the hang bound of a race, never reached by a passing run
 
 private final class Routes: @unchecked Sendable {
@@ -81,6 +95,23 @@ struct PrepareResolvedTests {
             "tick 0: join p1 as a seq 0 outputs 0",
             "tick 1: join p2 as b seq 1 outputs 0",
         ], "\(entries)")
+    }
+
+    @Test("R4b: a join whose OnJoin declares a resolver still asks: one flowStep, and OnJoin sees the resolver's output")
+    func joinWithAnOnJoinResolverStillAsks() async throws {
+        let definition = Land("resolved-join-ask", using: ResolvedJoinState.self) {
+            Rules { OnJoin(resolvers: ResolvedLoadResolver.self) { state, loaded, ctx in state.joined.append("\(ctx.playerID.rawValue)=\(loaded?.value ?? "missing")") } }
+        }
+        let land = try await KeeperTestHarness(definition, initialState: ResolvedJoinState(), landID: "resolved-join-ask:\(UUID().uuidString)", hangBound: testHangBound)
+        _ = await land.settle()
+        let before = land.subModelRoutes.count
+        _ = try await land.join("p1")
+        _ = await land.settle()
+        let routes = Array(land.subModelRoutes.dropFirst(before))
+        let joined = await land.keeper.currentState().joined
+        try await land.finish()
+        #expect(routes.filter { $0 == "flowStep" }.count == 1, "the join took \(routes)")
+        #expect(joined == ["p1=loaded-p1"], "OnJoin ran as \(joined)")
     }
 
     @Test("R5: a stop of a land whose OnDestroyWhenEmpty and OnFinalize declare no resolvers takes one flowStep, the notify's, and runs both handlers in order")

@@ -2405,12 +2405,19 @@ extension FlowHost {
                         fatalError("flow \(definition.name): link \(definition.links[record.link].label) is the commit link and can't resolve in the turn; its decision is the commit")
                     }
                     // #1424: the value is known in the turn; no request, no worker, no deadline.
-                    // The drain seam a worker's result would have met runs here: a draining land ends
-                    // the instance now, not at an input turn the drain may hold back. The other seam
-                    // checks can't differ inside one entry: a claim made by an earlier link is staged,
-                    // not yet the scope's latest, and no caller's cancel lands in this segment.
+                    // The seams a worker's result would have met that can move inside this segment
+                    // run here: the drain (a draining land ends the instance now, not at an input
+                    // turn the drain may hold back) and the caller's cancel (its flag is set from
+                    // the cancelling thread, outside any turn, so it can flip mid-segment). Supersede
+                    // and a stale generation can't move here, because only turn state feeds them: a
+                    // claim made by an earlier link is staged, not yet the scope's latest, so the
+                    // full seam would wrongly supersede.
                     if !record.passesDrainSeams, flowIsDraining(turn.behavior) {
                         exit(record, id, .drain, &staging, &turn)
+                        return
+                    }
+                    if callerCancelled(record, &turn) {
+                        exit(record, id, .cancelled, &staging, &turn)
                         return
                     }
                     // What a result would have brought it to is checked here, as the result path does.
