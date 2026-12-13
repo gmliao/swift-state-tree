@@ -1,6 +1,6 @@
 # F6c-2: the initialization's phases and box as values (#1335 §5)
 
-Status: rev 2, Review r2 GO with one nit folded (D2.3's order within one entry). Rev 1: Review r1 answered (§7: MF1, S1–S3, the nit). Rev 0 plus P2 (D2.2's record is parked: the initialize record isn't plain). This plan follows F6c-1 (#1438, 2dd25611), which deleted the drive initialization. The F6 plan (`2026-12-12-f6-initialization-onto-the-flow.md` §4.2, rev 0.5) split F6c and gave F6c-2 this scope: the phases and `KeeperInitializationFlowBox` as link values, `initializationFlowEnded` reading the instance's exit instead of a phase, and `initializeResolversTask`'s place as the #955 cancel.
+Status: rev 3, the S3 rows as built on #1442 (no weak reference to the recorder: a parked submission keeps only its handle and result). Rev 2: Review r2 GO with one nit folded (D2.3's order within one entry). Rev 1: Review r1 answered (§7: MF1, S1–S3, the nit). Rev 0 plus P2 (D2.2's record is parked: the initialize record isn't plain). This plan follows F6c-1 (#1438, 2dd25611), which deleted the drive initialization. The F6 plan (`2026-12-12-f6-initialization-onto-the-flow.md` §4.2, rev 0.5) split F6c and gave F6c-2 this scope: the phases and `KeeperInitializationFlowBox` as link values, `initializationFlowEnded` reading the instance's exit instead of a phase, and `initializeResolversTask`'s place as the #955 cancel.
 
 It also closes two items the F6 plan still owes: #593's OnInitialize item, and #744, which was to be checked at F6 (§6).
 
@@ -79,7 +79,7 @@ It also keeps one plain stored fact, `onInitializeAppliedInFlight: Bool`, which 
 
 With these, `KeeperInitializationFlowBox` goes. `KeeperFlowReads` gains one per-instance initialization row (inputs, error, submission), cleared at the instance's end as the box is today (`clear()`, Codex S4 on #1413).
 
-**Cleared on every end (rev 1, S3; P3).** In production, the core ends only after the initialization has ended. `endCore` has three callers. `drainEnded` calls it when `didInitialize` (`KeeperMachine.swift:1840`). Otherwise it defers to `endCoreAfterInitializationIfDue` (`:1812`), which runs from `initializationFlowEndIfDue` after `initializationFlowEnded` has cleared the row. The third, `.endCoreForTesting` (`:1021`), can end the core with the instance live, and `flowEndAll` then drops it without `initializationFlowEnded`. Today that path leaves the box filled. So `endCore` also clears the initialization row, before `flowEndAll`. The parked submission is a Task holding the recorder, and so are the parked inputs' executors. They then die with the core's end, not with the keeper (#1430's `failureClosedPort` lesson: a port kept past the end keeps its owner alive). New row (§5): `.endCoreForTesting` while held at the record gate, then the row is empty and the recorder's submission is released (`holdsInitializeResolversTask == false`, plus a weak reference to the recorder going nil).
+**Cleared on every end (rev 1, S3; P3).** In production, the core ends only after the initialization has ended. `endCore` has three callers. `drainEnded` calls it when `didInitialize` (`KeeperMachine.swift:1840`). Otherwise it defers to `endCoreAfterInitializationIfDue` (`:1812`), which runs from `initializationFlowEndIfDue` after `initializationFlowEnded` has cleared the row. The third, `.endCoreForTesting` (`:1021`), can end the core with the instance live, and `flowEndAll` then drops it without `initializationFlowEnded`. Today that path leaves the box filled. So `endCore` also clears the initialization row, before `flowEndAll`. What stays parked otherwise is the submission's Task handle and its result, the parked inputs' executors and context, and a late resolver result. These then go with the core's end, not with the keeper (#1430's `failureClosedPort` lesson: keep nothing past the end). A parked submission doesn't keep the recorder alive: a running Task retains its own closure until it completes, whether or not the box keeps its handle. New rows (§5): the core's end while the resolver is held, then the row is empty (`holdsInitializeResolversTask == false`, `initializationParkedIsEmpty`); and a box-level row in which a parked submission is gone after `clear()` (`isEmpty`, and `takeRecord` finds none). Rev 3 (Review on #1442): this replaces rev 1's weak reference to the recorder, which couldn't tell a cleared box from an uncleared one.
 
 **Why not an engine handoff for a callerless instance.** That would be a core change (`Flow.swift:2510`) for one adopter, and the two host-owed values are plain and fit the model. F5's drain flow is not a second adopter (rev 1, S2; P3). It also begins without a caller (`flowBeginTeardown`, `KeeperMachine.swift:1876`). But it hands its host no value: its end check `drainFlowEndIfDone` reads only the model (`drainPhase`, `destructionFinished`, the teardown records). Its non-plain values (`teardownPort`, `teardownRandom`) are owner-side fields that its own links set (`KeeperDrainFlow.swift:165`, `:168`) and clear (`:132`, `:133`); none crosses to the host. So no core change comes first. A later flow that must hand a host a value after its instance ends would be the second adopter, and then the engine handoff is the better cut.
 
@@ -122,7 +122,7 @@ If Review prefers the engine handoff (D2), that core PR goes first and this PR s
   - a row where the instance ends at the drain seam with an error, inputs or a submission still parked, and the row is cleared (S4's twin);
   - a census row for the parked initialization row;
   - S1: the owed outputs and the loop start taken once across two host entries (D2.3);
-  - S3: `.endCoreForTesting` while held at the record gate clears the row and releases the recorder (D2).
+  - S3: `.endCoreForTesting` while the resolver is held clears the row, and a box-level row shows that `clear()` drops a parked submission (D2).
 - **Mutants (cloud):**
   - `initializationFlowEnded` reads `!onInitializeAppliedInFlight`: the two "ends by drain" rows go red;
   - `initializationApplied` loses its `initializationPhase.applied` half: the reevaluation rows that read `lifecycleFlagsForTesting().initializationApplied` after a replayed initialization go red. If none does, the PR adds one (MF1's pin);
@@ -155,6 +155,10 @@ If Review prefers the engine handoff (D2), that core PR goes first and this PR s
 - **Nit (the rows that decide split segment or live flag): named in D1.**
 
 ## Probes
+
+Rev 3:
+
+Probes: none — wording only (the S3 rows as built on #1442; the weak-reference claim corrected).
 
 Rev 2:
 

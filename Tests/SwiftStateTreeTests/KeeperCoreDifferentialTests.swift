@@ -11,6 +11,7 @@ import Foundation
 import Testing
 import SwiftStateTurns
 import SwiftStateTreeTestSupport
+import Logging
 @testable import SwiftStateTree
 
 // MARK: - The land
@@ -260,6 +261,17 @@ extension WatermarkGate {
         }
         try Task.checkCancellation()
     }
+}
+
+/// Tests: an initialization resolving around `cancellation`, with no resolvers (the F6c-2 box rows).
+func coreDiffResolving(_ cancellation: KeeperInitializeResolversTask) -> KeeperInitializeResolving {
+    let ctx = LandContext(
+        landID: "core-diff:box", playerID: PlayerID("system"), clientID: ClientID("system"), sessionID: SessionID("system"),
+        services: LandServices(), logger: Logger(label: "test"), deviceID: nil, metadata: [:],
+        emitEventHandler: { _, _ in }, requestSyncNowHandler: { }, requestSyncBroadcastOnlyHandler: { }
+    )
+    return KeeperInitializeResolving(ctx: ctx, sequence: 1, sequenceAfterTake: 2, executors: [],
+                                     resolverContext: ResolverContext(landContext: ctx, currentState: CoreDiffState()), cancellation: cancellation)
 }
 
 /// OnInitialize's gate and failure mark, by land ID (the core and its twin's source share it).
@@ -577,6 +589,8 @@ final class CoreDiffHooks: LiveLandTurnsTestHooks, @unchecked Sendable {
     let forceShutdownReturnGate = CoreDiffArmedGate()
     /// Each initialization record hand-off, as it starts its wait for the recorder.
     let recordHandOffs = EventLog()
+    /// Each time the resolvers' owner work offered its result to the initialization box.
+    let resolvedOffers = EventLog()
     /// One "wake `id`" per sync follow-up's effect that returned (K2-2 commit 3c).
     let followUpWakes = EventLog()
     /// The names of the inputs whose step has ended (`onInputSteppedForTesting`).
@@ -619,6 +633,7 @@ final class CoreDiffHooks: LiveLandTurnsTestHooks, @unchecked Sendable {
     }
     func noteInitializeResolving(_ resolving: KeeperInitializeResolving) { initializeResolvingSeen.set(resolving) }
     func noteInitializeRecord(hasSubmission: Bool) { recordHandOffs.append(hasSubmission ? "awaiting the hand-off" : "no submission") }
+    func noteInitializeResolvedOffered() { resolvedOffers.append("offered") }
     func noteFollowUpWake(_ id: UInt64) { followUpWakes.append("wake \(id)") }
 
     func armFlush(send input: KeeperInput, thenAsk query: KeeperQuery) { lock.withLock { armedFlushStore = (input, query) } }
@@ -4441,7 +4456,9 @@ extension KeeperCoreDifferentialTests {
     /// F6c-2 S3 (plan `2026-12-13-f6c2-initialization-values.md` D2, rev 1): the core's test-only
     /// end while OnInitialize's resolver is held. The instance is live, so `flowEndAll` ends it
     /// without `initializationFlowEnded`; `endCore` clears what it parked (the resolving, with its
-    /// executors and #955 cancel), so nothing parked outlives the core.
+    /// executors and #955 cancel), so nothing parked outlives the core. The end cancels the run,
+    /// whose owner work then offers its late result to the box: the row waits for that offer
+    /// before it reads, so a box that keeps it shows on every run (not by timing).
     @Test("F6c-2 S3: the core's end while OnInitialize's resolver is held clears the initialization's parked resolving")
     func coreEndWhileInitializeResolversHeldClearsTheParkedRow() async throws {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, onInitialize: true)
@@ -4455,9 +4472,42 @@ extension KeeperCoreDifferentialTests {
         #expect(held.holdsInitializeResolversTask && !held.initializationParkedIsEmpty, "nothing parked while the resolver is held")
         #expect(pair.harness.initializationLink(held.model) == KeeperInitializationLink.resolvers, "link \(String(describing: pair.harness.initializationLink(held.model)))")
         await pair.harness.endCoreForTesting()
+        guard await pair.harness.diff.resolvedOffers.waitFor({ !$0.isEmpty }) else { Issue.record("the cancelled run's owner work never offered its result"); return }
         let after = await pair.harness.differentialRead()
         #expect(!after.holdsInitializeResolversTask, "the core's end left the parked resolving")
         #expect(after.initializationParkedIsEmpty, "the core's end left the initialization's parked row")
+    }
+
+    /// F6c-2 (Codex S2 on #1442): the box's clear drops a submission still parked for the record
+    /// gate (one the host filled after its entry, which the gate's owner work hasn't taken yet), so
+    /// the submission's task, which holds the recorder, doesn't outlive the instance or the core.
+    @Test("F6c-2: the initialization box's clear drops a parked record submission")
+    func initializationBoxClearDropsAParkedSubmission() async throws {
+        let box = KeeperInitializationFlowBox()
+        box.noteStagedRecord()
+        box.fillSubmission(RecorderSubmission(forTesting: Task {}))
+        #expect(!box.isEmpty, "the filled submission wasn't parked")
+        box.clear()
+        #expect(box.isEmpty, "the clear left the parked submission")
+        #expect(box.takeRecord().submission == nil, "the record gate still finds a submission after the clear")
+    }
+
+    /// F6c-2 (Codex S1 on #1442, Review's shape): the resolvers' owner work offers its result for
+    /// the run it started; the box keeps it only while that run is parked (its cancel handle is the
+    /// ticket). After a clear, or once another run is parked, the late result leaves nothing.
+    @Test("F6c-2: a resolvers' result offered after the box's clear, or for a run no longer parked, leaves nothing", arguments: [false, true])
+    func initializationBoxDropsALateResolverResult(replaced: Bool) async throws {
+        let box = KeeperInitializationFlowBox()
+        let a = KeeperInitializeResolversTask()
+        box.holdResolving(coreDiffResolving(a))
+        if replaced {
+            box.holdResolving(coreDiffResolving(KeeperInitializeResolversTask()))
+        } else {
+            box.clear()
+        }
+        box.holdResolved(.failure(CancellationError()), cancelled: true, for: a)
+        #expect(box.takeResolvedValue() == nil, "the box kept run A's late result (replaced: \(replaced))")
+        if !replaced { #expect(box.isEmpty, "the cleared box kept run A's late result") }
     }
 
     /// F6c-2 S1 (plan D2.3, rev 1–2): the owed outputs and the loop start are taken in the entry
@@ -4479,12 +4529,19 @@ extension KeeperCoreDifferentialTests {
                 _ = core.post(.landFailure(LandFailure(kind: .syncPlan, detail: "F6c-2 S1", position: LandFailurePosition(stage: .syncPhase))))
             }
         }
+        let submissions = await pair.harness.recorderSubmissions()
+        submissions.startTraceForTesting()
         let waiter = Task { try await pair.harness.call(.awaitInitialized) }
         guard await pair.harness.waitForInputs(named: "awaitInitialized", count: 1) else { return }
         await pair.harness.drive(.initialize)
         _ = await resultWithinHangBound(waiter)
         await pair.harness.setProbe(nil)
         guard await pair.harness.waitForInitializationStep("the initialization's end", until: { $0.didInitialize }) else { return }
+        // The initialize record is staged exactly once, settled or not: its tick-0 record (a land
+        // failure's own record is `terminal`). A staging the settled entry dropped shows here,
+        // where the hand-off count can't tell it from a gate that never ran.
+        let staged = submissions.traceForTesting.filter { $0 != "terminal" && $0 != "endTurn" }
+        #expect(staged.count == 1, "initialize records staged: \(submissions.traceForTesting)")
         let read = await pair.harness.differentialRead()
         #expect(read.model.initializationOwed == nil && !read.model.initializationOwesLoopStart, "owed after the end")
         #expect(read.initializationParkedIsEmpty, "parked after the end")
@@ -4523,7 +4580,7 @@ extension KeeperCoreDifferentialTests {
         guard await harness.waitForInputs(named: "awaitInitialized", count: 1) else { return }
         await ResolverDeadline.$metricsForTesting.withValue(coreMetrics) { await harness.drive(.initialize) }
         guard await coreGate.waitUntilEntered("the core's OnInitialize resolver") else { return }
-        #expect(await harness.differentialRead().holdsInitializeResolversTask, "the core's side holds no box during the resolvers")
+        #expect(await harness.differentialRead().holdsInitializeResolversTask, "no resolving parked during the resolvers")
         await harness.drive(.inputDrainDue)
         #expect(await harness.differentialRead().failure != nil, "the failure didn't apply on the core")
         guard let coreEarlyResult = await resultWithinHangBound(coreEarly) else {
@@ -4532,7 +4589,7 @@ extension KeeperCoreDifferentialTests {
         }
         let coreLate = await resultWithinHangBound(Task { try await harness.call(.awaitInitialized) })
         let coreRead = await harness.differentialRead()
-        #expect(!coreRead.holdsInitializeResolversTask, "the core's side still holds the box after the drain ended the initialization")
+        #expect(!coreRead.holdsInitializeResolversTask, "the resolving is still parked after the drain ended the initialization")
         #expect(CoreDiffInitGates.cancelsSeen(landID) == (honoursCancellation ? 1 : 0), "the cancel didn't reach the core's resolver: \(CoreDiffInitGates.cancelsSeen(landID))")
 
         let expected = String(describing: failure)
@@ -4662,7 +4719,7 @@ extension KeeperCoreDifferentialTests {
         harness.initializeStartGate.arm(startHold)
         await harness.drive(.initialize)
         guard await startHold.waitUntilEntered("the perform, before its start") else { return }
-        #expect(await harness.differentialRead().holdsInitializeResolversTask, "the side holds no box after .initialize")
+        #expect(await harness.differentialRead().holdsInitializeResolversTask, "no resolving parked after .initialize")
         // The failure steps now: `failLand` cancels the box, which has no task yet.
         await harness.drive(.inputDrainDue)
         #expect(await harness.differentialRead().failure != nil, "the failure didn't apply on the core")
@@ -4678,7 +4735,7 @@ extension KeeperCoreDifferentialTests {
             #expect(initializationCause(error) == expected, "\(label): \(error)")
         }
         #expect(read.model.initializationPhase == .abandonedByDrain, "\(read.model.initializationPhase)")
-        #expect(!read.holdsInitializeResolversTask, "the side still holds the box")
+        #expect(!read.holdsInitializeResolversTask, "the resolving is still parked")
     }
 
     @Test("At the initialization's record the core's side no longer holds the resolvers' box (#955)")
@@ -4692,7 +4749,7 @@ extension KeeperCoreDifferentialTests {
         pair.harness.armedRecordGate.arm(coreHold)
         await pair.harness.drive(.initialize)
         guard await coreHold.waitUntilEntered("the core's initialization record") else { return }
-        #expect(await pair.harness.differentialRead().holdsInitializeResolversTask == false, "the core's side still holds the box at the record")
+        #expect(await pair.harness.differentialRead().holdsInitializeResolversTask == false, "the resolving is still parked at the record")
     }
 }
 

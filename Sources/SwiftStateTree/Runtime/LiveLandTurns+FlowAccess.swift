@@ -123,7 +123,7 @@ final class KeeperInitializationFlowBox: @unchecked Sendable {
 
     /// Drops every slot at the instance's end (Codex S4) and at the core's end (F6c-2 S3): a drain
     /// that ended the flow at a seam leaves the resolving, its result or error, or a staged record,
-    /// that no link took; the submission and the executors hold the recorder and resolvers.
+    /// that no link took; the submission's handle and result, the executors and context go with it.
     func clear() {
         lock.withLock {
             resolving = nil; resolved = nil; resolverError = nil; owedRecord = nil; stagedRecord = false; submission = nil

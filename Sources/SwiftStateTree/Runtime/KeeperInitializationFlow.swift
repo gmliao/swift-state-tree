@@ -58,12 +58,14 @@ struct KeeperInitializationProgress: FlowValue {
     var resolved: KeeperInitializationResolved? = nil
 }
 
-/// OnInitialize's sequence number, and `sequence.next` right after the take (the apply's assert
-/// that only land failures took numbers meanwhile).
+/// OnInitialize's sequence number, `sequence.next` right after the take (the apply's assert
+/// that only land failures took numbers meanwhile), and the begin's context's tick, which the
+/// apply's rebuilt context carries (its record's `resolvedAtTick` and its events' tick).
 @PlainData
 struct KeeperInitializationAsk: Sendable, Equatable {
     let sequence: Int64
     let sequenceAfterTake: Int64
+    let tickId: Int64
 }
 
 /// The resolvers' result as a value (F6c-2, plan D2.1): their outputs, or how they failed, whose
@@ -201,7 +203,8 @@ extension KeeperModel {
         case let .runResolvers(resolving):
             box.holdResolving(resolving)
             return KeeperInitializationProgress(next: .resolve, epoch: 0,
-                                                ask: KeeperInitializationAsk(sequence: resolving.sequence, sequenceAfterTake: resolving.sequenceAfterTake))
+                                                ask: KeeperInitializationAsk(sequence: resolving.sequence, sequenceAfterTake: resolving.sequenceAfterTake,
+                                                                             tickId: resolving.ctx.tickId ?? lastCommittedTickId))
         case .finish:
             // OnInitialize applied (its outputs owed to the host, which stages the record) or the
             // land has none: the record gate, whose result's step runs the finish.

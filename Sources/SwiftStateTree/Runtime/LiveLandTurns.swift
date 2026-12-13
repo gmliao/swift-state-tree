@@ -28,6 +28,9 @@ protocol LiveLandTurnsTestHooks: AnyObject, Sendable {
     /// The initialization flow's record hand-off, as it starts its wait: whether the entry
     /// staged a submission.
     func noteInitializeRecord(hasSubmission: Bool)
+    /// The initialization flow's resolvers' owner work returned and offered its result to the
+    /// box (`holdResolved`), whether or not the box kept it (F6c-2 S3).
+    func noteInitializeResolvedOffered()
     /// A sync follow-up's wake returned.
     func noteFollowUpWake(_ id: UInt64)
     /// Called at the end of each flush, on the actor, after the owner work: a test's armed
@@ -728,6 +731,7 @@ actor LiveLandTurns: TurnActor {
             guard let resolving = box.pendingResolving else { return }
             let (resolved, cancelled) = await runInitializeResolvers(resolving, counter: abandonmentCounter)
             box.holdResolved(resolved, cancelled: cancelled, for: resolving.cancellation)
+            hooks?.noteInitializeResolvedOffered()
         case KeeperInitializationLink.record:
             let record = box.takeRecord()
             guard record.staged else { return }

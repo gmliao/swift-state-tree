@@ -120,8 +120,8 @@ struct KeeperDifferentialRead: Sendable {
     let isDraining: Bool
     let mailboxFailure: LandFailure?
     let pendingSyncTurnAfterTurn: String
-    /// Whether the side holds OnInitialize's resolver run's box (#955): only while they run.
-    /// OnInitialize's resolving (with its #955 cancel) is parked in the initialization flow's box.
+    /// Whether OnInitialize's resolving (with its #955 cancel) is parked in the initialization
+    /// flow's box: only while its resolvers run (F6c-2).
     let holdsInitializeResolversTask: Bool
     /// Nothing is parked in the initialization flow's box (F6c-2).
     let initializationParkedIsEmpty: Bool

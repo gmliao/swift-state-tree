@@ -7133,9 +7133,12 @@ extension KeeperModel {
             playerID: behavior.config.systemPlayerID,
             clientID: behavior.config.systemClientID,
             sessionID: behavior.config.systemSessionID,
-            tickId: lastCommittedTickId,
+            tickId: ask.tickId,
             resolverOutputs: resolverOutputs
         )
+        // No tick commits while the resolvers run (ticks wait for the initialization): the begin's
+        // tick is still the last one (Review on #1442).
+        assert(ask.tickId == lastCommittedTickId, "a tick committed during OnInitialize's resolvers")
         return initializeApply(behavior, &side, &outputs, ctx: ctx, sequence: ask.sequence)
     }
 

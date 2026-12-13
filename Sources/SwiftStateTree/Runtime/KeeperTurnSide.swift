@@ -431,6 +431,14 @@ package struct RecorderSubmission: Sendable {
     }
 }
 
+#if DEBUG
+extension RecorderSubmission {
+    /// Tests: a submission around `task` (the initialization box's rows, F6c-2). In an extension,
+    /// so the memberwise init the flush uses stays.
+    init(forTesting task: Task<Void, Never>) { self.init(task: task) }
+}
+#endif
+
 /// A weak reference to the keeper, set once in its init before anything reads it (#700 K1b-5
 /// move, D14): the side holds it, so a staged start reaches the keeper without a body holding it.
 final class KeeperReference: @unchecked Sendable {
