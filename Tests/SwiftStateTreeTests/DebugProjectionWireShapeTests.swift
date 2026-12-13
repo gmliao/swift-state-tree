@@ -6,6 +6,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 import SwiftStateTreeDeterministicMath
 
@@ -70,14 +71,14 @@ func debugProjectionUsesWireShapeForFixedPoint(tables: Bool) async throws {
     let client = ClientID("c1")
     let player = PlayerID("p1")
     await adapter.onConnect(sessionID: session, clientID: client)
-    _ = try await adapter.performJoin(
+    // The adapter's in-turn join (#1333): the joiner's JoinResponse and firstSync go out at its flip.
+    _ = try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
         playerSession: PlayerSession(playerID: player.rawValue),
         clientID: client,
         sessionID: session,
-        authInfo: nil
+        authInfo: nil,
+        joinResponse: testJoinResponseBuilder(landID: "debug-projection-wire-shape")
     )
-    // As the router does after the join response: the joiner's firstSync.
-    await adapter.syncStateForNewPlayer(playerID: player, sessionID: session)
     _ = try? await withinDeadline("the outbound writer drains") { await adapter.waitForOutboundIdleForTesting() }
 
     // The value the state wire carried for `position` in the joiner's firstSync.

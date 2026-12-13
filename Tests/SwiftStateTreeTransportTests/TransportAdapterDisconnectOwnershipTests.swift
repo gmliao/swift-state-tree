@@ -36,7 +36,27 @@ private func makeAdapter() async -> (TransportAdapter, LandKeeper<DisconnectOwne
     return (adapter, keeper)
 }
 
+/// The adapter's in-turn join (#1333): the joiner's JoinResponse and firstSync go out at its flip.
 private func join(
+    _ adapter: TransportAdapter,
+    session: SessionID,
+    client: ClientID,
+    player: PlayerID
+) async throws -> TransportAdapter.JoinResult {
+    await adapter.onConnect(sessionID: session, clientID: client)
+    let result = try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
+        playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev-\(client.rawValue)", metadata: [:]),
+        clientID: client,
+        sessionID: session,
+        authInfo: nil,
+        joinResponse: testJoinResponseBuilder(landID: "disconnect-ownership")
+    )
+    return try #require(result)
+}
+
+/// The builder-less join, whose firstSync is a separate call: the row that holds a session in
+/// its initial sync (#1333, flagged for the legacy path's retirement).
+private func legacyJoin(
     _ adapter: TransportAdapter,
     session: SessionID,
     client: ClientID,
@@ -59,13 +79,13 @@ func olderSessionDisconnectKeepsPlayerState() async throws {
     let s1 = SessionID("s1"), c1 = ClientID("c1")
     let s2 = SessionID("s2"), c2 = ClientID("c2")
 
-    let first = try await join(adapter, session: s1, client: c1, player: player)
+    let first = try await legacyJoin(adapter, session: s1, client: c1, player: player)
     await adapter.syncStateForNewPlayer(playerID: player, sessionID: s1)
     #expect(await adapter.syncEngineForTesting().hasReceivedFirstSyncForTesting(player))
 
     // S2 joins as the same player and supersedes S1 (newest wins): S1 leaves the membership,
     // and the player's sync state restarts with S2. Its initial sync is held (marked, not sent).
-    let second = try await join(adapter, session: s2, client: c2, player: player)
+    let second = try await legacyJoin(adapter, session: s2, client: c2, player: player)
     #expect(second.playerSlot == first.playerSlot)
     #expect(await adapter.membershipSessionIDs(for: player) == [s2])
     #expect(await adapter.syncEngineForTesting().hasReceivedFirstSyncForTesting(player) == false)
@@ -93,7 +113,6 @@ func sessionRegisteredDuringLeaveWaitsForIt() async throws {
     let s2 = SessionID("s2"), c2 = ClientID("c2")
 
     _ = try await join(adapter, session: s1, client: c1, player: player)
-    await adapter.syncStateForNewPlayer(playerID: player, sessionID: s1)
 
     // Hold S1's disconnect at `keeper.leave`, inside the membership queue.
     let leaveGate = TestGate()
@@ -131,7 +150,6 @@ func onlySessionDisconnectClearsPlayerState() async throws {
     let s1 = SessionID("s1"), c1 = ClientID("c1")
 
     _ = try await join(adapter, session: s1, client: c1, player: player)
-    await adapter.syncStateForNewPlayer(playerID: player, sessionID: s1)
     await adapter.onDisconnect(sessionID: s1, clientID: c1)
 
     #expect(await adapter.getPlayerSlot(for: player) == nil)

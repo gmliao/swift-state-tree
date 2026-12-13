@@ -154,26 +154,23 @@ struct AtomicPatternIndexAdapterTests {
         await frames.setDelegate(adapter)
         await keeper.setTransport(adapter)
 
-        // A direct join (no router): the keeper's join, the session, then its first view.
+        // The adapter's in-turn join (#1333): the keeper's join, the session, the JoinResponse and
+        // the joiner's first view, committed together.
         let session = SessionID("s-p1")
         let client = ClientID("c-p1")
         await adapter.onConnect(sessionID: session, clientID: client)
         // A tick land's join completes at its next tick (#954 5c).
-        let decision = try await joinSteppingTicksOnTickLand(keeper) {
-            try await keeper.join(
-                session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]),
-                clientID: client, sessionID: session, services: LandServices()
-            )
+        let joined = try await joinSteppingTicksOnTickLand(keeper) {
+            try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
+                playerSession: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]),
+                clientID: client, sessionID: session, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: "pattern-index-adapter"))
         }
         // The join joins as the player it requested (#1309).
-        let player = PlayerID("p1")
-        guard decision == .allow else {
+        guard let joined, joined.playerID == PlayerID("p1") else {
             Issue.record("the join was denied")
             return
         }
-        await adapter.registerSession(sessionID: session, clientID: client, playerID: player, authInfo: nil)
-        _ = await adapter.allocatePlayerSlot(accountKey: player.rawValue, for: player)
-        await adapter.syncStateForNewPlayer(playerID: player, sessionID: session)
         #expect(await idleWithinBound(adapter), "the first view never reached the transport")
 
         let hasher = PathHasher(pathHashes: pathHashes)

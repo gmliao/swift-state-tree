@@ -372,7 +372,9 @@ extension TakeoverRetiresOldSessionTests {
         await adapter.onConnect(sessionID: old, clientID: ClientID("c-first"))
         // The first join: admitted in its step, its return parked at the turn's record.
         let firstJoin = Task {
-            try await adapter.performJoin(playerSession: player, clientID: ClientID("c-first"), sessionID: old, authInfo: nil)
+            try await adapter.performJoin( // keeper-entry: allow the row's in-turn join
+                playerSession: player, clientID: ClientID("c-first"), sessionID: old, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: "retire-returning"))
         }
         try #require(await atRecord.waitForArrivals(1))
         try #require(await adapter.membershipSessionIDs(for: PlayerID("p")) == [old], "control: the first session was admitted in its step")
@@ -386,8 +388,13 @@ extension TakeoverRetiresOldSessionTests {
         let first = await firstJoin.result
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p")).isEmpty, "the returning join admitted the retired session again: \(first)")
         #expect(await !adapter.isJoined(sessionID: old))
-        // The first join ends with no result (the stale refusal), and its session was superseded once.
-        if case .success(let result) = first { #expect(result == nil, "\(String(describing: result))") } else { Issue.record("the returning join threw: \(first)") }
+        // The first join ends superseded, the in-turn join's answer for a session a takeover retired
+        // before its flip (#1333: the builder-less join answered nil, the stale refusal, instead),
+        // and its session was superseded once.
+        guard case .failure(let error) = first, case .superseded? = error as? JoinFlipError else {
+            Issue.record("the returning join didn't end superseded: \(first)")
+            return
+        }
         #expect(await adapter.supersededSessionCount == 1)
         atLoad.open()
         guard case .allow = try await takeover.value else {

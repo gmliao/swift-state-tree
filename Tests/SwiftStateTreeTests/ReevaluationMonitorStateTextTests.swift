@@ -117,13 +117,13 @@ struct ReevaluationMonitorStateTextTests {
 
         await adapter.onConnect(sessionID: SessionID("s-alice"), clientID: ClientID("c-alice"))
         // A tick land's join completes at its next tick (#954 5c).
-        _ = try await joinSteppingTicksOnTickLand(keeper) { try await adapter.performJoin(
+        _ = try await joinSteppingTicksOnTickLand(keeper) { try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
             playerSession: PlayerSession(playerID: "alice"),
             clientID: ClientID("c-alice"),
             sessionID: SessionID("s-alice"),
-            authInfo: nil
+            authInfo: nil,
+            joinResponse: testJoinResponseBuilder(landID: "reevaluation-monitor:state-text")
         ) }
-        await adapter.syncStateForNewPlayer(playerID: PlayerID("alice"), sessionID: SessionID("s-alice"))
         await keeper.waitForInFlightWorkForTesting()
         await adapter.waitForOutboundIdleForTesting()
         service.startVerification(landType: "state-text", recordFilePath: "/dev/null")

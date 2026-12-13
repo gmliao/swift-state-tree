@@ -21,6 +21,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTestSupport
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 import SwiftStateTreeDeterministicMath
 
@@ -63,6 +64,7 @@ private struct LandCellRun<State: StateNodeProtocol> {
     let keeper: LandKeeper<State>
     let adapter: TransportAdapter
     let transport: LandCellTransport
+    let landID: String
 
     init(
         definition: LandDefinition<State>,
@@ -74,6 +76,7 @@ private struct LandCellRun<State: StateNodeProtocol> {
         pathHashes: [String: UInt32]?
     ) async {
         transport = LandCellTransport()
+        self.landID = landID
         // No sync loop: syncs happen only where the script asks, so runs are comparable.
         keeper = LandKeeper<State>(definition: definition, initialState: State(), autoStartLoops: false)
         adapter = TransportAdapter(
@@ -92,13 +95,14 @@ private struct LandCellRun<State: StateNodeProtocol> {
     func join(_ name: String) async throws {
         let session = SessionID("s-\(name)"), client = ClientID("c-\(name)")
         await adapter.onConnect(sessionID: session, clientID: client)
-        _ = try await adapter.performJoin(
+        let landID = self.landID
+        _ = try await joinSteppingTicksOnTickLand(keeper) { try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
             playerSession: PlayerSession(playerID: name),
             clientID: client,
             sessionID: session,
-            authInfo: nil
-        )
-        await adapter.syncStateForNewPlayer(playerID: PlayerID(name), sessionID: session)
+            authInfo: nil,
+            joinResponse: testJoinResponseBuilder(landID: landID)
+        ) }
         await keeper.waitForInFlightWorkForTesting()
     }
 

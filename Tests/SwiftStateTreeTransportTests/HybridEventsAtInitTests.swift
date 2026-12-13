@@ -95,18 +95,15 @@ struct HybridEventsAtInitTests {
         await keeper.setTransport(adapter)
         let (session, client) = (SessionID("s1"), ClientID("c1"))
         await adapter.onConnect(sessionID: session, clientID: client)
-        let decision = try await joinSteppingTicksOnTickLand(keeper) {
-            try await keeper.join(
-                session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]),
-                clientID: client, sessionID: session, services: LandServices()
-            )
-        }
+        // The adapter's in-turn join (#1333): its JoinResponse and firstSync go out at the flip.
         // The join joins as the player it requested (#1309).
-        let player = PlayerID("p1")
-        guard decision == .allow else { throw CancellationError() }
-        await adapter.registerSession(sessionID: session, clientID: client, playerID: player, authInfo: nil)
-        _ = await adapter.allocatePlayerSlot(accountKey: player.rawValue, for: player)
-        await adapter.syncStateForNewPlayer(playerID: player, sessionID: session)
+        let joined = try await joinSteppingTicksOnTickLand(keeper) {
+            try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
+                playerSession: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]),
+                clientID: client, sessionID: session, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: "hybrid-event-frames"))
+        }
+        guard joined != nil else { throw CancellationError() }
         await adapter.waitForOutboundIdleForTesting()
         return Fixture(keeper: keeper, adapter: adapter, transport: transport, counts: counts, before: counts.counts)
     }

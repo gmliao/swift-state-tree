@@ -221,8 +221,9 @@ struct ReservedSystemIDAdmissionTests {
         await transport.setClientIDSupplierForTesting { _ in client }
         await transport.handleConnection(sessionID: session, connection: PathIndexReplyConnection(), authInfo: nil)
         do {
-            _ = try await adapter.performJoin(
-                playerSession: PlayerSession(playerID: reserved), clientID: client, sessionID: session, authInfo: nil
+            _ = try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
+                playerSession: PlayerSession(playerID: reserved), clientID: client, sessionID: session, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound)
             )
             Issue.record("the join wasn't refused")
         } catch let error as JoinError {

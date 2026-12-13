@@ -74,6 +74,9 @@ struct LeaveChainHoldResolver: ContextResolver {
 }
 
 private struct RegisterSessionFixture {
+    /// The JoinResponse the fixture's in-turn joins send (#1333).
+    static let joinResponse = testJoinResponseBuilder(landID: "register-session")
+
     let keeper: LandKeeper<RegisterSessionTestState>
     let adapter: TransportAdapter
     let transport: RegisterSessionTransport
@@ -133,9 +136,10 @@ private struct RegisterSessionFixture {
     /// The library's join (the router's path): keeper join and admission in the membership queue.
     func libraryJoin(_ session: SessionID, _ client: ClientID, as player: PlayerID) async throws {
         await adapter.onConnect(sessionID: session, clientID: client)
-        let result = try await adapter.performJoin(
+        let result = try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
             playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
-            clientID: client, sessionID: session, authInfo: nil
+            clientID: client, sessionID: session, authInfo: nil,
+            joinResponse: RegisterSessionFixture.joinResponse
         )
         _ = try #require(result)
     }
@@ -626,7 +630,7 @@ struct B3MembershipGapTests {
     let s1 = SessionID("s1"), c1 = ClientID("c1")
     let s2 = SessionID("s2"), c2 = ClientID("c2")
 
-    @Test("G3: a teardown during the join's transport registration answers no join result")
+    @Test("G3: a teardown during the join's transport registration answers no join result: the join throws landClosed")
     func g3TeardownDuringJoinRegistrationAnswersNoJoin() async throws {
         let f = await RegisterSessionFixture()
         let gate = TestGate()
@@ -637,15 +641,21 @@ struct B3MembershipGapTests {
         let join = Task {
             try await f.adapter.performJoin(
                 playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
-                clientID: c1, sessionID: s1, authInfo: nil
+                clientID: c1, sessionID: s1, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: "register-session")
             )
         }
         // The join's registration holds where the WebSocket transport's `registerSession` awaits.
         #expect(await gate.waitForArrivals(1))
         await f.adapter.endSessionTicketsForTeardown()
         gate.open()
-        let result = try await join.value
-        #expect(result == nil, "the join answered \(String(describing: result)) for a session the teardown ended (TA:1874)")
+        // The in-turn join ends with the teardown's answer, `landClosed` (#1333: the builder-less
+        // join returned nil here); either way the ended session gets no join result.
+        let result = await join.result
+        guard case .failure(let error) = result, case .landClosed? = error as? JoinFlipError else {
+            Issue.record("the join answered \(result) for a session the teardown ended")
+            return
+        }
     }
 
     @Test("G1: a join queued behind its session's held disconnect doesn't start after the teardown")
@@ -662,9 +672,10 @@ struct B3MembershipGapTests {
         // The ID connects again and joins: its start queues on s1's lane, behind the disconnect.
         await f.adapter.onConnect(sessionID: s1, clientID: c2)
         let join = Task {
-            try await f.adapter.performJoin(
+            try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
                 playerSession: PlayerSession(playerID: "p2", deviceID: "dev", metadata: [:]),
-                clientID: c2, sessionID: s1, authInfo: nil
+                clientID: c2, sessionID: s1, authInfo: nil,
+                joinResponse: RegisterSessionFixture.joinResponse
             )
         }
         // The hook was installed after the disconnect took its place: this arrival is the join's.
@@ -687,16 +698,18 @@ struct B3MembershipGapTests {
         await f.adapter.onConnect(sessionID: s1, clientID: c1)
         await f.adapter.onConnect(sessionID: s2, clientID: c2)
         let first = Task {
-            try await f.adapter.performJoin(
+            try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
                 playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
-                clientID: c1, sessionID: s1, authInfo: nil
+                clientID: c1, sessionID: s1, authInfo: nil,
+                joinResponse: RegisterSessionFixture.joinResponse
             )
         }
         #expect(await joinGate.waitForArrivals(1))
         let second = Task {
-            try await f.adapter.performJoin(
+            try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
                 playerSession: PlayerSession(playerID: "p2", deviceID: "dev", metadata: [:]),
-                clientID: c2, sessionID: s2, authInfo: nil
+                clientID: c2, sessionID: s2, authInfo: nil,
+                joinResponse: RegisterSessionFixture.joinResponse
             )
         }
         #expect(await queued.waitForArrivals(2))
@@ -730,9 +743,17 @@ struct B3JoinStartsOrderTests {
         await f.adapter.onConnect(sessionID: s2, clientID: c2)
         let session = PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:])
         // The first's answer may be nil: the second takes the player over before its end.
-        let first = Task { try await f.adapter.performJoin(playerSession: session, clientID: c1, sessionID: s1, authInfo: nil) }
+        let first = Task {
+            try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
+                playerSession: session, clientID: c1, sessionID: s1, authInfo: nil,
+                joinResponse: RegisterSessionFixture.joinResponse)
+        }
         #expect(await joinGate.waitForArrivals(1))
-        let second = Task { try await f.adapter.performJoin(playerSession: session, clientID: c2, sessionID: s2, authInfo: nil) }
+        let second = Task {
+            try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
+                playerSession: session, clientID: c2, sessionID: s2, authInfo: nil,
+                joinResponse: RegisterSessionFixture.joinResponse)
+        }
         // The second start is queued: its lane links ran in the step its begin was submitted in,
         // before its queued arrival, so its place on `.membership` is taken behind the held
         // first. Read from the lane, which that step wrote; its gate parks after the arrival.
@@ -768,9 +789,10 @@ struct B3LanePlacesTests {
         await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued, arrival: 1) { await queuedGate.arrive() }.hook)
         await f.adapter.onConnect(sessionID: s1, clientID: c1)
         let join = Task {
-            try await f.adapter.performJoin(
+            try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
                 playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
-                clientID: c1, sessionID: s1, authInfo: nil
+                clientID: c1, sessionID: s1, authInfo: nil,
+                joinResponse: RegisterSessionFixture.joinResponse
             )
         }
         #expect(await queuedGate.waitForArrivals(1))
@@ -796,9 +818,10 @@ struct B3LanePlacesTests {
         await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinStartEntry, arrival: 1) { await entryGate.arrive() }.hook)
         await f.adapter.onConnect(sessionID: s1, clientID: c1)
         let join = Task {
-            try await f.adapter.performJoin(
+            try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
                 playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
-                clientID: c1, sessionID: s1, authInfo: nil
+                clientID: c1, sessionID: s1, authInfo: nil,
+                joinResponse: RegisterSessionFixture.joinResponse
             )
         }
         #expect(await entryGate.waitForArrivals(1))
@@ -828,9 +851,10 @@ struct B3LanePlacesTests {
             .hook)
         await f.adapter.onConnect(sessionID: s1, clientID: c1)
         let join = Task {
-            try await f.adapter.performJoin(
+            try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
                 playerSession: PlayerSession(playerID: "pa", deviceID: "dev", metadata: [:]),
-                clientID: c1, sessionID: s1, authInfo: nil
+                clientID: c1, sessionID: s1, authInfo: nil,
+                joinResponse: RegisterSessionFixture.joinResponse
             )
         }
         #expect(await endGate.waitForArrivals(1))
@@ -867,17 +891,19 @@ struct B3LanePlacesTests {
         await f.adapter.onConnect(sessionID: s1, clientID: c1)
         // Item 1: s2's start; its keeper join answers, held before its end is enqueued.
         let second = Task {
-            try await f.adapter.performJoin(
+            try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
                 playerSession: PlayerSession(playerID: "p2", deviceID: "dev", metadata: [:]),
-                clientID: c2, sessionID: s2, authInfo: nil
+                clientID: c2, sessionID: s2, authInfo: nil,
+                joinResponse: RegisterSessionFixture.joinResponse
             )
         }
         #expect(await outcomeGate.waitForArrivals(1))
         // Item 2: s1's start, held at the keeper's facade, before its intake: it owns `.membership`.
         let first = Task {
-            try await f.adapter.performJoin(
+            try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
                 playerSession: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]),
-                clientID: c1, sessionID: s1, authInfo: nil
+                clientID: c1, sessionID: s1, authInfo: nil,
+                joinResponse: RegisterSessionFixture.joinResponse
             )
         }
         #expect(await joinGate.waitForArrivals(1))
@@ -905,9 +931,10 @@ struct B3LanePlacesTests {
         let queued = await f.queuedSignal(on: adapterHolds)
         await f.adapter.onConnect(sessionID: s2, clientID: c2)
         let join = Task {
-            try await f.adapter.performJoin(
+            try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
                 playerSession: PlayerSession(playerID: "p2", deviceID: "dev", metadata: [:]),
-                clientID: c2, sessionID: s2, authInfo: nil
+                clientID: c2, sessionID: s2, authInfo: nil,
+                joinResponse: RegisterSessionFixture.joinResponse
             )
         }
         #expect(await queued.waitForArrivals(1))
@@ -1085,9 +1112,10 @@ struct B3IntakeStampTests {
         await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued, arrival: 1) { await queuedGate.arrive() }.hook)
         await f.adapter.onConnect(sessionID: s1, clientID: c1)
         let join = Task {
-            try await f.adapter.performJoin(
+            try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
                 playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
-                clientID: c1, sessionID: s1, authInfo: nil
+                clientID: c1, sessionID: s1, authInfo: nil,
+                joinResponse: RegisterSessionFixture.joinResponse
             )
         }
         #expect(await queuedGate.waitForArrivals(1))
@@ -1111,9 +1139,10 @@ struct B3IntakeStampTests {
         await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued, arrival: 2) { await endGate.arrive() }.hook)
         await f.adapter.onConnect(sessionID: s1, clientID: c1)
         let join = Task {
-            try await f.adapter.performJoin(
+            try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
                 playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
-                clientID: c1, sessionID: s1, authInfo: nil
+                clientID: c1, sessionID: s1, authInfo: nil,
+                joinResponse: RegisterSessionFixture.joinResponse
             )
         }
         #expect(await endGate.waitForArrivals(1))

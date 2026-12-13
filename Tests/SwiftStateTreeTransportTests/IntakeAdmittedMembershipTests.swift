@@ -228,9 +228,10 @@ private struct IntakeFenceFixture {
     func libraryJoin(_ session: SessionID? = nil, _ client: ClientID? = nil) async throws {
         let session = session ?? self.session, client = client ?? self.client
         await adapter.onConnect(sessionID: session, clientID: client)
-        let result = try await joinSteppingTicksOnTickLand(keeper) { try await adapter.performJoin(
+        let response = testJoinResponseBuilder(landID: await adapter.landIDForOutbound)
+        let result = try await joinSteppingTicksOnTickLand(keeper) { try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
             playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
-            clientID: client, sessionID: session, authInfo: nil
+            clientID: client, sessionID: session, authInfo: nil, joinResponse: response
         ) }
         _ = try #require(result)
     }

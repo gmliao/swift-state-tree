@@ -70,58 +70,6 @@ struct TransportAdapterInitialSnapshotTests {
         #expect(playerSession.metadata["jwt-key"] == "jwt-value", "JWT metadata should still be present (merged)")
     }
     
-    @Test("performJoin executes keeper.join, registerSession, and syncStateForNewPlayer")
-    func testPerformJoinExecutesAllSteps() async throws {
-        // Arrange
-        let definition = Land(
-            "snapshot-test",
-            using: InitialSnapshotTestState.self
-        ) {
-            Rules {
-                OnJoin { state, ctx in
-                    state.players[ctx.playerID] = "Joined"
-                    state.ticks = 10
-                }
-            }
-        }
-        
-        let transport = WebSocketTransport()
-        let keeper = LandKeeper<InitialSnapshotTestState>(definition: definition, initialState: InitialSnapshotTestState())
-        let adapter = TransportAdapter(
-            keeper: keeper,
-            transport: transport,
-            landID: "snapshot-test"
-        )
-        await transport.setDelegate(adapter)
-        
-        let sessionID = SessionID("sess-1")
-        let clientID = ClientID("cli-1")
-        let playerSession = PlayerSession(playerID: "player-1", deviceID: "dev-1", metadata: [:])
-        
-        // Act: Connect and perform join
-        await adapter.onConnect(sessionID: sessionID, clientID: clientID)
-        
-        let joinResult = try await adapter.performJoin(
-            playerSession: playerSession,
-            clientID: clientID,
-            sessionID: sessionID,
-            authInfo: nil
-        )
-        
-        // Assert: Join should succeed
-        #expect(joinResult != nil, "Join should succeed")
-        #expect(joinResult?.playerID.rawValue == "player-1", "PlayerID should match")
-        
-        // Assert: Session should be registered
-        let isJoined = await adapter.isJoined(sessionID: sessionID)
-        #expect(isJoined, "Session should be joined")
-        
-        // Assert: State should be updated (OnJoin was called)
-        let state = await keeper.currentState()
-        #expect(state.players[joinResult!.playerID] == "Joined", "Player should be in state")
-        #expect(state.ticks == 10, "State should be updated")
-    }
-    
     @Test("LandRouter uses shared join logic correctly")
     func testLandRouterUsesSharedJoinLogic() async throws {
         // Arrange

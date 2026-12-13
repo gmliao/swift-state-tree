@@ -381,9 +381,10 @@ struct SupersedeCloseOrderTests {
         for (client, generation) in [(ca, UInt64(5)), (ca2, UInt64(6))] {
             await adapter.onConnect(sessionID: a, clientID: client)
             do {
-                let result = try await adapter.performJoin(
+                let result = try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
                     playerSession: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true),
-                    clientID: client, sessionID: a, authInfo: nil, connectionGeneration: generations ? generation : nil
+                    clientID: client, sessionID: a, authInfo: nil, connectionGeneration: generations ? generation : nil,
+                    joinResponse: testJoinResponseBuilder(landID: "supersede-close-order")
                 )
                 joined.append(result != nil)
             } catch JoinError.alreadyJoined where !generations && client == ca2 {
