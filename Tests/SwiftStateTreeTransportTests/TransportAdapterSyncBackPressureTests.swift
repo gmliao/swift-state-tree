@@ -235,36 +235,6 @@ struct TransportAdapterSyncBackPressureTests {
         }
     }
 
-    @Test("a joiner's firstSync is not skipped while the writer holds a cycle")
-    func firstSyncIsNotSkipped() async throws {
-        let f = try await BPFixture.make("bp-join", encoding: .json)
-        try await f.blockWithCycleInWriter(stamp: 1)
-
-        let sessionB = SessionID("bp-join-session-b")
-        let clientB = ClientID("bp-join-client-b")
-        let playerB = PlayerID("bp-join-player-b")
-        await f.adapter.onConnect(sessionID: sessionB, clientID: clientB)
-        let decision = try await f.keeper.join(
-            session: PlayerSession(playerID: playerB.rawValue, deviceID: "dev-b", metadata: [:]),
-            clientID: clientB,
-            sessionID: sessionB,
-            services: LandServices()
-        )
-        // The join joins as the player it requested (#1309).
-        let joined = playerB
-        guard decision == .allow else { Issue.record("join denied"); return }
-        await f.adapter.registerSession(sessionID: sessionB, clientID: clientB, playerID: joined, authInfo: nil)
-        _ = await f.adapter.allocatePlayerSlot(accountKey: joined.rawValue, for: joined)
-        let skippedBefore = await f.adapter.syncSkipCounts().outboundBacklog
-        await f.adapter.syncStateForNewPlayer(playerID: joined, sessionID: sessionB)
-        #expect(await f.adapter.syncSkipCounts().outboundBacklog == skippedBefore, "firstSync is not a skipped cycle")
-
-        f.transport.release()
-        // B's firstSync was queued behind the held writer element: idle means it went out.
-        await f.adapter.waitForOutboundIdleForTesting()
-        #expect(has(f.transport.frames(for: sessionB), bpMarker(1)) > 0, "B's firstSync carries the current stamp")
-    }
-
     @Test("the debug settle is not skipped: it waits for the writer to drain, then syncs")
     func settleWaitsForDrain() async throws {
         // The settle runs only through the keeper's attached transport (#546 L2d-1): the

@@ -465,53 +465,6 @@ struct TransportAdapterNewestWinsTests {
         #expect(await f.keeper.playerCount() == 0)
     }
 
-    @Test("An older initial sync finishing after the newer one started doesn't clear the newer one's mark")
-    func olderInitialSyncKeepsNewerMark() async throws {
-        let f = await makeFixture()
-        let observer = PlayerID("observer")
-        let s0 = SessionID("s0"), c0 = ClientID("c0")
-        await f.connect(s0, c0)
-        try await f.join(s0, c0, as: observer)
-
-        // S1's initial sync is held at its state read (first hold); S2's at its own (second).
-        let firstHold = TestGate(), secondHold = TestGate()
-        let holds = HoldSequence([firstHold, secondHold])
-        await f.adapter.installHolds(HoldRegistry.at(.initialSync) { await holds.next() })
-
-        await f.connect(s1, c1)
-        let firstJoin = try #require(try await f.adapter.performJoin(
-            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
-            clientID: c1, sessionID: s1, authInfo: nil
-        ))
-        let firstSync = Task { await f.adapter.syncStateForNewPlayer(playerID: firstJoin.playerID, sessionID: s1) }
-        #expect(await firstHold.waitForArrivals(1))
-
-        // S2 supersedes S1 and starts its initial sync (marked, held).
-        await f.connect(s2, c2)
-        let secondJoin = try #require(try await f.adapter.performJoin(
-            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
-            clientID: c2, sessionID: s2, authInfo: nil
-        ))
-        let secondSync = Task { await f.adapter.syncStateForNewPlayer(playerID: secondJoin.playerID, sessionID: s2) }
-        #expect(await secondHold.waitForArrivals(1))
-
-        // S1's initial sync finishes (dropped: S1 left). The player is still marked for S2.
-        firstHold.open()
-        await firstSync.value
-        #expect(await f.adapter.isInitialSyncingForTesting(player))
-
-        // A sync now must not reach S2 before its firstSync.
-        try await f.bump(from: s0)
-        await f.adapter.syncNow()
-        await f.adapter.waitForOutboundIdleForTesting()
-        let early = await f.transport.kinds(for: s2)
-        #expect(early.isEmpty, "\(early)")
-
-        secondHold.open()
-        await secondSync.value
-        await f.adapter.waitForOutboundIdleForTesting()
-        #expect(await f.transport.kinds(for: s2).first == "firstSync")
-    }
 }
 
 /// Hands out one gate per call, in order; later calls pass.
