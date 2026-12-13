@@ -94,7 +94,9 @@ extension TransportAdapter {
             // By ID, as the close below: the dropped frames' generations aren't the close's.
             markJoinAttemptClosed(sessionID, generation: nil)
             endedSessions.insert(sessionID)
-            Task { await transport.closeSession(sessionID) }
+            // Through the adapter's detached close (a plain close by ID), so a test that tracks
+            // detached closes can await this one too (#1399 M2).
+            closeSessionDetached(sessionID, generation: nil)
         }
     }
 
