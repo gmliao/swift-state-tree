@@ -234,3 +234,5 @@ Three small PRs, in this order (rev 0.1, Review F5: E first, since it needs no �
 ## Probes
 
 Probes: none — a decision record built from a source inventory at 98b189f7 (unchanged at 4462551a for the cited Transport files). Rev 0.1–0.4 add no behavioral claim beyond Review-2's cited lines and the maintainer's decision (`Transport.swift:184`, R:39 and 350, W:576–579, A:3552). The design choices rest on cited lines, and the behavior of each not-refused case is the acceptance row listed for it in §7, which the PR carrying that check adds.
+
+Probes: none — rev 0.5 records the maintainer's words and states where C records the generation (A:1956 and A:3552 cited from source); no new behavioral claim.
