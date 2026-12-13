@@ -1,0 +1,126 @@
+// Tests/SwiftStateTreeTransportTests/HeldLeaveResolverLaneTests.swift
+//
+// #363: a held OnLeave resolver of one player, and what other players' joins and leaves do
+// meanwhile. At the keeper they proceed. Through the adapter they queue behind the leave on the
+// land-wide membership lane (`landLane`), so a slow resolver holds them up to its deadline.
+// The adapter rows pin the second as a known issue; whether leaves should leave the lane is a
+// design choice (#363).
+
+import Foundation
+import Testing
+@testable import SwiftStateTree
+@testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
+
+@PlainData
+private struct HeldLeaveOut: ResolverOutput { let seen: String }
+
+/// Gates by client: "hA" on `keeperGate`, "hZ" on `adapterGate` (one gate per row's land).
+private struct HeldLeaveResolver: ContextResolver {
+    typealias Output = HeldLeaveOut
+    static func resolve(ctx: ResolverContext) async throws -> HeldLeaveOut {
+        if let gate = HeldLeaveGates.gate(for: ctx.clientID.rawValue) { await gate.arrive() }
+        return HeldLeaveOut(seen: ctx.playerID.rawValue)
+    }
+}
+
+private enum HeldLeaveGates {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var gates: [String: TestGate] = [:]
+    static func install(_ gate: TestGate, for client: String) { lock.withLock { gates[client] = gate } }
+    static func gate(for client: String) -> TestGate? { lock.withLock { gates[client] } }
+}
+
+@StateNodeBuilder
+private struct HeldLeaveState: StateNodeProtocol {
+    @Sync(.broadcast) var joins: Int = 0
+    @Sync(.broadcast) var leaves: Int = 0
+}
+
+private func heldLeaveDefinition() -> LandDefinition<HeldLeaveState> {
+    Land("held-leave", using: HeldLeaveState.self) {
+        Rules {
+            OnJoin { state, _ in state.joins += 1 }
+            OnLeave(resolvers: HeldLeaveResolver.self) { state, _, _ in state.leaves += 1 }
+        }
+    }
+}
+
+@Suite("A held OnLeave resolver and the other players' joins and leaves (#363)")
+struct HeldLeaveResolverLaneTests {
+    @Test("keeper: while player A's OnLeave resolver is held, B joins and B0 leaves")
+    func keeperDoesNotSerialize() async throws {
+        let gate = TestGate()
+        HeldLeaveGates.install(gate, for: "hKeeper")
+        let keeper = LandKeeper(definition: heldLeaveDefinition(), initialState: HeldLeaveState(), autoStartLoops: false)
+        @Sendable func join(_ player: String, _ client: String) async {
+            _ = try? await keeper.joinReportingAdmission(
+                session: PlayerSession(playerID: player, deviceID: nil, isVerified: true), clientID: ClientID(client),
+                sessionID: SessionID(client), services: LandServices(), admitThroughTransport: false, intake: nil,
+                attemptEnded: nil, inserted: nil)
+        }
+        await join("pA", "hKeeper")
+        await join("pB0", "cB0")
+        let aLeave = Task { try? await keeper.leave(playerID: PlayerID("pA"), clientID: ClientID("hKeeper")) }
+        #expect(await gate.waitForArrivals(1), "A's leave resolver is held")
+        #expect(await withinHangBound { await join("pB", "cB") }, "B's join ends while A's leave resolver is held")
+        #expect(await withinHangBound { try? await keeper.leave(playerID: PlayerID("pB0"), clientID: ClientID("cB0")) },
+                "B0's leave ends while A's leave resolver is held")
+        #expect(await keeper.currentState().leaves == 1, "only B0's OnLeave ran")
+        gate.open()
+        _ = await aLeave.value
+        #expect(await keeper.currentState().leaves == 2)
+        await keeper.forceShutdown()
+    }
+
+    /// Through the adapter, one more op while A's leave resolver is held. The op's item reaches
+    /// `.membershipQueued` (the second arrival after the setup: A's leave is the first), and
+    /// the lanes' snapshot then says whether it waits behind A: the land lane owned by A's
+    /// leave with the op queued. Nothing is timed: the lanes are read at that event.
+    @Test("adapter: while player A's OnLeave resolver is held, another player's op is queued behind it (known issue #363)",
+          arguments: ["join", "leave"])
+    func adapterQueuesBehindTheLeave(op: String) async throws {
+        let gate = TestGate()
+        HeldLeaveGates.install(gate, for: "hZ-\(op)")
+        let keeper = LandKeeper(definition: heldLeaveDefinition(), initialState: HeldLeaveState(), autoStartLoops: false)
+        let transport = WebSocketTransport()
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "held-leave:\(op)")
+        await transport.setDelegate(adapter)
+        await keeper.setTransport(adapter)
+        let builder = testJoinResponseBuilder(landID: "held-leave:\(op)")
+        @Sendable func join(_ player: String, _ client: String) async {
+            await adapter.onConnect(sessionID: SessionID(client), clientID: ClientID(client))
+            _ = try? await adapter.performJoin(
+                playerSession: PlayerSession(playerID: player, deviceID: "d", metadata: [:]), clientID: ClientID(client),
+                sessionID: SessionID(client), authInfo: nil, joinResponse: builder)
+        }
+        await join("pZ", "hZ-\(op)")
+        await join("pB0", "cB0")
+        // Observe only: an open gate counts the arrival and lets the item go on.
+        let opQueued = TestGate()
+        opQueued.open()
+        let holds = HoldRegistry<TransportAdapterHoldPoint>()
+        holds.on(.membershipQueued, arrival: 2) { await opQueued.arrive() }
+        await adapter.installHolds(holds.hook)
+
+        let aLeave = Task { await adapter.onDisconnect(sessionID: SessionID("hZ-\(op)"), clientID: ClientID("hZ-\(op)")) }
+        #expect(await gate.waitForArrivals(1), "A's leave resolver is held")
+        let other = Task {
+            if op == "join" {
+                await join("pB", "cB")
+            } else {
+                await adapter.onDisconnect(sessionID: SessionID("cB0"), clientID: ClientID("cB0"))
+            }
+        }
+        #expect(await opQueued.waitForArrivals(1), "the other player's op reached the membership queue")
+        let lanes = await adapter.membershipLanesForTesting()
+        withKnownIssue("#363: the op queues behind A's held leave resolver on the land lane") {
+            #expect(lanes.land.queue.isEmpty, "the op waits behind A's leave: land lane owner \(String(describing: lanes.land.owner)), queue \(lanes.land.queue.count)")
+        }
+        gate.open()
+        _ = await aLeave.value
+        _ = await other.value
+        #expect(await adapter.membershipLanesForTesting().allFree, "every lane is free once both ended")
+        await keeper.forceShutdown()
+    }
+}
