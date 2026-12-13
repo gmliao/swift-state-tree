@@ -1,6 +1,7 @@
 // The keeper's initialization as a flow (#1335 F6a-1; plan
 // `Notes/plans/2026-12-12-f6-initialization-onto-the-flow.md` §3): a trigger flow the host begins
-// in `.initialize`'s step, behind `KEEPER_INITIALIZATION_PATH=flow` until F6b flips the default.
+// in `.initialize`'s step. It is the default since F6b; `KEEPER_INITIALIZATION_PATH=drive` keeps the
+// drive until F6c-1 deletes it.
 //
 // Its links carry the drive's segments (`initializeBegin`, `initializeResolved`,
 // `initializeRecorded`, `initializeFinish`, `initializeDone`), which keep their phases until F6c:
@@ -20,8 +21,8 @@
 import Foundation
 import SwiftStateTurns
 
-/// Which path a keeper's initialization takes: the drive (the default until F6b) or the
-/// initialization flow. A test and debug switch, read once at the keeper's init (`forNewKeepers`).
+/// Which path a keeper's initialization takes: the initialization flow (the default since F6b) or
+/// the drive, until F6c-1 deletes it. A test and debug switch, read once at the keeper's init (`forNewKeepers`).
 package enum KeeperInitializationPath: String, Sendable {
     case drive
     case flow
@@ -31,7 +32,7 @@ package enum KeeperInitializationPath: String, Sendable {
     @TaskLocal package static var forNewKeepers: KeeperInitializationPath = fromEnvironment
 
     package static var fromEnvironment: KeeperInitializationPath {
-        let name = EnvHelpers.getEnvString(key: KeeperInitializationPathEnvKeys.path, defaultValue: KeeperInitializationPath.drive.rawValue)
+        let name = EnvHelpers.getEnvString(key: KeeperInitializationPathEnvKeys.path, defaultValue: KeeperInitializationPath.flow.rawValue)
         guard let path = KeeperInitializationPath(rawValue: name) else {
             fatalError("\(KeeperInitializationPathEnvKeys.path)=\(name): expected drive or flow")
         }

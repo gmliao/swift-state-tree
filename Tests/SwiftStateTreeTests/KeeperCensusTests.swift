@@ -144,7 +144,7 @@ enum KeeperCensus {
             "behavior.drainFlowIndex": .behavior,
             "behavior.initializationFlowIndex": .behavior,
             "behavior.joinLandEndAnswers": .behavior,
-            // #1335 F4a: the leave flows' indices, behind KEEPER_LEAVE_PATH.
+            // #1335 F4a: the leave flows' indices; the flow is the default since F4b (KEEPER_LEAVE_PATH=drive keeps the drive leave until F4c).
             "behavior.leaveFlowIndex": .behavior,
             "behavior.takeoverLeaveFlowIndex": .behavior,
             // #546 row c (#1269): the entry notices' sink slot, a set-once, lock-guarded
