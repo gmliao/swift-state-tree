@@ -90,7 +90,7 @@ struct FallbackEncodeErrorTests {
     /// Finding 1 (#1425): the drain picked its batch before the step whose prologue failed the land.
     @Test("a batch picked before the step's prologue failed the land is not applied, and its callers are answered")
     func droppedBatchCannotApplyAfterPrologue() async throws {
-        let source = LandKeeper(
+        let source = LandKeeper( // keeper-entry: allow the row drives the source keeper's core twin through KeeperCoreHarness (#1425)
             definition: fallbackEncodeLand(), initialState: FallbackEncodeState(),
             enableLiveStateHashRecording: true, autoStartLoops: false,
             landID: "review-stale-batch:\(UUID().uuidString)"
@@ -120,7 +120,7 @@ struct FallbackEncodeErrorTests {
     /// them, `removingFromQueue:`), so the failure's `dropPendingInputs` answers each caller.
     @Test("the callers of a batch picked before the step's prologue failed the land get landClosed, and none hangs")
     func droppedBatchAnswersItsCallers() async throws {
-        let source = LandKeeper(
+        let source = LandKeeper( // keeper-entry: allow the row drives the source keeper's core twin through KeeperCoreHarness (#1425)
             definition: fallbackEncodeLand(), initialState: FallbackEncodeState(),
             enableLiveStateHashRecording: true, autoStartLoops: false,
             landID: "review-stale-batch-callers:\(UUID().uuidString)"

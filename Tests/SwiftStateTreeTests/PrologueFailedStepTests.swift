@@ -55,7 +55,7 @@ struct PrologueFailedStepTests {
                 StateSync(every: .seconds(3600)) { _, _ in box.note(censusFailure("before fold")) }
             }
         }
-        let keeper = LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false, transport: CensusTransport())
+        let keeper = LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false, transport: CensusTransport()) // keeper-entry: allow the row drives the raw keeper's core, ports or hooks at a chosen point (#1425)
         await keeper.awaitInitialization()
         box.set { [weak keeper] failure in keeper?.notePendingFailure(failure) }
         let core = try #require(keeper.liveTurns)
@@ -73,7 +73,7 @@ struct PrologueFailedStepTests {
             box.note(censusFailure("posted first"))
             return .landFailed(censusFailure("phase failed second"))
         })
-        let keeper = LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false, transport: port)
+        let keeper = LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false, transport: port) // keeper-entry: allow the row drives the raw keeper's core, ports or hooks at a chosen point (#1425)
         await keeper.awaitInitialization()
         box.set { [weak keeper] failure in keeper?.notePendingFailure(failure) }
         _ = await keeper.syncTurnNow(via: port, reason: .syncNow)
@@ -87,7 +87,7 @@ struct PrologueFailedStepTests {
             Rules {}
             Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
         }
-        let keeper = LandKeeper(
+        let keeper = LandKeeper( // keeper-entry: allow the row drives the raw keeper's core, ports or hooks at a chosen point (#1425)
             definition: definition, initialState: PrologueState(), enableLiveStateHashRecording: true,
             autoStartLoops: false, landID: "review-shutdown:\(UUID().uuidString)"
         )
@@ -107,7 +107,7 @@ struct PrologueFailedStepTests {
     func settleReportsFailureAppliedByItsOwnEntry() async throws {
         let definition = Land("review-settle", using: PrologueState.self) { Rules {} }
         let port = CensusTransport()
-        let keeper = LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false, transport: port)
+        let keeper = LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false, transport: port) // keeper-entry: allow the row drives the raw keeper's core, ports or hooks at a chosen point (#1425)
         await keeper.awaitInitialization()
         let core = try #require(keeper.liveTurns)
         let outcome = await postAndSettle(core, keeper, port)
@@ -122,7 +122,7 @@ struct PrologueFailedStepTests {
     @Test("an attach on a land its step failed calls no port")
     func attachDoesNotProbePortAfterEntryAppliedFailure() async throws {
         let definition = Land("review-attach", using: PrologueState.self) { Rules {} }
-        let keeper = LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false)
+        let keeper = LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false) // keeper-entry: allow the row drives the raw keeper's core, ports or hooks at a chosen point (#1425)
         await keeper.awaitInitialization()
         let calls = EventLog()
         let port = CensusTransport(calls: calls)

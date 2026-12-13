@@ -15,7 +15,7 @@ struct PrologueFailedEntryTests {
     func abandonedEntryStartsFailureTeardown() async throws {
         let definition = Land("review-abandon", using: PrologueState.self) { Rules {} }
         let port = PrologueCountingTransport()
-        let keeper = LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false, transport: port)
+        let keeper = LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false, transport: port) // keeper-entry: allow the row drives the raw keeper's core, ports or hooks at a chosen point (#1425)
         await keeper.awaitInitialization()
         let core = try #require(keeper.liveTurns)
         let read = await abandonWithMail(core, keeper)
@@ -32,7 +32,7 @@ struct PrologueFailedEntryTests {
     func flowWaitEndStartsFailureTeardownOnce() async throws {
         let definition = Land("review-wait-end", using: PrologueState.self) { Rules {} }
         let port = PrologueCountingTransport()
-        let keeper = LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false, transport: port)
+        let keeper = LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false, transport: port) // keeper-entry: allow the row drives the raw keeper's core, ports or hooks at a chosen point (#1425)
         await keeper.awaitInitialization()
         let core = try #require(keeper.liveTurns)
         let read = await endFlowWaitWithMail(core, keeper)
@@ -62,9 +62,9 @@ struct PrologueFailedEntryTests {
             onCancelled: { _, _ in .failed(CancellationError()) },
             onFailure: { _, _, error in .failed(error) }
         )
-        let keeper = LandKeeper(flowTesting: definition, initialState: PrologueState(), flowDefinitions: [trigger])
+        let keeper = LandKeeper(flowTesting: definition, initialState: PrologueState(), flowDefinitions: [trigger]) // keeper-entry: allow the row drives the raw keeper's core, ports or hooks at a chosen point (#1425)
         await keeper.awaitInitialization()
-        await keeper.stepTickOnce()
+        await keeper.stepTickOnce() // keeper-entry: allow the row drives the raw keeper's core, ports or hooks at a chosen point (#1425)
         #expect(await keeper.currentState().value == 1)
         box.set { [weak keeper] failure in keeper?.notePendingFailure(failure) }
         await keeper.testPort.flow(.begin(definition: 0, value: 0))
@@ -90,7 +90,7 @@ struct PrologueFailedEntryTests {
         }
         let keeper = KeeperInitializationPath.$forNewKeepers.withValue(.flow) {
             LandKeeperTesting.$defersInitialization.withValue(true) {
-                LandKeeper(
+                LandKeeper( // keeper-entry: allow the row drives the raw keeper's core, ports or hooks at a chosen point (#1425)
                     definition: definition, initialState: PrologueState(), enableLiveStateHashRecording: true,
                     autoStartLoops: false, landID: "review-init:\(UUID().uuidString)", transport: port
                 )
