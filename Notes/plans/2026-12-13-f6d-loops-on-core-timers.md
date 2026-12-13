@@ -1,6 +1,6 @@
 # F6d: the tick and sync loops on core timers (#762), and #1428's choice for the loops
 
-Rev 1, plan only (rev 0 NOT GO, Review on #1440: MF1, S1–S5, two nits; answered in §6). Base: main at ffa1f7a0. F6d lands after F6c-1 (#1438): both edit the harness's loop-start gate (`startLoopsGate`), F6c-1 first.
+Rev 1.1, plan only (rev 1 GO with a test-only nit: a restart while a loop tick is in flight, D5; rev 0 NOT GO, Review on #1440: MF1, S1–S5, two nits; answered in §6). Base: main at ffa1f7a0. F6d lands after F6c-1 (#1438): both edit the harness's loop-start gate (`startLoopsGate`), F6c-1 first.
 Claims are marked (V) verified, by a probe or the cited line read at ffa1f7a0, or (A) assumption, with its first check.
 Input: the F6d premise inventory (7600x-windows, 2026-12-13; its corrections and its 14 open questions are answered below by number, Q1–Q14), plan `2026-11-22-keeper-on-turncore.md` §3.9 and §3.10, plan `2026-12-12-f6-initialization-onto-the-flow.md` (the F6d row), plan `2026-11-21-turns-shared-deadline-timer.md`, and #1428 (host resources, a design input for #546 B3).
 
@@ -42,12 +42,12 @@ One key makes the order the handler's, fixed by D4.
 
 `KeeperModel` gains `loops: LoopSchedule?`, nil when no loop runs:
 ```swift
-struct LoopSchedule: Equatable, Sendable {
+struct LoopSchedule: Sendable {  // Equatable by hand (a tuple field)
     let tickInterval: Duration?     // LandOps.tickLoopInterval
     let syncInterval: Duration?     // LandOps.syncLoopInterval
     var nextTick: TurnInstant?      // nil while a loop tick is in flight
     var nextSync: TurnInstant?
-    var tickInFlight: TurnInstant?  // the instant the in-flight loop tick was scheduled for
+    var tickInFlight: (tickId: Int64?, scheduled: TurnInstant)?  // the in-flight loop tick; its id once tickStart gave one
 }
 ```
 - **`pendingFold` moves into the model.** A sync's fold must reach the next tick's fire, and that fire's handler is the machine's. Today the fold crosses through the flush only (P4: the `.fold`/`.dropFold` arms and `loopTick`'s take are its only writers), which a machine step can't read.
@@ -89,6 +89,7 @@ Deleted: the `.startFlowLoops` output, `KeeperFlowLoopStart`, the owner closure 
 **Stop.**
 - **Drain start, land failure.** One helper, `endLoops(&turn)`: `turn.end(.loops)`, `loops = nil`, `pendingFold = nil`. It has two callers. The step that starts the drain (`.drainStart`). And `startFailureTeardownIfNeeded`: after #1430 every step that leaves the land failed reaches it, the teardown's one request point, so no `failLand` caller needs its own (Review S2). Ending the key drops a fire already on its way (P2), which subsumes `loopGeneration`. The `.drainStarting` and `.failureTeardown` flush arms lose their `cancelLoops()`.
 - **Restart** (`restartLoopsForTesting`) is a supersede: `turn.start(.loops)` with a fresh schedule.
+- **A restart while a loop tick is in flight.** The old tick's end is a no-op on the new schedule. `tickInFlight` holds the in-flight tick's id with its instant (`tickDueStep` returns the id it started), and `finishLoopTick(tickId:)` acts only when the ending tick's id is the schedule's `tickInFlight` id. A fresh schedule starts with none, and ticks can overlap (two records in flight can be taken out of order, `KeeperMachine.swift:2643-2646`), so an instant alone wouldn't tell the old tick from the new one. Row (n9): a restart during a held record handoff; the old tick's record taken afterwards leaves the new schedule's next tick and timer as they were. (Review on rev 1, #1440.)
 
 **`loopEpoch`.** The epoch exists to drop a loop input already sent. A timer's fire is dropped by the key, so no loop input carries an epoch after F6d. `.tickDue`/`.syncDue` keep `epoch: nil` for the manual and test sends, which never carried one. `loopEpoch` and the inputs' `epoch` field are removed in F6d's last commit once nothing reads them. If a reader remains, it stays and the PR says which.
 
@@ -193,6 +194,7 @@ Review decides D2 (one key) against two keys with a handler-side tie rule. D2's 
 
 ## Probes
 
+Probes: none — rev 1.1's restart line is a design rule pinned by row n9; the overlap fact is the cited doc comment.
 - `Notes/plans/probes/2026-12-13-f6d-loops-on-core-timers/P5-tick-due-exits.sh` — `.tickDue`'s exits at ffa1f7a0: the route's stale-epoch and tickless branches, then `tickDueStep`'s precondition, `tickAdmit` refused (frozen only), `tickStart` nil, the no-submission `endTick`, and a submitted record ending in `.tickRecordTaken`'s `endTick` (§6.1).
 - `Notes/plans/probes/2026-12-13-f6d-loops-on-core-timers/P6-past-instant-arm.md` — A timer armed at an instant already past fires at the next wake at the clock's current instant (`tick 2 at 6` for an arm at 5 with the clock at 6), also when the arm comes from a fire's own step (`tick 4 at 6`) (D4, S1).
 - `Notes/plans/probes/2026-12-13-f6d-loops-on-core-timers/P7-removed-symbol-consumers.sh` — For each removed or moved symbol, the files under `Sources/` and `Tests/` that name it, with counts (S3).
