@@ -796,6 +796,7 @@ struct RoutedJoinSupersededAfterFlipFailureTests {
         let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
         #expect(closed, "the session wasn't closed")
         await adapter.setJoinFlipHeldForTesting(false)
+        #expect(await adapter.routerAnswerOwed[session] == nil, "the router's answer is still owed")
         handed = await adapter.outboundInputForTesting?[session] ?? []
         return await connection.events
     }
@@ -876,7 +877,13 @@ struct RoutedJoinSupersededAfterFlipFailureTests {
 /// that commit. r23k-1, the failed take with A's record kept, comes with the take.
 @Suite("A routed join superseded inside its flip commit (#546 B3-3d r23k)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct RoutedJoinSupersededInCommitTests {
+    enum InCommit { case failedTake, supersede, supersedeEvicted }
+
     private func supersedeInCommit(evictEnded: Bool) async throws -> (a: [String], c: [String]) {
+        try await endInCommit(evictEnded ? .supersedeEvicted : .supersede)
+    }
+
+    private func endInCommit(_ mode: InCommit) async throws -> (a: [String], c: [String]) {
         let h = try await RoutedSupersedeHarness.make()
         let adapter = h.container.transportAdapter
         await adapter.recordOutboundInputForTesting()
@@ -898,20 +905,45 @@ struct RoutedJoinSupersededInCommitTests {
         defer { cJoin.cancel() }
         guard await admitted.waitForArrivals(2) else { Issue.record("C was never admitted"); return ([], []) }
         await adapter.setCommitSeamForTesting(.afterPlan) { adapter in
-            adapter.supersedeForTesting(a, of: PlayerID("p1"))
-            if evictEnded {
-                adapter.setEndedSessionCapacityForTesting(1)
-                adapter.insertEndedSessionForTesting(SessionID("s-evicts-a"))
+            switch mode {
+            case .failedTake:
+                // Another owner took A's answer; A's joining record stays, so the loop's guard
+                // passes and the failed take is what stops A's flip.
+                guard let owed = adapter.routerAnswerOwed[a] else { return }
+                _ = adapter.takeRouterAnswer(a, attemptEnd: owed)
+            case .supersede, .supersedeEvicted:
+                adapter.supersedeForTesting(a, of: PlayerID("p1"))
+                if mode == .supersedeEvicted {
+                    adapter.setEndedSessionCapacityForTesting(1)
+                    adapter.insertEndedSessionForTesting(SessionID("s-evicts-a"))
+                }
             }
         }
         await adapter.setJoinFlipHeldForTesting(false)
-        #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "the flips' answers didn't end")
+        // A failed take leaves A's waiter for its own owner (here, none): only C's answer ends.
+        if mode != .failedTake {
+            #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "the flips' answers didn't end")
+        }
         #expect(await withinHangBound { await cConnection.waitFor { $0.contains("frame") } }, "C never flipped")
-        #expect(await withinHangBound { await aConnection.waitFor { $0.contains { $0.hasPrefix("close:") } } }, "A wasn't closed")
         let handed = await adapter.outboundInputForTesting?[a] ?? []
+        if mode == .failedTake {
+            #expect(handed.isEmpty, "A's frames handed to the writer: \(handed.count)")
+            #expect(await adapter.isJoining(a), "A's joining record was removed: the failed take, not the guard, must stop the flip")
+            #expect(await adapter.routerAnswerOwed[a] == nil)
+            return (await aConnection.events, await cConnection.events)
+        }
+        #expect(await withinHangBound { await aConnection.waitFor { $0.contains { $0.hasPrefix("close:") } } }, "A wasn't closed")
         #expect(handed.compactMap(errorText) == [supersededAnswer[0]] && handed.count == 1,
                 "A's frames handed to the writer: \(handed.count), errors \(handed.compactMap(errorText))")
+        #expect(await adapter.routerAnswerOwed[a] == nil, "A's answer is still owed")
         return (await aConnection.events, await cConnection.events)
+    }
+
+    @Test("r23k-1: A's answer taken by another owner inside the commit, its record kept: the failed take stops A's flip; C flips")
+    func failedTakeInTheCommitDropsOnlyThatJoin() async throws {
+        let (a, c) = try await endInCommit(.failedTake)
+        #expect(!a.contains("frame"), "A's join frames went out: \(a)")
+        #expect(c.contains("frame") && !c.contains { $0.hasPrefix("close:") }, "\(c)")
     }
 
     @Test("r23k-2: superseded inside the commit, skipped by the flip loop: no JoinResponse or firstSync for A; C flips")
