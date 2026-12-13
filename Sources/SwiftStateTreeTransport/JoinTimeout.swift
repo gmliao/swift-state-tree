@@ -128,6 +128,48 @@ public final class JoinTimeoutMetrics: @unchecked Sendable {
 /// the attempt's answer, even once the join has returned and the adapter no longer expects the
 /// admission: `endJoinBeforeAdmission` reads it, so a timer that runs before the router resumes
 /// can't take a finished join for one never started.
+/// A join attempt's stage (#546 B3-3d 1c): see `JoinAttemptEnd.advance(to:)`.
+enum JoinAttemptStage: Sendable, Hashable {
+    /// The transport mapping is being taken; no keeper join yet.
+    case mapping
+    /// The keeper join is about to start, or has (set just before `makeJoin`).
+    case keeperStarted
+    /// The adapter admitted the join (the record's `.admitted`), while the keeper finishes it.
+    case admitted
+    /// The keeper join's outcome (a return or a throw) was published.
+    case outcomeReceived
+    /// The answer's step consumed the outcome.
+    case answerConsumed
+    /// The budget expired while mapping: the expiry owns the timeout's answer.
+    case timedOut
+
+    /// The legal transitions; every exit before the keeper starts reaches `answerConsumed`.
+    func canAdvance(to next: JoinAttemptStage) -> Bool {
+        switch (self, next) {
+        case (.mapping, .keeperStarted), (.mapping, .timedOut), (.mapping, .answerConsumed),
+             (.keeperStarted, .admitted), (.keeperStarted, .outcomeReceived),
+             (.admitted, .outcomeReceived),
+             (.outcomeReceived, .answerConsumed),
+             (.timedOut, .answerConsumed):
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+/// The budget's expiry decision (`JoinAttemptEnd.expire()`), which `answerJoinBudget` maps to
+/// its answer to the router.
+enum JoinExpiryDecision: Sendable, Equatable {
+    /// At `mapping`: timed out and ended; the expiry sends the timeout's frame and close.
+    case timedOut
+    /// At `keeperStarted`: ended; the caller posts the void mail, and the handler answers.
+    case voided
+    /// Nothing decided: the join is the handler's, or another ender's. `ensureWake`: the stage
+    /// is `keeperStarted` with `ended` already set, so the caller ensures the void's wake.
+    case leftToHandler(ensureWake: Bool)
+}
+
 final class JoinAttemptEnd: @unchecked Sendable {
     private let lock = NSLock()
     private var ended = false
@@ -152,6 +194,50 @@ final class JoinAttemptEnd: @unchecked Sendable {
     func markInserted() { lock.withLock { inserted = true } }
 
     func markEnded() { lock.withLock { ended = true } }
+
+    // MARK: The lifecycle (#546 B3-3d 1c; plan "One lifecycle the budget reads")
+
+    /// The attempt's stage, under this lock: `mapping → keeperStarted → admitted →
+    /// outcomeReceived → answerConsumed`, with a terminal `timedOut` reachable only from
+    /// `mapping`. `ended` stays a separate flag, which any ender can set.
+    private var lifecycle: JoinAttemptStage = .mapping
+    var stage: JoinAttemptStage { lock.withLock { lifecycle } }
+
+    /// Moves the stage to `next` when that is a legal transition, under the lock; false (and
+    /// no move) otherwise. Once `ended` is set it refuses `keeperStarted` and `admitted`, so the
+    /// ended check and the move are one locked step, whoever set `ended`.
+    @discardableResult
+    func advance(to next: JoinAttemptStage) -> Bool {
+        lock.withLock {
+            guard lifecycle.canAdvance(to: next) else { return false }
+            if ended, next == .keeperStarted || next == .admitted { return false }
+            lifecycle = next
+            return true
+        }
+    }
+
+    /// The budget's expiry, one locked decision (rev 13, rev 14): it reads the stage and sets
+    /// `ended` itself, never through `markEnded()` (this lock isn't recursive).
+    /// - `mapping`, not ended: `timedOut`, ended; the expiry owns the timeout's answer.
+    /// - `keeperStarted`, not ended: ended; the caller posts the void mail after this returns.
+    /// - `admitted` or later: nothing; the join is left to its handler.
+    /// - `ended` already (another ender): nothing, but at `keeperStarted` the wake is ensured.
+    func expire() -> JoinExpiryDecision {
+        lock.withLock {
+            if ended { return .leftToHandler(ensureWake: lifecycle == .keeperStarted) }
+            switch lifecycle {
+            case .mapping:
+                lifecycle = .timedOut
+                ended = true
+                return .timedOut
+            case .keeperStarted:
+                ended = true
+                return .voided
+            case .admitted, .outcomeReceived, .answerConsumed, .timedOut:
+                return .leftToHandler(ensureWake: false)
+            }
+        }
+    }
 
     /// The router's answer to this join if a newer join of its player supersedes it after its
     /// admission (#1443): the JOIN_DENIED frame, prebuilt by the router before the admission.
