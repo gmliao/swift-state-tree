@@ -375,6 +375,7 @@ struct ReevaluationRunnerMain {
         }
         print("   Sync Stream: \(first.syncStreamPresence.summary)")
         print("   Sync Output: \(first.syncOutput.summary)")
+        for line in first.syncOutput.unverifiedOutputsReport { print("   \(line)") }
         print("   Initialize: \(first.initialize.summary)")
         print("")
         

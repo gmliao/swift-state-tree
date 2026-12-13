@@ -532,6 +532,22 @@ jobs:
           fi
         done
 
+    # A re-evaluation record+verify step that fails leaves its record on disk
+    # (`reevaluation-e2e-game.ts` saves it under tmp/e2e before the offline verify): keep it,
+    # with the run's output, so a "partial" verdict can be replayed and its unverifiable outputs
+    # read (#1275). Short retention: the records are only for the failure's diagnosis.
+    - name: Keep the re-evaluation records
+      if: ${{ failure() }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: e2e-game-reeval-records-rows-${{ matrix.row_addressing }}
+        path: |
+          tmp/e2e/swiftstatetree-reeval-game-*/*.reeval.sstr
+          /tmp/e2e-main.out
+          /tmp/e2e-rows-off.out
+        retention-days: 3
+        if-no-files-found: ignore
+
   e2e-matchmaking-tests:
     # Temporarily disabled: the job hung until the run was cancelled (e.g. run 33290172486).
     # Re-enable by removing this `if` once the hang is diagnosed and fixed (#52).

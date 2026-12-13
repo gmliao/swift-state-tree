@@ -1582,6 +1582,13 @@ struct SyncOutputVerifierOldDropTests {
         #expect(sync.seed.unverifiable == 1)
         #expect(sync.perPlayer.unverifiable == 2, "the two ticks between the degraded seed and the leave")
         #expect(sync.broadcast.unverifiable == 0)
+        // #1275: each unverifiable output names its player, tick and reason.
+        #expect(sync.unverifiedOutputs.count == 2)
+        #expect(sync.unverifiedOutputs.map(\.playerID) == [player2, player2])
+        #expect(sync.unverifiedOutputs.map(\.observedTickId) == between)
+        #expect(sync.unverifiedOutputs.allSatisfy { $0.reason.contains("view dropped values") })
+        #expect(sync.unverifiedOutputsReport.count == 2)
+        #expect(sync.unverifiedOutputsReport.allSatisfy { $0.hasPrefix("Unverifiable output: player \(player2), tick ") })
     }
 
     @Test("A per-player encode drop makes a seeded player unverifiable until a seed with a view hash")
@@ -1604,6 +1611,9 @@ struct SyncOutputVerifierOldDropTests {
         #expect(verifierShape(try await f.stream()) == ["tick@0", "syncOnly@0", "seed", "tick@1", "syncOnly@1", "seed", "tick@2", "tick@3", "tick@4"])
         #expect(sync.perPlayer.compared == 6)
         #expect(sync.perPlayer.unverifiable == 2)
+        #expect(sync.unverifiedOutputs.map(\.playerID) == [player1, player1])
+        #expect(sync.unverifiedOutputs.allSatisfy { $0.reason.contains("encodeDropScopes") || $0.reason.contains("diverged") })
+        // A passed or failed verdict prints no list.
     }
 
     @Test("A joiner whose whole view never encoded is viewNotSent; a later compared seed makes it the benign viewSentLater", arguments: [false, true])

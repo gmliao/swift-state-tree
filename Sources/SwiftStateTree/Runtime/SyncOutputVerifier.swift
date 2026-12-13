@@ -146,6 +146,23 @@ public enum SyncOutputVerdict: Sendable, Equatable {
     case malformed(reason: String)
 }
 
+/// One per-player output the replay could not verify, with the reason the verifier had for it
+/// (#1275). The record lists such a player in `perPlayerUnverified` without a reason, so the
+/// reason is the verifier's reading of the output, not a field of the record.
+public struct SyncOutputUnverifiedOutput: Sendable, Equatable {
+    public let playerID: String
+    public let observedTickId: Int64
+    public let streamIndex: UInt64
+    /// The output's index in the record; nil for a marker.
+    public let outputIndex: Int?
+    public let reason: String
+
+    /// `player p1, tick 12, stream 40: reason`.
+    public var summary: String {
+        "player \(playerID), tick \(observedTickId), stream \(streamIndex): \(reason)"
+    }
+}
+
 /// Result of the sync-output verification of a re-evaluation run.
 public struct SyncOutputVerification: Sendable, Equatable {
     public let verdict: SyncOutputVerdict
@@ -181,6 +198,11 @@ public struct SyncOutputVerification: Sendable, Equatable {
     /// those that were lost (`eventsNotMerged`); each makes its output's events unverifiable.
     public let eventsSentAlone: Int
     public let eventsLost: Int
+    /// The per-player outputs counted unverifiable, in stream order, at most `unverifiedOutputsLimit`
+    /// of them; `unverifiedOutputsOmitted` counts the rest (#1275).
+    public let unverifiedOutputs: [SyncOutputUnverifiedOutput]
+    public let unverifiedOutputsOmitted: Int
+    public static let unverifiedOutputsLimit = 50
 
     public init(
         verdict: SyncOutputVerdict,
@@ -195,8 +217,12 @@ public struct SyncOutputVerification: Sendable, Equatable {
         eventsAfterLastOutput: Int = 0,
         tailEventsNotSynced: Int = 0,
         eventsSentAlone: Int = 0,
-        eventsLost: Int = 0
+        eventsLost: Int = 0,
+        unverifiedOutputs: [SyncOutputUnverifiedOutput] = [],
+        unverifiedOutputsOmitted: Int = 0
     ) {
+        self.unverifiedOutputs = unverifiedOutputs
+        self.unverifiedOutputsOmitted = unverifiedOutputsOmitted
         self.verdict = verdict
         self.broadcast = broadcast
         self.perPlayer = perPlayer
@@ -210,6 +236,16 @@ public struct SyncOutputVerification: Sendable, Equatable {
         self.tailEventsNotSynced = tailEventsNotSynced
         self.eventsSentAlone = eventsSentAlone
         self.eventsLost = eventsLost
+    }
+
+    /// The lines the CLIs print after the summary when the verdict is `partial` and some
+    /// per-player output was unverifiable: one per output, naming the player, tick and reason
+    /// (#1275). Empty otherwise. The gate's verdict doesn't depend on them.
+    public var unverifiedOutputsReport: [String] {
+        guard case .partial = verdict, !unverifiedOutputs.isEmpty else { return [] }
+        var lines = unverifiedOutputs.map { "Unverifiable output: \($0.summary)" }
+        if unverifiedOutputsOmitted > 0 { lines.append("Unverifiable output: \(unverifiedOutputsOmitted) more not listed") }
+        return lines
     }
 
     /// One line for the CLIs.
@@ -285,6 +321,8 @@ package struct SyncOutputShadow<State: StateNodeProtocol> {
     /// Patch-apply checks (one per diffed scope with a previous view, and per seed).
     private(set) var apply = SyncOutputScopeCounts()
     private(set) var keyScopeResets = 0
+    private(set) var unverifiedOutputs: [SyncOutputUnverifiedOutput] = []
+    private(set) var unverifiedOutputsOmitted = 0
     private(set) var eventsSentAlone = 0
     private(set) var eventsLost = 0
     private(set) var mismatch: SyncOutputMismatch?
@@ -415,7 +453,7 @@ package struct SyncOutputShadow<State: StateNodeProtocol> {
                 // so nothing later reads it.
                 if unverified.contains(playerID.rawValue), !unverifiableViews.contains(playerID),
                    !uncommitted.contains(playerID.rawValue) {
-                    perPlayer.unverifiable += 1
+                    noteUnverifiable(playerID, at: position, "listed in perPlayerUnverified with a verifiable view: the output didn't address the player (its sessions ended before its clear, #553, or sync lag left them out, #572); the record states no further reason")
                     continue
                 }
                 let perPlayerSnapshot = Self.substituting(
@@ -451,19 +489,22 @@ package struct SyncOutputShadow<State: StateNodeProtocol> {
                         // The combined update carried the broadcast changes, whose cache was
                         // committed: this client missed them.
                         diverged.insert(playerID)
-                        perPlayer.unverifiable += 1
+                        noteUnverifiable(playerID, at: position, "uncommitted in a combined update whose broadcast changes were committed: the client missed them")
                     }
                     continue
                 }
                 if unverified.contains(playerID.rawValue) {
-                    perPlayer.unverifiable += 1
+                    noteUnverifiable(playerID, at: position, "listed in perPlayerUnverified and its latest seed's view dropped values (no viewHash); the record states no further reason")
                     continue
                 }
-                if encodeDrops.contains(playerID.rawValue) {
+                let encodeDropped = encodeDrops.contains(playerID.rawValue)
+                if encodeDropped {
                     diverged.insert(playerID)
                 }
                 if diverged.contains(playerID) {
-                    perPlayer.unverifiable += 1
+                    noteUnverifiable(playerID, at: position, encodeDropped
+                        ? "its update didn't encode in full (encodeDropScopes), so its client no longer matches the live cache until a seed with viewHash"
+                        : "its client diverged earlier (an encode dropped patches of a committed update, or a combined update was not sent) and no seed with viewHash followed")
                 } else {
                     perPlayer.compared += 1
                     pendingResends.removeValue(forKey: playerID)
@@ -582,6 +623,19 @@ package struct SyncOutputShadow<State: StateNodeProtocol> {
                 replayed: replayed,
                 detail: detail
             )
+        }
+    }
+
+    /// Counts a per-player output unverifiable and keeps its player, position and reason (#1275).
+    private mutating func noteUnverifiable(_ playerID: PlayerID, at position: Position, _ reason: String) {
+        perPlayer.unverifiable += 1
+        if unverifiedOutputs.count < SyncOutputVerification.unverifiedOutputsLimit {
+            unverifiedOutputs.append(SyncOutputUnverifiedOutput(
+                playerID: playerID.rawValue, observedTickId: position.observedTickId,
+                streamIndex: position.streamIndex, outputIndex: position.outputIndex, reason: reason
+            ))
+        } else {
+            unverifiedOutputsOmitted += 1
         }
     }
 
@@ -864,7 +918,9 @@ package struct SyncOutputReplayDriver<State: StateNodeProtocol> {
             eventsAfterLastOutput: unconsumed.afterLastOutput,
             tailEventsNotSynced: unconsumed.tail,
             eventsSentAlone: shadow.eventsSentAlone,
-            eventsLost: shadow.eventsLost
+            eventsLost: shadow.eventsLost,
+            unverifiedOutputs: shadow.unverifiedOutputs,
+            unverifiedOutputsOmitted: shadow.unverifiedOutputsOmitted
         )
     }
 
