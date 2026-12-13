@@ -107,6 +107,19 @@ private struct BindFenceFixture {
         return gate
     }
 
+    /// The in-turn join of the fixture's session as its player (a builder `admitJoin`, as the
+    /// router makes it), whose end goes through the same transport link and bind fence as a
+    /// registration (#1333 PR C §5.1: the join-end versions of the registration's rows).
+    func join(generation: UInt64?) -> Task<TransportAdapter.JoinResult?, any Error> {
+        Task { [adapter, session, client, player] in
+            try await adapter.admitJoin(
+                playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
+                clientID: client, sessionID: session, authInfo: nil, connectionGeneration: generation,
+                joinResponse: testJoinResponseBuilder(landID: "bind-fence")
+            )
+        }
+    }
+
     func register(generation: UInt64?) -> Task<SessionRegistrationOutcome, Never> {
         Task { [adapter, session, client, player] in
             await adapter.registerSession(sessionID: session, clientID: client, playerID: player, authInfo: nil, connectionGeneration: generation)
@@ -302,7 +315,8 @@ struct BindFenceTests {
         let join = Task { [adapter = f.adapter, player = f.player, session = f.session, client = f.client] in
             try await adapter.admitJoin(
                 playerSession: PlayerSession(playerID: player.rawValue), clientID: client, sessionID: session,
-                authInfo: nil, connectionGeneration: 1
+                authInfo: nil, connectionGeneration: 1,
+                joinResponse: testJoinResponseBuilder(landID: "bind-fence")
             )
         }
         try #require(await gate.waitForArrivals(1), "the join's end never reached the transport's answer")
@@ -354,6 +368,187 @@ struct BindFenceTests {
         try await f.keeperJoin()
         let outcome = await f.register(generation: nil).value
         #expect(outcome == .registered, "\(outcome)")
+        #expect(await f.adapter.membershipSessionIDs(for: f.player) == [f.session])
+        #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty)
+    }
+}
+
+/// The registration rows above on the join's end (#1333 PR C §5.1): the join end maps the player
+/// through the same transport link (`mapSession`, `.registrationTransportAnswered`,
+/// `.registrationBound`) and refuses through the same ledger (`connectionEnded`). C-3 removes the
+/// registration chain and keeps these.
+@Suite("#546 B3-4 D1 on the join's end: the registration rows' join-end versions", .timeLimit(.minutes(1)))
+struct BindFenceJoinEndTests {
+    @Test("r1s on the join's end: a join end released while stop awaits its first close binds nothing")
+    func joinEndDuringStopBindsNothing() async throws {
+        let f = await BindFenceFixture()
+        let closeGate = TestGate()
+        defer { closeGate.open() }
+        await f.connect(closeGate: closeGate)
+        let gate = await f.holdAfterTheTransportAnswer()
+        defer { gate.open() }
+        let join = f.join(generation: 1)
+        try #require(await gate.waitForArrivals(1), "the join's end never reached the transport's answer")
+        let stop = Task { await f.transport.stop(closingWith: nil) }
+        try #require(await closeGate.waitForArrivals(1), "stop never reached its first close")
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        let answer = await join.result
+        #expect((try? answer.get())??.playerID == nil, "the end answered success for a connection stop removed: \(answer)")
+        #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty, "the adapter bound a connection stop removed")
+        #expect(await f.adapter.endedConnectionBindsRefused == 1)
+        closeGate.open()
+        try #require(await withinHangBound { await stop.value }, "stop never ended")
+        #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty)
+    }
+
+    /// r1t on the join's end: the join's bind is made on a live read, then `stop` removes the
+    /// connection before the commit (held at `.registrationBound`). The commit is counted late.
+    /// The binding's owner is the disconnect `stop` delivers (#1460): it runs after the join has
+    /// ended, ends the binding and leaves the keeper's entry once. The NIO handler's disconnect
+    /// after `stop` is the same connection's, a no-op.
+    @Test("r1t on the join's end: a bind before stop is committed late, and stop's disconnect ends it once")
+    func joinEndBindBeforeStopIsEndedByStopsDisconnect() async throws {
+        let f = await BindFenceFixture()
+        let closeGate = TestGate()
+        defer { closeGate.open() }
+        await f.connect(closeGate: closeGate)
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBound, arrival: 1) { await gate.arrive() }.hook)
+        let join = f.join(generation: 1)
+        try #require(await gate.waitForArrivals(1), "the join's end never bound")
+        // `stop` removes the connection, then awaits its close (held): the join commits after
+        // the removal and ends; the disconnect `stop` delivers after the close runs after that.
+        let stop = Task { await f.transport.stop(closingWith: nil) }
+        try #require(await closeGate.waitForArrivals(1), "stop never reached its close")
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        closeGate.open()
+        try #require(await withinHangBound { await stop.value }, "stop never ended")
+        #expect(await f.transport.lateMappingCommits == 1, "the commit after stop wasn't counted")
+        #expect(await f.transport.mappingRecordCountForTesting() == 0)
+        #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty, "stop's disconnect didn't end the binding")
+        #expect(await f.keeper.currentState().leaves == 1, "stop's disconnect didn't leave the keeper's entry")
+        // As WebSocketSessionHandler sends after stop: the same connection's, already delivered.
+        await f.transport.handleDisconnection(sessionID: f.session)
+        #expect(await f.keeper.currentState().leaves == 1, "the handler's disconnect after stop left the entry again")
+    }
+
+    /// r1t's control on the join's end, with no race: `stop` delivers the disconnect, which
+    /// leaves the player once; the handler's disconnect after it is a no-op (#1460).
+    @Test("r1t control on the join's end: stop on a joined session leaves the player once; the handler's disconnect after it is a no-op")
+    func joinBeforeStopControl() async throws {
+        let f = await BindFenceFixture()
+        await f.connect()
+        let joined = try #require(try await f.join(generation: 1).value)
+        #expect(joined.completedInTurn)
+        await f.transport.stop(closingWith: nil)
+        #expect(await f.keeper.currentState().leaves == 1, "stop's disconnect didn't leave the player")
+        await f.transport.handleDisconnection(sessionID: f.session)
+        #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
+        #expect(await f.keeper.currentState().leaves == 1, "the handler's disconnect after stop left the player again")
+        #expect(await f.transport.lateMappingCommits == 0)
+    }
+
+    @Test("On the join's end, a pending mapping isn't routable: a player-targeted send during the hold reaches nothing")
+    func joinEndPendingMappingIsNotRoutable() async throws {
+        let f = await BindFenceFixture()
+        let received = ReceivedFrames()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: RecordingConnection(received))
+        let gate = await f.holdAfterTheTransportAnswer()
+        defer { gate.open() }
+        let join = f.join(generation: 1)
+        try #require(await gate.waitForArrivals(1), "the join's end never reached the transport's answer")
+        await f.transport.send(Data("to-player".utf8), to: .player(f.player))
+        await f.transport.send(Data("marker".utf8), to: .session(f.session))
+        try #require(await received.marker.waitForArrivals(1), "the marker never arrived")
+        let frames = await received.frames
+        #expect(frames == [Data("marker".utf8)], "a pending mapping took a player send: \(frames)")
+        gate.open()
+        #expect(try await join.value?.completedInTurn == true)
+        #expect(await f.transport.playerSessionsForTesting(f.player) == [f.session], "the committed mapping isn't routable")
+    }
+
+    @Test("On the join's end, a refused bind's pending mapping is never routable, through send or sendBatch")
+    func joinEndRefusedBindsPendingMappingIsNeverRoutable() async throws {
+        let f = await BindFenceFixture()
+        let received = ReceivedFrames()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: RecordingConnection(received))
+        let gate = await f.holdAfterTheTransportAnswer()
+        defer { gate.open() }
+        let join = f.join(generation: 1)
+        try #require(await gate.waitForArrivals(1), "the join's end never reached the transport's answer")
+        // The bind refuses: the session's connection is removed after the transport's answer
+        // (the ledger), and the disconnect is kept from the adapter until the end answered.
+        let delegate = NotingDelegate(f.adapter, forwards: false)
+        await f.transport.setDelegate(delegate)
+        await f.transport.send(Data("to-player".utf8), to: .player(f.player))
+        await f.transport.sendBatch([(Data("to-player-batch".utf8), .player(f.player))])
+        let marker = Task { await f.transport.send(Data("marker".utf8), to: .session(f.session)) }
+        await marker.value
+        try #require(await received.marker.waitForArrivals(1), "the marker never arrived")
+        await f.transport.handleDisconnection(sessionID: f.session)
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        #expect((try? await join.result.get())??.playerID == nil, "the bind didn't refuse")
+        await f.transport.sendBatch([(Data("after".utf8), .player(f.player))])
+        let frames = await received.frames
+        #expect(frames == [Data("marker".utf8)], "a pending or refused mapping took a player send: \(frames)")
+        #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player) == nil, "the refused hold leaked")
+        await delegate.forward()
+    }
+
+    /// Unlike the registration, the join's end has no check of its own on the transport's
+    /// answer (the registration's row e): the transport maps nothing, and the ledger refuses,
+    /// since the join carries the connection's generation.
+    @Test("r3 on the join's end: a close before the transport's answer maps nothing, and the ledger refuses the bind")
+    func joinEndCloseBeforeTransportAnswer() async throws {
+        let f = await BindFenceFixture()
+        let delegate = NotingDelegate(f.adapter, forwards: false)
+        await f.transport.setDelegate(delegate)
+        await f.connect()
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationGeneration, arrival: 1) { await gate.arrive() }.hook)
+        let join = f.join(generation: 1)
+        try #require(await gate.waitForArrivals(1), "the join's end never reached its transport step")
+        await f.transport.handleDisconnection(sessionID: f.session)
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        #expect((try? await join.result.get())??.playerID == nil, "the join bound a connection the transport removed")
+        #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
+        #expect(await f.adapter.endedConnectionBindsRefused == 1, "the ledger didn't refuse")
+        #expect(await f.transport.mappingRecordCountForTesting() == 0)
+        await delegate.forward()
+    }
+
+    @Test("r2b on the join's end: a join with no accepted generation, mapped and then closed, binds nothing")
+    func joinEndNilAcceptedGenerationMappedThenClosed() async throws {
+        let f = await BindFenceFixture()
+        let delegate = NotingDelegate(f.adapter, forwards: false)
+        await f.transport.setDelegate(delegate)
+        await f.connect()
+        let gate = await f.holdAfterTheTransportAnswer()
+        defer { gate.open() }
+        let join = f.join(generation: nil)
+        try #require(await gate.waitForArrivals(1), "the join's end never reached the transport's answer")
+        await f.transport.handleDisconnection(sessionID: f.session)
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        #expect((try? await join.result.get())??.playerID == nil, "the end answered success for an ended connection")
+        #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty, "the adapter bound an ended connection")
+        #expect(await f.adapter.endedConnectionBindsRefused == 1)
+        await delegate.forward()
+        #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty)
+    }
+
+    @Test("r2c on the join's end: with no generation on either side, the join binds, unmapped")
+    func joinEndBothGenerationsUnknownBinds() async throws {
+        let f = await BindFenceFixture()
+        await f.adapter.onConnect(sessionID: f.session, clientID: f.client)
+        let joined = try #require(try await f.join(generation: nil).value)
+        #expect(joined.completedInTurn)
         #expect(await f.adapter.membershipSessionIDs(for: f.player) == [f.session])
         #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty)
     }
