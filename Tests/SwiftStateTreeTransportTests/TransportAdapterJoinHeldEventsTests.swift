@@ -713,6 +713,13 @@ struct TransportAdapterJoinHeldEventsTests {
         let next = "cut-tick-\(counter.last)"
         #expect(await fixture.sent.occurrences(of: next, for: s1).count == 1)
         #expect(await fixture.sent.occurrences(of: next, for: s0).count == 1)
+        // After the last sync: a pre-cut broadcast a later sync merged in (the not-in-turn join's
+        // MessagePack defect) would show here, so the cut and the held events are checked again.
+        #expect(await fixture.sent.occurrences(of: joinTick, for: s1).isEmpty, "the joiner never gets the join tick's broadcast, later either")
+        #expect(await fixture.sent.occurrences(of: joinTick, for: s0).count == 1, "the member gets it once")
+        for note in ["note-a", "note-b"] {
+            #expect(await fixture.sent.occurrences(of: note, for: s1).count == 1, "\(note): once")
+        }
     }
 }
 

@@ -154,8 +154,9 @@ private func erasureGoldenSummary(_ encoding: InTurnEncoding) async throws -> St
 /// tick ID moves, and the script has one tick output per join more. Recorded again for the
 /// in-turn join (#1333): each session's first frame is its JoinResponse; the stream records each
 /// join's tick and its flip's sync-only turn; and in MessagePack the join tick's broadcast no
-/// longer reaches the joiner (its firstSync is the cut), so tick 1's events hash covers one
-/// event and s1's frame with the tick-2 event changes. Every test tick's broadcast and per-player
+/// longer reaches the joiner (its firstSync is the cut): the tick 1 output's events hash covers
+/// one event, and s1's first frame after its firstSync, which carried both notices
+/// (payloads `tick: 1` and `tick: 2`), now carries only `tick: 2`. Every test tick's broadcast and per-player
 /// hash, and every seed's view hash, is unchanged. A frame hash is FNV-1a 64 of its bytes; a
 /// stream hash is the recorded canonical hash.
 private let erasureGoldens: [InTurnEncoding: String] = [

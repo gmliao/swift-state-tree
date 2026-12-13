@@ -291,6 +291,27 @@ struct TransportAdapterSyncBackPressureTests {
         #expect(await f.adapter.isDebugFrozen() == false, "the timed-out freeze was released")
     }
 
+    /// The shared join binds the keeper once (`bindKeeperOnce`): a binding to the adapter it
+    /// already has leaves a pending writer-drain retry alone. A bare `setTransport` again is a
+    /// rebind, which retires it (the control arm).
+    @Test("the shared join's binding keeps a pending writer-drain retry; a repeat setTransport retires it", arguments: [false, true])
+    func sharedJoinBindingKeepsTheDrainRetry(rebind: Bool) async throws {
+        let f = try await BPFixture.make("bp-bind-once", encoding: .json, keeperDrivesSync: true)
+        defer { f.transport.release() }
+        let writer = await f.adapter.outboundWriter
+        _ = try await f.blockWithKeeperDrainRetry(blocked: 1, deferred: 2, writer: writer)
+        #expect(await f.adapter.keeperHasRequestedSyncWorkForTesting(), "the retry is armed")
+        if rebind {
+            await f.keeper.setTransport(f.adapter)
+        } else {
+            await bindKeeperOnce(f.keeper, to: f.adapter)
+        }
+        f.transport.release()
+        #expect(await f.adapter.waitForSyncQuiescenceForTesting(timeout: testHangBound))
+        let delivered = has(f.transport.frames(for: f.session), bpMarker(2)) > 0
+        #expect(delivered == !rebind, rebind ? "the rebind retired the retry: stamp 2 waits for another sync" : "the retry ran after the drain: stamp 2 was sent")
+    }
+
     @Test("a release ends a debug settle waiting behind a writer that never drains: released, at once, and no wait is left behind")
     func releaseEndsTheSettlesWriterWait() async throws {
         // The settle runs only through the keeper's attached transport (#546 L2d-1): the

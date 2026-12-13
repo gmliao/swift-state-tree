@@ -10,6 +10,14 @@ import SwiftStateTreeTestSupport
 /// builder, so the join completes at its flip with its JoinResponse and firstSync (#1333: this
 /// was `keeper.join` + `registerSession` + `syncStateForNewPlayer`, the not-in-turn path). The
 /// keeper needs the adapter as its transport.
+/// Binds `keeper` to `adapter` as a host does: only when its transport isn't this adapter
+/// already. A repeat `setTransport` isn't a no-op: it rebinds, which cancels the keeper's
+/// writer-drain retries and makes earlier sync tickets stale, and a host never does it.
+func bindKeeperOnce<State: StateNodeProtocol>(_ keeper: LandKeeper<State>, to adapter: TransportAdapter) async {
+    if let bound = await keeper.transportForTesting, (bound as AnyObject) === adapter { return }
+    await keeper.setTransport(adapter)
+}
+
 func simulateRouterJoin<State: StateNodeProtocol>(
     adapter: TransportAdapter,
     keeper: LandKeeper<State>,
@@ -29,8 +37,8 @@ func simulateRouterJoin<State: StateNodeProtocol>(
     )
     // The in-turn join needs the keeper's transport to be this adapter (the keeper admits in its
     // join's step only then), as a host binds it. `runsSyncPhaseInTurn` is the adapter's side
-    // and is true before the keeper's binding, so bind it here (binding the same adapter again leaves the same binding: the keeper reads the same answers from it).
-    await keeper.setTransport(adapter)
+    // and is true before the keeper's binding, so bind it here, once.
+    await bindKeeperOnce(keeper, to: adapter)
     let builder = testJoinResponseBuilder(landID: await adapter.landIDForOutbound)
     // On a tick land the join completes at the next tick (#954 5c): step ticks at settled
     // points until it is answered.
@@ -122,8 +130,9 @@ final class SyncHold: @unchecked Sendable {
 }
 
 /// The not-in-turn join (the keeper's `join`, then `registerSession`), for the rows whose premise
-/// exists only on that path: a keeper with members never bound to a transport. They go with the
-/// path's removal (#1333 PR C). Every other row uses `simulateRouterJoin`.
+/// exists only on that path: a keeper with members never bound to a transport, or a scenario
+/// written on this path (the deferred-leave row splits a join open on it; its keeper is bound).
+/// They go with the path's removal (#1333 PR C). Every other row uses `simulateRouterJoin`.
 func simulateRouterJoinNotInTurn<State: StateNodeProtocol>(
     adapter: TransportAdapter,
     keeper: LandKeeper<State>,

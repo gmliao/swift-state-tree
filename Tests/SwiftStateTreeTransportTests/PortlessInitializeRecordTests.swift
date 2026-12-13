@@ -94,6 +94,32 @@ struct PortlessInitializeRecordTests {
         return String(decoding: try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .fragmentsAllowed]), as: UTF8.self)
     }
 
+    /// A frame re-encoded with sorted keys.
+    static func canonical(_ frame: String) throws -> String {
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(frame.utf8)) as? [String: Any])
+        return String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
+    }
+
+    /// `frame` without its stream's first entry (the in-turn join's flip output, #1333), every
+    /// later entry's stream index (and each output's index among the outputs) one lower,
+    /// re-encoded with sorted keys.
+    static func removingFirstStreamEntry(of frame: String) throws -> String {
+        var object = try #require(try JSONSerialization.jsonObject(with: Data(frame.utf8)) as? [String: Any])
+        func shifted(_ key: String) -> [[String: Any]] {
+            (object[key] as? [[String: Any]] ?? []).compactMap { entry in
+                guard let index = entry["streamIndex"] as? Int, index > 0 else { return nil }
+                var entry = entry
+                entry["streamIndex"] = index - 1
+                // An output also carries its position among the frame's outputs.
+                if let position = entry["index"] as? Int { entry["index"] = position - 1 }
+                return entry
+            }
+        }
+        object["syncOutputs"] = shifted("syncOutputs")
+        object["syncMarkers"] = shifted("syncMarkers")
+        return String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
+    }
+
     /// A frame's sync stream in stream order: each output's turn kind and each marker's kind,
     /// with its stream index.
     static func streamShape(of frame: String) throws -> [String] {
@@ -164,15 +190,15 @@ struct PortlessInitializeRecordTests {
             // The in-turn join's flip records a sync-only output before its seed (#1333; replay
             // reproduces it, `newRecordReplays`), so the sync stream gains that entry and its
             // indices move. Every other member is the base's.
+            // Whole frames, once the flip's output is taken out of the record made now.
             #expect(now.count == base.count)
-            for (index, pair) in zip(now, base).enumerated() {
-                for key in ["actions", "clientEvents", "initialize", "lifecycleEvents", "passes", "serverEvents", "tickId"] {
-                    #expect(try Self.member(key, of: pair.0) == Self.member(key, of: pair.1), "frame \(index): \(key)")
-                }
-            }
             let first = try #require(now.first)
             #expect(try Self.streamShape(of: first) == ["syncOnly#0", "seed#1", "tick#2", "syncOnly#3"])
             #expect(try Self.streamShape(of: try #require(base.first)) == ["seed#0", "tick#1", "syncOnly#2"])
+            for (index, pair) in zip(now, base).enumerated() {
+                let normalized = index == 0 ? try Self.removingFirstStreamEntry(of: pair.0) : try Self.canonical(pair.0)
+                #expect(normalized == (try Self.canonical(pair.1)), "frame \(index)")
+            }
             return
         }
         let nowFirst = try #require(now.first), baseFirst = try #require(base.first)
