@@ -641,7 +641,7 @@ struct StandaloneJoinSupersededTests {
     }
 }
 
-@Suite("A routed join superseded at its flip (#1346 S2)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A routed join superseded at its flip (#1443)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct RoutedJoinSupersededAtFlipTests {
     /// Admitted in turn, its flip held; a direct join supersedes it. The adapter's supersede
     /// closes the session with 4017 before the router's flip answer runs, so the JOIN_DENIED
@@ -674,7 +674,7 @@ struct RoutedJoinSupersededAtFlipTests {
         let answered = await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }
         #expect(answered, "the router's flip answer didn't end")
         let events = await connection.events
-        withKnownIssue("#1346 S2: the supersede's 4017 close goes out before the router's JOIN_DENIED, which is dropped") {
+        withKnownIssue("#1443: the supersede's 4017 close goes out before the router's JOIN_DENIED, which is dropped") {
             #expect(events == supersededAnswer, "\(events)")
         }
         await adapter.setJoinFlipHeldForTesting(false)

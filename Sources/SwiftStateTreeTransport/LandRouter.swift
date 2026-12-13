@@ -1637,7 +1637,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             break
         case .superseded:
             // A newer join of the player replaced this session. For the connection that joined
-            // (#941): a later one under the ID doesn't get it. Known issue (#1346 S2,
+            // (#941): a later one under the ID doesn't get it. Known issue (#1443,
             // `RoutedJoinSupersededAtFlipTests`): at the flip stage the adapter's supersede has
             // already closed the connection with 4017 when this runs, so the error is dropped
             // and the client gets only the close.
