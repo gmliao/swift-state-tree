@@ -235,11 +235,17 @@ struct TransportAdapterSyncLagTests {
             await adapter.installHolds(holds.hook)
         }
         await adapter.onConnect(sessionID: fixture.sessionID, clientID: fixture.clientID)
-        try await simulateRouterJoin(
-            adapter: adapter, keeper: keeper,
-            sessionID: fixture.sessionID, clientID: fixture.clientID, playerID: fixture.playerID,
-            waitsByEvent: true
-        )
+        do {
+            try await simulateRouterJoin(
+                adapter: adapter, keeper: keeper,
+                sessionID: fixture.sessionID, clientID: fixture.clientID, playerID: fixture.playerID,
+                waitsByEvent: true
+            )
+        } catch JoinFlipError.landClosed where failViewEncode {
+            // The in-turn join's firstSync is the view that doesn't encode: the land ends in the
+            // flip's sync phase, and the join answers landClosed (#1333: the builder-less join
+            // returned before its initial sync failed). The row checks the land's end.
+        }
         return fixture
     }
 

@@ -213,9 +213,12 @@ struct TransportAdapterSyncBackPressureTests {
         }
         #expect(await f.adapter.outboundBacklog().elements > 1)
         #expect(await f.adapter.hasPendingStateElement == false, "only event elements are queued")
-        try await f.set(1)
+        // The keeper runs the action's sync phase in its own turn (in-turn, #1333: the fixture's
+        // keeper is bound): that state cycle is queued behind the events, not skipped. A
+        // `syncNow` here would find it still queued and skip as redundant, so the row doesn't
+        // ask for one.
         let skipsBefore = await f.adapter.syncSkipCounts()
-        await f.adapter.syncNow()
+        try await f.set(1)
         #expect(await f.adapter.syncSkipCounts() == skipsBefore, "the state cycle is not skipped")
         #expect(await f.adapter.hasPendingStateElement, "the cycle's element is queued behind the events")
         f.transport.release()
