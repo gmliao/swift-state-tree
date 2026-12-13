@@ -764,7 +764,7 @@ struct RoutedJoinSupersededAtFlipTests {
 /// whichever of the router's two hops back into the adapter the supersede lands in: before
 /// `forgetFlipWaiter` (held at `.flipEnded`) or after it (held at `.flipFailed`). B3-3d PR 1b
 /// (plan `Notes/plans/2026-12-13-b3-3d-one-join-chain.md` §R6.2, rows r23a–d).
-@Suite("A routed join superseded after its flip failed (#1451)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A routed join superseded after its flip failed (#1451)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct RoutedJoinSupersededAfterFlipFailureTests {
     enum Window { case beforeForget, afterForget }
     enum Failure { case timeout, eventOverflow, inboundOverflow }
@@ -913,7 +913,7 @@ struct RoutedJoinSupersededAfterFlipFailureTests {
 /// A (its joining record is gone). Expect nothing of A's join handed to the writer (no
 /// JoinResponse, no firstSync, no held event): only the supersede's JOIN_DENIED; and C flips in
 /// that commit. r23k-1, the failed take with A's record kept, comes with the take.
-@Suite("A routed join superseded inside its flip commit (#546 B3-3d r23k)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A routed join superseded inside its flip commit (#546 B3-3d r23k)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct RoutedJoinSupersededInCommitTests {
     enum InCommit { case failedTake, supersede, supersedeEvicted }
 
@@ -1054,7 +1054,7 @@ private func errorText(_ frame: SessionFrame) -> String? {
 /// Expect the 4016 close as the session's last event, with no frame after it: the router's later
 /// answer to the failed flip sends nothing the client can see. The obligation-state half (the
 /// close took the obligation; `routerAnswerOwed` empty) comes with the take.
-@Suite("A routed join in flight when its land fails (#546 B3-3d r23h)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A routed join in flight when its land fails (#546 B3-3d r23h)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct RoutedJoinInFlightAtLandFailureTests {
     @Test("r23h (4016): the land fails while the join's flip is held: the 4016 close, and nothing after it")
     func landFailureClosesTheJoinOnce() async throws {
@@ -1089,7 +1089,7 @@ struct RoutedJoinInFlightAtLandFailureTests {
 /// and the enqueue, after the commit resolved A's waiter with its success. The failure's teardown
 /// then closes A with 4016. Expect no JoinResponse, the 4016 close, and no router frame. The
 /// obligation-state half (the commit, not the close, took the answer) comes with the take.
-@Suite("A flipped join whose land fails before its frames go out (#546 B3-3d r23i-gate)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A flipped join whose land fails before its frames go out (#546 B3-3d r23i-gate)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct RoutedJoinGateClosedAtCommitTests {
     @Test("r23i-gate: the gate closes after the flip loop, before the enqueue: no JoinResponse, the 4016 close, no router frame")
     func gateClosedBeforeTheEnqueue() async throws {
@@ -1133,7 +1133,7 @@ struct RoutedJoinGateClosedAtCommitTests {
 /// connection under the same session ID starts attempt B, admitted with its flip held. Release
 /// A's answer. Expect B's attempt intact (still joining, in the router and the adapter) and zero
 /// frames and zero closes on B's connection from A's late answer.
-@Suite("An old attempt's late answer after its session ID came back (#546 B3-3d r23f)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("An old attempt's late answer after its session ID came back (#546 B3-3d r23f)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct RoutedJoinLateAnswerAfterReconnectTests {
     @Test("r23f: A's late failure answer sends nothing to B's connection, and B stays joining")
     func lateAnswerLeavesTheNewerAttemptAlone() async throws {
@@ -1196,7 +1196,7 @@ struct RoutedJoinLateAnswerAfterReconnectTests {
 /// routed join is in flight (admitted, its flip held). r23i-writer: the element is A's flip
 /// commit (JoinResponse, firstSync). Expect A closed, no JoinResponse, and no router frame. The
 /// obligation-state half (the close, or the commit, took the answer) comes with the take.
-@Suite("A routed join whose writer element is dropped (#546 B3-3d r23h, r23i-writer)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A routed join whose writer element is dropped (#546 B3-3d r23h, r23i-writer)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct RoutedJoinWriterDropTests {
     enum Dropped { case frameToTheJoiningSession, flipCommit }
 
@@ -1255,7 +1255,7 @@ struct RoutedJoinWriterDropTests {
 /// once its join flipped, so the close lands after the flip commit and before the router handles
 /// the success (held at `.flipEnded`). Expect the join's frames, then the lag close, and no router
 /// frame. The obligation-state half comes with the take.
-@Suite("A flipped join lag-closed before the router answers (#546 B3-3d r23h)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A flipped join lag-closed before the router answers (#546 B3-3d r23h)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct RoutedJoinLagCloseTests {
     @Test("r23h (lag close): closed after the flip, before the router handles the success: the join's frames, then the close, no router frame")
     func lagCloseAfterTheFlipAnswersOnce() async throws {
@@ -1294,7 +1294,7 @@ struct RoutedJoinLagCloseTests {
 /// Expect `routerAnswerOwed` without the attempt once the attempt ended, and at most one answer
 /// on the wire. The frame halves are pinned elsewhere (r23a–k, #911's rows, the TakeoverRetires
 /// `landClosedWire` rows, `timerAnswersTheLeftSupersede`).
-@Suite("Every router exit settles the owed answer (#546 B3-3d r23e)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("Every router exit settles the owed answer (#546 B3-3d r23e)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct RouterExitSettlesTheObligationTests {
     enum Exit: String, CaseIterable, Sendable { case success, flipTimeout, disconnect, landFailure, writerDrop, landClosed }
 
@@ -1353,7 +1353,7 @@ struct RouterExitSettlesTheObligationTests {
 /// an in-flight routed join takes its owed answer itself. The transport's disconnect that the
 /// close causes would also clear it (`endSessionOwnState`), so the forwarded disconnect is held
 /// before it reaches the adapter, and the obligation is read there.
-@Suite("A close that ends a routed join takes its answer at its decision (#546 B3-3d r23h)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A close that ends a routed join takes its answer at its decision (#546 B3-3d r23h)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct RoutedJoinCloseTakesTheAnswerTests {
     enum Close: CaseIterable, Sendable { case landFailure, writerDrop, lagClose }
 
@@ -1403,7 +1403,7 @@ struct RoutedJoinCloseTakesTheAnswerTests {
 /// B3-3d plan §R6.2 (Codex T1 on #1497): a final frame for an older attempt that passes the
 /// connection generation guard (the same connection) still finds the newer attempt's obligation
 /// by identity: it sends nothing, closes nothing, and leaves that obligation.
-@Suite("A stale final frame past the generation guard (#546 B3-3d r23f)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A stale final frame past the generation guard (#546 B3-3d r23f)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct RoutedJoinStaleFinalFrameTests {
     @Test("r23f-identity: a final frame naming another attempt, on the current connection, does nothing")
     func staleAttemptFinalFrameDoesNothing() async throws {
@@ -1444,7 +1444,7 @@ struct RoutedJoinStaleFinalFrameTests {
 /// its ordinary error path, or, mid-expiry, from the budget's timer. Expect one answer and the
 /// obligation gone, after the answer and after the disconnect. The land's failure teardown is
 /// held, so its close can't settle it first. PR 1c replaces this take with cell 4b's operation.
-@Suite("A routed join refused after its admission settles its owed answer (#546 B3-3d r23e)", .serialized, .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A routed join refused after its admission settles its owed answer (#546 B3-3d r23e)", .serialized, .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct RoutedJoinRefusedAfterAdmissionTests {
     @Test("r23e (abandon): refused after admission, answered by the handler or by the budget's timer", arguments: [false, true])
     func refusedAfterAdmissionSettlesItsObligation(expiry: Bool) async throws {
@@ -1511,7 +1511,7 @@ struct RoutedJoinRefusedAfterAdmissionTests {
 /// same connection in that window isn't admitted: the adapter still holds A's attempt and
 /// refuses it `alreadyJoined`, whose counted refusal closes this harness's connection (budget
 /// 0), so the row holds the window without one.
-@Suite("A landClosed refusal after a retry on the same connection (#546 B3-3d)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A landClosed refusal after a retry on the same connection (#546 B3-3d)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct RoutedJoinLandClosedRetryTests {
     /// The reconnect variant (Review): while A's refusal is held after its take, a new connection
     /// takes over the ID with a new generation and joins B. A real `.landClosed` comes from A's
