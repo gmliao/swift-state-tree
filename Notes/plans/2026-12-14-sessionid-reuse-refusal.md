@@ -1,6 +1,6 @@
 # Plan: refuse a reused SessionID where the adapter can see it (#652)
 
-Rev 0.3, plan only (rev 0.3: the maintainer's §5 decision, 2026-12-14: option (d) as a direct API change, recorded in §5; C refuses at connect for every transport; s5, s5b, s8 and §8's C cut rewritten; rev 0.2: Review-2's n1 on rev 0.1, E's connect site is a warning like C's, s8 reworded; rev 0.1: Review-2 on rev 0, F1–F5 folded: §5 option (d), C's reach, the second ended-marker removal, the order with B3-3d and #1487, the PR cut E → G → C). Rev 0 was the first draft. Base: main at 4462551a. The source sites below were inventoried at 98b189f7, and none of the cited Transport sources changed between the two. Inputs: #652, #1040, #1159 (what is already enforced), #1499 (the rule stated in docs).
+Rev 0.4, plan only (rev 0.4: the maintainer's second decision, 2026-12-14, `transport-delegate-generation`, after Review-2's F6: all three delegate methods take a `TransportConnection`; s5b true, new row s5c, C's cut and sizing; rev 0.3: the maintainer's §5 decision, 2026-12-14: option (d) as a direct API change, recorded in §5; C refuses at connect for every transport; s5, s5b, s8 and §8's C cut rewritten; rev 0.2: Review-2's n1 on rev 0.1, E's connect site is a warning like C's, s8 reworded; rev 0.1: Review-2 on rev 0, F1–F5 folded: §5 option (d), C's reach, the second ended-marker removal, the order with B3-3d and #1487, the PR cut E → G → C). Rev 0 was the first draft. Base: main at 4462551a. The source sites below were inventoried at 98b189f7, and none of the cited Transport sources changed between the two. Inputs: #652, #1040, #1159 (what is already enforced), #1499 (the rule stated in docs).
 
 Abbreviations, all under `Sources/SwiftStateTreeTransport/`:
 - **A** is `TransportAdapter.swift`;
@@ -148,9 +148,20 @@ H would remember retired IDs in the router or the WebSocket transport and refuse
   - the Demo test;
   - the test conformers (17 in `Tests/`).
 
-  At main, `onConnect(sessionID` appears in 110 files (281 sites, declarations included). The PR body states the source break.
+  At main, `onConnect(sessionID` appears in 110 files (281 sites, declarations included). The PR body states the source break. (Rev 0.4: with the second decision below, `onDisconnect(sessionID` adds 71 files and 131 sites, and `onMessage(` adds up to 76 files and 210 sites. That last grep also counts unrelated `onMessage(` names, so it is an upper bound.)
 - With the generation at connect, **C refuses at connect for every transport**, not as a warning only. It closes the incoming connection with (b)'s connection-addressed close (generation-addressed, O:122–145, W:907).
 - (c)'s doc line stays: a transport must not reuse a session ID, and the refusal is the backstop.
+
+**Second decision (maintainer, 2026-12-14, war-room item `transport-delegate-generation`, after Review-2's F6 on rev 0.3).** With the generation on `onConnect` only, a custom transport's `onDisconnect` for a refused B would still end A by ID: `TransportDelegate.onDisconnect(sessionID:clientID:)` (`Transport.swift:187`) carries no generation, and the adapter's public `onDisconnect` forwards `nil` and acts by ID (`TransportAdapter+Membership.swift:10–16`). `onMessage` had the same gap in the window before B's close lands. So:
+
+- a public value type, `TransportConnection: Hashable, Sendable { sessionID: SessionID; generation: UInt64 }`;
+- all three `TransportDelegate` methods take it in place of the bare `sessionID`:
+  - `onConnect(connection:clientID:authInfo:)`;
+  - `onDisconnect(connection:clientID:)`;
+  - `onMessage(_:from connection:)`, and the frame-kind variant `onMessage(_:kind:from connection:)` (`Transport.swift:196, 203`);
+- the change applies on `TransportAdapter`, `LandRouter` and `TransportAdapterBenchmarkHandle` alike;
+- the internal `onDisconnect(…, generation:)` (#911, `TransportAdapter+Membership.swift:17`) becomes the public path;
+- it is the same PR C, a direct source break, with every in-repo conformer and caller changing in it. This replaces the first decision's `onConnect`-only parameter.
 - (a) is not taken.
 
 ## 6. Test fallout
@@ -185,7 +196,8 @@ One red row per not-refused case. Each is red at main and green with its check, 
 | s3 | N3: as s1, while A is joined | 1008 to B; A's binding, client and auth unchanged |
 | s4 | N4: B connects at the router after A's removal, A's adapter disconnect held | B is refused at the adapter (E) until A's disconnect lands; nothing of B's is ended by A's disconnect |
 | s5 | N5: adapter duplicate direct connect, unjoined, A's disconnect queued | B refused at connect (warning, then a close addressed to B's generation); A's disconnect removes only A |
-| s5b | N5: B's later `onDisconnect` by ID (rev 0.1, Review F1) | B was never connected, so its disconnect (with B's generation) is a no-op for A |
+| s5b | N5: B's later `onDisconnect` (rev 0.1, Review F1; rev 0.4) | B's disconnect arrives as `onDisconnect(connection: B, …)`, at B's generation; B was never connected, so it is a no-op for A (A's membership, ticket and client stay) |
+| s5c | N5: B's `onMessage` in the window between C's refusal and B's close landing (rev 0.4) | `onMessage(_:from: B)` carries B's generation, which isn't A's; it is dropped, and nothing reaches A's session or the keeper as A |
 | s6 | N6: adapter duplicate direct connect, joined | B refused; membership, client and auth stay A's |
 | s7 | N7: connect during A's held admission | B refused; A's admission completes |
 | s8 | N8: connect after A's disconnect, ID still in `endedSessions` | Refused at connect (rev 0.3: `onConnect` carries the generation, so the incoming connection is closed by it); the ended marker stays. Before C lands, E's own PR pins the refusal at B's admission and registration (s9, s10), and the connect only warns |
@@ -216,8 +228,8 @@ Three small PRs, in this order (rev 0.1, Review F5: E first, since it needs no �
 
 1. **E, retained ended IDs**, after B3-3d 1b (#1497) and 1c, since it reads `routerAnswerOwed` and sits next to 1c's lifecycle. It covers connect, admission and registration, with `JoinError.sessionIDReused` and `.refused(.sessionIDReused)`. Rows s8–s10, s12 and s14; mutants M-E1–M-E3 and M-E2b. Migrations: the root package's reconnect rows, the examples' fixed-ID fixtures, and the ActionJob and JoinFlip eviction forms.
 2. **G, conflicting registration generation**: the registration lane; row s11; mutant M-G1; G's fallout.
-3. **C, connect ownership, with the `onConnect` API change** (§5's decision, 2026-12-14). It adds the required connection-generation parameter to `TransportDelegate.onConnect`, `TransportAdapter`, `LandRouter` and `TransportAdapterBenchmarkHandle`, and updates every in-repo caller and conformer: the Examples EncodingBenchmark calls and `RouterJoin.swift`'s conformer, the Demo test, and the test conformers. The source break is stated in the body. C itself refuses at the adapter's and the router's connect, with a close addressed to the incoming connection's generation. Rows s1–s7, s5b and s13; the connect half of s8; mutants M-C1–M-C3 and M-S1; C's fallout.
+3. **C, connect ownership, with the `TransportConnection` API change** (§5's two decisions, 2026-12-14). It adds the public `TransportConnection` (`sessionID` plus `generation`). It changes `TransportDelegate`'s `onConnect(connection:clientID:authInfo:)`, `onDisconnect(connection:clientID:)`, `onMessage(_:from connection:)` and the frame-kind `onMessage`, on `TransportAdapter`, `LandRouter` and `TransportAdapterBenchmarkHandle` too. It updates every in-repo caller and conformer: the Examples EncodingBenchmark calls and `RouterJoin.swift`'s conformer, the Demo test, and the test conformers. At main that is about 110 files for `onConnect`, 71 for `onDisconnect` and up to 76 for `onMessage`, overlapping, so it is a large mechanical diff. The source break is stated in the body. C itself refuses at the adapter's and the router's connect, with a close addressed to the incoming connection's generation. Rows s1–s7, s5b, s5c and s13; the connect half of s8; mutants M-C1–M-C3 and M-S1; C's fallout. A mechanical-first commit (the API change, all callers, no behaviour change) followed by the refusal commit keeps the review readable.
 
 ## Probes
 
-Probes: none — a decision record built from a source inventory at 98b189f7 (unchanged at 4462551a for the cited Transport files). Rev 0.1–0.3 add no behavioral claim beyond Review-2's cited lines and the maintainer's decision (`Transport.swift:184`, R:39 and 350, W:576–579, A:3552). The design choices rest on cited lines, and the behavior of each not-refused case is the acceptance row listed for it in §7, which the PR carrying that check adds.
+Probes: none — a decision record built from a source inventory at 98b189f7 (unchanged at 4462551a for the cited Transport files). Rev 0.1–0.4 add no behavioral claim beyond Review-2's cited lines and the maintainer's decision (`Transport.swift:184`, R:39 and 350, W:576–579, A:3552). The design choices rest on cited lines, and the behavior of each not-refused case is the acceptance row listed for it in §7, which the PR carrying that check adds.
