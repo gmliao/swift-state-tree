@@ -1,0 +1,33 @@
+# commit ffa1f7a0e303686e69fe0a7f3ed288eb943e31f8 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+== the route: a stale epoch answers and steps nothing; a tickless land takes another step
+786:        case let .tickDue(fold, foldStart, epoch):
+788:            if let epoch, epoch != loopEpoch {
+793:                ticklessTickStep(behavior, store, &turn)
+795:                tickDueStep(behavior, store, &turn, fold: fold, foldStart: foldStart)
+941:            if let epoch, epoch != loopEpoch { break }
+== tickDueStep's exits (the function's lines only)
++2:        guard let handler = behavior.ops.tick else {
++3:            preconditionFailure("K2-1: a tickless land's tick is routed with the input drain")
++7:        guard tickAdmit() == .admitted else {
++9:            return
++11:        guard let tickId = store.withSide({ side in tickStart(side) }) else {
++14:            return
++34:            turn.run(.awaitTickRecord(submission: submission, tickId: tickId))
++36:            endTick(behavior, store, &turn)
+(line numbers above are offsets from tickDueStep's first line, 2603)
+== a parked record ends in .tickRecordTaken's step
+1153:        case let .tickRecordTaken(tickId):
+1156:            endTick(behavior, store, &turn)
+2638:            endTick(behavior, store, &turn)
+== a loop tick needs a tick handler: tickLoopInterval is nil on a tickless land
+92:    var tickLoopInterval: Duration? { tick != nil ? tickInterval : nil }
+341:    var isTickless: Bool { ops.tick == nil }
+== tickAdmit refuses only a frozen keeper; tickStart is nil while draining or a stop waits
+26:    mutating func tickAdmit() -> KeeperTickAdmission {
+27-        guard !debugFrozen else { return .frozen }
+28-        debugBeginWork()
+29-        return .admitted
+39-
+40:    /// Starts a tick: its ID, or nil when the land is draining or a forced shutdown waits for
+41-    /// the tick in flight (#382). A started tick is in flight until `tickEnd`. Read in the same
+42-    /// segment as the start, so no tick starts once the drain has (the drain waits for one in

@@ -1,0 +1,5 @@
+# commit 38f85f431d45f5c7d590bd6048d98011b53ac2d5 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+P6 after 6: ["tick 1 at 6"]
+P6 past arm: ["tick 1 at 6", "tick 2 at 6"]
+P6 re-arm from a fire: ["tick 1 at 6", "tick 2 at 6", "tick 3 at 6", "tick 4 at 6"]
+✔ Test run with 1 test in 1 suite passed after 0.002 seconds.
