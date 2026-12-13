@@ -197,7 +197,7 @@ The leave flow becomes the live default. Sweep for callers of the old path, as F
 
 Rev 3.3 corrects this section. The earlier list ("`leaveDrive`, `continueAfterLeave`'s leave arm, `KeeperLeaveRequest`, `.leaveStepped`; the `.leave` continuation of `awaitCoreInputTurn`") was wrong for four of its five items. The leave flows' answers still run through them:
 - `leaveFlowAnswers` continues each answer with `leaveDrive(answer.request, .reply(caller))`;
-- `KeeperLeaveFlowAnswer` carries a `KeeperLeaveRequest`;
+- `KeeperLeaveFlowAnswer.request` converts the three flow outcomes into the matching non-resolver `KeeperLeaveRequest` cases (`.done`, `.awaitInputTurn`, `.droppedByDrain`);
 - a tickless answer waits through `awaitCoreInputTurn(…, .leave(continuation))`.
 
 What F4c deletes (inventory by 7600x-windows at f037e66d):

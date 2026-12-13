@@ -158,7 +158,7 @@ struct KeeperLeaveFlowTests {
     }
     /// Pins the count on a failed land that the drive leave had (Review's condition 2): the land
     /// fails while a leave's OnLeave resolver is held.
-    @Test("A land that fails during a leave's OnLeave resolvers: the leave answers and counts as the drive does")
+    @Test("A land that fails during a leave's OnLeave resolvers: the leave answers landClosed, counts onLeaveDropped once, and no handler runs")
     func failedLandDuringTheResolvers() async throws {
         let (keeper, box) = makeLeaveFlowKeeper(tick: false)
         defer { box.gate.open() }
