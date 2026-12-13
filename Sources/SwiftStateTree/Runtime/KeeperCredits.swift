@@ -52,14 +52,16 @@ final class KeeperCredits: @unchecked Sendable {
 
     /// A cancelled join caller's wake, after its flag was set. Only the setter that flips the
     /// pending bit posts, so at most one `.joinVoided` is outstanding; a void set while one is
-    /// pending is seen by the scan its mail leads to. After the retirement it posts nothing.
-    /// False when no credit was ever armed (the keeper hasn't started): the caller wakes the
-    /// core another way. Armed with the bit clear and no credit is the interval the consumers'
-    /// order (re-arm, then clear) forbids: the bit is set and nothing is posted.
+    /// pending is seen by the scan its mail leads to. False when no credit is armed, before the
+    /// start or after the retirement: the caller wakes the core another way (its
+    /// `.joinCallerCancelled` input, which an ended core refuses and a live one steps; after a
+    /// keeper's deinit retired them, its core can outlive it). Armed with the bit clear and no
+    /// credit is the interval the consumers' order (re-arm, then clear) forbids: the bit is set
+    /// and nothing is posted.
     func postVoid() -> Bool {
         lock.lock()
-        if ended || voidPending { lock.unlock(); return true }
-        if !armed { lock.unlock(); return false }
+        if ended || !armed { lock.unlock(); return false }
+        if voidPending { lock.unlock(); return true }
         voidPending = true
         guard let credit = voidCredit else { lock.unlock(); return true }
         voidCredit = nil
@@ -110,15 +112,18 @@ final class KeeperCredits: @unchecked Sendable {
 
     /// Every destruction's end (`drainFinished`, and `drainEnded` when a teardown link failed
     /// before the drain's `end`): drops both credits, which gives their slots back and lets go
-    /// of the core their wakes hold. Idempotent. After it a setter posts nothing and a re-arm
-    /// reserves nothing.
+    /// of the core their wakes hold. Idempotent. After it a setter falls back and a re-arm
+    /// reserves nothing. The credits are moved out under the lock and dropped after it: the
+    /// drop gives a slot back and may release the core's last strong reference, and no release
+    /// runs inside this lock.
     func retire() {
-        lock.withLock {
-            guard !ended else { return }
+        let dropped: (MailCredit<KeeperMail>?, MailCredit<KeeperMail>?) = lock.withLock {
+            guard !ended else { return (nil, nil) }
             ended = true
-            voidCredit = nil
-            failureCredit = nil
+            defer { voidCredit = nil; failureCredit = nil }
+            return (voidCredit, failureCredit)
         }
+        _ = dropped
     }
 
     /// Tests: the credits' state, read under the lock.

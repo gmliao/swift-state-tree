@@ -964,6 +964,9 @@ struct KeeperVoidWakeRowsTests {
             // deinit retires too (a keeper let go without a destruction), so the weak references
             // alone can't tell whether the drain retired (M-R6.1).
             #expect(keeper.credits?.stateForTesting.ended == true, "the destruction didn't retire the credits")
+            // A void after the retirement falls back to the `.joinCallerCancelled` input (an ended
+            // core refuses it): after a deinit's retirement the core can outlive its keeper.
+            #expect(keeper.credits?.postVoid() == false, "a void after the retirement must fall back, not vanish")
             let counts = keeper.mailCreditCounts
             #expect(counts?.ordinaryQueued == 0 && counts?.reservedUnspent == 0 && counts?.creditedQueued == 0, "credits left after the destruction: \(String(describing: counts))")
             weakKeeper = keeper
