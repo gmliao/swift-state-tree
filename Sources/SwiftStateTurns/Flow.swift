@@ -216,6 +216,11 @@ package enum FlowFiling: Sendable {
     case request(ask: any FlowValue, payload: (any Sendable)?)
     /// No request this time: the next link gets this value, in the same entry.
     case passOn(any FlowValue)
+    /// No request this time, because the value it would have asked for is known in the turn
+    /// (#1424): the link's validate and apply still run, on this value, as they would on a
+    /// worker's result. A `.completion` link decides in this entry; an `.inputTurn` link appends the
+    /// value as the land's input, as a result would, and decides in that turn.
+    case resolved(any FlowValue)
 
     /// A request with an optional payload.
     package init(_ ask: any FlowValue, payload: (any Sendable)? = nil) {
@@ -2388,12 +2393,43 @@ extension FlowHost {
             case .after(_, let delay):
                 stageTimer(&record, id, delay, &staging, &turn)
                 return
-            case .prepare(_, let deadline, _, let files, _, _):
+            case .prepare(_, let deadline, let runsIn, let files, _, let decision):
                 FlowTripwire.userCode("a link's prepare")
                 switch files(self, frame, record.value) {
                 case .request(let ask, let payload):
                     stageRequest(&record, id, ask, payload, deadline, &staging, &turn)
                     return
+                case .resolved(let value):
+                    // The builder gives a commit link no `resolvedInTurn`; only a hand-built one gets here.
+                    if definition.commitLink == record.link {
+                        fatalError("flow \(definition.name): link \(definition.links[record.link].label) is the commit link and can't resolve in the turn; its decision is the commit")
+                    }
+                    // #1424: the value is known in the turn; no request, no worker, no deadline.
+                    // What a result would have brought it to is checked here, as the result path does.
+                    if let error = decision.input?.mismatch(value, link: record.link) {
+                        flows.mismatches += 1
+                        exit(record, id, .framework(error), &staging, &turn)
+                        return
+                    }
+                    switch runsIn {
+                    case .completion:
+                        // Decided in this segment, so no turn input, supersede or drain lands between
+                        // the prepare and the decision; the loop's generation check was the last seam.
+                        if let refusal = decide(&record, id, value, decision, supersedes: nil, acquires: nil, &frame, &staging, &turn) {
+                            refuse(record, id, refusal, &staging, &turn)
+                            return
+                        }
+                        record.link += 1
+                        wake = .first
+                    case .inputTurn:
+                        // Appended as the land's input, as a delivered result is: the decision keeps
+                        // its place in the land's input order and its record number (`flowInputTurn`).
+                        record.value = value
+                        flows.nextInputTurn += 1
+                        staging.inputTurns.append((flows.nextInputTurn, id))
+                        staging.writes[id] = record
+                        return
+                    }
                 case .passOn(let value):
                     // The builder gives a commit link no `passingOn`; only a hand-built one gets here.
                     if definition.commitLink == record.link {
