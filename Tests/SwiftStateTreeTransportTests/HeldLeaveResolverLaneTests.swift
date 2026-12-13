@@ -15,7 +15,7 @@ import SwiftStateTreeTestSupport
 @PlainData
 private struct HeldLeaveOut: ResolverOutput { let seen: String }
 
-/// Gates by client: "hA" on `keeperGate`, "hZ" on `adapterGate` (one gate per row's land).
+/// Holds a leave on the gate installed for its client (`HeldLeaveGates`); other clients pass.
 private struct HeldLeaveResolver: ContextResolver {
     typealias Output = HeldLeaveOut
     static func resolve(ctx: ResolverContext) async throws -> HeldLeaveOut {
@@ -46,13 +46,13 @@ private func heldLeaveDefinition() -> LandDefinition<HeldLeaveState> {
     }
 }
 
-@Suite("A held OnLeave resolver and the other players' joins and leaves (#363)")
+@Suite("A held OnLeave resolver and the other players' joins and leaves (#363)", .timeLimit(.minutes(2)))
 struct HeldLeaveResolverLaneTests {
     @Test("keeper: while player A's OnLeave resolver is held, B joins and B0 leaves")
     func keeperDoesNotSerialize() async throws {
         let gate = TestGate()
         HeldLeaveGates.install(gate, for: "hKeeper")
-        let keeper = LandKeeper(definition: heldLeaveDefinition(), initialState: HeldLeaveState(), autoStartLoops: false) // keeper-entry: allow the held leave resolver and the lane snapshot need the raw keeper/adapter pair (#363)
+        let keeper = LandKeeper(definition: heldLeaveDefinition(), initialState: HeldLeaveState(), autoStartLoops: false) // keeper-entry: allow the held per-player leave resolver needs the raw keeper (#363)
         @Sendable func join(_ player: String, _ client: String) async {
             _ = try? await keeper.joinReportingAdmission(
                 session: PlayerSession(playerID: player, deviceID: nil, isVerified: true), clientID: ClientID(client),
@@ -61,10 +61,10 @@ struct HeldLeaveResolverLaneTests {
         }
         await join("pA", "hKeeper")
         await join("pB0", "cB0")
-        let aLeave = Task { try? await keeper.leave(playerID: PlayerID("pA"), clientID: ClientID("hKeeper")) } // keeper-entry: allow the held leave resolver and the lane snapshot need the raw keeper/adapter pair (#363)
+        let aLeave = Task { try? await keeper.leave(playerID: PlayerID("pA"), clientID: ClientID("hKeeper")) } // keeper-entry: allow the held per-player leave resolver needs the raw keeper (#363)
         #expect(await gate.waitForArrivals(1), "A's leave resolver is held")
         #expect(await withinHangBound { await join("pB", "cB") }, "B's join ends while A's leave resolver is held")
-        #expect(await withinHangBound { try? await keeper.leave(playerID: PlayerID("pB0"), clientID: ClientID("cB0")) }, // keeper-entry: allow the held leave resolver and the lane snapshot need the raw keeper/adapter pair (#363)
+        #expect(await withinHangBound { try? await keeper.leave(playerID: PlayerID("pB0"), clientID: ClientID("cB0")) }, // keeper-entry: allow the held per-player leave resolver needs the raw keeper (#363)
                 "B0's leave ends while A's leave resolver is held")
         #expect(await keeper.currentState().leaves == 1, "only B0's OnLeave ran")
         gate.open()
@@ -82,7 +82,7 @@ struct HeldLeaveResolverLaneTests {
     func adapterQueuesBehindTheLeave(op: String) async throws {
         let gate = TestGate()
         HeldLeaveGates.install(gate, for: "hZ-\(op)")
-        let keeper = LandKeeper(definition: heldLeaveDefinition(), initialState: HeldLeaveState(), autoStartLoops: false) // keeper-entry: allow the held leave resolver and the lane snapshot need the raw keeper/adapter pair (#363)
+        let keeper = LandKeeper(definition: heldLeaveDefinition(), initialState: HeldLeaveState(), autoStartLoops: false) // keeper-entry: allow the lane snapshot needs the adapter on a raw keeper (#363)
         let transport = WebSocketTransport()
         let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "held-leave:\(op)")
         await transport.setDelegate(adapter)
@@ -90,7 +90,7 @@ struct HeldLeaveResolverLaneTests {
         let builder = testJoinResponseBuilder(landID: "held-leave:\(op)")
         @Sendable func join(_ player: String, _ client: String) async {
             await adapter.onConnect(sessionID: SessionID(client), clientID: ClientID(client))
-            _ = try? await adapter.performJoin( // keeper-entry: allow the held leave resolver and the lane snapshot need the raw keeper/adapter pair (#363)
+            _ = try? await adapter.performJoin( // keeper-entry: allow the lane snapshot needs the adapter on a raw keeper (#363)
                 playerSession: PlayerSession(playerID: player, deviceID: "d", metadata: [:]), clientID: ClientID(client),
                 sessionID: SessionID(client), authInfo: nil, joinResponse: builder)
         }
