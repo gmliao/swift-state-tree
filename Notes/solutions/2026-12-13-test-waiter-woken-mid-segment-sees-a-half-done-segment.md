@@ -36,3 +36,5 @@ On the core path the wait parked on the shared drain flag, and `KeeperDrainFlag.
 ## Prevention
 
 A hook that wakes a test must wake it after the segment whose effects the test will read, not at the line that sets the observable flag. Check the flag's other readers too: a late arrival must wait for the same event. A mutant that resumes inside the setter again turns the row red serially, so the row pins the order.
+
+A flow link that sets the flag in an entry that then settles drops its staging and skips `failLand`, so nothing ends the segment: that test link calls `endFailureSegment` itself. A new staged wake-up has the same hole wherever a step's staging can be dropped.

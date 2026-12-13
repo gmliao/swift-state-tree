@@ -147,6 +147,9 @@ private func makeDefinitions(_ log: FlowFrameLog, _ box: SentinelBox) -> [FlowDe
         _ = frame.side.sharedDrainFlag.setFailed(
             LandFailure(kind: .syncPlan, detail: "keeper-flow-frame-test", position: LandFailurePosition(stage: .syncPhase))
         )
+        // This entry settles: its staging is dropped and `failLand` is skipped, so nothing else
+        // ends the failing segment (#1453).
+        frame.side.sharedDrainFlag.endFailureSegment()
         return value
     }
     let commits: FlowLink<KeeperModel> = .apply("commit") { _, frame, value in
