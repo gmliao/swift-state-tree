@@ -724,8 +724,9 @@ struct LandRouterFlipFailureGenerationTests {
         try await h.startJoin(a, requestID: "join-a", player: "p1").value
         #expect(await h.router.isJoinPending(a), "admitted, waiting for its flip")
 
-        // The failure path is held after it read A's generation and ended the attempt,
-        // before it sends the JOIN_DENIED. For a supersede, the router's handling of the 4017's
+        // The failure path is held after it read A's generation and ended the attempt: for a
+        // land close, before it sends the JOIN_DENIED; a supersede's JOIN_DENIED already went
+        // with its 4017, from the adapter (#1443), and the router sends nothing. For a supersede, the router's handling of the 4017's
         // disconnect is held at its entry too: otherwise it ends A's attempt before the flip
         // wait resumes, and the failure path returns without an answer.
         let failed = TestGate(), handled = TestGate(), disconnect = TestGate()

@@ -2510,12 +2510,18 @@ package actor TransportAdapter: TransportDelegate {
         connectionGenerations.removeValue(forKey: old)
         // The join's JOIN_DENIED and the 4017 close as one writer element, so the close can't
         // overtake it (#1443); before the session is marked ended, which drops its frames.
+        // Not `sendFinalFrameAndClose`: it would mark the join attempt closed, which changes the
+        // join end's undo (#1097, I1); this is `closeSessionBehindQueuedFrames` with the frame.
         let answered = answer.map { data in
             let result = outboundWriter.enqueue(
                 [SessionFrame(data: data, sessionID: old, connectionGeneration: generation, kind: .text)],
                 closingSessions: [ClosingSession(sessionID: old, generation: generation, close: .superseded)]
             )
-            if result != .accepted { closeSessionDetached(old, generation: generation, with: .superseded) }
+            if result != .accepted {
+                closeSessionDetached(old, generation: generation, with: .superseded)
+            } else if tracksDetachedClosesForTesting {
+                queuedCloses.append((old, generation))
+            }
             return true
         } ?? false
         endedSessions.insert(old)
