@@ -1,0 +1,44 @@
+# commit 892c7d837be2f165b325dce9f4aca82c6f477527 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+## R1 a registration's bind is a fenced act from a worker, outside the model's turns (no mailbox take)
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:409:                let undo = await worker.interimAct { access in access.registerBind(plan) } ?? (plan.mappedGeneration != nil)
+Sources/SwiftStateTurns/Flow.swift:262:    /// An interim exception (#1427): a fenced act runs host code from a worker, outside the
+## R2 handleDisconnection removes the queue and the player mappings, then awaits onDisconnect
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:543:        sessionQueues.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:548:                playerSessions[playerID]?.remove(sessionID)
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:609:        playerSessions[playerID]?.remove(sessionID)
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:554:        await delegate?.onDisconnect(sessionID: sessionID, clientID: clientID)
+## R3 the mapping: inserted flag, undo by (player, session, generation)
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:598:        let inserted = playerSessions[playerID, default: []].insert(sessionID).inserted
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:608:        guard sessionQueues[sessionID]?.generation == connectionGeneration else { return }
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:402:                answered.mappedGeneration = mapping.flatMap { $0.inserted ? $0.generation : nil }
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:471:                answered.mappedGeneration = mapping.flatMap { $0.inserted ? $0.generation : nil }
+## R4 connection generations are one counter per transport
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:213:    private var lastConnectionGeneration: UInt64 = 0
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:494:        lastConnectionGeneration += 1
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:495:        let generation = lastConnectionGeneration
+## R5 registerBind refuses connectionNotLive only on the transport's own answer
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1903:        if plan.transportAsked && plan.acceptedByTransport == nil && plan.acceptedGeneration != nil {
+## R6 the join end's transport link and bind (same window as the registration)
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:397:                let mapping = await webSocketTransport.mapSession(
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:466:                let mapping = await webSocketTransport.mapSession(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3409:    func joinEndBind(_ plan: JoinEndPlan) -> JoinEndFollowUp {
+## R7 a mail post schedules a wake Task; the next step of another core can run first
+Sources/SwiftStateTurns/TurnActor.swift:177:        if needsWake { Task { await self.ownJob(.edgeWake) } }
+Sources/SwiftStateTurns/TurnActor.swift:193:        if needsWake { Task { await self.ownJob(.edgeWake) } }
+## R8 the in-turn sync phase runs in the keeper's step through assumeIsolated (not an adapter step)
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:88:    public nonisolated func runSyncPhaseInTurn<S: StateNodeProtocol>(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4121:    func runSyncPhaseInTurnIsolated<S: StateNodeProtocol>(
+## R9 the in-step admission writes the joining record, which owns OnJoin's targeted events
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:25:            let admission = adapter.admitJoiningSessionIsolated(playerID: playerID, clientID: clientID, sessionID: sessionID, joinSequence: jo
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2210:        joiningSessions[sessionID] = joining
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3609:        joiningSessions[sessionID] = joining
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5451:            joiningSessions[sessionID] = joining
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5456:        joiningSessions[sessionID] = joining
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:168:            guard !isJoiningInTurn(sessionID) else {
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:675:                    recordSyncStream(behavior, side, answer.syncStreamDrafts)
+## R10 TransportDelegate's requirements (a new one needs a default, #240)
+Sources/SwiftStateTreeTransport/Transport.swift:172:    func onConnect(sessionID: SessionID, clientID: ClientID, authInfo: AuthenticatedInfo?) async
+Sources/SwiftStateTreeTransport/Transport.swift:175:    func onDisconnect(sessionID: SessionID, clientID: ClientID) async
+## R11 the B3 plan's B3-4 list and the B3-3d order
+Notes/plans/2026-12-10-b3-membership-on-the-core.md:312:6. **B3-4:** the public changes (`WithdrawToken`, #240's defaults, `JoinAdmission.refused`, the D2 stamp), with G5 and G7's reused-ID rows. Its generation-aware `re
+Notes/plans/2026-12-13-b3-3d-one-join-chain.md:202:4. B3-4: the bind in the admission step.
