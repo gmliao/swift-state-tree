@@ -61,10 +61,10 @@ struct ActFreezeLintTests {
             """)
     }
 
-    /// F6b: the flow's loops start is made only by the host's after-commit step. Its init is
-    /// `fileprivate` to the machine's file; this pins the one construction, so widening the init
-    /// and making the start elsewhere (a link's apply, an act) fails here too.
-    @Test("The repository: the flow's loops start is constructed once, in the host's after-commit step (F6b)")
+    /// F6b: the flow's loops start is made only by the host's after-commit step. Since F6d it is
+    /// a model step (`startLoops`), not an owner output; this pins its two calls (that step, and
+    /// the tests' restart input), so a start from a link's apply or an act fails here.
+    @Test("The repository: the loops start is called only from the host's after-commit step and the tests' restart (F6b, F6d)")
     func loopStartConstructedOnce() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -72,11 +72,11 @@ struct ActFreezeLintTests {
         for path in try swiftFiles(under: root, in: ["Sources"]) {
             let source = try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
             let count = source.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { count, line in
-                line.drop { $0 == " " || $0 == "\t" }.hasPrefix("//") ? count : count + line.matches(of: /KeeperFlowLoopStart\(epoch:/).count
+                line.drop { $0 == " " || $0 == "\t" }.hasPrefix("//") ? count : count + line.matches(of: /\bstartLoops\(behavior/).count
             }
             if count > 0 { found[path] = count }
         }
-        #expect(found == ["Sources/SwiftStateTree/Runtime/KeeperMachine.swift": 1],
-                "KeeperFlowLoopStart constructions: \(found.sorted { $0.key < $1.key }). Only the host's after-commit step (initializationFlowAfterEntry) makes the start (handler-principles rule 6).")
+        #expect(found == ["Sources/SwiftStateTree/Runtime/KeeperMachine.swift": 2],
+                "startLoops calls: \(found.sorted { $0.key < $1.key }). Only the host's after-commit step (initializationFlowAfterEntry) and `.restartLoopsForTesting` start the loops (handler-principles rule 6).")
     }
 }

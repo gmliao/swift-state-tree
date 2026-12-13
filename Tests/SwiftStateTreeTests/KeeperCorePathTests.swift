@@ -10,6 +10,7 @@ import Foundation
 import Testing
 import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
+@testable import SwiftStateTurns
 
 /// Holds its keeper strongly, as the adapter does, so keeper → transport → keeper is a cycle
 /// until the keeper detaches it. Opts in to the in-turn sync phase and sends nothing.
@@ -2102,49 +2103,54 @@ private func boundedWait(_ what: String, sourceLocation: SourceLocation = #_sour
     }
 }
 
-/// The loop drivers on the core (#700 K2-2 4d-5 PR C, 4e): a tick land with the loops started,
-/// on a manual tick clock (`ManualTickClock`): the loop reports each sleep, the case advances to
-/// its deadline. The sync loop sleeps on the continuous clock (the land's hour), as the keeper's.
-@Suite("The loops of a live keeper on the core path (#700 K2-2 4d-5 PR C, 4e)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+/// The loops of a live keeper (#700 K2-2 4d-5 PR C, 4e), on the core's timer since F6d (#762):
+/// a tick land with the loops started, on a manual turn clock (`ManualTickClock`, bound as the
+/// keeper's `KeeperTurnClock`). The core reports each sleep; the case advances to its instant.
+/// The routing-pin land's sync loop runs at the tick's interval (an hour), so one timer serves
+/// both, and every fire runs the sync, then the tick.
+@Suite("The loops of a live keeper on the core path (#700 K2-2 4d-5 PR C, 4e; F6d)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct KeeperCoreLoopTests {
-    private func looping(_ clock: ManualTickClock, _ name: String) -> LandKeeper<RoutingPinState> {
-        TickLoopClock.$forNewKeepers.withValue(clock.tickLoopClock) {
+    private func looping(_ clock: ManualTickClock, _ name: String, autoStartLoops: Bool = true) -> LandKeeper<RoutingPinState> {
+        KeeperTurnClock.$forNewKeepers.withValue(clock) {
             LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(),
-                                        enableLoopPhaseOffset: false, landID: "core-loops-\(name)")
+                                        autoStartLoops: autoStartLoops, enableLoopPhaseOffset: false, landID: "core-loops-\(name)")
         }
     }
 
     /// `looping`, with the live state-hash recording on, so each tick submits a record and its
     /// handoff takes `.turnRecord` on both paths.
     private func loopingRecorded(_ clock: ManualTickClock, _ name: String) -> LandKeeper<RoutingPinState> {
-        TickLoopClock.$forNewKeepers.withValue(clock.tickLoopClock) {
+        KeeperTurnClock.$forNewKeepers.withValue(clock) {
             LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: true), initialState: RoutingPinState(),
                                         enableLiveStateHashRecording: true, enableLoopPhaseOffset: false,
                                         landID: "core-loops-\(name)-\(UUID().uuidString)")
         }
     }
 
-    /// Whether `task` ends within the bound: a loop that never ends is a recorded failure, not a
-    /// hang (a suite's time limit doesn't interrupt a test blocked on a task's value).
-    private func ends(_ task: Task<Void, Never>?) async -> Bool {
-        guard let task else { return true }
-        if case .finished = await raceDeadline(.seconds(10), { await task.value }) { return true }
-        return false
-    }
+    private let interval = Duration.seconds(3600)
 
-    /// Advances through `count` tick deadlines, each after the loop reached its sleep.
+    /// Advances through `count` loop instants, each after the core reached its sleep.
     private func tick(_ clock: ManualTickClock, _ count: Int) async throws {
         for k in 0..<count {
             let deadline = try #require(await clock.nextSleep(), "no deadline before tick \(k)")
             clock.advance(to: deadline)
         }
-        // The last tick ran once the loop reached its next sleep.
+        // The last tick ran once the core reached its next sleep.
         _ = try #require(await clock.nextSleep(), "no deadline after the last tick")
     }
 
-    @Test("4e: the owner's tick loop ticks on its clock: five deadlines, ticks 0 to 4")
+    /// Returns once `condition` holds on the core (it is read between the core's jobs), or
+    /// records a failure at the hang bound.
+    private func until(_ what: String, _ core: LiveLandTurns, sourceLocation: SourceLocation = #_sourceLocation, _ condition: @escaping @Sendable (borrowing KeeperModel) -> Bool) async {
+        let reached = await withinHangBound {
+            while !(await core.readModelForTesting(condition)) { await Task.yield() }
+        }
+        if !reached { Issue.record("\(what) never held", sourceLocation: sourceLocation) }
+    }
+
+    @Test("4e: the loops tick on the core's clock: five instants, ticks 0 to 4")
     func loopTicks() async throws {
-        let clock = ManualTickClock(start: ContinuousClock.now)
+        let clock = ManualTickClock()
         let keeper = looping(clock, "ticks-core")
         await boundedWait("the initialization") { await keeper.awaitInitialization() }
         try await tick(clock, 5)
@@ -2152,51 +2158,46 @@ struct KeeperCoreLoopTests {
         await boundedWait("the shutdown") { await keeper.forceShutdown() }
     }
 
-    @Test("4e: the drain ends the core's loops: their tasks end, and no tick runs after it")
+    @Test("4e: the drain ends the core's loops: no schedule, no timer, and no tick after it")
     func drainEndsTheLoops() async throws {
-        let clock = ManualTickClock(start: ContinuousClock.now)
+        let clock = ManualTickClock()
         let keeper = looping(clock, "drain")
         await boundedWait("the initialization") { await keeper.awaitInitialization() }
         try await tick(clock, 2)
         let core = try #require(keeper.liveTurns)
-        let (tickLoop, syncLoop) = await core.loopTasksForTesting()
-        #expect(tickLoop != nil && syncLoop != nil, "both loops run")
+        let running = await core.loopScheduleForTesting()
+        #expect(running?.tickInterval != nil && running?.syncInterval != nil, "both loops run")
         await boundedWait("the shutdown") { await keeper.forceShutdown() }
-        #expect(await ends(tickLoop), "the tick loop ends at the drain")
-        #expect(await ends(syncLoop), "the sync loop ends at the drain")
+        #expect(await core.loopScheduleForTesting() == nil, "the drain ended the loops")
         let committed = await keeper.debugLastCommittedTickId()
         clock.advance(to: clock.now + .seconds(36_000))
         #expect(await keeper.debugLastCommittedTickId() == committed)
     }
 
-    @Test("4e S2: a second start cancels the old loops first: the old tasks end, and one tick runs per deadline")
+    @Test("4e S2: a restart supersedes the loops: a fresh schedule from now, and one tick per instant")
     func restartCancelsTheOldLoops() async throws {
-        let clock = ManualTickClock(start: ContinuousClock.now)
+        let clock = ManualTickClock()
         let keeper = looping(clock, "restart")
         await boundedWait("the initialization") { await keeper.awaitInitialization() }
         let core = try #require(keeper.liveTurns)
-        let (oldTick, oldSync) = await core.loopTasksForTesting()
-        #expect(oldTick != nil && oldSync != nil, "both loops run")
-        // The first loop's first sleep, then the restart's: the same epoch, so only the task differs.
-        _ = try #require(await clock.nextSleep(), "the first loop never slept")
-        await core.restartLoopsForTesting(epoch: await core.differentialRead().model.loopEpoch)
-        #expect(oldTick?.isCancelled == true && oldSync?.isCancelled == true, "the restart cancelled the old loops")
-        #expect(await ends(oldTick), "the old tick loop ends")
-        #expect(await ends(oldSync), "the old sync loop ends")
-        let (newTick, newSync) = await core.loopTasksForTesting()
-        #expect(newTick != nil && newSync != nil && newTick != oldTick && newSync != oldSync, "new loops run")
+        let first = try #require(await clock.nextSleep(), "the loops never slept")
+        clock.advance(to: first + .seconds(-1))
+        await core.restartLoopsForTesting()
+        let restarted = try #require(await core.loopScheduleForTesting())
+        #expect(restarted.nextTick == clock.now + interval && restarted.tickInFlight == nil, "\(restarted)")
+        // The old instant is dropped with the superseded timer: no tick at it.
         let before = await keeper.debugLastCommittedTickId()
+        clock.advance(to: first)
         try await tick(clock, 3)
-        #expect(await keeper.debugLastCommittedTickId() == before + 3, "one tick per deadline")
+        #expect(await keeper.debugLastCommittedTickId() == before + 3, "one tick per instant")
         await boundedWait("the shutdown") { await keeper.forceShutdown() }
     }
 
-    /// Review r1 on #1074 (the deadline fence): a loop cancelled by a restart while its tick is
-    /// parked on `ticks` (the record held) resumes after the restart; its last deadline write is
-    /// dropped, so the new loop's deadline stands.
-    @Test("4e S2: an old tick loop released after a restart doesn't overwrite the new loop's deadline")
+    /// (n9) Review on rev 1 (#1440): a restart while a loop tick's record is held. The old tick's
+    /// record, taken after the restart, leaves the new schedule's next tick and timer as they were.
+    @Test("F6d n9: an old loop tick ending after a restart leaves the new schedule as it was")
     func oldLoopKeepsOffTheNewDeadline() async throws {
-        let clock = ManualTickClock(start: ContinuousClock.now)
+        let clock = ManualTickClock()
         let keeper = loopingRecorded(clock, "restart-deadline")
         await boundedWait("the initialization") { await keeper.awaitInitialization() }
         let core = try #require(keeper.liveTurns)
@@ -2211,25 +2212,22 @@ struct KeeperCoreLoopTests {
         guard await recordHold.waitForArrivals(1) else {
             Issue.record("tick 0's record never reached its handoff"); return
         }
-        // The old loop is parked on `ticks`. Move the clock, so the new loop's deadline differs
-        // from the one the old loop would write, then restart.
         clock.advance(to: first + .seconds(1))
-        let (oldTick, _) = await core.loopTasksForTesting()
-        await core.restartLoopsForTesting(epoch: await core.differentialRead().model.loopEpoch)
-        let newDeadline = try #require(await clock.nextSleep(), "the new loop never slept")
-        #expect(await core.nextTickDeadlineForTesting() == newDeadline)
+        await core.restartLoopsForTesting()
+        let restarted = try #require(await core.loopScheduleForTesting())
+        #expect(restarted.nextTick == first + .seconds(1) + interval && restarted.tickInFlight == nil, "\(restarted)")
         recordHold.open()
-        #expect(await ends(oldTick), "the old tick loop ends")
-        #expect(await core.nextTickDeadlineForTesting() == newDeadline, "the old loop overwrote the new loop's deadline")
+        await until("tick 0's end", core) { $0.ticksInFlight == 0 }
+        #expect(await core.loopScheduleForTesting() == restarted, "the old tick's end moved the new schedule")
         await boundedWait("the shutdown") { await keeper.forceShutdown() }
     }
 
-    /// Review r1 on #1074 (the orphaned core): a worker that holds the core keeps its `deinit`
-    /// from cancelling the loops. Here the case holds it. Once the keeper is gone, the tick loop
-    /// stops at its next wake: no tick runs on a land nobody owns.
-    @Test("4e: a core whose keeper is released while something holds it runs no tick at the loop's next wake")
+    /// (n2) Review r1 on #1074 (the orphaned core): a worker that holds the core keeps it alive
+    /// after its keeper is released. The loops' next fire ends them and steps nothing: no tick
+    /// runs on a land nobody owns.
+    @Test("F6d n2: a fire after the keeper is released ends the loops and runs no tick")
     func orphanedCoreRunsNoTick() async throws {
-        let clock = ManualTickClock(start: ContinuousClock.now)
+        let clock = ManualTickClock()
         weak var weakKeeper: LandKeeper<RoutingPinState>?
         var core: LiveLandTurns?
         do {
@@ -2242,24 +2240,19 @@ struct KeeperCoreLoopTests {
         }
         #expect(weakKeeper == nil, "the keeper is released")
         let held = try #require(core)
-        let (tickLoop, _) = await held.loopTasksForTesting()
         let first = try #require(await clock.nextSleep(), "no first deadline")
         clock.advance(to: first)
-        #expect(await ends(tickLoop), "the tick loop stops at its wake")
+        await until("the loops' end", held) { $0.loops == nil }
         #expect(await held.differentialRead().model.lastCommittedTickId == -1, "a tick ran on the orphaned core")
         core = nil
     }
 
-    /// L2 (P-C1, decided (a)): the actor's tick loop awaits `runTick`, its record's handoff
-    /// included, before it computes the next deadline, so an overrun skips. The core's loop parks
-    /// on the `ticks` barrier for the same rule; before, it only sent, and a second tick started
-    /// while the first one's record was held (two handoffs, last committed tick 1).
     /// Review r3 on #1063: a cancelled stop caller returns while the shutdown turn's record is
     /// held, on both paths: the keeper's second caller leaves its `SingleFlight` wait, and the
     /// first returns once the record is taken. Both paths take `.turnRecord` for that record.
     @Test("A cancelled stop caller returns while the shutdown record is held, and the first returns after it,")
     func cancelledStopWhileTheShutdownRecordIsHeld() async throws {
-        let clock = ManualTickClock(start: ContinuousClock.now)
+        let clock = ManualTickClock()
         let keeper = loopingRecorded(clock, "stop-record-core")
         await boundedWait("the initialization") { await keeper.awaitInitialization() }
         let recordHold = TestGate()
@@ -2284,94 +2277,68 @@ struct KeeperCoreLoopTests {
         #expect(recordHold.arrivalCount == 1, "records held: \(recordHold.arrivalCount)")
     }
 
-    @Test("4e L2: a tick whose record handoff is held across three deadlines starts no other tick; the loop skips to the next deadline")
+    /// L2 (P-C1, decided (a)): a tick whose record's handoff runs past later instants starts no
+    /// other tick, and the next tick is the first instant on the grid after the record is taken.
+    /// The in-flight tick holds the schedule (`tickInFlight`); its end skips (plan §D4).
+    @Test("4e L2: a tick whose record handoff is held across three instants starts no other tick; the schedule skips to the next instant")
     func tickOverrunWithAHeldRecord() async throws {
-        let clock = ManualTickClock(start: ContinuousClock.now)
+        let clock = ManualTickClock()
         let keeper = loopingRecorded(clock, "overrun-core")
         await boundedWait("the initialization") { await keeper.awaitInitialization() }
         let recordHold = TestGate()
         defer { recordHold.open() }
-        // Review r1 on #1074 (P-C1): the loop's wakes, counted. Parked on `ticks`, the core's loop
-        // wakes once for tick 0 and not again until the record is taken; a loop that only sent
-        // would wake again during the hold. The actor's loop takes no `.tickLoopWake`.
-        let wakes = CorePathRunCounter()
         await keeper.installHolds { point in
-            if point == .tickLoopWake { wakes.increment() }
             guard point == .turnRecord else { return }
             await recordHold.arrive()
         }
-        // Review r2 on #1074: on the core, the loop's park on `ticks` while the record is held,
-        // signalled, before the clock moves. Without it a send-only loop that resumes after
-        // the advance could skip straight to the next deadline with one wake, and pass.
-        let parked = TestGate()
-        parked.open()
         let core = try #require(keeper.liveTurns)
-        await core.onTickWaitParkForTesting { Task { await parked.arrive() } }
         let first = try #require(await clock.nextSleep(), "no first deadline")
         clock.advance(to: first)
         guard await recordHold.waitForArrivals(1) else {
             Issue.record("tick 0's record never reached its handoff"); return
         }
-        guard await parked.waitForArrivals(1) else {
-            Issue.record("the core's loop never parked on tick 0 while its record was held"); return
-        }
-        // Three more deadlines pass while tick 0's record is held.
-        let interval = Duration.seconds(3600)
+        let held = try #require(await core.loopScheduleForTesting())
+        #expect(held.tickInFlight?.scheduled == first && held.tickInFlight?.tickId == 0 && held.nextTick == nil, "\(held)")
+        // Three more instants pass while tick 0's record is held.
         let late = first + interval * 3
         clock.advance(to: late)
         recordHold.open()
-        // Settled: the loop sleeps toward the first deadline after `late`.
-        var deadline: ContinuousClock.Instant?
-        repeat {
-            deadline = await clock.nextSleep()
-        } while deadline != nil && deadline! <= late
-        #expect(deadline == late + interval, "the loop didn't settle on the next deadline: \(String(describing: deadline))")
+        await until("tick 0's end", core) { $0.loops?.tickInFlight == nil }
+        let settled = try #require(await core.loopScheduleForTesting())
+        #expect(settled.nextTick == late + interval, "the schedule didn't settle on the next instant: \(settled)")
         let committed = await keeper.debugLastCommittedTickId()
         #expect(recordHold.arrivalCount == 1 && committed == 0, "a tick started while tick 0's record was held: handoffs \(recordHold.arrivalCount), last tick \(committed)")
-        #expect(wakes.value == 1, "the loop woke during the held record: \(wakes.value) wakes")
         await boundedWait("the shutdown") { await keeper.forceShutdown() }
     }
 
-    /// L8 (P-C4): the old tick loop, woken before a drain and released while the drain
-    /// waits on the transport's notice (the drain's start stepped, its own final tick taken, the
-    /// intake still open), adds no tick.
-    @Test("4e L8: a tick loop held after its wake, released after the drain started, adds no tick to the drain's own")
+    /// L8 (P-C4): a loop instant reached after the drain's start adds no tick: the drain's step
+    /// ended `.loops`, and its timer with it.
+    @Test("4e L8: an instant reached after the drain started adds no tick to the drain's own")
     func wokenLoopAfterTheDrainTicksNothing() async throws {
-        let clock = ManualTickClock(start: ContinuousClock.now)
+        let clock = ManualTickClock()
         let keeper = looping(clock, "woken-\(UUID().uuidString)")
         await boundedWait("the initialization") { await keeper.awaitInitialization() }
         let port = DestroyGatedTransport()
         defer { port.gate.open() }
         await keeper.setTransport(port)
-        let wake = TestGate()
-        defer { wake.open() }
-        await keeper.installHolds { point in
-            guard point == .tickLoopWake else { return }
-            await wake.arrive()
-        }
-        let core = try #require(keeper.liveTurns)
-        let (tickLoop, _) = await core.loopTasksForTesting()
         let first = try #require(await clock.nextSleep(), "no first deadline")
-        clock.advance(to: first)
-        guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await wake.waitForArrivals(1) }) else { Issue.record("the loop never woke"); return }
         let before = await keeper.debugLastCommittedTickId()
         let shutdown = Task { await keeper.forceShutdown() }
         guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await port.gate.waitForArrivals(1) }) else { Issue.record("the drain never notified"); return }
         let atNotice = await keeper.debugLastCommittedTickId()
-        wake.open()
-        #expect(await ends(tickLoop), "the old loop ends")
-        let afterRelease = await keeper.debugLastCommittedTickId()
+        clock.advance(to: first)
+        let afterInstant = await keeper.debugLastCommittedTickId()
         port.gate.open()
         await boundedWait("the shutdown") { await shutdown.value }
         #expect(atNotice == before + 1, "the drain's own final tick: \(before) -> \(atNotice)")
-        #expect(afterRelease == atNotice, "the old loop's send ticked: \(atNotice) -> \(afterRelease)")
+        #expect(afterInstant == atNotice, "the loops ticked after the drain started: \(atNotice) -> \(afterInstant)")
     }
 
-    /// L8's baseline (P-C4): with the loop asleep, the drain itself commits one final tick on both
-    /// paths, the forced shutdown's turn (`shutdownTurnBetweenTicksBody`).
-    @Test("4e L8 baseline: a drain with the loop asleep commits its own final tick, one")
+    /// L8's baseline (P-C4): with the loops asleep, the drain itself commits one final tick, the
+    /// forced shutdown's turn (`shutdownTurnBetweenTicksBody`).
+    @Test("4e L8 baseline: a drain with the loops asleep commits its own final tick, one")
     func drainAloneTicks() async throws {
-        let clock = ManualTickClock(start: ContinuousClock.now)
+        let clock = ManualTickClock()
         let keeper = looping(clock, "control-\(UUID().uuidString)")
         await boundedWait("the initialization") { await keeper.awaitInitialization() }
         _ = try #require(await clock.nextSleep(), "no first deadline")
@@ -2381,11 +2348,11 @@ struct KeeperCoreLoopTests {
         #expect(after == before + 1, "the drain commits its own final tick, one: \(before) -> \(after)")
     }
 
-    /// L10 (P-C5): a failing land emits no `.drainStarting`; its failure teardown ends the
-    /// loops in the flush, before the transport hears (held at `.landFailedTeardown`).
-    @Test("4e L10: a land failure ends both loops before its teardown's drain starts")
+    /// L10 (P-C5): a failing land emits no `.drainStarting`; the step that asks for its teardown
+    /// ends the loops, before the transport hears (held at `.landFailedTeardown`).
+    @Test("4e L10: a land failure ends the loops before its teardown's drain starts")
     func landFailureEndsTheLoops() async throws {
-        let clock = ManualTickClock(start: ContinuousClock.now)
+        let clock = ManualTickClock()
         let keeper = looping(clock, "failure-\(UUID().uuidString)")
         await boundedWait("the initialization") { await keeper.awaitInitialization() }
         let teardown = TestGate()
@@ -2395,36 +2362,135 @@ struct KeeperCoreLoopTests {
             await teardown.arrive()
         }
         let core = try #require(keeper.liveTurns)
-        let (tickLoop, syncLoop) = await core.loopTasksForTesting()
-        #expect(tickLoop != nil && syncLoop != nil, "both loops run")
+        #expect(await core.loopScheduleForTesting() != nil, "the loops run")
         await keeper.failLandForTesting(LandFailure(kind: .syncPlan, detail: "l10", position: LandFailurePosition(stage: .syncPhase)))
         guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await teardown.waitForArrivals(1) }) else { Issue.record("the teardown never started"); return }
-        #expect(await ends(tickLoop), "the tick loop runs on after the failure")
-        #expect(await ends(syncLoop), "the sync loop runs on after the failure")
+        #expect(await core.loopScheduleForTesting() == nil, "the loops run on after the failure")
         teardown.open()
         await boundedWait("the drain") { await keeper.waitUntilDrained() }
     }
 
-    @Test("4e S2: a keeper dropped without a drain releases its core while both loops sleep, and the loops end")
+    @Test("4e S2: a keeper dropped without a drain releases its core while the loops sleep")
     func droppedKeeperReleasesTheCore() async throws {
-        let clock = ManualTickClock(start: ContinuousClock.now)
+        let clock = ManualTickClock()
         weak var weakCore: LiveLandTurns?
-        var loops: (tick: Task<Void, Never>?, sync: Task<Void, Never>?) = (nil, nil)
         do {
             let keeper = looping(clock, "dropped")
             await boundedWait("the initialization") { await keeper.awaitInitialization() }
-            _ = try #require(await clock.nextSleep(), "the tick loop never slept")
-            let core = try #require(keeper.liveTurns)
-            loops = await core.loopTasksForTesting()
-            weakCore = core
+            _ = try #require(await clock.nextSleep(), "the loops never slept")
+            weakCore = try #require(keeper.liveTurns)
         }
-        #expect(loops.tick != nil && loops.sync != nil, "both loops ran")
-        #expect(await ends(loops.tick), "the tick loop ends once the core is released")
-        #expect(await ends(loops.sync), "the sync loop ends once the core is released (the deinit's cancel: its sleep is an hour)")
         #expect(weakCore == nil, "the core is released")
     }
-}
 
+    /// (n1) The determinism contract (plan §D4): a tick and a sync due at one instant run sync
+    /// first, so the sync folds into the tick, on every fire. On a land whose ticks end in their
+    /// own step the tick's end re-arms last; with a recorded tick the record's take does, after
+    /// the fire's own re-arm. Both histories fold every time.
+    @Test("F6d n1: a tick and a sync due at one instant: the sync folds into the tick, whichever re-arm came last", arguments: [false, true])
+    func sameInstantFolds(recorded: Bool) async throws {
+        let clock = ManualTickClock()
+        let keeper = recorded ? loopingRecorded(clock, "same-instant") : looping(clock, "same-instant-\(UUID().uuidString)")
+        await boundedWait("the initialization") { await keeper.awaitInitialization() }
+        let port = DestroyGatedTransport()
+        defer { port.gate.open() }
+        await keeper.setTransport(port)
+        try await tick(clock, 3)
+        let counters = await keeper.cadenceCountersForTesting()
+        #expect(counters.foldedSyncs == 3 && counters.ticksStarted == 3, "\(counters)")
+        port.gate.open()
+        await boundedWait("the shutdown") { await keeper.forceShutdown() }
+    }
+
+    /// (n4) A loop tick whose handler fails the land: the failure's step ends the loops, so the
+    /// tick's end re-arms nothing (`Turn.timer` on a key that isn't live, plan §D4).
+    @Test("F6d n4: a loop tick that fails the land arms nothing at its end")
+    func failingTickArmsNothing() async throws {
+        let clock = ManualTickClock()
+        let box = LoopTickFailureBox()
+        let keeper = KeeperTurnClock.$forNewKeepers.withValue(clock) {
+            LandKeeper<RoutingPinState>(definition: loopFailingTickLand(box), initialState: RoutingPinState(),
+                                        enableLoopPhaseOffset: false, landID: "core-loops-failing-\(UUID().uuidString)")
+        }
+        let failure = LandFailure(kind: .syncPlan, detail: "n4", position: LandFailurePosition(stage: .syncPhase))
+        box.set { [weak keeper] in keeper?.notePendingFailure(failure) }
+        await boundedWait("the initialization") { await keeper.awaitInitialization() }
+        let core = try #require(keeper.liveTurns)
+        let first = try #require(await clock.nextSleep(), "no first deadline")
+        clock.advance(to: first)
+        await boundedWait("the drain") { await keeper.waitUntilDrained() }
+        #expect(keeper.failure?.detail == "n4", "\(String(describing: keeper.failure))")
+        #expect(box.fired == 1, "the tick handler ran \(box.fired) times")
+        #expect(await core.loopScheduleForTesting() == nil, "the loops outlived the failure")
+        #expect(await core.liveDeadlinesForTesting == 0, "the failed tick's end armed a timer")
+    }
+
+    /// (n8, plan §6.1 exit 8) A loop tick queued by a fire and then superseded before it steps
+    /// (a restart; the drain's `endLoops` the same way): a queued input is pinned, so the key's
+    /// end doesn't withdraw it, and the tick's route drops it. Stepped by hand, so the restart
+    /// comes between the fire's step and the queued tick's.
+    @Test("F6d n8: a queued loop tick the loops no longer wait for steps no tick and arms nothing")
+    func supersededQueuedTickStepsNothing() async throws {
+        let clock = ManualTickClock()
+        let keeper = looping(clock, "queued-\(UUID().uuidString)")
+        await boundedWait("the initialization") { await keeper.awaitInitialization() }
+        let core = try #require(keeper.liveTurns)
+        let schedule = try #require(await core.loopScheduleForTesting())
+        let first = try #require(schedule.nextTick)
+        let (queued, restarted, after) = await fireThenRestartThenRelease(core, at: first)
+        #expect(queued?.tickInFlight == LoopTickInFlight(tickId: nil, scheduled: first), "the fire queued no tick: \(String(describing: queued))")
+        #expect(restarted?.tickInFlight == nil, "\(String(describing: restarted))")
+        #expect(after == restarted, "the stale tick moved the schedule: \(String(describing: after))")
+        #expect(await keeper.debugLastCommittedTickId() == -1, "the stale loop tick ran")
+        await boundedWait("the shutdown") { await keeper.forceShutdown() }
+    }
+
+    /// (n3) A manual tick between loop instants leaves the schedule as it was.
+    @Test("F6d n3: stepTickOnce between loop instants changes no schedule")
+    func manualTickLeavesTheSchedule() async throws {
+        let clock = ManualTickClock()
+        let keeper = looping(clock, "manual-\(UUID().uuidString)")
+        await boundedWait("the initialization") { await keeper.awaitInitialization() }
+        let core = try #require(keeper.liveTurns)
+        _ = try #require(await clock.nextSleep(), "no first deadline")
+        let before = try #require(await core.loopScheduleForTesting())
+        await keeper.stepTickOnce()
+        #expect(await keeper.debugLastCommittedTickId() == 0, "the manual tick ran")
+        #expect(await core.loopScheduleForTesting() == before)
+        await boundedWait("the shutdown") { await keeper.forceShutdown() }
+    }
+
+    /// (n5) `autoStartLoops: false` starts no loops.
+    @Test("F6d n5: autoStartLoops false starts no .loops key and arms no timer")
+    func noAutoStartNoLoops() async throws {
+        let clock = ManualTickClock()
+        let keeper = looping(clock, "no-auto-\(UUID().uuidString)", autoStartLoops: false)
+        await boundedWait("the initialization") { await keeper.awaitInitialization() }
+        let core = try #require(keeper.liveTurns)
+        #expect(await core.loopScheduleForTesting() == nil)
+        #expect(await core.liveDeadlinesForTesting == 0, "a timer armed")
+        await boundedWait("the shutdown") { await keeper.forceShutdown() }
+    }
+
+    /// (n7) A loop tick refused by a frozen keeper still re-arms the next tick (plan §6.1, exit 4).
+    @Test("F6d n7: a loop tick refused while frozen re-arms the next instant")
+    func frozenTickRearms() async throws {
+        let clock = ManualTickClock()
+        let keeper = looping(clock, "frozen-\(UUID().uuidString)")
+        await boundedWait("the initialization") { await keeper.awaitInitialization() }
+        let core = try #require(keeper.liveTurns)
+        let first = try #require(await clock.nextSleep(), "no first deadline")
+        #expect(await keeper.debugDrain(generation: 1, timeout: .seconds(5)) == .drained)
+        clock.advance(to: first)
+        let next = try #require(await clock.nextSleep(), "the refused tick re-armed nothing")
+        #expect(next == first + interval)
+        let schedule = try #require(await core.loopScheduleForTesting())
+        #expect(schedule.nextTick == first + interval && schedule.tickInFlight == nil, "\(schedule)")
+        #expect(await keeper.debugLastCommittedTickId() == -1, "a frozen keeper ticked")
+        await keeper.debugResume(generation: 1)
+        await boundedWait("the shutdown") { await keeper.forceShutdown() }
+    }
+}
 
 /// Released when the transport deinits: the core's side is its last holder.
 private final class ReleaseSignal: @unchecked Sendable {
@@ -2542,4 +2608,40 @@ struct KeeperCoreOwnerGoneTests {
         }
         #expect(!signal.hitBound, "the chain ended at the fake's bound after the drop, not at the owner check")
     }
+}
+
+/// A tick land whose tick handler runs the box's action (n4).
+private final class LoopTickFailureBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var action: (@Sendable () -> Void)?
+    private var count = 0
+    func set(_ action: @escaping @Sendable () -> Void) { lock.withLock { self.action = action } }
+    func fire() {
+        let action = lock.withLock { count += 1; return self.action }
+        action?()
+    }
+    var fired: Int { lock.withLock { count } }
+}
+
+private func loopFailingTickLand(_ box: LoopTickFailureBox) -> LandDefinition<RoutingPinState> {
+    Land("routing-pin-failing-tick", using: RoutingPinState.self) {
+        Rules {}
+        Lifetime {
+            Tick(every: .seconds(3600)) { state, _ in
+                state.ticks += 1
+                box.fire()
+            }
+        }
+    }
+}
+
+/// n8's steps, by hand on the core: the fire at `at` (it queues the loop tick), the restart,
+/// then the segment that releases the queued tick. Returns the schedule after each.
+private func fireThenRestartThenRelease(_ core: isolated LiveLandTurns, at: TurnInstant) -> (LoopSchedule?, LoopSchedule?, LoopSchedule?) {
+    core.core.step(.loopsDue(at: at), caller: nil)
+    let queued = core.core.read { $0.loops }
+    core.core.step(.restartLoopsForTesting, caller: nil)
+    let restarted = core.core.read { $0.loops }
+    core.runSegment()
+    return (queued, restarted, core.core.read { $0.loops })
 }

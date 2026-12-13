@@ -1221,7 +1221,7 @@ private struct InitOrderGatedResolver: Resolver {
 /// F6b (M5 on #1420): `Tick(every:)` with no handler sets a tick interval and no tick handler.
 /// The loops' start reads `LandOps.tickLoopInterval` (`tick != nil ? tickInterval : nil`), so such
 /// a land runs no tick loop; its sync loop falls back to the tick interval. The loops start
-/// through `startLoopTasks`.
+/// in the initialization's step (`KeeperModel.startLoops`, F6d).
 @Test("A tick interval with no tick handler starts no tick loop, only the sync loop at that interval", .timeLimit(.minutes(1)))
 func tickIntervalWithoutHandlerStartsNoTickLoop() async throws {
     let definition = Land("tick-interval-no-handler", using: DemoLandState.self) {

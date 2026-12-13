@@ -107,7 +107,7 @@ struct FallbackEncodeErrorTests {
         FallbackEncodeProbe.current = probe
         defer { FallbackEncodeProbe.current = nil }
 
-        await harness.drive(.tickDue(fold: nil, foldStart: nil))
+        await harness.drive(.tickDue())
         await harness.waitForSubmissions()
         let read = await harness.differentialRead()
         #expect(read.failure?.detail == "after selecting batch")
@@ -173,7 +173,7 @@ struct FallbackEncodeErrorTests {
         defer { FallbackEncodeProbe.current = nil }
 
         // A tickless tick: its drain takes both inputs.
-        await harness.drive(.tickDue(fold: nil, foldStart: nil))
+        await harness.drive(.tickDue())
         await harness.waitForSubmissions()
 
         #expect(probe.encodes == [-1, 9], "each encode runs once: \(probe.encodes)")

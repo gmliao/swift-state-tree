@@ -95,6 +95,35 @@ struct KeyedTimersTests {
         #expect(await actor.keyTimerOwners == 0)
     }
 
+    /// F6d n6 (plan `2026-12-13-f6d-loops-on-core-timers.md` §6.1, P2 with P6), one level below the
+    /// keeper: key 3 is due in the wake where key 4's fire re-arms it at that same instant, as the
+    /// keeper's `.tickRecordTaken` re-arms `.loops` at a sync already due. The re-arm drops the due
+    /// fire; the timer fires once, at the next wake, with the clock unmoved: late, never lost, never
+    /// twice. The keeper can't force the record's step into the wake its sync is due in (the
+    /// record's turn comes back from the host), so the row lives here.
+    @Test("F6d n6: a timer re-armed at its own due instant by a fire of the same wake fires once, at the next wake")
+    func reArmedInItsDueWakeFiresOnceNextWake() async {
+        let fixture = Fixture()
+        let actor = DeadlineActor(fixture: fixture)
+        await actor.send(.onTickArm(4, labels: [3], seconds: [6]))
+        await actor.send(.arm(4, seconds: 6))
+        await actor.send(.arm(3, seconds: 6))
+        // The re-arm's sleep is for an instant already past, so it wakes at once: hold that
+        // second wake at 6 before its hop, so the log below is wake #1's alone.
+        actor.clock.holdAfterWake(6, skipping: 1)
+        actor.clock.release(through: 6)
+        await fixture.reach("timer wake #1")
+        let first = await actor.log
+        #expect(first == ["tick 4 at 6"], "the replaced fire stepped in its old wake: \(first)")
+        fixture.open("resume deadline 6")
+        await fixture.reach("timer wake #2")
+        let second = await actor.log
+        #expect(second == ["tick 4 at 6", "tick 3 at 6"], "\(second)")
+        // No third wake: the re-armed timer fired once.
+        await actor.send(.arm(9, seconds: 100))
+        #expect(await actor.log == second)
+    }
+
     @Test("A timer hook can replace another field of the hooks value while it runs")
     func hookCanReplaceAnotherHook() async {
         let fixture = Fixture()

@@ -165,7 +165,7 @@ struct PrologueR3RowsTests {
         try #require(core.core.read { $0.hasJoinInFlight })
         core.sendNoted(.destroyTimerFired(ticket))
         try #require(core.store.withSide { $0.destroyFiringIgnored })
-        return observeStep(core, keeper, .tickDue(fold: nil, foldStart: nil)) { label in
+        return observeStep(core, keeper, .tickDue()) { label in
             if label == "destroy-timer-installed" {
                 keeper.assumeIsolated { _ = $0.currentState() } // lint-allow: turns-isolated: deliberately reenter during the rearm flush
             }

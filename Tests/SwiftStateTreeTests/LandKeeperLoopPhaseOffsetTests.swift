@@ -78,38 +78,34 @@ private func phaseOffsetLand(
     }
 }
 
-/// A clock that moves only when the test advances it. Each sleep the loop starts is reported in
-/// order (`nextSleep()`), so the test waits for the loop to reach its next sleep (no timing)
-/// and then advances to that deadline, which resumes it.
-final class ManualTickClock: @unchecked Sendable {
+/// A keeper's turn clock that moves only when the test advances it (F6d: the loops run on the
+/// core's timer, so this is the core's `TurnClock`, bound with `KeeperTurnClock.$forNewKeepers`).
+/// Each sleep the core's sleeper starts is reported in order (`nextSleep()`), so the test waits
+/// for the core to reach its next sleep (no timing) and then advances to that instant, which
+/// resumes it. A sleep for the instant `nextSleep()` returned last is not reported again (a
+/// re-arm at the same instant, after the core's wake).
+final class ManualTickClock: TurnClock, @unchecked Sendable {
     private let lock = NSLock()
-    private var current: ContinuousClock.Instant
-    private var sleepers: [UInt64: (deadline: ContinuousClock.Instant, continuation: CheckedContinuation<Void, Never>)] = [:]
+    private var current: TurnInstant
+    private var sleepers: [UInt64: (deadline: TurnInstant, continuation: CheckedContinuation<Void, Never>)] = [:]
     private var nextSleeperID: UInt64 = 0
     /// Deadlines of sleeps started and not yet taken by `nextSleep()`.
-    private var reported: [ContinuousClock.Instant] = []
-    private var reportWaiter: CheckedContinuation<ContinuousClock.Instant, Never>?
+    private var reported: [TurnInstant] = []
+    private var lastTaken: TurnInstant?
+    private var reportWaiter: CheckedContinuation<TurnInstant, Never>?
 
-    init(start: ContinuousClock.Instant) {
+    init(start: TurnInstant = TurnInstant(nanoseconds: 1_000_000_000)) {
         current = start
     }
 
-    var now: ContinuousClock.Instant {
+    var now: TurnInstant {
         lock.lock()
         defer { lock.unlock() }
         return current
     }
 
-    var tickLoopClock: TickLoopClock {
-        TickLoopClock(
-            now: { self.now },
-            sleepFor: { await self.sleep(until: self.now + $0) },
-            sleepUntil: { await self.sleep(until: $0) }
-        )
-    }
-
     /// Moves the clock to `instant` and resumes the sleeps due by then.
-    func advance(to instant: ContinuousClock.Instant) {
+    func advance(to instant: TurnInstant) {
         lock.lock()
         current = max(current, instant)
         let due = sleepers.filter { $0.value.deadline <= current }
@@ -118,14 +114,15 @@ final class ManualTickClock: @unchecked Sendable {
         for sleeper in due.values { sleeper.continuation.resume() }
     }
 
-    /// The deadline of the next sleep the loop starts (waits for it), or nil after 5 s: a
+    /// The deadline of the next sleep the core starts (waits for it), or nil after 5 s: a
     /// failure guard, not a timing bound.
-    func nextSleep() async -> ContinuousClock.Instant? {
+    func nextSleep() async -> TurnInstant? {
         let outcome = await raceDeadline(.seconds(5)) {
-            await withCheckedContinuation { (continuation: CheckedContinuation<ContinuousClock.Instant, Never>) in
+            await withCheckedContinuation { (continuation: CheckedContinuation<TurnInstant, Never>) in
                 self.lock.lock()
                 if !self.reported.isEmpty {
                     let deadline = self.reported.removeFirst()
+                    self.lastTaken = deadline
                     self.lock.unlock()
                     continuation.resume(returning: deadline)
                     return
@@ -138,7 +135,7 @@ final class ManualTickClock: @unchecked Sendable {
         return deadline
     }
 
-    private func sleep(until deadline: ContinuousClock.Instant) async {
+    func sleep(until deadline: TurnInstant) async {
         let id = lock.withLock {
             nextSleeperID += 1
             return nextSleeperID
@@ -152,9 +149,12 @@ final class ManualTickClock: @unchecked Sendable {
                     return
                 }
                 sleepers[id] = (deadline, continuation)
-                let waiter = reportWaiter
-                reportWaiter = nil
-                if waiter == nil { reported.append(deadline) }
+                var waiter: CheckedContinuation<TurnInstant, Never>?
+                if deadline != lastTaken, reported.last != deadline {
+                    waiter = reportWaiter
+                    reportWaiter = nil
+                    if waiter == nil { reported.append(deadline) } else { lastTaken = deadline }
+                }
                 lock.unlock()
                 waiter?.resume(returning: deadline)
             }
@@ -225,12 +225,12 @@ struct LandKeeperLoopPhaseOffsetTests {
         let landID = "counter:550e8400-e29b-41d4-a716-446655440000"  // offset 88.5 ms
         let offset = LandLoopPhase.offset(landID: landID, interval: interval)
         let recorder = TickInstants()
-        let clock = ManualTickClock(start: ContinuousClock.now)
+        let clock = ManualTickClock()
         let t0 = clock.now
         // The instance ID goes in through init, so the loops cannot start with the type's offset.
-        let keeper = TickLoopClock.$forNewKeepers.withValue(clock.tickLoopClock) {
+        let keeper = KeeperTurnClock.$forNewKeepers.withValue(clock) {
             LandKeeper<PhaseOffsetTestState>(
-                definition: phaseOffsetLand(tick: interval, recorder: recorder, now: { clock.now }),
+                definition: phaseOffsetLand(tick: interval, recorder: recorder, now: { clock.now.continuous }),
                 initialState: PhaseOffsetTestState(),
                 enableLoopPhaseOffset: true,
                 landID: landID
@@ -240,15 +240,11 @@ struct LandKeeperLoopPhaseOffsetTests {
         // on the grid, below. The loop runs, so no tick is stepped by hand.
         let join = Task { try await keeper.join(playerID: PlayerID("p"), clientID: ClientID("c"), sessionID: SessionID("s")) }
 
-        // The loop's first sleep is the offset, from the instant it was configured.
-        let offsetEnd = try #require(await clock.nextSleep(), "the loop never slept for its offset")
-        #expect(await keeper.appliedTickPhaseOffset == offset)
-        #expect(await keeper.tickLoopConfiguredAt == t0)
-        #expect(offsetEnd == t0 + offset)
-        clock.advance(to: offsetEnd)
-
-        // Then one interval to the first tick, and one interval between ticks.
+        // The loops' first fire is the offset and one interval from the instant they started
+        // (one timer since F6d: no separate sleep for the offset).
         var deadline = try #require(await clock.nextSleep(), "no first tick deadline")
+        #expect(await keeper.appliedTickPhaseOffset == offset)
+        #expect(await keeper.tickLoopConfiguredAt == t0.continuous)
         #expect(deadline == t0 + offset + interval)
         for k in 0..<5 {
             clock.advance(to: deadline)
@@ -256,7 +252,7 @@ struct LandKeeperLoopPhaseOffsetTests {
             #expect(next == deadline + interval, "tick \(k)")
             deadline = next
         }
-        #expect(recorder.all == (0..<5).map { t0 + offset + interval * ($0 + 1) })
+        #expect(recorder.all == (0..<5).map { (t0 + offset + interval * ($0 + 1)).continuous })
         try #require(try await withinDeadline("the join's answer") { try await join.value } != nil)
 
         // A tick that runs late (2.5 intervals past its deadline) is followed by the next
@@ -266,7 +262,7 @@ struct LandKeeperLoopPhaseOffsetTests {
         let afterLate = try #require(await clock.nextSleep(), "no deadline after the late tick")
         #expect(afterLate == deadline + interval * 3)
         #expect(recorder.all.count == 6)
-        #expect(recorder.all.last == late)
+        #expect(recorder.all.last == late.continuous)
 
         try await keeper.leave(playerID: PlayerID("p"), clientID: ClientID("c"))
         await keeper.forceShutdown()

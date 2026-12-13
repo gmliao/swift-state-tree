@@ -185,16 +185,13 @@ private func makeFixture(tick: Bool, onJoin: Bool = true, tickReentry: TickReent
     let sent = FlipFrames()
     // Tick lands start their loops (hourly, so they never fire in a test) to have periodic
     // sync; without loops a keeper has none, and its tick turns run the phase for joins.
-    // A tick land's fixture returns once its tick loop has written its first deadline, so a
-    // test's stepped tick doesn't race the loop's first deadline write (#335).
-    let firstTickSleep = FirstTickSleepSignal()
-    let keeper = TickLoopClock.$forNewKeepers.withValue(tick ? firstTickSleep.tickLoopClock : .continuous) {
-        LandKeeper(
-            definition: definition,
-            initialState: JoinFlipTestState(),
-            autoStartLoops: tick
-        )
-    }
+    // The loops' schedule is set in the initialization's step (F6d), so a test's stepped tick
+    // races no loop's first deadline write (#335).
+    let keeper = LandKeeper(
+        definition: definition,
+        initialState: JoinFlipTestState(),
+        autoStartLoops: tick
+    )
     var envConfig: TransportEnvConfig?
     if memberTicks {
         var pinned = TransportEnvConfig.fromEnvironment()
@@ -213,12 +210,6 @@ private func makeFixture(tick: Bool, onJoin: Bool = true, tickReentry: TickReent
     await adapter.setDebugFreezeSettleDeadline(freezeWithoutDeadline)
     await adapter.setDebugFreezeAutoResumeTimeout(freezeWithoutDeadline)
     try await requireCompletion("the fixture never attached its transport") { await keeper.setTransport(adapter) }
-    if tick {
-        // A test past a timeout here would run into the race the wait rules out (#335).
-        try await requireCompletion("the tick loop never wrote its first deadline") {
-            await firstTickSleep.waitUntilReached()
-        }
-    }
     return Fixture(keeper: keeper, adapter: adapter, sent: sent)
 }
 
