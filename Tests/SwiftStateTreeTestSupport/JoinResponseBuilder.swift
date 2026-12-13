@@ -9,15 +9,21 @@ import Foundation
 import SwiftStateTree
 import SwiftStateTreeTransport
 
-/// A JSON JoinResponse frame for `landID`, built from the final player ID and slot.
+/// A JSON JoinResponse frame for `landID`, built from the final player ID and slot. An encode
+/// failure traps with a message: a nil frame would silently send the join down the not-in-turn
+/// path (#1333), turning a migrated row back into a legacy one.
 package func testJoinResponseBuilder(
     landID: String, requestID: String = "test-join"
 ) -> @Sendable (PlayerID, Int32) -> Data? {
     let id = LandID(landID)
     return { playerID, playerSlot in
-        try? TransportEncodingConfig.json.makeMessageEncoder().encode(TransportMessage.joinResponse(
-            requestID: requestID, success: true, landType: id.landType, landInstanceId: id.instanceId,
-            landID: id.rawValue, playerID: playerID.rawValue, playerSlot: playerSlot, encoding: nil,
-            reason: nil, stateUpdateFeatures: nil))
+        do {
+            return try TransportEncodingConfig.json.makeMessageEncoder().encode(TransportMessage.joinResponse(
+                requestID: requestID, success: true, landType: id.landType, landInstanceId: id.instanceId,
+                landID: id.rawValue, playerID: playerID.rawValue, playerSlot: playerSlot, encoding: nil,
+                reason: nil, stateUpdateFeatures: nil))
+        } catch {
+            preconditionFailure("testJoinResponseBuilder: the JoinResponse didn't encode (\(error)); a nil frame would send the join down the not-in-turn path")
+        }
     }
 }
