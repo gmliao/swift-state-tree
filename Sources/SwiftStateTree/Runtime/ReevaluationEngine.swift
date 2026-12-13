@@ -492,15 +492,14 @@ public enum ReevaluationEngine {
     /// in its keyed `Codable` form, a `Float` widened to `Double`. An emitted payload is the replay's
     /// typed value. It is put in the record's form first (`recordForm(_:)`), and the two trees are
     /// compared by their sorted-key JSON, which both record forms (a saved record and its JSON view)
-    /// write alike.
+    /// write alike; a non-finite `Double` is written as a fixed token (`comparisonEncoder`, #714).
     private static func serverEventsMatch(
         recorded: [ReevaluationRecordedServerEvent],
         emitted: [ReevaluationRecordedServerEvent],
         compareSequence: Bool = true
     ) -> Bool {
         guard recorded.count == emitted.count else { return false }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
+        let encoder = comparisonEncoder()
         for (r, e) in zip(recorded, emitted) {
             guard !compareSequence || r.sequence == e.sequence,
                   r.tickId == e.tickId,
@@ -517,6 +516,23 @@ public enum ReevaluationEngine {
             else { return false }
         }
         return true
+    }
+
+    /// The encoder `serverEventsMatch` compares with: sorted keys, and NaN and the infinities as
+    /// fixed tokens instead of an error, so a payload that holds one compares by value (#714). The
+    /// record holds the one canonical NaN, and the emitted side is put in the record's form first,
+    /// so two NaNs encode alike and `+Inf`, `-Inf` and NaN stay three different values. The tokens
+    /// start with a NUL, which no text a payload carries starts with in practice: a string spelled
+    /// "nan" is not equal to a NaN. Only this comparison reads the bytes; what the live transports
+    /// and the JSON view encode is unchanged (a payload with a non-finite value still doesn't
+    /// export to the JSON view, a limit of that form).
+    private static func comparisonEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.nonConformingFloatEncodingStrategy = .convertToString(
+            positiveInfinity: "\u{0}+inf", negativeInfinity: "\u{0}-inf", nan: "\u{0}nan"
+        )
+        return encoder
     }
 
     /// `payload` in the form a record holds it: written with `CanonicalMessagePack`, as the recorder

@@ -400,10 +400,14 @@ struct ReplayTypedEventDecodeTests {
 
     @Test("A server event payload that doesn't encode is a mismatch in the replay comparison, not equal to another (A6)")
     func unencodablePayloadIsAMismatch() {
-        // JSONEncoder refuses NaN: before A6 both sides compared as empty data, so equal.
+        // Nested past the record form's depth (`CanonicalMessagePack.maxDepth`), so it doesn't
+        // encode: before A6 both sides compared as empty data, so equal. (A NaN used to be this
+        // payload; it encodes now, #714, and has its own rows below.)
+        var deep: Any = 1
+        for _ in 0..<(CanonicalMessagePack.maxDepth + 10) { deep = [deep] }
         let event = ReevaluationRecordedServerEvent(
             kind: "serverEvent", sequence: 1, tickId: -1, typeIdentifier: "Unencodable",
-            payload: AnyCodable(Double.nan), target: ReevaluationEventTargetRecord(kind: "all", ids: [])
+            payload: AnyCodable(deep), target: ReevaluationEventTargetRecord(kind: "all", ids: [])
         )
         let verification = ReevaluationEngine.verifyInitialize(
             record: ReevaluationRecordedInitialize(sequence: 0, serverEvents: [event], stateHash: nil),
@@ -413,6 +417,61 @@ struct ReplayTypedEventDecodeTests {
         guard case .failed = verification else {
             Issue.record("expected a failed verification, got \(verification)")
             return
+        }
+    }
+
+    /// An initialize record holding one server event with `recorded` as its payload, replayed with
+    /// an event holding `emitted`: whether the verifier passes it.
+    private func verifiesInitialize(recorded: [String: Any], emitted: [String: Any]) throws -> Bool {
+        func event(_ payload: [String: Any]) -> ReevaluationRecordedServerEvent {
+            ReevaluationRecordedServerEvent(
+                kind: "serverEvent", sequence: 1, tickId: -1, typeIdentifier: "NonFinite",
+                payload: AnyCodable(payload), target: ReevaluationEventTargetRecord(kind: "all", ids: [])
+            )
+        }
+        // The recorded side as a MessagePack record holds it: the payload written with the
+        // canonical writer and read back as a tree (NaN as the one quiet NaN).
+        let stored = try ReevaluationEngine.recordForm(event(recorded).payload)
+        let record = ReevaluationRecordedServerEvent(
+            kind: "serverEvent", sequence: 1, tickId: -1, typeIdentifier: "NonFinite",
+            payload: stored, target: ReevaluationEventTargetRecord(kind: "all", ids: [])
+        )
+        let verification = ReevaluationEngine.verifyInitialize(
+            record: ReevaluationRecordedInitialize(sequence: 0, serverEvents: [record], stateHash: nil),
+            emitted: [event(emitted)],
+            state: ReplayEventDecodeState()
+        )
+        return verification == .passed
+    }
+
+    @Test("A replayed NaN, +Inf and -Inf equal to the recorded ones match in the server-event comparison (#714)")
+    func nonFiniteDoublesMatch() throws {
+        let payload: [String: Any] = ["hp": 3.5, "nan": Double.nan, "up": Double.infinity, "down": -Double.infinity]
+        #expect(try verifiesInitialize(recorded: payload, emitted: payload))
+        // A NaN with other payload bits is the same canonical NaN once recorded.
+        let otherNaN = Double(bitPattern: 0x7FF8_0000_0000_0123)
+        #expect(try verifiesInitialize(recorded: ["v": Double.nan], emitted: ["v": otherNaN]))
+        #expect(try verifiesInitialize(recorded: ["xs": [Double.nan, 1.0, -Double.infinity]], emitted: ["xs": [Double.nan, 1.0, -Double.infinity]]))
+    }
+
+    @Test("A different non-finite value is still a mismatch (#714)", arguments: [
+        ("+Inf vs -Inf", Double.infinity, -Double.infinity),
+        ("-Inf vs +Inf", -Double.infinity, Double.infinity),
+        ("NaN vs +Inf", Double.nan, Double.infinity),
+        ("+Inf vs NaN", Double.infinity, Double.nan),
+        ("NaN vs a number", Double.nan, 1.0),
+        ("a number vs NaN", 1.0, Double.nan),
+        ("+Inf vs a huge number", Double.infinity, Double.greatestFiniteMagnitude),
+    ])
+    func differentNonFiniteValuesMismatch(_ row: (String, Double, Double)) throws {
+        #expect(try !verifiesInitialize(recorded: ["v": row.1], emitted: ["v": row.2]), "\(row.0)")
+    }
+
+    @Test("A non-finite value never equals a string spelled like its token (#714)")
+    func nonFiniteIsNotAString() throws {
+        for text in ["nan", "NaN", "+inf", "-inf", "Infinity", "+Inf", "-Inf"] {
+            #expect(try !verifiesInitialize(recorded: ["v": Double.nan], emitted: ["v": text]), "NaN vs \"\(text)\"")
+            #expect(try !verifiesInitialize(recorded: ["v": text], emitted: ["v": Double.infinity]), "\"\(text)\" vs +Inf")
         }
     }
 
