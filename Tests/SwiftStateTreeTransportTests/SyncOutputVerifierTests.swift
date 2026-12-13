@@ -1376,6 +1376,7 @@ struct SyncOutputVerifierTests {
         let sync = try await f.replay(rewrite: markingUnsent(VerifierFixture.player(1), atTick: f.tickID(1))).syncOutput
         #expect(sync.verdict == .passed, "\(sync.summary)")
         #expect(sync.skipReasons == [.perPlayerResent: 1])
+        #expect(sync.unverifiedOutputs.isEmpty && sync.unverifiedOutputsReport.isEmpty, "a passed run lists nothing (#1275)")
     }
 
     @Test("Opcode 107: an unsent per-player update in the last output is not benign: nothing saw the resend")
@@ -1582,6 +1583,43 @@ struct SyncOutputVerifierOldDropTests {
         #expect(sync.seed.unverifiable == 1)
         #expect(sync.perPlayer.unverifiable == 2, "the two ticks between the degraded seed and the leave")
         #expect(sync.broadcast.unverifiable == 0)
+        // #1275: each unverifiable output names its player, tick and reason.
+        #expect(sync.unverifiedOutputs.count == 2)
+        #expect(sync.unverifiedOutputs.map(\.playerID) == [player2, player2])
+        #expect(sync.unverifiedOutputs.map(\.observedTickId) == between)
+        #expect(sync.unverifiedOutputs.allSatisfy { $0.reason.contains("view dropped values") })
+        #expect(sync.unverifiedOutputsReport.count == 2)
+        #expect(sync.unverifiedOutputsReport.allSatisfy { $0.hasPrefix("Unverifiable output: player \(player2), tick ") })
+    }
+
+    @Test("A player listed in perPlayerUnverified with a verifiable view is unverifiable, with the unaddressed-output reason (#553, #572, #1275)")
+    func listedWithAVerifiableView() async throws {
+        let f = await VerifierFixture.make(encoding: .json)
+        try await f.join(1)
+        await f.tick()
+        try await f.join(2)  // a seed with a view hash
+        await f.tick(2)
+        let between = [f.tickID(1), f.tickID(2)]
+        // The hash of player 1 alone, as live recorded it for an output that left player 2 out.
+        let alone = await VerifierFixture.make(encoding: .json)
+        try await alone.join(1)
+        while await alone.keeper.debugLastCommittedTickId() < between[1] { await alone.tick() }
+        var aloneHashes: [Int64: UInt64?] = [:]
+        for output in try await tickOutputs(alone) {
+            if let tick = output.observedTickId { aloneHashes[tick] = output.perPlayerHash }
+        }
+        let player2 = VerifierFixture.player(2).rawValue
+        let listed = editingTickOutputs { output in
+            guard let tick = output.observedTickId, between.contains(tick), let hash = aloneHashes[tick] else { return nil }
+            return (hash, [player2], output.extractionDrops, output.encodeDropScopes)
+        }
+        let sync = try await f.replay(rewrite: listed).syncOutput
+        #expect(sync.verdict == .partial, "\(sync.summary)")
+        #expect(sync.seed.unverifiable == 0, "the seed has a view hash")
+        #expect(sync.perPlayer.unverifiable == 2)
+        #expect(sync.unverifiedOutputs.map(\.playerID) == [player2, player2])
+        #expect(sync.unverifiedOutputs.map(\.observedTickId) == between)
+        #expect(sync.unverifiedOutputs.allSatisfy { $0.reason.contains("didn't address the player") && $0.reason.contains("#553") && $0.reason.contains("#572") })
     }
 
     @Test("A per-player encode drop makes a seeded player unverifiable until a seed with a view hash")
@@ -1604,6 +1642,8 @@ struct SyncOutputVerifierOldDropTests {
         #expect(verifierShape(try await f.stream()) == ["tick@0", "syncOnly@0", "seed", "tick@1", "syncOnly@1", "seed", "tick@2", "tick@3", "tick@4"])
         #expect(sync.perPlayer.compared == 6)
         #expect(sync.perPlayer.unverifiable == 2)
+        #expect(sync.unverifiedOutputs.map(\.playerID) == [player1, player1])
+        #expect(sync.unverifiedOutputs.allSatisfy { $0.reason.contains("encodeDropScopes") || $0.reason.contains("diverged") })
     }
 
     @Test("A joiner whose whole view never encoded is viewNotSent; a later compared seed makes it the benign viewSentLater", arguments: [false, true])
