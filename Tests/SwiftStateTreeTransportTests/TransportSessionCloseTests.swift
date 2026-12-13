@@ -8,6 +8,7 @@ import Foundation
 import Testing
 @testable import SwiftStateTree
 @testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
 
 private actor SilentConnection: WebSocketConnection {
     func send(_ data: Data, kind: WebSocketFrameKind) async throws {}
@@ -120,6 +121,24 @@ struct TransportSessionCloseTests {
         let confirmedExpiry = try #require(expiries.all.count == 2 ? expiries.all[1].1 : nil)
         await confirmedExpiry()
         #expect(await transport.unconfirmedServerClosesForTesting == 1, "the confirmed close isn't counted")
+    }
+
+    /// #110: with the default schedule, a confirmed server close cancels its expiry Task at once,
+    /// instead of leaving it to wake at its deadline and find nothing.
+    @Test("A confirmed server close cancels its expiry Task (#110)")
+    func confirmedCloseCancelsItsExpiry() async throws {
+        let transport = WebSocketTransport()
+        await transport.setServerCloseConfirmTimeout(.seconds(3600))
+        let session = SessionID("close-confirm-cancels")
+        await transport.handleConnection(sessionID: session, connection: SilentConnection())
+        await transport.closeSession(session)
+        let expiry = try #require(await transport.serverCloseExpiryForTesting(session), "the close armed no expiry")
+        #expect(!expiry.isCancelled)
+        await transport.handleDisconnection(sessionID: session)  // the server's own callback
+        #expect(await transport.serverCloseExpiryForTesting(session) == nil, "the confirmed close still holds its expiry")
+        #expect(expiry.isCancelled, "the confirmed close's expiry is still armed")
+        #expect(await withinHangBound { await expiry.value }, "the expiry Task didn't end")
+        #expect(await transport.unconfirmedServerClosesForTesting == 0)
     }
 
     @Test("A close with a grace past the confirm timeout: confirmed by its callback, one disconnect, nothing expired (#339)")

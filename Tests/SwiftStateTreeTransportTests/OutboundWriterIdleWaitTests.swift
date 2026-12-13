@@ -117,4 +117,17 @@ struct OutboundWriterIdleWaitTests {
         #expect(writer.idleWaitEntriesForTesting == 0)
         #expect(writer.backlog.elements == 0)
     }
+
+    /// #110: a finish whose drain wins cancels its timeout's sleep, so no sleeper is left to wake
+    /// at the timeout after every teardown.
+    @Test("A finish whose drain wins cancels its timeout's sleep (#110)")
+    func finishCancelsTheLosingTimer() async throws {
+        let transport = BlockingTransport()
+        let writer = OutboundWriter(transport: transport, maxBytes: 1 << 20, logger: Self.logger)
+        #expect(await writer.finish(timeout: .seconds(3600)), "an idle writer drains")
+        let timer = try #require(writer.finishTimerForTesting, "the finish armed no timeout")
+        #expect(timer.isCancelled, "the drain won, but its timeout's sleep is still armed")
+        // Cancelled, the sleep returns at once: no hour-long Task is left behind.
+        #expect(await withinHangBound { await timer.value }, "the timeout's Task didn't end")
+    }
 }
