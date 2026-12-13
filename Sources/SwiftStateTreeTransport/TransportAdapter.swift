@@ -334,12 +334,6 @@ package actor TransportAdapter: TransportDelegate {
     func flipWaiterResultForTesting(_ sessionID: SessionID) -> String? {
         joinWaiters[sessionID].map { waiter in waiter.result.map { "\($0)" } ?? "unresolved" }
     }
-
-    /// Resolves `sessionID`'s flip waiter with `error`, keeping its joining record: another
-    /// owner's half of an end inside the commit (row r23k-1). Tests only.
-    func failFlipWaiterForTesting(_ sessionID: SessionID, _ error: JoinFlipError) {
-        joinWaiters[sessionID]?.resolve(.failure(error))
-    }
     #endif
 
     /// Installs `syncPlanFaultForTesting` (tests only).
