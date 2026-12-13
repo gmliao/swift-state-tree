@@ -16,9 +16,10 @@ struct HarnessSettleFailureMailTests {
 
     @Test("Settle doesn't answer settled while a submitted land failure's mail waits untaken in the mailbox")
     func settleWaitsForTheFailureMail() async throws {
-        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(),
-                                                 autoStartLoops: false, landID: "settle-failure-mail")
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
+        // The harness's own port is what this row pins, so it builds the keeper raw: a harness
+        // would settle around the held wake itself.
+        let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false, landID: "settle-failure-mail") // keeper-entry: allow the harness's settle port is the subject (#1105)
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: s1) // keeper-entry: allow the harness's settle port is the subject (#1105)
         let core = try #require(keeper.liveTurns)
         // The post's wake is held, so no entry takes the mail on its own. A settle that registers
         // as a waiter (it waits) lets the wake go; one that answers at once never does.

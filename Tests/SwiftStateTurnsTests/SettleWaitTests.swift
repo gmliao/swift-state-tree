@@ -72,6 +72,16 @@ actor MailSettleActor: TurnActor {
     func flush(_ outputs: consuming [String]) {}
     func go(_ input: CountInput) async { await send(input) }
     func settle(_ check: @escaping @Sendable (TurnSettleView<MailCountMachine>) -> String?) async -> String? { await waitForSettle(check) }
+    func settleWaiters() -> Int { settleWaitersForTesting }
+    func lines() -> [String] { core.read { $0.log } }
+    /// Holds each post's wake at its start: it opens "edge #n", then waits for "edge go".
+    func holdEdgeWakes() {
+        let fixture = self.fixture
+        core.hooks.onEdgeWakeHoldForTesting = {
+            fixture.openCounted("edge")
+            return { await fixture.wait("edge go") }
+        }
+    }
 }
 
 /// The check the rows share: settled once no untracked effect is in flight unparked.
@@ -151,6 +161,23 @@ struct SettleWaitTests {
         // The worker returns nil: no mailbox entry, no segment; only its nil return re-checks.
         f.open("release a")
         #expect(await answer(of: settled) == .some("settled"), "the nil return didn't re-check the settle")
+    }
+
+    @Test("a check that waits on stored mail is answered in the segment of the wake that takes it (#1105)")
+    func storedMailIsAnsweredByItsWake() async {
+        let f = Fixture()
+        let a = MailSettleActor(fixture: f)
+        defer { f.open("edge go") }
+        await a.holdEdgeWakes()
+        #expect(a.post("m"), "the mailbox refused the mail")
+        guard await f.reach("edge #1") else { return }
+        let settled = Task { await a.settle { view in view.hasMail ? nil : (view.machine.log.contains("mail m") ? "settled" : "no mail, not taken") } }
+        defer { settled.cancel() }
+        guard await f.reach("registered #1") else { return }
+        #expect(await a.settleWaiters() == 1, "the check answered with mail stored")
+        f.open("edge go")
+        #expect(await answer(of: settled) == .some("settled"), "the wake that took the mail didn't answer the check")
+        #expect(await a.settleWaiters() == 0)
     }
 
     @Test("an untracked run parked on the gate is credited; once released it counts until its worker returns")

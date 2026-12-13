@@ -13,7 +13,7 @@
 }
 
 /// What a settle check reads, in the segment that checks: the machine, the core's live keys,
-/// the untracked effects in flight, and the workers parked on a test gate.
+/// the untracked effects in flight, the workers parked on a test gate, and whether mail waits.
 @usableFromInline package struct TurnSettleView<M: TurnMachine> {
     @usableFromInline let core: TurnCore<M>
 
@@ -27,6 +27,11 @@
     /// Of those, the ones parked on a test gate.
     package var parkedUntracked: Int { core.parkedUntracked }
     package func isParked(_ key: TurnParkKey) -> Bool { core.parked[key] != nil }
+    /// Mail stored in the core's mailbox and not yet taken (a locked read; a reserved credit
+    /// isn't mail). Stored mail always has a wake scheduled, and that wake is an entry whose
+    /// epilogue re-checks the settle waiters, so a check that waits on it is answered in the
+    /// segment that took the mail (#1105).
+    package var hasMail: Bool { core.mailbox.map { !$0.isEmpty } ?? false }
 }
 
 /// A settle caller. `tryAnswer` runs the caller's check and, when it has an answer, resumes the
