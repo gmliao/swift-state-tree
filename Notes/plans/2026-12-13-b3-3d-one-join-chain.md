@@ -1,5 +1,7 @@
 # B3-3d: the keeper join's answer as one re-reading step, the void flag (#546), and #1428's choice for the join's two Tasks
 
+**Rev 5, plan only** (§R5; Review round 0 on rev 4: NOT GO, one must and four shoulds; Codex astra low on rev 4: MF1–MF11 and five shoulds; the prior-art note on re-armable wakes). §R5 overrides §R4 where they differ, and says where. D0 is its own PR (#1466, plan #1463 rev 1.1), so §R4 D0's API and rows c1–c7 are replaced by #1466's. Probe P7 is at main 4cb8e094.
+
 Rev 4, plan only: Main's "B3-3d rev 2". It answers what moved here from the B3-4 plan (#1450 rev 2):
 - Codex's B1–B4 on #1450 rev 1, and its rebind should;
 - Review's round-1 question on the entry rule.
@@ -49,6 +51,215 @@ callerCancellation?.isSet || attemptEnded?()
 - **What is missing (A).** A teardown setter: the inventory found none for a started join, and a teardown relies on the keeper's drain. First check: row r2 below, red first.
 
 So B3-3d's keeper-side change is small. The flag and its reads are in the join flow since F1/F2. Past the commit, the admission is the adapter's in-step `isLive` check (TA:2639, P1 F5), and it refuses a voided attempt. What is left: the keeper's one answer notice (D2), and on the adapter's side one step that binds or files the compensation, and the two Tasks.
+
+## R5. Rev 5 decisions (Review round 0 on rev 4, Codex MF1–MF11)
+
+### R5.1 One `defer` scope over the whole owed command (Review must)
+
+Rev 4's K1 ("on every return and throw") covered makeJoin's task, not the `mapSession` await before it. Rev 5 makes the owed command one task with one exit:
+
+```swift
+// The start's owed command (host, after the commit; rule 6). `credit` came in with the start.
+Task { [credit, identity] in
+    var answer = JoinAnswer.ended(identity, hold: nil)       // the default: the task ended early
+    defer { credit.post(.joinAnswered(answer)) }             // every return, throw and cancel
+    guard let hold = await transport.mapSession(s, for: p, connectionGeneration: g) else {
+        answer = .refused(identity, .connectionNotLive); return
+    }
+    answer = .ended(identity, hold: hold)                    // a hold is in hand from here on
+    answer = await makeJoin(identity, mappedGeneration: hold.generation, hold: hold)  // K1 inside
+}
+```
+
+The answer is a value the scope fills as it learns more, and the `defer` posts whatever it holds. `post` never awaits and can't be refused (D0). Exit rows, each naming who answers the router, who removes the attempt's record and who settles the hold:
+
+| Exit | Router | Attempt record | Hold |
+|---|---|---|---|
+| X1: the start's step fails its final check, so the owed command is never made | the start's refusal, as any refused input today: nothing was committed, so no attempt exists (assumption; row x1) | none was written | none was taken; the credit, never handed on, is dropped unspent and its slot returns (D0 d9) |
+| X2: the task is cancelled (`markJoinAttemptClosed` cancels a started attempt's handle, P7 T6) or the adapter is torn down during `mapSession` | `.joinAnswered(.ended(hold: nil))`'s step: `.landClosed` after a teardown, the close's refusal otherwise; the first answer stands (`answerJoinEnd`) | that step (R5.4) | none in hand; a map that completed after the cancel is settled by the next exit |
+| X3: `mapSession` answered, and the adapter is torn down or the task cancelled before or inside `makeJoin` | the same step | that step | the hold rides in the answer; the step undoes it. A transport already stopped has dropped its records, so the undo finds none |
+
+The teardown answers waiters, not attempts (P7 T1: `endSessionTicketsForTeardown` fails `joinWaiters` and ends the membership epoch). So the attempt and the hold are always the answer step's to settle, and it can, because the credit keeps the adapter alive until the post lands (D0 rev 1.1: a credit holds its actor strongly while outstanding). Rows x1, x2, x3.
+
+### R5.2 The bound on credits, and what happens at it (Codex MF1)
+
+The credit is reserved at the join's intake, before the start's input is submitted: `reserveMail()` on the adapter. Nil answers the router `queueFull` at once, with no core step and nothing written. The start's input carries the credit:
+- refused by its step: dropped unspent, slot returned;
+- committed: moved into the owed command (R5.1), which is its one spend site.
+
+The adapter's `mailCreditLimit` is `LandTurnCoreLimits.queueLimit` (1024, P7 T7), the bound the intake already uses for parked inputs. So the credits outstanding, reserved or queued, bound the attempts between the intake and the answer's take; that is the bound MF1 asked for. Codex's S1…S1025 example: the 1025th start is refused `queueFull` at its intake. Row r21.
+
+**Ownership per stage (Codex should):**
+- intake → start input → owed command task → `post`;
+- each stage hands the credit on and keeps no copy, and no cleanup holds it, so no cleanup can release a credit in flight;
+- an unspent drop is possible only before the owed command exists (X1);
+- `deinit` reclaims the slot and discharges nothing, and X1 owes nothing.
+
+### R5.3 The keeper's void wake: a standing credit, re-armed before clear (Review should 1, Codex MF3, prior art)
+
+**Option A (chosen):** a D0 standing credit. It reuses the recorded, ordered mail path. Option B, an atomic flag plus an edge wake with no mail, is smaller but:
+- isn't recorded, so a replay would have to re-derive the voids;
+- adds a second wake path beside `mailboxWakeScheduled`;
+- `mailboxWoke` returns during a replay and steps only when `rt.dirty`, so an empty-mailbox wake needs its own step kind.
+
+All four prior-art designs (Tokio Notify, Folly EventCount, futex, Go netpoll) share one shape, and A takes it:
+- the pending state is one word, never a queue slot;
+- the producer sets, then wakes;
+- the consumer clears, then checks;
+- wakes coalesce to one outstanding.
+
+**State.** One `Mutex<VoidWake>` on the keeper, `{ pending: Bool, credit: MailCredit<KeeperMail>? }`, shared with the void's setter on the adapter's side.
+
+**Setter (the void flag's writer).** Under the lock: if `!pending`, set `pending = true` and take the credit. After the unlock, `credit?.post(.joinVoided)`. Only the setter that flips `pending` posts, so at most one `.joinVoided` is outstanding.
+
+**Consumers: both.** `handleMail`, and the in-step take `takeFailureMail`, which takes mail with no `handleMail` (P7 T3). On taking `.joinVoided`, each does, in this order:
+1. Re-arm, under the lock: `if credit == nil { credit = reserveMail() }`. The re-arm reserves while `pending` is still set, so there is no window with the bit clear and no credit. A nil re-arm is a precondition failure: the keeper's limit counts this credit as its own unit (below), and the void mail it replaces has just left the ring.
+2. Clear `pending`, under the same lock.
+3. Then scan the caller flags. A void set after step 2 flips `pending`, takes the re-armed credit and posts, so the next step scans again.
+
+During a replay the recorded `.joinVoided` comes from the record, and the standing credit was never spent (no physical void). So `credit != nil` and step 1 does nothing (D0 rev 1.1 f: replayed work's posts are stored, not stepped).
+
+**The keeper's limit:** `mailCreditLimit: 2`. One unit is the standing void credit; one is the first-failure credit (below). Each holder holds at most one at a time, so a re-arm never finds the limit taken.
+
+**The first failure (MF3's second half).** `.landFailure` is noted at once (`notedFailure.note`). `.landFailureSubmitted` queues an input (P7 T3). Only the first kind can't wait, so:
+- The first-failure credit is claimed atomically by the first reporter of either kind (a `Mutex<MailCredit?>` taken once). It always posts `.landFailure`, the immediate kind, carrying that failure.
+- A submit that wins the claim still also queues its input as today. The `.landFailure` it posted makes the final flow check see the failure.
+- Later reporters post ordinary mail. A refused one is harmless, because the first already fails the land.
+- `LandKeeper:400–402`'s comment is rewritten to this argument.
+
+**Rows** (holds, not timing; each also asserts at most one `.joinVoided` outstanding):
+- v1: a second void after the in-step take's scan passed X;
+- v2: the same through `handleMail`;
+- v3: a void between the clear and the scan: the scan sees it, with at most one extra wake;
+- v4: a void after the scan, before the re-arm. The order forbids that interval; mutant M-V1, clear before re-arm, loses that void;
+- v5: the keeper's 8 ordinary slots full: the void still lands;
+- v6: a tickless land with no other input: the void's mail alone yields a scanning step;
+- v7: mixed failure kinds at saturation: a submit claims the credit, then the ring fills, then a note is refused; the final flow check still fails the commit.
+
+Mutants:
+- M-V1: clear before re-arm. v4 goes red.
+- M-V2: only `handleMail` re-arms. v1 goes red: the in-step take leaves `pending` set, and the next void posts nothing.
+- M-V3: the claimed credit posts the submitted kind. v7 goes red.
+
+Rev 4's c6, c7, M-D0b and the "one ordinary wake" text of §R4 D0 are replaced by this section.
+
+### R5.4 `.joinAnswered`: one decision, made before any act (Codex MF7, Review should 3)
+
+Rev 4 split the step: the machine answered, removed and armed first, and the flush checked identity after. Rev 5 makes one decision value and drives both halves from it:
+1. The mail's step records the answer in the model and emits `.decideJoinAnswer(identity)`. It does nothing else.
+2. That output's flush is synchronous host code in the same segment. It reads the actor state:
+   - `joinAttempts[s]` and whether it is this attempt (session and attempt number);
+   - `.admitted(g)`, the session's ticket, `closed` and `left`;
+   - the waiter's recorded outcome;
+   - the teardown epoch.
+
+   From these it builds `JoinAnswerDecision { mode, ownsSessionRecords, routerAnswer, leave: (P, g)?, hold: .commit | .undo, armsFlip }`.
+3. The flush sends `.joinAnswerDecided(decision)` into its own idle core, as the lag pass queries its own core from a flush (P7 T8). The machine's part answers the router, removes the model's attempt and arms the flip timer only as the decision says.
+4. The same flush then does the actor-state part from the same value.
+
+So no act reads the state twice: the machine never arms a timer for a retired S1 (MF7's interleaving, row r16b).
+
+**On an identity mismatch (Review should 3)** the decision owns no session record (`ownsSessionRecords = false`), but the mail's own obligations still run, keyed by the mail's identity:
+- the router's answer for its attempt;
+- its hold's undo;
+- for an inserted, unadmitted entry, `leaveEntry(P, g)` by generation.
+
+A newer attempt on the same session can start while one is pending only after the old record left, so the row builds that: row r16c, the old attempt's answer after a newer attempt on the same session. Expect the old entry's one OnLeave and its hold undone, with the newer record untouched.
+
+### R5.5 The modes, rewritten (Codex MF5, MF8–MF11; replaces §R4 D2e's table)
+
+**Two parts on every answer:**
+- **Attempt finalization (MF10)** runs on every answer that owns the session's records, inserted or not:
+  - remove `joinAttempts[s]`;
+  - reconcile `memberJoinAttempts[s]`;
+  - `releasePlayerSlotIfUnused(record.requestedPlayer)`.
+
+  A no-insert refusal after a takeover kept P's slot now releases it.
+- **Insert compensation** runs only when the keeper inserted `g`. Its one rule is **a generation leave wherever this answer can't prove another owner** (MF9, MF11, Codex's closing note on rev 3). `leaveEntry(P, g)` is a no-op on an entry already removed, so it is filed in every non-bound mode.
+
+**Order of the tests:** closed outranks bound (MF8), and failure outranks both (MF5).
+
+| Mode | When (the decision's reads) | Undo in the step | Owed after |
+|---|---|---|---|
+| failed | the keeper's answer is a failure after an admission (`.admitted(g)` in the record while makeJoin threw; KeeperJoinFlow checks the failure mail after OnJoin, MF5) | the existing admission undo (P7 T9's "Undoes an admission whose join then failed") | `leaveEntry(P, g)`, the hold's undo; the router gets the failure |
+| terminal | inserted and `closed` (admitted or not; MF8 adds the admitted case: a close outside the lanes sets only `closed`, P7 T6) | admitted: the joined-session end a disconnect runs, as the binding's owner; not admitted: today's `joinEndUndoClosed`. Both apply their lag end to the machine (E0), not `lagQuery` | `leaveEntry(P, g)`, then the last-session clear as the leave's completion input, the hold's undo |
+| detached (MF9) | inserted, not admitted, `left` and not `closed` (a disconnect found no joined player) | none: the disconnect cleaned the connection | `leaveEntry(P, g)`, the hold's undo |
+| retired | admitted, and the binding no longer this admission's ticket (kick, supersede, teardown, failure) | none | `leaveEntry(P, g)` by cause: idempotent after a kick or supersede, the only leave after a teardown or failure (MF11, P7 T1: no disconnect follows a teardown); the hold's undo, never its commit |
+| retryable | inserted, not admitted, open | the attempt's finalization only; client and auth stay | `leaveEntry(P, g)`, the hold's undo |
+| bound | admitted, this ticket, not closed, no failure | none | `commitMapping`; the completes-in-turn sync request |
+| not inserted | the keeper refused before an insert | the attempt's finalization | the hold's undo |
+
+**Supersede's queued close with the old mapping (MF11):** that close removes by `(session, owner)` (B3-4 D2), so an undo or close of an old hold never removes a newer owner's record.
+
+**The slot's exclusion (Codex should, P7 T5):** `endingAttemptOf` is keyed by session. Rev 5 keys it by attempt identity, `(session, attempt number)`, so a newer attempt on the same session keeps its slot protection.
+
+**Rows:**
+- r15b, failed after admission: the land fails between the admission and OnJoin's end. Expect the router failed, one OnLeave for `g` and the hold undone.
+- r17c, admitted then closed outside the lanes, no disconnect: the terminal mode. Expect the session ended, one OnLeave and the player cleared.
+- r17d, detached: a disconnect before the admission, the insert wins. Expect one OnLeave, the hold undone and no second connection cleanup.
+- r17e, no-insert refusal after a takeover: CanJoin denies S after S retired the incumbent. Expect P's slot released and the member mark gone.
+- r16d, retired by teardown: one OnLeave for `g` and zero holds.
+
+Mutants:
+- M-R5a: bound tested before closed. r17c goes red.
+- M-R5b: no leave in the retired mode. r16d goes red.
+- M-R5c: finalization only on inserts. r17e goes red.
+
+### R5.6 The rebind's write order and the initial ticket (Codex MF4)
+
+D2d's in-admission writes now run in this order:
+1. **Capture** the previous binding before any write: its player, its lag record and its ticket.
+2. **End the old player's lag** on the adapter's machine. This is a query into the idle core (E0). It runs before the new binding can emit anything.
+3. **Issue one final ticket** `T`, used for the joining record, the waiter and `transportRegistered`. A renewal happens once, here, not after.
+4. Then `registerPlayer(Q)`, the joining record and the bind writes.
+
+"The initial ticket" in D2d step 1 meant the live started record: the admission's guard is `joinAttempts[s].state == .started && isLive` (P7 T9). A new session gets its ticket at the admission, not before. Rev 5 states the check that way.
+
+The keeper-originated lag query can take adapter mail and drain products before it returns (Codex should). So any later write that depends on an identity captured in step 1 re-validates it after step 2.
+
+Row r12 is extended. Expect:
+- the final ticket is the same in the record, the waiter and the registration;
+- `transportRegistered` holds;
+- the flip fires;
+- P's lag is gone;
+- Q's immediate send is delivered.
+
+Mutant M-R6, registerPlayer before the capture, sends r12 red: P's lag stays on S.
+
+### R5.7 The mapping's routing before CanJoin (Codex MF6)
+
+B3-4 (#1459, merged at 4cb8e094) already keeps a pending hold out of routing: `mapSession` records a hold that isn't in `playerSessions`, and `commitMapping` activates it. The mapping API belongs to the transport actor (P7 T2), so a keeper step can't activate the hold synchronously in the admission. Activation stays `.joinAnswered`'s owed `commitMapping`.
+
+Between the admission and that commit, the adapter's own sends reach the session: its group expansion uses adapter membership, which the admission wrote (TA:3489–3491, Codex MF6 reading). The transport's player-targeted send skips the session until the commit. Rev 4's "player-targeted frames reach the session before the commit lands" was wrong for the transport path, and rev 5 withdraws it.
+
+Rows:
+- r22: CanJoin delayed and then denied, with a transport player send to P during it. Expect no frame on S.
+- r22b: after the admission and before the commit, an adapter event for P. Expect it on S.
+
+### R5.8 E0's rule covers the flush; r20 counts dispatches (Review should 2, Codex should)
+
+E0's second half is restated: **no adapter step, or its flush, makes a synchronous keeper-core dispatch.** `refuseNestedQuery` enters keeper-owned code but dispatches no keeper-core step (P6 E5), so it is not a dispatch.
+
+r20's counter counts keeper-core dispatches over the whole segment, flush included. It is extended to hit the refusal branch, and to cover the mail-triggered flushes of R5.4 and R5.5.
+
+The post-leave clear (`recordSyncStreamClear` → `submitSyncStream`) stays outside any adapter step and its flush.
+
+### R5.9 The credit type (Review should 4)
+
+D0 shipped the class with a trap on a second post: #1466, the signatures Main approved. A `~Copyable` credit would need a noncopyable capture in the owed command's escaping `Task` closure. The class answers the question that capture would have raised, so rev 5 runs no probe for it. d8, the double-post trap, runs on the cloud.
+
+### R5.11 Working with or without the entry notices (PR C plan 1.2, #1468, D7(a))
+
+#1468 D7(a) removes the keeper's entry notices: `KeeperEntryNotices`, `entryRead`, `installEntryNoticeSink`, `bindEntryNoticeSink`, the adapter's entry-notice `Mail`, the marks and `entriesClearedForGood`. Whichever of the two plans lands second carries the change. Rev 5 is written to hold either way:
+- **Rows that fill the adapter's mailbox** (r14, r15, r14b) no longer fill it with entry notices. They fill it with a test-only adapter mail kind, posted through `postForTesting` (SwiftStateTurns' existing hook): one ordinary post per slot, with no keeper step held. If D7 lands first, that kind is the adapter's only ordinary mail in these rows. If it lands second, entry notices still exist, but no row depends on them.
+- **E0's synchronous-call census** (§R4 E0, P5 N4) cites `installEntryNoticeSink` as a sink stored at setup that enters no keeper core. Under D7 that call is gone, and the census loses a row without changing its conclusion. E0's rule rests on E1–E8 (no keeper in the adapter's machine; effects after the step; the two stepping calls are worker acts), none of which uses the sink. r20 counts dispatches, not call sites, so it holds under both.
+- §R4 D0's "the entry notices: overflow → generation bump → re-read" describes today's code. It is history, and no rev 5 decision rests on it.
+
+### R5.10 The budget boundary (Codex should)
+
+A credited answer past the adapter's per-entry budget steps at a later entry (D0 §3.3). A disconnect's entry can run before it, and R5.4's decision then reads `left` (detached) or the ended ticket (retired); nothing assumes adjacency. Row r14b fills the adapter's mailbox to its budget, posts the answer, then a disconnect. Expect the detached or retired mode and one OnLeave.
+
+The adapter's core has no mail replay, so the mixed replay row Codex asked for is D0's d5 (#1466) at the core.
 
 ## R4. Rev 4 decisions (Codex B1–B4 on #1450 rev 1, Review's entry rule)
 
@@ -142,7 +353,7 @@ Then exactly one mode:
 - A leave by generation is a no-op on an entry its ender already removed, so the retired mode owes none (Codex's closing note).
 
 **Rows (red first):**
-- r14 `fullAdapterMailboxStillAnswersTheRouter` (B1): fill the adapter's mailbox with entry notices (held keeper steps), then end a join. Expect `.joinAnswered` taken, the router answered once and the attempt's record removed.
+- r14 `fullAdapterMailboxStillAnswersTheRouter` (B1): fill the adapter's mailbox (rev 5: with a test-only mail kind, §R5.11), then end a join. Expect `.joinAnswered` taken, the router answered once and the attempt's record removed.
 - r15 `refusedAdmissionOnAFullMailboxStillLeaves` (B1, Codex's "refused admission after an insert"): the same full mailbox, an insert voided before its admission. Expect one OnLeave.
 - r16 `secondKeeperTakeoverRetiresTheFirstBeforeItsAnswer` (B3): P joins on s1. Hold makeJoin's task before its post; P's join on s2 takes over (kicks s1). Release. Expect s1's step in the retired mode: no bind, no second leave, s2's binding untouched, one answer each.
 - r17 `closedDuringAdmissionRunsTheTerminalUndo` (B2): close outside the lanes between the insert and the admission. Expect:
@@ -372,6 +583,19 @@ Rev 3: `Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P4-homes.sh`, output 
 - H6: the B3 plan's row d, the admission as mail;
 - H7: the B3 plan's bind apply.
 
+Probes: P7 — `Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P7-rev5.sh`, output `P7-rev5.out`, git grep at main 4cb8e094, no build (rev 5). It reads:
+- T1: the teardown fails `joinWaiters` and ends the membership epoch; no line answers a started attempt (§R5.1);
+- T2: `mapSession` and `commitMapping` are `package` members of `public actor WebSocketTransport`, and `isLiveConnection` is the one nonisolated read (§R5.7);
+- T3: the keeper's two mail consumers, `handleMail` and `takeFailureMail`. The second takes mail with no `handleMail`; `.landFailure` notes at once, and `.landFailureSubmitted` queues an input (§R5.3);
+- T4: `mailReplay = MailReplayStage(entries)` is the only write (§R5.3's replay case);
+- T5: `releasePlayerSlotIfUnused` and `clearPlayerStateIfLastSession` take `endingAttemptOf: SessionID?` (§R5.5);
+- T6: `markJoinAttemptClosed` sets `closed` and cancels a started attempt's handle, nothing more (§R5.1 X2, §R5.5 terminal);
+- T7: the adapter's mailbox holds `LandTurnCoreLimits.queueLimit`, 1024 (§R5.2);
+- T8: `lagQuery` and the lag pass, a flush that queries its own core (§R5.4);
+- T9: the admission's guard, `expected.state == .started, expected.isLive`, and the existing undo of an admission whose join failed (§R5.5, §R5.6).
+
+Assumptions rev 5 doesn't probe, each a row: X1's "a failed final check commits nothing and refuses the input" (x1); MF5's reading of KeeperJoinFlow, which checks failure mail after OnJoin (r15b); the adapter's group expansion through adapter membership (r22b).
+
 Probes: P6 — `Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P6-rev4.sh`, output `P6-rev4.out`, git grep at main 5b00f860, no build (rev 4). It reads:
 - E1–E8: the entry rule's inventory. The adapter's machine holds no keeper; its effects run after the step; every synchronous keeper call in the adapter is classified; the two that step the keeper are worker acts; the refusal enters no keeper core; the guard's query cell; the keeper step's existing queries into the adapter core; `submitSyncStream` steps the keeper core, and the last-session clear calls it outside a turn.
 - M1: the mailboxes' capacities (1024 and the default 8), the refusal, the per-entry budget, and the keeper's `_ =` post with its comment.
@@ -392,8 +616,38 @@ The list of tests that set `joinFlipTimeoutForTesting` is due before code (D3's 
 
 ## Pull requests
 
-- **PR 0 (D0, rev 4), after Review's GO, before PR 1.** SwiftStateTurns: credits, the credited post, the keeper's first-failure credit and the coalesced wake; rows c1–c7 red first; mutants M-D0a–b; c5 is an exit test, so it goes to the cloud.
-- **PR 1 (B3-3d), after #1333's steps 2-3, B3-4's code and PR 0.** Rev 4 adds rows r12 (new), r14–r20 and §R4's mutants to the list below. D1–D3 and rows r1–r12 with the census rows, red first, full track. Commits: (1) the red rows; (2) the flip timer on the adapter's core (D3 item 4), which stands alone; (3) the start's owed keeper join, the admission's bind-or-leave, the answer mail from makeJoin's task and its step, the void's wake mail, with the session lane only (D1, D2, D3 item 5); (4) the removals and the ActFreeze pin.
+- **PR 0 (D0): #1466** (plan #1463 rev 1.1). The primitive only: credits, the credited post, the strong-while-outstanding lifetime. The keeper's two credits, the first-failure claim and the void wake (§R5.3) move into PR 1, because they are the keeper's adoption, not the primitive.
+- **PR 1 (B3-3d), after #1333's steps 2-3, B3-4's code (#1459, merged) and PR 0.** Rev 5 adds:
+  - rows x1–x3, r21, v1–v7, r16b–d, r15b, r17c–e, r22, r22b and r14b, with r12 and r20 extended;
+  - mutants M-V1–3, M-R5a–c and M-R6.
+
+  Commit (3) also carries the keeper's credits (§R5.3), the owed command's one scope (§R5.1) and the decision step (§R5.4). Rev 4 adds rows r12 (new), r14–r20 and §R4's mutants to the list below. D1–D3 and rows r1–r12 with the census rows, red first, full track. Commits: (1) the red rows; (2) the flip timer on the adapter's core (D3 item 4), which stands alone; (3) the start's owed keeper join, the admission's bind-or-leave, the answer mail from makeJoin's task and its step, the void's wake mail, with the session lane only (D1, D2, D3 item 5); (4) the removals and the ActFreeze pin.
+
+## 6b. Rev 5: Review round 0 on rev 4, and Codex on rev 4
+
+| Finding | Answer |
+|---|---|
+| Review must: K1 doesn't cover the `mapSession` prefix | §R5.1: one `defer` scope over the whole owed command; exit rows X1–X3 |
+| Review should 1: lost wakeups (take-then-clear; a refused wake post) | §R5.3: a standing credit, re-arm then clear then scan, in both consumers; v1–v7, M-V1–3 |
+| Review should 2: E0 and the flush | §R5.8 |
+| Review should 3: obligations on an identity mismatch | §R5.4, r16c |
+| Review should 4: `~Copyable` | §R5.9: the class shipped in #1466 |
+| Codex MF1: credits unbounded | §R5.2: reserved at the intake, nil → `queueFull`; limit 1024; r21 |
+| Codex MF2: ring accounting | closed by #1466 (three counts, per-slot class, modulo the physical slots) |
+| Codex MF3: two consumers, failure kinds | §R5.3 |
+| Codex MF4: rebind write order, initial ticket | §R5.6, r12 extended, M-R6 |
+| Codex MF5: failure after admission | §R5.5 failed mode, r15b |
+| Codex MF6: mapping routable before CanJoin | §R5.7: B3-4's pending hold; activation at `commitMapping`; r22, r22b |
+| Codex MF7: identity check too late | §R5.4: one decision before any act; r16b |
+| Codex MF8: admitted then closed | §R5.5: closed outranks bound; r17c, M-R5a |
+| Codex MF9: left, not closed | §R5.5 detached mode; r17d |
+| Codex MF10: no-insert refusal's cleanup | §R5.5: attempt finalization apart from insert compensation; r17e, M-R5c |
+| Codex MF11: retired without a disconnect | §R5.5: retired files the generation leave by cause; r16d, M-R5b |
+| Codex should: budget boundary, replay row | §R5.10, r14b; the replay row is #1466's d5 |
+| Codex should: credit ownership per stage | §R5.2 |
+| Codex should: E0's refusal path | §R5.8 |
+| Codex should: lag query drains mail | §R5.6: re-validate after it |
+| Codex should: same-session `endingAttemptOf` | §R5.5: keyed by attempt identity |
 
 ## 6a. Rev 4: Codex on #1450 rev 1 (B1–B4 and the rebind should) and Review's round-1 question
 
