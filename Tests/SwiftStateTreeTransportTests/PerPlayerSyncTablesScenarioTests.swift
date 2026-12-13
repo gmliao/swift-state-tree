@@ -548,8 +548,8 @@ struct PerPlayerSyncTablesScenarioTests {
             let after = await run.transport.sent.dropFirst(before)
             let toFirst = after.filter { $0.target == "session(s-p1)" }.count
             let toSecond = after.filter { $0.target == "session(\(second.rawValue))" }.count
-            #expect(toFirst + toSecond == 1 && min(toFirst, toSecond) == 0, "\(label): #531, one session gets p1's change: \(toFirst), \(toSecond)")
-            #expect(toSecond == 1, "\(label): the newer session didn't get p1's change")
+            #expect(toFirst == 0, "\(label): the superseded session got p1's change: \(toFirst)")
+            #expect(toSecond == 1, "\(label): the newer session didn't get p1's change: \(toSecond)")
             #expect(!after.contains { $0.target == "session(s-p2)" }, "\(label): p2 gets nothing")
             run.finish()
         }

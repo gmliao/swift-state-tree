@@ -120,8 +120,8 @@ func sessionRegisteredDuringLeaveWaitsForIt() async throws {
 
     // During the hold, S2 joins as P, in turn (#1333: this was the host's registration). Its
     // start runs in the membership queue (#531), so it waits for the disconnect.
+    // S2's start is held at its queue entry (closed gate) until the disconnect's clear is seen.
     let queued = TestGate()
-    queued.open()
     await adapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
     let second = Task { try await join(adapter, session: s2, client: c2, player: player) }
     #expect(await queued.waitForArrivals(1), "the join is queued behind the held disconnect")
@@ -130,8 +130,11 @@ func sessionRegisteredDuringLeaveWaitsForIt() async throws {
 
     leaveGate.open()
     await disconnect.value
-    // The disconnect ended P's last session and cleared its state; S2 joined after, with its
-    // own firstSync.
+    // The disconnect ended P's last session and cleared its state, before S2's join ran.
+    #expect(await adapter.getPlayerSlot(for: player) == nil)
+    #expect(await adapter.syncEngineForTesting().hasReceivedFirstSyncForTesting(player) == false)
+    queued.open()
+    // S2 joined after, with its own firstSync.
     #expect(try await second.value.completedInTurn)
     #expect(await adapter.membershipSessionIDs(for: player) == [s2])
     #expect(await adapter.syncEngineForTesting().hasReceivedFirstSyncForTesting(player))
