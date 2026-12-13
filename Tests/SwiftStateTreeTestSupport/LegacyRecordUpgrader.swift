@@ -26,8 +26,7 @@ package enum LegacyRecordUpgrader {
         }
         var bytes = ReevaluationRecordLog.preamble
         for record in records { bytes += try ReevaluationRecordLog.framed(record) }
-        let copy = FileManager.default.temporaryDirectory
-            .appendingPathComponent("upgraded-\(UUID().uuidString).sstr").path
+        let copy = ReplayTestTempFiles.path("upgraded", "sstr")
         try Data(bytes).write(to: URL(fileURLWithPath: copy))
         return copy
     }
