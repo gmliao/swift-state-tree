@@ -716,3 +716,85 @@ struct RoutedJoinSupersededAtFlipTests {
         await adapter.setJoinFlipHeldForTesting(false)
     }
 }
+
+/// #1451: a routed in-turn join whose flip already failed (timeout, or inbound overflow) and that
+/// is then superseded before the router's failure answer goes out. Through the router the
+/// session's last frame is `JOIN_DENIED`, then the 4017 close (docs/core/failure-handling.md),
+/// whichever of the router's two hops back into the adapter the supersede lands in: before
+/// `forgetFlipWaiter` (held at `.flipEnded`) or after it (held at `.flipFailed`). B3-3d PR 1b
+/// (plan `Notes/plans/2026-12-13-b3-3d-one-join-chain.md` §R6.2, rows r23a–d).
+@Suite("A routed join superseded after its flip failed (#1451)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+struct RoutedJoinSupersededAfterFlipFailureTests {
+    enum Window { case beforeForget, afterForget }
+    enum Failure { case timeout, inboundOverflow }
+
+    /// Admits a routed join with its flip held, fails its flip, holds the router in `window`,
+    /// supersedes the join with a direct one, then releases the router. Returns the session's
+    /// frames once it closed and the router's flip answer ended.
+    private func failThenSupersede(_ failure: Failure, at window: Window) async throws -> [String] {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        if failure == .inboundOverflow { await adapter.setDeferredInboundLimitForTesting(count: 1, bytes: 1 << 20) }
+        let admitted = TestGate(), held = TestGate()
+        admitted.open()
+        defer { held.open() }
+        let point: LandRouterHoldPoint = window == .beforeForget ? .flipEnded : .flipFailed
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.afterAdmit, arrival: 1) { await admitted.arrive() }
+            .on(point, arrival: 1) { await held.arrive() }
+            .hook)
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        guard await admitted.waitForArrivals(1) else { Issue.record("the routed join was never admitted"); return [] }
+        switch failure {
+        case .timeout:
+            guard let fire = await adapter.flipTimeoutForTesting(session) else { Issue.record("no flip waiter"); return [] }
+            await fire()
+        case .inboundOverflow:
+            for tag in ["a", "b"] {
+                let frame = try JSONEncoder().encode(TransportMessage.action(
+                    requestID: "a-\(tag)",
+                    action: ActionEnvelope(typeIdentifier: "RoutedSupersedeAction", payload: AnyCodable(tag))
+                ))
+                await h.transport.handleIncomingMessage(sessionID: session, data: frame)
+            }
+        }
+        guard await held.waitForArrivals(1) else { Issue.record("the router's flip answer never reached \(point): \(await connection.events)"); return [] }
+        guard await h.directJoin() else { return [] }
+        held.open()
+        #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "the router's flip answer didn't end")
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        #expect(closed, "the session wasn't closed")
+        await adapter.setJoinFlipHeldForTesting(false)
+        return await connection.events
+    }
+
+    @Test("r23a: flip timed out, superseded before the router drops the waiter: JOIN_DENIED, then 4017")
+    func timeoutThenSupersedeBeforeForget() async throws {
+        let events = try await failThenSupersede(.timeout, at: .beforeForget)
+        #expect(events == supersededAnswer, "\(events)")
+    }
+
+    @Test("r23b: flip timed out, superseded after the router dropped the waiter: JOIN_DENIED, then 4017")
+    func timeoutThenSupersedeAfterForget() async throws {
+        let events = try await failThenSupersede(.timeout, at: .afterForget)
+        #expect(events == supersededAnswer, "\(events)")
+    }
+
+    @Test("r23c: inbound overflow, superseded before the router drops the waiter: JOIN_DENIED, then 4017")
+    func overflowThenSupersedeBeforeForget() async throws {
+        let events = try await failThenSupersede(.inboundOverflow, at: .beforeForget)
+        #expect(events == supersededAnswer, "\(events)")
+    }
+
+    @Test("r23d: inbound overflow, superseded after the router dropped the waiter: JOIN_DENIED, then 4017")
+    func overflowThenSupersedeAfterForget() async throws {
+        let events = try await failThenSupersede(.inboundOverflow, at: .afterForget)
+        #expect(events == supersededAnswer, "\(events)")
+    }
+}

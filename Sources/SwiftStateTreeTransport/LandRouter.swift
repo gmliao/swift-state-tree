@@ -1589,6 +1589,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     ) async {
         // On every exit, the error sends below included.
         defer { flipWaitEnded() }
+        await holds.at(.flipEnded)
         // The adapter drops the waiter the outcome came from, as its `awaitJoined` did.
         await pending.adapter.forgetFlipWaiter(sessionID, attemptEnd: end)
         switch outcome {
@@ -2024,6 +2025,9 @@ enum LandRouterHoldPoint: Hashable, Sendable {
     /// A flip wait after its join flipped (the JoinResponse is sent), before the phase becomes
     /// `.joined` (#69).
     case flipWaitResumed
+    /// A flip's answer as it starts, before the router drops the adapter's waiter
+    /// (`forgetFlipWaiter`, #1451): the window before the router's first hop back.
+    case flipEnded
     /// A flip wait whose join failed, after it read the connection generation and ended the
     /// attempt, before it sends the failure (#911): another join of the player can supersede
     /// the session, and its client reconnect under the ID, before the final frame goes out.
