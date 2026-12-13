@@ -47,6 +47,10 @@ package typealias SyncTurnTicket = Ticket<SyncBindingKey>
 
 /// Where a `LandKeeper` awaits its test hold hook (`installHolds`).
 enum LandKeeperHoldPoint: Hashable, Sendable {
+    /// The core's check of a land failure noted from mail (#1498), before it returns the
+    /// `.landFailure` input that applies it: the window in which the failure is noted and not
+    /// yet applied by the check.
+    case landFailureCheck
     /// `forceShutdown`, right after its shutdown turn applied and before the destroy (#382).
     case shutdownTurnApplied
     /// The start of the destruction, after `isDraining` is set and before any destroy handler.
@@ -387,8 +391,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// closed the land's output gate (#704), as the core's `landFailure` mail (#1335 F5-0):
     /// nonisolated, no await. A step running now takes it before anything of that step goes out
     /// (`finishApply`, the sync-only turn, `runTurnOutputs`, the flow engine's final check) and
-    /// ends the land with it; otherwise the core steps it before its next step, which wakes a
-    /// tick land too (#999).
+    /// ends the land with it; otherwise the mail's step starts a check (`.landFailureCheck`)
+    /// whose result, a later entry, applies it unless a step did first, so an idle tickless
+    /// land fails too (#1498); a tick land's next step may apply it first (#999).
     ///
     /// The first failure wins. A keeper in re-evaluation never gets one: replay has no transport.
     package nonisolated func notePendingFailure(_ failure: LandFailure) {
