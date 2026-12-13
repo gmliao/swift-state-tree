@@ -248,11 +248,19 @@ struct ClosedGatePendingFailureTests {
         }
         // Released on an early exit too, so the held failure never outlives the test.
         defer { submit.open() }
-        // B's handler returns its reply, but its turn ends the land with A's noted failure.
+        // B's step takes A's noted failure in its prologue (#1425), before B's handler: the land
+        // fails between passes, and B's caller gets landClosed.
         await #expect(throws: LandInputRejection.landClosed) { _ = try await land.okActionThroughKeeper() }
         #expect(land.keeper.failure?.kind == .responseEncode, "\(encoding): A's failure, not a sync phase's: \(String(describing: land.keeper.failure))")
         #expect(land.keeper.failure?.position.stage == .actionResponse, "\(encoding)")
-        #expect(land.keeper.failure?.position.endsInputs == true, "\(encoding): it ended the turn's inputs, in its apply")
+        // Between passes, the failure ended no pass's inputs: replay runs the last committed pass
+        // whole and stops after it (#535 D9).
+        // This land doesn't count passes (it doesn't record), so the position names none.
+        #expect(land.keeper.failure?.position.endsInputs == nil, "\(encoding): the land failed between passes")
+        #expect(land.keeper.failure?.position.pass == nil, "\(encoding)")
+        #expect(land.keeper.failure?.position.tickId == nil, "\(encoding)")
+        // A's handler wrote 1; B's would have made it 2.
+        #expect(await land.keeper.currentState().round == 1, "\(encoding): B's handler never ran")
         try await releaseAndDrain(land, submit, failing)
         #expect(land.keeper.failure?.kind == .responseEncode, "\(encoding): the first cause stays after the submit")
     }
@@ -300,9 +308,13 @@ struct ClosedGatePendingFailureTests {
         // Released on an early exit too, so the held failure never outlives the test.
         defer { submit.open() }
         let sentBefore = await land.transport.sends
+        // The tick's step takes the noted failure in its prologue (#1425), before the tick's
+        // inputs and handler: the land fails at the last committed frame, the join's tick 0,
+        // and the failure ended no frame's inputs. Replay runs tick 0 whole and stops after it.
         await land.keeper.stepTickOnce()
         #expect(land.keeper.failure?.kind == .eventEncode, "\(String(describing: land.keeper.failure))")
-        #expect(land.keeper.failure?.position.endsInputs == true, "the failure ended the tick's inputs")
+        #expect(land.keeper.failure?.position.tickId == 0, "\(String(describing: land.keeper.failure))")
+        #expect(land.keeper.failure?.position.endsInputs == nil, "the land failed between ticks")
         #expect(await land.keeper.currentState().round == 0, "the tick handler didn't run")
         await land.adapter.waitForOutboundIdleForTesting()
         #expect(await land.transport.sends == sentBefore, "no frame of that tick goes out")

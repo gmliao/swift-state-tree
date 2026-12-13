@@ -98,6 +98,9 @@ struct TickLandFailureBeforeFirstTickTests {
         case syncOnlyPhase
         /// A failure a transport noted outside a turn, applied by the next sync-only turn.
         case mailbox
+        /// The same, applied by the next tick's step: its prologue takes it before the tick's
+        /// inputs and handler (#1425), so that tick never runs.
+        case mailboxAtTick
         /// A settle's re-entry at its first call out.
         case settle
         /// The sync handler calls the facade: the sync step's backstop applies the refusal.
@@ -131,6 +134,9 @@ struct TickLandFailureBeforeFirstTickTests {
         case .mailbox:
             keeper.notePendingFailure(Self.failure)
             await turns.driveSyncDueForTesting(now: nil, tickDeadline: nil)
+        case .mailboxAtTick:
+            keeper.notePendingFailure(Self.failure)
+            await keeper.stepTickOnce() // keeper-entry: allow this site steps the raw tick its prologue fails, as the afterFirstTick step above
         case .settle:
             try #require(await keeper.debugFreeze(generation: 1, timeout: .seconds(10)))
             transport.armNthCallInBody(1, keeper: keeper, joinsWait: false)
@@ -145,7 +151,7 @@ struct TickLandFailureBeforeFirstTickTests {
         }
 
         let failure = try #require(keeper.failure)
-        #expect(failure.kind == (site == .mailbox ? .syncPlan : .keeperReentry))
+        #expect(failure.kind == (site == .mailbox || site == .mailboxAtTick ? .syncPlan : .keeperReentry))
         // Before the first tick no handler ran in frame 0, so the failure ended its inputs; after
         // it, the frame is the committed tick, whose handler ran.
         #expect(failure.position.endsInputs == (afterFirstTick ? nil : true))

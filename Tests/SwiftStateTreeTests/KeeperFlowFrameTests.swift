@@ -252,7 +252,9 @@ private func makeKeeper(_ log: FlowFrameLog, ticks: Bool = false, box: SentinelB
     return keeper
 }
 
-@Suite("Keeper flow frame (#954 F)", .timeLimit(.minutes(1)))
+// Two minutes: the called-begin row waits within the hang bound (60 s), and its named issue must
+// come before the suite's limit (Main on #1430).
+@Suite("Keeper flow frame (#954 F)", .timeLimit(.minutes(2)))
 struct KeeperFlowFrameTests {
     @Test("Each wake entry runs its link in the frame once; a commit keeps its staging, the side's write carries over, and the lent flag is cleared")
     func wakeEntriesRunInTheFrame() async throws {
@@ -285,6 +287,38 @@ struct KeeperFlowFrameTests {
         await keeper.testPort.flow(.begin(definition: 1, value: 7))
         #expect(log.all == ["staged by the committed entry"], "the settled entry's staging ran")
         #expect(await keeper.testPort.flowFrameLent() == false)
+    }
+
+    /// #1425 (Codex r3 on #1430): a called begin whose frame's prologue fails the land begins no
+    /// instance and answers its caller `landClosed` in that step.
+    @Test("A called flow begin whose frame's prologue failed the land answers landClosed and begins no instance")
+    func calledBeginOnAFailedPrologue() async throws {
+        let log = FlowFrameLog()
+        let keeper = makeKeeper(log)
+        await keeper.awaitInitialization()
+        await keeper.setInTurnProbeForTesting { [weak keeper] label in
+            if label == "flow-for-testing", keeper?.failure == nil {
+                keeper?.notePendingFailure(LandFailure(kind: .syncPlan, detail: "at the flow's begin", position: LandFailurePosition(stage: .syncPhase)))
+            }
+        }
+        // Bounded: a begin that never answers its caller fails here by name, not by a hang.
+        let call = Task { try await keeper.testPort.calledFlow(definition: 0, value: 7) }
+        guard let outcome = await resultWithinHangBound(call) else {
+            Issue.record("the called begin on a failed prologue never answered its caller")
+            call.cancel()
+            return
+        }
+        await keeper.setInTurnProbeForTesting(nil)
+        #expect(keeper.failure?.detail == "at the flow's begin")
+        guard case let .failure(error) = outcome else {
+            Issue.record("the begin answered \(outcome)")
+            return
+        }
+        // Exactly `landClosed`: a begun instance would answer its caller through its exit
+        // (`landFailed`). The exit log isn't read: the failure's own teardown flow exits there,
+        // by timing.
+        #expect(error as? LandInputRejection == .landClosed, "\(error)")
+        #expect(log.all.isEmpty, "no link of the called flow ran: \(log.all)")
     }
 
     // MARK: - 5b-2a: a flow item in the land's input turn (#954 plan §7.5)

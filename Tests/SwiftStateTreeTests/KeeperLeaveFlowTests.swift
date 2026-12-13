@@ -470,3 +470,95 @@ private func collectCrossViolations(_ keeper: LandKeeper<LeaveFlowState>) async 
     }
     return cross
 }
+
+
+/// A port that logs the keeper's calls on it in order, and can post a failure from its
+/// `retireSessionInStep` (an adapter closing its gate there would).
+private final class TakeoverRetireTransport: LandKeeperTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var log: [String] = []
+    /// Called from `retireSessionInStep`, when set.
+    var onRetire: (@Sendable () -> Void)?
+    var calls: [String] { lock.withLock { log } }
+    private func note(_ call: String) { lock.withLock { log.append(call) } }
+    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission { InStepJoinAdmission(.notAdmitted) }
+    func retireSessionInStep(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, joiningSessionID: SessionID, recordsSyncStream: Bool) -> InStepSessionRetirement {
+        note("retire:\(sessionID.rawValue)")
+        onRetire?()
+        return InStepSessionRetirement()
+    }
+    func closeOutputs(for failure: LandFailure) { note("closeOutputs") }
+    func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async {}
+    func onLandDestroyed() async {}
+    func landDidFail(_ failure: LandFailure) async { note("landDidFail") }
+    func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { true }
+    func runSyncPhaseInTurn<S: StateNodeProtocol>(state: S, events: [InTurnServerEvent], includeSync: Bool, recording: InTurnSyncRecording?) -> InTurnSyncOutput {
+        InTurnSyncOutput(includeSync ? .committed(clearDirtyFlags: true) : .notRequested)
+    }
+    func waitForWriterDrainForInTurnSync() async {}
+}
+
+/// The takeover join's driven takeovers on a land a failure applied after #1414's read (#1425
+/// M1, Review on #1430): the retirement and the leave each read the failure after a prologue.
+@Suite("A takeover on a land failed after the takeovers' read (#1425)", .serialized, .timeLimit(.minutes(1)))
+struct TakeoverAfterFailedReadTests {
+    private static func takeoverJoin(
+        path: KeeperLeavePath, port: TakeoverRetireTransport, post: @escaping @Sendable (LandKeeper<LeaveFlowState>?, String) -> Void
+    ) async throws -> (keeper: LandKeeper<LeaveFlowState>, box: LeaveFlowBox, drops: Int) {
+        let landID = "leave-flow:\(UUID().uuidString)"
+        let keeper = KeeperLeavePath.$forNewKeepers.withValue(path) {
+            LandKeeper<LeaveFlowState>(definition: leaveFlowDefinition(tick: false), initialState: LeaveFlowState(), autoStartLoops: false, landID: landID, transport: port) // keeper-entry: allow the row's port logs the retirement's order against the gate close
+        }
+        let box = LeaveFlowBoxes.box(for: landID)
+        box.gate.open()
+        try await join(keeper, "p1", client: "c1")
+        await keeper.setInTurnProbeForTesting { [weak keeper] label in post(keeper, label) }
+        let metrics = ResolverDeadlineMetrics()
+        let joining = Task {
+            try await ResolverDeadline.$metricsForTesting.withValue(metrics) {
+                try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c2"), sessionID: SessionID("c2")) // keeper-entry: allow the takeover join
+            }
+        }
+        guard case .finished = await raceDeadline(.seconds(10), { await joining.result }) else {
+            Issue.record("the takeover join never returned (\(path))")
+            return (keeper, box, metrics.snapshot.onLeaveDropped)
+        }
+        let settled = await keeper.testPort.settle(within: .seconds(10))
+        #expect(settled == .settled || settled == .ended, "the keeper never settled (\(path))")
+        return (keeper, box, metrics.snapshot.onLeaveDropped)
+    }
+
+    /// A failure posted after the `.join` step's final check, at the takeovers' read: the read
+    /// sees none, and the retirement's prologue applies it.
+    @Test("a failure posted at the takeovers' read: no retirement, no OnLeave, one drop", arguments: [KeeperLeavePath.drive, .flow])
+    func failurePostedAtTheTakeoversRead(path: KeeperLeavePath) async throws {
+        let port = TakeoverRetireTransport()
+        let run = try await Self.takeoverJoin(path: path, port: port) { keeper, label in
+            guard label == "join-takeovers-driven failed=false" else { return }
+            keeper?.notePendingFailure(LandFailure(kind: .syncPlan, detail: "at-read", position: LandFailurePosition(stage: .syncPhase)))
+        }
+        #expect(run.keeper.failure?.detail == "at-read", "control: the land failed (\(path))")
+        #expect(!port.calls.contains { $0.hasPrefix("retire:") }, "retired the old session on a failed land: \(port.calls) (\(path))")
+        #expect(run.box.gate.arrivalCount == 0, "the old entry's OnLeave resolver ran on a failed land (\(path))")
+        #expect(run.drops == 1, "the skipped takeover's leave counted \(run.drops) (\(path))")
+        #expect(await run.keeper.currentState().log == ["join:p1:c1"], "a handler ran on a failed land (\(path))")
+    }
+
+    /// The retirement's port call posts a failure: the leave after it reads the failure in its
+    /// own step's prologue and doesn't start.
+    @Test("a failure the retirement posts: the takeover's leave doesn't start, one drop", arguments: [KeeperLeavePath.drive, .flow])
+    func failurePostedByTheRetirement(path: KeeperLeavePath) async throws {
+        let port = TakeoverRetireTransport()
+        let keeperBox = PrologueKeeperBox()
+        port.onRetire = { keeperBox.note(LandFailure(kind: .syncPlan, detail: "at-retire", position: LandFailurePosition(stage: .syncPhase))) }
+        let run = try await Self.takeoverJoin(path: path, port: port) { keeper, label in
+            guard label == "join-takeovers-driven failed=false", let keeper else { return }
+            keeperBox.set { [weak keeper] failure in keeper?.notePendingFailure(failure) }
+        }
+        #expect(run.keeper.failure?.detail == "at-retire", "control: the land failed (\(path))")
+        #expect(port.calls.filter { $0.hasPrefix("retire:") } == ["retire:c1"], "\(port.calls) (\(path))")
+        #expect(run.box.gate.arrivalCount == 0, "the old entry's OnLeave resolver ran on a failed land (\(path))")
+        #expect(run.drops == 1, "the skipped takeover's leave counted \(run.drops) (\(path))")
+        #expect(await run.keeper.currentState().log == ["join:p1:c1"], "a handler ran on a failed land (\(path))")
+    }
+}

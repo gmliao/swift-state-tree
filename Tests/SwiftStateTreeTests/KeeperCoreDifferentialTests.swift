@@ -1247,6 +1247,9 @@ struct CoreDiffDigest: Equatable, Sendable, CustomStringConvertible {
         "stopAwaitsInitialization": "the core's stop before the initialization's end; the keeper's awaits `ensureInitialized`",
         "loopEpoch": "the core's loop epoch (M5); the keeper's loops are its own Tasks",
         "drainRequested": "the core's drain request; the keeper's is its `drainTask`",
+        // #1425 M2: the entry's once check counts every step end, a no-op input's too.
+        "endOfStepRuns": "the core's count of step ends, for the entry's once check (#1425 M2); bookkeeping, no land state",
+        "prologueFailedLand": "the same check's flag, set and cleared within one entry (#1425 M2)",
     ]
     /// Fields the projections above compare. `players`, `rejoinReservations` and `pendingItems`
     /// are compared whole too, in `otherModelFields` (metadata, guest and device identity,

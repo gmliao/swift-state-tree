@@ -195,6 +195,11 @@ package struct KeeperTurnSide {
     /// The drain flow's port (F5a, #698), captured by its begin, or by the land's failure for a
     /// failure start: its notice and `notify` links tell it.
     var teardownPort: (any LandKeeperTransport)?
+    /// The port the land's failure closed (`failLand`, #698): the failure's teardown captures
+    /// it, not the one attached when the teardown starts (#1425: an attach whose prologue failed
+    /// the land binds its port in between). Nil when the failure found no port, and once the
+    /// teardown takes it or the drain ends: a port kept past the land's end retains its transport.
+    var failureClosedPort: (any LandKeeperTransport)?
     /// The drain flow's one detached generator (F5a), made by its begin: the destroy handlers
     /// and AfterFinalize continue one sequence.
     var teardownRandom: DeterministicRngService?
@@ -552,6 +557,10 @@ extension KeeperTurnSide {
     /// Runs `body` with `take` lent as the step's failure take (F5-0, plan §3.1). The take
     /// points at the step's `turn`; it never outlives `body`.
     mutating func withFailureTake<R>(_ take: KeeperFailureTake, _ body: (inout KeeperTurnSide) -> R) -> R {
+        // One lend per step (#1425): every step lends its take for its whole body, and no step
+        // body runs another step (the side store's borrow traps that first), so a lend inside a
+        // lend is a broken step, not a nesting to restore.
+        precondition(failureTake == nil, "KeeperTurnSide: a failure take lent inside another step's lend")
         let previous = failureTake
         failureTake = take
         defer { failureTake = previous }

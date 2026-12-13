@@ -113,15 +113,28 @@ enum ModelHoldsLint {
         "handle": "the machine's step entry: reads the box from the behavior and passes it to the step",
         "answer": "the machine's query entry: the same, for queries",
         "answerQuery": "the query's routes: each intake as a step",
-        "step": "the turn frame: borrows the side for the body, the flush and the late re-entry",
         "tickDueStep": "the tick's driver segments (tickAdmit, tickStart, tickEnd, debugEndWork) around its steps",
         "syncDueStep": "the sync loop's driver segments (the handler, the fold decision, the failure guard) around its step",
         "ticklessTickStep": "the tickless tick's driver segments (tickAdmit, scheduleInputDrain, debugEndWork)",
         "inputDrainStep": "the input drain's loop: the batch, the record's submission and the waiters' resume around its steps",
-        "stepTaking": "the turn frame with the turn's failure take lent to the body (#1335 F5-0): calls `step`",
+        // #1425 M1: the step helpers come in pairs, and every site names its choice. Each passes the
+        // box on to `stepAfterPrologue` or to the flow frame's core, after its prologue.
+        "stepUnlessFailed": "the turn frame whose body is skipped when its prologue failed the land (#1425 M1)",
+        "stepRunningOnFailure": "the turn frame whose body runs on a land its prologue failed and reads the failure (#1425 M1)",
+        "stepTakingUnlessFailed": "`stepUnlessFailed` for a caller that holds the turn's pointer (#1425 M1)",
+        "stepTakingOnFailure": "`stepRunningOnFailure` for a caller that holds the turn's pointer (#1425 M1)",
+        "stepSubmittingUnlessFailed": "`stepUnlessFailed`, returning the frame's last recorder submission (#1425 M1)",
+        "stepSubmittingOnFailure": "`stepRunningOnFailure`, returning the frame's last recorder submission (#1425 M1)",
+        "withFlowFrameUnlessFailed": "a flow engine entry in the turn frame (#954 plan §7.5), not entered when its prologue failed the land (#1425 M1)",
+        "withFlowFrameOnFailure": "a flow engine entry in the turn frame, entered on a land its prologue failed; its seams read the failure (#1425 M1)",
+        "withFlowFrameAfterPrologue": "the flow frame's core after the prologue (#954 plan §7.5): moves the side into the flow's frame for the entry",
+        "runEntryEndingFailedStep": "an entry not ended by `handle`'s epilogue (#1425 M2): its prologue, its route, then `endOfStep` once if a prologue failed the land",
+        "handleWaitEndedRoute": "a barrier wait that ended without a release (#953), the route `handleWaitEnded` runs inside `runEntryEndingFailedStep` (#1425 M2): reads the box from the behavior; the join's reservation and token end as a step",
+        "stepAfterPrologue": "the turn frame behind every step helper (#1425 M1): the prologue, then, unless it failed the land and the helper skips, `stepCore` with the turn's failure take lent to the body (#1335 F5-0)",
+        "stepCore": "the turn frame with no failure take (#1425): borrows the side for the body, the flush and the late re-entry; only the step helpers call it, and the backstop (`failureMailBackstop`), whose step is the failure's own",
+        "stepPrologue": "every step's prologue (#1425): takes the failure mail and fails the land on a noted failure, through the backstop's own step",
+        "entryPrologue": "the prologue at a machine entry that reaches the store only on some routes (#1425): reads the box from the behavior and passes it to `stepPrologue`",
         "failureMailBackstop": "a step's tail (#1335 F5-0): a failure this step's take noted, applied as a step, from stepEpilogue, outside any body",
-        "stepSubmitting": "the turn frame, returning the submission: borrows the side for the body, the flush and the late re-entry",
-        "withFlowFrame": "a flow engine entry in the turn frame (#954 plan §7.5): moves the side into the flow's frame for the entry",
         "applyLateReentryOutsideFrame": "the frame's backstop outside a frame: after a frame, after the sync handler and at a step's end; borrows the side for the failure, then for the flush (Review r1 on #997, MF1)",
         "leaveDrive": "the leave's driver: its next await as a run or a wait, or its end",
         "joinFlowBegin": "the join flow's `.join` step (#954 5b-2b): the engine's begin in the flow frame, the intake signal, then the takeovers' leaves, outside any body",
@@ -159,9 +172,8 @@ enum ModelHoldsLint {
         "stopBegin": "the stop's first segment: the drain check and the freeze's end as steps, its waits on the model",
         "stopStartsDrain": "the forced stop on an empty land: the drain flag, the releases and the owner's drain start as a step",
         "tearDownAfterFailedInitialization": "the failed initialization's teardown in the step that failed it: the clears and the drain start as a step",
-        "handleWaitEnded": "a barrier wait that ended without a release: the join's reservation and token end as a step (#953)",
         "admitStop": "a stop after the initialization: answered at once once its flight returned, else joined, and the first begins it as a step (MF1, MF4)",
-        "handleAbandoned": "a sync follow-up's request abandoned (K2-2 commit 3c): its slot or binding and its work end as a step",
+        "handleAbandonedRoute": "a sync follow-up's request abandoned (K2-2 commit 3c), the route `handleAbandoned` runs inside `runEntryEndingFailedStep` (#1425 M2): reads the box from the behavior; the slot or binding and the work end as a step",
         "makeStagedSyncFollowUps": "a step's staged follow-ups made as requests at its end (K2-2 commit 3c): the side read and written as steps",
         "stepEpilogue": "a step's tail (#953 W7): endOfStep, the stepped-input hook and the debug mirror, at handle's end and in handleWaitEnded for a freeze's timeout, both frame members, outside any body",
         "parkPlainWait": "a plain wait's park, called only bare (never as m.) from frame members (handle, admitStop, tickDueStep, ticklessTickStep), so outside any body; reaches the side only through answerEndedPlainWait (#953)",
@@ -1647,7 +1659,7 @@ struct ModelHoldsLintTests {
         // name in another file is a holder like any other.
         let frame = """
         extension KeeperModel {
-            mutating func step(_ store: KeeperSideStore) { store.withSide { _ in } }
+            mutating func stepCore(_ store: KeeperSideStore) { store.withSide { _ in } }
         }
         """
         let report = ModelHoldsLint.check(Self.ownerFiles + [
@@ -1661,18 +1673,18 @@ struct ModelHoldsLintTests {
     func sideStoreFrameOverloadIsAFinding() {
         let report = ModelHoldsLint.check(Self.ownerFiles + [(path: ModelHoldsLint.sideStoreFramePath, source: """
         extension KeeperModel {
-            mutating func step(_ store: KeeperSideStore) { store.withSide { _ in } }
-            mutating func step(_ store: KeeperSideStore, again: Int) { store.withSide { _ in } }
+            mutating func stepCore(_ store: KeeperSideStore) { store.withSide { _ in } }
+            mutating func stepCore(_ store: KeeperSideStore, again: Int) { store.withSide { _ in } }
         }
         """)])
-        #expect(report.findings.contains { $0.contains("`step` is declared 2 times") }, "\(report.findings.joined(separator: "\n"))")
+        #expect(report.findings.contains { $0.contains("`stepCore` is declared 2 times") }, "\(report.findings.joined(separator: "\n"))")
     }
 
     @Test("An unlisted member in the frame's file is checked: the list, not the file, is the exception")
     func sideStoreFrameIsTheList() {
         let report = ModelHoldsLint.check(Self.ownerFiles + [(path: ModelHoldsLint.sideStoreFramePath, source: """
         extension KeeperModel {
-            mutating func step(_ store: KeeperSideStore) { store.withSide { _ in } }
+            mutating func stepCore(_ store: KeeperSideStore) { store.withSide { _ in } }
             mutating func helper(_ store: KeeperSideStore) { store.withSide { _ in } }
         }
         """)])
@@ -1778,7 +1790,7 @@ struct ModelHoldsLintTests {
         // renamed one can't leave a stale exception.
         let frame = Set(report.holders.filter { $0.path == ModelHoldsLint.sideStoreFramePath && !$0.name.contains(" body in ") }.map(\.name))
         #expect(Set(ModelHoldsLint.sideStoreFrame.keys).isSubset(of: frame), "frame members missing: \(Set(ModelHoldsLint.sideStoreFrame.keys).subtracting(frame).sorted())")
-        #expect(ModelHoldsLint.sideStoreFrame.count == 59, "the side-store frame: \(ModelHoldsLint.sideStoreFrame.keys.sorted())")
+        #expect(ModelHoldsLint.sideStoreFrame.count == 69, "the side-store frame: \(ModelHoldsLint.sideStoreFrame.keys.sorted())")
         #expect(report.holders.contains { $0.path == drivers && $0.name == "tickStart" },
                 "holders in \(drivers): \(report.holders.filter { $0.path == drivers }.map(\.name))")
         // Each family of closure holders is found: every member that gives a closure the model
@@ -1787,7 +1799,11 @@ struct ModelHoldsLintTests {
             String($0.name.prefix { $0 != " " })
         }.mapValues(\.count)
         #expect(report.givers.contains("withHandlerStep"), "givers: \(report.givers)")
-        for giver in report.givers {
+        // The step helpers' shared cores (#1425 M1) get only a caller's closure, forwarded: their
+        // callers, each a giver with its own holders, are where the bodies are written.
+        let forwarders: Set<String> = ["stepAfterPrologue", "stepSubmittingUnlessFailed", "withFlowFrameAfterPrologue"]
+        #expect(forwarders.isSubset(of: Set(report.givers)), "forwarders that are no longer givers: \(forwarders.subtracting(report.givers).sorted())")
+        for giver in report.givers where !forwarders.contains(giver) {
             #expect(families[giver, default: 0] >= 1, "no holder passed to \(giver); families: \(families)")
         }
         #expect(families["withHandlerStep", default: 0] >= 10, "families: \(families)")

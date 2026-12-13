@@ -2777,7 +2777,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             // Inside a core step, that step fails on the sentinel's cause (`applyReentryFailure`);
             // a post would hand the cause a second consumer at the next boundary (F5-0, plan §3.1
             // (c)). The refusal's own call decided it, with no second read.
-            if !refusal.inStep { notePendingFailure(refusal.failure) }
+            // Outside one, post and submit, as the adapter's `failOutsideTurn` does (#1425 nit):
+            // the submit wakes a keeper with no step due.
+            if !refusal.inStep {
+                notePendingFailure(refusal.failure)
+                submitLandFailure(refusal.failure)
+            }
             return
         }
         let reported = sentinel.noteRefusal(through: entry)
@@ -5494,6 +5499,9 @@ extension KeeperModel {
         endAllLeavesInFlight(&side)
         // A keeper never attached reaches the adapter bound by its first sync request (#546 L2a).
         let transport = side.attachedTransport ?? side.sharedBoundRequester.port
+        // #698: the port this failure closes is the teardown's, whatever a later step binds
+        // (an attach whose prologue failed the land binds its port after this, #1425).
+        side.failureClosedPort = transport
         // The output gate closes in the mark: no new state or event frame from here (§3.2 step 4).
         // The sentinel already closed it for a re-entry when it is the same gate; a second close
         // outside the sentinel's guard could nest a re-entry through a misbehaving port.
@@ -5808,8 +5816,10 @@ extension KeeperModel {
             }
         case .failed:
             // A transport that reports a thrown plan without its failure: the first throw ends
-            // the land, as `.landFailed` does (#535).
+            // the land, as `.landFailed` does (#535). A failure posted before it is older and
+            // wins: the mailbox is taken first (#1425 S1).
             inTurnSyncDue = false
+            if applyPendingTransportFailure(behavior, &side, &outputs) { return }
             failLand(behavior, &side, &outputs, LandFailure(
                 kind: .syncPlan,
                 detail: "the transport reported a failed sync plan",
@@ -5817,6 +5827,8 @@ extension KeeperModel {
             ))
         case let .landFailed(reported):
             inTurnSyncDue = false
+            // As `.failed`: an older posted failure is the land's cause (#1425 S1).
+            if applyPendingTransportFailure(behavior, &side, &outputs) { return }
             failLand(behavior, &side, &outputs, reported)
         case .notRequested, .unsupported:
             break

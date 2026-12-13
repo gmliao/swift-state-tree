@@ -181,6 +181,7 @@ enum KeeperCensus {
             "turnSide.attachedSyncsInTurn": .outside(.bindingToken),
             "turnSide.releasedStandIn": .outside(.bindingToken),
             "turnSide.teardownPort": .outside(.bindingToken),
+            "turnSide.failureClosedPort": .outside(.bindingToken),
             "turnSide.teardownRandom": .outside(.stepScope),
             "turnSide.sharedBoundRequester": .outside(.bindingToken),
             "turnSide.sharedAttachedGate": .outside(.bindingToken),
@@ -282,6 +283,10 @@ enum KeeperCensus {
             "model.flows": .model,
             "model.flowInputTurnAppended": .model,
             "model.flowFrameLent": .model,
+            // #1425 M2: bookkeeping, no land state. The core's count of step ends, for the
+            // entry's once check, and that check's flag, set and cleared within one entry.
+            "model.endOfStepRuns": .model,
+            "model.prologueFailedLand": .model,
             "model.recorderSubmissionCount": .model,
             "model.membership.leavesInFlight": .model,
             // #954 5b-2b: the join flow's attempts.
@@ -399,6 +404,7 @@ extension KeeperCensus {
         "turnSide.attachedSyncsInTurn": "the binding token: the stored witness answer, set by .setTransport's step (K2-2 commit 3a)",
         "turnSide.releasedStandIn": "the binding token: the released stand-in the drain's end (drainEnded) makes and a later .setTransport attaches",
         "turnSide.teardownPort": "the binding token: the port the drain flow's begin captured, which its notify link tells (F5a, #698)",
+        "turnSide.failureClosedPort": "the binding token: the port the land's failure closed, which the failure's teardown captures (#698, Codex r2 F2 on #1430)",
         "turnSide.teardownRandom": "the step scope's generator: the drain flow's one detached copy, which its destroy handlers and AfterFinalize continue (F5a)",
         "turnSide.sharedBoundRequester": "the binding token",
         "turnSide.sharedAttachedGate": "the binding token: the attached transport's copy a facade reads during a step (K2-2 commit 4, plan §14.2), written through attachedTransport's didSet",
