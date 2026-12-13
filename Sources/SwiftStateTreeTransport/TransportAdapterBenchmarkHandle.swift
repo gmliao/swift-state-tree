@@ -101,8 +101,10 @@ public struct TransportAdapterBenchmarkHandle<State: StateNodeProtocol>: Sendabl
 
     /// The in-turn join, the router's (#1333): the JoinResponse `joinResponse` builds and the
     /// firstSync go out in the join's flip, after OnJoin, so the caller sends neither. Returns
-    /// once the session flipped, with `Joined.completedInTurn` always true on this path; `nil`
-    /// when the join was denied; throws `JoinFlipError` when the flip failed.
+    /// once the session flipped; `nil` when the join was denied; throws `JoinFlipError` when the
+    /// flip failed. It completes in a turn only when the keeper is bound to this adapter
+    /// (`keeper.setTransport(keeperTransport)`): `Joined.completedInTurn` false is the fallback,
+    /// where nothing was sent to the session and every sync skips it.
     nonisolated(nonsending) public func performJoin(
         playerSession: PlayerSession,
         clientID: ClientID,

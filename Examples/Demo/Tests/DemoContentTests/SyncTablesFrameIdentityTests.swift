@@ -75,13 +75,16 @@ private struct FrameIdentityRun<State: StateNodeProtocol> {
     func join(_ name: String) async throws {
         let session = SessionID(fixed: "s-\(name)"), client = ClientID("c-\(name)")
         await adapter.onConnect(sessionID: session, clientID: client)
-        _ = try await keeper.stepTicks(until: { try await adapter.performJoin(
+        let joined = try await keeper.stepTicks(until: { try await adapter.performJoin(
             playerSession: PlayerSession(playerID: name),
             clientID: client,
             sessionID: session,
             authInfo: nil,
             joinResponse: joinResponse
         ) })
+        // A join that fell back would leave both runs empty, and the comparison would pass with
+        // nothing compared.
+        #expect(joined?.completedInTurn == true, "\(name)'s join didn't complete in a turn")
         await settle()
     }
 
