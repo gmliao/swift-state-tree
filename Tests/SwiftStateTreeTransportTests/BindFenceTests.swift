@@ -78,7 +78,7 @@ private struct BindFenceFixture {
             }
         }
         await transport.setClientIDSupplierForTesting { generation in ClientID("c\(generation)") }
-        keeper = LandKeeper(definition: definition, initialState: BindFenceState(), autoStartLoops: false)
+        keeper = LandKeeper(definition: definition, initialState: BindFenceState(), autoStartLoops: false) // keeper-entry: allow the adapter under test is built over this keeper and a real WebSocketTransport, as in AdapterLateRegistrationTests
         adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "bind-fence")
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
@@ -90,7 +90,7 @@ private struct BindFenceFixture {
 
     /// A host's keeper join, without the adapter.
     func keeperJoin() async throws {
-        let decision = try await keeper.join(
+        let decision = try await keeper.join( // keeper-entry: allow a host's keeper join without the adapter, which the registration then binds (#1272)
             session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
             clientID: client, sessionID: session, services: LandServices()
         )
