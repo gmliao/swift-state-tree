@@ -1224,6 +1224,27 @@ struct KeeperVoidWakeRowsTests {
         #expect(await keeper.waitUntilMailCountsSettle(), "reclamation: \(String(describing: keeper.mailCreditCounts))")
     }
 
+    /// r25e (§R6.1, rev 7): a teardown link fails before the drain's `end` (the `notify` link's
+    /// run throws), so the `end` link never runs and `drainFlowEndIfDone` finishes the
+    /// destruction. The credits are retired there, right after the drain and before the keeper
+    /// is dropped. M-R7.1 (the retirement only in the `end` link) leaves them armed.
+    @Test("r25e: a teardown link that fails before the drain's end still retires the credits", arguments: [false, true])
+    func failedTeardownLinkRetiresTheCredits(tick: Bool) async throws {
+        let (keeper, _) = makeJoinFlowKeeper(JoinFlowLandShape(tick: tick))
+        #expect(try await keeper.stepTicks { await join(keeper, "p1", client: "a") } == .allowed("p1"))
+        let reads = try #require(keeper.liveTurns?.keeperBehavior.flowReads)
+        let failed = VoidRowLog<String>()
+        reads.drainLinkFailureForTesting = { link in failed.append(link); return CancellationError() }
+        #expect(reads.credits.stateForTesting.voidArmed && reads.credits.stateForTesting.failureArmed, "control: both credits armed before the destruction")
+        await keeper.forceShutdown()
+        await keeper.waitUntilDrained()
+        await keeper.waitForDrainTaskForTesting()
+        #expect(failed.values == ["notify"], "the teardown's notify link didn't fail: \(failed.values)")
+        #expect(reads.credits.stateForTesting.ended, "the failed teardown didn't retire the credits")
+        let counts = keeper.mailCreditCounts
+        #expect(counts?.ordinaryQueued == 0 && counts?.reservedUnspent == 0 && counts?.creditedQueued == 0, "credits left after the failed teardown: \(String(describing: counts))")
+    }
+
     /// r25c (§R6.1), the setter's half: a setter held after it took the void credit and
     /// unlocked, before its post, while the land is destroyed. The retirement leaves the
     /// transferred credit charged (`reservedUnspent` 1); once the setter posts and the mail is

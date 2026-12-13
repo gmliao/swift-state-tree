@@ -237,6 +237,10 @@ final class KeeperFlowReads: @unchecked Sendable {
     let initialization = KeeperInitializationFlowBox()
     /// The keeper's two stored mail credits (#546 B3-3d PR 1a): the void's and the first failure's.
     let credits = KeeperCredits()
+    /// Tests (#546 B3-3d PR 1a, r25e): asked by a drain link's `run` with the link's name before
+    /// its calls; an error fails that link, so the teardown ends before its `end` link and
+    /// `drainFlowEndIfDone` finishes the destruction. Set before the drain starts.
+    var drainLinkFailureForTesting: (@Sendable (String) -> (any Error)?)?
     private let lock = NSLock()
     private var callerFlags: [InputID: @Sendable () -> Bool] = [:]
 

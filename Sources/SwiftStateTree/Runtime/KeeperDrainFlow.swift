@@ -122,6 +122,7 @@ extension KeeperModel {
                      carrying: KeeperDrainNotifyPayload.self) { _, frame, progress in
                 FlowAsk(progress, payload: KeeperModel.drainFlowNotifyPayload(frame.side))
             } run: { progress, ports, _ in
+                if let error = behavior.flowReads?.drainLinkFailureForTesting?("notify") { throw error }
                 await ports.captured?.onLandDestroyed()
                 await ports.later?.onLandDestroyed()
                 return progress
