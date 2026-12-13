@@ -142,6 +142,10 @@ actor MailboxActor: TurnActor {
     }
 
     var log: [String] { core.read { $0.log } }
+    /// A credit kept in the actor's state (#1466's lock row: a spent credit whose `deinit` runs
+    /// in the actor's).
+    private var keptCredit: MailCredit<MailNote>?
+    func keep(_ credit: MailCredit<MailNote>) { keptCredit = credit }
     var stats: TurnStats { core.stats }
     /// The core's own jobs that yielded at their start (`TurnCore.ownJobYieldBudget`, #1076).
     var ownJobYields: Int { core.ownJobYieldsForTesting }

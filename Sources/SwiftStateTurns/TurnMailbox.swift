@@ -111,9 +111,12 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     /// The credit's spend, under `lock`: its flag set (a second spend traps), the reservation
     /// moved to a queued credited mail, appended with the next sequence number. Never refused:
     /// the reservation holds its slot. The wake predicate is the ordinary post's, read in the
-    /// same critical section as the append. Returns the credit's wake when this post owns the
-    /// wake, and takes it from the credit either way, so a spent credit retains nothing.
-    fileprivate func spend(_ mail: Mail, by credit: MailCredit<Mail>) -> (@Sendable () -> Void)? {
+    /// same critical section as the append. Takes the credit's wake either way, so a spent
+    /// credit retains nothing, and returns it with whether this post owns the wake. The caller
+    /// runs or drops it after the lock is dropped: the wake holds the actor, and its last
+    /// reference must not go (running the actor's `deinit`, which may drop a credit of this
+    /// mailbox) inside this lock.
+    fileprivate func spend(_ mail: Mail, by credit: MailCredit<Mail>) -> (wake: (@Sendable () -> Void)?, owns: Bool) {
         lock.lock()
         defer { lock.unlock() }
         if credit.spentLocked { fatalError("MailCredit: posted twice") }
@@ -121,7 +124,7 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
         let wake = credit.wakeLocked.take()
         reservedUnspent -= 1
         creditedQueued += 1
-        return enqueueLocked(mail, credited: true) ? wake : nil
+        return (wake, enqueueLocked(mail, credited: true))
     }
 
     /// An unspent credit's release, from its `deinit`, on any thread, under `lock`.
@@ -268,10 +271,13 @@ public final class MailCredit<Mail: Sendable>: @unchecked Sendable {
     }
 
     /// Posts `mail` into the slot this credit reserved: never refused. A second call is a
-    /// precondition failure. The core steps it as it steps any mail, in post order; the wake,
-    /// when this post owns it, runs after the mailbox's lock is dropped.
+    /// precondition failure. The core takes it as it takes any mail, in post order: an entry's
+    /// mail step, or an in-step take with no `handleMail`; during a mail replay it stays queued,
+    /// charged against the limit, and isn't stepped. The wake, when this post owns it, runs (and
+    /// is dropped otherwise) after the mailbox's lock is dropped.
     public func post(_ mail: Mail) {
-        mailbox.spend(mail, by: self)?()
+        let spent = mailbox.spend(mail, by: self)
+        if spent.owns { spent.wake?() }
     }
 
     /// Released after the last reference: happens-after any spend through it, so the flag it

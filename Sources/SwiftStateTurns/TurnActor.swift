@@ -180,7 +180,9 @@ extension TurnActor {
 
     /// Reserves one slot in the core's mailbox past its ordinary capacity (#546 D0), so a mail
     /// that must reach the core (an answer someone waits for) can't be refused: the credit's
-    /// `post(_:)` stores it there, and the core steps it in post order, as any mail. Nil when the
+    /// `post(_:)` stores it there, and the core takes it in post order, as any mail: an entry's
+    /// mail step or an in-step take (`Turn.takeMail`), which needs no `handleMail`. A mail replay
+    /// stores it, charged against the limit, and never steps it. Nil when the
     /// core's `mailCreditLimit` credits are outstanding (reserved, or posted and not yet taken):
     /// an ordinary answer, before the work that would post. A credit dropped unspent gives its
     /// slot back. While unspent, the credit holds this actor strongly, so its mail always has a

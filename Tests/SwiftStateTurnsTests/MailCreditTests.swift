@@ -126,18 +126,39 @@ struct MailCreditTests {
         #expect(await a.log == ["mail o1", "mail o2", "entry", "mail X"])
     }
 
-    @Test("d5: a credited mail stored while the ordinary slots were full records and replays without divergence")
+    @Test("d5: credited and ordinary mail across a wrapped ring, several checks, an empty and a non-empty take, record and replay")
     func creditedMailReplays() async throws {
-        let run = await MailReplayTests.liveThenReplay(mailboxCapacity: 2, mailCreditLimit: 1) { a, on in
-            if on, let mailbox = a.mailbox {
-                _ = mailbox.append(MailNote("o1"))
-                _ = mailbox.append(MailNote("o2"))
-                a.reserveMail()?.post(MailNote("X", then: [.note("X stepped")]))
+        let run = await MailReplayTests.liveThenReplay(mailboxCapacity: 2, mailCreditLimit: 2) { a, on in
+            guard on, let mailbox = a.mailbox else {
+                await a.send(.script([.log("e1")]))
+                await a.send(.script([.log("e2"), .take, .hook, .take]))
+                return
             }
-            await a.send(.script([.log("entry"), .take]))
-            await a.send(.script([.log("second"), .take]))
+            // Wrap the ring (4 physical slots): two mails in and out move its head to slot 2,
+            // so o2 and o3 fill slots 2 and 3 and X wraps to slot 0.
+            for label in ["w1", "w2"] {
+                _ = mailbox.append(MailNote(label))
+                _ = mailbox.removeHead(atOrBelow: mailbox.watermark)
+                _ = mailbox.closeCheck()
+            }
+            _ = mailbox.append(MailNote("o2"))
+            _ = mailbox.append(MailNote("o3"))
+            let credit = try? #require(a.reserveMail())
+            credit?.post(MailNote("X"))
+            // e1's entry takes o2 and o3 (its budget) over its checks before its dispatch.
+            await a.send(.script([.log("e1")]))
+            // e2's step: an empty take, then Y (credited) posted and taken.
+            let late = a.reserveMail()
+            let hook: @Sendable () -> Void = { late?.post(MailNote("Y")) }
+            await StepHooks.$duringStep.withValue(hook) {
+                await a.send(.script([.log("e2"), .take, .hook, .take]))
+            }
         }
-        #expect(run.live.contains("mail X") || run.live.contains("took X"), "\(run.live)")
+        #expect(run.live == ["mail o2", "mail o3", "e1", "mail X", "e2", "took", "took Y"])
+        // Two checks' hand-outs before e1's dispatch, X at e2's entry, and e2's empty take
+        // advancing the take index: Y is take 1, the empty take 0 recorded nothing.
+        #expect(run.record.map(\.key) == [.before(step: 2, index: 0), .before(step: 2, index: 1), .before(step: 4, index: 0), .inside(step: 5, take: 1)])
+        #expect(run.record.map { $0.mail.map(\.label) } == [["o2"], ["o3"], ["X"], ["Y"]])
         #expect(run.replayed == run.live, "live \(run.live), replayed \(run.replayed)")
         #expect(run.diverged.isEmpty, "\(run.diverged)")
     }
@@ -227,6 +248,59 @@ struct MailCreditTests {
         #expect(a.reserveMail() == nil, "the stored credited mail stopped counting")
     }
 
+    @Test("d14: a spend that doesn't own the wake drops the actor's last reference outside the mailbox's lock")
+    func spendDropsTheActorOutsideTheLock() async throws {
+        var actor: MailboxActor? = await MailboxActor.started(mailboxCapacity: 2, mailCreditLimit: 2)
+        let mailbox = try #require(actor?.mailbox)
+        let last = try #require(actor?.reserveMail())
+        let kept = try #require(actor?.reserveMail())
+        // Not empty, so neither post owns the wake: nothing steps, and each spend drops its wake.
+        _ = mailbox.append(MailNote("o"))
+        kept.post(MailNote("kept"))
+        await actor?.keep(kept)
+        _ = consume kept
+        weak let held = actor
+        actor = nil
+        #expect(held != nil, "control: only the credit holds the actor")
+        // The spend drops the actor's last reference; its deinit drops the spent credit, whose
+        // own deinit takes the mailbox's lock. Under the lock that never returns: bound it.
+        #expect(postReturns(within: .seconds(5)) { last.post(MailNote("last")) }, "the spend deadlocked on the mailbox's lock")
+        #expect(held == nil)
+    }
+
+    @Test("d4c: credited mail past the budget waits out a refill of the ordinary slots, FIFO over two remainder wakes")
+    func creditedMailAfterARefill() async throws {
+        let a = await MailboxActor.started(mailboxCapacity: 2, mailCreditLimit: 1)
+        let mailbox = try #require(a.mailbox)
+        let credit = try #require(a.reserveMail())
+        _ = mailbox.append(MailNote("A"))
+        _ = mailbox.append(MailNote("B"))
+        // After the entry takes A and B, its step refills the ordinary slots, then X posts.
+        let hook: @Sendable () -> Void = {
+            #expect(a.post(MailNote("C")) && a.post(MailNote("D")), "the refill was refused")
+            credit.post(MailNote("X", then: [.note("X stepped")]))
+        }
+        await StepHooks.$duringStep.withValue(hook) { await a.send(.script([.hook])) }
+        await a.fixture.reach("flushed X stepped")
+        #expect(await a.log.filter { $0.hasPrefix("mail") } == ["mail A", "mail B", "mail C", "mail D", "mail X"])
+        #expect(mailbox.creditCountsForTesting == (0, 0, 0))
+    }
+
+    @Test("d13c: a spent credit kept after its wake ran holds nothing: the actor goes when its owner lets go")
+    func spentCreditHoldsNothing() async throws {
+        var actor: MailboxActor? = await MailboxActor.started(mailboxCapacity: 1, mailCreditLimit: 1)
+        let fixture = try #require(actor?.fixture)
+        let credit = try #require(actor?.reserveMail())
+        credit.post(MailNote("one", then: [.note("one stepped")]))
+        await fixture.reach("flushed one stepped")
+        weak let held = actor
+        actor = nil
+        // The wake's job may still be ending on the actor: bounded by turns, not time.
+        for _ in 0 ..< 10_000 where held != nil { await Task.yield() } // wall-clock: an actor's release has no event to wait on; bounded by yields, not time
+        #expect(held == nil, "the spent credit, still kept, holds the actor")
+        _ = credit
+    }
+
     #if DEBUG
     /// d8: on the cloud only (an exit test; the dev Mac runs no trap probes).
     @Test("d8: a second post of one credit stops the process")
@@ -239,6 +313,14 @@ struct MailCreditTests {
         }
     }
     #endif
+}
+
+/// Runs `body` on its own thread; whether it returned within `bound` (a hang bound: a
+/// deadlocked body fails the row instead of hanging the run, and its thread stays blocked).
+private func postReturns(within bound: DispatchTimeInterval, _ body: @escaping @Sendable () -> Void) -> Bool {
+    let done = DispatchSemaphore(value: 0)
+    Thread { body(); done.signal() }.start()
+    return done.wait(timeout: .now() + bound) == .success
 }
 
 private final class WakeCount: @unchecked Sendable {
