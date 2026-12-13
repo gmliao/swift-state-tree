@@ -417,6 +417,8 @@ Join 在它 flip 的那個 turn 的 sync phase 中完成（#69、#194）。Joine
 
 這樣的 join 要等一個 tick，所以只要沒有 tick，它就一直等。以 `autoStartLoops: false` 建立的 keeper 不會自己 tick：在它上面的 join 會一直等，直到呼叫端推進一個 tick（`stepTickOnce()`）。
 
+在以 `debugFreeze` 凍結的 tick land 上，直接呼叫 `keeper.join` 沒有 join 時限，會一直等到 `debugResume` 後的第一個 tick。若等待期間 router 的 join 時限（`JOIN_TIMEOUT_MS`）到期，router 會立即作廢這個 join。客戶端要到 land 下一次執行時才會收到 `JOIN_DENIED`，接著連線才會關閉。通常是下一個 tick，若 land 已凍結，則要等到解凍後的第一個 tick。
+
 已知限制：
 
 - Debug freeze 的 settle 是它自己的一個 sync-only turn。它依序確認：land 是 live、沒有失敗也還沒開始關閉，settle 的期限還沒過，仍是同一次 freeze，且經由 keeper 的同步 adapter 執行：也就是掛載到 keeper 的 adapter；若 keeper 從未掛載，則是 keeper 接受其同步請求的那個 adapter。接著在同一個 turn 內從凍結的 state 規劃並 commit 一次 sync phase，不因 writer back-pressure 延後，也不 flip join；凍結期間執行的一般 phase 仍把同步留給 resume。檢查未通過的 settle 什麼都不規劃：freeze 已釋放時回 `released`，land 已失敗時回該失敗，正在關閉時回 `LandInputRejection.landClosed`。它的 plan 第一次拋出錯誤就在該 turn 結束 land，與任何 sync phase 相同。它不會接手其他 turn 待辦的同步工作，那些由 resume 送出。之後的 resume 會提出兩個請求。第一，凍結期間被延後的同步以一個 sync-only turn 執行。第二，已就緒但尚未 flip 的 join 另外得到一個 sync-only turn。以下情況會跳過第二個請求：第一個請求因 writer back-pressure 被延後（由重試或下一次週期 phase flip 它們）、land 已失敗，或兩者之間 land 又被凍結（由那次凍結的 resume 提出）。
