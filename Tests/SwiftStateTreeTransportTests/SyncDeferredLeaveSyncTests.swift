@@ -48,7 +48,7 @@ private extension DirtyIdentityRun {
         await leave(2)
         guard deferLeaveSync else {
             await sync()
-            try await join(4)
+            try await joinNotInTurn(4)  // the deferred arm's split-open join, whole
             try await step(4, add: 42, item: "late")
             await sync()
             return

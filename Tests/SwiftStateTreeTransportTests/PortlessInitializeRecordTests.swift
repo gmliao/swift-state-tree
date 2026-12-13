@@ -94,6 +94,15 @@ struct PortlessInitializeRecordTests {
         return String(decoding: try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .fragmentsAllowed]), as: UTF8.self)
     }
 
+    /// A frame's sync stream in stream order: each output's turn kind and each marker's kind,
+    /// with its stream index.
+    static func streamShape(of frame: String) throws -> [String] {
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(frame.utf8)) as? [String: Any])
+        let outputs = (object["syncOutputs"] as? [[String: Any]] ?? []).map { ($0["streamIndex"] as? Int ?? -1, $0["turnKind"] as? String ?? "?") }
+        let markers = (object["syncMarkers"] as? [[String: Any]] ?? []).map { ($0["streamIndex"] as? Int ?? -1, $0["kind"] as? String ?? "?") }
+        return (outputs + markers).sorted { $0.0 < $1.0 }.map { "\($0.1)#\($0.0)" }
+    }
+
     /// Every state hash the record holds is reproduced. A tickless land records none per tick (its
     /// replay still hashes tick 0); the tick land records one per tick.
     static func expectRecordedHashesReproduced(_ result: ReevaluationEngine.RunResult, tick: Bool, sourceLocation: SourceLocation = #_sourceLocation) {
@@ -152,10 +161,18 @@ struct PortlessInitializeRecordTests {
         try await PortlessInitializeScenario.record(tick: tick, to: path)
         let now = try PortlessInitializeScenario.decodedFrames(atPath: path)
         guard tick else {
+            // The in-turn join's flip records a sync-only output before its seed (#1333; replay
+            // reproduces it, `newRecordReplays`), so the sync stream gains that entry and its
+            // indices move. Every other member is the base's.
             #expect(now.count == base.count)
             for (index, pair) in zip(now, base).enumerated() {
-                #expect(pair.0 == pair.1, "frame \(index)")
+                for key in ["actions", "clientEvents", "initialize", "lifecycleEvents", "passes", "serverEvents", "tickId"] {
+                    #expect(try Self.member(key, of: pair.0) == Self.member(key, of: pair.1), "frame \(index): \(key)")
+                }
             }
+            let first = try #require(now.first)
+            #expect(try Self.streamShape(of: first) == ["syncOnly#0", "seed#1", "tick#2", "syncOnly#3"])
+            #expect(try Self.streamShape(of: try #require(base.first)) == ["seed#0", "tick#1", "syncOnly#2"])
             return
         }
         let nowFirst = try #require(now.first), baseFirst = try #require(base.first)
