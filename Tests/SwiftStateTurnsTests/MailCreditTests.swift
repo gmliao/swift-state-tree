@@ -55,7 +55,7 @@ struct MailCreditTests {
         let mailbox = TurnMailbox<Int>(capacity: 1, creditLimit: 1)
         let credit = try #require(mailbox.reserve(wake: noWake))
         let task = Task { [credit] in
-            try await Task.sleep(for: .seconds(3600))
+            try await Task.sleep(for: .seconds(3600)) // wall-clock: cancelled before it starts; the row waits on the task's end, not on time
             credit.post(1)
         }
         task.cancel()
