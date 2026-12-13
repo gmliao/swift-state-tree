@@ -252,7 +252,9 @@ private func makeKeeper(_ log: FlowFrameLog, ticks: Bool = false, box: SentinelB
     return keeper
 }
 
-@Suite("Keeper flow frame (#954 F)", .timeLimit(.minutes(1)))
+// Two minutes: the called-begin row waits within the hang bound (60 s), and its named issue must
+// come before the suite's limit (Main on #1430).
+@Suite("Keeper flow frame (#954 F)", .timeLimit(.minutes(2)))
 struct KeeperFlowFrameTests {
     @Test("Each wake entry runs its link in the frame once; a commit keeps its staging, the side's write carries over, and the lent flag is cleared")
     func wakeEntriesRunInTheFrame() async throws {

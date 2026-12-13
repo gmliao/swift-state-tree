@@ -170,6 +170,9 @@ struct PrologueR4RowsTests {
         try #require(await withinHangBound { await keeper.waitUntilDrained() }, "the land never drained")
     }
 
+    /// The read comes after the synchronous segment the call ran. A fixture that also queued
+    /// `.landFailureSubmitted` could have its own step request the teardown first and hide the
+    /// entry's miss; these fixtures post only `.landFailure` (Review on #1430).
     /// Cancels the one flow caller's call in this isolated call (the core withdraws its wait and
     /// steps the wait end) and reads the entry's end before any other input steps.
     private static func withdrawTheCaller(_ owner: isolated LiveLandTurns) -> (failure: LandFailure?, latched: String?, drainRequested: Bool)? {
@@ -179,6 +182,28 @@ struct PrologueR4RowsTests {
         return core.read { model in
             (owner.store.withSide { $0.failure }, model.flows.landFailure, model.drainRequested)
         }
+    }
+
+    /// The shared predicate's truth table (Codex r5 on #1430): it decides both the step end's
+    /// assert and whether an entry ends its step, so one table pins both call sites. Row 3 is
+    /// the applied failure (`setFailed` sets the drain flag too), which a check of the drain flag
+    /// alone would hide.
+    @Test("failedWithoutTeardown's truth table", arguments: [
+        (1, true, true, true, true, true, false),
+        (2, false, true, false, true, false, false),
+        (3, false, true, true, false, false, true),
+        (4, false, false, false, true, false, true),
+        (5, false, false, false, false, true, true),
+        (6, false, false, false, false, false, false),
+    ])
+    func failedWithoutTeardownTable(_ row: (Int, Bool, Bool, Bool, Bool, Bool, Bool)) {
+        let (number, drainRequested, draining, failed, noted, latched, expected) = row
+        let failure = r4Failure("truth table row \(number)")
+        let result = KeeperModel.failedWithoutTeardown(
+            drainRequested: drainRequested, draining: draining,
+            failure: failed ? failure : nil, noted: noted ? failure : nil, latched: latched ? "latched" : nil
+        )
+        #expect(result == expected, "row \(number)")
     }
 
     private static func noteAndStep(_ core: isolated LiveLandTurns, _ keeper: LandKeeper<PrologueState>, _ failure: LandFailure) {
@@ -199,6 +224,9 @@ struct PrologueR4RowsTests {
         core.core.read { $0.drainRequested }
     }
 
+    /// The read comes after the synchronous segment the call ran. A fixture that also queued
+    /// `.landFailureSubmitted` could have its own step request the teardown first and hide the
+    /// entry's miss; these fixtures post only `.landFailure` (Review on #1430).
     /// Fires the armed deadline in this isolated call and reads the entry's end before any other
     /// input steps.
     private static func expireTheDeadline(_ owner: isolated LiveLandTurns) -> (failure: LandFailure?, latched: String?, drainRequested: Bool)? {
