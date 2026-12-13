@@ -5178,6 +5178,12 @@ package actor TransportAdapter: TransportDelegate {
         }
     }
 
+    /// Tests only (#546 B3-3d row r23h, the lag close): the lag close's end and close of
+    /// `sessionID` (`endAndCloseSession`) with no lag decision behind it, in the caller's segment.
+    package func endAndCloseSessionForTesting(_ sessionID: SessionID, code: UInt16) {
+        endAndCloseSession(sessionID, code: code, reason: "test")
+    }
+
     private func endAndCloseSession(_ sessionID: SessionID, code: UInt16, reason: String) {
         // The decision, per session: the caller's counters count it; the session's
         // `sessionClosed` line says whether this close or another cause ended the connection.

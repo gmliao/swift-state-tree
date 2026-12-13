@@ -1124,3 +1124,38 @@ struct RoutedJoinWriterDropTests {
     }
 }
 
+/// B3-3d plan §R6.2 row r23h, the lag close (`endAndCloseSession`): a session is lag-tracked only
+/// once its join flipped, so the close lands after the flip commit and before the router handles
+/// the success (held at `.flipEnded`). Expect the join's frames, then the lag close, and no router
+/// frame. The obligation-state half comes with the take.
+@Suite("A flipped join lag-closed before the router answers (#546 B3-3d r23h)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+struct RoutedJoinLagCloseTests {
+    @Test("r23h (lag close): closed after the flip, before the router handles the success: the join's frames, then the close, no router frame")
+    func lagCloseAfterTheFlipAnswersOnce() async throws {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        let held = TestGate()
+        defer { held.open() }
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.flipEnded, arrival: 1) { await held.arrive() }
+            .hook)
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        guard await held.waitForArrivals(1) else { Issue.record("the flip's answer never started: \(await connection.events)"); return }
+        await adapter.endAndCloseSessionForTesting(session, code: SessionClose.Code.slowConsumer)
+        held.open()
+        #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "the router's flip answer didn't end")
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        #expect(closed, "the lag close didn't close the session")
+        let events = await connection.events
+        #expect(events.first == "frame", "\(events)")
+        #expect(events.last == "close:\(SessionClose.Code.slowConsumer)", "\(events)")
+        #expect(!events.contains { $0.hasPrefix("error:") }, "a router frame after the close: \(events)")
+        #expect(events.filter { $0.hasPrefix("close:") }.count == 1, "\(events)")
+    }
+}
+
