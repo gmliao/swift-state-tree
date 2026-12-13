@@ -1,0 +1,18 @@
+# commit 0649db099fd1e4dc319e34e81645d49f999c0030 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+## B3 makeJoin returns a handle at once; its task runs the join
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1587:    ) -> KeeperJoinHandle {
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1593:        return KeeperJoinHandle(task: task, intake: intake)
+## B3 outcome() awaits the task and doesn't forward the awaiter's cancel; cancel() cancels the task
+Sources/SwiftStateTree/Runtime/KeeperJoinTypes.swift:138:    /// The join's one completion. The awaiting task's cancel is not forwarded: a join made
+Sources/SwiftStateTree/Runtime/KeeperJoinTypes.swift:140:    package func outcome() async throws -> KeeperJoinOutcome { try await task.value }
+Sources/SwiftStateTree/Runtime/KeeperJoinTypes.swift:144:    package func cancel() { task.cancel() }
+## B3 the join task's cancel sets the caller flag and wakes the keeper
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:187:                cancellation.set()
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:189:                Task { await self.sendNoted(.joinCallerCancelled) }
+## B3 markEnded only flips a flag
+Sources/SwiftStateTreeTransport/JoinTimeout.swift:154:    func markEnded() { lock.withLock { ended = true } }
+## B5 step 5 reads the unfinished lands once, then ends their sessions within a fixed bound
+Sources/SwiftStateTreeNIO/NIOLandHost.swift:894:        let abandoned = lands.unfinishedInstances
+Sources/SwiftStateTreeNIO/NIOLandHost.swift:900:            _ = await BoundedWait.run(until: { try? await safeTaskSleep(for: .seconds(1)) }) {
+Sources/SwiftStateTreeNIO/NIOLandHost.swift:909:        _ = await BoundedWait.run(until: { try? await safeTaskSleep(for: .seconds(1)) }) {
+Sources/SwiftStateTreeNIO/NIOLandHost.swift:902:                    ended.add(await participant.endSessions(ofAbandoned: abandoned))

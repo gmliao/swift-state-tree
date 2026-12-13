@@ -1,0 +1,35 @@
+# commit 4cb8e094bfe1e576506d8512de61d75c7a50bb8a · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+## T1 the teardown fails the join waiters; nothing answers a started attempt with no waiter
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2101:    package func endSessionTicketsForTeardown() {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2113:        for sessionID in Array(joinWaiters.keys) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2114:            failInTurnJoin(sessionID: sessionID, reason: .landClosed)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2105:        coreSend("endSessionTicketsForTeardown", .membershipTeardown)
+## T2 the mapping API is the transport actor's: no synchronous call from a keeper step
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:203:public actor WebSocketTransport: Transport {
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:630:    package func mapSession(_ sessionID: SessionID, for playerID: PlayerID, connectionGeneration: UInt64?) -> (generation: UInt64, owner: UInt64)? {
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:657:    package func commitMapping(_ sessionID: SessionID, for playerID: PlayerID, owner: UInt64) -> Bool {
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:681:    public nonisolated func isLiveConnection(_ sessionID: SessionID, generation: UInt64) -> Bool? {
+## T3 the keeper's two mail consumers: handleMail, and the in-step take with no handleMail
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1216:    mutating func handleMail(_ mail: KeeperMail, _ turn: inout MailTurn<KeeperModel>) {
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1237:    static func takeFailureMail(_ behavior: KeeperBehavior, _ turn: inout Turn<KeeperModel>) {
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1241:            case let .landFailure(failure): reads.notedFailure.note(failure)
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1243:            case let .landFailureSubmitted(failure): _ = turn.queue(.landFailure(failure), behind: .land)
+## T4 a mail replay is set once and never cleared
+Sources/SwiftStateTurns/TurnCore.swift:624:        mailReplay = MailReplayStage(entries)
+## T5 the slot's exclusion is keyed by session, not attempt
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2637:    private func releasePlayerSlotIfUnused(_ playerID: PlayerID, endingAttemptOf ending: SessionID? = nil) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1526:    private func clearPlayerStateIfLastSession(_ playerID: PlayerID, endingAttemptOf ending: SessionID? = nil) -> Bool {
+## T6 a close outside the lanes marks the attempt closed and nothing more
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2584:    func markJoinAttemptClosed(_ sessionID: SessionID, generation: UInt64?) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2587:        record.closed = true
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1569:            if record.state == .started { record.handle?.cancel() }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2589:        if record.state == .started { record.handle?.cancel() }
+## T7 the adapter's mailbox and its queue limit
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1140:            mailboxCapacity: LandTurnCoreLimits.queueLimit
+Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:45:    package static let queueLimit = 1024
+## T8 the adapter's flush already queries its own core (the lag pass)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4521:    func lagQuery(_ entry: String, _ query: AdapterMachine.Query) -> AdapterMachine.Answer? {
+Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift:20:            case .lagViewNeeded(let epoch): runSyncLagTimerPass(epoch: epoch)
+## T9 the admission's check reads a live started record, not a prior ticket
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2696:        guard let expected = joinAttempts[sessionID], expected.state == .started, expected.isLive else { return .notAdmitted }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2710:    /// Undoes an admission whose join then failed (the keeper's join threw after admitting):

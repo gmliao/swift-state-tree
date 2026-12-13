@@ -1,0 +1,40 @@
+# commit b3b3c4f9c074a9997d3c7fdb12645fef4643de53 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+## K1 the keeper's last step: the drain flow's end drops its ports in turn
+Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:129:            .apply("end", yields: KeeperDrainProgress.self) { m, frame, progress in
+Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:134:                frame.side.teardownPort = nil
+## K2 the adapter's teardown ends tickets and the writer; nothing closes its core
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:131:    public func onLandDestroyed() async {
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:132:        endSessionTicketsForTeardown()
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:134:        await outboundWriter.finish(timeout: Self.outboundTeardownTimeout)
+## (count) lines that close a TurnCore or its mailbox in SwiftStateTurns and the adapter
+0
+## D1 a disconnect ends the session's own state, its ticket among it
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1500:    private func endSessionOwnState(_ sessionID: SessionID) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1514:        sessionTickets.end(SessionLifeKey(sessionID))
+## W1 #1451: the supersede prebuilds JOIN_DENIED only for an unresolved waiter
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2524:        let answer = joinWaiters[old].flatMap { $0.result == nil ? $0.attemptEnd?.supersededAnswer : nil }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2552:        endedSessions.insert(old)
+## W2 the router's two hops: forget the waiter, then answer the failure
+Sources/SwiftStateTreeTransport/LandRouter.swift:1593:        await pending.adapter.forgetFlipWaiter(sessionID, attemptEnd: end)
+Sources/SwiftStateTreeTransport/LandRouter.swift:1603:            await answerFlipFailure(failure, requestID: pending.requestID, adapter: pending.adapter, sessionID: sessionID, clientID: clientID)
+Sources/SwiftStateTreeTransport/LandRouter.swift:1630:        await holds.at(.flipFailed)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2413:        guard let waiter = joinWaiters[sessionID], waiter.attemptEnd === attemptEnd, waiter.result != nil else { return }
+## B1 the only parked-join wake is the .joinCallerCancelled INPUT's flowCallerWake; the in-step take is static
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:429:        case .joinCallerCancelled: .joinCallerCancelled
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:982:        case .joinCallerCancelled:
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:985:            for caller in flagged { flowCallerWake(caller, &turn) }
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1237:    static func takeFailureMail(_ behavior: KeeperBehavior, _ turn: inout Turn<KeeperModel>) {
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1243:            case let .landFailureSubmitted(failure): _ = turn.queue(.landFailure(failure), behind: .land)
+## B4 a send inside a segment is queued; a query steps at once and returns its answer
+Sources/SwiftStateTurns/TurnActor.swift:387:        if core.borrows < 0 || core.inSegment {
+Sources/SwiftStateTurns/TurnActor.swift:388:            core.queued.push((input, caller, core.scopeEndClock))
+Sources/SwiftStateTurns/TurnActor.swift:121:    @inlinable public func query(_ query: M.Query) -> M.Answer {
+Sources/SwiftStateTurns/TurnActor.swift:124:        let answer = core.stepAnswer(query)
+## B6c the admission's isLive reads left and closed, not the attempt end's ended flag
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:820:        var isLive: Bool { !left && !closed }
+Sources/SwiftStateTreeTransport/JoinTimeout.swift:145:    var isEnded: Bool { lock.withLock { ended } }
+## B6a the keeper's insert callback carries no player or generation
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1586:        inserted: (@Sendable () -> Void)? = nil
+## B7b the generation-guarded close compares the connection generation
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:757:        if let generation, sessionQueues[sessionID]?.generation != generation { return }
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:860:        if let generation, sessionQueues[sessionID]?.generation != generation { return }

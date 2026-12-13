@@ -1,0 +1,28 @@
+# commit bb78ea2d5f6825d84abfaccfbbeb84cdf7d95930 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+## M4 the only emit takes a key; an output on a key that isn't live is dropped and counted
+Sources/SwiftStateTurns/MailTurn.swift:103:    @inlinable public mutating func emit(_ output: M.Output, for key: M.Key) { turn.emit(output, for: key) }
+Sources/SwiftStateTurns/Turn.swift:323:    @inlinable public mutating func emit(_ output: M.Output, for key: M.Key) {
+Sources/SwiftStateTurns/Turn.swift:173:        guard core.rt.live[key] != nil else { return nil }
+Sources/SwiftStateTurns/Turn.swift:250:        guard core.rt.live[key] != nil else { return }
+Sources/SwiftStateTurns/Turn.swift:286:        guard core.rt.live[key] != nil else { return .refused }
+Sources/SwiftStateTurns/Turn.swift:324:        guard core.rt.live[key] != nil else {
+Sources/SwiftStateTurns/Turn.swift:325:            core.rt.droppedOutputs += 1
+## M4 the adapter starts .land only in its nested-entry probe
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:266:                turn.start(.lagTimer)
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:294:                turn.start(.land)
+## M1 the drain's host end finishes the destruction when a link failed before 'end'
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:2047:    mutating func drainFlowEndIfDone(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:2050:            stepRunningOnFailure(behavior, store, &turn) { m, side, outputs in m.drainFinished(behavior, &side, &outputs) }
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:2052:        drainEnded(behavior, store, &turn)
+## B1 the keeper's .land is started at its start input
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:806:            _ = turn.start(.land)
+## M3b the router's final frame on an ended session is reduced to a close
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:133:        guard !endedSessions.contains(sessionID) else {
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:134:            closeSessionBehindQueuedFrames(sessionID, generation: generation, with: close)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1500:    private func endSessionOwnState(_ sessionID: SessionID) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1504:        endedSessions.insert(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1706:                endedSessions.insert(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1858:                    endedSessions.insert(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2365:            endedSessions.insert(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5084:            endedSessions.insert(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5116:        endedSessions.insert(sessionID)
