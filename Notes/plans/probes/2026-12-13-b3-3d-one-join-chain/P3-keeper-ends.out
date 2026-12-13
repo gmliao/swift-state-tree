@@ -1,0 +1,42 @@
+# commit 1c63cafcc8a22e2775db804b769fd17649a5ee19 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+
+## K1 the choke point: makeJoin's task fires on every return and throw (where the intake signal fires)
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1579:    /// fires the intake signal when the join flow begins (the `.join` step), and on every return
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1592:            defer { intake.fire() }
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:6613:        // Last, on every return path: by then the turn has decided whether it ended the land.
+
+## K2 the join's await and each way it ends: a reply, or a throw (closed, queue full, withdrawn, a flow error)
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:185:                try await callNoted(.join(call), cancellation: .ignoresCancel)
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:191:        } catch let error as TurnError where error == .closed {
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:195:        } catch let error as TurnError where error == .queueFull || error == .withdrawn {
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:200:        } catch let error as FlowError {
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:244:        } catch let error as TurnError where error == .closed {
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:249:        } catch let error as FlowError {
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:321:        } catch let error as TurnError where error == .closed {
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:365:        } catch let error as TurnError where error == .closed {
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:395:        } catch let error as TurnError where error == .closed {
+
+## K3 a land failure and the core's end reply to the caller directly, not through the host's reply step
+Sources/SwiftStateTurns/Flow.swift:3023:            if let caller { turn.reply(to: caller, .failure(FlowError.landFailed(failure, at: place))) }
+Sources/SwiftStateTurns/Flow.swift:3040:            if let caller = record.caller { turn.reply(to: caller, .failure(FlowError.landFailed(failure, at: record.place))) }
+
+## K4 the keeper's join answers through its host otherwise
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:401:            .repliesThroughHost()
+
+## K5 a cancel of the handle wakes a parked join through a Task; a flag alone wakes nothing
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:187:                cancellation.set()
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:188:                // Only a wake: the flag, set first, decides.
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:189:                Task { await self.sendNoted(.joinCallerCancelled) }
+
+## K6 the budget's expiry cancels a started join's handle and leaves the answer to the join's handler
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1560:            if record.state == .started { record.handle?.cancel() }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2307:        // In the keeper's join and not admitted: the join may be waiting for a tick, which no
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2308:        // deadline bounds, so it is cancelled (before its insert the keeper voids it). Its
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2316:            record.handle?.cancel()
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2532:        if record.state == .started { record.handle?.cancel() }
+
+## K7 the outcome: the decision and whether the transport admitted in the join
+Sources/SwiftStateTree/Runtime/KeeperJoinTypes.swift:63:package struct KeeperJoinOutcome: Sendable {
+Sources/SwiftStateTree/Runtime/KeeperJoinTypes.swift:64:    package let decision: JoinDecision
+Sources/SwiftStateTree/Runtime/KeeperJoinTypes.swift:68:    package let admitted: Bool
+
