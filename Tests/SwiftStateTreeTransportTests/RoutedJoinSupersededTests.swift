@@ -1001,6 +1001,11 @@ struct RoutedJoinSupersededInCommitTests {
             #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "A's flip answer didn't end")
             let afterClose = await adapter.flipWaiterResultForTesting(a)
             #expect(afterClose == nil, "A's waiter outlived its close's path: \(String(describing: afterClose))")
+            // Why it's gone: the close's disconnect failed A's join (`.disconnected`), once.
+            let failures = await adapter.inTurnJoinFailures
+            #expect(failures == [.disconnected: 1], "A's join failures: \(failures)")
+            // The transport issues the connection close after the disconnect, so wait for it.
+            #expect(await withinHangBound { await aConnection.waitFor { $0.contains { $0.hasPrefix("close:") } } }, "A's connection wasn't closed")
             #expect(!(await adapter.isJoining(a)), "A's joining record outlived its close's path")
             let aEvents = await aConnection.events
             #expect(aEvents == ["close:\(SessionClose.Code.slowConsumer)"], "A gets the lag close only: \(aEvents)")
