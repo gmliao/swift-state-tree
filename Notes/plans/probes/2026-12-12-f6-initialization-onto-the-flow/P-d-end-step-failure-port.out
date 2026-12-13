@@ -1,0 +1,6 @@
+# commit 2094f6b005832a890843bb2adc2baec08d13c915 · Apple Swift version 6.4.2
+PROBE-4190 answer: Optional(Swift.Result<SwiftStateTree.KeeperReply, Swift.Error>.success(SwiftStateTree.KeeperReply.done))
+PROBE-4190 phase: done log: ["init:applied", "finalize"]
+✔ Test "M1: a failure posted during the initialization's end step settles it, and the loops don't start" passed after 0.017 seconds.
+✔ Suite "The keeper's routed flows on a test core (#700 K2-1)" passed after 0.017 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.017 seconds.

@@ -292,9 +292,9 @@ struct KeeperTestHarnessTests {
         for _ in 0 ..< 5 { _ = await land.keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) }
         let during = await land.port.standing()
         #expect(during.settleWaiters == 1, "the settle was answered while the save ran")
-        // The save is the takeover's OnLeave resolver: a core effect on the leave drive, a flow
-        // request on the leave flow (#1335 F4a).
-        let onFlow = KeeperLeavePath.forNewKeepers == .flow
+        // The save is the takeover's OnLeave resolver: a flow request on the leave flow (the
+        // default since #1335 F4b), a core effect on the leave drive (`KEEPER_LEAVE_PATH=drive`).
+        let onFlow = KeeperLeavePath.forNewKeepers != .drive
         #expect(during.effectsInFlight == (onFlow ? 0 : 1) && during.flowRequestsInFlight == (onFlow ? 1 : 0), "\(during)")
         #expect(during.parkedWorkers == 0)
         closed.open()
@@ -728,8 +728,8 @@ struct KeeperTestHarnessTests {
             Issue.record("a tick was stepped with a save in flight")
         } catch let failure as HarnessFailure {
             #expect(failure.description.contains("not settled after"))
-            // The save: an effect on the leave drive, a flow request on the leave flow (F4a).
-            let inFlight = KeeperLeavePath.forNewKeepers == .flow ? "0 effect(s) and 1 flow request(s)" : "1 effect(s) and 0 flow request(s)"
+            // The save: a flow request on the leave flow (the default, F4b), an effect on the drive.
+            let inFlight = KeeperLeavePath.forNewKeepers == .drive ? "1 effect(s) and 0 flow request(s)" : "0 effect(s) and 1 flow request(s)"
             #expect(failure.description.contains("\(inFlight) in flight, 0 parked"), "\(failure)")
             #expect(failure.description.contains("join(p1 as b)"))
         }
