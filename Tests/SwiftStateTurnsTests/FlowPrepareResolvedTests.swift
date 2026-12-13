@@ -29,7 +29,7 @@ private func answer(_ task: Task<Int, any Error>) async -> String {
 private func waitUntil(_ actor: FlowProbeActor, _ condition: @Sendable (FlowTable<FlowProbeMachine>) -> Bool) async -> Bool {
     for _ in 0..<2000 {
         if condition(await actor.flows) { return true }
-        await Task.yield()
+        await Task.yield() // wall-clock: the flow table has no event to await; bounded, and a passing run leaves at once
     }
     return false
 }

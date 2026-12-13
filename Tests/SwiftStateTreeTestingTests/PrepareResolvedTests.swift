@@ -22,7 +22,7 @@ struct ResolvedDrainState: StateNodeProtocol {
     @Sync(.broadcast) var log: [String] = []
 }
 
-private let giveUp: @Sendable () async -> Void = { try? await safeTaskSleep(for: testHangBound) }
+private let giveUp: @Sendable () async -> Void = { try? await safeTaskSleep(for: testHangBound) } // wall-clock: the hang bound of a race, never reached by a passing run
 
 private final class Routes: @unchecked Sendable {
     private let lock = NSLock()
