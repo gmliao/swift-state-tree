@@ -29,7 +29,7 @@ func simulateRouterJoin<State: StateNodeProtocol>(
     )
     // The in-turn join needs the keeper's transport to be this adapter (the keeper admits in its
     // join's step only then), as a host binds it. `runsSyncPhaseInTurn` is the adapter's side
-    // and is true before the keeper's binding, so bind it here (a repeat binding is a no-op).
+    // and is true before the keeper's binding, so bind it here (binding the same adapter again leaves the same binding: the keeper reads the same answers from it).
     await keeper.setTransport(adapter)
     let builder = testJoinResponseBuilder(landID: await adapter.landIDForOutbound)
     // On a tick land the join completes at the next tick (#954 5c): step ticks at settled
