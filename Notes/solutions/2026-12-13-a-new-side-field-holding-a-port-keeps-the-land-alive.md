@@ -37,9 +37,10 @@ The search took several rounds. Each partial revert of the round's other fixes (
 
 ## Fix
 
-The failure's teardown moves the record into `teardownPort` and sets `failureClosedPort` to nil. The drain flow's `end` link drops both, which covers a land whose failure never reached that teardown.
+The failure's teardown moves the record into `teardownPort` and sets `failureClosedPort` to nil. The drain flow's `end` link drops both, which covers a land whose failure never reached that teardown, and `endCore` drops the record for a core that ends before either.
 
 ## Prevention
 
 - A side field that holds a `LandKeeperTransport` (or anything that holds the keeper) is dropped where `teardownPort` is, in the drain flow's `end` link. State that in the field's doc comment.
+- Drop it on every path that ends the core without that link too: `endCore` (an early end such as `.endCoreForTesting`, before the failure's teardown took the record) drops `failureClosedPort` (Codex r3 on #1430).
 - When a change hangs a transport test only after a land failure, check new fields that hold the port before bisecting logic: revert the field itself, not only the code that reads it.

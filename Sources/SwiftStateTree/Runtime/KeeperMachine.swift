@@ -1079,7 +1079,12 @@ extension KeeperModel {
             case let .beginCalled(definition, value):
                 // The flow answers the caller when it ends.
                 let caller = turn.input
-                withFlowFrameUnlessFailed(behavior, store, &turn) { m, frame, turn in m.flowBegin(definition, caller: caller, value: value, &frame, &turn) }
+                // Nil: the step's prologue failed the land and no flow began to answer the caller
+                // (Codex r3 on #1430).
+                if withFlowFrameUnlessFailed(behavior, store, &turn, { m, frame, turn in m.flowBegin(definition, caller: caller, value: value, &frame, &turn) }) == nil,
+                   let caller {
+                    turn.reply(to: caller, .failure(LandInputRejection.landClosed))
+                }
             case .releaseAll:
                 flowRelease(where: { _ in true }, &turn)
                 if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
@@ -1457,13 +1462,13 @@ extension KeeperModel {
         // A firing ignored for a join in flight starts over, with the full delay, once the
         // last attempt has ended without a player (#954 5c). A committed join inserted its player: nothing is armed.
         if ended > 0, store.withSide({ $0.destroyFiringIgnored }) {
-            // Nil: the re-arm's prologue failed the land (a failure posted while the rows were
-            // pruned, Codex r2 F3 on #1430), after this step requested its teardown above: request
-            // it now, or the land never tears down.
-            if stepUnlessFailed(behavior, store, &turn, { m, side, outputs in m.rearmDestroyAfterIgnoredFiring(behavior, &side, &outputs) }) == nil {
-                startFailureTeardownIfNeeded(behavior, store, &turn)
-            }
+            stepUnlessFailed(behavior, store, &turn) { m, side, outputs in m.rearmDestroyAfterIgnoredFiring(behavior, &side, &outputs) }
         }
+        // The teardown's request again, after the last place in the step that can fail the land:
+        // the takeover waits' release and the join rows' pruning (a failure posted from a reply),
+        // and the re-arm (its prologue or its body), all after the request above (Codex r2 F3 and
+        // r3 on #1430). A land already draining, or not failed, returns at once.
+        startFailureTeardownIfNeeded(behavior, store, &turn)
         answerDroppedCoreInputWaits(behavior, store, &turn)
         let closesIntake = makeStagedSyncFollowUps(behavior, store, &turn)
         // After every place in the step that ends a follow-up's work, the staging included (a
@@ -1691,6 +1696,10 @@ extension KeeperModel {
         // (`destroyTimerForTesting()?.isCancelled`), and no step reads it after the end. A late
         // firing that was already in flight finds `.land` ended and returns.
         store.withSide { $0.destroyTicket?.cancel() }
+        // The port the failure closed goes with the core, as at the drain's end: an end before
+        // the failure's teardown took it (`.endCoreForTesting`) would keep the transport alive
+        // past the land (Codex r3 on #1430, #346).
+        store.withSide { $0.failureClosedPort = nil }
         // The engine's end (#954 5b-2a): it drops the flow items still pending, each in its own
         // step (MF-4), ends every instance, and calls `turn.endAll()` itself.
         flowEndAll(&turn)
@@ -2456,6 +2465,16 @@ extension KeeperModel {
             case let .answered(read):
                 folds = read
             }
+        }
+        // A port bound to a failed land has its gate closed here, as `failLand` closes the port it
+        // finds (Codex r3 on #1430): nothing reaches it before the teardown's end notice (#698).
+        // The port the failure closed is skipped, and so is a gate the re-entry sentinel already
+        // closed (a second close could nest a re-entry). A refused call is harmless: the land has
+        // already failed.
+        if let port, !(port is ReleasedLandTransport), let failure = side.failure,
+           KeeperModel.drainFlowIsAnotherPort(port, than: side.failureClosedPort ?? side.teardownPort),
+           !(KeeperModel.gateObject(port).map { $0 === behavior.reentrySentinel.reentryClosedGate } ?? false) {
+            _ = callOut(behavior, &side, &outputs, { _, _ in port.closeOutputs(for: failure) }) // lint-allow: bare-port: the gate close a land failure performs, on a port bound after it; a re-entry from it finds the land already failed
         }
         side.attachedTransport = port
         side.attachedSyncsInTurn = answer
