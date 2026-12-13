@@ -1,0 +1,67 @@
+# commit 2dd25611afcca2a1f880cada6f492c77dcd7a10f · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+== FlowValue is PlainData
+1123:package protocol FlowValue: PlainData, Sendable {}
+== FlowRecord's link and value are package-visible
+928:    package var link: Int
+929:    package var caller: InputID?
+930:    package var value: any FlowValue
+== the host gets handoffs only for an instance with a caller
+2510:        if let caller = record.caller, staging.returnsHandoffs, flows.landFailure == nil, commitStepAnswer,
+== the initialization begins with no caller
+1002:                withFlowFrame(behavior, store) { m, frame in m.flowBegin(definition, caller: nil, value: value, &frame, &turn) }
+1885:            let result = m.flowBegin(index, caller: nil, value: KeeperInitializationStart(live: true), &frame, &turn)
+2029:        if waiting.isEmpty { admitStop(behavior, store, &turn, caller: nil) }
+== the box's slots
+3:    private var resolving: KeeperInitializeResolving?
+4:    private var resolved: (result: Result<LandContext, any Error>, cancelled: Bool)?
+5:    private var stagedRecord = false
+6:    private var owedOutputs: KeeperInitializeOwedOutputs?
+7:    private var submission: RecorderSubmission?
+8:    private var owedLoopStart: UInt64?
+== the join parks its non-plain resolver inputs and returns plain outputs
+275:    func parkResolverInputs(_ caller: InputID, _ inputs: KeeperJoinResolverInputs) {
+281:    func takeResolverInputs(_ caller: InputID) -> KeeperJoinResolverInputsTake {
+92-@PlainData
+93:struct KeeperJoinResolved: FlowValue {
+361-@PlainData
+362:package enum HeldResolverOutput: Sendable {
+== the owed outputs read ctx only for its resolver outputs
+7248:        let record = initializeTickRecord(behavior, ctx: owed.ctx, sequence: owed.sequence,
+7204:            resolverOutputs: ctx.getAllResolverOutputs().recordedEntries,
+== the record type is Codable, not @PlainData
+425-/// with in-turn sync on, the stream's `initialize` marker places it.
+426:public struct ReevaluationRecordedInitialize: Codable, Sendable {
+== initializeFail keeps the error itself
+7362:        let failure = recordFailure(&side, LandInitializationError(underlying: error))
+== initializationFlowEnded classifies the exit by phase
+9:        case .done, .failed, .abandonedByDrain:
+11:        case .notStarted, .resolving:
+13:        case .recording, .finishing, .startingLoops:
+15:        case .replaying:
+== the phase writes by case
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:6998:            initializationPhase = .replaying
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:7006:            initializationPhase = .finishing
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:7026:            initializationPhase = .resolving(sequence: taken)
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:7178:            initializationPhase = .finishing
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:7182:        initializationPhase = .recording
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:7260:        initializationPhase = .finishing
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:7276:        initializationPhase = .startingLoops
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:7301:        initializationPhase = .done
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:7346:        initializationPhase = .abandonedByDrain
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:7365:        initializationPhase = .failed
+== the replay path's requests and segments
+2:        var request = withTurn { m, side, outputs in m.initializeBegin(behavior, &side, &outputs) }
+19:                    m.initializeAfterReplayHeader(behavior, &side, &outputs, encoding: encoding, failure: failure)
+21:            case .runReplayBeforeTickZero:
+24:                request = withTurn { m, side, outputs in m.initializeFinish(behavior, &side, &outputs) }
+25:            case .runResolvers, .finish:
+28:            case .startLoops:
+33:                    m.initializeDone(behavior, &side, &outputs, tickLoopConfigured: tickLoopConfigured, syncLoopConfigured: syncLoopConfigured)
+37:            case .done:
+== the #955 cancel handle
+Sources/SwiftStateTree/Runtime/KeeperSideStore.swift:165:        holdsInitializeResolversTask = side.initializeResolversTask != nil
+Sources/SwiftStateTree/Runtime/KeeperTurnSide.swift:76:    var initializeResolversTask: KeeperInitializeResolversTask?
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:5487:        side.initializeResolversTask?.cancel()
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:7028:            side.initializeResolversTask = cancellation
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:7085:        side.initializeResolversTask = nil
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:7315:        side.initializeResolversTask = nil
