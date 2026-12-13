@@ -40,7 +40,7 @@ struct LifetimeTests {
         #expect(released != nil)
         f.open("c3")
         // Once the result is handled, nothing holds the actor. No event reports the release, so
-        // poll it, bounded by `testHangBound`: a yield count can run out on a loaded runner
+        // poll it, bounded by `turnTestHangBound` (through `HangBoundTrip`): a yield count can run out on a loaded runner
         // before the effect's task is scheduled (#1105).
         // wall-clock: no event reports the weak reference clearing; a 60 s hang guard, not a deadline
         #expect(await pollWithinTurnHangBound { released == nil })
