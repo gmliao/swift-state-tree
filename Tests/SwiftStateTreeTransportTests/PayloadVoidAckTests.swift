@@ -102,13 +102,14 @@ struct PayloadVoidAckTests {
 
         let session = SessionID("s1"), client = ClientID("c1")
         await adapter.onConnect(sessionID: session, clientID: client)
-        let joined = try #require(try await joinSteppingTicksOnTickLand(keeper) { try await adapter.performJoin(
+        // The adapter's in-turn join (#1333): its JoinResponse and firstSync go out at the flip.
+        _ = try #require(try await joinSteppingTicksOnTickLand(keeper) { try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
             playerSession: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:]),
             clientID: client,
             sessionID: session,
-            authInfo: nil
+            authInfo: nil,
+            joinResponse: testJoinResponseBuilder(landID: "void-ack")
         ) })
-        await adapter.syncStateForNewPlayer(playerID: joined.playerID, sessionID: session)
 
         // As the TypeScript SDK sends it: an opcode array whose payload is an object.
         let client1 = OpcodeTransportMessageEncoder(enablePayloadCompression: false)

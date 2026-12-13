@@ -255,7 +255,6 @@
 1 keeper-init Tests/SwiftStateTreeTransportTests/HybridEventFrameGoldenTests.swift
 1 keeper-tick Tests/SwiftStateTreeTransportTests/HybridEventFrameGoldenTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/HybridEventsAtInitTests.swift
-1 keeper-join Tests/SwiftStateTreeTransportTests/HybridEventsAtInitTests.swift
 2 keeper-tick Tests/SwiftStateTreeTransportTests/HybridEventsAtInitTests.swift
 1 adapter-join Tests/SwiftStateTreeTransportTests/InitialSyncBehindCommitTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/InitialSyncBehindCommitTests.swift
@@ -288,12 +287,10 @@
 1 keeper-join Tests/SwiftStateTreeTransportTests/NFCPlayerIDJoinTests.swift
 2 keeper-tick Tests/SwiftStateTreeTransportTests/PackDepthTests.swift
 1 keeper-tick Tests/SwiftStateTreeTransportTests/PathIndexTests.swift
-1 adapter-join Tests/SwiftStateTreeTransportTests/PayloadVoidAckTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/PayloadVoidAckTests.swift
 1 adapter-join Tests/SwiftStateTreeTransportTests/PerPlayerSyncTablesRowsTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/PerPlayerSyncTablesRowsTests.swift
 1 keeper-tick Tests/SwiftStateTreeTransportTests/PerPlayerSyncTablesRowsTests.swift
-1 adapter-join Tests/SwiftStateTreeTransportTests/PerPlayerSyncTablesScenarioTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/PerPlayerSyncTablesScenarioTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/PublicDescriptorEventIntakeTests.swift
 2 keeper-join Tests/SwiftStateTreeTransportTests/PublicDescriptorEventIntakeTests.swift
@@ -328,7 +325,6 @@
 2 adapter-join Tests/SwiftStateTreeTransportTests/SyncStreamLeaveReplayTests.swift
 2 keeper-init Tests/SwiftStateTreeTransportTests/SyncStreamLeaveReplayTests.swift
 1 keeper-tick Tests/SwiftStateTreeTransportTests/SyncStreamLeaveReplayTests.swift
-1 adapter-join Tests/SwiftStateTreeTransportTests/SyncStreamProducerTests.swift
 2 keeper-init Tests/SwiftStateTreeTransportTests/SyncStreamProducerTests.swift
 2 keeper-join Tests/SwiftStateTreeTransportTests/SyncStreamProducerTests.swift
 6 keeper-tick Tests/SwiftStateTreeTransportTests/SyncStreamProducerTests.swift
@@ -340,7 +336,6 @@
 1 keeper-init Tests/SwiftStateTreeTransportTests/TicklessPassOrdinalTests.swift
 1 keeper-join Tests/SwiftStateTreeTransportTests/TicklessPassOrdinalTests.swift
 1 keeper-tick Tests/SwiftStateTreeTransportTests/TicklessPassOrdinalTests.swift
-1 adapter-join Tests/SwiftStateTreeTransportTests/TransportAdapterActionJobTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterActionJobTests.swift
 2 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterBroadcastOnlySyncTests.swift
 4 keeper-join Tests/SwiftStateTreeTransportTests/TransportAdapterBroadcastOnlySyncTests.swift

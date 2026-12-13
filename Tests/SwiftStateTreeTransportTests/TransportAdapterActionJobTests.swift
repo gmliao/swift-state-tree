@@ -155,14 +155,15 @@ private struct Fixture {
 
     func join(_ session: SessionID, _ client: ClientID, as player: String) async throws {
         await adapter.onConnect(sessionID: session, clientID: client)
-        let result = try await joinSteppingTicksOnTickLand(keeper) { try await adapter.performJoin(
+        // The adapter's in-turn join (#1333): its JoinResponse and firstSync go out at the flip.
+        let result = try await joinSteppingTicksOnTickLand(keeper) { try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
             playerSession: PlayerSession(playerID: player, deviceID: "dev", metadata: [:]),
             clientID: client,
             sessionID: session,
-            authInfo: nil
+            authInfo: nil,
+            joinResponse: testJoinResponseBuilder(landID: "adapter-job")
         ) }
-        let joined = try #require(result)
-        await adapter.syncStateForNewPlayer(playerID: joined.playerID, sessionID: session)
+        _ = try #require(result)
     }
 
     func send(_ requestID: String, _ action: some ActionPayload, from session: SessionID) async throws {

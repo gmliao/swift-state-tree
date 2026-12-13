@@ -235,13 +235,14 @@ struct SyncStreamProducerTests {
         await f.tick()
         let newer = SessionID("sst-session-2"), newerClient = ClientID("sst-client-2")
         await f.adapter.onConnect(sessionID: newer, clientID: newerClient)
-        let joined = try #require(try await joinSteppingTicksOnTickLand(f.keeper) { try await f.adapter.performJoin(
+        // The adapter's in-turn join (#1333): its JoinResponse and firstSync go out at the flip.
+        _ = try #require(try await joinSteppingTicksOnTickLand(f.keeper) { try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
             playerSession: PlayerSession(playerID: f.player.rawValue, deviceID: "dev-2", metadata: [:]),
             clientID: newerClient,
             sessionID: newer,
-            authInfo: nil
+            authInfo: nil,
+            joinResponse: testJoinResponseBuilder(landID: "sync-stream-test")
         ) })
-        await f.adapter.syncStateForNewPlayer(playerID: joined.playerID, sessionID: newer)
         let found = markers(try await f.stream())
         #expect(found.map(\.kind) == [.seed, .clear, .seed])
         #expect(found.map(\.playerID) == Array(repeating: f.player.rawValue, count: 3))
