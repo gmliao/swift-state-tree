@@ -1,0 +1,39 @@
+# commit 8e20a9a81dc35903c259129125f196e8d9ed51d6 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+== MF1: initializeApply's callers (live only) and replay's own OnInitialize run
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:7038:        return initializeApply(behavior, &side, &outputs, ctx: ctx, sequence: taken)
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:7123:        return initializeApply(behavior, &side, &outputs, ctx: ctx, sequence: resolving.sequence)
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:7149:    private mutating func initializeApply(
+159:                try runInitialize(entry, &m.state, ctx)
+== MF1: every initializationApplied reader
+Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:169:        let stateIsSetUp = initializationApplied || behavior.ops.initialize == nil
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:2163:        if !behavior.isTickless, !initializationApplied, !didInitialize {
+Sources/SwiftStateTree/Runtime/KeeperModel.swift:183:    var initializationApplied: Bool { initializationPhase.applied }
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:635:                initializationApplied: m.initializationApplied,
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:3357:    var initializationApplied: Bool
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:6824:        let stateIsSetUp = initializationApplied || behavior.ops.initialize == nil
+== MF1: both drains run handlers only on a live keeper
+6825:        guard initializationFailure == nil, stateIsSetUp, behavior.config.mode == .live else { return .notifyTransport }
+170:        return KeeperDrainProgress(failure: start.failure, runsHandlers: initializationFailure == nil && stateIsSetUp && behavior.config.mode == .live)
+== MF1: only a live keeper has the core (KeeperMachine, the drain flow)
+1033:        if mode == .live {
+707:@Test("A re-evaluation keeper's teardown runs no destroy handler (#826)")
+== S2: the drain flow's non-plain values are owner-side fields its own links set and clear
+132:                frame.side.teardownPort = nil
+133:                frame.side.teardownRandom = nil
+165:            frame.side.teardownPort = frame.side.attachedTransport ?? frame.side.sharedBoundRequester.port
+168:        frame.side.teardownRandom = detachedRandom(behavior)
+== S2: the drain flow's end check reads the model only
+    mutating func drainFlowEndIfDone(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
+        guard drainPhase == .flow, !flows.records.values.contains(where: { $0.isTeardown }) else { return }
+        if !destructionFinished {
+            step(behavior, store) { m, side, outputs in m.drainFinished(behavior, &side, &outputs) }
+        }
+        drainEnded(behavior, store, &turn)
+    }
+== S3: where the box is cleared, and the end paths
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:7316:        behavior.flowReads?.initialization.clear()
+1021:            endCore(behavior, store, &turn)
+1812:        endCore(behavior, store, &turn)
+1840:            endCore(behavior, store, &turn)
+408:        case .endCoreForTesting: .endCoreForTesting
+1013:        case .endCoreForTesting:
