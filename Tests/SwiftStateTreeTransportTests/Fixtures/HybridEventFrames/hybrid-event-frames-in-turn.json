@@ -8,6 +8,15 @@
 
           ],
           "sentAlone" : [
+
+          ],
+          "turnKind" : "syncOnly"
+        },
+        {
+          "lost" : [
+
+          ],
+          "sentAlone" : [
             0,
             1,
             2
@@ -19,15 +28,39 @@
 
           ],
           "sentAlone" : [
+
+          ],
+          "turnKind" : "syncOnly"
+        },
+        {
+          "lost" : [
+
+          ],
+          "sentAlone" : [
             3,
             4,
             5
+          ],
+          "turnKind" : "tick"
+        },
+        {
+          "lost" : [
+
+          ],
+          "sentAlone" : [
+            6,
+            7,
+            8
           ],
           "turnKind" : "tick"
         }
       ],
       "frames" : {
         "session(s1)" : [
+          {
+            "base64" : "eyJraW5kIjoiam9pblJlc3BvbnNlIiwicGF5bG9hZCI6eyJqb2luUmVzcG9uc2UiOnsibGFuZElEIjoiaHlicmlkLWV2ZW50LWZyYW1lcyIsImxhbmRJbnN0YW5jZUlkIjoiaHlicmlkLWV2ZW50LWZyYW1lcyIsImxhbmRUeXBlIjoiIiwicGxheWVySUQiOiJwMSIsInBsYXllclNsb3QiOjEyNSwicmVxdWVzdElEIjoidGVzdC1qb2luIiwic3VjY2VzcyI6dHJ1ZX19fQ==",
+            "text" : "{\"kind\":\"joinResponse\",\"payload\":{\"joinResponse\":{\"landID\":\"hybrid-event-frames\",\"landInstanceId\":\"hybrid-event-frames\",\"landType\":\"\",\"playerID\":\"p1\",\"playerSlot\":125,\"requestID\":\"test-join\",\"success\":true}}}"
+          },
           {
             "base64" : "kgGUAMABAA=="
           },
@@ -51,7 +84,21 @@
             "text" : "{\"kind\":\"event\",\"payload\":{\"fromServer\":{\"payload\":{\"message\":\"p1\",\"n\":2},\"type\":\"HybridGolden\"}}}"
           },
           {
-            "base64" : "k2uSApQAwAECkA=="
+            "base64" : "k2uSAZQAwAECkA=="
+          },
+          {
+            "base64" : "kQE="
+          },
+          {
+            "base64" : "eyJraW5kIjoiZXZlbnQiLCJwYXlsb2FkIjp7ImZyb21TZXJ2ZXIiOnsicGF5bG9hZCI6eyJtZXNzYWdlIjoiYWxsIiwibiI6M30sInR5cGUiOiJIeWJyaWRHb2xkZW4ifX19",
+            "text" : "{\"kind\":\"event\",\"payload\":{\"fromServer\":{\"payload\":{\"message\":\"all\",\"n\":3},\"type\":\"HybridGolden\"}}}"
+          },
+          {
+            "base64" : "eyJraW5kIjoiZXZlbnQiLCJwYXlsb2FkIjp7ImZyb21TZXJ2ZXIiOnsicGF5bG9hZCI6eyJtZXNzYWdlIjoicDEiLCJuIjozfSwidHlwZSI6Ikh5YnJpZEdvbGRlbiJ9fX0=",
+            "text" : "{\"kind\":\"event\",\"payload\":{\"fromServer\":{\"payload\":{\"message\":\"p1\",\"n\":3},\"type\":\"HybridGolden\"}}}"
+          },
+          {
+            "base64" : "k2uSApQAwAEDkA=="
           },
           {
             "base64" : "eyJraW5kIjoiZXZlbnQiLCJwYXlsb2FkIjp7ImZyb21TZXJ2ZXIiOnsicGF5bG9hZCI6eyJtZXNzYWdlIjoiZGlyZWN0IiwibiI6MH0sInR5cGUiOiJIeWJyaWRHb2xkZW4ifX19",
@@ -60,21 +107,28 @@
         ],
         "session(s2)" : [
           {
-            "base64" : "kgGUAMABAA=="
+            "base64" : "eyJraW5kIjoiam9pblJlc3BvbnNlIiwicGF5bG9hZCI6eyJqb2luUmVzcG9uc2UiOnsibGFuZElEIjoiaHlicmlkLWV2ZW50LWZyYW1lcyIsImxhbmRJbnN0YW5jZUlkIjoiaHlicmlkLWV2ZW50LWZyYW1lcyIsImxhbmRUeXBlIjoiIiwicGxheWVySUQiOiJwMiIsInBsYXllclNsb3QiOjQ0OCwicmVxdWVzdElEIjoidGVzdC1qb2luIiwic3VjY2VzcyI6dHJ1ZX19fQ==",
+            "text" : "{\"kind\":\"joinResponse\",\"payload\":{\"joinResponse\":{\"landID\":\"hybrid-event-frames\",\"landInstanceId\":\"hybrid-event-frames\",\"landType\":\"\",\"playerID\":\"p2\",\"playerSlot\":448,\"requestID\":\"test-join\",\"success\":true}}}"
           },
           {
-            "base64" : "eyJraW5kIjoiZXZlbnQiLCJwYXlsb2FkIjp7ImZyb21TZXJ2ZXIiOnsicGF5bG9hZCI6eyJtZXNzYWdlIjoiYWxsIiwibiI6MX0sInR5cGUiOiJIeWJyaWRHb2xkZW4ifX19",
-            "text" : "{\"kind\":\"event\",\"payload\":{\"fromServer\":{\"payload\":{\"message\":\"all\",\"n\":1},\"type\":\"HybridGolden\"}}}"
-          },
-          {
-            "base64" : "k2uSApQAwAEBkA=="
+            "base64" : "kgGUAMABAQ=="
           },
           {
             "base64" : "eyJraW5kIjoiZXZlbnQiLCJwYXlsb2FkIjp7ImZyb21TZXJ2ZXIiOnsicGF5bG9hZCI6eyJtZXNzYWdlIjoiYWxsIiwibiI6Mn0sInR5cGUiOiJIeWJyaWRHb2xkZW4ifX19",
             "text" : "{\"kind\":\"event\",\"payload\":{\"fromServer\":{\"payload\":{\"message\":\"all\",\"n\":2},\"type\":\"HybridGolden\"}}}"
           },
           {
-            "base64" : "k2uSApQAwAECkA=="
+            "base64" : "k2uSAZQAwAECkA=="
+          },
+          {
+            "base64" : "kQE="
+          },
+          {
+            "base64" : "eyJraW5kIjoiZXZlbnQiLCJwYXlsb2FkIjp7ImZyb21TZXJ2ZXIiOnsicGF5bG9hZCI6eyJtZXNzYWdlIjoiYWxsIiwibiI6M30sInR5cGUiOiJIeWJyaWRHb2xkZW4ifX19",
+            "text" : "{\"kind\":\"event\",\"payload\":{\"fromServer\":{\"payload\":{\"message\":\"all\",\"n\":3},\"type\":\"HybridGolden\"}}}"
+          },
+          {
+            "base64" : "k2uSApQAwAEDkA=="
           }
         ]
       }
@@ -87,6 +141,15 @@
 
           ],
           "sentAlone" : [
+
+          ],
+          "turnKind" : "syncOnly"
+        },
+        {
+          "lost" : [
+
+          ],
+          "sentAlone" : [
             0,
             1,
             2
@@ -98,15 +161,39 @@
 
           ],
           "sentAlone" : [
+
+          ],
+          "turnKind" : "syncOnly"
+        },
+        {
+          "lost" : [
+
+          ],
+          "sentAlone" : [
             3,
             4,
             5
+          ],
+          "turnKind" : "tick"
+        },
+        {
+          "lost" : [
+
+          ],
+          "sentAlone" : [
+            6,
+            7,
+            8
           ],
           "turnKind" : "tick"
         }
       ],
       "frames" : {
         "session(s1)" : [
+          {
+            "base64" : "eyJraW5kIjoiam9pblJlc3BvbnNlIiwicGF5bG9hZCI6eyJqb2luUmVzcG9uc2UiOnsibGFuZElEIjoiaHlicmlkLWV2ZW50LWZyYW1lcyIsImxhbmRJbnN0YW5jZUlkIjoiaHlicmlkLWV2ZW50LWZyYW1lcyIsImxhbmRUeXBlIjoiIiwicGxheWVySUQiOiJwMSIsInBsYXllclNsb3QiOjEyNSwicmVxdWVzdElEIjoidGVzdC1qb2luIiwic3VjY2VzcyI6dHJ1ZX19fQ==",
+            "text" : "{\"kind\":\"joinResponse\",\"payload\":{\"joinResponse\":{\"landID\":\"hybrid-event-frames\",\"landInstanceId\":\"hybrid-event-frames\",\"landType\":\"\",\"playerID\":\"p1\",\"playerSlot\":125,\"requestID\":\"test-join\",\"success\":true}}}"
+          },
           {
             "base64" : "kgGUAMABAA=="
           },
@@ -130,7 +217,21 @@
             "text" : "{\"kind\":\"event\",\"payload\":{\"fromServer\":{\"payload\":{\"message\":\"p1\",\"n\":2},\"type\":\"HybridGolden\"}}}"
           },
           {
-            "base64" : "k2uSApQAwAECkA=="
+            "base64" : "k2uSAZQAwAECkA=="
+          },
+          {
+            "base64" : "kQE="
+          },
+          {
+            "base64" : "eyJraW5kIjoiZXZlbnQiLCJwYXlsb2FkIjp7ImZyb21TZXJ2ZXIiOnsicGF5bG9hZCI6eyJtZXNzYWdlIjoiYWxsIiwibiI6M30sInR5cGUiOiJIeWJyaWRHb2xkZW4ifX19",
+            "text" : "{\"kind\":\"event\",\"payload\":{\"fromServer\":{\"payload\":{\"message\":\"all\",\"n\":3},\"type\":\"HybridGolden\"}}}"
+          },
+          {
+            "base64" : "eyJraW5kIjoiZXZlbnQiLCJwYXlsb2FkIjp7ImZyb21TZXJ2ZXIiOnsicGF5bG9hZCI6eyJtZXNzYWdlIjoicDEiLCJuIjozfSwidHlwZSI6Ikh5YnJpZEdvbGRlbiJ9fX0=",
+            "text" : "{\"kind\":\"event\",\"payload\":{\"fromServer\":{\"payload\":{\"message\":\"p1\",\"n\":3},\"type\":\"HybridGolden\"}}}"
+          },
+          {
+            "base64" : "k2uSApQAwAEDkA=="
           },
           {
             "base64" : "eyJraW5kIjoiZXZlbnQiLCJwYXlsb2FkIjp7ImZyb21TZXJ2ZXIiOnsicGF5bG9hZCI6eyJtZXNzYWdlIjoiZGlyZWN0IiwibiI6MH0sInR5cGUiOiJIeWJyaWRHb2xkZW4ifX19",
@@ -139,21 +240,28 @@
         ],
         "session(s2)" : [
           {
-            "base64" : "kgGUAMABAA=="
+            "base64" : "eyJraW5kIjoiam9pblJlc3BvbnNlIiwicGF5bG9hZCI6eyJqb2luUmVzcG9uc2UiOnsibGFuZElEIjoiaHlicmlkLWV2ZW50LWZyYW1lcyIsImxhbmRJbnN0YW5jZUlkIjoiaHlicmlkLWV2ZW50LWZyYW1lcyIsImxhbmRUeXBlIjoiIiwicGxheWVySUQiOiJwMiIsInBsYXllclNsb3QiOjQ0OCwicmVxdWVzdElEIjoidGVzdC1qb2luIiwic3VjY2VzcyI6dHJ1ZX19fQ==",
+            "text" : "{\"kind\":\"joinResponse\",\"payload\":{\"joinResponse\":{\"landID\":\"hybrid-event-frames\",\"landInstanceId\":\"hybrid-event-frames\",\"landType\":\"\",\"playerID\":\"p2\",\"playerSlot\":448,\"requestID\":\"test-join\",\"success\":true}}}"
           },
           {
-            "base64" : "eyJraW5kIjoiZXZlbnQiLCJwYXlsb2FkIjp7ImZyb21TZXJ2ZXIiOnsicGF5bG9hZCI6eyJtZXNzYWdlIjoiYWxsIiwibiI6MX0sInR5cGUiOiJIeWJyaWRHb2xkZW4ifX19",
-            "text" : "{\"kind\":\"event\",\"payload\":{\"fromServer\":{\"payload\":{\"message\":\"all\",\"n\":1},\"type\":\"HybridGolden\"}}}"
-          },
-          {
-            "base64" : "k2uSApQAwAEBkA=="
+            "base64" : "kgGUAMABAQ=="
           },
           {
             "base64" : "eyJraW5kIjoiZXZlbnQiLCJwYXlsb2FkIjp7ImZyb21TZXJ2ZXIiOnsicGF5bG9hZCI6eyJtZXNzYWdlIjoiYWxsIiwibiI6Mn0sInR5cGUiOiJIeWJyaWRHb2xkZW4ifX19",
             "text" : "{\"kind\":\"event\",\"payload\":{\"fromServer\":{\"payload\":{\"message\":\"all\",\"n\":2},\"type\":\"HybridGolden\"}}}"
           },
           {
-            "base64" : "k2uSApQAwAECkA=="
+            "base64" : "k2uSAZQAwAECkA=="
+          },
+          {
+            "base64" : "kQE="
+          },
+          {
+            "base64" : "eyJraW5kIjoiZXZlbnQiLCJwYXlsb2FkIjp7ImZyb21TZXJ2ZXIiOnsicGF5bG9hZCI6eyJtZXNzYWdlIjoiYWxsIiwibiI6M30sInR5cGUiOiJIeWJyaWRHb2xkZW4ifX19",
+            "text" : "{\"kind\":\"event\",\"payload\":{\"fromServer\":{\"payload\":{\"message\":\"all\",\"n\":3},\"type\":\"HybridGolden\"}}}"
+          },
+          {
+            "base64" : "k2uSApQAwAEDkA=="
           }
         ]
       }
@@ -161,6 +269,15 @@
     {
       "cell" : "opcodeJsonArray|eventHashes=false",
       "eventsNotMerged" : [
+        {
+          "lost" : [
+
+          ],
+          "sentAlone" : [
+
+          ],
+          "turnKind" : "syncOnly"
+        },
         {
           "lost" : [
 
@@ -177,15 +294,39 @@
 
           ],
           "sentAlone" : [
+
+          ],
+          "turnKind" : "syncOnly"
+        },
+        {
+          "lost" : [
+
+          ],
+          "sentAlone" : [
             3,
             4,
             5
+          ],
+          "turnKind" : "tick"
+        },
+        {
+          "lost" : [
+
+          ],
+          "sentAlone" : [
+            6,
+            7,
+            8
           ],
           "turnKind" : "tick"
         }
       ],
       "frames" : {
         "session(s1)" : [
+          {
+            "base64" : "eyJraW5kIjoiam9pblJlc3BvbnNlIiwicGF5bG9hZCI6eyJqb2luUmVzcG9uc2UiOnsibGFuZElEIjoiaHlicmlkLWV2ZW50LWZyYW1lcyIsImxhbmRJbnN0YW5jZUlkIjoiaHlicmlkLWV2ZW50LWZyYW1lcyIsImxhbmRUeXBlIjoiIiwicGxheWVySUQiOiJwMSIsInBsYXllclNsb3QiOjEyNSwicmVxdWVzdElEIjoidGVzdC1qb2luIiwic3VjY2VzcyI6dHJ1ZX19fQ==",
+            "text" : "{\"kind\":\"joinResponse\",\"payload\":{\"joinResponse\":{\"landID\":\"hybrid-event-frames\",\"landInstanceId\":\"hybrid-event-frames\",\"landType\":\"\",\"playerID\":\"p1\",\"playerSlot\":125,\"requestID\":\"test-join\",\"success\":true}}}"
+          },
           {
             "base64" : "kgGUAMABAA=="
           },
@@ -209,7 +350,21 @@
             "text" : "[103,1,\"HybridGolden\",[\"p1\",2]]"
           },
           {
-            "base64" : "k2uSApQAwAECkA=="
+            "base64" : "k2uSAZQAwAECkA=="
+          },
+          {
+            "base64" : "kQE="
+          },
+          {
+            "base64" : "WzEwMywxLCJIeWJyaWRHb2xkZW4iLFsiYWxsIiwzXV0=",
+            "text" : "[103,1,\"HybridGolden\",[\"all\",3]]"
+          },
+          {
+            "base64" : "WzEwMywxLCJIeWJyaWRHb2xkZW4iLFsicDEiLDNdXQ==",
+            "text" : "[103,1,\"HybridGolden\",[\"p1\",3]]"
+          },
+          {
+            "base64" : "k2uSApQAwAEDkA=="
           },
           {
             "base64" : "WzEwMywxLCJIeWJyaWRHb2xkZW4iLFsiZGlyZWN0IiwwXV0=",
@@ -218,21 +373,28 @@
         ],
         "session(s2)" : [
           {
-            "base64" : "kgGUAMABAA=="
+            "base64" : "eyJraW5kIjoiam9pblJlc3BvbnNlIiwicGF5bG9hZCI6eyJqb2luUmVzcG9uc2UiOnsibGFuZElEIjoiaHlicmlkLWV2ZW50LWZyYW1lcyIsImxhbmRJbnN0YW5jZUlkIjoiaHlicmlkLWV2ZW50LWZyYW1lcyIsImxhbmRUeXBlIjoiIiwicGxheWVySUQiOiJwMiIsInBsYXllclNsb3QiOjQ0OCwicmVxdWVzdElEIjoidGVzdC1qb2luIiwic3VjY2VzcyI6dHJ1ZX19fQ==",
+            "text" : "{\"kind\":\"joinResponse\",\"payload\":{\"joinResponse\":{\"landID\":\"hybrid-event-frames\",\"landInstanceId\":\"hybrid-event-frames\",\"landType\":\"\",\"playerID\":\"p2\",\"playerSlot\":448,\"requestID\":\"test-join\",\"success\":true}}}"
           },
           {
-            "base64" : "WzEwMywxLCJIeWJyaWRHb2xkZW4iLFsiYWxsIiwxXV0=",
-            "text" : "[103,1,\"HybridGolden\",[\"all\",1]]"
-          },
-          {
-            "base64" : "k2uSApQAwAEBkA=="
+            "base64" : "kgGUAMABAQ=="
           },
           {
             "base64" : "WzEwMywxLCJIeWJyaWRHb2xkZW4iLFsiYWxsIiwyXV0=",
             "text" : "[103,1,\"HybridGolden\",[\"all\",2]]"
           },
           {
-            "base64" : "k2uSApQAwAECkA=="
+            "base64" : "k2uSAZQAwAECkA=="
+          },
+          {
+            "base64" : "kQE="
+          },
+          {
+            "base64" : "WzEwMywxLCJIeWJyaWRHb2xkZW4iLFsiYWxsIiwzXV0=",
+            "text" : "[103,1,\"HybridGolden\",[\"all\",3]]"
+          },
+          {
+            "base64" : "k2uSApQAwAEDkA=="
           }
         ]
       }
@@ -240,6 +402,15 @@
     {
       "cell" : "opcodeJsonArray|eventHashes=true",
       "eventsNotMerged" : [
+        {
+          "lost" : [
+
+          ],
+          "sentAlone" : [
+
+          ],
+          "turnKind" : "syncOnly"
+        },
         {
           "lost" : [
 
@@ -256,15 +427,39 @@
 
           ],
           "sentAlone" : [
+
+          ],
+          "turnKind" : "syncOnly"
+        },
+        {
+          "lost" : [
+
+          ],
+          "sentAlone" : [
             3,
             4,
             5
+          ],
+          "turnKind" : "tick"
+        },
+        {
+          "lost" : [
+
+          ],
+          "sentAlone" : [
+            6,
+            7,
+            8
           ],
           "turnKind" : "tick"
         }
       ],
       "frames" : {
         "session(s1)" : [
+          {
+            "base64" : "eyJraW5kIjoiam9pblJlc3BvbnNlIiwicGF5bG9hZCI6eyJqb2luUmVzcG9uc2UiOnsibGFuZElEIjoiaHlicmlkLWV2ZW50LWZyYW1lcyIsImxhbmRJbnN0YW5jZUlkIjoiaHlicmlkLWV2ZW50LWZyYW1lcyIsImxhbmRUeXBlIjoiIiwicGxheWVySUQiOiJwMSIsInBsYXllclNsb3QiOjEyNSwicmVxdWVzdElEIjoidGVzdC1qb2luIiwic3VjY2VzcyI6dHJ1ZX19fQ==",
+            "text" : "{\"kind\":\"joinResponse\",\"payload\":{\"joinResponse\":{\"landID\":\"hybrid-event-frames\",\"landInstanceId\":\"hybrid-event-frames\",\"landType\":\"\",\"playerID\":\"p1\",\"playerSlot\":125,\"requestID\":\"test-join\",\"success\":true}}}"
+          },
           {
             "base64" : "kgGUAMABAA=="
           },
@@ -288,7 +483,21 @@
             "text" : "[103,1,1,[\"p1\",2]]"
           },
           {
-            "base64" : "k2uSApQAwAECkA=="
+            "base64" : "k2uSAZQAwAECkA=="
+          },
+          {
+            "base64" : "kQE="
+          },
+          {
+            "base64" : "WzEwMywxLDEsWyJhbGwiLDNdXQ==",
+            "text" : "[103,1,1,[\"all\",3]]"
+          },
+          {
+            "base64" : "WzEwMywxLDEsWyJwMSIsM11d",
+            "text" : "[103,1,1,[\"p1\",3]]"
+          },
+          {
+            "base64" : "k2uSApQAwAEDkA=="
           },
           {
             "base64" : "WzEwMywxLDEsWyJkaXJlY3QiLDBdXQ==",
@@ -297,21 +506,28 @@
         ],
         "session(s2)" : [
           {
-            "base64" : "kgGUAMABAA=="
+            "base64" : "eyJraW5kIjoiam9pblJlc3BvbnNlIiwicGF5bG9hZCI6eyJqb2luUmVzcG9uc2UiOnsibGFuZElEIjoiaHlicmlkLWV2ZW50LWZyYW1lcyIsImxhbmRJbnN0YW5jZUlkIjoiaHlicmlkLWV2ZW50LWZyYW1lcyIsImxhbmRUeXBlIjoiIiwicGxheWVySUQiOiJwMiIsInBsYXllclNsb3QiOjQ0OCwicmVxdWVzdElEIjoidGVzdC1qb2luIiwic3VjY2VzcyI6dHJ1ZX19fQ==",
+            "text" : "{\"kind\":\"joinResponse\",\"payload\":{\"joinResponse\":{\"landID\":\"hybrid-event-frames\",\"landInstanceId\":\"hybrid-event-frames\",\"landType\":\"\",\"playerID\":\"p2\",\"playerSlot\":448,\"requestID\":\"test-join\",\"success\":true}}}"
           },
           {
-            "base64" : "WzEwMywxLDEsWyJhbGwiLDFdXQ==",
-            "text" : "[103,1,1,[\"all\",1]]"
-          },
-          {
-            "base64" : "k2uSApQAwAEBkA=="
+            "base64" : "kgGUAMABAQ=="
           },
           {
             "base64" : "WzEwMywxLDEsWyJhbGwiLDJdXQ==",
             "text" : "[103,1,1,[\"all\",2]]"
           },
           {
-            "base64" : "k2uSApQAwAECkA=="
+            "base64" : "k2uSAZQAwAECkA=="
+          },
+          {
+            "base64" : "kQE="
+          },
+          {
+            "base64" : "WzEwMywxLDEsWyJhbGwiLDNdXQ==",
+            "text" : "[103,1,1,[\"all\",3]]"
+          },
+          {
+            "base64" : "k2uSApQAwAEDkA=="
           }
         ]
       }

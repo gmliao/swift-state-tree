@@ -465,18 +465,6 @@ extension SyncStreamFixture where S == SyncStreamDropState {
             sessionID: session
         )
     }
-
-    /// Joins and registers the session without the firstSync.
-    func joinWithoutFirstSync() async throws {
-        await adapter.onConnect(sessionID: session, clientID: client)
-        _ = try await keeper.join(
-            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
-            clientID: client,
-            sessionID: session,
-            services: LandServices()
-        )
-        await adapter.registerSession(sessionID: session, clientID: client, playerID: player, authInfo: nil)
-    }
 }
 
 @Suite("Sync stream producer: drops, legacy cycles, order", .timeLimit(.minutes(1)))
