@@ -187,14 +187,10 @@ func runMultiRoomBenchmarkLand<State: StateNodeProtocol>(
                 deviceID: "device-\(roomIndex)-\(playerIndex)",
                 metadata: [:]
             )
-            if let result = try? await keeper.stepTicks(until: { try await adapter.performJoin(
-                playerSession: playerSession,
-                clientID: clientID,
-                sessionID: sessionID,
-                authInfo: nil as AuthenticatedInfo?
-            ) }) {
-                await adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
-            }
+            await benchmarkJoin(
+                keeper: keeper, adapter: adapter, landID: landID.stringValue,
+                playerSession: playerSession, clientID: clientID, sessionID: sessionID
+            )
         }
         
         // Initial sync
@@ -537,14 +533,10 @@ func runMultiRoomBenchmark(
                 deviceID: "device-\(roomIndex)-\(playerIndex)",
                 metadata: [:]
             )
-            if let result = try? await keeper.stepTicks(until: { try await adapter.performJoin(
-                playerSession: playerSession,
-                clientID: clientID,
-                sessionID: sessionID,
-                authInfo: nil as AuthenticatedInfo?
-            ) }) {
-                await adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
-            }
+            await benchmarkJoin(
+                keeper: keeper, adapter: adapter, landID: landID.stringValue,
+                playerSession: playerSession, clientID: clientID, sessionID: sessionID
+            )
         }
         
         // Fail loudly if the land's join policy rejected any player
@@ -748,7 +740,8 @@ func runMultiRoomBenchmark(
                 perfWindow?.end(.nonsync)
                 let syncStart = ContinuousClock.now
                 if !rejoining.isEmpty {
-                    // `--rejoin-every`: the joiner's firstSync, timed with the room's sync.
+                    // `--rejoin-every`: counts the joiner's firstSync, which its join's flip
+                    // already sent before the timed span (#1333).
                     await rejoining[roomIndex].sendFirstSync(room: room)
                 }
                 await room.adapter.syncNow()
@@ -948,14 +941,10 @@ func runBenchmark(
             deviceID: "device-\(index)",
             metadata: [:]
         )
-        if let result = try? await keeper.stepTicks(until: { try await adapter.performJoin(
-            playerSession: playerSession,
-            clientID: clientID,
-            sessionID: sessionID,
-            authInfo: nil as AuthenticatedInfo?
-        ) }) {
-            await adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
-        }
+        await benchmarkJoin(
+            keeper: keeper, adapter: adapter, landID: "benchmark-land",
+            playerSession: playerSession, clientID: clientID, sessionID: sessionID
+        )
     }
 
     // Initial sync

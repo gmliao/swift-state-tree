@@ -99,6 +99,29 @@ public struct TransportAdapterBenchmarkHandle<State: StateNodeProtocol>: Sendabl
         )
     }
 
+    /// The in-turn join, the router's (#1333): the JoinResponse `joinResponse` builds and the
+    /// firstSync go out in the join's flip, after OnJoin, so the caller sends neither. Returns
+    /// once the session flipped; `nil` when the join was denied; throws `JoinFlipError` when the
+    /// flip failed. It completes in a turn only when the keeper is bound to this adapter
+    /// (`keeper.setTransport(keeperTransport)`): `Joined.completedInTurn` false is the fallback,
+    /// where nothing was sent to the session and every sync skips it.
+    nonisolated(nonsending) public func performJoin(
+        playerSession: PlayerSession,
+        clientID: ClientID,
+        sessionID: SessionID,
+        authInfo: AuthenticatedInfo?,
+        joinResponse: @escaping @Sendable (PlayerID, Int32) -> Data?
+    ) async throws -> Joined? {
+        guard let result = try await adapter.performJoin(
+            playerSession: playerSession, clientID: clientID, sessionID: sessionID, authInfo: authInfo,
+            joinResponse: joinResponse
+        ) else { return nil }
+        return Joined(
+            playerID: result.playerID, sessionID: result.sessionID,
+            playerSlot: result.playerSlot, completedInTurn: result.completedInTurn
+        )
+    }
+
     @available(*, deprecated, message: "goes with the builder-less performJoin (#1333)")
     nonisolated(nonsending) public func syncStateForNewPlayer(playerID: PlayerID, sessionID: SessionID) async {
         await adapter.syncStateForNewPlayerNotInTurn(playerID: playerID, sessionID: sessionID)

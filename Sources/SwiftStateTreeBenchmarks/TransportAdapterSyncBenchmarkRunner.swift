@@ -265,15 +265,10 @@ struct TransportAdapterSyncBenchmarkRunner: BenchmarkRunner {
                 deviceID: "device-\(index)",
                 metadata: [:]
             )
-            if let joined = try? await adapter.performJoin(
-                playerSession: playerSession,
-                clientID: clientID,
-                sessionID: sessionID,
-                authInfo: nil as AuthenticatedInfo?
-            ) {
-                // A joined session gets diffs only after its first sync.
-                await adapter.syncStateForNewPlayer(playerID: joined.playerID, sessionID: sessionID)
-            }
+            await benchmarkJoin(
+                adapter: adapter, landID: "benchmark-land",
+                playerSession: playerSession, clientID: clientID, sessionID: sessionID
+            )
         }
 
         // Initial sync to populate cache

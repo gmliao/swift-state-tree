@@ -29,6 +29,8 @@ private struct FrameIdentityRun<State: StateNodeProtocol> {
     let keeper: LandKeeper<State>
     let adapter: TransportAdapter
     let transport: FrameRecordingTransport
+    /// The JoinResponse builder: each join completes in a turn, as the router's does (#1333).
+    let joinResponse: @Sendable (PlayerID, Int32) -> Data?
 
     init(
         definition: LandDefinition<State>,
@@ -40,6 +42,13 @@ private struct FrameIdentityRun<State: StateNodeProtocol> {
         pathHashes: [String: UInt32]
     ) async {
         transport = FrameRecordingTransport()
+        let id = LandID(landID)
+        joinResponse = { playerID, playerSlot in
+            try? TransportEncodingConfig.json.makeMessageEncoder().encode(TransportMessage.joinResponse(
+                requestID: "frame-identity-join", success: true, landType: id.landType, landInstanceId: id.instanceId,
+                landID: id.rawValue, playerID: playerID.rawValue, playerSlot: playerSlot, encoding: nil,
+                reason: nil, stateUpdateFeatures: nil))
+        }
         // No loops: the script ticks and syncs, so two runs are comparable.
         keeper = LandKeeper<State>(definition: definition, initialState: State(), autoStartLoops: false, landID: landID)
         var config = TransportEnvConfig(
@@ -66,13 +75,16 @@ private struct FrameIdentityRun<State: StateNodeProtocol> {
     func join(_ name: String) async throws {
         let session = SessionID(fixed: "s-\(name)"), client = ClientID("c-\(name)")
         await adapter.onConnect(sessionID: session, clientID: client)
-        _ = try await keeper.stepTicks(until: { try await adapter.performJoin(
+        let joined = try await keeper.stepTicks(until: { try await adapter.performJoin(
             playerSession: PlayerSession(playerID: name),
             clientID: client,
             sessionID: session,
-            authInfo: nil
+            authInfo: nil,
+            joinResponse: joinResponse
         ) })
-        await adapter.syncStateForNewPlayer(playerID: PlayerID(name), sessionID: session)
+        // A join that fell back would leave both runs empty, and the comparison would pass with
+        // nothing compared.
+        #expect(joined?.completedInTurn == true, "\(name)'s join didn't complete in a turn")
         await settle()
     }
 

@@ -2922,6 +2922,14 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// after `hangBound` if it never does, so a test of a failure that doesn't happen fails
     /// instead of hanging. Event-driven: a submitted failure is applied by a turn that runs
     /// after the submitter returns; the bound is only a hang guard.
+    ///
+    /// It returns true only after the failing segment has finished, its output gates closed
+    /// included (#1453): on the core path the waiter is resumed from the segment's staged
+    /// outputs (`KeeperDrainFlag.endFailureSegment`), as the keeper-side waiters are
+    /// (`takeFailureWaitersForTesting`). A caller that parks after the failure was set but
+    /// before the segment ended waits for the end too. That late-waiter window can't be held
+    /// from inside a segment, so no row pins it; the wait's check of `failureSegmentEnded`
+    /// is what closes it.
     @discardableResult
     package func waitForFailureForTesting(hangBound: Duration = .seconds(30)) async -> Bool {
         // The core path (4d-5 PR B, 3c): the waiter parks on the shared flag the core sets.
@@ -3646,8 +3654,12 @@ final class KeeperDrainFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var setCause: LandDestructionCause?
     private var setFailure: LandFailure?
+    /// The failing segment has finished (`endFailureSegment`): what the failure waiters wait
+    /// for, not the flag itself, which is set in the middle of the segment (#1453).
+    private var failureSegmentEnded = false
     // Tests only (the core path's twins of the keeper's failure and drain-start waits, 4d-5
-    // PR B, 3c). Each waiter is registered after a check of the flag in the same lock section,
+    // PR B, 3c). Each waiter is registered after a check of its event in the same lock section
+    // (`failureSegmentEnded` for the failure waiters, `drainWasRequested` for the drain-start ones),
     // and each continuation leaves its table under the lock before it is resumed, outside it:
     // no lost wakeup, no double resume.
     private var drainWasRequested = false
@@ -3689,18 +3701,32 @@ final class KeeperDrainFlag: @unchecked Sendable {
     }
 
     /// Sets the flag with cause `.failed` and stores `failure`, if no cause was set yet.
-    /// Returns whether this call set it.
+    /// Returns whether this call set it. It wakes no failure waiter: the flag is set in the
+    /// middle of the failing segment, which still closes the output gates after this call. The
+    /// caller stages `endFailureSegment` after that segment (#1453). The one production caller
+    /// is `failLand`, a keeper segment; a caller outside any segment has nothing to wait for and
+    /// calls `endFailureSegment` right after this. A flow link that sets the flag in an entry
+    /// that then settles has its staging dropped and `failLand` skipped, so nothing ends the
+    /// segment: that link calls `endFailureSegment` itself (`KeeperFlowFrameTests`).
     func setFailed(_ failure: LandFailure) -> Bool {
-        let waiters: [CheckedContinuation<Bool, Never>]? = lock.withLock {
-            guard setCause == nil else { return nil }
+        lock.withLock {
+            guard setCause == nil else { return false }
             setCause = .failed
             setFailure = failure
+            return true
+        }
+    }
+
+    /// The failing segment has finished, its output gates closed included: resumes the failure
+    /// waiters, and a waiter that parks later returns at once. Staged by `failLand` into the
+    /// segment's outputs, as the keeper-side waiters' resume is.
+    func endFailureSegment() {
+        let waiters: [CheckedContinuation<Bool, Never>] = lock.withLock {
+            failureSegmentEnded = true
             defer { failureWaiters.removeAll() }
             return Array(failureWaiters.values)
         }
-        guard let waiters else { return false }
         for waiter in waiters { waiter.resume(returning: true) }
-        return true
     }
 
     /// The core's drain was requested (its `drainRequested`, set where the keeper installs its
@@ -3734,7 +3760,7 @@ final class KeeperDrainFlag: @unchecked Sendable {
         defer { expiry.cancel() }
         return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             let (answer, parked): (Bool?, (@Sendable () -> Void)?) = lock.withLock {
-                if setFailure != nil { return (true, nil) }
+                if failureSegmentEnded { return (true, nil) }
                 if endedBeforeParking.remove(id) != nil { return (false, nil) }
                 failureWaiters[id] = continuation
                 return (nil, onWaiterParked)
@@ -3747,7 +3773,7 @@ final class KeeperDrainFlag: @unchecked Sendable {
     private func endFailureWaiter(_ id: UInt64) {
         let waiter: CheckedContinuation<Bool, Never>? = lock.withLock {
             if let waiter = failureWaiters.removeValue(forKey: id) { return waiter }
-            if setFailure == nil { endedBeforeParking.insert(id) }
+            if !failureSegmentEnded { endedBeforeParking.insert(id) }
             return nil
         }
         waiter?.resume(returning: false)
@@ -5487,9 +5513,13 @@ extension KeeperModel {
         // The waiters leave inline; their resume is staged (§3.3).
         let drainStarted = side.takeDrainStartedWaitersForTesting()
         let failureWaiters = side.takeFailureWaitersForTesting()
+        let flag = side.sharedDrainFlag
         outputs.stage {
             drainStarted.forEach { $0.resume() }
             failureWaiters.forEach { $0.resume(returning: true) }
+            // The core path's failure waiters wait on the flag, and wake only now: after this
+            // segment closed the output gates (#1453).
+            flag.endFailureSegment()
         }
     }
 
