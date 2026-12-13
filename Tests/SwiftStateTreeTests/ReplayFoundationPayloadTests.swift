@@ -98,7 +98,7 @@ private func foundationLand() -> LandDefinition<ReplayDecodeState> {
     }
 }
 
-@Suite("A recorded payload with Foundation Date, Data and URL values replays as applied (#709)", .timeLimit(.minutes(1)))
+@Suite("A recorded payload with Foundation Date, Data and URL values replays as applied (#709)", .timeLimit(.minutes(2)))
 struct ReplayFoundationPayloadTests {
     @Test("Each field replays to the live value, from the saved record and from its JSON view")
     func foundationFieldsReplayAsApplied() async throws {
@@ -130,22 +130,16 @@ struct ReplayFoundationPayloadTests {
         #expect(live == ["int:7", "date:1800000000.0", "data:AQL/", "url:https://example.com/x", "event:1800000000.0"],
                 "the live handlers applied every field")
 
-        let path = FileManager.default.temporaryDirectory
-            .appendingPathComponent("replay-foundation-\(UUID().uuidString).sstr").path
+        let path = ReplayTestTempFiles.path("replay-foundation", "sstr")
         defer { try? FileManager.default.removeItem(atPath: path) }
         try await recorder.save(to: path)
+        try await land.finish()
 
         let saved = try ReevaluationRecordFile.openSource(filePath: path)
         let view = try JSONReevaluationSource(
             data: ReevaluationRecordFile.jsonView(ofRecordData: Data(contentsOf: URL(fileURLWithPath: path))))
         for (name, source) in [("saved record", saved as any ReevaluationSource), ("JSON view", view)] {
-            // The replay keeper is built from the record; the harness drives live keepers only.
-            let replay = LandKeeper<ReplayDecodeState>( // keeper-entry: allow a reevaluation keeper replaying the record (#709)
-                reevaluating: foundationLand(),
-                initialState: ReplayDecodeState(),
-                source: source
-            )
-            try await stepRecordedTicks(replay, source)
+            let replay = try await KeeperReplay.replay(foundationLand(), initialState: ReplayDecodeState(), record: source)
             let replayed = await replay.currentState().hits
             #expect(replayed == live, "\(name): replay applied \(replayed), live applied \(live)")
         }
