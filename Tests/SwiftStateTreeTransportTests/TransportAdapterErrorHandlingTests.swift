@@ -130,7 +130,7 @@ func testDuplicateJoinRequest() async throws {
     let client1 = ClientID("cli-1")
 
     // Act: Connect and join
-    await h.connect(session1, clientID: client1)
+    let connection1 = await h.connect(session1, clientID: client1)
     let joinRequest1 = TransportMessage.join(
         requestID: "join-1",
         landType: "error-handling-test",
@@ -141,6 +141,8 @@ func testDuplicateJoinRequest() async throws {
     )
     let joinData1 = try JSONEncoder().encode(joinRequest1)
     await h.send(joinData1, from: session1)
+    // The first join completes (its flip) before the duplicate: a joined session's duplicate.
+    await h.settle()
 
     // Act: Try to join again (duplicate)
     let joinRequest2 = TransportMessage.join(
@@ -153,6 +155,8 @@ func testDuplicateJoinRequest() async throws {
     )
     let joinData2 = try JSONEncoder().encode(joinRequest2)
     await h.send(joinData2, from: session1)
+    await h.settle()
+    #expect(await connection1.errorCodes == [ErrorCode.joinAlreadyJoined.rawValue], "the duplicate's answer")
 
     // Assert: Should still be joined (only once)
     let joined1 = await adapter.isJoined(sessionID: session1)

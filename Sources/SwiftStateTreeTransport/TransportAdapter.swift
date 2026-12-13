@@ -2738,8 +2738,8 @@ package actor TransportAdapter: TransportDelegate {
     ///   `.unauthenticated` (fail closed; it could otherwise take over an authenticated player
     ///   through newest-wins, #92). One that names none joins as a guest.
     /// - Otherwise the join's `playerID` is used.
-    /// Both join paths (`LandRouter` and `handleJoinRequest`) check it before their first await,
-    /// and answer either reason with `JOIN_PLAYER_MISMATCH`.
+    /// `LandRouter`'s join checks it before its first await and answers either reason with
+    /// `JOIN_PLAYER_MISMATCH`.
     public static func joinIdentityRejection(
         requestedPlayerID: String?,
         authInfo: AuthenticatedInfo?,
@@ -2758,7 +2758,7 @@ package actor TransportAdapter: TransportDelegate {
     /// exempts a sender under them from its membership check, so no member may take one, with
     /// or without authentication. Checked at four points, each answered with `JOIN_DENIED`
     /// (`JoinError.custom` past the wire):
-    /// - both wire join paths, before any land is looked up: the player the request names
+    /// - the router's join, before any land is looked up: the player the request names
     ///   (the token's when there is one, else the requested one), the session and the client;
     /// - `admitJoin`, before the keeper's join: the session a host built (its own
     ///   `createGuestSession`, a prebuilt `PlayerSession`);
@@ -2782,7 +2782,7 @@ package actor TransportAdapter: TransportDelegate {
     /// naming another player is rejected before this, see `playerIDMismatch`). The deviceID and
     /// metadata keep the order join message > JWT payload > guest session.
     ///
-    /// This is shared logic used by both LandRouter and TransportAdapter.handleJoinRequest.
+    /// `LandRouter`'s join prepares its session here.
     public func preparePlayerSession(
         sessionID: SessionID,
         clientID: ClientID,
@@ -2872,7 +2872,6 @@ package actor TransportAdapter: TransportDelegate {
     }
 
     /// Perform the core join operation: keeper.join, registerSession, and syncStateForNewPlayer.
-    /// This is shared logic used by both LandRouter and TransportAdapter.handleJoinRequest.
     ///
     /// - Parameters:
     ///   - playerSession: The PlayerSession to join with
@@ -2923,9 +2922,8 @@ package actor TransportAdapter: TransportDelegate {
     }
 
     /// A join without a JoinResponse builder: it doesn't complete in a turn, so the caller sends
-    /// the JoinResponse itself and then calls `syncStateForNewPlayer` (#1333). Tests, the
-    /// benchmarks and the adapter's own join-frame path (`finalizeJoinRequest`, through
-    /// `performJoinAnyPath`) join this way; the router joins in turn.
+    /// the JoinResponse itself and then calls `syncStateForNewPlayer` (#1333). Tests and the
+    /// benchmarks join this way; the router joins in turn.
     @available(*, deprecated, message: "join through LandRouter, or pass joinResponse: so the join completes in a turn (#1333)")
     public func performJoin(
         playerSession: PlayerSession,
@@ -3179,8 +3177,8 @@ package actor TransportAdapter: TransportDelegate {
         }
         // A joined session joins again only as its own player (#1469): as another player, the
         // admission would rebind it and leave the first player's entry in the keeper with no
-        // session. Refused before the keeper's join, as the router (`sessionToBound`) and the
-        // adapter's join frame (`hasPlayer(sessionID:)`) refuse a joined session.
+        // session. Refused before the keeper's join, as the router (`sessionToBound`) refuses a
+        // joined session.
         if let bound = membershipCoordinator.playerID(for: sessionID), bound != PlayerID(playerSession.playerID) {
             logger.warning("Join refused: the session is already joined as another player", metadata: [
                 "sessionID": .string(sessionID.rawValue),

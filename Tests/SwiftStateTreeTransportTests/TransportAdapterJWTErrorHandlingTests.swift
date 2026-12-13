@@ -98,7 +98,7 @@ func testDuplicateJoinRequests() async throws {
     let clientID = ClientID("cli-1")
 
     // Act: Connect
-    await h.connect(sessionID, clientID: clientID, authInfo: nil)
+    let connection = await h.connect(sessionID, clientID: clientID, authInfo: nil)
 
     // Act: Send first join request
     let joinRequest1 = TransportMessage.join(
@@ -110,7 +110,8 @@ func testDuplicateJoinRequests() async throws {
     )
     let joinData1 = try JSONEncoder().encode(joinRequest1)
     await h.send(joinData1, from: sessionID)
-
+    // The first join completes (its flip) before the duplicate: a joined session's duplicate.
+    await h.settle()
 
     // Act: Send second join request (duplicate)
     let joinRequest2 = TransportMessage.join(
@@ -122,7 +123,8 @@ func testDuplicateJoinRequests() async throws {
     )
     let joinData2 = try JSONEncoder().encode(joinRequest2)
     await h.send(joinData2, from: sessionID)
-
+    await h.settle()
+    #expect(await connection.errorCodes == [ErrorCode.joinAlreadyJoined.rawValue], "the duplicate's answer")
 
     // Assert: Should only have one player (first join succeeded, second rejected)
     let state = await keeper.currentState()

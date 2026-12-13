@@ -4,12 +4,14 @@
 //
 // The rows join with the shared in-turn builder join on a recording transport (#1333 PR C, D1:
 // the adapter's own join frame is gone): their point is the adapter's send order, which the
-// recording transport sees as the adapter sends.
+// recording transport sees as the adapter sends. A sync "during the join" runs while the
+// join's flip is held (#1487 review: a send hook gave no ordering).
 
 import Foundation
 import Testing
 @testable import SwiftStateTree
 @testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
 
 @StateNodeBuilder
 struct InitialSyncOrderingTestState: StateNodeProtocol {
@@ -53,35 +55,35 @@ func testJoinResponseBeforeFirstSyncWhenSyncNowRuns() async throws {
             }
         }
     }
-    
+
     let transport = RecordingTransport()
     let keeper = LandKeeper(definition: definition, initialState: InitialSyncOrderingTestState()) // keeper-entry: allow the adapter under test sends through a recording transport, whose send order is the row's point
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "ordering-test"
-    )
+    let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "ordering-test")
     await transport.setDelegate(adapter)
-    
+    await keeper.setTransport(adapter)
+
     let sessionID = SessionID("sess-1")
     let clientID = ClientID("cli-1")
-    
     await adapter.onConnect(sessionID: sessionID, clientID: clientID)
-    
-    await transport.setOnSend { data, _ in
-        if let msg = try? JSONDecoder().decode(TransportMessage.self, from: data),
-           msg.kind == .joinResponse {
-            await adapter.syncNow()
-        }
-    }
-    
-    try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: sessionID, clientID: clientID, playerID: PlayerID("player-1"))
-    
+
+    // "During the join": admitted (OnJoin applied), its flip held, so its JoinResponse and
+    // firstSync aren't out yet. A sync runs to its end in that window.
+    await adapter.setJoinFlipHeldForTesting(true)
+    let admitted = try #require(try await adapter.admitJoin( // keeper-entry: allow the row holds this adapter's join before its flip
+        playerSession: PlayerSession(playerID: "player-1", deviceID: "device-1", metadata: [:]),
+        clientID: clientID, sessionID: sessionID, authInfo: nil,
+        joinResponse: testJoinResponseBuilder(landID: "ordering-test")
+    ))
+    #expect(admitted.completedInTurn)
+    await adapter.syncNow()
     await adapter.waitForOutboundIdleForTesting()
-    
-    let messages = await transport.recordedMessages()
-    let order = messageOrder(from: messages)
-    
+
+    // The flip, released after the sync ended.
+    await adapter.setJoinFlipHeldForTesting(false)
+    #expect(await withinHangBound { try? await adapter.awaitJoined(sessionID: sessionID) }, "the join's flip never came")
+    await adapter.waitForOutboundIdleForTesting()
+
+    let order = messageOrder(from: await transport.recordedMessages())
     #expect(order == ["joinResponse", "firstSync"], "Expected joinResponse before firstSync, got \(order)")
 }
 
@@ -111,9 +113,9 @@ func testUiLeaveHomeRejoinSendsFirstSync() async throws {
     try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: sessionID, clientID: clientID, playerID: PlayerID("player-1"))
     
     await adapter.waitForOutboundIdleForTesting()
-    _ = await transport.recordedMessages()
-    
     await adapter.onDisconnect(sessionID: sessionID, clientID: clientID)
+    // Only the rejoin's frames from here (#1487 review: the first join's could satisfy the row).
+    await transport.clearMessages()
     
     let rejoinSessionID = SessionID("sess-2")
     let rejoinClientID = ClientID("cli-2")
@@ -125,9 +127,7 @@ func testUiLeaveHomeRejoinSendsFirstSync() async throws {
     
     let messages = await transport.recordedMessages()
     let order = messageOrder(from: messages)
-    let lastTwo = Array(order.suffix(2))
-    
-    #expect(lastTwo == ["joinResponse", "firstSync"], "Expected rejoin to end with joinResponse then firstSync, got \(lastTwo)")
+    #expect(order == ["joinResponse", "firstSync"], "Expected the rejoin's joinResponse then firstSync, got \(order)")
 }
 
 @Test("syncNow skips players that are initial syncing (no diff sent during firstSync)")
@@ -139,51 +139,38 @@ func testSyncNowSkipsInitialSyncingPlayers() async throws {
             }
         }
     }
-    
+
     let transport = RecordingTransport()
     let keeper = LandKeeper(definition: definition, initialState: InitialSyncOrderingTestState()) // keeper-entry: allow the adapter under test sends through a recording transport, whose send order is the row's point
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "skip-test"
-    )
+    let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "skip-test")
     await transport.setDelegate(adapter)
-    
+    await keeper.setTransport(adapter)
+
     let sessionID = SessionID("sess-1")
     let clientID = ClientID("cli-1")
-    
     await adapter.onConnect(sessionID: sessionID, clientID: clientID)
-    
-    // Start join process
-    
-    // Trigger syncNow during join (simulating concurrent sync)
-    // This should be called right after joinResponse is sent, while firstSync is being prepared
-    await transport.setOnSend { data, target in
-        if let msg = try? JSONDecoder().decode(TransportMessage.self, from: data),
-           msg.kind == .joinResponse {
-            // Trigger syncNow right after joinResponse, while player is initial syncing
-            await adapter.syncNow()
-        }
-    }
-    
-    try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: sessionID, clientID: clientID, playerID: PlayerID("player-1"))
-    
+
+    // "During the join": admitted (OnJoin applied), its flip held, so its JoinResponse and
+    // firstSync aren't out yet. A sync runs to its end in that window.
+    await adapter.setJoinFlipHeldForTesting(true)
+    let admitted = try #require(try await adapter.admitJoin( // keeper-entry: allow the row holds this adapter's join before its flip
+        playerSession: PlayerSession(playerID: "player-1", deviceID: "device-1", metadata: [:]),
+        clientID: clientID, sessionID: sessionID, authInfo: nil,
+        joinResponse: testJoinResponseBuilder(landID: "skip-test")
+    ))
+    #expect(admitted.completedInTurn)
+    await adapter.syncNow()
     await adapter.waitForOutboundIdleForTesting()
-    
-    let messages = await transport.recordedMessages()
-    let order = messageOrder(from: messages)
-    
-    // Verify: Should have joinResponse and firstSync
-    #expect(order.contains("joinResponse"), "Should have joinResponse")
-    #expect(order.contains("firstSync"), "Should have firstSync")
-    
-    // Verify: firstSync should come after joinResponse, and no diff should appear between them
-    // The key assertion: if syncNow runs during initial sync, it should NOT send diff to the new player
-    // So we should only see: [joinResponse, firstSync] and no diff before firstSync
-    if let joinResponseIndex = order.firstIndex(of: "joinResponse"),
-       let firstSyncIndex = order.firstIndex(of: "firstSync") {
-        // Check if there's a diff between joinResponse and firstSync
-        let messagesBetween = order[(joinResponseIndex + 1)..<firstSyncIndex]
-        #expect(!messagesBetween.contains("diff"), "Should NOT have diff between joinResponse and firstSync. Got: \(messagesBetween)")
-    }
+    // The sync skipped the joiner: nothing went to it while it was initial syncing.
+    let duringJoin = messageOrder(from: await transport.recordedMessages())
+    #expect(duringJoin.isEmpty, "the sync sent the joining player \(duringJoin)")
+
+    // The flip, released after the sync ended.
+    await adapter.setJoinFlipHeldForTesting(false)
+    #expect(await withinHangBound { try? await adapter.awaitJoined(sessionID: sessionID) }, "the join's flip never came")
+    await adapter.waitForOutboundIdleForTesting()
+
+    let order = messageOrder(from: await transport.recordedMessages())
+    // Its first frames are the JoinResponse and the firstSync, with no diff before them.
+    #expect(order == ["joinResponse", "firstSync"], "Expected only joinResponse then firstSync, got \(order)")
 }

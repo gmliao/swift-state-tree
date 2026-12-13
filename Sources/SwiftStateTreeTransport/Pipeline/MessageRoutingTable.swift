@@ -9,8 +9,8 @@ import SwiftStateTree
 /// **Isolation**: `route` is a nonisolated `async` function, so a call from the adapter leaves the
 /// adapter's executor (SE-0338) and each handler call hops back. Other adapter work can run in
 /// between. The player-message branch (actions, action responses and client events) checks the sender against
-/// `admitted`, which the adapter read before the call (#1039). The other branches don't: the
-/// legacy `.join` reads the client and its auth by session ID after the hop, which #1040 lists.
+/// `admitted`, which the adapter read before the call (#1039). The `.join` branch only logs: the
+/// router takes every join (#1333 PR C, D1).
 struct MessageRoutingTable: Sendable {
     
     /// Route a decoded message to the appropriate handler.

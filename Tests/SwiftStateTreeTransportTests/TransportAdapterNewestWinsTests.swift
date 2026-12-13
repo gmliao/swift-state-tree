@@ -415,7 +415,7 @@ struct TransportAdapterNewestWinsTests {
         }
         #expect(await h.adapter.membershipSessionIDs(for: player) == [s2])
         #expect(await connections[0].waitUntilClosed(), "the superseded session is closed")
-        #expect(await connections[0].closeCodes == [supersededClose.code], "the old session is closed with 4017")
+        #expect(await connections[0].sessionCloses == [supersededClose], "the old session is closed with 4017, its reason and grace")
         #expect(await connections[1].closeCodes.isEmpty)
         let state = await h.keeper.currentState()
         #expect(state.joins == 2 && state.leaves == 1)

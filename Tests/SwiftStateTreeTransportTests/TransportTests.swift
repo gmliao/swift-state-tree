@@ -73,6 +73,9 @@ func testTransportAdapterForwardsEvents() async throws {
     let sessionID = SessionID("sess-1")
     await h.connect(sessionID)
     try await h.join(sessionID)
+    // The router's handler returns at the admission; an event before the flip is deferred and
+    // applied after it (#1487 review). Settle, so the event follows a completed join.
+    await h.settle()
     #expect(await h.adapter.isJoined(sessionID: sessionID))
 
     // Act: Send event, through the router as a client's frame goes after its join.
@@ -100,7 +103,8 @@ func testTransportAdapterSyncNow() async throws {
     try await h.join(sessionID)
     #expect(await h.adapter.isJoined(sessionID: sessionID))
 
-    // A sync after the join runs without error and leaves the session joined.
+    // A sync after the join's flip runs without error and leaves the session joined.
+    await h.settle()
     await h.adapter.syncNow()
     await h.settle()
     #expect(await h.adapter.isJoined(sessionID: sessionID))

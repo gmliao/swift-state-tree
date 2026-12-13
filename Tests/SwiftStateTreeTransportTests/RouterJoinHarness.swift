@@ -14,6 +14,8 @@ import SwiftStateTreeTestSupport
 actor RouterJoinConnection: WebSocketConnection {
     private(set) var frames: [Data] = []
     private(set) var closeCodes: [UInt16] = []
+    /// The closes sent with a `SessionClose` (code, reason, grace).
+    private(set) var sessionCloses: [SessionClose] = []
     private let sent = TestGate()
     private let closed = TestGate()
     private var onSend: (@Sendable (Data) async -> Void)?
@@ -39,6 +41,7 @@ actor RouterJoinConnection: WebSocketConnection {
 
     func close(with close: SessionClose) async throws {
         closeCodes.append(close.code)
+        sessionCloses.append(close)
         await closed.arrive()
     }
 

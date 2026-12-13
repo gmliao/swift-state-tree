@@ -17,11 +17,10 @@ enum AdapterErrorMapping {
         }
     }
 
-    /// A join failure's code and message. A `JoinError` is answered by its case, as
-    /// `joinErrorResponse` answers it, the same on both join paths. Any other error is answered by
-    /// its description, and there the paths still differ: the adapter runs a check for "full" in
-    /// the text, while the router answers `JOIN_DENIED` with the error's description. That
-    /// difference predates #1199; `AdapterErrorMappingTests` pins the adapter's side.
+    /// A join failure's code and message, as the adapter's own join handler answered it. A
+    /// `JoinError` is answered by its case, as `joinErrorResponse` answers it; any other error by
+    /// its description, with a check for "full" in the text. Only `AdapterErrorMappingTests`
+    /// calls it since the adapter's join frame was removed (#1333 PR C, D1); C-3 deletes it.
     static func mapJoinFailure(_ error: Error) -> (ErrorCode, String) {
         if let joinError = error as? JoinError { return joinErrorResponse(joinError) }
         if error.localizedDescription.localizedCaseInsensitiveContains("full") {
@@ -30,8 +29,7 @@ enum AdapterErrorMapping {
         return (.joinDenied, "\(error)")
     }
 
-    /// The code and message a `JoinError` is answered with, the one list both the router and the
-    /// adapter's own join handler use. `JoinError` isn't `LocalizedError`, so its cases are
+    /// The code and message a `JoinError` is answered with, the router's list. `JoinError` isn't `LocalizedError`, so its cases are
     /// matched here and never by their text.
     static func joinErrorResponse(_ joinError: JoinError) -> (ErrorCode, String) {
         switch joinError {
