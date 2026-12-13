@@ -43,7 +43,7 @@ struct AdapterErrorMappingTests {
         // The keeper's refusal of a join by name (#1097 step 6): the router's code and text.
         let alreadyJoined = AdapterErrorMapping.mapJoinFailure(JoinError.alreadyJoined)
         #expect(alreadyJoined.0 == .joinAlreadyJoined)
-        #expect(alreadyJoined.1 == "The player is already joined from another session: retry after that session ends")
+        #expect(alreadyJoined.1 == "Already joined: retry after the earlier session ends")
     }
 
     /// Every `JoinError` is answered on the adapter's own join path with the code and text the
@@ -60,7 +60,7 @@ struct AdapterErrorMappingTests {
         (.banned, .joinDenied, "You are banned from this land"),
         (.landShuttingDown, .joinDenied, "Land is shutting down, retry the join"),
         (.superseded, .joinDenied, "Join superseded by a newer join of the player"),
-        (.alreadyJoined, .joinAlreadyJoined, "The player is already joined from another session: retry after that session ends"),
+        (.alreadyJoined, .joinAlreadyJoined, "Already joined: retry after the earlier session ends"),
     ])
     func joinErrorCases(error: JoinError, code: ErrorCode, message: String) {
         let mapped = AdapterErrorMapping.mapJoinFailure(error)

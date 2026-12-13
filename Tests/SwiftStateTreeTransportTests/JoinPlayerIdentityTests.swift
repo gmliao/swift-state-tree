@@ -324,7 +324,7 @@ struct JoinByNameOnTheWireTests {
             return
         }
         #expect(payload.code == ErrorCode.joinAlreadyJoined.rawValue)
-        #expect(payload.message == "The player is already joined from another session: retry after that session ends")
+        #expect(payload.message == "Already joined: retry after the earlier session ends")
         #expect(await router.getBoundLandID(for: second) == nil)
         #expect(await router.getBoundLandID(for: first) == landID, "the joined session was displaced")
         let container = try #require(await manager.getLand(landID: landID))
@@ -446,7 +446,7 @@ struct JoinByNameOnTheWireTests {
             return
         }
         #expect(payload.code == ErrorCode.joinAlreadyJoined.rawValue)
-        #expect(payload.message == "The player is already joined from another session: retry after that session ends")
+        #expect(payload.message == "Already joined: retry after the earlier session ends")
         #expect(await adapter.isJoined(sessionID: first))
         #expect(await adapter.isJoined(sessionID: second) == false)
         #expect(await keeper.currentState().players == [PlayerID("p2"): "Joined"])
