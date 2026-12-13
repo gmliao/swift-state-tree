@@ -71,7 +71,7 @@ enum ReplaySourceFlag: String, CaseIterable, Sendable, CustomTestStringConvertib
 }
 
 private func tempPath(_ ext: String) -> String {
-    FileManager.default.temporaryDirectory.appendingPathComponent("replay-allowance-keeper-\(UUID().uuidString).\(ext)").path
+    ReplayTestTempFiles.path("replay-allowance-keeper", ext)
 }
 
 /// Writes the saved record at `saved` as its JSON view and opens that file: a source that read
