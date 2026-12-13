@@ -1,0 +1,7 @@
+# commit ffa1f7a0e303686e69fe0a7f3ed288eb943e31f8 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+P1 4 then 3: ["tick 4 at 6", "tick 3 at 6"]
+P2 after 6: ["tick 4 at 6"]
+P2 after 7: ["tick 4 at 6", "tick 3 at 7"]
+P1 3 then 4: ["tick 3 at 6", "tick 4 at 6"]
+P1 4, 3, then 4 again: ["tick 3 at 6", "tick 4 at 6"]
+✔ Test run with 2 tests in 1 suite passed after 0.002 seconds.
