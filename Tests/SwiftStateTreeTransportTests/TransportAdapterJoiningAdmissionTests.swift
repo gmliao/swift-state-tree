@@ -118,7 +118,9 @@ private func makeFixture(
     return Fixture(keeper: keeper, adapter: adapter, sent: sent)
 }
 
-private func join(
+/// The builder-less join, kept for `joinBeforeSetTransport` only: a keeper without its transport
+/// has no in-turn join (#1333 PR C decides that row).
+private func legacyJoin(
     _ fixture: Fixture,
     session: SessionID,
     client: ClientID,
@@ -134,6 +136,53 @@ private func join(
     return try #require(result)
 }
 
+private typealias JoinTask = Task<TransportAdapter.JoinResult?, any Error>
+
+/// An in-turn join held before its flip (#1333): flips are held, the join starts, and this
+/// returns once it is registered with the transport (`.joinSyncRequested`), so the session is
+/// admitted and joining, stepping the tick its commit waits for on a tick land. `flip` releases it. Each call counts one more registration.
+private func joinHeld(
+    _ fixture: Fixture,
+    session: SessionID,
+    client: ClientID,
+    player: PlayerID,
+    registered: TestGate,
+    count: Int
+) async throws -> JoinTask {
+    await fixture.adapter.setJoinFlipHeldForTesting(true)
+    await fixture.adapter.onConnect(sessionID: session, clientID: client)
+    let join = Task {
+        try await fixture.adapter.performJoin( // keeper-entry: allow the row's in-turn join
+            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev-\(client.rawValue)", metadata: [:]),
+            clientID: client,
+            sessionID: session,
+            authInfo: nil,
+            joinResponse: testJoinResponseBuilder(landID: "joining-admission")
+        )
+    }
+    // On a tick land the join commits at a tick (#954 5c): step one while the join waits for it.
+    let reached = try await joinSteppingTicksOnTickLand(fixture.keeper) {
+        await registered.waitForArrivals(count, within: testHangBound)
+    }
+    try #require(reached, "session \(session.rawValue) never registered")
+    return join
+}
+
+/// A pre-opened gate that counts the in-turn joins' registrations without holding them.
+private func registrationSignal(_ fixture: Fixture) async -> TestGate {
+    let gate = TestGate()
+    gate.open()
+    await fixture.adapter.installHolds(HoldRegistry.at(.joinSyncRequested) { await gate.arrive() })
+    return gate
+}
+
+/// Releases the held flips and waits for `join`'s answer, stepping ticks on a tick land.
+private func flip(_ fixture: Fixture, _ join: JoinTask) async throws -> TransportAdapter.JoinResult {
+    await fixture.adapter.setJoinFlipHeldForTesting(false)
+    let result = try await joinSteppingTicksOnTickLand(fixture.keeper) { try await join.value }
+    return try #require(result)
+}
+
 @Suite("Joining at admission (#69)")
 struct TransportAdapterJoiningAdmissionTests {
     @Test(
@@ -144,8 +193,9 @@ struct TransportAdapterJoiningAdmissionTests {
         let fixture = await makeFixture(tick: true, encoding: encoding)
         let adapter = fixture.adapter
         let s1 = SessionID("s1"), c1 = ClientID("c1"), p1 = PlayerID("p1")
-
-        _ = try await join(fixture, session: s1, client: c1, player: p1)
+        let registered = await registrationSignal(fixture)
+        let join = try await joinHeld(fixture, session: s1, client: c1, player: p1, registered: registered, count: 1)
+        defer { join.cancel() }
         #expect(await adapter.isJoining(s1))
 
         // Held between the admission and the initial sync: group events, then a sync (which
@@ -158,12 +208,12 @@ struct TransportAdapterJoiningAdmissionTests {
         let beforeInitialSync = await fixture.sent.kinds(for: s1)
         #expect(beforeInitialSync == [], "frames before the initial sync: \(beforeInitialSync)")
 
-        // The initial sync hands `.joining` over and sends the firstSync first.
-        await adapter.syncStateForNewPlayer(playerID: p1, sessionID: s1)
+        // The flip hands `.joining` over and sends the JoinResponse and the firstSync first.
+        _ = try await flip(fixture, join)
         #expect(await adapter.isJoining(s1) == false)
         #expect(await adapter.waitForOutboundDrain())
         guard encoding == .json else { return }  // frame kinds below are decoded as JSON
-        #expect(await fixture.sent.kinds(for: s1).first == "firstSync")
+        #expect(Array(await fixture.sent.kinds(for: s1).prefix(2)) == ["joinResponse", "firstSync"])
 
         // Afterwards the session is a recipient again.
         await adapter.sendEvent(AnyServerEvent(JoiningAdmissionTestEvent(note: "after")), to: .all)
@@ -171,14 +221,23 @@ struct TransportAdapterJoiningAdmissionTests {
         #expect(await fixture.sent.kinds(for: s1).last == "event")
     }
 
-    @Test("A joining session still gets frames addressed to it (its JoinResponse)")
+    @Test("An in-turn joining session resolves no target before its flip, not even its own; after it, all three")
     func joiningSessionGetsSessionFrames() async throws {
+        // On the builder-less join a joining session still got `.session` frames (its JoinResponse
+        // went out before its firstSync). The in-turn join sends the JoinResponse in its flip's
+        // element and holds the session's own frames until then (#1333).
         let fixture = await makeFixture(tick: true)
-        let s1 = SessionID("s1")
-        _ = try await join(fixture, session: s1, client: ClientID("c1"), player: PlayerID("p1"))
-        #expect(await fixture.adapter.sessionIDs(for: .session(s1)) == [s1])
-        #expect(await fixture.adapter.sessionIDs(for: .player(PlayerID("p1"))) == [])
+        let s1 = SessionID("s1"), p1 = PlayerID("p1")
+        let registered = await registrationSignal(fixture)
+        let join = try await joinHeld(fixture, session: s1, client: ClientID("c1"), player: p1, registered: registered, count: 1)
+        defer { join.cancel() }
+        #expect(await fixture.adapter.sessionIDs(for: .session(s1)) == [])
+        #expect(await fixture.adapter.sessionIDs(for: .player(p1)) == [])
         #expect(await fixture.adapter.sessionIDs(for: .broadcast) == [])
+        _ = try await flip(fixture, join)
+        #expect(await fixture.adapter.sessionIDs(for: .session(s1)) == [s1])
+        #expect(await fixture.adapter.sessionIDs(for: .player(p1)) == [s1])
+        #expect(await fixture.adapter.sessionIDs(for: .broadcast) == [s1])
     }
 
     @Test("The in-turn keeper admits inside its join, exactly once")
@@ -186,12 +245,16 @@ struct TransportAdapterJoiningAdmissionTests {
         let fixture = await makeFixture(tick: true)
         let adapter = fixture.adapter
         let s1 = SessionID("s1")
-        let result = try await join(fixture, session: s1, client: ClientID("c1"), player: PlayerID("p1"))
+        let registered = await registrationSignal(fixture)
+        let join = try await joinHeld(fixture, session: s1, client: ClientID("c1"), player: PlayerID("p1"), registered: registered, count: 1)
+        defer { join.cancel() }
         try #require(adapter.runsSyncPhaseInTurn(of: fixture.keeper))
         #expect(await adapter.inTurnAdmissionCountForTesting == 1)
         #expect(await adapter.isJoining(s1))
-        #expect(await adapter.getPlayerSlot(for: PlayerID("p1")) == result.playerSlot)
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [s1])
+        let result = try await flip(fixture, join)
+        #expect(await adapter.inTurnAdmissionCountForTesting == 1, "the flip admits nothing again")
+        #expect(await adapter.getPlayerSlot(for: PlayerID("p1")) == result.playerSlot)
     }
 
     @Test("A tickless in-turn land: the OnJoin turn inside the join sends the joiner nothing")
@@ -200,11 +263,14 @@ struct TransportAdapterJoiningAdmissionTests {
         let adapter = fixture.adapter
         // A player already joined, so a sync has a recipient and commits.
         let s0 = SessionID("s0"), p0 = PlayerID("p0")
-        _ = try await join(fixture, session: s0, client: ClientID("c0"), player: p0)
-        await adapter.syncStateForNewPlayer(playerID: p0, sessionID: s0)
+        let registered = await registrationSignal(fixture)
+        let first = try await joinHeld(fixture, session: s0, client: ClientID("c0"), player: p0, registered: registered, count: 1)
+        defer { first.cancel() }
+        _ = try await flip(fixture, first)
 
         let s1 = SessionID("s1"), p1 = PlayerID("p1")
-        _ = try await join(fixture, session: s1, client: ClientID("c1"), player: p1)
+        let join = try await joinHeld(fixture, session: s1, client: ClientID("c1"), player: p1, registered: registered, count: 2)
+        defer { join.cancel() }
         try #require(adapter.runsSyncPhaseInTurn(of: fixture.keeper))
         #expect(await adapter.inTurnAdmissionCountForTesting == 2)
         // An input turn syncs only on request; a sync while the joiner is joining reaches the
@@ -214,16 +280,16 @@ struct TransportAdapterJoiningAdmissionTests {
         #expect(await fixture.sent.kinds(for: s1) == [])
         #expect(await fixture.sent.kinds(for: s0).contains("diff"))
 
-        await adapter.syncStateForNewPlayer(playerID: p1, sessionID: s1)
+        _ = try await flip(fixture, join)
         #expect(await adapter.waitForOutboundDrain())
-        #expect(await fixture.sent.kinds(for: s1).first == "firstSync")
+        #expect(await fixture.sent.kinds(for: s1) == ["joinResponse", "firstSync"])
     }
 
     @Test("A join before the keeper has its transport is admitted by the adapter")
     func joinBeforeSetTransport() async throws {
         let fixture = await makeFixture(tick: true, attachTransport: false)
         let s1 = SessionID("s1")
-        _ = try await join(fixture, session: s1, client: ClientID("c1"), player: PlayerID("p1"))
+        _ = try await legacyJoin(fixture, session: s1, client: ClientID("c1"), player: PlayerID("p1"))
         #expect(await fixture.adapter.inTurnAdmissionCountForTesting == 0)
         #expect(await fixture.adapter.isJoining(s1))
         #expect(await fixture.adapter.membershipSessionIDs(for: PlayerID("p1")) == [s1])
@@ -233,10 +299,20 @@ struct TransportAdapterJoiningAdmissionTests {
     func disconnectWhileJoining() async throws {
         let fixture = await makeFixture(tick: true)
         let s1 = SessionID("s1"), c1 = ClientID("c1"), p1 = PlayerID("p1")
-        _ = try await join(fixture, session: s1, client: c1, player: p1)
+        let registered = await registrationSignal(fixture)
+        let join = try await joinHeld(fixture, session: s1, client: c1, player: p1, registered: registered, count: 1)
+        defer { join.cancel() }
         await fixture.adapter.onDisconnect(sessionID: s1, clientID: c1)
         #expect(await fixture.adapter.isJoining(s1) == false)
         #expect(await fixture.adapter.getPlayerSlot(for: p1) == nil)
+        // The held join ends disconnected; the release flips nothing.
+        await fixture.adapter.setJoinFlipHeldForTesting(false)
+        do {
+            let result = try await joinSteppingTicksOnTickLand(fixture.keeper) { try await join.value }
+            Issue.record("the disconnected join answered \(String(describing: result))")
+        } catch let error as JoinFlipError {
+            #expect(error == .disconnected)
+        }
     }
 }
 
