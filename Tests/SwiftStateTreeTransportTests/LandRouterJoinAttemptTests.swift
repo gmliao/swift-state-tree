@@ -449,6 +449,67 @@ struct LandRouterJoinAttemptTests {
         #expect(registry.arrivalCount(at: .sendingJoinResponse) == 0, "no JoinResponse to the gone session")
         #expect(registry.arrivalCount(at: .sendingInitialSync) == 0)
         #expect(!(await h.router.hasHandshakePhase(session)), "nothing re-added it since")
+        // #1346 S1: the stale attempt's flip waiter doesn't outlive it (no flip answer will
+        // forget it: the stale branch arms none).
+        #expect(await h.adapter.joinEndStateForTesting(session).waiter == false, "the stale attempt's flip waiter leaked")
+    }
+
+    /// Waits, bounded, until the router owes no flip answer; false at the bound.
+    private func noPendingFlip(_ h: AttemptHarness) async -> Bool {
+        if case .timedOut = await raceDeadline(testHangBound, { await h.router.waitForNoPendingFlipForTesting() }) { return false }
+        return true
+    }
+
+    @Test("#1346 S3a: a flip that ends before the router arms its answer is answered at the arm")
+    func flipEndedBeforeTheArm() async throws {
+        let h = try await AttemptHarness.make()
+        let session = SessionID("s-arm-after-flip")
+        let connection = await h.connect(session)
+        let gate = await h.hold(at: .afterAdmit)
+        defer { gate.open() }
+        let join = try h.startJoin(session, requestID: "join-1", player: "p1")
+        #expect(await gate.waitForArrivals(1))
+        // The flip runs while the router is held before it arms: its JoinResponse goes out.
+        #expect(await connection.waitForJoinResponse(), "the join didn't flip during the hold")
+        gate.open()
+        await join.value
+        #expect(await noPendingFlip(h), "the flip's answer never ran: armed after the flip ended")
+        #expect(await h.router.isJoinedPhaseForTesting(session))
+        #expect(await h.router.pendingFlipWaitCountForTesting() == 0)
+    }
+
+    @Test("#1346 S3a: a flip timeout that fires before the router arms its answer is answered once")
+    func flipTimeoutBeforeTheArm() async throws {
+        let h = try await AttemptHarness.make()
+        let session = SessionID("s-arm-after-timeout")
+        let connection = await h.connect(session)
+        await h.adapter.setJoinFlipLimitsForTesting(timeout: .milliseconds(50), budget: nil)
+        await h.adapter.setJoinFlipHeldForTesting(true)
+        let gate = await h.hold(at: .afterAdmit)
+        defer { gate.open() }
+        let join = try h.startJoin(session, requestID: "join-1", player: "p1")
+        #expect(await gate.waitForArrivals(1))
+        // wall-clock: the flip's timeout is a timer; the router is held before it arms.
+        #expect(await pollUntil { await h.adapter.inTurnJoinFailures[.timeout] == 1 }, "the flip didn't time out during the hold")
+        gate.open()
+        await join.value
+        #expect(await noPendingFlip(h), "the timeout's answer never ran: armed after the flip ended")
+        #expect(await connection.waitUntilClosed(), "the timed-out session wasn't closed")
+        let codes = await connection.errorCodes
+        #expect(codes == [ErrorCode.joinDenied.rawValue], "\(codes)")
+        #expect(await h.router.pendingFlipWaitCountForTesting() == 0)
+        await h.adapter.setJoinFlipHeldForTesting(false)
+    }
+
+    @Test("#1346 S3b: a routed join's flip waiter is forgotten once the router answered the flip")
+    func flipWaiterForgottenAfterTheAnswer() async throws {
+        let h = try await AttemptHarness.make()
+        let session = SessionID("s-flip-waiter")
+        let connection = await h.connect(session)
+        try await h.startJoin(session, requestID: "join-1", player: "p1").value
+        #expect(await connection.waitForJoinResponse())
+        #expect(await noPendingFlip(h))
+        #expect(await h.adapter.joinEndStateForTesting(session).waiter == false, "the answered flip's waiter leaked")
     }
 
     @Test("A stale attempt's undo after its admission spares a new connection that joined under the same ID (#945)")
