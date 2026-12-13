@@ -1,6 +1,6 @@
 # B3-3d: the keeper join's answer as one re-reading step, the void flag (#546), and #1428's choice for the join's two Tasks
 
-**Rev 6, plan only** (§R6: Review round 0 on rev 5, NOT GO, three musts and three shoulds; Codex astra low on rev 5, B1–B7 and B8–B10; #1451 and #1469 folded; probe P8 at main b3b3c4f9, which also checks Codex's B1, B4, B6a, B6c and B7b: all five held). §R6 overrides §R5 where they differ. **Rev 5** (§R5; Review round 0 on rev 4: NOT GO, one must and four shoulds; Codex astra low on rev 4: MF1–MF11 and five shoulds; the prior-art note on re-armable wakes). §R5 overrides §R4 where they differ, and says where. D0 is its own PR (#1466, plan #1463 rev 1.1), so §R4 D0's API and rows c1–c7 are replaced by #1466's. Probe P7 is at main 4cb8e094.
+**Rev 7, plan only** (§R7: Codex astra low on rev 6, M1–M5 and its shoulds, and Review's delta on rev 6, three shoulds and a nit; probe P9 at main bb78ea2d, plus mini-1's M3b probe; #1469's check cited from #1470). §R7 amends §R6 in place where it says so. **Rev 6** (§R6: Review round 0 on rev 5, NOT GO, three musts and three shoulds; Codex astra low on rev 5, B1–B7 and B8–B10; #1451 and #1469 folded; probe P8 at main b3b3c4f9, which also checks Codex's B1, B4, B6a, B6c and B7b: all five held). §R6 overrides §R5 where they differ. **Rev 5** (§R5; Review round 0 on rev 4: NOT GO, one must and four shoulds; Codex astra low on rev 4: MF1–MF11 and five shoulds; the prior-art note on re-armable wakes). §R5 overrides §R4 where they differ, and says where. D0 is its own PR (#1466, plan #1463 rev 1.1), so §R4 D0's API and rows c1–c7 are replaced by #1466's. Probe P7 is at main 4cb8e094.
 
 Rev 4, plan only: Main's "B3-3d rev 2". It answers what moved here from the B3-4 plan (#1450 rev 2):
 - Codex's B1–B4 on #1450 rev 1, and its rebind should;
@@ -60,9 +60,9 @@ So B3-3d's keeper-side change is small. The flag and its reads are in the join f
 
 **The owner.** One `Mutex<KeeperCredits>` stored on the keeper actor holds `{ voidPending, voidCredit, failureCredit, ended }`. The void's setters, both consumers' re-arms, the failure reporters and the teardown all take that one mutex, which serializes shutdown with them (Codex B3). The credits are reserved in the keeper's start step.
 
-**The site.** The drain flow's `end` link, the keeper's last step, which already drops the side's ports in turn (P8 K1: `.apply("end", …)`, `frame.side.teardownPort = nil`). There, under each mutex, the host takes both out and marks them ended:
-- `VoidWake { pending, credit, ended }`: `credit = nil`, `ended = true`;
-- the first-failure claim: emptied, `ended = true`.
+**The site (rev 7, Codex M1).** `drainFinished` and `drainEnded`, which every destruction passes. The drain flow's `end` link calls them. So does `drainFlowEndIfDone`, which finishes the destruction when a teardown link failed before `end` (P9 M1, KeeperMachine:2047–2052). Rev 6's site, the `end` link alone, was bypassed on that path.
+
+The retirement is idempotent. Under `Mutex<KeeperCredits>`, the one lock for all of this, the host sets `voidCredit = nil`, `failureCredit = nil` and `ended = true`; a second call finds `ended` and does nothing.
 
 **After it:**
 - A void's setter that finds `ended` posts nothing.
@@ -70,6 +70,30 @@ So B3-3d's keeper-side change is small. The flag and its reads are in the join f
 - A failure reporter that finds the claim ended posts ordinary mail, or nothing. That is harmless: the land has ended, and its last check already ran.
 
 The two credits are reserved at the keeper's start step, not at init, so a keeper that never starts holds none.
+
+**Every path that ends a started keeper** (Review should 1):
+
+| Path | Reaches the drain's `end`? | Where the credits go |
+|---|---|---|
+| a normal destroy | yes: the drain flow | `drainFinished` |
+| a land failure's teardown | yes: the same drain flow, `drainFlowFramework(onFailedLand:)` at its begin and its `end` (KeeperDrainFlow:78, :130) | `drainFinished` |
+| a teardown link that failed before `end` | no: `drainFlowEndIfDone` finishes it (P9 M1) | `drainFinished`, or `drainEnded` when the destruction had already finished |
+| a host shutdown | yes: step 4 destroys each land "through the normal path" (NIOLandHost:779–782, `destroyLandsForShutdown`) | `drainFinished` |
+| a destroy cut by the host's deadline (step 5, "abandoned") | not while its destroy hangs | step 5's `endSessions(ofAbandoned:)` (NIOLandServer:422) also calls the keeper's nonisolated `releaseStandingCredits()`, which takes `KeeperCredits`, drops both and sets `ended`. If the destroy later finishes, `end`'s drop finds `ended` and does nothing |
+
+**Row r25b** `abandonedLandDropsItsCredits`: a destroy handler held past the destroy deadline, and step 5 runs.
+- Expect the keeper's credit counts at (0, 0, 0) right after step 5.
+- Then release the handler: the keeper's weak reference goes nil within a yield bound. While the handler hangs, its task still holds the keeper, which is not a credit leak.
+
+Mutant M-R6.1b: step 5 doesn't release the credits. r25b goes red at its first expectation.
+
+**r25's variants (Codex M1).** Each ends with the keeper's weak reference going nil, and with counts (0, 0, 0):
+- r25 itself: the void credit armed, a successful destroy;
+- r25c: a consumer's re-arm held after it took a void mail, then the teardown, then release. The re-arm finds `ended` and reserves nothing;
+- r25d: a failure claim racing the teardown, both under the one mutex. Either the claim wins and its mail is applied, or the teardown wins and the reporter posts ordinary mail. No credit is left either way;
+- r25e: a teardown link made to fail before `end` (the fallback through `drainFlowEndIfDone`).
+
+Mutant M-R7.1: the retirement only in the `end` link. r25e goes red.
 
 **Row r25**, `destroyedLandReleasesItsKeeper`: destroy a land with both credits armed; the keeper's weak reference goes nil within a yield bound, as #1466's d13c does. Its control: without the `end` link's drop, the reference stays. Mutant M-R6.1, skip the drop: r25 goes red.
 
@@ -79,9 +103,22 @@ The two credits are reserved at the keeper's start step, not at init, so a keepe
 - **W-a**, before `forgetFlipWaiter`: the waiter is still in `joinWaiters`, with a result;
 - **W-b**, after it: the waiter is gone (`forgetFlipWaiter` removes it, TA:2413), and the router is between its hops.
 
-**Rev 6: an owed-answer mark** for the router's answer, separate from the waiter's result.
-- `routerAnswerOwed[s] = attemptEnd` is set when the waiter is created (its routed attempt has a router waiting).
-- It is removed only when the router's final frame for that attempt is enqueued (`sendFinalFrameAndClose` from `answerFlipFailure`, or the success path's flip answer), or by the supersede that sends the answer itself. `forgetFlipWaiter` doesn't remove it, so W-b still sees it.
+**Rev 7: an obligation keyed by attempt, settled once** (Codex M2, Review's delta should 2). Rev 6's per-session mark had exits with no removal, and its removals were keyed by session. It also leaned on `endedSessions`, which is bounded (4096).
+- `routerAnswerOwed[s] = attemptEnd` is set when the routed attempt's waiter is created. `attemptEnd` is the attempt's identity (a reference, compared with `===`).
+- One operation consumes it: `settleRouterAnswer(s, attemptEnd, sent:)`. It removes the entry only if the entry is that `attemptEnd`, so an old handler suspended at a hop can't clear a later attempt's obligation. `sent` records whether a frame went out, for the rows.
+- **Every exit calls it**, frame or no frame:
+  - the router's final frame enqueued (`answerFlipFailure`'s `sendFinalFrameAndClose`; the success path's flip answer);
+  - that final frame finding the session ended, which is a close with no frame;
+  - the supersede that sends `JOIN_DENIED` itself;
+  - a disconnect before the router answers (`.disconnected`, no frame);
+  - the router's stale-attempt return;
+  - a stale admission forwarded to the disconnect;
+  - `.landClosed` through the router's `sendJoinError`;
+  - a final frame whose encoding failed (the close fallback);
+  - a keeper throw after the admission;
+  - the writer refusing the enqueue.
+
+  The teardown's `endSessionTicketsForTeardown` retires every entry. Codex's findings name each site (LandRouter:1180–1189, 1287, 1586–1670; TA:1500–1515, 2101–2115, 2224–2259, 2389–2423, 2520–2552, 2710–2723, 3324–3345; Outbound:119–140). PR 1 lists each site beside its call.
 - `endSupersededSession` prebuilds `JOIN_DENIED` when `routerAnswerOwed[old]` names the attempt, resolved or not. It sends `JOIN_DENIED`, then 4017, as one writer element (today's #1443 shape), then removes the mark.
 - The router's later answer meets `endedSessions` and sends nothing, so `JOIN_DENIED` goes out exactly once.
 
@@ -93,8 +130,13 @@ The two credits are reserved at the keeper's start step, not at init, so a keepe
 - **r23c**, the event-overflow variant of r23a.
 - **r23d**, the inbound-overflow variant of r23b.
 
+- **r23e** `everyRouterExitSettlesItsObligation`: one case per exit listed above, each driven at its hold. Expect `routerAnswerOwed` without the attempt afterwards, and the router's late answer to send nothing.
+- **r23f**: attempt A's flip-failure handler is held at its adapter hop while attempt B on the same session gets its obligation; release A. Expect B's entry intact.
+
 Mutants:
 - M-R6.2a: key on `result == nil` again. r23a, r23c go red.
+- M-R6.2c: the disconnect doesn't settle. r23e goes red.
+- M-R7.2: settle by session, not identity. r23f goes red.
 - M-R6.2b: `forgetFlipWaiter` removes the mark. r23b, r23d go red.
 
 ### R6.3 The modes as a total function: the product table and a seeded driver (Review must 3)
@@ -114,6 +156,10 @@ Mutants:
 - A ∧ T ⇒ ¬L: a disconnect runs `endSessionOwnState`, which ends the session's ticket (P8 D1, TA:1514).
 - W ⇒ A: a waiter exists only for an admitted in-turn join.
 
+**W in rev 7** (Codex M3, mini-1's M3b probe at main bb78ea2d). Today a held-event overflow's error reaches the wire. The first frame is `{"kind":"error",…"code":"JOIN_EVENT_OVERFLOW",…"requestID":"join-1"…}`, then close 1000, with no `JOIN_DENIED`. That is because `failInTurnJoin` (TA:2389) touches neither `endSessionOwnState` nor `endedSessions`, and the router's `sendFinalFrameAndClose` finds the session not ended (P9 M3b).
+
+Rev 6's row 4 ran the joined-session end for W. That would have put S in `endedSessions` first, reducing the router's answer to a close: a regression of the design, not a defect in main. Rev 7's row 4a keeps today's shape: for W, nothing enters `endedSessions` before the router's final frame or its settle (§R6.2).
+
 **Two outputs per cell, decided separately (Codex B5a).**
 - **The reply** has its own precedence: the waiter's recorded failure if W (the first answer stands), else the keeper's failure if F, else the mode's answer.
 - **The cleanup** is chosen by who owns the binding: I, A, T, C, L. F and W change only cell 5.
@@ -125,7 +171,8 @@ So a closed connection never gets the admission undo, which keeps client and aut
 | 1 | ¬I | not inserted | the attempt's finalization | the hold's undo |
 | 2 | I ∧ A ∧ ¬T (any C, L, F, W) | retired: its ender ended the binding. Covers admitted+closed+retired and disconnect-then-close (Codex B5c), because T is read before C | none | `leaveEntry(P, g)` (idempotent), the hold's undo |
 | 3 | I ∧ A ∧ T ∧ C (¬L) | terminal, admitted, for any F and W (Codex B5a's admitted+closed+OnJoin failure) | the joined-session end (TA:1496–1515), as the binding's owner | `leaveEntry(P, g)`, then the last-session clear, the hold's undo |
-| 4 | I ∧ A ∧ T ∧ ¬C ∧ (F ∨ W) | failed after admission, connection open | F: the admission undo (P7 T9). W: the joined-session end, because the router's failure answer closes the session | `leaveEntry(P, g)`, the hold's undo; no `commitMapping` and no flip timer |
+| 4a | I ∧ A ∧ T ∧ ¬C ∧ W (any F) | waiter failed (rev 7, Codex M3; W outranks F because its answer is the one the router sends) | today's shape: none in the step. `failInTurnJoin` already discarded the held events and resolved the waiter, and the session stays out of `endedSessions` so the router's error frame reaches the wire (mini-1's M3b probe). The session ends through that frame's close | `leaveEntry(P, g)`, the hold's undo; no `commitMapping` and no flip timer |
+| 4b | I ∧ A ∧ T ∧ ¬C ∧ F ∧ ¬W | failed after admission, connection open | the admission undo (P7 T9) | `leaveEntry(P, g)`, the hold's undo; no `commitMapping` and no flip timer |
 | 5 | I ∧ A ∧ T ∧ ¬C ∧ ¬F ∧ ¬W | bound | none | `commitMapping`; the completes-in-turn sync request |
 | 6 | I ∧ ¬A ∧ L (any C, F) | detached: the disconnect cleaned the connection, so `joinEndUndoClosed` never runs after it | none | `leaveEntry(P, g)`, the hold's undo |
 | 7 | I ∧ ¬A ∧ ¬L ∧ C (any F) | terminal, unadmitted | today's `joinEndUndoClosed`, its lag end applied to the machine | `leaveEntry(P, g)`, then the last-session clear, the hold's undo |
@@ -135,6 +182,17 @@ So a closed connection never gets the admission undo, which keeps client and aut
 - When the decision owns the session's records, it runs the attempt's finalization (§R5.5).
 - An identity mismatch (§R5.4) runs only the "owed after" column and the reply.
 - I and `g` come from the answer's own record of the insert (§R6.11), never from the admission.
+
+**Deterministic rows for the combinations a seeded run may miss** (Codex M3 should):
+- r26a: F ∧ W → cell 4a: the overflow's error frame, then close, with one leave requested;
+- r26b: F ∧ C → cell 3;
+- r26c: W ∧ C → cell 3;
+- r26d: retire, then close → cell 2;
+- r26e: teardown, then a late answer → cell 2, with the router answered `.landClosed` once.
+- r30 `overflowErrorFrameReachesTheWireThroughTheRouter`: `LandRouterJoinEventOverflowTests`' setup, `setHeldEventsLimitForTesting(count: 2)`, OnJoin emitting 3 targeted events. Expect `error:JOIN_EVENT_OVERFLOW`, then close 1000, with no `JOIN_DENIED`. This pins today's behaviour.
+- r30b: the inbound-overflow variant (same path, unprobed).
+
+Mutant M-R7.3: row 4a runs the joined-session end. r30 goes red, because the frame is dropped to a close.
 
 **The seeded driver, row r26** `everyEnderAtEveryHoldPoint`. It replaces per-mode rows as the coverage of the table; the per-mode rows stay as named examples.
 - **Hold points:**
@@ -146,7 +204,7 @@ So a closed connection never gets the admission undo, which keeps client and aut
 - **Enders:** kick, supersede, disconnect, close outside the lanes, teardown, land failure, and an event or inbound overflow (for W).
 - **Run:** every ender × hold point, 35 cells; then a seeded sample of ordered ender pairs at two hold points. The seed is printed, and a failure names it.
 - **Invariants after each run:**
-  - one leave requested per inserted `g` (§R6.13);
+  - for each unbound inserted `g`: at least one leave requested (generation-fenced repeats are allowed: a disconnect's own `leaveEntry(P, g)`, TA:1575/1608, and the answer's), and OnLeave applied at most once on a live land (Codex M5; Review's wording; at-most-once is shown by LandKeeper:5495–5497, 6420–6428 and KeeperOwner:244–248);
   - zero holds and zero committed marks for an unbound pair;
   - exactly one router answer;
   - the decision's cell equals the row its flags select;
@@ -168,13 +226,11 @@ Rows x2 and x3 assert the step ran: the attempt record is gone, and the hold cou
 
 ### R6.5 The lock order (Review should 2)
 
-**VoidWake → mailbox.** The re-arm (§R5.3 step 1) calls `reserveMail()` under `Mutex<VoidWake>`, and `reserveMail()` takes the mailbox's lock. No path takes them the other way:
-- the setter takes the credit under VoidWake and posts after unlocking it;
+**`KeeperCredits` → mailbox.** One mutex, `Mutex<KeeperCredits>` (§R6.1), replaces §R5.3's `VoidWake` and its separate first-failure mutex. The re-arm (§R5.3 step 1) calls `reserveMail()` under it, and `reserveMail()` takes the mailbox's lock. No path takes them the other way:
+- the void's setter takes the credit under `KeeperCredits` and posts after unlocking it. The failure claimant posts while it holds `KeeperCredits` (§R6.10), which is the same order;
 - a credit's `deinit` release takes only the mailbox's lock;
 - D0's spend runs or drops the wake after the mailbox's unlock (#1466 r1, row d14), so no actor `deinit` runs inside it;
-- the teardown drop (§R6.1) sets `credit = nil` under VoidWake. That releases an unspent credit, whose `deinit` takes the mailbox's lock under VoidWake: still the same order.
-
-The first-failure mutex follows the same order.
+- the teardown drop (§R6.1), at `end` or at step 5, sets both credits to nil under `KeeperCredits`. That releases unspent credits, whose `deinit` takes the mailbox's lock under `KeeperCredits`: still the same order.
 
 ### R6.6 What R5.6's lag query can run, and what is re-validated after it (Review should 3)
 
@@ -183,17 +239,25 @@ Step 2's keeper-originated lag query can take adapter mail before it returns, in
 - `joinAttempts[s]`: still this started, live attempt (the T9 guard, read again);
 - the slot: P's slot is still held.
 
-If any of these changed, the admission answers `.notAdmitted` and writes nothing. The mail's step then takes a mode by §R6.3: retryable, or detached if left.
+If any of these changed, the admission answers `.notAdmitted` and makes no further write. The mail's step then takes a cell by §R6.3: retryable, or detached if left.
 
-**Row r12b:** P's previous session S0 has its `.joinAnswered` pending, in the retired mode, when Q's admission on S runs its lag query. Expect S0's finalization to run once, Q's admission to re-read and proceed or refuse by the re-read, and no record written from a stale capture. Mutant M-R6.6, no re-read after step 2: r12b goes red.
+**The lag end of step 2 has already run when the re-read refuses** (Review should 3). That write stands, and it is the same write a supersede or a disconnect makes (`lagQuery("endSyncLag", .lagEnd(old))`, TA:2534 and :1515): the session's held events are dropped. Under §R6.7's narrowing, the session's previous binding is the same player's. So a refused re-admission leaves S bound to P with no lag record, which the lag pass treats as a session with no lag.
+
+The assumption: S's next sync brings it whole (a full snapshot or an equivalent catch-up), with no event both dropped and never resent.
+
+**Row r12b:** P's previous session S0 has its `.joinAnswered` pending, in the retired mode, when the admission on S runs its lag query. Expect:
+- S0's finalization runs once;
+- the admission re-reads, and proceeds or refuses by what it reads;
+- no record is written from a stale capture;
+- when it refuses: S's lag record is gone (the stood write), and S's next sync brings it whole, with every event either delivered or covered by the snapshot. Mutant M-R6.6, no re-read after step 2: r12b goes red.
 
 ### R6.7 #1469: a different player on a joined session is refused at the start
 
 Main's decision: a join of an already-joined session as a different player is refused at the join start, with `joinAlreadyJoined`, the answer the router gives (`LandRouter`'s `sessionToBound`; the legacy frame path's `hasPlayer(sessionID:)`). It is refused before any credit, map or admission. So §R5.6 narrows to a same-player rebind and asserts it: the admission's rebind branch has a precondition that the captured previous binding's player is the admitted player. No r24.
 
-**Where the check lives.** In whichever of #1333 PR C (C-1/C-3, plan #1468) and B3-3d reaches code first:
-- if PR C hasn't landed, B3-3d's join start carries the check, and row r27 `differentPlayerOnAJoinedSessionIsRefused`: p1 joined on S, then a join as p2 on S. Expect `joinAlreadyJoined`, p1's binding, roster and ticket untouched, no OnJoin for p2, and no credit taken (the counts stay zero);
-- if PR C has landed, rev 6 cites its check and its row, and r27 stays as B3-3d's characterization.
+**Where the check lives (rev 7):** #1470, Code-1's draft (head cccfc792e). `makeJoinStart` refuses a join of a joined session as a different player with `JoinError.alreadyJoined` (`JOIN_ALREADY_JOINED`), before admission; a same-player rejoin is unchanged.
+- B3-3d doesn't carry the check. It cites #1470, and PR 1 depends on it.
+- r27 `differentPlayerOnAJoinedSessionIsRefused` stays as B3-3d's characterization through the new start: `JOIN_ALREADY_JOINED`, p1's binding, roster and ticket untouched, no OnJoin for p2, and no credit taken (the counts stay zero). It is reserved after #1470's check, at the intake.
 
 ### R6.9 The void wake must make the parked join progress, not only wake (Codex B1)
 
@@ -205,9 +269,17 @@ P8 B1 held. The only code that ends a flagged join's instance is the `.joinCalle
 
 The scan and `flowCallerWake` stay in that input's handler, as today. A void set after step 1 posts again and queues another input, so the scan in the queued input sees every void set before step 1.
 
-**Why the key can't be held by the parked join:** joins take only the session lane (§2 D1). `.land` is held by land-lane work (ticks, the drain), which releases at its exits (P1 F1).
+**Why the queued input can't be lost:** `Turn.queue(_:behind:)` "can't be refused: `close`, the queue limit, scopes and tokens" don't refuse it; it returns false only when the core has ended (Turn.swift:220–226, Review's read at main). A core that has ended has no parked join to wake.
+
+**Why the key can't be held by the parked join** (rev 7, Codex's correction): rev 6 cited §2 D1, but D1 removes the adapter's `.membership` lane and says nothing about the keeper's `.land`. The keeper's argument stands on its own:
+- the keeper starts `.land` at its start input (P9 B1, KeeperMachine:806);
+- `Turn.queue` parks a pinned input that is releasable once `held[.land]` is empty;
+- a parked join waits through the flow engine and never holds a `Turn` hold on `.land`;
+- `.landFailureSubmitted` already forwards behind that key (P8 B1).
 
 Rows v1 and v2 now expect J2's instance to end, and its caller to be answered `.cancelled`, with no unrelated tick or input. v6 expects the same on a tickless land.
+
+**Where the holds sit** (rev 7, Codex should). The consumers no longer scan, so v1's and v2's holds move into the forwarded `.joinCallerCancelled` handler's flag collection (KeeperMachine:984). There J2 is voided after its flag was read: once per consumer (v1 through `takeFailureMail`, v2 through `handleMail`), with the ordinary capacity exhausted.
 
 **M-V1, restated** (Codex should): clear `voidPending` in one critical section and re-arm in a second, with a hold between. A producer during the hold sees the bit clear and no credit, flips the bit and posts nothing. v4 holds there and goes red. Swapping two statements inside one critical section would expose nothing.
 
@@ -219,13 +291,18 @@ Today's `.landFailure` **mail** only notes, and only the `.landFailure` **input*
 
 **Rev 6.** The first-failure credit posts `.landFailureClaimed(failure)`. Both consumers note it (`notedFailure.note`, observation) and queue the `.landFailure` input behind `.land` (application), as `.landFailureSubmitted` does today (P8 B1). A refused later submission no longer matters, because the claimed mail carries the application.
 
-**The publication point:** the winner posts while it still holds `Mutex<KeeperCredits>`. So a loser, which takes the same mutex to find the claim taken, posts its ordinary note after the winner's mail, and FIFO puts the winner's first: first cause = the claimant. The lock order stays `KeeperCredits` → mailbox (§R6.5). The post's wake runs after the mailbox's unlock (D0) and touches neither mutex.
+**The publication point** (rev 7, Codex should): the claimed mail's successful insertion into the mailbox, made while the winner still holds `Mutex<KeeperCredits>`. A keeper take doesn't take `KeeperCredits`, so ownership of the claim isn't what a final check observes; the insertion is. The winner posts while it still holds `Mutex<KeeperCredits>`. So a loser, which takes the same mutex to find the claim taken, posts its ordinary note after the winner's mail, and FIFO puts the winner's first: first cause = the claimant. The lock order stays `KeeperCredits` → mailbox (§R6.5). The post's wake runs after the mailbox's unlock (D0) and touches neither mutex.
 
 **Before the start step** no credit exists. A failure then takes today's path: an initialization failure fails the start.
 
 **Rows:**
 - v8 `idleSaturatedTicklessLandStillFails`: 8 ordinary slots full, no tick, the reporter claims. Expect the land failed, its teardown started, and no unrelated step.
-- v9 `claimantIsTheFirstCause`: A wins the claim and is held before its post; B loses and posts. Release. Expect first cause = A.
+- v9 `claimantIsTheFirstCause` (rev 7, Codex should; rev 6's schedule deadlocks). The scope is reporters on a started keeper with no earlier failure:
+  1. Hold A inside the critical section, after it takes the claim and before its insertion.
+  2. Confirm B is waiting on the mutex.
+  3. Release A.
+
+  Expect A's mail published, then B's, and first cause = A. M-V5, the post after the unlock, runs on its own schedule: A is held after the unlock, and B posts first.
 - v7 stays as the final-check row.
 
 Mutants:
@@ -240,9 +317,13 @@ P8 B4 held. A `send` from inside a segment is queued (`if core.borrows < 0 || co
 
 No other mail or input runs between the two halves.
 
-**The live key (Codex should):** `.decideJoinAnswer` is an output of the mail's step, which has no key of its own. The decision isn't an output on a key, so teardown's end of the membership epoch can't drop it.
+**The live key (rev 7, Codex M4; P9 M4 held).** `emit(_:for key:)` is the only output API, in both `Turn` and `MailTurn` (Turn.swift:323, MailTurn.swift:103). An output on a key that isn't live is dropped and counted (`droppedOutputs += 1`, :324–325). The adapter starts `.land` only inside its nested-entry probe (AdapterMachine:294). So rev 6's keyless `.decideJoinAnswer` wouldn't compile against #1466, and on a key that isn't live it would be dropped silently.
 
-**The insert's identity (Codex B6a; P8 B6a held):** `inserted` is `(@Sendable () -> Void)?` (LandKeeper:1586), so a throw after the insert loses `(P, g)`. Rev 6 makes it `(@Sendable (PlayerID, Epoch) -> Void)?`. The owed command's task stores the pair in its answer value the moment it is called. So the `defer` posts `I` and `g` whatever `makeJoin` returns or throws, independent of the admission. That covers an admitted stale answer too.
+**Rev 7:** a dedicated adapter key, `.joinAnswers`. It is started in the adapter core's first step, before any intake can reserve a credit. Nothing ends it while the adapter lives: the membership teardown ends `.membership`'s epoch, not this key. So it is live through teardown, and it ends only with the adapter's core. The mail's step emits `.decideJoinAnswer(identity)` for `.joinAnswers`.
+
+Row r31 `answerSettlesAfterTeardown`: teardown, then a credited `.joinAnswered` is taken. Expect its flush, the query and the cleanup all run, and `droppedOutputs` unchanged. Mutant M-R7.4: emit for `.membership`. r31 goes red, and `droppedOutputs` rises.
+
+**The insert's identity (Codex B6a; P8 B6a held):** `inserted` is `(@Sendable () -> Void)?` (LandKeeper:1586), so a throw after the insert loses `(P, g)`. Rev 6 makes it `(@Sendable (PlayerID, Epoch) -> Void)?`. The callback runs in the keeper's segment and the task reads it after `makeJoin` returns, so it writes into a `Mutex<(PlayerID, Epoch)?>` the task owns (rev 7, Codex should). The task reads that mutex when it fills its answer. So the `defer` posts `I` and `g` whatever `makeJoin` returns or throws, independent of the admission. That covers an admitted stale answer too.
 
 ### R6.12 The owed command's wrapper and the admission's guard (Codex B6b, B6c)
 
@@ -251,7 +332,29 @@ No other mail or input runs between the two halves.
 - the adapter's membership epoch (teardown ends it, P7 T1);
 - the attempt's void flag (`attemptEnd.isEnded`).
 
-Any of them set: the answer becomes `.ended(hold:)` and the task returns, so the `defer` posts and no keeper join runs. `makeJoin` is called with the task's cancellation handler forwarding to the attempt end's void. Every throw from `makeJoin` becomes an answer that keeps the hold and the insert pair. A cancel that lands after the check is the void path the keeper already honours (the caller flag).
+Any of them set: the answer becomes `.ended(hold:)` and the task returns, so the `defer` posts and no keeper join runs. Every throw from `makeJoin` becomes an answer that keeps the hold and the insert pair. A cancel that lands after the check is the void path the keeper already honours (the caller flag). Cancellation never answers on its own: only the `defer`'s one post does (rev 7, Codex should):
+
+```swift
+Task { [credit, identity, attemptEnd] in
+    let inserted = Mutex<(PlayerID, Epoch)?>(nil)
+    var answer = JoinAnswer.ended(identity, hold: nil, inserted: nil)
+    defer { credit.post(.joinAnswered(answer.with(inserted: inserted.withLock { $0 }))) }
+    guard let hold = await transport.mapSession(s, for: p, connectionGeneration: g) else {
+        answer = .refused(identity, .connectionNotLive, hold: nil, inserted: nil); return
+    }
+    answer = .ended(identity, hold: hold, inserted: nil)
+    guard !Task.isCancelled, epochIsCurrent(identity), !attemptEnd.isEnded else { return }
+    do {
+        let outcome = try await withTaskCancellationHandler {
+            try await keeper.makeJoin(identity, mappedGeneration: hold.generation,
+                                      inserted: { pg in inserted.withLock { $0 = pg } })
+        } onCancel: { attemptEnd.markEnded() }   // the void: the keeper reads it (KeeperJoinTypes:44)
+        answer = .returned(identity, hold: hold, outcome: outcome, inserted: nil)
+    } catch {
+        answer = .threw(identity, hold: hold, error: error, inserted: nil)
+    }
+}
+```
 
 **The guard (B6c): Codex's defect doesn't hold.** P8 B6c's read held: `isLive` is `!left && !closed` (TA:820) and doesn't read `isEnded` (JoinTimeout:145). But mini-1's probe at b3b3c4f9 shows the keeper reads it first:
 - `callerCancelled` is `callerCancellation?.isSet == true || attemptEnded?() == true` (KeeperJoinTypes:44). `attemptEnded` is built in `makeJoinStart`, and the flag is read before the insert (KeeperMachine ~3748).
@@ -268,11 +371,11 @@ The guard is read again after the lag query (§R6.6). Row r29 `budgetExpiredJoin
 ### R6.13 Leaves after failure or drain, and the supersede's close (Codex B7)
 
 **(a) Who delivers lifecycle.** A `leaveEntry(P, g)` filed after the land failed or began its drain can be answered `.closed` (KeeperOwner:244–248). The drain flow then owns the entry's end, with its finalization. So the rows split three assertions:
-- **leave requested:** exactly one per inserted `g`, on every path;
+- **leave requested:** at least one per unbound inserted `g` (rev 7, Codex M5: an ender and the answer may each request one; the generation fence makes repeats harmless);
 - **entry removed:** by the leave on a live land, or by the drain by the land's end;
 - **OnLeave applied:** exactly once on a live land, at most once after a failure or drain.
 
-This is an assumption: that the drain removes remaining entries. r15b and r16d assert the split, and r26's invariant is "leave requested".
+Whether the drain removes the remaining entries is an assumption. r15b and r16d assert the split; r26's invariant is "at least one requested, at most one applied".
 
 **(b) The supersede's close compares the connection generation, not the owner** (P8 B7b, WST:860). Only the hold's undo compares the owner (WST:642–649). §R5.5's "removes by (session, owner)" was wrong, and rev 6 withdraws it. The old close drops records of that session's connection generation. A newer hold of the same session on the same generation would need a join on that same connection after its supersede began, and `endSupersededSession` marks the session ended (TA:2552) first. Row r28 builds that order and expects the newer join refused, or its hold to survive: an assumption, checked by the row.
 
@@ -285,8 +388,8 @@ This is an assumption: that the drain removes remaining entries. r15b and r16d a
 ### R6.8 Codex's M2 criterion
 
 v1, v2 and v6 (§R5.3) are hold-driven:
-- v1 holds the in-step take after its scan passed X;
-- v2 holds `handleMail` at the same point;
+- v1 holds, under `takeFailureMail`'s forwarding, the `.joinCallerCancelled` handler's flag collection after it read X (rev 7);
+- v2 does the same under `handleMail`'s forwarding;
 - v6 runs a tickless land with no input but the void.
 
 None waits on time. With §R6.9 each also expects J2's instance to end with no unrelated work, which is the progress half of M2.
@@ -362,7 +465,7 @@ During a replay the recorded `.joinVoided` comes from the record, and the standi
 
 **The first failure (MF3's second half).** `.landFailure` is noted at once (`notedFailure.note`). `.landFailureSubmitted` queues an input (P7 T3). Only the first kind can't wait, so:
 - The first-failure credit is claimed atomically by the first reporter of either kind (a `Mutex<MailCredit?>` taken once). It always posts `.landFailure`, the immediate kind, carrying that failure.
-- A submit that wins the claim still also queues its input as today. The `.landFailure` it posted makes the final flow check see the failure.
+- (Rev 7, Codex should: deleted. The claimed mail now queues the `.landFailure` input (§R6.10), so a winning submit no longer queues its own, which would make two.)
 - Later reporters post ordinary mail. A refused one is harmless, because the first already fails the land.
 - `LandKeeper:400–402`'s comment is rewritten to this argument.
 
@@ -822,6 +925,14 @@ Rev 3: `Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P4-homes.sh`, output 
 - H6: the B3 plan's row d, the admission as mail;
 - H7: the B3 plan's bind apply.
 
+Probes: P9 — `Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P9-rev7.sh`, output `P9-rev7.out`, git grep at main bb78ea2d, no build (rev 7). It reads:
+- M4: `emit(_:for key:)` is the only output API; `guard core.rt.live[key] != nil` with `droppedOutputs += 1`; the adapter's only `turn.start(.land)` is its nested-entry probe (AdapterMachine:294);
+- M1: `drainFlowEndIfDone` calls `drainFinished` and then `drainEnded` (KeeperMachine:2047–2052);
+- B1: the keeper's `turn.start(.land)` at :806;
+- M3b: `sendFinalFrameAndClose`'s `endedSessions` guard reduces the frame to a close, and lists the `endedSessions.insert` sites.
+
+Also relayed from mini-1's behaviour probe at main bb78ea2d, three identical runs, logs on mini-1 `~/sst-runs/pM3b/`: a held-event overflow through the router gives frame[0] `{"kind":"error",…"code":"JOIN_EVENT_OVERFLOW",…"requestID":"join-1"…}`, then close 1000, with no `JOIN_DENIED`. `failInTurnJoin` doesn't touch `endedSessions`.
+
 Probes: none — this push runs no probe of its own. It relays mini-1's behaviour probes for Codex's B4 and B6c: at main b3b3c4f9, debug, throwaway tests, reverted (logs on mini-1, `~/sst-runs/pB3-3d/`), as Main relayed them:
 - **B4:** three runs gave the same order, `stepped mail P, stepped mail A, applied Y (sent from P's flush), applied X (sent from A's flush), Y's follow-on`. A flush's send lands after later mail (§R6.11).
 - **B6c:** a budget-expired builder join with an open connection gives `admitJoin threw CancellationError`, `inTurnAdmissionCount 0`, `mapping nil`, `joins 0`. Same result with the mark alone and in the production sequence (§R6.12).
@@ -897,6 +1008,18 @@ The list of tests that set `joinFlipTimeoutForTesting` is due before code (D3's 
 | Should 3: the lag query runs other flushes | §R6.6: the three re-reads; r12b, M-R6.6 |
 | Codex M2 criterion | §R6.8 |
 | #1469 (Main's decision) | §R6.7; r27 |
+| **Rev 7:** Codex M1: the drop on a bypassable link | §R6.1: `drainFinished`/`drainEnded`, idempotent, one mutex; r25c–e, M-R7.1 (P9 M1 held) |
+| Codex M2: the mark's lifetime | §R6.2: an obligation keyed by attempt, settled once at every exit; r23e–f, M-R7.2 |
+| Codex M3: F∧W, W-only frame | §R6.3: row 4a keeps today's shape (mini-1's M3b probe: today's frame reaches the wire); r26a–e, r30, r30b, M-R7.3 |
+| Codex M4: the decision's key | §R6.11: `.joinAnswers`, started first, live through teardown; r31, M-R7.4 (P9 M4 held) |
+| Codex M5: one leave request | §R6.3, §R6.13: at least one requested, at most one applied |
+| Codex shoulds | §R6.9 (D1 rationale fixed; holds in the forwarded handler), §R6.10 (publication = insertion; v9's schedule; the double input removed), §R6.11 (insert holder), §R6.12 (wrapper pseudocode) |
+| #1470 | §R6.7 cites it |
+| Review delta should 1: every keeper end reaches the drop | §R6.1's path table; step 5 releases; r25b, M-R6.1b |
+| Review delta should 2: the mark's other removals | §R6.2; r23e, M-R6.2c |
+| Review delta should 3: the stood lag-end write | §R6.6; r12b extended |
+| Review delta nit: one mutex name | §R6.5: `KeeperCredits` throughout |
+| Review delta, B1's citation | §R6.9: `Turn.queue(_:behind:)` can't be refused (Turn.swift:220–226) |
 | Codex B1: the wake gives no progress | §R6.9: both consumers queue `.joinCallerCancelled`; M-V1 restated, M-V4 (P8 B1 held) |
 | Codex B2: the claim is observation, not application | §R6.10: `.landFailureClaimed` notes and queues the input; published under the claim's mutex; v8, v9 |
 | Codex B3: standing-credit owner and teardown | §R6.1: one mutex, start-step reservation, `ended` |
