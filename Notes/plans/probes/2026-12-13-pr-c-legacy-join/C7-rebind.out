@@ -1,0 +1,6 @@
+# commit b3b3c4f9c074a9997d3c7fdb12645fef4643de53 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+PROBE-C7 gen=nil first=p1 inTurn=true
+PROBE-C7 gen=Optional(1) first=p1 inTurn=true
+PROBE-C7 gen=nil p1Before=[s1] second=p2 inTurn=true p1After=[] p2After=[s1] keeperPlayers=2 staleRefused=0
+PROBE-C7 gen=Optional(1) p1Before=[s1] second=p2 inTurn=true p1After=[] p2After=[s1] keeperPlayers=2 staleRefused=0
+✔ Test run with 1 test in 0 suites passed after 0.029 seconds.
