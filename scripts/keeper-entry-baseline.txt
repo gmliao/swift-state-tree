@@ -320,7 +320,7 @@
 2 keeper-init Tests/SwiftStateTreeTransportTests/SyncStreamLeaveReplayTests.swift
 1 keeper-tick Tests/SwiftStateTreeTransportTests/SyncStreamLeaveReplayTests.swift
 2 keeper-init Tests/SwiftStateTreeTransportTests/SyncStreamProducerTests.swift
-2 keeper-join Tests/SwiftStateTreeTransportTests/SyncStreamProducerTests.swift
+1 keeper-join Tests/SwiftStateTreeTransportTests/SyncStreamProducerTests.swift
 6 keeper-tick Tests/SwiftStateTreeTransportTests/SyncStreamProducerTests.swift
 5 keeper-init Tests/SwiftStateTreeTransportTests/TakeoverRetiresOldSessionTests.swift
 1 keeper-join Tests/SwiftStateTreeTransportTests/TakeoverRetiresOldSessionTests.swift
@@ -358,7 +358,6 @@
 1 adapter-join Tests/SwiftStateTreeTransportTests/TransportAdapterJoiningAdmissionTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterJoiningAdmissionTests.swift
 2 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterMembershipTests.swift
-1 adapter-join Tests/SwiftStateTreeTransportTests/TransportAdapterNewestWinsTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterNewestWinsTests.swift
 2 keeper-join Tests/SwiftStateTreeTransportTests/TransportAdapterNewestWinsTests.swift
 2 keeper-leave Tests/SwiftStateTreeTransportTests/TransportAdapterNewestWinsTests.swift

@@ -288,22 +288,36 @@ struct SyncStreamProducerTests {
     @Test("A firstSync read after a tick ran since the join is located at that tick")
     func firstSyncLocatedAfterTick() async throws {
         let f = await SyncStreamFixture<SyncStreamTestState>.make(encoding: .json)
-        // Join without the firstSync, run a tick turn, then send the firstSync: its state read
-        // and its position come from one keeper job, so the seed names tick 0, never -1.
+        // The in-turn join, its flip held: admitted and registered, no firstSync yet. A tick turn
+        // runs, then the flip sends the firstSync: its state read and its position come from one
+        // keeper job, so the seed names that tick, never -1 (#1333: the builder-less join and
+        // `syncStateForNewPlayer` before).
         await f.adapter.onConnect(sessionID: f.session, clientID: f.client)
+        await f.adapter.setJoinFlipHeldForTesting(true)
+        let registered = TestGate()
+        registered.open()
+        await f.adapter.installHolds(HoldRegistry.at(.joinSyncRequested) { await registered.arrive() })
+        let adapter = f.adapter, keeper = f.keeper
+        let playerSession = PlayerSession(playerID: f.player.rawValue, deviceID: "dev", metadata: [:], isVerified: true)
+        let client = f.client, session = f.session
+        let join = Task {
+            try await adapter.performJoin( // keeper-entry: allow the row's in-turn join
+                playerSession: playerSession, clientID: client, sessionID: session, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: "sync-stream-test")
+            )
+        }
+        defer { join.cancel() }
         // On a tick land the join itself commits at a tick (#954 5c): the tick run after it is
         // the next one.
-        let keeper = f.keeper
-        _ = try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(
-            session: PlayerSession(playerID: f.player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
-            clientID: f.client,
-            sessionID: f.session,
-            services: LandServices()
-        ) }
+        let reached = try await joinSteppingTicksOnTickLand(keeper) {
+            await registered.waitForArrivals(1, within: testHangBound)
+        }
+        try #require(reached, "the join never registered")
         let ticksAtJoin = await f.keeper.currentState().ticks
-        await f.adapter.registerSession(sessionID: f.session, clientID: f.client, playerID: f.player, authInfo: nil)
         await f.keeper.stepTickOnce()
-        await f.adapter.syncStateForNewPlayer(playerID: f.player, sessionID: f.session)
+        await f.adapter.setJoinFlipHeldForTesting(false)
+        let joined = try #require(try await joinSteppingTicksOnTickLand(keeper) { try await join.value })
+        #expect(joined.completedInTurn, "the join took the not-in-turn path")
         let seed = try #require(markers(try await f.stream()).first { $0.kind == .seed })
         #expect(seed.observedTickId == Int64(ticksAtJoin))
         #expect(seed.viewHash == CanonicalPatchList([StatePatch(path: "/ticks", operation: .set(.int(ticksAtJoin + 1)))]).hash)

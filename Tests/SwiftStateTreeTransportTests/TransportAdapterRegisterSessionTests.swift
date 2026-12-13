@@ -656,6 +656,10 @@ struct B3MembershipGapTests {
             Issue.record("the join answered \(result) for a session the teardown ended")
             return
         }
+        // s1 stays in membership here, as it did on the builder-less join. That is harmless:
+        // production calls `endSessionTicketsForTeardown` only from `onLandDestroyed`, after the
+        // keeper's destroy, and then drops the adapter, so membership left here dies with it.
+        // The row pins the join's answer, not membership.
     }
 
     @Test("G1: a join queued behind its session's held disconnect doesn't start after the teardown")
