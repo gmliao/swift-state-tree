@@ -73,6 +73,8 @@ func testTransportAdapterForwardsEvents() async throws {
         enableLegacyJoin: true
     )
     await transport.setDelegate(adapter)
+    // A host binds the keeper to its adapter (#1333: the in-turn join needs it).
+    await keeper.setTransport(adapter)
 
     let sessionID = SessionID("sess-1")
     let clientID = ClientID("cli-1")
@@ -132,6 +134,8 @@ func testTransportAdapterConnectionLifecycle() async throws {
         enableLegacyJoin: true
     )
     await transport.setDelegate(adapter)
+    // A host binds the keeper to its adapter (#1333: the in-turn join needs it).
+    await keeper.setTransport(adapter)
 
     let sessionID = SessionID("sess-1")
     let clientID = ClientID("cli-1")
@@ -185,6 +189,8 @@ func testTransportAdapterSyncNow() async throws {
         enableLegacyJoin: true
     )
     await transport.setDelegate(adapter)
+    // A host binds the keeper to its adapter (#1333: the in-turn join needs it).
+    await keeper.setTransport(adapter)
 
     let sessionID = SessionID("sess-1")
     let clientID = ClientID("cli-1")
