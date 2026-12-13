@@ -74,6 +74,9 @@ actor MailSettleActor: TurnActor {
     func settle(_ check: @escaping @Sendable (TurnSettleView<MailCountMachine>) -> String?) async -> String? { await waitForSettle(check) }
     func settleWaiters() -> Int { settleWaitersForTesting }
     func lines() -> [String] { core.read { $0.log } }
+    #if DEBUG
+    // The edge-wake seam is called in debug builds only, so the helper exists only there: a
+    // release-built test can't call it and silently get no hold (#1112 r2).
     /// Holds each post's wake at its start: it opens "edge #n", then waits for "edge go".
     func holdEdgeWakes() {
         let fixture = self.fixture
@@ -82,6 +85,7 @@ actor MailSettleActor: TurnActor {
             return { await fixture.wait("edge go") }
         }
     }
+    #endif
 }
 
 /// The check the rows share: settled once no untracked effect is in flight unparked.
@@ -163,6 +167,7 @@ struct SettleWaitTests {
         #expect(await answer(of: settled) == .some("settled"), "the nil return didn't re-check the settle")
     }
 
+    #if DEBUG
     @Test("a check that waits on stored mail is answered in the segment of the wake that takes it (#1105)")
     func storedMailIsAnsweredByItsWake() async {
         let f = Fixture()
@@ -179,6 +184,7 @@ struct SettleWaitTests {
         #expect(await answer(of: settled) == .some("settled"), "the wake that took the mail didn't answer the check")
         #expect(await a.settleWaiters() == 0)
     }
+    #endif
 
     @Test("an untracked run parked on the gate is credited; once released it counts until its worker returns")
     func parkedRunIsCreditedUntilReleased() async {

@@ -28,9 +28,11 @@
     package var parkedUntracked: Int { core.parkedUntracked }
     package func isParked(_ key: TurnParkKey) -> Bool { core.parked[key] != nil }
     /// Mail stored in the core's mailbox and not yet taken (a locked read; a reserved credit
-    /// isn't mail). Stored mail always has a wake scheduled, and that wake is an entry whose
-    /// epilogue re-checks the settle waiters, so a check that waits on it is answered in the
-    /// segment that took the mail (#1105).
+    /// isn't mail). In live execution stored mail always has a wake scheduled, and that wake is
+    /// an entry whose epilogue re-checks the settle waiters, so a check that waits on it is
+    /// answered in the segment that took the mail (#1105). Not under a replay: its wake returns
+    /// before `beginEntry`, so physical mail can stay stored, and a check that waits on it there
+    /// waits for its bound.
     package var hasMail: Bool { core.mailbox.map { !$0.isEmpty } ?? false }
 }
 

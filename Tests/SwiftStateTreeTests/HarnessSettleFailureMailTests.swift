@@ -8,6 +8,9 @@ import SwiftStateTreeTestSupport
 @testable import SwiftStateTree
 @testable import SwiftStateTurns
 
+// The edge-wake seam is called in debug builds only, so the suite exists only there: a
+// release-built row would get no hold and its wait would never open (#1112 r2).
+#if DEBUG
 @Suite("Harness settle: a land failure's untaken mail")
 struct HarnessSettleFailureMailTests {
     private let p1 = PlayerID("p1")
@@ -29,6 +32,7 @@ struct HarnessSettleFailureMailTests {
         await keeper.submitLandFailure(LandFailure(kind: .syncPlan, detail: "settle-mail", position: LandFailurePosition(stage: .syncPhase)))
         #expect(await edge.waitForArrivals(1), "the post scheduled no wake")
         let outcome = await keeper.testPort.settle(within: testHangBound)
+        #expect(outcome != .hung, "settle never answered: the held wake was never let go")
         let failedAtAnswer = keeper.failure != nil
         let mailLeft = await mailboxIsEmpty(core) == false
         #expect(!(outcome == .settled && mailLeft), "settle answered settled with the failure's mail untaken")
@@ -47,3 +51,4 @@ struct HarnessSettleFailureMailTests {
         core.mailbox?.isEmpty ?? true
     }
 }
+#endif

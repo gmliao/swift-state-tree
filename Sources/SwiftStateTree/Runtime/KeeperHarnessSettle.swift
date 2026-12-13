@@ -13,8 +13,9 @@ extension KeeperModel {
     /// requested, no untracked effect is in flight unparked, no flow request is in flight
     /// unparked, and no teardown is pending; nil otherwise (keep waiting).
     ///
-    /// Stored mail: a land failure's mail (`landFailureSubmitted`) changes nothing the other
-    /// counts read until a step takes it, and the settle's own check takes no mail (#1105).
+    /// Stored mail: any mail in the mailbox (a land failure's `landFailureSubmitted` or
+    /// `landFailure`, a credited mail, any other) changes nothing the other counts read until a
+    /// step takes it, and the settle's own check takes no mail (#1105).
     ///
     /// `teardownPending`: a drain was requested and hasn't started. The step that fails the land
     /// hands the teardown to an owner task, which sends `.drainStart` later; nothing else is
