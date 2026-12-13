@@ -3632,25 +3632,40 @@ extension KeeperModel {
             // `failLand` cleared the entries and the leaves in flight; the old session's
             // retirement and its OnLeave belong to a land that no longer runs, so neither starts.
             guard side.failure == nil else {
-                // Each such leave began (its entry is gone) and its OnLeave never runs: it counts
-                // as a drop. A leave with no resolvers already appended its input, which
-                // `failLand`'s drop counted.
-                for takeover in side.joinTakeovers {
-                    if case .runOnLeaveResolvers = takeover.request { KeeperModel.noteLeaveDropped() }
-                }
+                KeeperModel.noteTakeoverLeavesDropped(side.joinTakeovers[...])
                 return []
             }
             return side.joinTakeovers
         }
-        for takeover in takeovers {
+        for (index, takeover) in takeovers.enumerated() {
+            // Nil, or a land an earlier step failed: no retirement (#1425 M1, Review on #1430).
+            // A failure applied since the read above (this step's prologue, or an earlier
+            // takeover's leave) ends the land the retirement belongs to, as #1414's guard says.
             if let old = takeover.oldSessionID, old != takeover.joiningSessionID {
-                stepRunningOnFailure(behavior, store, &turn) { m, side, outputs in
-                    guard m.players[takeover.player] == nil else { return }
+                _ = stepUnlessFailed(behavior, store, &turn) { m, side, outputs in
+                    guard side.failure == nil, m.players[takeover.player] == nil else { return }
                     m.retireKickedSessionBody(behavior, &side, &outputs, playerID: takeover.player, sessionID: old,
                                               joiningSessionID: takeover.joiningSessionID, entryGeneration: takeover.generation)
                 }
             }
+            // The failure read again before the leave, in a step whose prologue takes a failure
+            // posted since (the retirement's port call can post one): a failed land starts no
+            // OnLeave, and this takeover and the rest count as drops, as #1414's guard counts them.
+            let failed = stepRunningOnFailure(behavior, store, &turn) { _, side, _ in side.failure != nil }
+            guard !failed else {
+                KeeperModel.noteTakeoverLeavesDropped(takeovers[index...])
+                return
+            }
             leaveDriveOrFlow(behavior, store, &turn, takeover.request, caller: nil)
+        }
+    }
+
+    /// The takeovers' leaves a failed land never drives (#1414): each began (its entry is gone)
+    /// and its OnLeave never runs, so it counts as a drop. A leave with no resolvers already
+    /// appended its input, which `failLand`'s drop counted.
+    static func noteTakeoverLeavesDropped(_ takeovers: ArraySlice<KeeperJoinTakeover>) {
+        for takeover in takeovers {
+            if case .runOnLeaveResolvers = takeover.request { noteLeaveDropped() }
         }
     }
 }

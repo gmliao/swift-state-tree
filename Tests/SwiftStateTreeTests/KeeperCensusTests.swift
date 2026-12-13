@@ -282,6 +282,10 @@ enum KeeperCensus {
             "model.flows": .model,
             "model.flowInputTurnAppended": .model,
             "model.flowFrameLent": .model,
+            // #1425 M2: bookkeeping, no land state. The core's count of step ends, for the
+            // entry's once check, and that check's flag, set and cleared within one entry.
+            "model.endOfStepRuns": .model,
+            "model.prologueFailedLand": .model,
             "model.recorderSubmissionCount": .model,
             "model.membership.leavesInFlight": .model,
             // #954 5b-2b: the join flow's attempts.
