@@ -322,6 +322,11 @@ public actor WebSocketTransport: Transport {
     /// `stop()`, closing each connection still held with `close` (`nil`: the connection's
     /// default close). A server shutdown passes 1001 Going Away (#351), so a session its
     /// close-sessions step cut gets the same close as the others.
+    ///
+    /// After the closes it delivers each session's disconnect (#1460) and awaits the delegate's
+    /// `onDisconnect`, with no bound: with the router as delegate that returns at once (its
+    /// forward runs in a task); with an adapter as the direct delegate it waits for each
+    /// session's leave, OnLeave included.
     package func stop(closingWith close: SessionClose?) async {
         // Stopped, and the send state detached, before the first await (#1215, #101): a
         // connection that arrives during the closes below is refused, not registered into maps
@@ -329,6 +334,12 @@ public actor WebSocketTransport: Transport {
         // disconnect callback that a close delivers reports the ID its connect was given.
         isStopped = true
         let queues = sessionQueues
+        // Each session's disconnect is this stop's to deliver (#1460), with the client ID its
+        // connect was given, as `closeSession` delivers it: marked server-closed in this segment,
+        // so the connection's own callback after the close (the NIO handler's) is a no-op
+        // instead of a second leave under the client "disconnected".
+        let clientIDs = queues.keys.map { ($0, sessionToClientID[$0] ?? ClientID("disconnected")) }
+        serverClosedSessions.formUnion(queues.keys)
         sessionQueues.removeAll()
         liveConnections.withLock { $0.removeAll() }
         playerSessions.removeAll()
@@ -344,6 +355,12 @@ public actor WebSocketTransport: Transport {
             } else {
                 try? await queue.connection.close()
             }
+        }
+        // After the closes: the delegate's cleanup (the adapter's leave, the router's unbind)
+        // runs for every session this stop removed. A host that destroyed the land first (the
+        // NIO host's shutdown) finds no member, and the leave does nothing.
+        for (sessionID, clientID) in clientIDs {
+            await delegate?.onDisconnect(sessionID: sessionID, clientID: clientID)
         }
         sessionToClientID.removeAll()
         logger.info("WebSocketTransport stopped")
