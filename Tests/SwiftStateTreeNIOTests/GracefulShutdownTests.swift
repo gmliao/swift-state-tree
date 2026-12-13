@@ -921,6 +921,47 @@ struct GracefulShutdownTests {
         #expect(await f.server.landManager.getLand(landID: f.landID) == nil)
     }
 
+    /// r25b (#546 B3-3d PR 1a; plan §R6.1, rev 8, Codex B5): a destroy cut by the shutdown's
+    /// deadline (step 5, "abandoned") doesn't retire the keeper's stored credits: an abandoned
+    /// land hasn't ended, and its hung destroy's task holds the keeper anyway. When the destroy
+    /// returns, `drainFinished` retires them (no charge left), and the keeper is released.
+    @Test("r25b: an abandoned destroy leaves the keeper's credits armed; its return retires them and the keeper is released")
+    func abandonedLandRetiresWhenItsDestroyReturns() async throws {
+        let events = Events()
+        let finalizeGate = Gate()
+        let destroyDeadline = Gate()
+        let f = try await Fixture.make(
+            land: makeLand(events: events, afterFinalize: { await finalizeGate.arrive() }),
+            deadlines: GateDeadlines(gates: [.destroy: destroyDeadline])
+        )
+        try await f.join("p1")
+        weak var released: LandKeeper<ShutdownState>?
+        let credits: KeeperCredits
+        do {
+            // Scoped: the test holds the keeper only weakly once its destroy returns.
+            let keeper = try await f.keeper()
+            released = keeper
+            credits = try #require(keeper.liveTurns?.keeperBehavior.flowReads?.credits)
+            let shutdown = Task { try await f.host.shutdown() }
+            #expect(await finalizeGate.waitForArrivals(1), "the destroy is hanging in AfterFinalize")
+            #expect(await destroyDeadline.waitForArrivals(1))
+            destroyDeadline.open()
+            try await shutdown.value
+            #expect(try await f.summary().landsAbandoned == [f.landID])
+            let state = credits.stateForTesting
+            #expect(!state.ended && state.voidArmed && state.noteArmed && state.submitArmed, "abandonment doesn't retire: \(state)")
+
+            finalizeGate.open()
+            await keeper.waitUntilDrained()
+            #expect(credits.stateForTesting.ended, "the destroy's return didn't retire the credits")
+            let counts = keeper.liveTurns?.mailbox?.creditCountsForTesting
+            #expect(counts?.reservedUnspent == 0 && counts?.creditedQueued == 0, "a charge left after the retirement: \(String(describing: counts))")
+        }
+        // wall-clock: a release has no event; the tasks that still hold the keeper end on their own
+        for _ in 0..<10_000 where released != nil { await Task.yield() }
+        #expect(released == nil, "the keeper wasn't released once its destroy returned")
+    }
+
     @Test("a throwing and a hanging middleware don't stop the rest: every land still gets its destroy and its save")
     func middlewaresBoundedAndErrorsCollected() async throws {
         let events = Events()

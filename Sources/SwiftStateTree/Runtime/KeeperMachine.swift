@@ -820,8 +820,8 @@ extension KeeperModel {
             inputDrainStep(behavior, store, &turn, endsTickWork: false)
         case .startLand:
             _ = turn.start(.land)
-            // The keeper's two credits (§R5.3, §R6.1): reserved here, not at init, so a keeper
-            // that never starts holds none.
+            // The keeper's three credits, void, note and submit (§R5.3, §R6.1): reserved here,
+            // not at init, so a keeper that never starts holds none.
             behavior.flowReads?.credits.arm()
             if let failure = failureSubmittedBeforeStart {
                 failureSubmittedBeforeStart = nil

@@ -235,7 +235,8 @@ final class KeeperFlowReads: @unchecked Sendable {
     /// The initialization flow's values between links that aren't plain (F6a-1): its links and
     /// the owner's work before its workers reach it through the behavior.
     let initialization = KeeperInitializationFlowBox()
-    /// The keeper's two stored mail credits (#546 B3-3d PR 1a): the void's and the first failure's.
+    /// The keeper's three stored mail credits (#546 B3-3d PR 1a): the void's, and the first
+    /// note's and first submit's.
     let credits = KeeperCredits()
     /// Tests (#546 B3-3d PR 1a, r25e): asked by a drain link's `run` with the link's name before
     /// its calls; an error fails that link, so the teardown ends before its `end` link and

@@ -1137,18 +1137,23 @@ struct KeeperVoidWakeRowsTests {
         #expect(taken.values == [.submit], "the claimed submit was taken as a submit: \(taken.values)")
     }
 
-    /// v7 (§R5.3, §R6.10): mixed kinds at saturation, a join's commit pending. With the edge wake
-    /// held, while the join's CanJoin resolver is held:
+    /// v7 (§R5.3, §R6.10): mixed kinds at saturation, a join's commit pending. With the edge
+    /// wake held, while the join's CanJoin resolver is held:
     /// - claimant `.note`: a note claims the note credit, the first submit claims the submit
     ///   credit, eight more submits fill the ordinary slots, and a second note is refused;
     /// - claimant `.submit` (Codex's row on #1508 r2): a submit claims the submit credit, eight
     ///   more submits fill the ordinary slots, and then a note claims the note credit.
-    /// The join then resumes, with the edge wake still held. The entry's mail steps take the
-    /// first claim, and the claimed note, noted before the join's commit, stops it and is the
-    /// cause. The consumers are pinned: with a note claimant, mail steps take both claims (the
-    /// note's starts #1501's check); with a submit claimant, a mail step takes the submit, which
-    /// it queues behind `.land`, and the next step's in-step take takes the note. A single shared failure credit refuses the note in the `.submit` case, and the
+    /// The join then resumes, and the claimed note, taken before its commit, stops it and is
+    /// the cause. A single shared failure credit refuses the note in the `.submit` case, and the
     /// join commits behind the queued submits.
+    ///
+    /// The consumers are pinned, deterministic by construction. The edge wake is held, so the
+    /// join's completion entry is the first taker; an entry takes mail under a fresh budget of
+    /// `mailbox.capacity` (8), in FIFO order (TurnActor.swift:145, :296), as mail steps. Ten
+    /// mails are stored: with a note claimant both claims are near the head and the mail steps
+    /// take them; with a submit claimant the note is tenth, past the budget, and the join step's
+    /// final check takes it (the in-step take) in the same entry. A change to the budget or to
+    /// the post order shows here.
     @Test("v7: at saturation a claimed note still stops a commit, whichever kind claimed first", arguments: [KeeperFailureKind.note, .submit])
     func claimedFailureStopsTheCommitAtSaturation(claimant: KeeperFailureKind) async throws {
         let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(heldResolver: true))
@@ -1288,7 +1293,7 @@ struct KeeperVoidWakeRowsTests {
         let reads = try #require(keeper.liveTurns?.keeperBehavior.flowReads)
         let failed = VoidRowLog<String>()
         reads.drainLinkFailureForTesting = { link in failed.append(link); return CancellationError() }
-        #expect(reads.credits.stateForTesting.voidArmed && reads.credits.stateForTesting.noteArmed && reads.credits.stateForTesting.submitArmed, "control: both credits armed before the destruction")
+        #expect(reads.credits.stateForTesting.voidArmed && reads.credits.stateForTesting.noteArmed && reads.credits.stateForTesting.submitArmed, "control: the three credits (void, note, submit) armed before the destruction")
         await keeper.forceShutdown()
         await keeper.waitUntilDrained()
         await keeper.waitForDrainTaskForTesting()

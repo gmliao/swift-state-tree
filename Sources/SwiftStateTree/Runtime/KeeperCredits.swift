@@ -133,8 +133,8 @@ final class KeeperCredits: @unchecked Sendable {
     // MARK: The retirement (§R6.1)
 
     /// Every destruction's end (`drainFinished`, and `drainEnded` when a teardown link failed
-    /// before the drain's `end`): drops both credits, which gives their slots back and lets go
-    /// of the core their wakes hold. Idempotent. After it a setter falls back and a re-arm
+    /// before the drain's `end`), and a keeper's deinit: drops the three credits (void, note,
+    /// submit), which gives their slots back and lets go of the core their wakes hold. Idempotent. After it a setter falls back and a re-arm
     /// reserves nothing. The credits are moved out under the lock and dropped after it: the
     /// drop gives a slot back and may release the core's last strong reference, and no release
     /// runs inside this lock.
