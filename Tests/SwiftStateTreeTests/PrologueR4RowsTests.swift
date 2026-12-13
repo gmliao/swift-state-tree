@@ -123,6 +123,64 @@ struct PrologueR4RowsTests {
         await call.value
     }
 
+    /// The withdrawn-wait route (Review on #1430): a called flow's caller cancels while the flow
+    /// waits, and its onCancelled posts the land's failure (test flows only). The engine takes
+    /// the mail into its latch inside the wait end's entry; that entry ends its step, so the
+    /// failure is applied and torn down with no later input (none comes: the keeper is idle).
+    @Test("a failure a withdrawn flow wait's onCancelled posts: its entry requests the teardown")
+    func withdrawnWaitTakeRequestsTheTeardown() async throws {
+        let definition = Land("r4-flow-withdrawn", using: PrologueState.self) { Rules {} }
+        let reference = CoreReference()
+        let parked = AsyncStream<Void>.makeStream()
+        let failure = r4Failure("posted by the withdrawn wait's onCancelled")
+        let flow = FlowDefinition<KeeperModel>(
+            name: "post-on-withdraw",
+            links: [.gate("wait", maxRuns: 1) { _, _, _, _ in
+                parked.continuation.yield()
+                return .wait(.drainEnded, timeout: nil)
+            }],
+            hasCaller: true,
+            onDrain: { _, _ in .failed(CancellationError()) },
+            onSuperseded: { _, _ in .failed(CancellationError()) },
+            onCancelled: { _, _ in
+                _ = reference.core?.post(.landFailure(failure))
+                return .failed(CancellationError())
+            },
+            onFailure: { _, _, error in .failed(error) }
+        )
+        let keeper = LandKeeper( // keeper-entry: allow the row installs a called test flow (#1425)
+            flowTesting: definition, initialState: PrologueState(), flowDefinitions: [flow]
+        )
+        await keeper.awaitInitialization()
+        let core = try #require(keeper.liveTurns)
+        reference.set(core)
+        let call = Task {
+            _ = try? await core.callNoted(.flowForTesting(.beginCalled(definition: 0, value: 0)), cancellation: .cancelsCall)
+        }
+        let reached = await withinHangBound { for await _ in parked.stream { return } }
+        try #require(reached, "the flow never reached its gate")
+        // The caller's cancellation, entered in this isolated call, and read at its end before any
+        // later step (a later mail step would tear it down too, and hide the entry's miss).
+        let end = await Self.withdrawTheCaller(core)
+        let state = try #require(end, "no flow instance with a caller")
+        #expect(state.latched != nil, "the engine latched the posted failure")
+        #expect(state.failure?.detail == failure.detail, "the entry applied it")
+        #expect(state.drainRequested, "the teardown is requested in the withdrawal's entry")
+        await call.value
+        try #require(await withinHangBound { await keeper.waitUntilDrained() }, "the land never drained")
+    }
+
+    /// Cancels the one flow caller's call in this isolated call (the core withdraws its wait and
+    /// steps the wait end) and reads the entry's end before any other input steps.
+    private static func withdrawTheCaller(_ owner: isolated LiveLandTurns) -> (failure: LandFailure?, latched: String?, drainRequested: Bool)? {
+        let core = owner.core
+        guard let caller = core.read({ $0.flows.records.values.compactMap(\.caller).first }) else { return nil }
+        owner.callerCancelled(caller)
+        return core.read { model in
+            (owner.store.withSide { $0.failure }, model.flows.landFailure, model.drainRequested)
+        }
+    }
+
     private static func noteAndStep(_ core: isolated LiveLandTurns, _ keeper: LandKeeper<PrologueState>, _ failure: LandFailure) {
         keeper.notePendingFailure(failure)
         core.sendNoted(.requestJoinSyncTurn)
