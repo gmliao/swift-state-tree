@@ -630,7 +630,7 @@ struct B3MembershipGapTests {
     let s1 = SessionID("s1"), c1 = ClientID("c1")
     let s2 = SessionID("s2"), c2 = ClientID("c2")
 
-    @Test("G3: a teardown during the join's transport registration answers no join result")
+    @Test("G3: a teardown during the join's transport registration answers no join result: the join throws landClosed")
     func g3TeardownDuringJoinRegistrationAnswersNoJoin() async throws {
         let f = await RegisterSessionFixture()
         let gate = TestGate()
@@ -641,15 +641,21 @@ struct B3MembershipGapTests {
         let join = Task {
             try await f.adapter.performJoin(
                 playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
-                clientID: c1, sessionID: s1, authInfo: nil
+                clientID: c1, sessionID: s1, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: "register-session")
             )
         }
         // The join's registration holds where the WebSocket transport's `registerSession` awaits.
         #expect(await gate.waitForArrivals(1))
         await f.adapter.endSessionTicketsForTeardown()
         gate.open()
-        let result = try await join.value
-        #expect(result == nil, "the join answered \(String(describing: result)) for a session the teardown ended (TA:1874)")
+        // The in-turn join ends with the teardown's answer, `landClosed` (#1333: the builder-less
+        // join returned nil here); either way the ended session gets no join result.
+        let result = await join.result
+        guard case .failure(let error) = result, case .landClosed? = error as? JoinFlipError else {
+            Issue.record("the join answered \(result) for a session the teardown ended")
+            return
+        }
     }
 
     @Test("G1: a join queued behind its session's held disconnect doesn't start after the teardown")

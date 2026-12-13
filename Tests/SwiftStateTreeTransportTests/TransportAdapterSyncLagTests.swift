@@ -827,6 +827,7 @@ struct TransportAdapterSyncLagTests {
 
     @Test("A resync snapshot that doesn't encode ends the land: no partial snapshot, 4016, never 4012 (#535 row 11)")
     func unencodableSnapshotEndsTheLand() async throws {
+        // Attached: the in-turn join flips (and its lag tracking starts) in the keeper's sync turn.
         let f = try await makeFixture(keeperTransport: true)
         _ = try await resyncDue(f)
         // NaN in a map: a snapshot without it would delete `/speeds` on the client.
@@ -911,17 +912,17 @@ struct TransportAdapterSyncLagTests {
 
     @Test("A newer join of the player supersedes the tracked session: its lag state goes, the new one is tracked")
     func supersedeRemovesLagState() async throws {
-        let f = try await makeFixture()
+        let f = try await makeFixture(keeperTransport: true)
         #expect(await f.adapter.syncLagTrackedSessionCount == 1)
         let newer = SessionID("sess-lag-new")
         await f.adapter.onConnect(sessionID: newer, clientID: ClientID("cli-lag-new"))
-        let joined = try #require(try await f.adapter.performJoin(
+        _ = try #require(try await f.adapter.performJoin( // keeper-entry: allow the row's in-turn join
             playerSession: PlayerSession(playerID: f.playerID.rawValue, deviceID: "dev", metadata: [:]),
             clientID: ClientID("cli-lag-new"),
             sessionID: newer,
-            authInfo: nil
+            authInfo: nil,
+            joinResponse: testJoinResponseBuilder(landID: "sync-lag-test")
         ))
-        await f.adapter.syncStateForNewPlayer(playerID: joined.playerID, sessionID: newer)
         await f.adapter.waitForOutboundIdleForTesting()
         #expect(await f.adapter.supersededSessionCount == 1)
         #expect(await f.adapter.syncLagTrackedSessionCount == 1, "only the newer session")
