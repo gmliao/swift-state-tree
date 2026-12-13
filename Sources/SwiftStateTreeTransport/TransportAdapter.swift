@@ -262,13 +262,31 @@ package actor TransportAdapter: TransportDelegate {
     /// there, so what it does happens inside the commit's segment.
     private var commitAfterPlanForTesting: (@Sendable (isolated TransportAdapter) -> Void)?
 
+    /// Tests only (#546 B3-3d rows r23g, r23k): the frames handed to the outbound path for each
+    /// session, before `enqueueFrames`' `endedSessions` filter, and the final frames enqueued
+    /// with a close (the supersede's answer, `sendFinalFrameAndClose`). The wire can't show a
+    /// frame queued behind a close, which the transport drops; this can. Nil until
+    /// `recordOutboundInputForTesting()`.
+    private(set) var outboundInputForTesting: [SessionID: [SessionFrame]]?
+
+    /// Starts recording `outboundInputForTesting` (tests only).
+    package func recordOutboundInputForTesting() {
+        if outboundInputForTesting == nil { outboundInputForTesting = [:] }
+    }
+
+    func noteOutboundInputForTesting(_ frames: [SessionFrame]) {
+        guard outboundInputForTesting != nil else { return }
+        for frame in frames { outboundInputForTesting?[frame.sessionID, default: []].append(frame) }
+    }
+
     /// Installs `commitAfterPlanForTesting` (tests only).
     package func setCommitAfterPlanForTesting(_ seam: (@Sendable (isolated TransportAdapter) -> Void)?) {
         commitAfterPlanForTesting = seam
     }
 
-    /// Tests only: ends `sessionID` as a newer join of `playerID` supersedes it, in the caller's
-    /// segment (`endSupersededSession`).
+    /// Tests only: the adapter's half of a supersede of `sessionID` by a newer join of
+    /// `playerID`, in the caller's segment (`endSupersededSession`, with no newer session ID):
+    /// no keeper takeover runs, so no row should read it as a full supersede.
     package func supersedeForTesting(_ sessionID: SessionID, of playerID: PlayerID) {
         endSupersededSession(sessionID, of: playerID, newSessionID: nil)
     }
@@ -2560,6 +2578,9 @@ package actor TransportAdapter: TransportDelegate {
         // Not `sendFinalFrameAndClose`: it would mark the join attempt closed, which changes the
         // join end's undo (#1097, I1); this is `closeSessionBehindQueuedFrames` with the frame.
         let answered = answer.map { data in
+            #if DEBUG
+            noteOutboundInputForTesting([SessionFrame(data: data, sessionID: old, connectionGeneration: generation, kind: .text)])
+            #endif
             let result = outboundWriter.enqueue(
                 [SessionFrame(data: data, sessionID: old, connectionGeneration: generation, kind: .text)],
                 closingSessions: [ClosingSession(sessionID: old, generation: generation, close: .superseded)]

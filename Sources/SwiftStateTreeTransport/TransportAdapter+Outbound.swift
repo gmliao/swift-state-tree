@@ -35,6 +35,9 @@ extension TransportAdapter {
     /// 4016 closes don't come through here (`sendFinalFrameAndClose`, `landDidFail`), so they
     /// still go out.
     func enqueueFrames(_ frames: [SessionFrame], isSyncCycle: Bool = false) {
+        #if DEBUG
+        noteOutboundInputForTesting(frames)
+        #endif
         guard !outputGate.isClosed else {
             framesDroppedLandFailed += frames.count
             // After the commit in progress, if any: the gate can close while a sync commit's part
@@ -137,6 +140,9 @@ extension TransportAdapter {
             return
         }
         let frame = SessionFrame(data: data, sessionID: sessionID, connectionGeneration: generation, kind: kind)
+        #if DEBUG
+        noteOutboundInputForTesting([frame])
+        #endif
         let result = outboundWriter.enqueue(
             [frame], closingSessions: [ClosingSession(sessionID: sessionID, generation: generation, close: close)]
         )

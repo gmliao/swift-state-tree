@@ -24,6 +24,11 @@ struct RoutedSupersedeState: StateNodeProtocol {
 @PlainData
 struct RoutedSupersedeOutput: ResolverOutput {}
 
+@Payload
+struct RoutedSupersedeEvent: ServerEventPayload {
+    let n: Int
+}
+
 /// Holds the OnJoin resolver of a session registered here.
 private enum RoutedSupersedeHold {
     static let gates = KeyedGates<SessionID, TestGate> { TestGate() }
@@ -120,20 +125,26 @@ private struct RoutedSupersedeHarness {
     let container: LandContainer<RoutedSupersedeState>
 
     /// The land: OnJoin and OnLeave each run a resolver a test can hold by session.
-    static func definition() -> LandDefinition<RoutedSupersedeState> {
+    /// `joinEvents`: how many targeted events OnJoin sends the joining session (r23c's held
+    /// events, over a bound the row sets).
+    static func definition(joinEvents: Int = 0) -> LandDefinition<RoutedSupersedeState> {
         Land("routed-supersede", using: RoutedSupersedeState.self) {
             AccessControl { UnverifiedTakeover() }  // these tests take over by name, without a token (#1097 step 6)
+            ServerEvents { Register(RoutedSupersedeEvent.self) }
             Rules {
                 OnJoin(resolvers: RoutedSupersedeResolver.self) { state, _, ctx in
                     state.joins.append(ctx.clientID.rawValue)
+                    for n in 0..<joinEvents {
+                        ctx.emitEvent(RoutedSupersedeEvent(n: n), to: .session(ctx.sessionID))
+                    }
                 }
                 OnLeave(resolvers: RoutedLeaveResolver.self) { _, _, _ in }
             }
         }
     }
 
-    static func make(joinBudget: Duration? = nil) async throws -> RoutedSupersedeHarness {
-        let definition = definition()
+    static func make(joinBudget: Duration? = nil, joinEvents: Int = 0) async throws -> RoutedSupersedeHarness {
+        let definition = definition(joinEvents: joinEvents)
         let transport = WebSocketTransport()
         let registry = try LandTypeRegistry(
             landFactory: { _, _ in definition },
@@ -726,15 +737,23 @@ struct RoutedJoinSupersededAtFlipTests {
 @Suite("A routed join superseded after its flip failed (#1451)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct RoutedJoinSupersededAfterFlipFailureTests {
     enum Window { case beforeForget, afterForget }
-    enum Failure { case timeout, inboundOverflow }
+    enum Failure { case timeout, eventOverflow, inboundOverflow }
 
     /// Admits a routed join with its flip held, fails its flip, holds the router in `window`,
     /// supersedes the join with a direct one, then releases the router. Returns the session's
     /// frames once it closed and the router's flip answer ended.
     private func failThenSupersede(_ failure: Failure, at window: Window, evictEndedSessions: Bool = false) async throws -> [String] {
-        let h = try await RoutedSupersedeHarness.make()
+        var handed: [SessionFrame] = []
+        return try await failThenSupersede(failure, at: window, evictEndedSessions: evictEndedSessions, handed: &handed)
+    }
+
+    /// `handed`: the frames handed to the adapter's outbound path for the session.
+    private func failThenSupersede(_ failure: Failure, at window: Window, evictEndedSessions: Bool, handed: inout [SessionFrame]) async throws -> [String] {
+        let h = try await RoutedSupersedeHarness.make(joinEvents: failure == .eventOverflow ? 3 : 0)
         let adapter = h.container.transportAdapter
+        await adapter.recordOutboundInputForTesting()
         await adapter.setJoinFlipHeldForTesting(true)
+        if failure == .eventOverflow { await adapter.setHeldEventsLimitForTesting(count: 2, bytes: 1 << 20) }
         if failure == .inboundOverflow { await adapter.setDeferredInboundLimitForTesting(count: 1, bytes: 1 << 20) }
         let admitted = TestGate(), held = TestGate()
         admitted.open()
@@ -755,6 +774,9 @@ struct RoutedJoinSupersededAfterFlipFailureTests {
         case .timeout:
             guard let fire = await adapter.flipTimeoutForTesting(session) else { Issue.record("no flip waiter"); return [] }
             await fire()
+        case .eventOverflow:
+            // The held events went over the bound in the commit that admitted the join.
+            break
         case .inboundOverflow:
             for tag in ["a", "b"] {
                 let frame = try JSONEncoder().encode(TransportMessage.action(
@@ -774,6 +796,7 @@ struct RoutedJoinSupersededAfterFlipFailureTests {
         let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
         #expect(closed, "the session wasn't closed")
         await adapter.setJoinFlipHeldForTesting(false)
+        handed = await adapter.outboundInputForTesting?[session] ?? []
         return await connection.events
     }
 
@@ -789,9 +812,9 @@ struct RoutedJoinSupersededAfterFlipFailureTests {
         #expect(events == supersededAnswer, "\(events)")
     }
 
-    @Test("r23c: inbound overflow, superseded before the router drops the waiter: JOIN_DENIED, then 4017")
+    @Test("r23c: held-event overflow, superseded before the router drops the waiter: JOIN_DENIED, then 4017")
     func overflowThenSupersedeBeforeForget() async throws {
-        let events = try await failThenSupersede(.inboundOverflow, at: .beforeForget)
+        let events = try await failThenSupersede(.eventOverflow, at: .beforeForget)
         #expect(events == supersededAnswer, "\(events)")
     }
 
@@ -803,8 +826,13 @@ struct RoutedJoinSupersededAfterFlipFailureTests {
 
     @Test("r23g: flip timed out, superseded, its endedSessions entry evicted before the router resumes: JOIN_DENIED once, then 4017")
     func timeoutThenSupersedeWithEviction() async throws {
-        let events = try await failThenSupersede(.timeout, at: .afterForget, evictEndedSessions: true)
+        var handed: [SessionFrame] = []
+        let events = try await failThenSupersede(.timeout, at: .afterForget, evictEndedSessions: true, handed: &handed)
         #expect(events == supersededAnswer, "\(events)")
+        // At the writer's input: the wire can't show a late frame queued behind the 4017 close.
+        // The timeout's error is a JOIN_DENIED too, so the rows compare the message.
+        let errors = handed.compactMap(errorText)
+        #expect(errors == [supersededAnswer[0]], "the error frames handed to the writer for the session: \(errors)")
     }
 
     /// r23i (plan §R6.2, rev 10): the flip commit enqueued A's JoinResponse and firstSync; the
@@ -840,15 +868,18 @@ struct RoutedJoinSupersededAfterFlipFailureTests {
     }
 }
 
-/// B3-3d plan §R6.2 rows r23k-1 and r23k-3 (rev 12): two routed joins, A (p1) and C (p2), ready
-/// for the same flip commit; A is superseded inside the commit, after its plan holds A's
-/// JoinResponse and firstSync and before the flip loop. Expect nothing of A's join on the wire
-/// (no JoinResponse, no firstSync, no held event), and C flips in that commit.
+/// B3-3d plan §R6.2 rows r23k-2 and r23k-3 (rev 12): two routed joins, A (p1) and C (p2), ready
+/// for the same flip commit; A is superseded inside the commit (the adapter's half), after its
+/// plan holds A's JoinResponse and firstSync and before the flip loop, so the loop's guard skips
+/// A (its joining record is gone). Expect nothing of A's join handed to the writer (no
+/// JoinResponse, no firstSync, no held event): only the supersede's JOIN_DENIED; and C flips in
+/// that commit. r23k-1, the failed take with A's record kept, comes with the take.
 @Suite("A routed join superseded inside its flip commit (#546 B3-3d r23k)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct RoutedJoinSupersededInCommitTests {
     private func supersedeInCommit(evictEnded: Bool) async throws -> (a: [String], c: [String]) {
         let h = try await RoutedSupersedeHarness.make()
         let adapter = h.container.transportAdapter
+        await adapter.recordOutboundInputForTesting()
         await adapter.setJoinFlipHeldForTesting(true)
         let admitted = TestGate()
         admitted.open()
@@ -877,11 +908,14 @@ struct RoutedJoinSupersededInCommitTests {
         #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "the flips' answers didn't end")
         #expect(await withinHangBound { await cConnection.waitFor { $0.contains("frame") } }, "C never flipped")
         #expect(await withinHangBound { await aConnection.waitFor { $0.contains { $0.hasPrefix("close:") } } }, "A wasn't closed")
+        let handed = await adapter.outboundInputForTesting?[a] ?? []
+        #expect(handed.compactMap(errorText) == [supersededAnswer[0]] && handed.count == 1,
+                "A's frames handed to the writer: \(handed.count), errors \(handed.compactMap(errorText))")
         return (await aConnection.events, await cConnection.events)
     }
 
-    @Test("r23k-1: superseded inside the commit: no JoinResponse or firstSync for A; C flips")
-    func supersedeBeforeTheCommitDropsOnlyThatJoin() async throws {
+    @Test("r23k-2: superseded inside the commit, skipped by the flip loop: no JoinResponse or firstSync for A; C flips")
+    func supersedeBeforeTheCommitSkipsThatJoin() async throws {
         let (a, c) = try await supersedeInCommit(evictEnded: false)
         #expect(!a.contains("frame"), "A's join frames went out: \(a)")
         #expect(a.last == "close:\(SessionClose.Code.superseded)", "\(a)")
@@ -895,4 +929,11 @@ struct RoutedJoinSupersededInCommitTests {
         #expect(a.last == "close:\(SessionClose.Code.superseded)", "\(a)")
         #expect(!c.contains { $0.hasPrefix("close:") }, "\(c)")
     }
+}
+
+/// An error frame as the connection logs it (`error:<code>:<message>`), nil for any other frame.
+private func errorText(_ frame: SessionFrame) -> String? {
+    guard let message = try? JSONDecoder().decode(TransportMessage.self, from: frame.data),
+          case .error(let payload) = message.payload else { return nil }
+    return "error:\(payload.code):\(payload.message)"
 }
