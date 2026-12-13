@@ -131,9 +131,11 @@ struct VisibilityTestLandTests {
             for _ in 0..<60 { await keeper.stepTickOnce() }
             let place = PlaceEntityAction(id: "e3", positions: [Position2(x: 20, y: 20), Position2(x: 50, y: 50)])
             let envelope = ActionEnvelope(typeIdentifier: String(describing: PlaceEntityAction.self), payload: AnyCodable(place))
-            _ = try await keeper.handleActionEnvelope(envelope, playerID: PlayerID("p0"), clientID: ClientID("c0"), sessionID: SessionID(fixed: "s0"))
+            _ = try await boundedCall("an action as p0 (\(envelope))") {
+                try await keeper.handleActionEnvelope(envelope, playerID: PlayerID("p0"), clientID: ClientID("c0"), sessionID: SessionID(fixed: "s0"))
+            }
             for _ in 0..<5 { await keeper.stepTickOnce() }
-            try await keeper.leave(playerID: PlayerID("p3"), clientID: ClientID("c3"))
+            try await boundedCall("p3's leave") { try await keeper.leave(playerID: PlayerID("p3"), clientID: ClientID("c3")) }
             await keeper.stepTickOnce()
             return await keeper.currentState()
         }
@@ -179,11 +181,15 @@ struct VisibilityTestLandTests {
         func place(_ id: String, _ position: Position2) async throws {
             let action = PlaceEntityAction(id: id, positions: [position])
             let envelope = ActionEnvelope(typeIdentifier: String(describing: PlaceEntityAction.self), payload: AnyCodable(action))
-            _ = try await keeper.handleActionEnvelope(envelope, playerID: PlayerID("p0"), clientID: ClientID("c0"), sessionID: SessionID(fixed: "s0"))
+            _ = try await boundedCall("an action as p0 (\(envelope))") {
+                try await keeper.handleActionEnvelope(envelope, playerID: PlayerID("p0"), clientID: ClientID("c0"), sessionID: SessionID(fixed: "s0"))
+            }
         }
         // Motion off, so the tick doesn't move the placed entity after its input applies.
         let motion = ActionEnvelope(typeIdentifier: String(describing: SetMotionAction.self), payload: AnyCodable(SetMotionAction(enabled: false)))
-        _ = try await keeper.handleActionEnvelope(motion, playerID: PlayerID("p0"), clientID: ClientID("c0"), sessionID: SessionID(fixed: "s0"))
+        _ = try await boundedCall("an action as p0 (\(motion))") {
+            try await keeper.handleActionEnvelope(motion, playerID: PlayerID("p0"), clientID: ClientID("c0"), sessionID: SessionID(fixed: "s0"))
+        }
         // Both apply in the next tick, the unknown one first.
         try await place("e999", Position2(x: 20, y: 20))
         try await place("e7", Position2(x: 50, y: 50))

@@ -59,7 +59,9 @@ struct ResolverTestLandTests {
         func message(_ action: CallServiceAction) async -> String? {
             let envelope = ActionEnvelope(typeIdentifier: String(describing: CallServiceAction.self), payload: AnyCodable(action))
             do {
-                _ = try await keeper.handleActionEnvelope(envelope, playerID: player, clientID: client, sessionID: session)
+                _ = try await boundedCall("CallServiceAction \(action.tag)") {
+                    try await keeper.handleActionEnvelope(envelope, playerID: player, clientID: client, sessionID: session)
+                }
                 return nil
             } catch {
                 // What the adapter sends as the ACTION_HANDLER_ERROR message.
@@ -141,7 +143,9 @@ struct ResolverTestLandTests {
 
         func send(_ action: CallServiceAction) async throws -> AnyCodable {
             let envelope = ActionEnvelope(typeIdentifier: String(describing: CallServiceAction.self), payload: AnyCodable(action))
-            return try await keeper.handleActionEnvelope(envelope, playerID: player, clientID: client, sessionID: session)
+            return try await boundedCall("CallServiceAction \(action.tag)") {
+                try await keeper.handleActionEnvelope(envelope, playerID: player, clientID: client, sessionID: session)
+            }
         }
 
         let failing = CallServiceAction(tag: "fail", outcome: CallServiceOutcome.fail)
@@ -161,7 +165,7 @@ struct ResolverTestLandTests {
             // a cooperative yield between steps, bounded by its iteration count and never by time.
             await Task.yield()
         }
-        _ = try await pending.value
+        _ = try await boundedCall("the pending ok action's answer") { try await pending.value }
         state = await keeper.currentState()
         #expect(state.applied == 1)
         #expect(state.lastTag == "ok")
@@ -184,7 +188,7 @@ struct ResolverTestLandTests {
         let ok = keeper(join: 0, leave: 0)
         try await ok.stepTicks(until: { try await ok.join(playerID: p, clientID: c, sessionID: s) })
         await ok.stepTickOnce()
-        try await ok.leave(playerID: p, clientID: c)
+        try await boundedCall("ok's leave") { try await ok.leave(playerID: p, clientID: c) }
         await ok.stepTickOnce()
         let okState = await ok.currentState()
         #expect(okState.joins == 1 && okState.leaves == 1)
@@ -207,7 +211,7 @@ struct ResolverTestLandTests {
         let failingLeave = keeper(join: 0, leave: 1)
         try await failingLeave.stepTicks(until: { try await failingLeave.join(playerID: p, clientID: c, sessionID: s) })
         await failingLeave.stepTickOnce()
-        try? await failingLeave.leave(playerID: p, clientID: c)
+        try? await boundedCall("failingLeave's leave") { try await failingLeave.leave(playerID: p, clientID: c) }
         await failingLeave.stepTickOnce()
         let leaveState = await failingLeave.currentState()
         #expect(leaveState.joins == 1 && leaveState.leaves == 0)
