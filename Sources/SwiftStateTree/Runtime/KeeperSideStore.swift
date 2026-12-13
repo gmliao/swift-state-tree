@@ -123,8 +123,11 @@ struct KeeperDifferentialRead: Sendable {
     let isDraining: Bool
     let mailboxFailure: LandFailure?
     let pendingSyncTurnAfterTurn: String
-    /// Whether the side holds OnInitialize's resolver run's box (#955): only while they run.
+    /// Whether OnInitialize's resolving (with its #955 cancel) is parked in the initialization
+    /// flow's box: only while its resolvers run (F6c-2).
     let holdsInitializeResolversTask: Bool
+    /// Nothing is parked in the initialization flow's box (F6c-2).
+    let initializationParkedIsEmpty: Bool
     /// The attached transport's type name ("-" with none), and a core's stored binding (K2-2
     /// commit 3a; always false on the keeper's side, which asks the port).
     let attachedTransport: String
@@ -133,7 +136,8 @@ struct KeeperDifferentialRead: Sendable {
     /// `barrier` is the core's barrier as the harness reads it (`TurnCore.barrierKeysForTesting`):
     /// every waiter, and the parked `.test` and `.actionJobs` waits among them. The actor's own read
     /// has no barrier.
-    init(model: KeeperModel, side: KeeperTurnSide, barrier: (waiters: Int, tests: Int, actionJobs: Int) = (0, 0, 0)) {
+    init(model: KeeperModel, side: KeeperTurnSide, barrier: (waiters: Int, tests: Int, actionJobs: Int) = (0, 0, 0),
+         initialization: KeeperInitializationFlowBox? = nil) {
         self.model = model
         attachedTransport = side.attachedTransport.map { String(describing: type(of: $0)) } ?? "-"
         attachedSyncsInTurn = side.attachedSyncsInTurn
@@ -165,7 +169,8 @@ struct KeeperDifferentialRead: Sendable {
         isDraining = side.isDraining
         mailboxFailure = side.sharedNotedFailure.failure
         pendingSyncTurnAfterTurn = side.pendingSyncTurnAfterTurn.map { "\($0)" } ?? "-"
-        holdsInitializeResolversTask = side.initializeResolversTask != nil
+        holdsInitializeResolversTask = initialization?.holdsResolving ?? false
+        initializationParkedIsEmpty = initialization?.isEmpty ?? true
     }
 }
 

@@ -70,10 +70,6 @@ package struct KeeperTurnSide {
     /// The action flow's tables (#700 K1b-5 rev 2.3 D11): job handles, slot waiters, test
     /// waiters and watchers.
     var actions = KeeperActionTables()
-    /// OnInitialize's resolver run while it runs (#955): set by the initialization's begin
-    /// segment with its `.runResolvers` request, cleared by the segment after the resolvers, and
-    /// cancelled by a land failure in between (`failLand`).
-    var initializeResolversTask: KeeperInitializeResolversTask?
     /// Errors held for callers that haven't read them, by the ID the model holds (`InputResult`'s
     /// `.failed`): a value the model's results name, beside it until K2 (#700).
     var failures: [FailureID: any Error] = [:]
@@ -434,6 +430,14 @@ package struct RecorderSubmission: Sendable {
         await task.value
     }
 }
+
+#if DEBUG
+extension RecorderSubmission {
+    /// Tests: a submission around `task` (the initialization box's rows, F6c-2). In an extension,
+    /// so the memberwise init the flush uses stays.
+    init(forTesting task: Task<Void, Never>) { self.init(task: task) }
+}
+#endif
 
 /// A weak reference to the keeper, set once in its init before anything reads it (#700 K1b-5
 /// move, D14): the side holds it, so a staged start reaches the keeper without a body holding it.

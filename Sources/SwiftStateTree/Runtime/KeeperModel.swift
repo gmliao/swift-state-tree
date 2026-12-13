@@ -166,11 +166,19 @@ struct KeeperModel: FlowHost {
     var destructionFinished: Bool = false
     /// `transport?.recordsInTurnSyncFolds`, read when the transport is attached.
     var transportRecordsFolds: Bool = false
-    /// Where the initialization is: one phase per step of its flow, each set by the segment
-    /// that enters it, on the keeper's path and the core's alike (K2-2 commit 1a). A result step
-    /// on the core switches over every phase, so a result that finds the flow elsewhere is a
-    /// named case, not a missed exit.
+    /// Where the initialization is: its outcome on a live keeper (`.inFlight` while its flow
+    /// instance runs, F6c-2), and the replay's phases on a re-evaluation keeper (#612).
     var initializationPhase: InitializationPhase = .notStarted
+    /// A live keeper's OnInitialize applied in its flow (or the land has none and the flow
+    /// passed that point): set by the segment that applies it, never cleared (F6c-2, plan D1).
+    var initializationAppliedInFlight: Bool = false
+    /// OnInitialize's turn's outputs, owed to the host after the entry that applied it (rule 6):
+    /// set by `initializeApply`, taken by `initializationFlowAfterEntry` in that same entry
+    /// (F6c-2, plan D2.2). The record is parked beside it (not plain).
+    var initializationOwed: KeeperInitializeOwed?
+    /// The end link decided to start the loops: the host's commit effect after the
+    /// entry, taken in that entry (F6b; a model value since F6c-2, plan D2.3).
+    var initializationOwesLoopStart: Bool = false
     /// The initialization flow's instance (#1335 F6a-1, plan §3.2 (c)): set by `.initialize`'s
     /// step, cleared once the acts owed to its end ran (`initializationFlowEndIfDue`). The engine
     /// runs two instances of one trigger side by side, so the host keeps it to one.
@@ -179,8 +187,9 @@ struct KeeperModel: FlowHost {
     var didInitialize: Bool { initializationPhase.isOver }
     /// OnInitialize's body has applied (#946): the drain runs the destroy handlers only then (or
     /// on a land without OnInitialize). True from the record wait on, before `didInitialize`.
-    /// #952's flag, now read from the phase (K2-2 plan §12).
-    var initializationApplied: Bool { initializationPhase.applied }
+    /// Derived on both paths (F6c-2, Review r1 MF1 on #1441): the live flow's stored half, or a
+    /// phase that says so, which is how a re-evaluation keeper (no `initializeApply`) says it.
+    var initializationApplied: Bool { initializationAppliedInFlight || initializationPhase.applied }
     /// The next tick turn includes the sync phase: set when the sync loop fires within
     /// `coincidentSyncWindow` of the next tick (the coincident-sync rule).
     var inTurnSyncDue: Bool = false
@@ -339,8 +348,8 @@ struct KeeperBehavior: Sendable {
     /// The initialization flow's index in `flowDefinitions` (F6a-1), on a live keeper (a
     /// re-evaluation keeper declares none, #612).
     var initializationFlowIndex: Int?
-    /// The leave flows' indices in `flowDefinitions` (F4a), on a live keeper whose leave path is
-    /// `.flow` (`KeeperLeavePath`): `leave` (a caller's) and `takeoverLeave` (no caller).
+    /// The leave flows' indices in `flowDefinitions` (F4a), on a live keeper (every live keeper
+    /// since F4c): `leave` (a caller's) and `takeoverLeave` (no caller).
     var leaveFlowIndex: Int?
     var takeoverLeaveFlowIndex: Int?
 }
@@ -679,15 +688,12 @@ enum InitializationPhase: Equatable, Sendable {
     case notStarted
     /// A re-evaluation keeper's replay of the initialization (the keeper's own path, #612).
     case replaying
-    /// OnInitialize's resolvers run as an await (an effect on the core); its sequence number
-    /// is taken.
-    case resolving(sequence: Int64)
-    /// OnInitialize applied; its record is with the recorder. No sequence: only the flow's own
-    /// record effect answers it, and no step would read one (Review on #966).
-    case recording
-    /// OnInitialize applied (or the land has none); the finish runs in a step of its own.
-    case finishing
-    /// The owner configures the loops, then the initialization is done.
+    /// A live keeper's initialization flow runs (F6c-2): where it is, is the instance's link
+    /// (`initializationInstance`), and whether OnInitialize applied is
+    /// `initializationAppliedInFlight`.
+    case inFlight
+    /// A re-evaluation keeper's owner configures the loops, then the initialization is done
+    /// (the keeper's own path until #612; a live keeper stays `.inFlight`).
     case startingLoops
     /// Done: the land is open.
     case done
@@ -700,17 +706,17 @@ enum InitializationPhase: Equatable, Sendable {
     var isOver: Bool {
         switch self {
         case .done, .failed, .abandonedByDrain: true
-        case .notStarted, .replaying, .resolving, .recording, .finishing, .startingLoops: false
+        case .notStarted, .replaying, .inFlight, .startingLoops: false
         }
     }
 
-    /// OnInitialize's body has applied: every phase after `.resolving` on the live path. A land
-    /// without OnInitialize goes from `.notStarted` to `.finishing`, and its drain reads the
-    /// definition instead (`drainAfterTicks`).
+    /// The phases that say OnInitialize applied (or the land has none) by themselves: a
+    /// re-evaluation keeper's after its replay, and any done initialization. A live keeper's
+    /// in-flight half is `KeeperModel.initializationAppliedInFlight` (F6c-2, plan D1).
     var applied: Bool {
         switch self {
-        case .recording, .finishing, .startingLoops, .done: true
-        case .notStarted, .replaying, .resolving, .failed, .abandonedByDrain: false
+        case .startingLoops, .done: true
+        case .notStarted, .replaying, .inFlight, .failed, .abandonedByDrain: false
         }
     }
 }

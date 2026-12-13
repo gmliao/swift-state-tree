@@ -137,7 +137,7 @@ enum ModelHoldsLint {
         "entryPrologue": "the prologue at a machine entry that reaches the store only on some routes (#1425): reads the box from the behavior and passes it to `stepPrologue`",
         "failureMailBackstop": "a step's tail (#1335 F5-0): a failure this step's take noted, applied as a step, from stepEpilogue, outside any body",
         "applyLateReentryOutsideFrame": "the frame's backstop outside a frame: after a frame, after the sync handler and at a step's end; borrows the side for the failure, then for the flush (Review r1 on #997, MF1)",
-        "leaveDrive": "the leave's driver: its next await as a run or a wait, or its end",
+        "leaveDrive": "the leave's driver: its next await as a wait, or its end",
         "joinFlowBegin": "the join flow's `.join` step (#954 5b-2b): the engine's begin in the flow frame, the intake signal, then the takeovers' leaves, outside any body",
         "leaveDriveOrFlow": "a begun leave on the keeper's leave path (#1335 F4a): a leave flow's begin in the flow frame, or the leave's driver",
         "leaveFlowAnswers": "the leave flows' append answers (#1335 F4a): the callerless ones taken from the side, each continued by the leave's driver",

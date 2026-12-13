@@ -3,7 +3,8 @@
 // in `.initialize`'s step. The only path since F6c-1 (the default since F6b).
 //
 // Its links carry the model's segments (`initializeBegin`, `initializeResolved`,
-// `initializeRecorded`, `initializeFinish`, `initializeDone`), which keep their phases until F6c-2:
+// `initializeRecorded`, `initializeFinish`, `initializeDone`); since F6c-2 the progress is the
+// instance's link and these values, and the model keeps only the outcome:
 // - begin: the registration backstop, the sequence take, and OnInitialize itself when it has no
 //   resolvers;
 // - resolvers: OnInitialize's resolvers (a request), then OnInitialize's turn in the result's step;
@@ -46,10 +47,47 @@ enum KeeperInitializationNext: Sendable, Equatable {
     case done
 }
 
-/// What every link carries: the next work.
+/// What every link carries: the next work, OnInitialize's sequence while its resolvers run, and
+/// their result once the gate's worker made it plain (F6c-2).
 @PlainData
 struct KeeperInitializationProgress: FlowValue {
     let next: KeeperInitializationNext
+    var ask: KeeperInitializationAsk? = nil
+    var resolved: KeeperInitializationResolved? = nil
+}
+
+/// OnInitialize's sequence number, `sequence.next` right after the take (the apply's assert
+/// that only land failures took numbers meanwhile), and the begin's context's tick, which the
+/// apply's rebuilt context carries (its record's `resolvedAtTick` and its events' tick).
+@PlainData
+struct KeeperInitializationAsk: Sendable, Equatable {
+    let sequence: Int64
+    let sequenceAfterTake: Int64
+    let tickId: Int64
+}
+
+/// The resolvers' result as a value (F6c-2, plan D2.1): their outputs, or how they failed, whose
+/// error is parked (`KeeperInitializationFlowBox.takeResolvingAndError`).
+@PlainData
+struct KeeperInitializationResolved: Sendable {
+    @PlainData
+    enum Outcome: Sendable {
+        case outputs([String: HeldResolverOutput])
+        case timedOut
+        case threw
+    }
+    let outcome: Outcome
+    /// The run's task was cancelled (the shutdown exemption of `.failLand`).
+    let cancelled: Bool
+}
+
+/// OnInitialize's turn's outputs the host makes after the entry (rule 6), as plain values: the
+/// record is parked beside them, since it isn't plain (P2).
+@PlainData
+struct KeeperInitializeOwed: Sendable {
+    let sequence: Int64
+    let tickId: Int64
+    let resolverOutputs: [String: HeldResolverOutput]
 }
 
 // MARK: - The definition
@@ -80,19 +118,27 @@ extension KeeperModel {
                 let request = frame.withSideAndOutputs { side, outputs in m.initializeBegin(behavior, &side, &outputs) }
                 return m.initializationFlowNext(behavior, request)
             }
+            // The worker makes the owner work's result plain (F6c-2): outputs, or a failure whose
+            // error stays parked for the apply.
             .gate(KeeperInitializationLink.resolvers, resolving: KeeperInitializationProgress.self, yields: KeeperInitializationProgress.self,
-                  run: { progress, _ in progress }) { _, _, progress, wake in
+                  run: { progress, _ in
+                      guard progress.next == .resolve else { return progress }
+                      var resolved = progress
+                      resolved.resolved = behavior.flowReads?.initialization.takeResolvedValue()
+                      return resolved
+                  }) { _, _, progress, wake in
                 KeeperModel.initializationFlowGate(progress, wake, asks: .resolve)
             }
             // OnInitialize's turn: its state write here, its port calls and record the host's
             // after the entry (rule 6, `initializeOwedOutputs`).
             .apply("initialize", yields: KeeperInitializationProgress.self) { m, frame, gated in
                 guard gated.value.next == .resolve else { return gated.value }
-                guard let taken = behavior.flowReads?.initialization.takeResolution() else {
+                guard let ask = gated.value.ask, let resolved = gated.value.resolved, let box = behavior.flowReads?.initialization else {
                     preconditionFailure("F6a-1: OnInitialize's resolvers returned with no result")
                 }
+                let parked = box.takeResolvingAndError()
                 let request = frame.withSideAndOutputs { side, outputs in
-                    m.initializeResolved(behavior, &side, &outputs, taken.resolving, taken.result, initializationTaskCancelled: taken.cancelled)
+                    m.initializeResolved(behavior, &side, &outputs, ask, resolved, error: parked.error)
                 }
                 return m.initializationFlowNext(behavior, request)
             }
@@ -121,7 +167,8 @@ extension KeeperModel {
                     // A test's hook in the end's step (a failure posted while it runs settles it).
                     side.probe?("initialization-end")
                 }
-                behavior.flowReads?.initialization.oweLoopStart()
+                // The host takes it after the entry (`initializationFlowAfterEntry`).
+                m.initializationOwesLoopStart = true
                 return KeeperInitializationProgress(next: .done)
             }
             // No caller: these exits answer nobody. The host reads the phase the links left.
@@ -152,7 +199,9 @@ extension KeeperModel {
             preconditionFailure("F6a-1: a re-evaluation keeper's initialization stays on the keeper (#612)")
         case let .runResolvers(resolving):
             box.holdResolving(resolving)
-            return KeeperInitializationProgress(next: .resolve)
+            return KeeperInitializationProgress(next: .resolve,
+                                                ask: KeeperInitializationAsk(sequence: resolving.sequence, sequenceAfterTake: resolving.sequenceAfterTake,
+                                                                             tickId: resolving.ctx.tickId ?? lastCommittedTickId))
         case .finish:
             // OnInitialize applied (its outputs owed to the host, which stages the record) or the
             // land has none: the record gate, whose result's step runs the finish.

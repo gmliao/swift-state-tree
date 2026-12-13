@@ -1,0 +1,116 @@
+# commit d6fc92e13bb89b3e15ad1f164ab3c684f64ebf5a · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+
+## F1 lanes: a join takes the session and land lanes in its first links (laneLinks)
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:563:            .validate("lane", yields: MembershipItem.self, acquires: MembershipHolds.session) { model, item -> FlowVerdict<Bo
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:569:            .validate("membership", yields: MembershipItem.self, acquires: MembershipHolds.land) { model, _ -> FlowVerdict<Bo
+
+## F1 the land lane is an interim that joins were to leave (its doc)
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:194:    /// leave it slice by slice (registrations with row c's chain, joins at B3-2).
+
+## F1 the B3 plan: per-session order only; the land-wide order is head-of-line blocking
+Notes/plans/2026-12-10-b3-membership-on-the-core.md:145:Today's queue serializes every membership item of the land (A1). Only per-session order is needed. The land-wide order is head-of-line
+Notes/plans/2026-12-10-b3-membership-on-the-core.md:147:**B3 orders each chain on its session's lane, `.session(SessionID)`:** a connection's own operations (A2, A3, A5, A8, A11, A13, A15). 
+
+## F1 holds: the engine releases an acquired hold only where an instance ends (every call site)
+Sources/SwiftStateTurns/Flow.swift:2543:                for hold in record.acquired { flowReleaseAcquired(hold, of: older, call: record.call) }
+Sources/SwiftStateTurns/Flow.swift:2785:            flowReleaseAcquired(hold, of: id, call: record.call)
+Sources/SwiftStateTurns/Flow.swift:2879:                flowReleaseAcquired(hold, of: id, call: record.call)
+Sources/SwiftStateTurns/Flow.swift:2971:            flowReleaseAcquired(hold, of: id, call: call)
+Sources/SwiftStateTurns/Flow.swift:3026:                if let record { flowReleaseAcquired(hold, of: id, call: record.call) }
+Sources/SwiftStateTurns/Flow.swift:3042:                flowReleaseAcquired(hold, of: id, call: record.call)
+
+## F2 split: the start chain ends at the keeper's intake; the outcome begins a second chain
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:528:                await handle.waitForIntake()
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3161:        let completion = Task { () async throws -> JoinResult? in
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3202:    private func endJoin(
+
+## F3 the void flag today: the join's caller flag (cancellation or the attempt's end)
+Sources/SwiftStateTree/Runtime/KeeperJoinTypes.swift:44:    var callerCancelled: Bool { callerCancellation?.isSet == true || attemptEnded?() == true }
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:3600:                           cancelled: { call.callerCancelled })
+
+## F3 where the engine reads a caller flag (the commit-aware predicate and its seams: begin, wake, pre-commit seams, a worker's act)
+Sources/SwiftStateTurns/Flow.swift:1224:    func flowCallerFlag(_ caller: InputID, _ behavior: Behavior) -> Bool
+Sources/SwiftStateTurns/Flow.swift:1612:        if callerCancelled(record, &turn), !mutant(.beginIgnoresCancel) {
+Sources/SwiftStateTurns/Flow.swift:1729:        guard flowCallerFlag(caller, turn.behavior),
+Sources/SwiftStateTurns/Flow.swift:1756:                || (rule(.wakeThroughSeam) && !mutant(.wakeRefilesCancelled) && callerCancelled(parked, &turn)) {
+Sources/SwiftStateTurns/Flow.swift:2203:        callerCancelled(record, core: turn.core)
+Sources/SwiftStateTurns/Flow.swift:2211:        if isPastCommit(record, Self.flowDefinitions(core.behavior)[record.definition]) { return false }
+Sources/SwiftStateTurns/Flow.swift:2212:        if flowCallerFlag(caller, core.behavior) { return true }
+Sources/SwiftStateTurns/Flow.swift:2251:            if readsCancel, callerCancelled(record, &turn) { return .cancelled }
+Sources/SwiftStateTurns/Flow.swift:2255:                guard readsCancel, callerCancelled(record, &turn) else { return nil }
+Sources/SwiftStateTurns/Flow.swift:2259:            if readsCancel, callerCancelled(record, &turn) { return .cancelled }
+Sources/SwiftStateTurns/Flow.swift:3236:                && (machine.flows.records[seam.instance].map { machine.callerCancelled($0, core: core) } ?? false)
+
+## F3 the join's makeJoin submits through a keeper-side Task; the start waits for its intake
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1581:    package nonisolated func makeJoin(
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1592:            defer { intake.fire() }
+
+## F4 who sets it: handle cancels and attempt ends
+Sources/SwiftStateTreeTransport/JoinTimeout.swift:154:    func markEnded() { lock.withLock { ended = true } }
+Sources/SwiftStateTreeTransport/LandRouter.swift:423:        if case .joining(let current) = sessionHandshakePhase[sessionID] { current.end.markEnded() }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1560:            if record.state == .started { record.handle?.cancel() }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2316:            record.handle?.cancel()
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2326:        attemptEnd.markEnded()
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2532:        if record.state == .started { record.handle?.cancel() }
+
+## F5 the admission (past the keeper's commit) checks only the adapter's liveness
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:656:                port.admitJoiningSessionInStep(playerID: committed.player, clientID: call.clientID, sessionID: call.sessionID, joinSeq
+Sources/SwiftStateTree/Runtime/KeeperJoinTypes.swift:66:    /// (`LandKeeperTransport.admitJoiningSessionInStep` admitted it). When `false`, the caller
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1574:    /// `admitJoiningSessionInStep` in the same step as the player's insert (or as its
+Sources/SwiftStateTree/Runtime/LandKeeperTransport.swift:40:/// `admitJoiningSessionInStep` have no default; neither do `sendEventToTransport(_:to:)` and
+Sources/SwiftStateTree/Runtime/LandKeeperTransport.swift:42:/// `InStepJoinAdmission(.notAdmitted)` from `admitJoiningSessionInStep`. The other requirements'
+Sources/SwiftStateTree/Runtime/LandKeeperTransport.swift:134:    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGener
+Sources/SwiftStateTree/Runtime/LandKeeperTransport.swift:143:    /// `entryGeneration` is the generation of the entry removed (the one `admitJoiningSessionInStep`
+Sources/SwiftStateTree/Runtime/LandKeeperTransport.swift:152:    /// The same rules as `admitJoiningSessionInStep` hold during the call (no call to the
+Sources/SwiftStateTree/Runtime/LandKeeperTransport.swift:429:/// What `LandKeeperTransport.admitJoiningSessionInStep` did.
+Sources/SwiftStateTree/Runtime/LandKeeperTransport.swift:443:/// What `LandKeeperTransport.admitJoiningSessionInStep` returns: the admission, and the
+Sources/SwiftStateTree/Runtime/LandKeeperTransport.swift:478:    /// The input's sequence, as passed to `admitJoiningSessionInStep(joinSequence:)`.
+Sources/SwiftStateTree/Runtime/LandKeeperTransport.swift:491:    func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGener
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:22:    public nonisolated func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: Session
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2631:    /// The keeper's in-turn admission (`LandKeeperTransport.admitJoiningSessionInStep`), on the
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4725:    /// in-step admission (`admitJoiningSessionInStep`) without a turn core around it.
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5335:    /// (`admitJoiningSessionInStep`).
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5348:    /// The admission's clear drafts, collected in a turn core's step (`admitJoiningSessionInStep`).
+
+## F6 #1428 items 4 and 5: the waiter's timeout Task and the start's completion Task
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:664:        var timeout: Task<Void, Never>?
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2231:        waiter.timeout = Task { [weak self] in
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3052:        var completion: Task<JoinResult?, any Error>?
+
+## F6 the adapter core's timer and its key (the lag timer, the shape F6d chose)
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:30:        case lagTimerStart(interval: Duration)
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:33:        case lagTimerStop
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:110:        case lagTimerAfterPass(epoch: UInt64, goesOn: Bool, at: TurnInstant)
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:146:        case lagTimer
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:268:                turn.timer(at: turn.now + interval, for: .lagTimer, .lagWake)
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:316:            turn.timer(at: endedAt + interval, for: .lagTimer, .lagWake)
+
+## F6 Turn.timer: one per key, ended with the key, a no-op on a key not live, refused while a link decides
+Sources/SwiftStateTurns/Turn.swift:242:    /// Arms `key`'s timer: `input` steps as a control input at `instant`. One timer per key; a
+Sources/SwiftStateTurns/Turn.swift:244:    /// on its way. Does nothing when `key` isn't live. The machine puts the instant into `input`
+Sources/SwiftStateTurns/Turn.swift:248:        if core.rt.flowDeciding { flowDecidingTrap("arming a timer") }
+
+## F6 the keeper's notices reach the adapter's core by post (no await, in the keeper's step)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1378:            case .inserted(let player, let generation): return self.post(.entryInserted(player, generation))
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1379:            case .removed(let player, let generation): return self.post(.entryRemoved(player, generation))
+
+## F7 the hand-written compensation: leaveGeneration filings
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3300:                plan.leaveGeneration = entryGeneration
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3346:                plan.leaveGeneration = entryGeneration
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3373:            if joinAttempts[sessionID]?.isLive == false { plan.leaveGeneration = entryGeneration }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3414:            return JoinEndFollowUp(undoMapping: mapped, leaveGeneration: entryGeneration)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3443:                return JoinEndFollowUp(undoMapping: mapped, leaveGeneration: entryGeneration)
+
+## F7 the end chain's leave calls
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:452:                    await leaveEntry(keeper, plan, leave, worker)
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:484:                        await leaveEntry(keeper, plan, leave, worker)
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:489:                            await leaveEntry(keeper, plan, generation, worker)
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:544:    private static func leaveEntry(
+
+## F8 the drive leave is still on main (F4c, #1439, deletes it)
+Sources/SwiftStateTree/Runtime/KeeperLeaveFlow.swift:11:package enum KeeperLeavePath: String, Sendable {
+Sources/SwiftStateTree/Runtime/KeeperLeaveFlow.swift:28:package enum KeeperLeavePathEnvKeys {
+
+## F9 the act freeze pin
+Tests/SwiftStateTurnsMacrosTests/ActFreezeLintTests.swift:16:        "Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift": 17,
+

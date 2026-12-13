@@ -28,6 +28,9 @@ protocol LiveLandTurnsTestHooks: AnyObject, Sendable {
     /// The initialization flow's record hand-off, as it starts its wait: whether the entry
     /// staged a submission.
     func noteInitializeRecord(hasSubmission: Bool)
+    /// The initialization flow's resolvers' owner work returned and offered its result to the
+    /// box (`holdResolved`), whether or not the box kept it (F6c-2 S3).
+    func noteInitializeResolvedOffered()
     /// A sync follow-up's wake returned.
     func noteFollowUpWake(_ id: UInt64)
     /// Called at the end of each flush, on the actor, after the owner work: a test's armed
@@ -427,18 +430,11 @@ actor LiveLandTurns: TurnActor {
                 result = .flowStep(.result(seam, await flowRun(seam, call, behavior: behavior)))
             } else if call.definition == behavior.leaveFlowIndex || call.definition == behavior.takeoverLeaveFlowIndex,
                       behavior.flowDefinitions[call.definition].links[call.link].label == "resolve" {
-                // A leave flow's OnLeave resolvers (F4a): a harness holds them as the drive's
-                // `.leave` effect's, now by the seam's filing.
+                // A leave flow's OnLeave resolvers (F4a): a harness holds them by the seam's filing.
                 result = .flowStep(.result(seam, await harnessRun(.onLeave, filing: seam.filing) { await self.flowRun(seam, call, behavior: behavior) }))
             } else {
                 result = .flowStep(.result(seam, await flowRun(seam, call, behavior: behavior)))
             }
-        case let .leave(request, continuation):
-            guard case let .runOnLeaveResolvers(capture, resolverContext, landContext) = request else {
-                assertionFailure("LiveLandTurns: a leave effect that isn't a resolver run: \(request)")
-                return nil
-            }
-            result = .leaveStepped(capture, continuation, await harnessRun(.onLeave, filing: nil) { await Self.resolve(handlers.onLeaveResolverExecutors, resolverContext, landContext, .onLeave, counter) })
         case let .syncFollowUp(id, kind, port):
             // The follow-up's wake (K2-2 commit 3c), as the keeper's staged Task: at once, after
             // the delay, or once the writer drained; a cancelled wait returns early.
@@ -526,7 +522,7 @@ actor LiveLandTurns: TurnActor {
     }
 
     /// OnInitialize's resolvers, for the initialization flow's resolvers link: the run's result, and whether this task was
-    /// cancelled (`initializationTaskCancelled`).
+    /// cancelled (`KeeperInitializationResolved.cancelled`).
     private nonisolated func runInitializeResolvers(
         _ resolving: KeeperInitializeResolving, counter: LandAbandonmentCounter
     ) async -> (Result<LandContext, any Error>, Bool) {
@@ -589,7 +585,8 @@ actor LiveLandTurns: TurnActor {
         case KeeperInitializationLink.resolvers:
             guard let resolving = box.pendingResolving else { return }
             let (resolved, cancelled) = await runInitializeResolvers(resolving, counter: abandonmentCounter)
-            box.holdResolved(resolved, cancelled: cancelled)
+            box.holdResolved(resolved, cancelled: cancelled, for: resolving.cancellation)
+            hooks?.noteInitializeResolvedOffered()
         case KeeperInitializationLink.record:
             let record = box.takeRecord()
             guard record.staged else { return }

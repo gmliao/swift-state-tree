@@ -1,0 +1,23 @@
+# commit 1c63cafcc8a22e2775db804b769fd17649a5ee19 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+
+## N1 every keeper call in the adapter without await (a step is synchronous, so only these can run inside one)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1394:        if !keeper.installEntryNoticeSink(entryNoticeSink) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3144:        let handle = keeper.makeJoin(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7155:        keeper.notePendingFailure(failure)
+
+## N2 the port marks those three nonisolated
+Sources/SwiftStateTree/Runtime/AdapterKeeperPort.swift:55:    nonisolated func makeJoin(
+Sources/SwiftStateTree/Runtime/AdapterKeeperPort.swift:75:    nonisolated func installEntryNoticeSink(_ sink: KeeperEntryNoticeSink) -> Bool
+Sources/SwiftStateTree/Runtime/AdapterKeeperPort.swift:100:    nonisolated func notePendingFailure(_ failure: LandFailure)
+
+## N3 makeJoin only creates a Task: the join (and #1431's no-resolver decision in its entry) runs in that task, after a hop
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1581:    package nonisolated func makeJoin(
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1591:        let task = Task {
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1592:            defer { intake.fire() }
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1593:            return try await self.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, 
+
+## N4 notePendingFailure posts mail (no step); installEntryNoticeSink stores a sink
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:397:    package nonisolated func notePendingFailure(_ failure: LandFailure) {
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:403:            _ = liveTurns.post(.landFailure(failure))
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1297:        behavior.entryNotices.installIfEmpty(sink)
+

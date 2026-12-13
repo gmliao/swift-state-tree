@@ -234,10 +234,6 @@ enum KeeperInput: Sendable {
     // Results of `run`.
     /// A flow's input (#954): a parked instance's resume, its timer, or its request's result.
     case flowStep(KeeperFlowStep)
-    /// A leave's OnLeave resolvers returned: L2 resumes with the capture L1 took, and the
-    /// continuation says where the leave's answer goes. No ticket: L1 removed the entry, and L2
-    /// re-reads only `isDraining`, as on the keeper.
-    case leaveStepped(KeeperLeaveCapture, KeeperContinuation, Result<[String: HeldResolverOutput], any Error>)
     /// An action job's resolvers returned (`.actionJob`'s run): the worker's segment
     /// (`completeActionBody`) checks the job, its ticket and its caller's cancel, as on the keeper.
     case actionResolved(sequence: Int64, Result<[String: HeldResolverOutput], any Error>)
@@ -342,7 +338,7 @@ enum KeeperInput: Sendable {
 /// that the two lists split the cases, and the differential that no deferred input is sent.
 enum KeeperInputRoutes {
     static let routed: Set<KeeperInputRoute> = [
-        .tickDue, .syncDue, .loopsDue, .recordTaken, .inputDrainDue, .join, .flowStep, .leave, .leaveStepped, .action, .clientEvent, .startLand,
+        .tickDue, .syncDue, .loopsDue, .recordTaken, .inputDrainDue, .join, .flowStep, .leave, .action, .clientEvent, .startLand,
         .actionResolved, .actionJobReleased, .awaitActionResult,
         .freeze, .resume, .awaitInitialized, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled,
         .syncStreamDraft,
@@ -400,7 +396,7 @@ extension KeeperQuery {
 /// Each `KeeperInput` case by name: `route` is exhaustive, so a new case needs a route here, and
 /// the census checks that every route is routed or deferred.
 enum KeeperInputRoute: String, CaseIterable, Sendable {
-    case action, clientEvent, join, leave, flowStep, tickDue, syncDue, loopsDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, recordTaken, inputDrainDue, startLand, drainStart, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitTest, countLeaveEndWaiters, markDrainingForTesting, takeSequenceWhileLentForTesting, restartLoopsForTesting, flowForTesting
+    case action, clientEvent, join, leave, flowStep, tickDue, syncDue, loopsDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, actionResolved, actionJobReleased, awaitActionResult, initialize, recordTaken, inputDrainDue, startLand, drainStart, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitTest, countLeaveEndWaiters, markDrainingForTesting, takeSequenceWhileLentForTesting, restartLoopsForTesting, flowForTesting
 }
 
 extension KeeperInput {
@@ -424,7 +420,6 @@ extension KeeperInput {
         case .joinCallerCancelled: .joinCallerCancelled
         case .syncStreamDraft: .syncStreamDraft
         case .flowStep: .flowStep
-        case .leaveStepped: .leaveStepped
         case .actionResolved: .actionResolved
         case .actionJobReleased: .actionJobReleased
         case .awaitActionResult: .awaitActionResult
@@ -616,9 +611,6 @@ enum KeeperEffect: Sendable {
     /// A flow's request (#954): `perform` runs its link's `run` (`flowRun`) and returns
     /// `.flowStep(.result)`.
     case flow(FlowSeam, FlowCall)
-    /// A leave's OnLeave resolvers (`.runOnLeaveResolvers`); `perform` returns `.leaveStepped`
-    /// with the request's capture and the continuation.
-    case leave(KeeperLeaveRequest, KeeperContinuation)
     /// An action job's resolvers (A1's start): `perform` installs its task in the start's box,
     /// runs the resolvers, and returns `.actionResolved`.
     case actionJob(KeeperActionJobStart)
@@ -907,20 +899,6 @@ extension KeeperModel {
                 return m.leaveBegin(behavior, &side, &outputs, playerID: who.playerID, clientID: who.clientID, sessionID: who.sessionID)
             }
             leaveDriveOrFlow(behavior, store, &turn, request, caller: caller)
-        case let .leaveStepped(capture, continuation, result):
-            switch result {
-            case let .failure(error):
-                // #1326: the leave applies with the failure, and answers as an applied leave does
-                // (plan §3.1 item 7, the proposal; the maintainer's choice is open).
-                let request = stepRunningOnFailure(behavior, store, &turn) { m, side, outputs in m.leaveResolversFailed(behavior, &side, &outputs, capture, error: error) }
-                leaveDrive(behavior, store, &turn, request, continuation)
-            case let .success(resolverOutputs):
-                let request = stepRunningOnFailure(behavior, store, &turn) { m, side, outputs in
-                    // The resolvers' outputs, and the tick they finished at.
-                    m.leaveAppend(behavior, &side, &outputs, capture, resolverOutputs: resolverOutputs, resolvedAtTick: m.lastCommittedTickId)
-                }
-                leaveDrive(behavior, store, &turn, request, continuation)
-            }
         case let .syncDue(now, tickDeadline):
             syncDueStep(behavior, store, now: now, tickDeadline: tickDeadline, &turn)
         case let .actionResolved(sequence, resolved):
@@ -966,7 +944,7 @@ extension KeeperModel {
                     preconditionFailure("the initialization on a core that declared no initialization flow")
                 }
                 initializationFlowStart(behavior, store, &turn, index)
-            case .replaying, .resolving, .recording, .finishing, .startingLoops, .done, .failed, .abandonedByDrain:
+            case .replaying, .inFlight, .startingLoops, .done, .failed, .abandonedByDrain:
                 preconditionFailure("the initialization runs once: .initialize in phase \(initializationPhase)")
             }
         case .awaitInitialized:
@@ -1601,6 +1579,10 @@ extension KeeperModel {
     /// an initialization wait with its answer (or `closed` if it never ended), and the stops and
     /// drain waits `.done`.
     mutating func endCore(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
+        // An initialization instance still live (only a test's early end, `.endCoreForTesting`)
+        // ends in `flowEndAll` without `initializationFlowEnded`: what it parked goes here, so a
+        // submission or the resolvers' executors don't outlive the core (F6c-2 S3).
+        behavior.flowReads?.initialization.clear()
         let landEnd = store.debugDrainLandEnd
         for wait in releaseFreezeWaits(&turn) {
             let outcome = drainOutcome(wait.generation == debugActiveGeneration ? .drained : .released, landEnd)
@@ -1992,14 +1974,21 @@ extension KeeperModel {
     /// applied OnInitialize and recorded it before the failure applied.
     mutating func initializationFlowAfterEntry(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, settled: Bool) {
         guard initializationInstance != nil else { return }
-        if let box = behavior.flowReads?.initialization, let owed = box.takeOwedOutputs() {
+        // In this order within the entry (plan D2.3): the owed outputs and the parked record are
+        // taken and the record staged, then the loop start, and only then the end's acts, whose
+        // `initializationFlowEnded` clears what is still parked. Each is reset as it is taken.
+        if let owed = initializationOwed {
+            initializationOwed = nil
+            let box = behavior.flowReads?.initialization
+            let record = box?.takeOwedRecord()
             let submission = stepSubmittingOnFailure(behavior, store, &turn) { m, side, outputs in
-                m.initializeOwedOutputs(behavior, &side, &outputs, owed, settled: settled)
+                m.initializeOwedOutputs(behavior, &side, &outputs, owed, record: record, settled: settled)
             }.submission
-            box.fillSubmission(submission)
+            box?.fillSubmission(submission)
         }
-        // The loops' start the end link decided (F6b), taken before the end's acts clear the box.
-        let owedLoopStart = behavior.flowReads?.initialization.takeOwedLoopStart() ?? false
+        // The loops' start the end link decided (F6b), taken before the end's acts.
+        let owedLoopStart = initializationOwesLoopStart
+        initializationOwesLoopStart = false
         initializationFlowEndIfDue(behavior, store, &turn)
         // Started in this step, after the initialization is done (F6d: the loops' schedule and
         // timer are set here; their first fire steps after it). The guard reads
@@ -2252,8 +2241,8 @@ extension KeeperModel {
         // Not only while the resolvers run: a failure submitted before the start is queued at
         // `.startLand`, before `.initialize` (Codex on #1371). Applied then, `.initialize` sees
         // the drain and ends the initialization by it. Only before OnInitialize applied (the
-        // phases `.abandonedByDrain` ends): from `.recording` on a tick comes soon, and a drain
-        // begun in `.startingLoops` would start before the owner configures the loops (Review r4).
+        // links `.abandonedByDrain` ends): from the record gate on a tick comes soon, and a drain
+        // begun at the loops' start would start before the owner configures the loops (Review r4).
         if !behavior.isTickless, !initializationApplied, !didInitialize {
             side.sharedNotedFailure.note(failure)
             _ = applyPendingTransportFailure(behavior, &side, &outputs)
@@ -3544,10 +3533,9 @@ extension KeeperModel {
         }
     }
 
-    /// A begun leave (`leaveBegin`'s request) on this keeper's leave path (F4a, plan rev 3.1):
-    /// only a leave whose OnLeave resolvers run begins a leave flow, `leave` for a caller and
-    /// `takeoverLeave` for none. Every other request is answered here, in this step, as the drive
-    /// answers it.
+    /// A begun leave (`leaveBegin`'s request): only a leave whose OnLeave resolvers run begins a
+    /// leave flow (F4a; the only leave path since F4c), `leave` for a caller and `takeoverLeave`
+    /// for none. Every other request is answered here, in this step, by the leave's driver.
     mutating func leaveDriveOrFlow(
         _ behavior: KeeperBehavior,
         _ store: KeeperSideStore,
@@ -3555,10 +3543,13 @@ extension KeeperModel {
         _ request: KeeperLeaveRequest,
         caller: InputID?
     ) {
-        guard case let .runOnLeaveResolvers(capture, resolverContext, landContext) = request,
-              let index = caller == nil ? behavior.takeoverLeaveFlowIndex : behavior.leaveFlowIndex else {
+        guard case let .runOnLeaveResolvers(capture, resolverContext, landContext) = request else {
             leaveDrive(behavior, store, &turn, request, .reply(caller))
             return
+        }
+        // A core is a live keeper's, and a live keeper declares the leave flows (F4c).
+        guard let index = caller == nil ? behavior.takeoverLeaveFlowIndex : behavior.leaveFlowIndex else {
+            preconditionFailure("F4c: a live keeper's core declares the leave flows")
         }
         withFlowFrameOnFailure(behavior, store, &turn) { m, frame, turn in
             let attempt = m.membership.takeLeaveFlowNumber()
@@ -3609,7 +3600,7 @@ extension KeeperModel {
             // The caller of `leave` gets `landClosed` (#1167).
             continueAfterLeave(behavior, store, &turn, .failure(LandInputRejection.landClosed), continuation)
         case .runOnLeaveResolvers:
-            turn.run(.leave(request, continuation))
+            preconditionFailure("F4c: a leave whose OnLeave resolvers run begins a leave flow (leaveDriveOrFlow)")
         case let .awaitInputTurn(sequence):
             awaitCoreInputTurn(behavior, store, &turn, sequence, .leave(continuation))
         }

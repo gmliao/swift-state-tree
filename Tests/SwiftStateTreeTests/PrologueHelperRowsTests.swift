@@ -108,10 +108,10 @@ struct PrologueHelperRowsTests {
         #expect(port.failureNotices == 1, "\(port.failureNotices)")
     }
 
-    /// The leave, on both paths (`OnFailure`): a failure OnLeave posts fails the land; the
+    /// The leave (`OnFailure`, the flow since F4c): a failure OnLeave posts fails the land; the
     /// leave's caller is answered, and the port is told once.
-    @Test("a leave whose OnLeave posted a failure is answered, and the port is told once", arguments: [KeeperLeavePath.drive, .flow])
-    func leaveOnAFailurePostedBetweenItsSteps(path: KeeperLeavePath) async throws {
+    @Test("a leave whose OnLeave posted a failure is answered, and the port is told once")
+    func leaveOnAFailurePostedBetweenItsSteps() async throws {
         let failure = rowFailure("leave mail")
         let port = PrologueCountingTransport()
         let box = PrologueKeeperBox()
@@ -123,9 +123,7 @@ struct PrologueHelperRowsTests {
                 }
             }
         }
-        let keeper = KeeperLeavePath.$forNewKeepers.withValue(path) {
-            LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false, transport: port) // keeper-entry: allow the row posts from the land's own OnLeave (#1425)
-        }
+        let keeper = LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false, transport: port) // keeper-entry: allow the row posts from the land's own OnLeave (#1425)
         await keeper.awaitInitialization()
         box.set { [weak keeper] failure in keeper?.notePendingFailure(failure) }
         let (p, c, s) = (PlayerID("p1"), ClientID("c1"), SessionID("s1"))
