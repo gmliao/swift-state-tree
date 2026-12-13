@@ -55,6 +55,8 @@ public actor ReevaluationJsonlExporter {
         // A NaN or an infinity in a state or an event is written as a token, not an error that
         // ends the replay (#1511). The spelling is `DeterminismCheck`'s; the NUL-prefixed tokens
         // of the verifier's comparison (#714) do another job and stay out of a readable export.
+        // A string "nan" and a NaN look alike here; that is fine, verification reads the record,
+        // not the export.
         encoder.nonConformingFloatEncodingStrategy = .convertToString(
             positiveInfinity: "+inf", negativeInfinity: "-inf", nan: "nan"
         )
