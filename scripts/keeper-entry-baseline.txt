@@ -28,14 +28,12 @@
 1 keeper-join Tests/SwiftStateTreeTests/AsyncResolverReplayTests.swift
 1 keeper-tick Tests/SwiftStateTreeTests/AsyncResolverReplayTests.swift
 1 keeper-init Tests/SwiftStateTreeTests/AtomicPatternIndexAdapterTests.swift
-1 keeper-join Tests/SwiftStateTreeTests/AtomicPatternIndexAdapterTests.swift
 1 keeper-tick Tests/SwiftStateTreeTests/AtomicPatternIndexAdapterTests.swift
 1 keeper-init Tests/SwiftStateTreeTests/CanJoinContextTests.swift
 2 keeper-join Tests/SwiftStateTreeTests/CanJoinContextTests.swift
 3 keeper-init Tests/SwiftStateTreeTests/ClientEventRegistrationTests.swift
 2 keeper-join Tests/SwiftStateTreeTests/ClientEventRegistrationTests.swift
 1 keeper-leave Tests/SwiftStateTreeTests/ClientEventRegistrationTests.swift
-1 adapter-join Tests/SwiftStateTreeTests/DebugProjectionWireShapeTests.swift
 1 keeper-init Tests/SwiftStateTreeTests/DebugProjectionWireShapeTests.swift
 7 keeper-init Tests/SwiftStateTreeTests/DrainTurnTests.swift
 12 keeper-join Tests/SwiftStateTreeTests/DrainTurnTests.swift
@@ -149,10 +147,8 @@
 3 keeper-init Tests/SwiftStateTreeTests/ReevaluationEngineTests.swift
 2 keeper-join Tests/SwiftStateTreeTests/ReevaluationEngineTests.swift
 6 keeper-tick Tests/SwiftStateTreeTests/ReevaluationEngineTests.swift
-1 adapter-join Tests/SwiftStateTreeTests/ReevaluationMonitorFrameIdentityTests.swift
 1 keeper-init Tests/SwiftStateTreeTests/ReevaluationMonitorFrameIdentityTests.swift
 1 keeper-tick Tests/SwiftStateTreeTests/ReevaluationMonitorFrameIdentityTests.swift
-1 adapter-join Tests/SwiftStateTreeTests/ReevaluationMonitorStateTextTests.swift
 1 keeper-init Tests/SwiftStateTreeTests/ReevaluationMonitorStateTextTests.swift
 1 keeper-tick Tests/SwiftStateTreeTests/ReevaluationMonitorStateTextTests.swift
 4 keeper-init Tests/SwiftStateTreeTests/ReevaluationRecordLogReplayTests.swift
@@ -221,7 +217,6 @@
 3 keeper-tick Tests/SwiftStateTreeTests/StepTicksTests.swift
 1 keeper-init Tests/SwiftStateTreeTests/SyncRegistrationTests.swift
 1 keeper-leave Tests/SwiftStateTreeTests/SyncRegistrationTests.swift
-1 adapter-join Tests/SwiftStateTreeTests/SyncTablesLandCellTests.swift
 1 keeper-init Tests/SwiftStateTreeTests/SyncTablesLandCellTests.swift
 1 keeper-init Tests/SwiftStateTreeTests/TickLandFailureBeforeFirstTickTests.swift
 2 keeper-tick Tests/SwiftStateTreeTests/TickLandFailureBeforeFirstTickTests.swift
