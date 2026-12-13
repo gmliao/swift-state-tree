@@ -2179,7 +2179,7 @@ extension FlowEngineRuleTests {
         #expect(await answer(task) == "success 7")
         let worker = try #require(kept.worker)
         let fixture = actor.fixture
-        #expect(await worker.act { fixture.open("kept body") } == false)
+        #expect(await worker.interimAct { fixture.open("kept body") } == false)
         #expect(!fixture.isOpen("kept body"), "a closed request's kept worker acted")
         #expect(await actor.staleActsRefused == 1)
         await actor.send(.end)
@@ -2195,7 +2195,7 @@ extension FlowEngineRuleTests {
         try #require(await actor.fixture.reach("at g2"))
         let worker = try #require(kept.worker)
         let fixture = actor.fixture
-        #expect(await worker.act { fixture.open("kept body") } == false)
+        #expect(await worker.interimAct { fixture.open("kept body") } == false)
         #expect(!fixture.isOpen("kept body"), "a superseded instance's kept worker acted")
         #expect(await actor.staleActsRefused == 1)
         actor.fixture.open("g1")
@@ -2212,11 +2212,11 @@ extension FlowEngineRuleTests {
         let task = call(actor, 7)
         try #require(await actor.fixture.reach("at g7"))
         let worker = try #require(kept.worker)
-        #expect(await worker.act { access in access.isOn(actor) } == true, "the body's access isn't the host's")
-        #expect(await worker.act { access in access.committed } == [], "the access didn't read the host's model")
-        #expect(await worker.act { access in Mirror(reflecting: copy access).children.isEmpty } == true,
+        #expect(await worker.interimAct { access in access.isOn(actor) } == true, "the body's access isn't the host's")
+        #expect(await worker.interimAct { access in access.committed } == [], "the access didn't read the host's model")
+        #expect(await worker.interimAct { access in Mirror(reflecting: copy access).children.isEmpty } == true,
                 "the access's mirror hands out its stored actor")
-        let none: Int?? = await worker.act { _ in Int?.none }
+        let none: Int?? = await worker.interimAct { _ in Int?.none }
         #expect(none == .some(nil), "a body's nil read as a refusal")
         #expect(await actor.staleActsRefused == 0)
         actor.fixture.open("g7")
@@ -2234,7 +2234,7 @@ extension FlowEngineRuleTests {
         #expect(await answer(task) == "success 7")
         let worker = try #require(kept.worker)
         let fixture = actor.fixture
-        #expect(await worker.act { _ in fixture.open("kept body"); return 1 } == nil)
+        #expect(await worker.interimAct { _ in fixture.open("kept body"); return 1 } == nil)
         #expect(!fixture.isOpen("kept body"), "a closed request's kept worker acted")
         #expect(await actor.staleActsRefused == 1)
         await actor.send(.end)
@@ -2249,7 +2249,7 @@ extension FlowEngineRuleTests {
         try #require(await actor.fixture.reach("at g7"))
         let worker = try #require(kept.worker)
         let fixture = actor.fixture
-        let value = await worker.act(before: {
+        let value = await worker.interimAct(before: {
             fixture.open("g7")
             _ = await answer(task)
         }) { _ in fixture.open("kept body"); return 1 }
@@ -2267,7 +2267,7 @@ extension FlowEngineRuleTests {
         try #require(await actor.fixture.reach("at g7"))
         let worker = try #require(kept.worker)
         let fixture = actor.fixture
-        let value = await worker.act(before: { fixture.open("held") }) { _ -> Int in
+        let value = await worker.interimAct(before: { fixture.open("held") }) { _ -> Int in
             #expect(fixture.isOpen("held"), "the body ran before the hold")
             fixture.open("kept body")
             return 42
@@ -2507,7 +2507,7 @@ extension FlowEngineRuleTests {
         #expect(await actor.flows.retiring[request] != nil, "the ended instance's request isn't retiring in the flow table")
         #expect(await actor.flowRetiring == [request], "the core doesn't hold the ended instance's request as retiring")
         let fixture = actor.fixture
-        #expect(await worker.act { _ in fixture.open("kept body"); return 1 } == nil)
+        #expect(await worker.interimAct { _ in fixture.open("kept body"); return 1 } == nil)
         #expect(!fixture.isOpen("kept body"), "an ended instance's worker acted")
         #expect(await actor.staleActsRefused == 1)
         f.open("release worker")
@@ -2770,7 +2770,8 @@ extension FlowEngineRuleTests {
         #expect(await actor.flows.landFailure == "first")
         await actor.send(.end)
     }
-}
+
+}
 
 // MARK: - #1380: the teardown contract, enforced and pinned
 
