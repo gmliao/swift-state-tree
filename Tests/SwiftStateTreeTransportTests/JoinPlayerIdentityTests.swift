@@ -373,9 +373,10 @@ struct JoinByNameOnTheWireTests {
         let other = AuthenticatedInfo(playerID: "b")
         func join(_ n: Int, verified: Bool) async throws -> TransportAdapter.JoinResult? {
             await adapter.onConnect(sessionID: SessionID("s\(n)"), clientID: ClientID("c\(n)"))
-            return try await adapter.performJoin(
+            return try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
                 playerSession: PlayerSession(playerID: "a", isVerified: verified),
-                clientID: ClientID("c\(n)"), sessionID: SessionID("s\(n)"), authInfo: other)
+                clientID: ClientID("c\(n)"), sessionID: SessionID("s\(n)"), authInfo: other,
+                joinResponse: testJoinResponseBuilder(landID: landID.rawValue))
         }
         #expect(try await join(1, verified: false)?.playerID == PlayerID("a"), "the join was the authentication's player, not the session's")
         // Unverified, with an authentication beside it: still a join by name.
@@ -506,7 +507,9 @@ struct ConnectReplacesCachedAuthenticationTests {
         await adapter.onConnect(sessionID: session, clientID: client, authInfo: AuthenticatedInfo(playerID: "p1"))
         let first = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil)
         #expect(first.playerID == "p1" && first.isVerified)
-        _ = try await adapter.performJoin(playerSession: first, clientID: client, sessionID: session, authInfo: nil)
+        _ = try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
+            playerSession: first, clientID: client, sessionID: session, authInfo: nil,
+            joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound))
         await adapter.registerSession(sessionID: session, clientID: client, playerID: PlayerID("p1"), authInfo: nil)
         let later = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil)
         #expect(later.playerID == "p1", "\(later)")

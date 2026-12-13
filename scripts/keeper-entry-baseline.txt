@@ -262,13 +262,11 @@
 1 adapter-join Tests/SwiftStateTreeTransportTests/InputDecodeOnceTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/InputDecodeOnceTests.swift
 1 keeper-tick Tests/SwiftStateTreeTransportTests/InputDecodeOnceTests.swift
-1 adapter-join Tests/SwiftStateTreeTransportTests/IntakeAdmittedMembershipTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/IntakeAdmittedMembershipTests.swift
 1 keeper-join Tests/SwiftStateTreeTransportTests/IntakeAdmittedMembershipTests.swift
 1 keeper-leave Tests/SwiftStateTreeTransportTests/IntakeAdmittedMembershipTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/JoinEndChainTests.swift
 1 keeper-join Tests/SwiftStateTreeTransportTests/JoinEndChainTests.swift
-2 adapter-join Tests/SwiftStateTreeTransportTests/JoinPlayerIdentityTests.swift
 4 keeper-init Tests/SwiftStateTreeTransportTests/JoinPlayerIdentityTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/LandKeeperInputTurnTests.swift
 1 keeper-leave Tests/SwiftStateTreeTransportTests/LandKeeperInputTurnTests.swift
@@ -302,7 +300,6 @@
 1 keeper-tick Tests/SwiftStateTreeTransportTests/RecordTurnBoundaryLiveTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/RecordedPayloadReplayTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/RecorderReleaseTests.swift
-1 adapter-join Tests/SwiftStateTreeTransportTests/ReservedSystemIDJoinTests.swift
 2 keeper-init Tests/SwiftStateTreeTransportTests/ReservedSystemIDJoinTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/RoutedJoinSupersededTests.swift
 8 keeper-join Tests/SwiftStateTreeTransportTests/RoutedJoinSupersededTests.swift
@@ -310,7 +307,6 @@
 1 adapter-join Tests/SwiftStateTreeTransportTests/RowAddressingAdapterTests.swift
 2 keeper-init Tests/SwiftStateTreeTransportTests/RowAddressingAdapterTests.swift
 3 keeper-tick Tests/SwiftStateTreeTransportTests/RowAddressingAdapterTests.swift
-1 adapter-join Tests/SwiftStateTreeTransportTests/SupersedeCloseOrderTests.swift
 6 keeper-init Tests/SwiftStateTreeTransportTests/SupersedeCloseOrderTests.swift
 6 keeper-join Tests/SwiftStateTreeTransportTests/SupersedeCloseOrderTests.swift
 1 keeper-join Tests/SwiftStateTreeTransportTests/SyncDeferredLeaveSyncTests.swift
