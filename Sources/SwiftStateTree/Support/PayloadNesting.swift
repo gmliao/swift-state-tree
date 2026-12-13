@@ -65,8 +65,7 @@ package enum PayloadNesting {
     /// - anything else holds no container a parser could open first, and is the decoder's to
     ///   refuse.
     /// A MessagePack frame that decodes to a message never starts with any of these bytes (it is
-    /// a map or an array), so a pipeline that tries JSON first (the legacy join) can run this on
-    /// every frame.
+    /// a map or an array), so a pipeline that tries JSON first can run this on every frame.
     package static func checkClientJSON(_ data: Data, limit: Int = clientFrameMaxDepth) throws {
         let first = data.withUnsafeBytes { raw -> UInt8? in
             var index = 0

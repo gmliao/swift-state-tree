@@ -142,7 +142,6 @@ struct TransportAdapterConcurrentStabilityBenchmarkRunner: BenchmarkRunner {
             transport: mockTransport,
             landID: "benchmark-land",
             createGuestSession: nil,
-            enableLegacyJoin: false,
             enableDirtyTracking: enableDirtyTracking,
             codec: JSONTransportCodec(),
             logger: benchmarkLogger
