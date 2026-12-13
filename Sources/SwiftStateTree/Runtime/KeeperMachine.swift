@@ -1469,7 +1469,17 @@ extension KeeperModel {
         // The teardown's request again, after the last place in the step that can fail the land:
         // the takeover waits' release and the join rows' pruning (a failure posted from a reply),
         // and the re-arm (its prologue or its body), all after the request above (Codex r2 F3 and
-        // r3 on #1430). A land already draining, or not failed, returns at once.
+        // r3 on #1430). The prologue's pair without its entry flag: the take, then the backstop,
+        // which applies a failure only noted (an engine's take before its final check, in
+        // `flowRelease`, notes the mail and latches it in the engine, but applies nothing).
+        // A land already draining, or not failed, returns at once. Before the dropped inputs'
+        // answers, the freeze and test waits and the staged follow-ups: the backstop's `failLand`
+        // drops the pending inputs, whose callers this step answers (Review on #1430). Nothing
+        // after this takes the mail.
+        if behavior.config.mode == .live, turn.isLive(.land) {
+            KeeperModel.takeFailureMail(behavior, &turn)
+            _ = failureMailBackstop(behavior, store)
+        }
         startFailureTeardownIfNeeded(behavior, store, &turn)
         answerDroppedCoreInputWaits(behavior, store, &turn)
         let closesIntake = makeStagedSyncFollowUps(behavior, store, &turn)
@@ -1488,7 +1498,10 @@ extension KeeperModel {
         assert(store.withSide { $0.attachedGateMatches }, "KeeperModel: the attached gate's copy differs from the attached transport")
         // Every failure a step's prologue applied has its teardown requested by the step's end
         // (Codex r2 F3 on #1430): a failed land with no drain requested never tears down.
-        assert(drainRequested || store.withSide { $0.failure == nil }, "#1425: a step ended on a failed land with no teardown requested")
+        // A failure only noted, or latched by the flow engine, counts: the land is failed for the
+        // engine (Codex r3 on #1430).
+        assert(drainRequested || (store.withSide { $0.failure == nil } && behavior.flowReads?.notedFailure.failure == nil && flows.landFailure == nil),
+               "#1425: a step ended on a failed land with no teardown requested")
         // Tests only: the close comes last, after the step's cancels, requests and freeze replies.
         if closesIntake { turn.close() }
     }
