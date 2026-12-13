@@ -51,6 +51,16 @@ public struct LandTypeRegistry<State: StateNodeProtocol>: Sendable {
     /// - Precondition: The returned LandDefinition.id must match landType, or landType must be
     ///   `"{definition.id}{replayLandSuffix}"` (the replay land alias; the suffix defaults to
     ///   `"-replay"`).
+    /// The definition for `landType`, or `nil` when this registry doesn't serve it: the
+    /// factory's definition has another ID, and `landType` isn't that ID's replay alias
+    /// (`"{definition.id}{replayLandSuffix}"`). Unlike `getLandDefinition`, it doesn't trap: the
+    /// router asks it with the land type a client's join frame names (#1490).
+    package func definition(servedFor landType: String, landID: LandID) -> LandDefinition<State>? {
+        let definition = landFactory(landType, landID)
+        guard definition.id == landType || landType == "\(definition.id)\(replayLandSuffix)" else { return nil }
+        return definition
+    }
+
     public func getLandDefinition(landType: String, landID: LandID) -> LandDefinition<State> {
         let definition = landFactory(landType, landID)
         // Ensure consistency: definition.id should match landType, or landType is replay alias
