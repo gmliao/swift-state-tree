@@ -1,0 +1,53 @@
+# commit 1c63cafcc8a22e2775db804b769fd17649a5ee19 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+
+## E1 an exit hook gets the model (by value) and the link label, not the instance's value: it can't file a leave or see the result
+Sources/SwiftStateTurns/FlowBuilder.swift:575:    package func onDrain(_ exit: @escaping @Sendable (M, String) -> FlowExit<Carried>)
+Sources/SwiftStateTurns/FlowBuilder.swift:577:    package func onSuperseded(_ exit: @escaping @Sendable (M, String) -> FlowExit<Carried>)
+Sources/SwiftStateTurns/FlowBuilder.swift:581:    package func onFailure(_ exit: @escaping @Sendable (M, String, any Error) -> FlowExit<Carried>)
+Sources/SwiftStateTurns/FlowBuilder.swift:662:    package func onDrain(_ exit: @escaping @Sendable (M, String) -> FlowExit<Reply>)
+Sources/SwiftStateTurns/FlowBuilder.swift:673:    package func onSuperseded(_ exit: @escaping @Sendable (M, String) -> FlowExit<Reply>)
+Sources/SwiftStateTurns/FlowBuilder.swift:683:    package func onCancelled(_ exit: @escaping @Sendable (M, String) -> FlowExit<Carried>)
+Sources/SwiftStateTurns/FlowBuilder.swift:716:    package func onCancelled(_ exit: @escaping @Sendable (M, String) -> FlowExit<Reply>)
+Sources/SwiftStateTurns/FlowBuilder.swift:727:    package func onFailure(_ exit: @escaping @Sendable (M, String, any Error) -> FlowExit<Reply>)
+
+## E2 the adapter registers no caller flag and never drains: those seams can't exit an adapter chain today
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:462:    package func flowIsDraining(_: AdapterFlowBehavior) -> Bool { false }
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:464:    package func flowCallerFlag(_: InputID, _: AdapterFlowBehavior) -> Bool { false }
+
+## E3 a membership item's chain is fenced by the membership epoch; the teardown ends that epoch
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:283:        case .membershipTeardown:
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:538:            .generation { model, _ in model.membershipEpoch }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2075:        coreSend("endSessionTicketsForTeardown", .membershipTeardown)
+
+## E3 the teardown runs at the land's teardown only
+Sources/SwiftStateTreeNIO/NIOLandServer.swift:426:            await adapter.endSessionTicketsForTeardown()
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:132:        endSessionTicketsForTeardown()
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2069:    /// Ends every session ticket, at the land's teardown: work still holding one (an initial
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2071:    package func endSessionTicketsForTeardown() {
+
+## E4 a late result reaches the host with its input (handleLateResult), so a host can read the result
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:419:    package mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<AdapterMachine>) {
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:426:    package mutating func handleLateResult(_ input: Input, _ turn: inout Turn<AdapterMachine>) {
+
+## E5 a mail is taken at the entry, before the step's input, and posted without an await
+Sources/SwiftStateTurns/TurnCore.swift:145:    /// included, or an entry's mailbox take (mail). False between entries, inside a `read` made
+Sources/SwiftStateTurns/TurnCore.swift:357:    /// the entry's mailbox take and by every check in its segment.
+
+## E5 the keeper's entry notices are adapter mail today
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:123:        case entryInserted(PlayerID, Epoch)
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:126:        case entriesCleared
+
+## E6 the keeper's join answers through its host, in its commit's step (rule 6); the in-step admission is that step
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:401:            .repliesThroughHost()
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:656:                port.admitJoiningSessionInStep(playerID: committed.player, clientID: call.clientID, sessionID: call.sessionID, joinSeq
+Sources/SwiftStateTree/Runtime/KeeperLeaveFlow.swift:124:            .repliesThroughHost()
+
+## E7 the router join's start: membership items ignore the caller's cancel
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1478:            _ = try await sendAndWait(.disconnect(item), cancellation: .ignoresCancel)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1732:            _ = try await sendAndWait(.register(item), cancellation: .ignoresCancel)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2249:        _ = try? await sendAndWait(.membership(item), cancellation: .ignoresCancel)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3020:            _ = try await sendAndWait(.membership(item), cancellation: .ignoresCancel)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3217:            _ = try await sendAndWait(.membership(item), cancellation: .ignoresCancel)
+
+## E8 the adapter's chains declare no supersede scope (a newer attempt queues on the session lane; it can't supersede an older chain)
+count of 'supersedes:' in TransportAdapter+Flows.swift: 0
