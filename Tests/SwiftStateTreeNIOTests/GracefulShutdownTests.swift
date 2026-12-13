@@ -958,8 +958,7 @@ struct GracefulShutdownTests {
             #expect(counts?.reservedUnspent == 0 && counts?.creditedQueued == 0, "a charge left after the retirement: \(String(describing: counts))")
         }
         // wall-clock: a release has no event; the tasks that still hold the keeper end on their own
-        for _ in 0..<10_000 where released != nil { await Task.yield() }
-        #expect(released == nil, "the keeper wasn't released once its destroy returned")
+        #expect(await pollUntil { released == nil }, "the keeper wasn't released once its destroy returned")
     }
 
     @Test("a throwing and a hanging middleware don't stop the rest: every land still gets its destroy and its save")
