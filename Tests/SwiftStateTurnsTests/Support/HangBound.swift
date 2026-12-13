@@ -51,6 +51,24 @@ func settled(_ task: Task<Bool, Never>, sourceLocation: SourceLocation = #_sourc
     return result.get()
 }
 
+/// Polls `condition` every 5 ms until it holds, for at most the hang bound (`HangBoundTrip.bound`),
+/// and returns its final value; stops early when the test's task is cancelled. For state no event
+/// reports (a weak reference clearing, documented code with no test hooks). Like the other waits
+/// here, a run that exhausts the bound trips `HangBoundTrip`, so later waits get its short bound.
+@discardableResult
+func pollWithinTurnHangBound(_ condition: () async -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + HangBoundTrip.bound
+    // wall-clock: condition poll under the turn tests' hang bound; callers are counted by the helper-poll rule
+    while !(await condition()), ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(5))
+        // A cancelled task's sleep throws at once: stop, or the loop spins until its bound.
+        if Task.isCancelled { break }
+    }
+    let held = await condition()
+    if !held, !Task.isCancelled { HangBoundTrip.trip() }
+    return held
+}
+
 /// A wait that answers false when cancelled (a quiescence wait), under the hang bound: false when
 /// the bound runs out first.
 func bounded(_ wait: @escaping @Sendable () async -> Bool) async -> Bool {

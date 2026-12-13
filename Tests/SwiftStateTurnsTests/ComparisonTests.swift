@@ -5,7 +5,6 @@
 
 import SwiftStateTree
 import SwiftStateTurns
-import SwiftStateTreeTestSupport
 import Testing
 
 // docs:naive
@@ -120,7 +119,7 @@ struct ComparisonTests {
         f.open("release 7")
         // The load's result comes back as an input, and steps as stale (a condition, not a delay).
         // wall-clock: documented code carries no test hooks; polls until the late result has run, a 60 s hang guard (#1105)
-        await pollUntil { await lobby.late() != 0 }
+        await pollWithinTurnHangBound { await lobby.late() != 0 }
         #expect(throws: LobbyError.left) { try result.get() }
         #expect(await lobby.late() == 1)
         #expect(await lobby.seats().isEmpty)

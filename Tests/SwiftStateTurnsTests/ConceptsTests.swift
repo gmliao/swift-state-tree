@@ -6,7 +6,6 @@
 
 import SwiftStateTree
 import SwiftStateTurns
-import SwiftStateTreeTestSupport
 import Testing
 
 /// A room: the lobby's ideas, plus the rest of the core's tools.
@@ -131,7 +130,7 @@ actor RoomActor: TurnActor {
 @Suite("The documentation's core concepts", .timeLimit(.minutes(2)))
 struct ConceptsTests {
     @Test("A room: query, run, a scoped chat, a worker-returns save, a withdraw token and an idle timer")
-    func roomConcepts() async throws {
+    func room() async throws {
         try await withinTestHangBound {
             let f = Fixture()
             let clock = TestClock(fixture: f)
@@ -149,7 +148,7 @@ struct ConceptsTests {
 
             await room.send(.saveStats(player: 7))
             // wall-clock: documented code carries no test hooks; polls until the save's result has run, a 60 s hang guard (#1105)
-            #expect(await pollUntil { await room.heldKeys() == 0 })
+            #expect(await pollWithinTurnHangBound { await room.heldKeys() == 0 })
 
             // docs:room-token
             // The connection closed before its join stepped: the join is withdrawn.
@@ -163,7 +162,7 @@ struct ConceptsTests {
             // The idle timer: the test clock moves to the deadline, and the core's timer wakes.
             clock.advance(to: 60)
             // wall-clock: documented code carries no test hooks; polls until the timer has run, a 60 s hang guard (#1105)
-            #expect(await pollUntil { await room.query(.seatCount) == 0 })
+            #expect(await pollWithinTurnHangBound { await room.query(.seatCount) == 0 })
         }
     }
 
