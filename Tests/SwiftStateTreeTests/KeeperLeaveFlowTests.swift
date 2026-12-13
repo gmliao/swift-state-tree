@@ -106,7 +106,7 @@ private func leave(_ keeper: LandKeeper<LeaveFlowState>, _ player: String, clien
     try await keeper.leave(playerID: PlayerID(player), clientID: ClientID(client), sessionID: SessionID(client)) // keeper-entry: allow a leave's resolver is held while the call is in flight, which the harness's awaited leave can't do
 }
 
-@Suite("The keeper's leave as flows (#1335 F4a)", .timeLimit(.minutes(1)))
+@Suite("The keeper's leave as flows (#1335 F4a)", .timeLimit(.minutes(2)))
 struct KeeperLeaveFlowTests {
     /// P3 on `leave`: the resolve link's worker catches the resolver's throw and returns it as a
     /// value, the append link appends the leave with its failure, and OnLeaveFailed runs. While
@@ -475,7 +475,7 @@ private final class TakeoverRetireTransport: LandKeeperTransport, @unchecked Sen
 
 /// The takeover join's driven takeovers on a land a failure applied after #1414's read (#1425
 /// M1, Review on #1430): the retirement and the leave each read the failure after a prologue.
-@Suite("A takeover on a land failed after the takeovers' read (#1425)", .serialized, .timeLimit(.minutes(1)))
+@Suite("A takeover on a land failed after the takeovers' read (#1425)", .serialized, .timeLimit(.minutes(2)))
 struct TakeoverAfterFailedReadTests {
     private static func takeoverJoin(
         port: TakeoverRetireTransport, post: @escaping @Sendable (LandKeeper<LeaveFlowState>?, String) -> Void

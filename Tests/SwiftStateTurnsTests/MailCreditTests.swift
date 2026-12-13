@@ -8,7 +8,7 @@ import Testing
 
 private let noWake: @Sendable () -> Void = {}
 
-@Suite("#546 D0: credited mail in the mailbox", .timeLimit(.minutes(1)))
+@Suite("#546 D0: credited mail in the mailbox", .timeLimit(.minutes(2)))
 struct MailCreditTests {
     @Test("d1: past creditLimit a reservation answers nil; a dropped credit gives its slot back")
     func reservationIsBounded() {

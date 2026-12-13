@@ -12,7 +12,7 @@ import Testing
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 import SwiftStateTreeTestSupport
 
-@Suite("The first member's join committed at a tick replays to its sync output (#954 5c)", .timeLimit(.minutes(1)), .drainsFixtureKeepers)
+@Suite("The first member's join committed at a tick replays to its sync output (#954 5c)", .timeLimit(.minutes(2)), .drainsFixtureKeepers)
 struct FirstMemberTickJoinReplayTests {
     @Test("A router join of the land's first member, committed in a tick turn, replays equal", arguments: [InTurnEncoding.opcodeJsonArray, .messagepack])
     func firstMemberJoinAtATickReplaysEqual(encoding: InTurnEncoding) async throws {

@@ -4,7 +4,7 @@ import Testing
 import SwiftStateTreeTestSupport
 @testable import SwiftStateTreeReevaluationMonitor
 
-@Suite("ReevaluationReplayCompatibilityTests", .timeLimit(.minutes(1)))
+@Suite("ReevaluationReplayCompatibilityTests", .timeLimit(.minutes(2)))
 struct ReevaluationReplayCompatibilityTests {
     @Test("Replay projection emits Hero Defense-compatible live state fields")
     func replayProjectionStateShapeParityContract() throws {

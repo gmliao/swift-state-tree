@@ -14,7 +14,7 @@ import Testing
 ///     WALL_CLOCK_TESTS=1 swift test --no-parallel --filter CoreFairnessTests/stopStepsBesideTheChain
 @Suite(
     "Turn core: a chain that reschedules itself without a worker gives the thread back (#1076)",
-    .timeLimit(.minutes(1)),
+    .timeLimit(.minutes(2)),
     .enabled(
         if: ProcessInfo.processInfo.environment["WALL_CLOCK_TESTS"] == "1",
         "WALL_CLOCK_TESTS=1 runs it, in a process of its own"

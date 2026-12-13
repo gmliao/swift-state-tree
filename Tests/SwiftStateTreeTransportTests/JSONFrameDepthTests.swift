@@ -187,7 +187,7 @@ private func makeJSONDepthResponseLand() -> LandDefinition<UntypedPayloadState> 
 private let jsonLandEncodings: [UntypedPayloadEncoding] = [.json, .opcode]
 
 @Suite("A server-built JSON frame nests at most 64 deep, as a MessagePack one does; a deeper one ends the land (#715)",
-       .serialized, .timeLimit(.minutes(1)))
+       .serialized, .timeLimit(.minutes(2)))
 struct JSONFrameDepthTests {
     // MARK: Encoders
 

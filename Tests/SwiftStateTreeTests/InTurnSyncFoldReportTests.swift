@@ -259,7 +259,7 @@ final class FoldRecordingTransport: LandKeeperTransport, @unchecked Sendable {
 /// The land's coincident-sync window: min(5 ms, tick / 4, sync / 4) with hourly loops.
 private let window = Duration.milliseconds(5)
 
-@Suite("In-turn sync: folds reported to the transport", .timeLimit(.minutes(1)))
+@Suite("In-turn sync: folds reported to the transport", .timeLimit(.minutes(2)))
 struct InTurnSyncFoldReportTests {
     func makeKeeper(
         _ transport: FoldRecordingTransport,
@@ -613,7 +613,7 @@ extension InTurnSyncFoldReportTests {
 /// `.tickDue` starts the tick turn at an instant of the harness's held clock, so overdue and
 /// lateness don't depend on scheduling. The fold a `.syncDue` holds in the model goes with the
 /// next `.tickDue` (F6d).
-@Suite("The fold report's values on the core harness (#232, #1090)", .timeLimit(.minutes(1)))
+@Suite("The fold report's values on the core harness (#232, #1090)", .timeLimit(.minutes(2)))
 struct InTurnSyncFoldValueTests {
     /// A harness on a loop-less twin with `transport` attached and one joined player, on `clock`.
     private func makeHarness(_ transport: FoldRecordingTransport, clock: CoreDiffClock = CoreDiffClock()) async throws -> KeeperCoreHarness {

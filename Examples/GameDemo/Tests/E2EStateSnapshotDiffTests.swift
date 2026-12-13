@@ -90,7 +90,7 @@ struct E2EStateSnapshotDiffTests {
         // and player position being recorded at tick 0
         let tickCount: Int64 = 35
         for tickId in Int64(0)..<tickCount {
-            await keeper.stepTickOnce()
+            await stepOnce(keeper)
             let state = await keeper.currentState()
             let (_, snapshot) = ReevaluationEngine.calculateStateHashAndSnapshot(state)
             // Supplement the hash (already set by LandKeeper) with the full snapshot
@@ -197,7 +197,7 @@ struct E2EStateSnapshotDiffTests {
 
         let tickCount: Int64 = 5
         for _ in Int64(0)..<tickCount {
-            await keeper.stepTickOnce()
+            await stepOnce(keeper)
         }
         try await recorder.save(to: recordingFile.path)
 
@@ -286,7 +286,7 @@ struct E2EStateSnapshotDiffTests {
             clientID: ClientID("c1"),
             sessionID: SessionID(fixed: "s1")
         ) })
-        await keeper.stepTickOnce()
+        await stepOnce(keeper)
         try await recorder.save(to: recordingFile.path)
 
         // Hand-crafted JSONL with deliberately wrong player position

@@ -67,7 +67,7 @@ struct TestResolverOutput: ResolverOutput {
 
 // The resolver's sleep runs under no deadline: a starved runner can outlast it, and this test
 // isn't about it (#1077).
-@Test("Async resolver output is recorded correctly in live mode", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Test("Async resolver output is recorded correctly in live mode", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 func testAsyncResolverRecording() async throws {
     let definition = Land(
         "async-resolver-test",

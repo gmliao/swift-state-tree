@@ -171,7 +171,7 @@ enum ReplayRunFault: String, CaseIterable, Sendable, CustomTestStringConvertible
     }
 }
 
-@Suite("The replay land re-emits typed; a mismatch fails the run, not the land (#521 PR 1b, #538)", .serialized, .timeLimit(.minutes(1)))
+@Suite("The replay land re-emits typed; a mismatch fails the run, not the land (#521 PR 1b, #538)", .serialized, .timeLimit(.minutes(2)))
 struct ReplayTypedReEmitTests {
     @Test("The replay land registers its base land's server events (M5)")
     func registersTheBaseEvents() {

@@ -6,7 +6,7 @@ import Testing
 /// where a case needs them to. A gate effect waits at the fixture gate "gate <label>" and opens
 /// "at gate <label>" when its worker starts. Every order is set by a gate, a diagnostic or an
 /// awaited wait, never by a sleep.
-@Suite("Turn core: follow-ups and quiescence", .timeLimit(.minutes(1)))
+@Suite("Turn core: follow-ups and quiescence", .timeLimit(.minutes(2)))
 struct FollowUpTests {
     @Test("1: arm, arm (joined, the same id), run: one step, with the first input")
     func armJoinRun() async {

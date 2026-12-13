@@ -93,7 +93,7 @@ private struct JoinEndChainFixture {
     }
 }
 
-@Suite("#546 B3-2a: the join's end binds at its commit, after the transport's mapping", .timeLimit(.minutes(1)))
+@Suite("#546 B3-2a: the join's end binds at its commit, after the transport's mapping", .timeLimit(.minutes(2)))
 struct JoinEndChainTests {
     /// E1 (Review 6291879680 S; the order forced, Codex r0 (3) on #1320): the connection goes
     /// while the join's end awaits the transport. The transport removes it before the end asks

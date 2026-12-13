@@ -272,7 +272,7 @@ struct LoadTestPacingWallClockTests {
         await LoadTestPacing.sleep(until: origin + period * 2 + .milliseconds(20))
         run.cancel()
         let cancelledAt = ContinuousClock.now
-        await run.value
+        await boundedWait("the cancelled run's end") { await run.value }
         #expect(ContinuousClock.now - cancelledAt < .milliseconds(30))
         let plannedPeriods = await planned.value
         #expect(plannedPeriods >= 2 && plannedPeriods <= 4, "planned \(plannedPeriods)")

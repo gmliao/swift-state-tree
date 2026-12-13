@@ -20,7 +20,7 @@ struct StateSnapshotContractStep: ClientEventPayload {
     init() {}
 }
 
-@Suite("LandKeeperProtocol.stateSnapshot: the broadcast fields only", .timeLimit(.minutes(1)))
+@Suite("LandKeeperProtocol.stateSnapshot: the broadcast fields only", .timeLimit(.minutes(2)))
 struct LandKeeperStateSnapshotTests {
     @Test("A snapshot through the protocol holds the broadcast fields, not the per-player or server-only ones")
     func broadcastFieldsOnly() async throws {

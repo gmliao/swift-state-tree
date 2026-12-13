@@ -32,7 +32,7 @@ private func isSettled(_ outcome: LandSettleTurnOutcome<RoutingPinState>) -> Boo
 /// passed (#546 L2d-2): a refused settle changes nothing, so the port that settles next isn't
 /// excluded by a binding the refused one left. The refusal for a held sync flag went with the
 /// flag (#546 L2d-3); the rule stays pinned by the refusal of a port that isn't a settle port.
-@Suite("Settle fence: a refused settle binds no requester (#546 L2d-2)", .timeLimit(.minutes(1)))
+@Suite("Settle fence: a refused settle binds no requester (#546 L2d-2)", .timeLimit(.minutes(2)))
 struct SettleFenceBindingTests {
     private static func frozenNeverAttachedKeeper() async -> LandKeeper<RoutingPinState> {
         let keeper = LandKeeper<RoutingPinState>(

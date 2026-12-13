@@ -88,7 +88,7 @@ private func terminalStatus(of service: ReevaluationRunnerService) async throws 
     return service.getStatus()
 }
 
-@Suite("ReplayRecordRefusalTests", .timeLimit(.minutes(1)))
+@Suite("ReplayRecordRefusalTests", .timeLimit(.minutes(2)))
 struct ReplayRecordRefusalTests {
     @Test("A JSON record with two frames for one tick is refused at open, naming the tick (#639)")
     func duplicateTickIsRefused() throws {

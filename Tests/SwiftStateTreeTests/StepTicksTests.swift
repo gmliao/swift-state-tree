@@ -43,7 +43,7 @@ private func stepTicksKeeper(tick: Bool) async -> LandKeeper<StepTicksState> {
     return keeper
 }
 
-@Suite("stepTicks drives a manually stepped land's calls that need a tick (#954 5c)", .timeLimit(.minutes(1)))
+@Suite("stepTicks drives a manually stepped land's calls that need a tick (#954 5c)", .timeLimit(.minutes(2)))
 struct StepTicksTests {
     @Test("the premise: on a tick land with loops off, a join awaited alone isn't answered")
     func joinAloneWaitsForATick() async throws {

@@ -41,7 +41,7 @@ struct HeroDefenseStatsTests {
             )
             try await keeper.stepTicks(until: { try await keeper.join(playerID: PlayerID("alice"), clientID: ClientID("c1"), sessionID: SessionID(fixed: "s1")) })
             // Long enough for spawns to be killed and to reach the base (every 30 ticks at first).
-            for _ in 0..<400 { await keeper.stepTickOnce() }
+            for _ in 0..<400 { await stepOnce(keeper) }
             let state = await keeper.currentState()
             return (state, ReevaluationEngine.calculateStateHashAndSnapshot(state).0)
         }

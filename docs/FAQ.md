@@ -217,6 +217,7 @@ A: Main error codes include:
 - `JOIN_DENIED`: Join denied
 - `JOIN_ROOM_FULL`: Room is full
 - `JOIN_ROOM_NOT_FOUND`: Room not found
+- `JOIN_LAND_TYPE_NOT_FOUND`: The join names a land type this server doesn't serve. Sent when the server creates lands on join (`allowAutoCreateOnJoin`), before any land is created. With auto-create off, such a join gets `JOIN_ROOM_NOT_FOUND` when it names an instance and `JOIN_DENIED` when it doesn't.
 - `JOIN_PLAYER_MISMATCH`: The join's `playerID` differs from the JWT's, or names a player without a JWT on a land that authenticates players
 - `JOIN_EVENT_OVERFLOW`: Too many targeted events were held for the session while it was joining
 - `JOIN_INBOUND_OVERFLOW`: The client sent too many frames before its join completed; the session is closed

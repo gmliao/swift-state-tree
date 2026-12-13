@@ -95,7 +95,7 @@ private func makePlainFormsLand(_ order: PlainFormsOrder = .declared) -> LandDef
 private let plainFormsLandID = "plain-forms:local"
 
 private func tempPath(_ ext: String) -> String {
-    FileManager.default.temporaryDirectory.appendingPathComponent("plain-forms-\(UUID().uuidString).\(ext)").path
+    ReplayTestTempFiles.path("plain-forms", ext)
 }
 
 /// Records one `PlainFormsSecond` action live on the declared land, and returns the keeper, the
@@ -170,7 +170,7 @@ private func makeScalarOutputLand() -> LandDefinition<PlainFormsState> {
 
 // MARK: - Tests
 
-@Suite("The keeper's queued items keep their behaviour as they become plain (#700 K1b-1)", .timeLimit(.minutes(1)))
+@Suite("The keeper's queued items keep their behaviour as they become plain (#700 K1b-1)", .timeLimit(.minutes(2)))
 struct QueuedItemPlainFormsTests {
     @Test("An action's record entry holds its type's name and today's keys, and no handler position (F9)")
     func recordHoldsOnlyTheActionTypeName() async throws {

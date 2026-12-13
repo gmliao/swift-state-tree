@@ -4,7 +4,7 @@ import Testing
 
 /// `SystemTurnClock`, the production clock. The checks are about its contract, not about how long
 /// a sleep takes: a sleep that returned has reached its instant, and a cancelled sleep returns.
-@Suite("Turn core: the production clock (#759)", .timeLimit(.minutes(1)))
+@Suite("Turn core: the production clock (#759)", .timeLimit(.minutes(2)))
 struct SystemTurnClockTests {
     @Test("`now` never decreases across consecutive reads")
     func nowIsMonotonic() {

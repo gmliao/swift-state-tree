@@ -67,6 +67,13 @@ public struct OpcodeMessagePackStateUpdateEncoder: SyncSequencedStateUpdateEncod
 
             return tables[scope]!
         }
+
+        /// The scope's table, if any, without creating or resetting one.
+        func existing(for scope: DynamicKeyScope) -> DynamicKeyTable? {
+            lock.lock()
+            defer { lock.unlock() }
+            return tables[scope]
+        }
     }
 
     /// Per-player key tables for this encoder context
@@ -162,19 +169,40 @@ public struct OpcodeMessagePackStateUpdateEncoder: SyncSequencedStateUpdateEncod
         syncSeq: UInt64?,
         resync: Bool
     ) throws -> Data {
-        try pack(.array(try encodeToMessagePackArray(
-            update: update,
-            landID: landID,
-            playerID: playerID,
-            playerSlot: playerSlot,
-            scope: scope,
-            syncSeq: syncSeq,
-            resync: resync
-        )))
+        do {
+            return try pack(.array(try encodeToMessagePackArray(
+                update: update,
+                landID: landID,
+                playerID: playerID,
+                playerSlot: playerSlot,
+                scope: scope,
+                syncSeq: syncSeq,
+                resync: resync
+            )))
+        } catch {
+            // Nothing of the frame was sent: the slots it claimed go (#1059).
+            rollBackKeyClaims(scope: scope, landID: landID, playerID: playerID)
+            throw error
+        }
+    }
+
+    /// Rolls back the slots the scope's last frame claimed, when this encoder keeps key tables.
+    private func rollBackKeyClaims(scope: StateUpdateKeyScope, landID: String, playerID: PlayerID) {
+        guard pathHasher != nil, dynamicKeyCompression else { return }
+        let keyScope: DynamicKeyScope = switch scope {
+        case .broadcast: .broadcast(landID: landID)
+        case .perPlayer: .perPlayer(landID: landID, playerID: playerID.rawValue)
+        }
+        keyTableStore.existing(for: keyScope)?.rollBackFrame()
     }
 
     /// Encode a state update into a MessagePack array without serializing to Data.
     /// This is used to build opcode 107 frames without an extra unpack step.
+    ///
+    /// It takes the frame's key-table mark (`beginFrame`) but doesn't roll back: `encode` does,
+    /// for a throw here or from its pack. Another caller (the opcode 107 merge) owns the rollback
+    /// of a throw (#1059); the transport adapter ends the land on that throw, so it sends nothing
+    /// more on the scope.
     func encodeToMessagePackArray(
         update: StateUpdate,
         landID: String,
@@ -224,6 +252,8 @@ public struct OpcodeMessagePackStateUpdateEncoder: SyncSequencedStateUpdateEncod
             }()
             // Without compression no slot is assigned, so the table is not touched.
             let keyTable = dynamicKeyCompression ? keyTableStore.table(for: keyScope, reset: forceDefinition) : nil
+            // Before anything that can throw: a throw from here rolls the frame's claims back.
+            keyTable?.beginFrame()
             let rowPlan = rowAddressing
                 ? RowEntryPlan.plan(patches: patches, hasher: hasher, id: { hasher.pathIndex(of: $0) ?? Int($0) })
                 : (rest: patches, rows: [])

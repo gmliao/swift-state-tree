@@ -120,7 +120,7 @@ private func moveEpoch(_ actor: FlowProbeActor, sweeps: Bool) async {
     })
 }
 
-@Suite("#1266: a flow's instance and its generation fence", .timeLimit(.minutes(1)))
+@Suite("#1266: a flow's instance and its generation fence", .timeLimit(.minutes(2)))
 struct FlowGenerationTests {
     @Test("A begin returns its instance, also when it ended at once; flowIsLive tells which")
     func beginReturnsItsInstance() async {

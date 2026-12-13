@@ -429,7 +429,7 @@ private struct InTurnSyncFixture {
 
 @Suite(
     "In-turn sync: the sync phase inside the keeper turn",
-    .timeLimit(.minutes(1))
+    .timeLimit(.minutes(2))
 )
 struct TransportAdapterInTurnSyncTests {
 

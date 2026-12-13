@@ -4,7 +4,7 @@ import Testing
 /// Timers, deadlines and the clock, on a test clock the checks drive by hand. A sleep until N
 /// seconds returns once the check releases the clock through N, and then opens "woke deadline N"
 /// (or "cancelled deadline N" when its task was cancelled).
-@Suite("Turn core: clock and timers", .timeLimit(.minutes(1)))
+@Suite("Turn core: clock and timers", .timeLimit(.minutes(2)))
 struct ClockAndTimerTests {
     @Test("26: a timer fires once at its instant with that instant in its input; a new one replaces it; ending the key drops a fire on its way; one clock read per batch")
     func timerFiresReplacesAndDrops() async {

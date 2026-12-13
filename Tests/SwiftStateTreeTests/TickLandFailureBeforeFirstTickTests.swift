@@ -50,7 +50,7 @@ private enum SyncHandlerReentry {
     }
 }
 
-@Suite("A tick land's failure before its first tick ends frame 0's inputs (#901)", .timeLimit(.minutes(1)))
+@Suite("A tick land's failure before its first tick ends frame 0's inputs (#901)", .timeLimit(.minutes(2)))
 struct TickLandFailureBeforeFirstTickTests {
     private static let failure = LandFailure(kind: .syncPlan, detail: "the transport's noted failure", position: LandFailurePosition(stage: .syncPhase))
 

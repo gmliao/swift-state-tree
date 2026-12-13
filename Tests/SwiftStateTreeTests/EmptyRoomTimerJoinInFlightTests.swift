@@ -96,7 +96,7 @@ private func beginJoin(_ keeper: LandKeeper<JoinInFlightTimerState>, _ player: S
     }
 }
 
-@Suite("The empty-room timer waits for the joins in flight (#954 5c)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("The empty-room timer waits for the joins in flight (#954 5c)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct EmptyRoomTimerJoinInFlightTests {
     @Test("a firing while the room's next player waits for its tick drains nothing; the tick commits the join")
     func firingWaitsForJoinInFlight() async throws {

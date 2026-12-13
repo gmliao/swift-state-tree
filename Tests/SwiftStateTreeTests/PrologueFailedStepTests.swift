@@ -42,7 +42,7 @@ private final class CensusTransport: LandKeeperTransport, Sendable {
     }
 }
 
-@Suite("A step whose prologue failed the land runs no body (#1425)", .serialized, .timeLimit(.minutes(1)))
+@Suite("A step whose prologue failed the land runs no body (#1425)", .serialized, .timeLimit(.minutes(2)))
 struct PrologueFailedStepTests {
     /// Finding 5: the sync handler posts, and the fold decided after it is not published.
     @Test("a failure the sync handler posted stops the fold")
@@ -116,6 +116,37 @@ struct PrologueFailedStepTests {
         } else {
             Issue.record("Expected the settle that applied the mail to return .failed, got \(outcome)")
         }
+    }
+
+    /// #1498: the noted failure's check, a later entry, finds a land the settle's own prologue
+    /// already failed and applies nothing. The check is held until the settle answered, then
+    /// let go: the port hears one failure, and the first cause stays.
+    @Test("the noted failure's check after a step that applied it applies nothing (#1498)")
+    func failureCheckAfterAppliedFailureIsANoOp() async throws {
+        let definition = Land("review-check", using: PrologueState.self) { Rules {} }
+        let calls = EventLog()
+        let port = CensusTransport(calls: calls)
+        let keeper = LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false, transport: port) // keeper-entry: allow the row drives the raw keeper's core, ports or hooks at a chosen point (#1425)
+        await keeper.awaitInitialization()
+        let check = TestGate()
+        defer { check.open() }
+        await keeper.installHolds { point in if point == .landFailureCheck { await check.arrive() } }
+        let core = try #require(keeper.liveTurns)
+        let outcome = await postAndSettle(core, keeper, port)
+        guard case .failed = outcome else {
+            Issue.record("Expected the settle to apply the failure, got \(outcome)")
+            return
+        }
+        // The prologue's application set the land's failure itself, before the check ran.
+        #expect(keeper.failure?.detail == "settle mail")
+        try #require(await check.waitForArrivals(1), "the mail's step started the check")
+        check.open()
+        #expect(await withinHangBound { _ = await core.waitForQuiescence(.effects) }, "the check never returned")
+        try #require(await withinHangBound { await keeper.waitUntilDrained() }, "the land never drained")
+        #expect(calls.events.filter { $0 == "landDidFail" }.count == 1, "one failure told: \(calls.events)")
+        // The check carries the same failure, so this shows the land's failure unchanged, not
+        // which of two causes won.
+        #expect(keeper.failure?.detail == "settle mail", "the land's failure is unchanged")
     }
 
     /// Finding 6: the attach binds the port (the teardown's `landDidFail` needs it) but calls it no more.

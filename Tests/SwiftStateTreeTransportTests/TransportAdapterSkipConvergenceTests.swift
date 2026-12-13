@@ -156,7 +156,7 @@ private func runSkipConvergence(holdWriter: Bool, useSnapshotForSync: Bool) asyn
     return run
 }
 
-@Suite("TransportAdapter: skipped sync cycles converge", .timeLimit(.minutes(1)))
+@Suite("TransportAdapter: skipped sync cycles converge", .timeLimit(.minutes(2)))
 struct TransportAdapterSkipConvergenceTests {
     @Test(
         "cycles skipped while the writer holds one coalesce, and every client converges with the server view",

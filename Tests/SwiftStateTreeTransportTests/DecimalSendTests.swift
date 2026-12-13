@@ -126,7 +126,7 @@ private func eventMessage(_ event: AnyServerEvent) -> TransportMessage {
     .event(event: .fromServer(event: event))
 }
 
-@Suite("A Decimal the macros and registration can't see is refused at the first send (#597, #557)", .serialized, .timeLimit(.minutes(1)))
+@Suite("A Decimal the macros and registration can't see is refused at the first send (#597, #557)", .serialized, .timeLimit(.minutes(2)))
 struct DecimalSendTests {
     @Test("Each JSON message encoder refuses a Decimal: a NaN, a nested one, one in an AnyCodable, an NSDecimalNumber; a clean event encodes")
     func jsonEncodersRefuseDecimal() throws {

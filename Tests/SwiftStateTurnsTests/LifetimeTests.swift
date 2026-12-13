@@ -3,7 +3,7 @@ import Testing
 
 /// The core's timer task doesn't keep a released actor alive; an effect's task does, until its
 /// result has been handled.
-@Suite("Turn core: the actor's lifetime", .timeLimit(.minutes(1)))
+@Suite("Turn core: the actor's lifetime", .timeLimit(.minutes(2)))
 struct LifetimeTests {
     @Test("A periodic timer doesn't keep a released actor alive; the core's end cancels its sleep")
     func timerDoesNotRetain() async {

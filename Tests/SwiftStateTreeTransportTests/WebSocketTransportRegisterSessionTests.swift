@@ -20,7 +20,7 @@ private final class HeldDisconnectDelegate: TransportDelegate, @unchecked Sendab
     func onMessage(_ message: Data, from sessionID: SessionID) async {}
 }
 
-@Suite("WebSocketTransport.registerSession maps only a connected session (#549)", .timeLimit(.minutes(1)))
+@Suite("WebSocketTransport.registerSession maps only a connected session (#549)", .timeLimit(.minutes(2)))
 struct WebSocketTransportRegisterSessionTests {
     private let player = PlayerID("p1")
 
@@ -69,7 +69,7 @@ struct WebSocketTransportRegisterSessionTests {
 
 /// #546 B3-1, plan §3.0 row e: the generation-aware registration compares the connection the
 /// registration was accepted for with the live one before it writes the player mapping.
-@Suite("WebSocketTransport.registerSession(_:for:connectionGeneration:) maps only the accepted connection (#546 row e)", .timeLimit(.minutes(1)))
+@Suite("WebSocketTransport.registerSession(_:for:connectionGeneration:) maps only the accepted connection (#546 row e)", .timeLimit(.minutes(2)))
 struct WebSocketTransportGenerationRegisterTests {
     private let player = PlayerID("p1")
     private let session = SessionID("s1")

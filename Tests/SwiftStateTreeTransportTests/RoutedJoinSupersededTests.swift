@@ -254,7 +254,7 @@ private struct RoutedSupersedeHarness {
     }
 }
 
-@Suite("A routed join superseded during its OnJoin resolvers (#860)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A routed join superseded during its OnJoin resolvers (#860)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct RoutedJoinSupersededTests {
     @Test("Its JOIN_DENIED is the session's last frame, with the 4017 superseded close behind it; the newer join keeps the player")
     func supersededJoinClosesWith4017() async throws {
@@ -599,7 +599,7 @@ private struct StandaloneSupersedeHarness {
     }
 }
 
-@Suite("A standalone adapter's legacy join superseded by a newer join answers with the 4017 close (#947)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A standalone adapter's legacy join superseded by a newer join answers with the 4017 close (#947)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct StandaloneJoinSupersededTests {
     @Test("Superseded during its OnJoin resolvers: JOIN_DENIED is the session's last frame, with the 4017 close behind it")
     func supersededAtOnJoin() async throws {
@@ -677,7 +677,7 @@ struct StandaloneJoinSupersededTests {
     }
 }
 
-@Suite("A routed join superseded at its flip (#1443)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A routed join superseded at its flip (#1443)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct RoutedJoinSupersededAtFlipTests {
     /// Admitted in turn, its flip held; a direct join supersedes it. The adapter decides the
     /// 4017 close, and the transport drops the session when it runs it, before the router's

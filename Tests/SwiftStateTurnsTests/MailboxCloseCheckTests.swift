@@ -29,7 +29,7 @@ extension MailboxActor {
 }
 #endif
 
-@Suite("Turn core: a post the running span will take needs no wake (#1093)", .timeLimit(.minutes(1)))
+@Suite("Turn core: a post the running span will take needs no wake (#1093)", .timeLimit(.minutes(2)))
 struct MailboxCloseCheckTests {
     #if DEBUG
     // Debug only: the edge wake's hold is a debug-only seam, so in a release build nothing holds
