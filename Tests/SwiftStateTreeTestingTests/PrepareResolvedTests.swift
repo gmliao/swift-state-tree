@@ -22,6 +22,8 @@ struct ResolvedDrainState: StateNodeProtocol {
     @Sync(.broadcast) var log: [String] = []
 }
 
+private let giveUp: @Sendable () async -> Void = { try? await safeTaskSleep(for: testHangBound) }
+
 private final class Routes: @unchecked Sendable {
     private let lock = NSLock()
     private var values: [String] = []
@@ -73,5 +75,57 @@ struct PrepareResolvedTests {
         let log = await keeper.currentState().log
         #expect(log == ["onDestroyWhenEmpty", "onFinalize"], "the handlers ran as \(log)")
         #expect(flowSteps == 1, "the stop took \(flowSteps) flowSteps; only the notify has work: \(routes.all)")
+    }
+
+    @Test("R5b: with AfterFinalize declared too, the stop drains: OnFinalize resolves in the begin entry, AfterFinalize and the notify are the two requests")
+    func drainWithAfterFinalizeTakesTwoFlowSteps() async throws {
+        let definition = Land("resolved-drain-after", using: ResolvedDrainState.self) {
+            Rules {}
+            Lifetime {
+                OnFinalize { state, _ in state.log.append("onFinalize") }
+                AfterFinalize { _, _ in }
+            }
+        }
+        let routes = Routes()
+        let keeper = LandKeeper<ResolvedDrainState>(definition: definition, initialState: ResolvedDrainState(), landID: "resolved-drain-after:\(UUID().uuidString)") // keeper-entry: allow probe
+        await keeper.awaitInitialization()
+        await keeper.testPort.onSubModelReport { routes.append($0.route) }
+        await keeper.forceShutdown()
+        let drained = await raceDeadline(.seconds(5)) { await keeper.waitUntilDrained() }
+        if case .timedOut = drained { Issue.record("the drain didn't finish: \(routes.all)") }
+        #expect(await keeper.currentState().log == ["onFinalize"])
+        #expect(routes.all.filter { $0 == "flowStep" }.count == 2, "\(routes.all)")
+    }
+
+    /// A join with no resolvers keeps its input turn: a land with a tick takes it at the next
+    /// tick. A second login of the player before then ends the first attempt, which the seam at
+    /// the input turn answers (the new path has no worker result to meet a seam at).
+    @Test("R7: a resolver-less join whose attempt ends before its input turn is refused superseded; its OnJoin never runs and only the newer session is added")
+    func attemptEndedBeforeItsInputTurn() async throws {
+        let definition = Land("resolved-seam", using: ResolvedJoinState.self) {
+            Rules { OnJoin { state, ctx in state.joined.append("\(ctx.playerID.rawValue):\(ctx.clientID.rawValue)") } }
+            Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+        }
+        let land = try await KeeperTestHarness(definition, initialState: ResolvedJoinState(), landID: "resolved-seam:\(UUID().uuidString)", hangBound: testHangBound)
+        _ = await land.settle()
+        let first = land.begin(join: "p1", client: "a", verified: true)
+        #expect(await land.settle() == .settled)
+        let before = land.subModelRoutes.count
+        let second = land.begin(join: "p1", client: "b", verified: true)
+        #expect(await first.ended.wait(giveUp: giveUp), "the older attempt wasn't ended by the newer login")
+        do {
+            _ = try await land.reply(of: first, within: .ticks(1))
+            Issue.record("the superseded join was admitted")
+        } catch let refusal as JoinError {
+            guard case .superseded = refusal else {
+                Issue.record("refused with \(refusal)")
+                return
+            }
+        }
+        _ = try await land.reply(of: second)
+        #expect(await land.keeper.currentState().joined == ["p1:b"])
+        #expect(await land.keeper.playerCount() == 1)
+        #expect(land.subModelRoutes.dropFirst(before).filter { $0 == "flowStep" }.isEmpty, "a worker's hop ran: \(land.subModelRoutes)")
+        try await land.finish()
     }
 }

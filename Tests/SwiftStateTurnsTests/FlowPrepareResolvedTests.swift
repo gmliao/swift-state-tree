@@ -174,4 +174,32 @@ struct FlowPrepareResolvedTests {
         #expect(await actor.flows.nextFiling == 0)
         await actor.send(.end)
     }
+
+    @Test("R8: the seam a result would have met runs when a link resolves in the turn: on a draining land an .inputTurn link is answered the drain at once, before any input turn", arguments: [FlowRunsIn.completion, .inputTurn])
+    func drainSeamRunsAtOnce(_ runsIn: FlowRunsIn) async {
+        let runs = Runs()
+        let definition = FlowProbeMachine.flow("ResolvedDrain", call: Int.self)
+            .prepare("link", resolving: Int.self, yields: Int.self, resolvedInTurn: { _, value in value }, runsIn: runsIn) { _, value in value
+            } run: { ask, _ in ask } validate: { _, resolved -> FlowVerdict<Void> in
+                runs.note("validate")
+                return .accept(())
+            } apply: { _, resolved, _ in resolved }
+            .onDrain { _, label in
+                runs.note("drain")
+                return .refused(ProbeRefusal.landShuttingDown)
+            }
+            .onSuperseded { _, _ in .refused(ProbeRefusal.superseded) }
+            .onCancelled { _, _ in .failed(CancellationError()) }
+            .onFailure { _, _, error in .failed(error) }
+            .runsDuringDrain(.begin)
+            .end().definition
+        let actor = FlowProbeActor([definition], fixture: Fixture())
+        await actor.send(.drain)
+        // No tick is stepped: the answer comes from the begin's own seam.
+        #expect(await answer(call(actor, 3)) == outcome(.failure(ProbeRefusal.landShuttingDown)))
+        #expect(runs.all == ["drain"], "\(runs.all)")
+        #expect(await actor.flows.inputTurns.isEmpty, "an input turn was appended on a draining land")
+        #expect(await actor.flows.isEmpty)
+        await actor.send(.end)
+    }
 }
