@@ -1,0 +1,6 @@
+# commit 2c80e8dbdfe4aefd9361afcfd9af480657ad4805 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== P2-generic-credit.swift: swiftc -swift-version 6 -emit-sil
+exit=0
+== P2-generic-credit-mismatch.swift: swiftc -swift-version 6 -emit-sil
+exit=1
+P2-generic-credit-mismatch.swift:8:28: error: cannot convert value of type 'KeeperMail' to expected argument type 'JoinMail'

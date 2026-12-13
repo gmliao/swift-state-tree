@@ -1,116 +1,138 @@
 # D0: credited mail in `TurnMailbox` — a post that a reservation made can't be refused (#546, before B3-3d)
 
-Rev 0, plan only. Split out of `2026-12-13-b3-3d-one-join-chain.md` rev 4's D0 (Main's and Review's call on #1454), so it lands first as PR 0, and B3-3d cites its contract: `reserve`, `post(_:spending:)`, the bound and the refusal. It folds the findings on rev 4's D0: Codex MF1–MF3 and its shoulds on the 1025th mail, replay keys and credit ownership; Review's should (1) on the coalesced wake and (4) on a `~Copyable` credit.
+Rev 1, plan only. Rev 0 (af23cea3) got NOT GO from Review (2 must, 3 should) and Codex (4 must, ~8 should), folded in §8. **The scope narrows to the primitive**: the mailbox's credits and their API. Its adopters — the keeper's land-failure observation, the join's coalesced void wake, and the adapter's `.joinAnswered` — each have a protocol of their own (Codex M1–M3, Review must 2), and they move to B3-3d (#1454 rev 5), which names each one's receiving mailbox, its limit and its rows. D0 promises them a credit that holds a slot and posts once.
 
-- **Base:** main at ad3d1659. P1 is a standalone `swiftc` probe (output under Probes).
-- **Inputs:** #1454 rev 4 §R4 D0; Codex on rev 4 (MF1–MF3, shoulds); Review on rev 4 (shoulds 1, 4); prior art (cited below by its public sources).
+Split out of `2026-12-13-b3-3d-one-join-chain.md` rev 4's D0 (Main's and Review's call on #1454), so it lands first as PR 0, and B3-3d cites its contract.
+
+- **Base:** main at ad3d1659. P1 and P2 are standalone `swiftc` probes (output under Probes).
+- **Inputs:** #1454 rev 4 §R4 D0; Codex on rev 4 (MF1–MF3, shoulds); Review on rev 4 (shoulds 1, 4); Review and Codex on rev 0 (§8); prior art (§2, cited by public source).
 
 ## 1. The problem
 
-B3-3d's owed command carries an obligation that must reach the keeper's step: a join's answer the router waits for. Today's `post` can be refused when the mailbox is full (`TurnMailbox.append` returns nil at `count >= capacity`; the first pending mail wins). An obligation mail that can be refused can lose its answer. Rev 4 asked for credited mail: a slot reserved before the work that will post, so the post itself can't fail. Codex found three gaps in rev 4's shape:
+B3-3d's owed command carries an obligation that must reach a core's step: a join's answer the router waits for. Today's `post` can be refused when the mailbox is full (`TurnMailbox.append` returns nil at `count >= capacity`; the first pending mail wins). An obligation mail that can be refused can lose its answer. Credited mail is a slot reserved before the work that will post, so the post itself can't fail. Codex's findings on rev 4 that D0 answers:
 
-- **MF1, no bound.** Credits were granted with no limit, before `mapSession`, so 1025 starts could each reserve while their maps were delayed. `queueFull` checks parked inputs only.
-- **MF2, accounting.** The ring infers the head's sequence number from `count` and keeps no per-mail class, so "storage = capacity + outstanding credits" needs a class per slot and three counts, and a spend must move a reservation to a queued mail in the same critical section as the enqueue.
-- **MF3, the wake.** The keeper's coalesced void wake has two consumers (`handleMail` and an in-step `takeFailureMail`); one taking without clearing leaves the bit stuck, and its ordinary post can be refused once later failures fill the keeper's slots.
+- **MF1, no bound.** Credits had no limit.
+- **MF2, accounting.** The ring infers the head's sequence number from `count` and keeps no per-mail class, so the storage needs a class per slot, three counts, and a spend that moves a reservation to a queued mail in one critical section.
+
+MF3 (the void wake and the failure wake) is an adopter protocol: B3-3d's.
 
 ## 2. Prior art
 
-- **Tokio's bounded `mpsc`** (`Sender::reserve`, `Permit::send`; tokio docs, `tokio::sync::mpsc`): a permit is taken from the same semaphore that bounds the queue, so a permit never passes a full channel; `Permit::send` moves the reserved slot onto the message; dropping an unused `Permit` releases it. The three operations are reserve, spend, drop.
-- **Akka's system messages** (Akka docs, "Mailboxes"; the dispatcher's `systemQueue`): lifecycle messages bypass the bounded mailbox in a separate queue, unbounded in code and bounded only by their closed set of kinds, and run strictly before ordinary mail. The mailbox's scheduling flag is cleared, then `hasMessages`/`hasSystemMessages` is re-read, so a message posted between the two isn't stranded.
-- **Tokio's `Notify`** (`notify_one` stores at most one permit): a coalesced wake is one bit; a waiter clears it and then checks the condition.
-- **Swift's noncopyable types** (SE-0390, SE-0427): a `~Copyable` struct with a `consuming` method that ends in `discard self` and a `deinit` that releases is the Swift form of Tokio's affine `Permit`: spent or released exactly once.
+- **Tokio's bounded `mpsc`** (`Sender::reserve`, `Permit::send`; tokio docs, `tokio::sync::mpsc`): a permit is taken from the same semaphore that bounds the queue, so it never passes a full channel; `Permit::send` moves the reserved slot onto the message; dropping an unused `Permit` releases it. Reserve, spend, drop.
+- **Akka's system messages** (Akka docs, "Mailboxes"): lifecycle messages bypass the bounded mailbox in a separate queue, bounded only by their closed set of kinds, and run strictly before ordinary mail.
+- **Swift's noncopyable types** (SE-0390, SE-0427): a `~Copyable` struct with a `consuming` method ending in `discard self` and a releasing `deinit` is the Swift form of an affine permit. P1 shows why D0 can't use it.
 
-None of them puts obligation mail in FIFO order with ordinary mail. D0 does (§3.3), and says so.
+D0 keeps credited mail FIFO with ordinary mail, which neither source does (§3.3).
 
 ## 3. Decisions
 
 ### 3.1 The bound (MF1)
 
-- `TurnMailbox` gets a second, fixed budget at init: `creditLimit` (≥ 0; 0 for every machine that doesn't reserve, so today's mailboxes are unchanged).
-- `reserve() -> MailCredit?` answers nil when `reservedUnspent + creditedQueued == creditLimit`: the refusal is an ordinary answer at the reservation, before any work, never a trap at the post. B3-3d reserves at the join's start, where a refusal answers the join `queueFull` (rev 4's place, now with a bound that holds).
-- Storage is `capacity + creditLimit` slots, allocated at init, so a spend never allocates.
+- `TurnMailbox` gets a second budget fixed at init: `creditLimit` (≥ 0; default 0, so every existing core is unchanged).
+- `reserve()` answers nil when `reservedUnspent + creditedQueued == creditLimit`. A credit counts against the limit from its reservation until its mail is taken from the ring (Codex d10), not until its spend. The refusal is an ordinary answer at the reservation, before any work.
+- **Storage is `capacity + creditLimit` physical slots**, allocated at init; a spend never allocates.
 
-### 3.2 Accounting (MF2)
+### 3.2 Accounting (MF2), all under the mailbox's lock
 
-Three counts under the lock: `ordinaryQueued`, `reservedUnspent`, `creditedQueued`.
-- `append` (ordinary `post`) is refused when `ordinaryQueued >= capacity`; a credited mail in the ring doesn't take an ordinary slot.
-- `reserve` moves nothing into the ring: `reservedUnspent += 1`.
-- `post(_:spending:)` in one critical section: `reservedUnspent -= 1`, `creditedQueued += 1`, append to the ring with the next sequence number. Never refused.
-- Dropping an unspent credit: `reservedUnspent -= 1` (the credit's `deinit`).
-- `removeHead` and `removeAll` read the slot's class (stored with the mail: `slots: [(mail: Mail, credited: Bool)?]`) and decrement that class's count. `count` stays the ring's total (`ordinaryQueued + creditedQueued`), so the head's sequence number is still `lastSequence - count + 1`.
+Three counts: `ordinaryQueued`, `reservedUnspent`, `creditedQueued`. **Every mutation of them — reserve, spend, an unspent credit's release, `removeHead` and `removeAll` — happens under the mailbox's one lock** (Codex should, locking), so `reserveMail` is safe from any thread against a concurrent take (Main's question).
+- `append` (ordinary `post`) is refused when `ordinaryQueued >= capacity`; a credited mail in the ring takes no ordinary slot.
+- `reserve`: `reservedUnspent += 1`. No ring entry.
+- spend, in one critical section: check the credit's spent flag and set it, `reservedUnspent -= 1`, `creditedQueued += 1`, append to the ring with the next sequence number. Never refused (a valid unspent credit always has its slot).
+- an unspent credit's release (its `deinit`, from any thread): under the lock, if the flag is clear, `reservedUnspent -= 1`.
+- `removeHead` and `removeAll` read the slot's class (`slots: [(mail: Mail, credited: Bool)?]`) and decrement that class's count; mail is still moved out under the lock and released after it (a mail's `deinit` may post).
+- `count` stays the ring's total (`ordinaryQueued + creditedQueued`), so the head's sequence number is still `lastSequence &- count &+ 1`.
+- **The ring's modulus is the physical slot count** (`slots.count`, `capacity + creditLimit`) in every index computation: today's `% capacity` in `append`, `removeHead` and `removeAll` (TurnMailbox:59–62, 91–95, 125–130) would, with `capacity` now the ordinary quota, write a credited mail over live mail (Codex's C=2, K=1 case). Row d11.
 
-### 3.3 Order and replay (Codex's shoulds)
+### 3.3 Order, budget and replay
 
-- A credited mail takes the next sequence number at its spend and sits in the same ring: FIFO with ordinary mail by post order. Its reservation doesn't hold a place in the order; the spend does.
-- Replay keys don't change: `MailRecordKey` names a mail by the dispatch ordinal of the step it was handed out before or inside, and the mail's position among that check's hand-outs, not by its sequence number. A credited mail records and replays like any other.
-- The per-entry budget (`capacity` mails per entry today) becomes `capacity + creditLimit`, so every mail at or below a check's watermark is stepped in that entry, the credited 1025th included; rev 4 left it for the next boundary.
+- **Order.** A credited mail takes the next sequence number at its spend: FIFO with ordinary mail by post order. A reservation holds no place; an accepted ordinary post can't be overtaken.
+- **Budget (Review should 2, Codex's wording).** The per-entry budget stays `capacity`, the ordinary quota, shared across the entry's checks. Credited mail beyond it waits for the next entry, as ordinary overflow does today: FIFO holds, and the remainder wake (#1093) schedules the next entry. Rev 0 raised the budget to `capacity + creditLimit`, which would have roughly doubled an adapter's per-entry mail; nothing needs it, because a credit's promise is that its mail is stored, not that it steps in the current entry. Rev 0's "the 1025th mail" case is row d4: the credited mail steps at the next entry, never lost.
+- **Replay keys don't change.** `MailRecordKey` is `.before(step: nextOrdinal, index)`, counting hand-outs since the last dispatch across checks, or `.inside(step: currentOrdinal, take: takeIndex)`, keying a whole `takeMail()`; an empty in-step take still advances the take index (TurnMailbox:169–192, 207–219). A credited mail records and replays like any other: its key is where it was handed out, not its sequence number or class (Main's question). Row d5.
 
-### 3.4 The credit's ownership (Review's should 4; P1)
+### 3.4 The credit: structural, one mailbox (Review must 1, Codex M4; P1, P2)
 
-Review asked for a `~Copyable` credit with a `consuming` spend. P1 (Swift 6.4.2, `-emit-sil`) says it doesn't fit the owed command:
-- **An escaping `Task` closure can't consume a `~Copyable` value**, captured plainly (P1a) or with `[c = consume c]` (P1c): "noncopyable 'c' cannot be consumed when captured by an escaping closure or borrowed by a non-Escapable type". The owed command runs in a `Task`, so the credit couldn't get into it.
-- An `async` function can carry one across an `await` and consume it there (P1b), but something must still hand it to that function, from outside the task.
-- `discard self` needs trivially-destroyed stored properties: a credit that holds its mailbox by a strong reference can't `discard` (P1e: "can only 'discard' type 'Credit' if it contains trivially-destroyed stored properties at this time"); P1a–c hold an `Unmanaged` reference to get past it, which a real credit can't afford (it would outlive or not keep its mailbox alive).
+Review's Q1 call: a credit that can only post where it was reserved, by construction. **`public final class MailCredit<Mail: Sendable>: Sendable`** holds its mailbox strongly and posts there:
+- `credit.post(_ mail: Mail)`: the spend of §3.2. A credit reserved on mailbox A can't reach mailbox B: there is no API that takes a credit and a mailbox. `TurnActor.post(_:spending:)` is dropped. Same machine type, different land: still A's mailbox, because the credit holds A's instance. P2 shows the generic shape compiles.
+- After the spend, the credit's own job is done; waking the core is the mailbox's (`post`'s `needsWake` path), so `credit.post` also schedules the edge wake through a closure the mailbox's owner installs at reservation (the actor's `ownJob(.edgeWake)`), not by naming an actor.
+- **A second spend is a precondition failure** (`fatalError`, so the message prints in release; row d8, cloud). The spent flag is read and set under the mailbox's lock.
+- **Release vs spend can't race** (Review): `deinit` runs only after the last reference is gone, so it happens-after any spend through that reference; it reads the flag under the lock and releases only an unspent credit. Two credits spent and dropped concurrently move their own counts under the lock (row d12).
+- `deinit` reclaims the slot, but it can't discharge the obligation the credit was for (a router answer, a mapping settlement): that is the adopter's, in B3-3d's ownership table (Codex should f).
+- Why not `~Copyable` (P1): an escaping `Task` closure can't consume a noncopyable value, captured plainly or with `[c = consume c]`; an `async` function can carry one across an `await`, but the owed command runs in a `Task`; and `discard self` needs trivially-destroyed stored properties, so a credit holding its mailbox strongly can't `discard`.
 
-So **`MailCredit` is a `final class`, `Sendable`, holding its mailbox strongly and an `Atomic<Bool>` spent flag** (P1d compiles, captured by an escaping `Task`):
-- `post(_:spending:)` sets the flag by compare-and-exchange; a second spend is a precondition failure (`fatalError`, so the message prints in release; row d8, cloud).
-- `deinit` releases an unspent credit (`reservedUnspent -= 1`): a dropped credit, including one whose task was cancelled before it posted, gives its slot back. Spent-or-released exactly once is the flag's job, not the type system's.
-- Retaining the mailbox keeps the count it releases into alive; the credit holds no actor, so no cycle.
+### 3.5 Adopters (moved to B3-3d)
 
-### 3.5 The keeper's failure wake (MF3; Review's should 1)
+For #1454 rev 5, which owns them (Review must 2, Codex M1–M3 and shoulds c, f):
+- each obligation names its receiving mailbox and that mailbox's `creditLimit`: the adapter's for `.joinAnswered` (sized to the intake's live-attempt bound, Review should 1), the keeper's for its first land failure;
+- the refusal at `reserveMail` comes before any attempt mark or mapping;
+- the join's coalesced void wake is not a one-shot credit (Codex M2: a second void after the scan passed needs a re-armed entitlement); B3-3d defines it, with the clear-first rule in both consumers and the saturated re-arm row;
+- the land-failure note and its submission are distinct effects (Codex M3): B3-3d guarantees the first submission, or makes the credited note carry both, with a row that the land actually fails with no unrelated step;
+- the owed join answer's ownership table, with a cancel-after-mapping row.
 
-- The keeper reserves one **standing credit** for its first failure at start, so the failure's wake mail can't be refused after later failures fill the ordinary slots.
-- First failure is an atomic first-claim (a compare-and-set on the failure cell); only the first claimer spends the standing credit. Later failures are recorded on the cell and coalesce.
-- Every consumer of the failure mail (the step's `handleMail`, the in-step `takeFailureMail`) **clears the bit first, then reads the cell**, as Akka and `Notify` do; a failure posted between the two re-sets the bit and is seen by the next consumer. Rev 4's take-then-clear lost that one.
-- `.landFailureSubmitted` and `.landFailure` stay distinct: the reserved observation is the immediate first-failure one.
-
-## 4. Public API (SwiftStateTurns; additive, Main's call)
+## 4. Public API (SwiftStateTurns; additive; Main's call at the code PR)
 
 ```swift
-public final class MailCredit: Sendable { /* opaque: its mailbox and a spent flag */ }
+public final class MailCredit<Mail: Sendable>: Sendable {
+    /// Posts `mail` into the slot this credit reserved, on the mailbox it was reserved from.
+    /// Never refused; a second call traps.
+    public func post(_ mail: Mail)
+}
 
 extension TurnActor {
-    /// A reservation of one mail slot past the ordinary capacity; nil at `creditLimit`.
-    public nonisolated func reserveMail() -> MailCredit?
-    /// Posts `mail` into the slot `credit` reserved. Never refused.
-    public nonisolated func post(_ mail: M.Mail, spending credit: MailCredit)
+    /// A reservation of one mail slot past the ordinary capacity; nil when the mailbox's
+    /// `creditLimit` credits are outstanding (reserved, or posted and not yet taken).
+    public nonisolated func reserveMail() -> MailCredit<M.Mail>?
 }
 
 // TurnCore.init gains `mailCreditLimit: Int = 0`.
 ```
 
-`TurnMailbox` changes are `package`.
+`TurnMailbox` changes are `package`. `post(_:spending:)` is gone.
 
 ## 5. Rows
 
-- d1: with `creditLimit` k, the (k+1)-th `reserve` answers nil; after one credit is dropped, it succeeds.
-- d2: ordinary mail fills `capacity`; a spent credit still posts and is stepped; an ordinary post still refuses.
-- d3: order: ordinary A, credited B spent, ordinary C → stepped A, B, C with consecutive sequence numbers.
-- d4: a check's entry steps `capacity + creditLimit` mails (the 1025th case).
-- d5: record and replay with a credited mail in the middle: no divergence.
-- d6: the failure wake: a second failure posted between a consumer's clear and its read is seen by the next consumer (forced with a hold between the two).
-- d7: failures after the ordinary slots fill still wake the keeper (the standing credit).
-- d8: a second spend of one credit: precondition failure, on the cloud (an exit test).
-- d9: a credit dropped unspent (its task cancelled before the post) gives its slot back: the next `reserve` at the limit succeeds.
+- d1: with `creditLimit` k, the (k+1)-th `reserve` answers nil; after one credit is dropped unspent, it succeeds.
+- d2: ordinary mail fills `capacity`; a credit still posts and its mail is stepped; an ordinary post still refuses.
+- d3: order: ordinary A, credited X spent, ordinary C → stepped A, X, C with consecutive sequence numbers; reserve X, post A, spend X, post C → A, X, C.
+- d4: the budget: `capacity` ordinary mails then a credited one in one entry → the credited mail steps at the next entry, scheduled by the remainder wake.
+- d5: record and replay (Codex should e, Review should 3): a credited mail posted while the ordinary slots are full; a wrapped ring; a credit across the budget boundary; several checks before one dispatch; an empty then a non-empty in-step take. Keys and grouped payloads match; no divergence.
+- d8: a second `post` on one credit: precondition failure, on the cloud (an exit test).
+- d9: a credit dropped unspent (its task cancelled before the post) gives its slot back.
+- d10: a spent credit still counts against the limit until its mail is taken.
+- d11: the wrapped mixed ring (C=2, K=1): A, B in; take A; spend X; post C → B, X, C, through `removeHead` and `removeAll`.
+- d12: two credits, one spent and one dropped concurrently, from two threads: the counts end at zero.
 
 ## 6. Mutants
 
 - M-D0a: `reserve` without the limit → d1 red.
-- M-D0b: a spent mail counted as ordinary → d2 red (the next ordinary post refuses early) .
+- M-D0b: a spent mail counted as ordinary → d2 red.
 - M-D0c: credited mail in a side queue stepped first (Akka's order) → d3 red.
-- M-D0d: per-entry budget left at `capacity` → d4 red.
-- M-D0e: take-then-clear in a consumer → d6 red.
-- M-D0f: the failure wake as an ordinary post → d7 red.
+- M-D0d: the limit released at the spend, not the take → d10 red.
+- M-D0e: `% capacity` left in one index → d11 red.
+- M-D0f: the unspent release outside the lock → d12 red (run under TSan as well).
 
 ## 7. Questions
 
-- Q1 (Main): the public signatures in §4.
-- Q2: `creditLimit` for the keeper: one standing failure credit plus the adapter's bound on live join attempts (B3-3d names it).
+- Q1 (Main, answered by Review's Q1 call): the structural credit, `MailCredit<Mail>.post(_:)`.
+
+## 8. Rev 0 review, folded in rev 1
+
+- **Review must 1 / Codex M4 (a credit spent on another mailbox):** structural (§3.4), P2.
+- **Review must 2 / Codex M1–M2 (the void wake):** moved to B3-3d explicitly (§3.5).
+- **Codex M3 (note ≠ submission):** moved to B3-3d (§3.5).
+- **Review should 1 / Codex should c (per-adopter limits):** B3-3d (§3.5).
+- **Review should 2 / Codex should d (budget):** the budget stays `capacity` (§3.3), d4.
+- **Review should 3 / Codex should e (replay):** d5 expanded.
+- **Codex should a (ring modulus):** §3.2, d11, M-D0e.
+- **Codex should b (locking):** §3.2, d12, M-D0f.
+- **Codex should f (ownership table):** B3-3d (§3.5).
+- **Main's questions:** foreign spend (structural, §3.4); `deinit` from any thread (§3.2, §3.4); `reserveMail` vs a concurrent take (§3.2); the replay key (§3.3).
 
 ## Pull requests
 
-- PR 0 (this plan's code): `TurnMailbox`'s classes, counts and credit storage; `MailCredit`; `TurnActor.reserveMail` and `post(_:spending:)`; `TurnCore`'s `mailCreditLimit` and the per-entry budget; the keeper's standing failure credit and the clear-first consumers; rows d1–d9, mutants M-D0a–f. B3-3d (#1454 rev 5) depends on it.
+- PR 0 (this plan's code): `TurnMailbox`'s classes, counts, credit storage and physical modulus; `MailCredit<Mail>`; `TurnActor.reserveMail`; `TurnCore`'s `mailCreditLimit`; rows d1–d12, mutants M-D0a–f. B3-3d (#1454 rev 5) depends on it.
 
 ## Probes
 
-Probes: P1 — `Notes/plans/probes/2026-12-13-d0-credited-mail/P1-noncopyable-credit.sh` (sources `P1a-task-capture.swift`, `P1b-async-carry.swift`, `P1c-capture-list.swift`, `P1d-class-credit.swift`, `P1e-discard-strong-ref.swift`), output `P1-noncopyable-credit.out`, `swiftc -emit-sil` on the dev Mac: an escaping `Task` can't consume a `~Copyable` credit; an async function can carry one; `discard` needs trivially-destroyed storage; the class credit with an atomic flag compiles (§3.4).
+Probes: P2 — `Notes/plans/probes/2026-12-13-d0-credited-mail/P2-generic-credit.sh` (sources `P2-generic-credit.swift`, `P2-generic-credit-mismatch.swift`), output `P2-generic-credit.out`, `swiftc -emit-sil` on the dev Mac: a generic final-class `MailCredit<Mail>` holding its mailbox, posted from an escaping `Task`, compiles; a credit takes only its own mail type (P2b fails to compile); no API takes a credit and a mailbox, so same-type misuse has no call to make (§3.4; rev 1).
+
+Probes: P1 — `Notes/plans/probes/2026-12-13-d0-credited-mail/P1-noncopyable-credit.sh` (sources `P1a-task-capture.swift`, `P1b-async-carry.swift`, `P1c-capture-list.swift`, `P1d-class-credit.swift`, `P1e-discard-strong-ref.swift`), output `P1-noncopyable-credit.out`, `swiftc -emit-sil` on the dev Mac: an escaping `Task` can't consume a `~Copyable` credit; an async function can carry one; `discard` needs trivially-destroyed storage; the class credit with an atomic flag compiles (§3.4; rev 0).
