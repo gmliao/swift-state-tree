@@ -963,8 +963,8 @@ struct KeeperVoidWakeRowsTests {
             // Retired by the destruction itself, before the keeper is dropped: the keeper's
             // deinit retires too (a keeper let go without a destruction), so the weak references
             // alone can't tell whether the drain retired (M-R6.1).
-            #expect(keeper.creditsForTesting?.stateForTesting.ended == true, "the destruction didn't retire the credits")
-            let counts = keeper.mailCreditCountsForTesting
+            #expect(keeper.credits?.stateForTesting.ended == true, "the destruction didn't retire the credits")
+            let counts = keeper.mailCreditCounts
             #expect(counts?.ordinaryQueued == 0 && counts?.reservedUnspent == 0 && counts?.creditedQueued == 0, "credits left after the destruction: \(String(describing: counts))")
             weakKeeper = keeper
             weakCore = keeper.liveTurns
@@ -1070,7 +1070,7 @@ struct KeeperVoidWakeRowsTests {
         while rig.core.post(.landFailure(LandFailure(kind: .syncPlan, detail: "fill-\(stored)", position: LandFailurePosition(stage: .syncPhase)))) { stored += 1 }
         #expect(stored == 8, "the ordinary capacity: \(stored)")
         rig.tasks[0].cancel()
-        let counts = try #require(rig.keeper.mailCreditCountsForTesting)
+        let counts = try #require(rig.keeper.mailCreditCounts)
         #expect(counts.ordinaryQueued == 8 && counts.creditedQueued == 1, "the void's credited post: \(counts)")
         edge.open()
         #expect(await valueWithinHangBound(rig.tasks[0]) != nil, "the cancelled join was never answered")
@@ -1103,10 +1103,10 @@ struct KeeperVoidWakeRowsTests {
             await rig.keeper.forceShutdown()
             await rig.keeper.waitUntilDrained()
             #expect(rig.credits.stateForTesting.ended, "the destruction retired the credits")
-            #expect(rig.keeper.mailCreditCountsForTesting?.reservedUnspent == 1, "the held setter's credit stays charged: \(String(describing: rig.keeper.mailCreditCountsForTesting))")
+            #expect(rig.keeper.mailCreditCounts?.reservedUnspent == 1, "the held setter's credit stays charged: \(String(describing: rig.keeper.mailCreditCounts))")
             rig.credits.holdsForTesting.voidSetterAfterUnlock = nil
             release.signal()
-            #expect(await rig.keeper.waitUntilMailCountsSettle(), "the late void mail was never taken: \(String(describing: rig.keeper.mailCreditCountsForTesting))")
+            #expect(await rig.keeper.waitUntilMailCountsSettle(), "the late void mail was never taken: \(String(describing: rig.keeper.mailCreditCounts))")
             #expect(!rig.credits.stateForTesting.voidArmed, "a re-arm after the retirement")
             weakCore = rig.keeper.liveTurns
         }
@@ -1144,7 +1144,7 @@ private struct VoidRig {
         #expect(await leaveGate.waitForArrivals(count, within: .seconds(10)), "the old entries' OnLeave resolvers")
         for player in players { await keeper.waitForLeaveEndWaitersForTesting(player, count: 1) }
         core = try #require(keeper.liveTurns)
-        credits = try #require(keeper.creditsForTesting)
+        credits = try #require(keeper.credits)
         let consumers = self.consumers
         credits.holdsForTesting.voidTaken = { consumers.append($0) }
     }
@@ -1154,7 +1154,7 @@ private struct VoidRig {
     func onScan(_ hook: @escaping @Sendable () -> Void) async {
         let keeper = self.keeper
         await core.onJoinCallerCancelledScannedForTesting {
-            #expect((keeper.mailCreditCountsForTesting?.creditedQueued ?? 0) <= 1, "more than one void outstanding")
+            #expect((keeper.mailCreditCounts?.creditedQueued ?? 0) <= 1, "more than one void outstanding")
             hook()
         }
     }
@@ -1173,7 +1173,7 @@ private struct VoidRig {
     func expectAtRest() {
         let state = credits.stateForTesting
         #expect(state.voidArmed && !state.voidPending && state.failureArmed, "\(state)")
-        let counts = keeper.mailCreditCountsForTesting
+        let counts = keeper.mailCreditCounts
         #expect(counts?.reservedUnspent == 2 && counts?.creditedQueued == 0, "\(String(describing: counts))")
     }
 }
@@ -1208,9 +1208,20 @@ extension LandKeeper {
     /// ordinary mail is queued; false after the hang bound.
     func waitUntilMailCountsSettle() async -> Bool {
         for _ in 0..<10_000 {
-            if let counts = mailCreditCountsForTesting, counts == (0, 0, 0) { return true }
+            if let counts = mailCreditCounts, counts == (0, 0, 0) { return true }
             await Task.yield() // wall-clock: the mailbox's counts have no event to wait on; the bound is a yield count
         }
         return false
+    }
+}
+
+extension LandKeeper {
+    /// The keeper's stored mail credits (#546 B3-3d PR 1a); nil off the core path.
+    nonisolated var credits: KeeperCredits? { liveTurns?.keeperBehavior.flowReads?.credits }
+
+    /// The core mailbox's credit counts (D0): ordinary mail queued, credits reserved and
+    /// unspent, credited mail queued.
+    nonisolated var mailCreditCounts: (ordinaryQueued: Int, reservedUnspent: Int, creditedQueued: Int)? {
+        liveTurns?.mailbox?.creditCountsForTesting
     }
 }
