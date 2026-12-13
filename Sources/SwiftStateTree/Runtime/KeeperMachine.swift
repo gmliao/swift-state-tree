@@ -2079,14 +2079,20 @@ extension KeeperModel {
         initializationFlowEndIfDue(behavior, store, &turn)
         // Emitted in this step, so the owner starts the tasks in its flush, in this segment,
         // after the initialization is done; a loop's first send steps after it. The guard reads
-        // the step's final state, after the end's owed acts: none for a settled step, a land
-        // that failed in it, or a stop the end admitted, which drains from this step on (Codex
-        // S1 on #1420), and none once the end ended the core.
+        // the step's final state, after the end's owed acts: none on a draining land, and none
+        // once the end ended the core. Draining covers the rest (#1429): a settled step took a
+        // recorded failure, a land that failed in it set the drain flag with the failure, and a
+        // stop the end admitted drains from this step on (Codex S1 on #1420). The assert keeps
+        // that implication checked in debug runs.
         // No step between the end's last one (`initializationFlowEndIfDue`'s first act is a step
         // whose prologue takes the mail, #1425) and this read: a failure posted after it is the
         // loops' first step's to take, which tears them down.
-        if let epoch = owedLoopStart, !settled, turn.isLive(.land),
-           store.withSide({ side in side.failure == nil && !side.isDraining }) {
+        guard let epoch = owedLoopStart, turn.isLive(.land) else { return }
+        let draining = store.withSide { side in
+            assert(side.isDraining || (!settled && side.failure == nil), "a settled step or a failed land that is not draining (#1429)")
+            return side.isDraining
+        }
+        if !draining {
             turn.emit(.startFlowLoops(KeeperFlowLoopStart(epoch: epoch)), for: .land)
         }
     }
