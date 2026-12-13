@@ -6,10 +6,6 @@ import Testing
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 import SwiftStateTreeTestSupport
 
-/// The router's join, without the router: the adapter's in-turn join (#69) with a JoinResponse
-/// builder, so the join completes at its flip with its JoinResponse and firstSync (#1333: this
-/// was `keeper.join` + `registerSession` + `syncStateForNewPlayer`, the not-in-turn path). The
-/// keeper needs the adapter as its transport.
 /// Binds `keeper` to `adapter` as a host does: only when its transport isn't this adapter
 /// already. A repeat `setTransport` isn't a no-op: it rebinds, which cancels the keeper's
 /// writer-drain retries and makes earlier sync tickets stale, and a host never does it.
@@ -18,6 +14,10 @@ func bindKeeperOnce<State: StateNodeProtocol>(_ keeper: LandKeeper<State>, to ad
     await keeper.setTransport(adapter)
 }
 
+/// The router's join, without the router: the adapter's in-turn join (#69) with a JoinResponse
+/// builder, so the join completes at its flip with its JoinResponse and firstSync (#1333: this
+/// was `keeper.join` + `registerSession` + `syncStateForNewPlayer`, the not-in-turn path). The
+/// keeper needs the adapter as its transport.
 func simulateRouterJoin<State: StateNodeProtocol>(
     adapter: TransportAdapter,
     keeper: LandKeeper<State>,
