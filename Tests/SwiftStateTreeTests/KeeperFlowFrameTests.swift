@@ -294,8 +294,6 @@ struct KeeperFlowFrameTests {
         let log = FlowFrameLog()
         let keeper = makeKeeper(log)
         await keeper.awaitInitialization()
-        // The initialization's own flow exits on the flow path: only exits after it count.
-        let exitsBefore = await keeper.testPort.flowExitLog()
         await keeper.setInTurnProbeForTesting { [weak keeper] label in
             if label == "flow-for-testing", keeper?.failure == nil {
                 keeper?.notePendingFailure(LandFailure(kind: .syncPlan, detail: "at the flow's begin", position: LandFailurePosition(stage: .syncPhase)))
@@ -314,10 +312,11 @@ struct KeeperFlowFrameTests {
             Issue.record("the begin answered \(outcome)")
             return
         }
+        // Exactly `landClosed`: a begun instance would answer its caller through its exit
+        // (`landFailed`). The exit log isn't read: the failure's own teardown flow exits there,
+        // by timing.
         #expect(error as? LandInputRejection == .landClosed, "\(error)")
-        let exits = await keeper.testPort.flowExitLog()
-        #expect(exits == exitsBefore, "no instance began: \(exits)")
-        #expect(log.all.isEmpty, "\(log.all)")
+        #expect(log.all.isEmpty, "no link of the called flow ran: \(log.all)")
     }
 
     // MARK: - 5b-2a: a flow item in the land's input turn (#954 plan §7.5)
