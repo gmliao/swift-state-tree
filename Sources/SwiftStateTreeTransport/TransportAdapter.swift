@@ -257,6 +257,7 @@ package actor TransportAdapter: TransportDelegate {
         await keeper.requestJoinSyncTurn()
     }
 
+    #if DEBUG
     /// Where a commit seam runs in the next flip commit (#546 B3-3d): after its plan is built,
     /// before its flip loop (rows r23k); or after the loop, before the gate check that guards the
     /// enqueue (row r23i-gate).
@@ -314,6 +315,21 @@ package actor TransportAdapter: TransportDelegate {
     package func insertEndedSessionForTesting(_ sessionID: SessionID) {
         endedSessions.insert(sessionID)
     }
+
+    /// Tests only (#546 B3-3d row r23k-1): the sessions whose flip commit found their router
+    /// answer taken by another owner, in commit order.
+    private(set) var failedCommitTakesForTesting: [SessionID] = []
+
+    /// Whether `sessionID`'s in-turn join is marked failed while its record stays (tests only).
+    func isJoinFailedForTesting(_ sessionID: SessionID) -> Bool {
+        joiningSessions[sessionID]?.inTurn?.failed == true
+    }
+
+    /// Whether `sessionID`'s flip waiter has a result; nil with no waiter (tests only).
+    func flipWaiterResolvedForTesting(_ sessionID: SessionID) -> Bool? {
+        joinWaiters[sessionID].map { $0.result != nil }
+    }
+    #endif
 
     /// Installs `syncPlanFaultForTesting` (tests only).
     func setSyncPlanFaultForTesting(_ fault: (@Sendable () throws -> Void)?) {
@@ -2799,6 +2815,10 @@ package actor TransportAdapter: TransportDelegate {
         discardHeldEvents(of: sessionID, includingQueued: true)
         discardDeferredInbound(of: sessionID)
         guard let joining = joiningSessions.removeValue(forKey: sessionID) else { return }
+        // The router answers this refusal through its ordinary error path; the abandon settles
+        // the owed answer first, frameless, so it doesn't outlive the attempt (#546 B3-3d
+        // §R6.2, transitional until PR 1c's cell 4b operation).
+        if let end = joining.inTurn?.attemptEnd { _ = takeRouterAnswer(sessionID, attemptEnd: end) }
         // The join's caller gets the join's error; nobody awaits this waiter.
         joinWaiters.removeValue(forKey: sessionID)?.resolve(.failure(.disconnected))
         sessionTickets.end(joining.ticket)
@@ -5203,11 +5223,13 @@ package actor TransportAdapter: TransportDelegate {
         }
     }
 
+    #if DEBUG
     /// Tests only (#546 B3-3d row r23h, the lag close): the lag close's end and close of
     /// `sessionID` (`endAndCloseSession`) with no lag decision behind it, in the caller's segment.
     package func endAndCloseSessionForTesting(_ sessionID: SessionID, code: UInt16) {
         endAndCloseSession(sessionID, code: code, reason: "test")
     }
+    #endif
 
     private func endAndCloseSession(_ sessionID: SessionID, code: UInt16, reason: String) {
         // The decision, per session: the caller's counters count it; the session's
@@ -5856,6 +5878,9 @@ package actor TransportAdapter: TransportDelegate {
             // flips nothing: the join fails, and its frames are filtered below.
             if let end = joiningSessions[flip.sessionID]?.inTurn?.attemptEnd, !takeRouterAnswer(flip.sessionID, attemptEnd: end) {
                 joiningSessions[flip.sessionID]?.inTurn?.failed = true
+                #if DEBUG
+                failedCommitTakesForTesting.append(flip.sessionID)
+                #endif
                 continue
             }
             guard let joining = joiningSessions.removeValue(forKey: flip.sessionID) else { continue }
