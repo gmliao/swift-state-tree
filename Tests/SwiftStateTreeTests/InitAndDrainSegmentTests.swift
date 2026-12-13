@@ -668,13 +668,22 @@ struct InitAndDrainSegmentTests {
             // The flow's final check took the mail, so its land failed: the step settled, which
             // is the case the row is for (Review on #1413).
             if path == .flow { #expect(keeper.failure != nil, "the flow's step didn't settle on the posted failure") }
+            // Read after the land's end: the failure's teardown runs the destroy handlers on both
+            // paths, and a read before it races the teardown's progress (the drive's log had
+            // `destroyWhenEmpty` or not, by timing; #1430).
+            try #require(await withinHangBound { await keeper.waitUntilDrained() }, "the land never drained")
             let frames = await (try #require(await keeper.getReevaluationRecorder())).getAllFrames()
             return (frames, ["log \(await keeper.currentState().log)"])
         }
         guard let drive = try await run(.drive), let flow = try await run(.flow) else { return }
-        #expect(drive.frames.contains { $0.initialize != nil }, "control: the drive records it: \(initFramesSummary(drive.frames))")
-        let driveSummary = initFramesSummary(drive.frames) + drive.rest
-        let flowSummary = initFramesSummary(flow.frames) + flow.rest
+        // The initialization's record, by what it holds: the frames are read after the land's end,
+        // so the teardown's later frames are left out of the compare (#1430; #1164's trap: a read
+        // closes the open record).
+        let driveRecord = drive.frames.filter { $0.initialize != nil }
+        let flowRecord = flow.frames.filter { $0.initialize != nil }
+        #expect(driveRecord.count == 1, "control: the drive records it once: \(initFramesSummary(drive.frames))")
+        let driveSummary = initFramesSummary(driveRecord) + drive.rest
+        let flowSummary = initFramesSummary(flowRecord) + flow.rest
         #expect(flowSummary == driveSummary, "flow \(flowSummary) vs drive \(driveSummary)")
     }
 
