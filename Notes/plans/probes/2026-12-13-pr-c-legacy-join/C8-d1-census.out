@@ -1,0 +1,36 @@
+# commit 7d5f04d7ae02369fcea5535062ca8fc3003fa000 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== enableLegacyJoin outside Tests (Sources, Examples, Benchmarks)
+Sources/SwiftStateTreeBenchmarks/TransportAdapterConcurrentStabilityBenchmarkRunner.swift:145:            enableLegacyJoin: false,
+Sources/SwiftStateTreeBenchmarks/TransportAdapterSyncBenchmarkRunner.swift:249:            enableLegacyJoin: false,
+Sources/SwiftStateTreeTransport/Pipeline/MessageDecodingPipeline.swift:12:/// In legacy mode (`enableLegacyJoin = true`), join messages are always JSON (even if server
+Sources/SwiftStateTreeTransport/Pipeline/MessageDecodingPipeline.swift:20:    let enableLegacyJoin: Bool
+Sources/SwiftStateTreeTransport/Pipeline/MessageDecodingPipeline.swift:35:        if enableLegacyJoin {
+== enableLegacyJoin in TransportAdapter.swift
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:453:    private let enableLegacyJoin: Bool
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1055:    /// **Join / lifecycle**: `createGuestSession`, `onLandDestroyed`, `enableLegacyJoin`
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1069:        enableLegacyJoin: Bool = false,
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1086:            onLandDestroyed: onLandDestroyed, enableLegacyJoin: enableLegacyJoin,
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1108:        enableLegacyJoin: Bool = false,
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1234:        self.enableLegacyJoin = enableLegacyJoin
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1306:            enableLegacyJoin: enableLegacyJoin
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3829:        if enableLegacyJoin {
+== enableLegacyJoin: true, per test file
+Tests/SwiftStateTreeTransportTests/JoinPlayerIdentityTests.swift:2
+Tests/SwiftStateTreeTransportTests/MessagePackJoinMessageTests.swift:1
+Tests/SwiftStateTreeTransportTests/MessagePackTransportTests.swift:1
+Tests/SwiftStateTreeTransportTests/ReservedSystemIDJoinTests.swift:2
+Tests/SwiftStateTreeTransportTests/RoutedJoinSupersededTests.swift:1
+Tests/SwiftStateTreeTransportTests/TransportAdapterConcurrencyTests.swift:5
+Tests/SwiftStateTreeTransportTests/TransportAdapterEdgeCasesTests.swift:5
+Tests/SwiftStateTreeTransportTests/TransportAdapterEndToEndTests.swift:3
+Tests/SwiftStateTreeTransportTests/TransportAdapterErrorHandlingTests.swift:4
+Tests/SwiftStateTreeTransportTests/TransportAdapterGuestModeTests.swift:5
+Tests/SwiftStateTreeTransportTests/TransportAdapterInitialSyncOrderingTests.swift:3
+Tests/SwiftStateTreeTransportTests/TransportAdapterInitialSyncTests.swift:1
+Tests/SwiftStateTreeTransportTests/TransportAdapterJWTErrorHandlingTests.swift:4
+Tests/SwiftStateTreeTransportTests/TransportAdapterMembershipTests.swift:1
+Tests/SwiftStateTreeTransportTests/TransportAdapterStateManagementTests.swift:5
+Tests/SwiftStateTreeTransportTests/TransportAdapterStateTransitionTests.swift:4
+Tests/SwiftStateTreeTransportTests/TransportTests.swift:3
+== total
+50
