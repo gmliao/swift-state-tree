@@ -139,7 +139,9 @@ struct PrologueFailedStepTests {
 
     /// Codex r2 F2 (#698's rule): the attach's entry prologue fails the land with port A
     /// attached and closes A's gate; the attach then binds B, or detaches. A, the port the
-    /// failure closed, is the teardown's: it hears the failure and the destruction.
+    /// failure closed, is the teardown's: it hears the failure and the destruction. B, bound to
+    /// a failed land, has its gate closed in the attach's step, before anything else reaches it,
+    /// and hears the end only (Codex r3 on #1430).
     @Test("the port a failure closed at an attach's prologue is told the failure and the end", arguments: [false, true])
     func attachAfterPrologueFailureTellsTheClosedPort(detach: Bool) async throws {
         let definition = Land("review-attach-old-port", using: PrologueState.self) { Rules {} }
@@ -149,12 +151,15 @@ struct PrologueFailedStepTests {
         let keeper = LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false, transport: old) // keeper-entry: allow the row drives the raw keeper's core, ports or hooks at a chosen point (#1425)
         await keeper.awaitInitialization()
         let core = try #require(keeper.liveTurns)
-        await postAndAttach(core, keeper, detach ? nil : CensusTransport(calls: newCalls))
+        await postAndAttach(core, keeper, detach ? nil : GateLoggingTransport(calls: newCalls))
         #expect(keeper.failure?.detail == "attach mail")
         try #require(await withinHangBound { await keeper.waitUntilDrained() }, "the land never drained")
         #expect(oldCalls.events.filter { $0 == "landDidFail" }.count == 1, "the closed port's notices: \(oldCalls.events)")
         #expect(oldCalls.events.filter { $0 == "onLandDestroyed" }.count == 1, "the closed port's notices: \(oldCalls.events)")
         #expect(!newCalls.events.contains("landDidFail"), "the port bound after the failure took its notice: \(newCalls.events)")
+        if !detach {
+            #expect(newCalls.events == ["closeOutputs", "onLandDestroyed"], "the port bound after the failure: its gate closed first, then the end: \(newCalls.events)")
+        }
     }
 }
 
@@ -163,7 +168,31 @@ private func postAndSettle(_ core: isolated LiveLandTurns, _ keeper: LandKeeper<
     return core.settleTurn(via: port, fence: KeeperSettleFence(generation: 1, deadline: .now.advanced(by: .seconds(1))))
 }
 
-private func postAndAttach(_ core: isolated LiveLandTurns, _ keeper: LandKeeper<PrologueState>, _ port: CensusTransport?) {
+/// A port that logs every call, its gate's close included.
+private final class GateLoggingTransport: LandKeeperTransport, Sendable {
+    let calls: EventLog
+    init(calls: EventLog) { self.calls = calls }
+    func closeOutputs(for failure: LandFailure) { calls.append("closeOutputs") }
+    func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool { calls.append("witness"); return true }
+    var recordsInTurnSyncFolds: Bool { calls.append("recordsInTurnSyncFolds"); return false }
+    func runSyncPhaseInTurn<S: StateNodeProtocol>(state: S, events: [InTurnServerEvent], includeSync: Bool, recording: InTurnSyncRecording?) -> InTurnSyncOutput {
+        calls.append("syncPhase")
+        return InTurnSyncOutput(.notRequested)
+    }
+    func sendEventToTransport(_ event: AnyServerEvent, to target: EventTarget) async { calls.append("sendEvent") }
+    func landDidFail(_ failure: LandFailure) async { calls.append("landDidFail") }
+    func onLandDestroyed() async { calls.append("onLandDestroyed") }
+    func waitForWriterDrainForInTurnSync() async {}
+    func admitJoiningSessionInStep(
+        playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?,
+        entryGeneration: Epoch, recordsSyncStream: Bool
+    ) -> InStepJoinAdmission {
+        calls.append("admit")
+        return InStepJoinAdmission(.notAdmitted)
+    }
+}
+
+private func postAndAttach(_ core: isolated LiveLandTurns, _ keeper: LandKeeper<PrologueState>, _ port: (any LandKeeperTransport)?) {
     keeper.notePendingFailure(censusFailure("attach mail"))
     core.setTransport(port)
 }
