@@ -115,18 +115,6 @@ final class SyncHold: @unchecked Sendable {
             lock.unlock()
         }
     }
-
-    /// Polls until a cycle is held (no fixed sleeps as synchronization).
-    func waitUntilHeld(timeout: Duration = .seconds(5)) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while !isHeld {
-            guard ContinuousClock.now < deadline else {
-                Issue.record("timed out waiting for a sync cycle to be held")
-                throw CancellationError()
-            }
-            try await Task.sleep(for: .milliseconds(1))
-        }
-    }
 }
 
 /// The not-in-turn join (the keeper's `join`, then `registerSession`), for the rows whose premise
