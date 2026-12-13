@@ -21,8 +21,9 @@ enum KeeperKey: Hashable, Sendable {
 @TurnKey
 enum KeeperBarrierKey: Hashable, Sendable {
     /// The end of `player`'s leave in flight of the entry `generation` (#943): released by the
-    /// step that ends it, the leave's own (`endLeaveInFlight`) or the drain's start
-    /// (`endAllLeavesInFlight`), by the release at the step's end (the barrier plan's §4).
+    /// step that ends it, the leave's own (`endLeaveInFlight`) or the stop's shutdown turn
+    /// (`completeShutdownTurn`'s `endAllLeavesInFlight`), by the release at the step's end (the
+    /// barrier plan's §4).
     case leaveEnd(PlayerID, generation: Epoch)
     /// A test's wait (`.awaitTest`, #953 W4): one namespace for every test-only wait, so no
     /// production key or model field carries one. Released where each kind was answered before
@@ -211,8 +212,8 @@ enum KeeperInput: Sendable {
     /// input, as `.awaitDrained`: a draining land's closed intake never refuses it.
     case awaitActionJobs
     /// Tests only: ends the core as the drain's end does (`endCore`), on a land whose
-    /// drain hasn't finished, for the barrier arms a drain can't reach (b6, b7: the drain's
-    /// start ends every leave in flight first, `endAllLeavesInFlight`). A `.control` input.
+    /// drain hasn't finished, for the barrier arms a drain can't reach (b6, b7: no drain starts with
+    /// a leave in flight, #1429). A `.control` input.
     case endCoreForTesting
     /// A join's caller cancelled (MF2 on #1004): sent by the facade's `onCancel`, after it set
     /// the call's flag. It only wakes a join parked on its player's leave, which the flag then
@@ -2742,9 +2743,9 @@ extension KeeperModel {
     }
 
     /// `shutdownIfIdle(cause: .forceShutdown)` on the core: joins a started drain, or, on an
-    /// empty land, sets the drain flag in this step, releases the held inputs, ends the leaves in
-    /// flight and the action jobs, and asks the owner to start the drain (M7). Callers wait in
-    /// the barrier's `.drained`.
+    /// empty land, sets the drain flag in this step, releases the held inputs, ends the action
+    /// jobs (no leave is in flight by then, #1429), and asks the owner to start the drain (M7).
+    /// Callers wait in the barrier's `.drained`.
     mutating func stopStartsDrain(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
         stopPhase = .draining
         startDrainIfIdle(behavior, store, &turn, cause: .forceShutdown)
@@ -2788,7 +2789,12 @@ extension KeeperModel {
         step(behavior, store) { m, side, _ in
             side.sharedDrainFlag.set(cause: cause)
             m.releaseHeldInputsForDrain(behavior, &side)
-            m.endAllLeavesInFlight(&side)
+            // Every path here comes with no leave in flight (#1429): the empty-room timer waits
+            // for none, a stop's shutdown turn ends them in its own segment
+            // (`completeShutdownTurn`), and a failed initialization never completed a join. A
+            // path that reaches the drain's start with one is new, and fails a debug run here
+            // instead of being swept a second time.
+            assert(m.membership.leavesInFlight.isEmpty, "the drain started with a leave in flight: every path ends them before (#1429)")
             m.cancelAllActionJobs(behavior, &side)
         }
         // The owner holds `.drainStart`, cancels its loops, then sends `.drainStart` (M7).

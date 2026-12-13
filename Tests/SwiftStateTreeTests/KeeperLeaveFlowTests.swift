@@ -203,11 +203,11 @@ struct KeeperLeaveFlowTests {
     /// The premise a leave flow's release rests on (Review, plan rev 3.1): on a live land, once
     /// the drain flag is set, no player is left and no leave is in flight, so no leave can open a
     /// window under the flag. Checked where the flag is set: the shutdown turn (a stop with a
-    /// player present), `failLand`, and the idle drain's start (a stop while the last player's
-    /// leave holds its window). A teardown that keeps a player, or a drain start that keeps a
+    /// player present), `failLand` (also while the last player's leave holds its window, #1429),
+    /// and the idle drain's start (a stop while the last player's leave holds its window). A teardown that keeps a player, or a drain start that keeps a
     /// window, turns it red.
     @Test("Once the drain flag is set, the land has no players and no leave in flight",
-          arguments: [KeeperLeavePath.drive, .flow], ["shutdownTurn", "failLand", "idleDrainStart"])
+          arguments: [KeeperLeavePath.drive, .flow], ["shutdownTurn", "failLand", "failLandDuringLeave", "idleDrainStart"])
     func drainFlagMeansNoPlayersAndNoLeaves(path: KeeperLeavePath, setBy: String) async throws {
         let (keeper, box) = makeLeaveFlowKeeper(path: path, tick: false)
         defer { box.gate.open() }
@@ -220,6 +220,26 @@ struct KeeperLeaveFlowTests {
             }
         case "failLand":
             await keeper.failLandForTesting(LandFailure(kind: .syncPlan, detail: "f4a-premise", position: LandFailurePosition(stage: .syncPhase)))
+        case "failLandDuringLeave":
+            // The last player's leave holds its window, then the land fails (#1429, Review on
+            // #1433): `clearForTeardown` keeps the windows, so only `failLand`'s own sweep ends it.
+            leaving = Task { await Result { try await leave(keeper, "p1", client: "c1") } }
+            guard await box.gate.waitForArrivals(1) else { Issue.record("the OnLeave resolver never started (\(path))"); return }
+            let heldWindows = await keeper.leavesInFlightForTesting().count
+            #expect(await keeper.playerCount() == 0 && heldWindows == 1,
+                    "control: the leave removed the entry and holds its window (\(path))")
+            // Read at the failure's drain start, before the drain's end clears the leaves too.
+            let drainHold = TestGate()
+            defer { drainHold.open() }
+            await keeper.installHolds(holdsDrainStart: true) { point in
+                guard point == .drainStart else { return }
+                await drainHold.arrive()
+            }
+            await keeper.failLandForTesting(LandFailure(kind: .syncPlan, detail: "1429-leave", position: LandFailurePosition(stage: .syncPhase)))
+            guard await drainHold.waitForArrivals(1) else { Issue.record("the failure's drain never started (\(path))"); return }
+            let atStart = await keeper.leavesInFlightForTesting()
+            #expect(atStart.isEmpty, "failLand left a leave in flight at the drain's start (\(path))")
+            drainHold.open()
         default:
             leaving = Task { await Result { try await leave(keeper, "p1", client: "c1") } }
             guard await box.gate.waitForArrivals(1) else { Issue.record("the OnLeave resolver never started (\(path))"); return }
