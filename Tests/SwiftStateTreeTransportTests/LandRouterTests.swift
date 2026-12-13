@@ -588,6 +588,11 @@ struct LandRouterTests {
         #expect(boundID?.landType == "basic-test")
         // The answer and the first sync: a JSON JoinResponse that advertises messagepack, then a
         // MessagePack state update (opcode array, first element 1).
+        // The flip's frames leave the adapter's writer in its own task: wait for the writer,
+        // then for the transport's session queue.
+        if let boundID {
+            await landManager.getLand(landID: boundID)?.transportAdapter.waitForOutboundIdleForTesting()
+        }
         await transport.flushSessionQueues()
         let frames = await connection.messages
         try #require(frames.count >= 2, "expected a JoinResponse and a firstSync, got \(frames.count) frame(s)")
