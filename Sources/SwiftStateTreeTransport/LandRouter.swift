@@ -1188,6 +1188,12 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // Its owed answer too, frameless and by identity: with a later connection
             // registered under the ID, the disconnect above leaves the adapter's state, this
             // attempt's obligation included (#546 B3-3d §R6.2, transitional until PR 1c).
+            // On in-turn paths the take finds nothing: a later connection's in-turn admission
+            // registers its own answer over this one. It settles two other cases, where the
+            // disconnect above returns without touching the adapter's state: a later
+            // connection registered through the router's non-in-turn path (no waiter of its
+            // own), and a later connection's join refused before its admission while its live
+            // record carries the newer generation. Replaced by PR 1c's cell 4b operation.
             if let admissionEnd {
                 _ = await adapter.takeRouterAnswer(sessionID, attemptEnd: admissionEnd)
                 await adapter.forgetFlipWaiter(sessionID, attemptEnd: admissionEnd)
