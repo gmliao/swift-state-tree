@@ -112,6 +112,29 @@ struct MailCreditTests {
         }
     }
 
+    @Test("d12s: a spend and an unspent drop of two credits, released together from two threads, 10 000 times")
+    func concurrentSpendAndDropStress() throws {
+        let mailbox = TurnMailbox<Int>(capacity: 1, creditLimit: 2)
+        for round in 0 ..< 10_000 {
+            let spender = CreditBox(try #require(mailbox.reserve(wake: noWake)))
+            let dropped = CreditBox(try #require(mailbox.reserve(wake: noWake)))
+            // Both threads wait at the barrier, so the spend and the drop's release overlap as
+            // closely as two threads can make them (the stress M-D0f runs under TSan).
+            let barrier = StartBarrier(parties: 2)
+            DispatchQueue.concurrentPerform(iterations: 2) { i in
+                barrier.arriveAndWait()
+                if i == 0 { spender.take()?.post(round) } else { _ = dropped.take() }
+            }
+            let queued = mailbox.creditCountsForTesting
+            let taken = mailbox.removeAll()
+            let after = mailbox.creditCountsForTesting
+            guard queued == (0, 0, 1), taken == [round], after == (0, 0, 0) else {
+                Issue.record("round \(round): queued \(queued), taken \(taken), after \(after)")
+                return
+            }
+        }
+    }
+
     @Test("d2/d4: the core steps credited mail in post order; past the entry's budget it waits for the next entry")
     func coreStepsCreditedMailAtTheNextEntry() async throws {
         let a = await MailboxActor.started(mailboxCapacity: 2, mailCreditLimit: 1)
@@ -296,7 +319,8 @@ struct MailCreditTests {
         weak let held = actor
         actor = nil
         // The wake's job may still be ending on the actor: bounded by turns, not time.
-        for _ in 0 ..< 10_000 where held != nil { await Task.yield() } // wall-clock: an actor's release has no event to wait on; bounded by yields, not time
+        var yields = 0
+        while held != nil, yields < 10_000 { await Task.yield(); yields += 1 } // wall-clock: an actor's release has no event to wait on; bounded by yields, not time
         #expect(held == nil, "the spent credit, still kept, holds the actor")
         _ = credit
     }
@@ -329,6 +353,20 @@ private final class WakeCount: @unchecked Sendable {
     func bump() { lock.withLock { value += 1 } }
     var count: Int { lock.withLock { value } }
     var closure: @Sendable () -> Void { { [self] in bump() } }
+}
+
+/// Releases its parties together: each waits until all have arrived.
+private final class StartBarrier: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var arrived = 0
+    private let parties: Int
+    init(parties: Int) { self.parties = parties }
+    func arriveAndWait() {
+        condition.lock()
+        arrived += 1
+        if arrived == parties { condition.broadcast() } else { while arrived < parties { condition.wait() } }
+        condition.unlock()
+    }
 }
 
 /// Hands one credit to whichever thread takes it first.
