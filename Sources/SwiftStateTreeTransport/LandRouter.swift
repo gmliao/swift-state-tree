@@ -1647,6 +1647,10 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // session when it runs that close, so a frame sent from here would be lost.
             break
         case .landClosed:
+            // The router owns this answer: it takes the owed answer first, so an owner that
+            // answered meanwhile (a supersede, a close, the disconnect) leaves it unsent
+            // (#546 B3-3d §R6.2). The error doesn't close the session.
+            if let attemptEnd, !(await adapter.takeRouterAnswer(sessionID, attemptEnd: attemptEnd)) { break }
             await sendJoinError(requestID: requestID, sessionID: sessionID, refusing: nil, code: .joinDenied, message: "Land is shutting down, retry the join", generation: connectionGeneration)
         case .timeout, .onJoinFailed, .eventOverflow, .inboundOverflow:
             let (code, message): (ErrorCode, String) = switch failure {

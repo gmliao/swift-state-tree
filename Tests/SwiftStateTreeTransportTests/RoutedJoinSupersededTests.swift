@@ -1191,3 +1191,59 @@ struct RoutedJoinLagCloseTests {
     }
 }
 
+
+/// B3-3d plan §R6.2 row r23e: every exit of a waiter-backed routed attempt settles the router's
+/// owed answer once. One case per exit on today's paths, each driven with the join's flip held:
+/// the flip commit (a success), the router's final frame (a flip timeout), the disconnect, the
+/// land's failure close (4016), the writer's drop close, and the teardown's `.landClosed`.
+/// Expect `routerAnswerOwed` without the attempt once the attempt ended, and at most one answer
+/// on the wire. The frame halves are pinned elsewhere (r23a–k, #911's rows, the TakeoverRetires
+/// `landClosedWire` rows, `timerAnswersTheLeftSupersede`).
+@Suite("Every router exit settles the owed answer (#546 B3-3d r23e)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+struct RouterExitSettlesTheObligationTests {
+    enum Exit: String, CaseIterable, Sendable { case success, flipTimeout, disconnect, landFailure, writerDrop, landClosed }
+
+    @Test("r23e: each exit leaves no owed router answer", arguments: Exit.allCases)
+    func everyRouterExitSettlesItsObligation(_ exit: Exit) async throws {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        let admitted = TestGate()
+        admitted.open()
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.afterAdmit, arrival: 1) { await admitted.arrive() }
+            .hook)
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        guard await admitted.waitForArrivals(1) else { Issue.record("the routed join was never admitted"); return }
+        #expect(await adapter.routerAnswerOwed[session] != nil, "no answer owed for a waiter-backed attempt")
+        switch exit {
+        case .success:
+            await adapter.setJoinFlipHeldForTesting(false)
+        case .flipTimeout:
+            guard let fire = await adapter.flipTimeoutForTesting(session) else { Issue.record("no flip waiter"); return }
+            await fire()
+        case .disconnect:
+            await h.transport.handleDisconnection(sessionID: session)
+        case .landFailure:
+            await h.container.keeper.failLandForTesting(LandFailure(
+                kind: .syncPlan, detail: "r23e", position: LandFailurePosition(stage: .syncPhase)))
+        case .writerDrop:
+            await adapter.dropNextWriterElementForTesting()
+            await adapter.enqueueOutbound(Data("{}".utf8), to: session, kind: .text)
+        case .landClosed:
+            await adapter.endSessionTicketsForTeardown()
+        }
+        #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "the router's flip answer didn't end")
+        #expect(await withinHangBound { await routedEnded.waitForArrivals(1) }, "the routed join's handling didn't end")
+        #expect(await adapter.routerAnswerOwed[session] == nil, "\(exit): the router's answer is still owed")
+        let events = await connection.events
+        #expect(events.filter { $0.hasPrefix("error:") }.count <= 1, "\(exit): \(events)")
+        #expect(events.filter { $0.hasPrefix("close:") }.count <= 1, "\(exit): \(events)")
+        await adapter.setJoinFlipHeldForTesting(false)
+    }
+}
