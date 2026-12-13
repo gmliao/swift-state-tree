@@ -5,6 +5,7 @@ import Foundation
 import Testing
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
 
 @StateNodeBuilder
 private struct NFCJoinState: StateNodeProtocol {
@@ -37,24 +38,22 @@ func nfdPlayerIDJoinsAsNFC() async throws {
     let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "nfc-join-test")
     await transport.setDelegate(adapter)
 
-    // The session carries the spelling the client sent; the keeper makes the ID from it.
-    let decision = try await keeper.join(
-        session: PlayerSession(playerID: nfd, deviceID: "d1", metadata: [:]),
-        clientID: ClientID("c1"),
-        sessionID: SessionID("s1"),
-        services: LandServices()
-    )
+    // The session carries the spelling the client sent; the keeper makes the ID from it. The
+    // in-turn join, as the router makes it (#1333: this was the keeper's join, the registration
+    // and the slot's allocation).
+    await keeper.setTransport(adapter)
+    await adapter.onConnect(sessionID: SessionID("s1"), clientID: ClientID("c1"))
+    let joined = try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join
+        playerSession: PlayerSession(playerID: nfd, deviceID: "d1", metadata: [:]),
+        clientID: ClientID("c1"), sessionID: SessionID("s1"), authInfo: nil,
+        joinResponse: testJoinResponseBuilder(landID: "nfc-join-test")
+    ))
+    #expect(joined.completedInTurn)
     // The join joins as the player it requested (#1309).
-    let playerID = PlayerID(nfd)
-    guard decision == .allow else {
-        Issue.record("join denied")
-        return
-    }
+    let playerID = joined.playerID
     // The join response is built from this ID, so the client is told the NFC spelling.
     #expect(Array(playerID.rawValue.utf8) == Array(nfc.utf8))
-
-    await adapter.registerSession(sessionID: SessionID("s1"), clientID: ClientID("c1"), playerID: playerID, authInfo: nil)
-    let slot = await adapter.allocatePlayerSlot(accountKey: playerID.rawValue, for: playerID)
+    let slot = joined.playerSlot
     // The slot is hashed from the stored bytes: either spelling of the ID gets the same one.
     #expect(await adapter.getPlayerSlot(for: PlayerID(nfc)) == slot)
     #expect(await adapter.getPlayerSlot(for: PlayerID(nfd)) == slot)
