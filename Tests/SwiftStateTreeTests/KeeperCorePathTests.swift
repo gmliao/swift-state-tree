@@ -2402,8 +2402,10 @@ struct KeeperCoreLoopTests {
         await boundedWait("the shutdown") { await keeper.forceShutdown() }
     }
 
-    /// (n4) A loop tick whose handler fails the land: the failure's step ends the loops, so the
-    /// tick's end re-arms nothing (`Turn.timer` on a key that isn't live, plan §D4).
+    /// (n4) A loop tick whose handler fails the land: the step that requests the failure's
+    /// teardown ends the loops (plan §D5, S2), before the drain's `.drainStart` step, which ends
+    /// them too; read with the teardown held at `.landFailedTeardown`, before `.drainStart` is
+    /// sent. So the tick's end re-arms nothing (`Turn.timer` on a key that isn't live, §D4).
     @Test("F6d n4: a loop tick that fails the land arms nothing at its end")
     func failingTickArmsNothing() async throws {
         let clock = ManualTickClock()
@@ -2414,10 +2416,21 @@ struct KeeperCoreLoopTests {
         }
         let failure = LandFailure(kind: .syncPlan, detail: "n4", position: LandFailurePosition(stage: .syncPhase))
         box.set { [weak keeper] in keeper?.notePendingFailure(failure) }
+        let teardown = TestGate()
+        defer { teardown.open() }
+        await keeper.installHolds { point in
+            guard point == .landFailedTeardown else { return }
+            await teardown.arrive()
+        }
         await boundedWait("the initialization") { await keeper.awaitInitialization() }
         let core = try #require(keeper.liveTurns)
         let first = try #require(await clock.nextSleep(), "no first deadline")
         clock.advance(to: first)
+        try #require(await teardown.waitForArrivals(1), "the failure's teardown never reached its hold")
+        // Held before `.drainStart` is sent: only the teardown's own step can have ended them.
+        #expect(await core.loopScheduleForTesting() == nil, "the loops outlived the teardown's step")
+        #expect(await core.liveDeadlinesForTesting == 0, "a timer is armed after the teardown's step")
+        teardown.open()
         await boundedWait("the drain") { await keeper.waitUntilDrained() }
         #expect(keeper.failure?.detail == "n4", "\(String(describing: keeper.failure))")
         #expect(box.fired == 1, "the tick handler ran \(box.fired) times")
