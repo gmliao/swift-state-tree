@@ -937,3 +937,39 @@ private func errorText(_ frame: SessionFrame) -> String? {
           case .error(let payload) = message.payload else { return nil }
     return "error:\(payload.code):\(payload.message)"
 }
+
+/// B3-3d plan §R6.2 row r23h, the 4016 case: a close while a waiter-backed routed join is in
+/// flight (admitted, its flip held). The land fails; its teardown closes every session with 4016.
+/// Expect the 4016 close as the session's last event, with no frame after it: the router's later
+/// answer to the failed flip sends nothing the client can see. The obligation-state half (the
+/// close took the obligation; `routerAnswerOwed` empty) comes with the take.
+@Suite("A routed join in flight when its land fails (#546 B3-3d r23h)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+struct RoutedJoinInFlightAtLandFailureTests {
+    @Test("r23h (4016): the land fails while the join's flip is held: the 4016 close, and nothing after it")
+    func landFailureClosesTheJoinOnce() async throws {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        let admitted = TestGate()
+        admitted.open()
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.afterAdmit, arrival: 1) { await admitted.arrive() }
+            .hook)
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        guard await admitted.waitForArrivals(1) else { Issue.record("the routed join was never admitted"); return }
+        await h.container.keeper.failLandForTesting(LandFailure(
+            kind: .syncPlan, detail: "r23h", position: LandFailurePosition(stage: .syncPhase)))
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        #expect(closed, "the land's failure didn't close the session")
+        #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "the router's flip answer didn't end")
+        #expect(await withinHangBound { await routedEnded.waitForArrivals(1) }, "the routed join's handling didn't end")
+        let events = await connection.events
+        #expect(events == ["close:\(SessionClose.Code.landFailed)"], "\(events)")
+        await adapter.setJoinFlipHeldForTesting(false)
+    }
+}
