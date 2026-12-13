@@ -40,7 +40,9 @@ For integrating SwiftStateTree with another HTTP/WebSocket framework (e.g. Vapor
 - Client must explicitly send join request
 - Join creates `PlayerSession` and executes `CanJoin` / `OnJoin` in order
 - Initial join returns snapshot, subsequent updates use `StateUpdate` (firstSync/diff)
-- Targeted events (to the session, client or player) sent while the session is still joining are held, and delivered right after its firstSync, in emission order. Broadcast events aren't held: the firstSync already reflects them.
+- What a joining session receives. Its firstSync is the cut: the land's state when the join commits, with the effects of every event emitted up to then.
+  - A broadcast event (to all players, or to a list of players) reaches the sessions that are members when it is emitted. A joining session isn't a member until its firstSync is sent, so a broadcast emitted before that never reaches it, in any encoding, including one emitted in the turn its join commits in (on a land with a tick, the join's tick). Its firstSync already reflects that event's effects.
+  - A targeted event that names the joining session (to the session, client or player, such as the ones `OnJoin` sends) is held, and delivered once, right after the JoinResponse and the firstSync, in emission order.
   - At most 256 events / 256 KiB are held per joining session (`JOIN_HELD_EVENTS_MAX`, `JOIN_HELD_EVENTS_MAX_BYTES`). Over that, the join fails with `JOIN_EVENT_OVERFLOW` and the session is closed; the client reconnects to a fresh state.
   - Held events describe effects that are already in the firstSync. Server events are notifications, and the synced state is the source of truth: a client that applies events as deltas to its own state would count them twice.
 - Frames the client sends while its join completes (actions, client events), before or right after the JoinResponse, are applied after OnJoin, in the order sent. They wait until the JoinResponse and firstSync have been queued for sending, then run one at a time; later frames queue behind them.

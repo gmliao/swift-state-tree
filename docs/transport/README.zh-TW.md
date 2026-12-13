@@ -40,7 +40,9 @@ Client ↔ WebSocketTransport ↔ TransportAdapter ↔ LandKeeper
 - client 必須明確送出 join request
 - join 會建立 `PlayerSession`，並依序執行 `CanJoin` / `OnJoin`
 - 初次加入會回傳 snapshot，後續由 `StateUpdate`（firstSync/diff）接續
-- session 仍在加入中時送給它的 targeted event（指定 session、client 或 player）會先保留，在它的 firstSync 之後依送出順序立即送達。broadcast event 不保留：firstSync 已經反映了它們。
+- 加入中的 session 會收到什麼。它的 firstSync 就是分界點：join commit 時 land 的狀態，包含到那時為止送出的每個 event 的效果。
+  - broadcast event（送給所有玩家，或送給一組玩家）會送到它送出當下已是成員的 session。加入中的 session 要等它的 firstSync 送出後才算成員，所以在那之前送出的 broadcast，不論哪種編碼都不會送到它，包括在它的 join commit 的那個 turn 送出的（有 tick 的 land 上，就是 join 的那個 tick）。它的 firstSync 已經反映了該 event 的效果。
+  - 指名加入中 session 的 targeted event（指定 session、client 或 player，例如 `OnJoin` 送出的）會先保留，在 JoinResponse 與 firstSync 之後立即依送出順序送達，只送一次。
   - 每個加入中的 session 最多保留 256 個 event／256 KiB（`JOIN_HELD_EVENTS_MAX`、`JOIN_HELD_EVENTS_MAX_BYTES`）。超過時 join 以 `JOIN_EVENT_OVERFLOW` 失敗，session 會被關閉；client 重新連線後取得全新的狀態。
   - 保留的 event 所描述的效果已經包含在 firstSync 裡。server event 是通知，同步的狀態才是真實來源：把 event 當成增量套用到自身狀態的 client 會重複計算。
 - client 在 join 完成期間送出的 frame（action、client event），不論在 JoinResponse 之前或剛收到之後，都會在 OnJoin 之後依送出順序套用。它們會等到 JoinResponse 與 firstSync 排入送出佇列後，再逐一執行；之後的 frame 排在它們後面。
