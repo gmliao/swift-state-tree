@@ -408,6 +408,15 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         }
     }
 
+    /// Tests: the keeper's stored mail credits (#546 B3-3d PR 1a); nil off the core path.
+    nonisolated var creditsForTesting: KeeperCredits? { liveTurns?.keeperBehavior.flowReads?.credits }
+
+    /// Tests: the core mailbox's credit counts (D0): ordinary mail queued, credits reserved and
+    /// unspent, credited mail queued.
+    package nonisolated var mailCreditCountsForTesting: (ordinaryQueued: Int, reservedUnspent: Int, creditedQueued: Int)? {
+        liveTurns?.mailbox?.creditCountsForTesting
+    }
+
     /// Tests: the failure noted by `notePendingFailure(_:)`, if any: taken by the core, or posted
     /// and not yet taken.
     package nonisolated var pendingFailureForTesting: LandFailure? { landNotedFailure.failure ?? postedFailureForTesting.failure }

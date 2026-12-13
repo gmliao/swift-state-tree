@@ -1000,6 +1000,9 @@ extension KeeperModel {
         case .joinCallerCancelled:
             // D39: the engine ends each flagged join's instance through its own seam exit.
             let flagged = flows.records.sorted { $0.key.raw < $1.key.raw }.compactMap(\.value.caller).filter { flowCallerFlag($0, behavior) }
+            // Tests (#546 B3-3d PR 1a, v1/v2): a void set here, after the flags were read, is
+            // carried by its own mail to a later scan.
+            store.testHooks.joinCallerCancelledScanned?()
             for caller in flagged { flowCallerWake(caller, &turn) }
         case let .awaitTest(wait):
             awaitTest(wait, behavior, &turn)
@@ -1266,7 +1269,7 @@ extension KeeperModel {
             // Re-arm and clear first (§R5.3), then the scan's input (§R6.9). A void credit
             // exists only after `.startLand`, so `.land` was started; after its end the queue
             // returns false and there is no parked join left to wake.
-            turn.behavior.flowReads?.credits.voidTaken()
+            turn.behavior.flowReads?.credits.voidTaken(by: .mailStep)
             _ = turn.queue(.joinCallerCancelled, behind: .land)
         }
     }
@@ -1285,7 +1288,7 @@ extension KeeperModel {
                 reads.notedFailure.note(failure)
                 _ = turn.queue(.landFailure(failure), behind: .land)
             case .joinVoided:
-                reads.credits.voidTaken()
+                reads.credits.voidTaken(by: .inStepTake)
                 _ = turn.queue(.joinCallerCancelled, behind: .land)
             }
         }

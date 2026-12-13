@@ -20,6 +20,8 @@ final class KeeperCredits: @unchecked Sendable {
     private var voidCredit: MailCredit<KeeperMail>?
     private var failureCredit: MailCredit<KeeperMail>?
     private var failureClaimed = false
+    /// The start step armed the credits: only before it does a setter fall back.
+    private var armed = false
     private var ended = false
     private var reserve: (@Sendable () -> MailCredit<KeeperMail>?)?
 
@@ -42,6 +44,7 @@ final class KeeperCredits: @unchecked Sendable {
             }
             voidCredit = void
             failureCredit = failure
+            armed = true
         }
     }
 
@@ -51,12 +54,14 @@ final class KeeperCredits: @unchecked Sendable {
     /// pending bit posts, so at most one `.joinVoided` is outstanding; a void set while one is
     /// pending is seen by the scan its mail leads to. After the retirement it posts nothing.
     /// False when no credit was ever armed (the keeper hasn't started): the caller wakes the
-    /// core another way.
+    /// core another way. Armed with the bit clear and no credit is the interval the consumers'
+    /// order (re-arm, then clear) forbids: the bit is set and nothing is posted.
     func postVoid() -> Bool {
         lock.lock()
         if ended || voidPending { lock.unlock(); return true }
-        guard let credit = voidCredit else { lock.unlock(); return false }
+        if !armed { lock.unlock(); return false }
         voidPending = true
+        guard let credit = voidCredit else { lock.unlock(); return true }
         voidCredit = nil
         lock.unlock()
         holdsForTesting.voidSetterAfterUnlock?()
@@ -69,7 +74,7 @@ final class KeeperCredits: @unchecked Sendable {
     /// The caller then queues `.joinCallerCancelled`, whose scan sees every void set before this.
     /// Under a replay the mail comes from the record and the standing credit was never spent,
     /// so nothing is re-armed.
-    func voidTaken() {
+    func voidTaken(by consumer: KeeperVoidConsumer) {
         holdsForTesting.voidConsumerBeforeRearm?()
         lock.withLock {
             if !ended, voidCredit == nil {
@@ -80,6 +85,7 @@ final class KeeperCredits: @unchecked Sendable {
             }
             voidPending = false
         }
+        holdsForTesting.voidTaken?(consumer)
     }
 
     // MARK: The first failure (§R5.3, §R6.10)
@@ -121,12 +127,22 @@ final class KeeperCredits: @unchecked Sendable {
     }
 }
 
+/// Which consumer took a `.joinVoided` mail.
+enum KeeperVoidConsumer: Sendable, Equatable {
+    /// `handleMail`: a mail step (an entry's, or a segment's check).
+    case mailStep
+    /// `takeFailureMail`: a step's in-step take (a prologue, the flow engine's final check).
+    case inStepTake
+}
+
 /// `KeeperCredits`' test seams. Set before the keeper runs; each is a synchronous closure.
 final class KeeperCreditHolds: @unchecked Sendable {
     /// The void's setter, after it took the credit and unlocked, before its post (r25c).
     var voidSetterAfterUnlock: (@Sendable () -> Void)?
     /// A consumer that took `.joinVoided`, before its re-arm (v4).
     var voidConsumerBeforeRearm: (@Sendable () -> Void)?
+    /// A consumer re-armed and cleared, before it queues `.joinCallerCancelled`: which one.
+    var voidTaken: (@Sendable (KeeperVoidConsumer) -> Void)?
     /// A failure reporter, right before it takes the lock (v9's B).
     var claimBeforeLock: (@Sendable () -> Void)?
     /// The claimant, inside the critical section, after it took the credit, before its post (v9's A).

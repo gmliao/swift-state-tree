@@ -960,6 +960,12 @@ struct KeeperVoidWakeRowsTests {
             await keeper.forceShutdown()
             await keeper.waitUntilDrained()
             await keeper.waitForDrainTaskForTesting()
+            // Retired by the destruction itself, before the keeper is dropped: the keeper's
+            // deinit retires too (a keeper let go without a destruction), so the weak references
+            // alone can't tell whether the drain retired (M-R6.1).
+            #expect(keeper.creditsForTesting?.stateForTesting.ended == true, "the destruction didn't retire the credits")
+            let counts = keeper.mailCreditCountsForTesting
+            #expect(counts?.ordinaryQueued == 0 && counts?.reservedUnspent == 0 && counts?.creditedQueued == 0, "credits left after the destruction: \(String(describing: counts))")
             weakKeeper = keeper
             weakCore = keeper.liveTurns
             #expect(weakCore != nil, "control: a live keeper runs on its core")
@@ -971,5 +977,240 @@ struct KeeperVoidWakeRowsTests {
             await Task.yield() // wall-clock: a weak reference has no event to wait on; the bound is a yield count (#1466 d13c)
         }
         #expect(released, "the destroyed land's keeper or core is still held: keeper \(weakKeeper == nil ? "released" : "held"), core \(weakCore == nil ? "released" : "held")")
+    }
+
+    /// v2 (§R5.3, §R6.9): J1's void is taken by a mail step (`handleMail`); J2 is cancelled in
+    /// the scan J1's void queued, after the flags were read. J2's void posts again and a later
+    /// scan ends it. A `handleMail` that didn't re-arm would leave the bit set and post nothing.
+    @Test("v2: a void set after a mail step's scan read the flags is carried by its own mail", arguments: [false, true])
+    func voidAfterMailStepScan(tick: Bool) async throws {
+        let rig = try await VoidRig(tick: tick, players: 2)
+        defer { rig.open() }
+        let scans = VoidRowLog<Int>()
+        await rig.onScan { if scans.count == 0 { scans.append(1); rig.tasks[1].cancel() } }
+        rig.tasks[0].cancel()
+        await rig.expectAllCancelled()
+        #expect(rig.consumers.values.first == .mailStep, "J1's void: \(rig.consumers.values)")
+        #expect(rig.consumers.values.count == 2, "one void per cancel: \(rig.consumers.values)")
+        rig.expectAtRest()
+    }
+
+    /// v1 (§R5.3, §R6.9): as v2, with a third join: J2's void is taken by an in-step take (the
+    /// woken flow's step), and J3 is cancelled in the scan that void queued. M-V2 (only
+    /// `handleMail` re-arms) leaves the bit set after the in-step take: J3's void posts nothing.
+    @Test("v1: a void set after an in-step take's scan read the flags is carried by its own mail", arguments: [false, true])
+    func voidAfterInStepTakeScan(tick: Bool) async throws {
+        let rig = try await VoidRig(tick: tick, players: 3)
+        defer { rig.open() }
+        let scans = VoidRowLog<Int>()
+        await rig.onScan {
+            let n = scans.count
+            scans.append(n)
+            if n == 0 { rig.tasks[1].cancel() } else if n == 1 { rig.tasks[2].cancel() }
+        }
+        rig.tasks[0].cancel()
+        await rig.expectAllCancelled()
+        #expect(Array(rig.consumers.values.prefix(2)) == [.mailStep, .inStepTake], "J1's then J2's void: \(rig.consumers.values)")
+        #expect(rig.consumers.values.count == 3, "one void per cancel: \(rig.consumers.values)")
+        rig.expectAtRest()
+    }
+
+    /// v3 (§R5.3): J2 is cancelled after J1's consumer re-armed and cleared, before its scan's
+    /// input runs. Its void posts (the bit is clear); the scan sees J2's flag too, so the extra
+    /// mail's scan finds nothing: at most one extra wake.
+    @Test("v3: a void between the clear and the scan is seen by that scan, with at most one extra wake", arguments: [false, true])
+    func voidBetweenClearAndScan(tick: Bool) async throws {
+        let rig = try await VoidRig(tick: tick, players: 2)
+        defer { rig.open() }
+        let once = VoidRowLog<Int>()
+        rig.credits.holdsForTesting.voidTaken = { [consumers = rig.consumers] consumer in
+            consumers.append(consumer)
+            if once.count == 0 { once.append(1); rig.tasks[1].cancel() }
+        }
+        rig.tasks[0].cancel()
+        await rig.expectAllCancelled()
+        #expect(rig.consumers.values.count == 2, "J2's void posted once: \(rig.consumers.values)")
+        rig.expectAtRest()
+    }
+
+    /// v4 (§R5.3, §R6.9): J2 is cancelled after J1's void was taken, before its consumer's
+    /// re-arm: the bit is still set, so J2's setter posts nothing and the scan J1's consumer
+    /// queues sees J2's flag. Then J3 is cancelled at rest: its void must post. M-V1 (clear, a
+    /// hold, then re-arm, in two critical sections) lets J2's setter find the bit clear and no
+    /// credit there, set the bit and post nothing, so J3's void posts nothing either.
+    @Test("v4: a void before the re-arm is seen by the scan, and the next void still posts", arguments: [false, true])
+    func voidBeforeRearm(tick: Bool) async throws {
+        let rig = try await VoidRig(tick: tick, players: 3)
+        defer { rig.open() }
+        let once = VoidRowLog<Int>()
+        rig.credits.holdsForTesting.voidConsumerBeforeRearm = {
+            if once.count == 0 { once.append(1); rig.tasks[1].cancel() }
+        }
+        rig.tasks[0].cancel()
+        await rig.expectCancelled([0, 1])
+        #expect(rig.consumers.values.count == 1, "J2's setter found the bit set and posted nothing: \(rig.consumers.values)")
+        rig.tasks[2].cancel()
+        await rig.expectCancelled([2])
+        #expect(rig.consumers.values.count == 2, "J3's void posted: \(rig.consumers.values)")
+        rig.expectAtRest()
+    }
+
+    #if DEBUG
+    /// v5 (§R5.3): the keeper's 8 ordinary slots full (every ordinary mail is a failure, held
+    /// behind a held edge wake): a cancel's void still lands, in its credited slot. The land then
+    /// fails with the held mail, and the cancelled join is answered either way.
+    @Test("v5: with the ordinary slots full, the void still lands in its credited slot", arguments: [false, true])
+    func voidLandsWithOrdinarySlotsFull(tick: Bool) async throws {
+        let rig = try await VoidRig(tick: tick, players: 1)
+        defer { rig.open() }
+        let edge = TestGate()
+        defer { edge.open() }
+        await rig.core.holdEdgeWakesForVoidRows(edge)
+        var stored = 0
+        while rig.core.post(.landFailure(LandFailure(kind: .syncPlan, detail: "fill-\(stored)", position: LandFailurePosition(stage: .syncPhase)))) { stored += 1 }
+        #expect(stored == 8, "the ordinary capacity: \(stored)")
+        rig.tasks[0].cancel()
+        let counts = try #require(rig.keeper.mailCreditCountsForTesting)
+        #expect(counts.ordinaryQueued == 8 && counts.creditedQueued == 1, "the void's credited post: \(counts)")
+        edge.open()
+        #expect(await valueWithinHangBound(rig.tasks[0]) != nil, "the cancelled join was never answered")
+        #expect(await rig.keeper.waitForFailureForTesting(), "the held failure mail never applied")
+    }
+    #endif
+
+    /// r25c (§R6.1), the setter's half: a setter held after it took the void credit and
+    /// unlocked, before its post, while the land is destroyed. The retirement leaves the
+    /// transferred credit charged (`reservedUnspent` 1); once the setter posts and the mail is
+    /// taken, no re-arm follows, the counts are (0, 0, 0) and the keeper and core are released.
+    @Test("r25c: a void setter held across the destruction: no re-arm after the retirement, then nothing held", arguments: [false, true])
+    func setterHeldAcrossTheRetirement(tick: Bool) async throws {
+        weak var weakCore: LiveLandTurns?
+        do {
+            let rig = try await VoidRig(tick: tick, players: 1)
+            defer { rig.open() }
+            let held = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+            rig.credits.holdsForTesting.voidSetterAfterUnlock = { held.signal(); release.wait() }
+            // The test setter, on a dedicated thread (it blocks there, so not a cooperative-pool
+            // task, and not a task's cancel, whose handler runs under that task's status lock).
+            let credits = rig.credits
+            Thread { _ = credits.postVoid() }.start()
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in Thread { held.wait(); c.resume() }.start() }
+            rig.open()
+            let task = rig.tasks[0]
+            // The takeover finishes once its old entry's leave ends (a tick land's on a tick).
+            let joined = try await rig.keeper.stepTicks { await task.value }
+            #expect(joined == .allowed("p1"), "\(joined)")
+            await rig.keeper.forceShutdown()
+            await rig.keeper.waitUntilDrained()
+            #expect(rig.credits.stateForTesting.ended, "the destruction retired the credits")
+            #expect(rig.keeper.mailCreditCountsForTesting?.reservedUnspent == 1, "the held setter's credit stays charged: \(String(describing: rig.keeper.mailCreditCountsForTesting))")
+            rig.credits.holdsForTesting.voidSetterAfterUnlock = nil
+            release.signal()
+            #expect(await rig.keeper.waitUntilMailCountsSettle(), "the late void mail was never taken: \(String(describing: rig.keeper.mailCreditCountsForTesting))")
+            #expect(!rig.credits.stateForTesting.voidArmed, "a re-arm after the retirement")
+            weakCore = rig.keeper.liveTurns
+        }
+        var released = false
+        for _ in 0..<10_000 {
+            if weakCore == nil { released = true; break }
+            await Task.yield() // wall-clock: a weak reference has no event to wait on; the bound is a yield count (#1466 d13c)
+        }
+        #expect(released, "the destroyed land's core is still held")
+    }
+}
+
+/// The void rows' rig (#546 B3-3d PR 1a): `players` players joined, each with a takeover parked
+/// on its old entry's held OnLeave; the consumers recorded.
+private struct VoidRig {
+    let keeper: LandKeeper<JoinFlowState>
+    let core: LiveLandTurns
+    let credits: KeeperCredits
+    let tasks: [Task<JoinFlowOutcome, Never>]
+    let consumers: VoidRowLog<KeeperVoidConsumer>
+    let players: [PlayerID]
+    private let leaveGate: TestGate
+
+    init(tick: Bool, players count: Int) async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(heldLeaveResolver: true, tick: tick))
+        self.keeper = keeper
+        consumers = VoidRowLog()
+        leaveGate = JoinFlowGates.gate("\(landID):leave")
+        players = (1...count).map { PlayerID("p\($0)") }
+        for (i, player) in players.enumerated() {
+            let outcome = try await keeper.stepTicks { await join(keeper, player.rawValue, client: "old-\(i)") }
+            #expect(outcome == .allowed(player.rawValue))
+        }
+        tasks = players.enumerated().map { i, player in Task { await join(keeper, player.rawValue, client: "new-\(i)") } }
+        #expect(await leaveGate.waitForArrivals(count, within: .seconds(10)), "the old entries' OnLeave resolvers")
+        for player in players { await keeper.waitForLeaveEndWaitersForTesting(player, count: 1) }
+        core = try #require(keeper.liveTurns)
+        credits = try #require(keeper.creditsForTesting)
+        let consumers = self.consumers
+        credits.holdsForTesting.voidTaken = { consumers.append($0) }
+    }
+
+    func open() { leaveGate.open() }
+
+    func onScan(_ hook: @escaping @Sendable () -> Void) async {
+        let keeper = self.keeper
+        await core.onJoinCallerCancelledScannedForTesting {
+            #expect((keeper.mailCreditCountsForTesting?.creditedQueued ?? 0) <= 1, "more than one void outstanding")
+            hook()
+        }
+    }
+
+    func expectCancelled(_ indices: [Int]) async {
+        for i in indices {
+            guard let answer = await valueWithinHangBound(tasks[i]) else { Issue.record("J\(i + 1) was never answered"); continue }
+            #expect(answer == .other(String(describing: CancellationError())), "J\(i + 1): \(answer)")
+        }
+    }
+
+    func expectAllCancelled() async { await expectCancelled(Array(tasks.indices)) }
+
+    /// After the last answer: no join parked on a leave, the void credit armed, the bit clear,
+    /// and only the two standing reservations charged.
+    func expectAtRest() {
+        let state = credits.stateForTesting
+        #expect(state.voidArmed && !state.voidPending && state.failureArmed, "\(state)")
+        let counts = keeper.mailCreditCountsForTesting
+        #expect(counts?.reservedUnspent == 2 && counts?.creditedQueued == 0, "\(String(describing: counts))")
+    }
+}
+
+/// A list appended from any thread (the rows' seams run on the core's executor).
+final class VoidRowLog<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [T] = []
+    func append(_ item: T) { lock.withLock { items.append(item) } }
+    var values: [T] { lock.withLock { items } }
+    var count: Int { lock.withLock { items.count } }
+}
+
+extension LiveLandTurns {
+    /// Calls `hook` in each `.joinCallerCancelled` scan, after it read the callers' flags.
+    func onJoinCallerCancelledScannedForTesting(_ hook: (@Sendable () -> Void)?) {
+        store.testHooks.joinCallerCancelledScanned = hook
+    }
+}
+
+extension LiveLandTurns {
+    #if DEBUG
+    /// Holds each post's edge wake at its start until `gate` opens (debug builds only call the seam).
+    func holdEdgeWakesForVoidRows(_ gate: TestGate) {
+        core.hooks.onEdgeWakeHoldForTesting = { { await gate.arrive() } }
+    }
+    #endif
+}
+
+extension LandKeeper {
+    /// Waits, by entries on the core, until no credit is reserved unspent and no credited or
+    /// ordinary mail is queued; false after the hang bound.
+    func waitUntilMailCountsSettle() async -> Bool {
+        for _ in 0..<10_000 {
+            if let counts = mailCreditCountsForTesting, counts == (0, 0, 0) { return true }
+            await Task.yield() // wall-clock: the mailbox's counts have no event to wait on; the bound is a yield count
+        }
+        return false
     }
 }
