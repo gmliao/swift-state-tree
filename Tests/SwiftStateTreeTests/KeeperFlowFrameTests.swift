@@ -301,8 +301,13 @@ struct KeeperFlowFrameTests {
                 keeper?.notePendingFailure(LandFailure(kind: .syncPlan, detail: "at the flow's begin", position: LandFailurePosition(stage: .syncPhase)))
             }
         }
-        let outcome: Result<KeeperReply, any Error>
-        do { outcome = .success(try await keeper.testPort.calledFlow(definition: 0, value: 7)) } catch { outcome = .failure(error) }
+        // Bounded: a begin that never answers its caller fails here by name, not by a hang.
+        let call = Task { try await keeper.testPort.calledFlow(definition: 0, value: 7) }
+        guard let outcome = await resultWithinHangBound(call) else {
+            Issue.record("the called begin on a failed prologue never answered its caller")
+            call.cancel()
+            return
+        }
         await keeper.setInTurnProbeForTesting(nil)
         #expect(keeper.failure?.detail == "at the flow's begin")
         guard case let .failure(error) = outcome else {
