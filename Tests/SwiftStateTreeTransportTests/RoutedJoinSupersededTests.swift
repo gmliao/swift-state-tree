@@ -643,10 +643,12 @@ struct StandaloneJoinSupersededTests {
 
 @Suite("A routed join superseded at its flip (#1443)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct RoutedJoinSupersededAtFlipTests {
-    /// Admitted in turn, its flip held; a direct join supersedes it. The adapter's supersede
-    /// closes the session with 4017 before the router's flip answer runs, so the JOIN_DENIED
-    /// the router then sends is dropped (main d6fc92e1 and #1346 alike). Known issue: the
-    /// documented answer (docs/core/failure-handling.md) is JOIN_DENIED, then 4017.
+    /// Admitted in turn, its flip held; a direct join supersedes it. The adapter decides the
+    /// 4017 close, and the transport drops the session when it runs it, before the router's
+    /// flip answer runs: the JOIN_DENIED goes in the close's writer element (#1443), as
+    /// docs/core/failure-handling.md documents (JOIN_DENIED, then 4017). The router is held
+    /// at its answer and the transport's report at the router's disconnect entry, so the
+    /// router's answer runs after the close was decided and before it was reported.
     @Test("A flip-stage supersede's JOIN_DENIED is the session's last frame, before the 4017 close")
     func flipStageSupersedeOrder() async throws {
         let h = try await RoutedSupersedeHarness.make()
@@ -681,9 +683,36 @@ struct RoutedJoinSupersededAtFlipTests {
         let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
         #expect(closed, "the supersede didn't close the session")
         let events = await connection.events
-        withKnownIssue("#1443: the supersede's 4017 close goes out before the router's JOIN_DENIED, which is dropped") {
-            #expect(events == supersededAnswer, "\(events)")
-        }
+        #expect(events == supersededAnswer, "\(events)")
+        await adapter.setJoinFlipHeldForTesting(false)
+    }
+
+    /// The same supersede with no hold on the router: whenever its answer runs, the client
+    /// gets JOIN_DENIED, then 4017, and nothing else (#1443).
+    @Test("A flip-stage supersede, unheld: JOIN_DENIED is the session's last frame, before the 4017 close")
+    func flipStageSupersedeOrderUnheld() async throws {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        let admitted = TestGate()
+        admitted.open()
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.afterAdmit, arrival: 1) { await admitted.arrive() }
+            .hook)
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        guard await admitted.waitForArrivals(1) else { Issue.record("the routed join was never admitted"); return }
+        guard await h.directJoin() else { return }
+        // The routed join's OnJoin ran (it was admitted), so the land's log isn't checked here.
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        #expect(closed, "the session wasn't closed")
+        #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "the router's flip answer didn't end")
+        let events = await connection.events
+        #expect(events == supersededAnswer, "\(events)")
         await adapter.setJoinFlipHeldForTesting(false)
     }
 }

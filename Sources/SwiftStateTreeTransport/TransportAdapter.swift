@@ -2494,6 +2494,9 @@ package actor TransportAdapter: TransportDelegate {
         // The close runs later, behind the frames queued for the session: it closes only
         // this connection, never a later one that reuses the ID (#531).
         let generation = closeGeneration(of: old)
+        // A routed in-turn join the router will answer `.superseded` (its flip waiter is still
+        // unresolved) carries that answer, prebuilt: it goes with the close below (#1443).
+        let answer = joinWaiters[old].flatMap { $0.result == nil ? $0.attemptEnd?.supersededAnswer : nil }
         // Before the membership goes: its queued targeted events still match it, and are
         // counted with its held ones.
         failInTurnJoin(sessionID: old, reason: .superseded, removeRecord: true)
@@ -2505,6 +2508,22 @@ package actor TransportAdapter: TransportDelegate {
         sessionTickets.end(SessionLifeKey(old))
         _ = lagQuery("endSyncLag", .lagEnd(old))
         connectionGenerations.removeValue(forKey: old)
+        // The join's JOIN_DENIED and the 4017 close as one writer element, so the close can't
+        // overtake it (#1443); before the session is marked ended, which drops its frames.
+        // Not `sendFinalFrameAndClose`: it would mark the join attempt closed, which changes the
+        // join end's undo (#1097, I1); this is `closeSessionBehindQueuedFrames` with the frame.
+        let answered = answer.map { data in
+            let result = outboundWriter.enqueue(
+                [SessionFrame(data: data, sessionID: old, connectionGeneration: generation, kind: .text)],
+                closingSessions: [ClosingSession(sessionID: old, generation: generation, close: .superseded)]
+            )
+            if result != .accepted {
+                closeSessionDetached(old, generation: generation, with: .superseded)
+            } else if tracksDetachedClosesForTesting {
+                queuedCloses.append((old, generation))
+            }
+            return true
+        } ?? false
         endedSessions.insert(old)
         memberJoinAttempts.removeValue(forKey: old)
         supersededSessionCount += 1
@@ -2519,7 +2538,7 @@ package actor TransportAdapter: TransportDelegate {
                 "supersededTotal": .stringConvertible(total),
             ])
         }
-        closeSessionBehindQueuedFrames(old, generation: generation, with: .superseded)
+        if !answered { closeSessionBehindQueuedFrames(old, generation: generation, with: .superseded) }
     }
 
     /// A close decided outside the membership queue (a land failure, a lag close, the outbound
