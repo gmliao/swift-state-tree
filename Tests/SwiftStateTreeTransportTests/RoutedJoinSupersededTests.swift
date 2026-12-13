@@ -731,7 +731,7 @@ struct RoutedJoinSupersededAfterFlipFailureTests {
     /// Admits a routed join with its flip held, fails its flip, holds the router in `window`,
     /// supersedes the join with a direct one, then releases the router. Returns the session's
     /// frames once it closed and the router's flip answer ended.
-    private func failThenSupersede(_ failure: Failure, at window: Window) async throws -> [String] {
+    private func failThenSupersede(_ failure: Failure, at window: Window, evictEndedSessions: Bool = false) async throws -> [String] {
         let h = try await RoutedSupersedeHarness.make()
         let adapter = h.container.transportAdapter
         await adapter.setJoinFlipHeldForTesting(true)
@@ -766,6 +766,9 @@ struct RoutedJoinSupersededAfterFlipFailureTests {
         }
         guard await held.waitForArrivals(1) else { Issue.record("the router's flip answer never reached \(point): \(await connection.events)"); return [] }
         guard await h.directJoin() else { return [] }
+        // r23g: the supersede's entry in the bounded `endedSessions` is evicted before the router
+        // resumes, so exactly once can't rest on that set.
+        if evictEndedSessions { await adapter.setEndedSessionCapacityForTesting(1) }
         held.open()
         #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "the router's flip answer didn't end")
         let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
@@ -795,6 +798,12 @@ struct RoutedJoinSupersededAfterFlipFailureTests {
     @Test("r23d: inbound overflow, superseded after the router dropped the waiter: JOIN_DENIED, then 4017")
     func overflowThenSupersedeAfterForget() async throws {
         let events = try await failThenSupersede(.inboundOverflow, at: .afterForget)
+        #expect(events == supersededAnswer, "\(events)")
+    }
+
+    @Test("r23g: flip timed out, superseded, its endedSessions entry evicted before the router resumes: JOIN_DENIED once, then 4017")
+    func timeoutThenSupersedeWithEviction() async throws {
+        let events = try await failThenSupersede(.timeout, at: .afterForget, evictEndedSessions: true)
         #expect(events == supersededAnswer, "\(events)")
     }
 }
