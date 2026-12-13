@@ -806,4 +806,37 @@ struct RoutedJoinSupersededAfterFlipFailureTests {
         let events = try await failThenSupersede(.timeout, at: .afterForget, evictEndedSessions: true)
         #expect(events == supersededAnswer, "\(events)")
     }
+
+    /// r23i (plan §R6.2, rev 10): the flip commit enqueued A's JoinResponse and firstSync; the
+    /// router is held before it handles the success, and a newer join of A's player supersedes
+    /// A. The success was already answered on the wire, so the supersede sends no JOIN_DENIED:
+    /// the session gets its join frames, then the 4017 close. Guards M-R10.1 (the commit not
+    /// taking the router's answer, so the supersede answers again).
+    @Test("r23i: flipped, superseded before the router handles the success: the join's frames, then 4017, no JOIN_DENIED")
+    func successThenSupersedeAnswersOnce() async throws {
+        let h = try await RoutedSupersedeHarness.make()
+        let held = TestGate()
+        defer { held.open() }
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.flipEnded, arrival: 1) { await held.arrive() }
+            .hook)
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        guard await held.waitForArrivals(1) else { Issue.record("the flip's answer never started: \(await connection.events)"); return }
+        guard await h.directJoin() else { return }
+        held.open()
+        #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "the router's flip answer didn't end")
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        #expect(closed, "the session wasn't closed")
+        let events = await connection.events
+        #expect(events.first == "frame", "the JoinResponse went out first: \(events)")
+        #expect(events.last == "close:\(SessionClose.Code.superseded)", "\(events)")
+        #expect(!events.contains { $0.hasPrefix("error:") }, "no JOIN_DENIED after a JoinResponse: \(events)")
+        #expect(events.filter { $0.hasPrefix("close:") }.count == 1, "\(events)")
+    }
 }
+
