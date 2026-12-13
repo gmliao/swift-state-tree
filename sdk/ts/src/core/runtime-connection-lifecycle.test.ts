@@ -229,7 +229,7 @@ describe('connection lifecycle (#143)', () => {
   })
 })
 
-/** A binary frame (a browser delivers one as a Blob) whose bytes are read only when the test releases them. */
+/** A binary frame (a port that leaves binaryType as 'blob' delivers one as a Blob) whose bytes are read only when the test releases them. */
 class HeldBlob extends Blob {
   private releaseRead: (() => void) | null = null
   readonly readStarted: Promise<void>
@@ -264,7 +264,7 @@ describe('a binary frame still being read when its socket is dropped (#190)', ()
     const runtime = makeRuntime()
     const socket = await connectOpen(runtime, 1)
     const blob = new HeldBlob(undefinedSlotFrame)
-    socket.onmessage?.({ type: 'message', data: blob as unknown as ArrayBuffer }) // a browser delivers a Blob; the port's type names string or ArrayBuffer
+    socket.onmessage?.({ type: 'message', data: blob as unknown as ArrayBuffer }) // a port that leaves binaryType as 'blob' delivers a Blob; the port's type names string or ArrayBuffer (#1488)
     await blob.readStarted
     runtime.disconnect()
     blob.release()
@@ -278,7 +278,7 @@ describe('a binary frame still being read when its socket is dropped (#190)', ()
     const runtime = makeRuntime()
     const first = await connectOpen(runtime, 1)
     const blob = new HeldBlob(undefinedSlotFrame)
-    first.onmessage?.({ type: 'message', data: blob as unknown as ArrayBuffer }) // a browser delivers a Blob; the port's type names string or ArrayBuffer
+    first.onmessage?.({ type: 'message', data: blob as unknown as ArrayBuffer }) // a port that leaves binaryType as 'blob' delivers a Blob; the port's type names string or ArrayBuffer (#1488)
     await blob.readStarted
     runtime.disconnect()
     await connectOpen(runtime, 2)
