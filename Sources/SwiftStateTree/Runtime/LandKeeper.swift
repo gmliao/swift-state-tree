@@ -4750,9 +4750,10 @@ extension KeeperModel {
     }
 
     /// The drain's start ends every leave in flight (#943), once the drain flag is set: the
-    /// waiters resume and find the land draining (the join flow's drain seam). Called in the segment that sets the
-    /// flag, after it: `failLand`, the live shutdown turn (`completeShutdownTurn`) and the idle
-    /// drain's start (`startDrainIfIdle`); the core releases the parked joins. A re-evaluation
+    /// waiters resume and find the land draining (the join flow's drain seam). Called in the
+    /// segment that sets the flag, after it: `failLand` and the live shutdown turn
+    /// (`completeShutdownTurn`); the idle drain's start only asserts that none is left (#1429).
+    /// The core releases the parked joins. A re-evaluation
     /// keeper's `shutdownIfIdle` calls it too, where no join parks. A teardown that clears
     /// `players` before the flag leaves them to it. Idempotent.
     mutating func endAllLeavesInFlight(_ side: inout KeeperTurnSide) {
