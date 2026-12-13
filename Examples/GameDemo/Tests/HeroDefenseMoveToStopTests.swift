@@ -73,7 +73,7 @@ struct HeroDefenseMoveToStopTests {
                     try await keeper.handleClientEvent(AnyClientEvent(event), playerID: player, clientID: client, sessionID: session)
                 }
             }
-            await keeper.stepTickOnce()
+            await stepOnce(keeper)
             await Task.yield()  // wall-clock: cooperative yield between CPU-bound ticks, not a wait
             let state = await keeper.currentState()
             if let sample = stats.takeWindow()[landID] {

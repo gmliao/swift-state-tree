@@ -326,7 +326,9 @@ private final class FakePerfControl: @unchecked Sendable {
 
     /// Waits for the fake to close its ends and returns the commands it received.
     func finish() -> [String] {
-        done.wait()
+        if done.wait(timeout: .now() + .seconds(60)) == .timedOut {
+            Issue.record("the fake perf control didn't close its ends within 60 s (hang bound)")
+        }
         return lock.withLock { commands }
     }
 

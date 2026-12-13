@@ -94,34 +94,42 @@ private struct FrameIdentityRun<State: StateNodeProtocol> {
     }
 
     func settle() async {
-        await keeper.waitForInFlightWorkForTesting()
-        await adapter.waitForOutboundIdleForTesting()
+        let keeper = keeper, adapter = adapter
+        await boundedWait("settle: the keeper's in-flight work") { await keeper.waitForInFlightWorkForTesting() }
+        await boundedWait("settle: the adapter's outbound writer going idle") { await adapter.waitForOutboundIdleForTesting() }
     }
 
     func event(_ payload: some ClientEventPayload, as name: String) async throws {
-        try await keeper.handleClientEvent(
-            AnyClientEvent(payload),
-            playerID: PlayerID(name), clientID: ClientID("c-\(name)"), sessionID: SessionID(fixed: "s-\(name)")
-        )
+        let keeper = keeper, event = AnyClientEvent(payload)
+        try await boundedCall("event \(type(of: payload)) as \(name)") {
+            try await keeper.handleClientEvent(
+                event,
+                playerID: PlayerID(name), clientID: ClientID("c-\(name)"), sessionID: SessionID(fixed: "s-\(name)")
+            )
+        }
         await settle()
     }
 
     func action(_ payload: some ActionPayload, as name: String) async throws {
         let envelope = ActionEnvelope(typeIdentifier: String(describing: type(of: payload)), payload: AnyCodable(payload))
-        _ = try await keeper.handleActionEnvelope(
-            envelope, playerID: PlayerID(name), clientID: ClientID("c-\(name)"), sessionID: SessionID(fixed: "s-\(name)")
-        )
+        let keeper = keeper
+        _ = try await boundedCall("action \(type(of: payload)) as \(name)") {
+            try await keeper.handleActionEnvelope(
+                envelope, playerID: PlayerID(name), clientID: ClientID("c-\(name)"), sessionID: SessionID(fixed: "s-\(name)")
+            )
+        }
         await settle()
     }
 
     func tick() async {
-        await keeper.stepTickOnce()
+        await stepOnce(keeper)
         await settle()
     }
 
     func sync() async {
-        await adapter.syncNow()
-        await adapter.waitForOutboundIdleForTesting()
+        let adapter = adapter
+        await boundedWait("sync: the adapter's syncNow") { await adapter.syncNow() }
+        await boundedWait("sync: the adapter's outbound writer going idle") { await adapter.waitForOutboundIdleForTesting() }
     }
 }
 
