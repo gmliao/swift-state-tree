@@ -41,7 +41,7 @@ describe('StateTreeRuntime opcode 107 ordering', () => {
     const frame = JSON.stringify([MessageKindOpcode.stateUpdateWithEvents, statePayload, eventsPayload])
 
     // handleMessage is the WebSocket onmessage handler; call it directly with one frame.
-    await (runtime as any).handleMessage(frame)
+    await (runtime as any).handleMessage(frame, () => true)
 
     expect(order).toEqual(['event:AttackHit', 'event:MonsterDied', 'state'])
   })

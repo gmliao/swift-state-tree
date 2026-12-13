@@ -175,7 +175,7 @@ describe('the strict close (4013 invalidRowEntry)', () => {
     await join(runtime, socket)
     runtime.disconnect()
     // A frame received before disconnect() whose decode runs after it (#190).
-    await (runtime as any).handleMessage(JSON.stringify([2, 1, [idx('units.*'), 0, 7]]))
+    await (runtime as any).handleMessage(JSON.stringify([2, 1, [idx('units.*'), 0, 7]]), () => true)
     expect(socket.closes).toEqual([{ code: undefined, reason: undefined }])
     expect(runtime.decodeErrorStats()).toMatchObject({ beforeLeave: 0, afterLeave: 1 })
   })
