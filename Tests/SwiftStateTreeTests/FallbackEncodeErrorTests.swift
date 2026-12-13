@@ -36,8 +36,10 @@ final class FallbackEncodeProbe: @unchecked Sendable {
     }
     var encodes: [Int] { lock.withLock { encoded } }
 
-    /// Process-wide: only this `.serialized` suite may use `FallbackEncodeAction`.
-    nonisolated(unsafe) static var current: FallbackEncodeProbe?
+    /// The probe of the row that encodes, bound for the row's task and the tasks it starts: the
+    /// keeper's drain runs the encode in a job the row's call started, so it inherits the value,
+    /// and parallel rows each see their own probe (#1105, from #1104).
+    @TaskLocal static var current: FallbackEncodeProbe?
 }
 
 /// An action whose `encode(to:)` throws for a negative `n`.
@@ -104,16 +106,16 @@ struct FallbackEncodeErrorTests {
                 kind: .syncPlan, detail: "after selecting batch", position: LandFailurePosition(stage: .syncPhase)
             )))
         }
-        FallbackEncodeProbe.current = probe
-        defer { FallbackEncodeProbe.current = nil }
+        try await FallbackEncodeProbe.$current.withValue(probe) {
 
-        await harness.drive(.tickDue())
-        await harness.waitForSubmissions()
-        let read = await harness.differentialRead()
-        #expect(read.failure?.detail == "after selecting batch")
-        #expect((read.model.state as! FallbackEncodeState).applied.isEmpty)
-        let frames = await (try #require(await source.getReevaluationRecorder())).getAllFrames()
-        #expect(frames.flatMap { $0.actions.map(\.sequence) }.isEmpty)
+            await harness.drive(.tickDue())
+            await harness.waitForSubmissions()
+            let read = await harness.differentialRead()
+            #expect(read.failure?.detail == "after selecting batch")
+            #expect((read.model.state as! FallbackEncodeState).applied.isEmpty)
+            let frames = await (try #require(await source.getReevaluationRecorder())).getAllFrames()
+            #expect(frames.flatMap { $0.actions.map(\.sequence) }.isEmpty)
+        }
     }
 
     /// Finding 1's callers: the batch's items stayed queued through the pick (the body removes
@@ -136,22 +138,22 @@ struct FallbackEncodeErrorTests {
                 kind: .syncPlan, detail: "after selecting batch", position: LandFailurePosition(stage: .syncPhase)
             )))
         }
-        FallbackEncodeProbe.current = probe
-        defer { FallbackEncodeProbe.current = nil }
+        try await FallbackEncodeProbe.$current.withValue(probe) {
 
-        let envelope = ActionEnvelope(
-            typeIdentifier: String(describing: FallbackEncodeAction.self), payload: AnyCodable(FallbackEncodeAction(n: 5)))
-        let who = KeeperCaller(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"), ticket: .unfenced)
-        let call = Task { try await harness.call(.action(envelope, who)) }
-        let reply = await resultWithinHangBound(call)
-        guard case let .success(.action(.failure(error)))? = reply else {
-            Issue.record("the caller's reply: \(String(describing: reply))")
-            return
+            let envelope = ActionEnvelope(
+                typeIdentifier: String(describing: FallbackEncodeAction.self), payload: AnyCodable(FallbackEncodeAction(n: 5)))
+            let who = KeeperCaller(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1"), ticket: .unfenced)
+            let call = Task { try await harness.call(.action(envelope, who)) }
+            let reply = await resultWithinHangBound(call)
+            guard case let .success(.action(.failure(error)))? = reply else {
+                Issue.record("the caller's reply: \(String(describing: reply))")
+                return
+            }
+            #expect(error as? LandInputRejection == .landClosed, "\(error)")
+            let read = await harness.differentialRead()
+            #expect(read.failure?.detail == "after selecting batch")
+            #expect((read.model.state as! FallbackEncodeState).applied.isEmpty, "no item of the batch applied")
         }
-        #expect(error as? LandInputRejection == .landClosed, "\(error)")
-        let read = await harness.differentialRead()
-        #expect(read.failure?.detail == "after selecting batch")
-        #expect((read.model.state as! FallbackEncodeState).applied.isEmpty, "no item of the batch applied")
     }
 
     @Test("A payload whose encode throws refuses only its own input, and is encoded once")
@@ -169,18 +171,18 @@ struct FallbackEncodeErrorTests {
         let harness = KeeperCoreHarness(await source.coreTwinForTesting())
         await harness.start()
         let probe = FallbackEncodeProbe()
-        FallbackEncodeProbe.current = probe
-        defer { FallbackEncodeProbe.current = nil }
+        try await FallbackEncodeProbe.$current.withValue(probe) {
 
-        // A tickless tick: its drain takes both inputs.
-        await harness.drive(.tickDue())
-        await harness.waitForSubmissions()
+            // A tickless tick: its drain takes both inputs.
+            await harness.drive(.tickDue())
+            await harness.waitForSubmissions()
 
-        #expect(probe.encodes == [-1, 9], "each encode runs once: \(probe.encodes)")
-        let read = await harness.differentialRead()
-        #expect((read.model.state as! FallbackEncodeState).applied == [9], "only the input whose encode threw is refused")
-        #expect(read.failure == nil)
-        let frames = await (try #require(await source.getReevaluationRecorder())).getAllFrames()
-        #expect(frames.flatMap { $0.actions.map(\.sequence) } == [1_000_001], "the refused input threw before its record")
+            #expect(probe.encodes == [-1, 9], "each encode runs once: \(probe.encodes)")
+            let read = await harness.differentialRead()
+            #expect((read.model.state as! FallbackEncodeState).applied == [9], "only the input whose encode threw is refused")
+            #expect(read.failure == nil)
+            let frames = await (try #require(await source.getReevaluationRecorder())).getAllFrames()
+            #expect(frames.flatMap { $0.actions.map(\.sequence) } == [1_000_001], "the refused input threw before its record")
+        }
     }
 }
