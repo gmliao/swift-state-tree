@@ -417,7 +417,10 @@ Join 在它 flip 的那個 turn 的 sync phase 中完成（#69、#194）。Joine
 
 這樣的 join 要等一個 tick，所以只要沒有 tick，它就一直等。以 `autoStartLoops: false` 建立的 keeper 不會自己 tick：在它上面的 join 會一直等，直到呼叫端推進一個 tick（`stepTickOnce()`）。
 
-在以 `debugFreeze` 凍結的 tick land 上，直接呼叫 `keeper.join` 沒有 join 時限，會一直等到 `debugResume` 後的第一個 tick。若等待期間 router 的 join 時限（`JOIN_TIMEOUT_MS`）到期，router 會立即作廢這個 join。客戶端要到 land 下一次執行時才會收到 `JOIN_DENIED`，接著連線才會關閉。通常是下一個 tick，若 land 已凍結，則要等到解凍後的第一個 tick。
+以 `debugFreeze` 凍結的 tick land 不會 tick，所以在它上面的 join 會一直等：
+
+- 直接呼叫 `keeper.join` 沒有 join 時限：它會等到 `debugResume`，並在之後的第一個 tick commit。
+- 經由 router 的 join 有 router 的 join 時限（`JOIN_TIMEOUT_MS`）。join 等待 tick 期間時限到期時，router 會立即作廢這個 join，但客戶端要到 land 下一次執行時才會收到 `JOIN_DENIED` 並被關閉連線：通常晚一個 tick；若有 resolver 正在執行，則在 resolver 的期限之後；若 land 已凍結，則要到解凍後的第一個 tick。
 
 已知限制：
 

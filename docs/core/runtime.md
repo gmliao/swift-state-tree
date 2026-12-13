@@ -417,7 +417,10 @@ On a land with a `Tick`, a join takes effect in the land's next tick turn, wheth
 
 Such a join waits for a tick, so it waits as long as no tick comes. A keeper built with `autoStartLoops: false` never ticks on its own: a join on it waits until the caller steps a tick (`stepTickOnce()`).
 
-A direct `keeper.join` on a tick land frozen with `debugFreeze` waits without a join timeout until `debugResume` and the next tick. If the router’s join budget (`JOIN_TIMEOUT_MS`) expires during that wait, the router voids the join immediately. The client receives `JOIN_DENIED` and the connection closes only when the land next steps, normally at the next tick and on a frozen land at the first tick after resume.
+A tick land frozen with `debugFreeze` doesn't tick, so a join on it waits:
+
+- A direct `keeper.join` has no join budget: it waits until `debugResume` and commits at the first tick after it.
+- A routed join has the router's join budget (`JOIN_TIMEOUT_MS`). When the budget expires while the join waits for its tick, the router voids the join at once, but the client gets `JOIN_DENIED` and the close only when the land next steps: one tick late normally, after a resolver deadline if a resolver is running, and on a frozen land only at the first tick after the resume.
 
 Stated limits:
 
