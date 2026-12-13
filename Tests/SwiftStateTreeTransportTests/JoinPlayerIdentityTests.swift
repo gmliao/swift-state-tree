@@ -510,9 +510,10 @@ struct ConnectReplacesCachedAuthenticationTests {
         await adapter.onConnect(sessionID: session, clientID: client, authInfo: AuthenticatedInfo(playerID: "p1"))
         let first = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil)
         #expect(first.playerID == "p1" && first.isVerified)
-        _ = try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
+        let joined = try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
             playerSession: first, clientID: client, sessionID: session, authInfo: nil,
-            joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound))
+            joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound)))
+        #expect(joined.completedInTurn, "the join took the not-in-turn path")
         // Deliberate: the row's subject is a registration without authentication after the join
         // (the control for the router's cache below), so it registers again on purpose.
         await adapter.registerSession(sessionID: session, clientID: client, playerID: PlayerID("p1"), authInfo: nil)

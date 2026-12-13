@@ -23,7 +23,7 @@ related:
 
 ## Problem
 
-A test fixture moved to the in-turn join by passing a JoinResponse builder to `TransportAdapter.performJoin(joinResponse:)`, but its keeper was never given the adapter as its transport (`keeper.setTransport(adapter)`). The join didn't fail. It answered with `completedInTurn == false` and the session stayed joining, so a row that looked migrated still ran the not-in-turn path. In one helper (`simulateRouterJoin`), 156 tests across 15 files failed with sessions that never received a frame. One #1447 row (`ConnectReplacesCachedAuthenticationTests`) passed while silently downgraded.
+A test fixture moved to the in-turn join by passing a JoinResponse builder to `TransportAdapter.performJoin(joinResponse:)`, but its keeper was never given the adapter as its transport (`keeper.setTransport(adapter)`). The join didn't fail. It answered with `completedInTurn == false` and the session stayed joining, so a row that looked migrated still ran the not-in-turn path. In a trial move of the shared helper `simulateRouterJoin` onto the builder join (not on main yet), 156 tests across 15 files failed with sessions that never received a frame. One #1447 row (`ConnectReplacesCachedAuthenticationTests`) passed while silently downgraded.
 
 ## Root cause
 
@@ -31,7 +31,7 @@ The keeper admits a join in its join's step only when it holds the adapter as it
 
 ## Fix
 
-Bind the keeper's transport in the fixture, as a host does, before the join (`await keeper.setTransport(adapter)`). The shared join helpers assert `completedInTurn` so a fallback is loud. #1333's PR C deletes the not-in-turn path, which removes the fallback itself.
+Bind the keeper's transport in the fixture, as a host does, before the join (`await keeper.setTransport(adapter)`). The join helpers assert `completedInTurn` so a fallback is loud: `TransportAdapterJoiningAdmissionTests`' `flip`, `TransportAdapterNewestWinsTests`' `join`, the `firstSyncLocatedAfterTick` row and `ConnectReplacesCachedAuthenticationTests`' control row. #1333's PR C deletes the not-in-turn path, which removes the fallback itself.
 
 ## Prevention
 

@@ -216,7 +216,10 @@ struct TransportAdapterJoiningAdmissionTests {
         #expect(await adapter.isJoining(s1) == false)
         #expect(await adapter.waitForOutboundDrain())
         guard encoding == .json else { return }  // frame kinds below are decoded as JSON
-        #expect(Array(await fixture.sent.kinds(for: s1).prefix(2)) == ["joinResponse", "firstSync"])
+        let afterFlip = await fixture.sent.kinds(for: s1)
+        #expect(Array(afterFlip.prefix(2)) == ["joinResponse", "firstSync"])
+        // The events addressed to the player while it joined were held, and follow its firstSync.
+        #expect(afterFlip.dropFirst(2).filter { $0 == "event" }.count >= 2, "\(afterFlip)")
 
         // Afterwards the session is a recipient again.
         await adapter.sendEvent(AnyServerEvent(JoiningAdmissionTestEvent(note: "after")), to: .all)
@@ -255,6 +258,7 @@ struct TransportAdapterJoiningAdmissionTests {
         #expect(await adapter.inTurnAdmissionCountForTesting == 1)
         #expect(await adapter.isJoining(s1))
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [s1])
+        #expect(await adapter.getPlayerSlot(for: PlayerID("p1")) != nil, "the admission allocated the slot")
         let result = try await flip(fixture, join)
         #expect(await adapter.inTurnAdmissionCountForTesting == 1, "the flip admits nothing again")
         #expect(await adapter.getPlayerSlot(for: PlayerID("p1")) == result.playerSlot)
@@ -305,6 +309,7 @@ struct TransportAdapterJoiningAdmissionTests {
         let registered = await registrationSignal(fixture)
         let join = try await joinHeld(fixture, session: s1, client: c1, player: p1, registered: registered, count: 1)
         defer { join.cancel() }
+        #expect(await fixture.adapter.getPlayerSlot(for: p1) != nil, "control: the joining session holds a slot")
         await fixture.adapter.onDisconnect(sessionID: s1, clientID: c1)
         #expect(await fixture.adapter.isJoining(s1) == false)
         #expect(await fixture.adapter.getPlayerSlot(for: p1) == nil)
