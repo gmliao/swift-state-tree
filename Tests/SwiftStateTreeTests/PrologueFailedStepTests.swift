@@ -129,6 +129,7 @@ struct PrologueFailedStepTests {
         let keeper = LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false, transport: port) // keeper-entry: allow the row drives the raw keeper's core, ports or hooks at a chosen point (#1425)
         await keeper.awaitInitialization()
         let check = TestGate()
+        defer { check.open() }
         await keeper.installHolds { point in if point == .landFailureCheck { await check.arrive() } }
         let core = try #require(keeper.liveTurns)
         let outcome = await postAndSettle(core, keeper, port)
@@ -143,7 +144,9 @@ struct PrologueFailedStepTests {
         #expect(await withinHangBound { _ = await core.waitForQuiescence(.effects) }, "the check never returned")
         try #require(await withinHangBound { await keeper.waitUntilDrained() }, "the land never drained")
         #expect(calls.events.filter { $0 == "landDidFail" }.count == 1, "one failure told: \(calls.events)")
-        #expect(keeper.failure?.detail == "settle mail", "the first cause stays")
+        // The check carries the same failure, so this shows the land's failure unchanged, not
+        // which of two causes won.
+        #expect(keeper.failure?.detail == "settle mail", "the land's failure is unchanged")
     }
 
     /// Finding 6: the attach binds the port (the teardown's `landDidFail` needs it) but calls it no more.

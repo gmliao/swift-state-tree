@@ -1,6 +1,7 @@
-// A failure noted through `notePendingFailure` fails the land (#1498): its mail's step queues
-// the failure's input, so an idle tickless land, which gets no tick to read the noted box, still
-// fails. Row v8 of the B3-3d plan (#546, `Notes/plans/2026-12-13-b3-3d-one-join-chain.md`
+// A failure noted through `notePendingFailure` fails the land (#1498): its mail's step starts
+// the keeper's check (`KeeperEffect.landFailureCheck`), whose result, a later entry, applies the
+// noted failure unless a step's prologue did first, so an idle tickless land, which gets no tick
+// to read the noted box, still fails. Row v8 of the B3-3d plan (#546, `Notes/plans/2026-12-13-b3-3d-one-join-chain.md`
 // §R6.10), which builds on this.
 
 import Foundation
@@ -13,6 +14,13 @@ private func notedFailure(_ detail: String) -> LandFailure {
     LandFailure(kind: .syncPlan, detail: detail, position: LandFailurePosition(stage: .syncPhase))
 }
 
+/// Posts `count` failure mail from inside one job on the core: each post's wake is a job of
+/// its own, which can't start before this one returns. The mail is what `notePendingFailure`
+/// posts; the core's `post` is called directly for its result. The posts' results, in order.
+private func postReports(_ core: isolated LiveLandTurns, _ count: Int) -> [Bool] {
+    (0..<count).map { core.post(.landFailure(notedFailure("report \($0)"))) }
+}
+
 @Suite("A noted land failure is applied (#1498)", .serialized, .timeLimit(.minutes(1)))
 struct KeeperNotedFailureTests {
     /// v8: a started, tickless keeper, idle. One report, or nine, which fill its 8 mail slots
@@ -23,7 +31,11 @@ struct KeeperNotedFailureTests {
         let definition = Land("noted-failure", using: PrologueState.self) { Rules {} }
         let keeper = LandKeeper(definition: definition, initialState: PrologueState()) // keeper-entry: allow the row reports failures through the keeper's nonisolated entry (#1498)
         await keeper.awaitInitialization()
-        for n in 0..<reports { keeper.notePendingFailure(notedFailure("report \(n)")) }
+        let core = try #require(keeper.liveTurns)
+        // All posts in one job on the core, so no wake drains the mailbox between them: with
+        // nine, the 8 ordinary slots fill and the ninth is refused (Codex on #1501, S1).
+        let posted = await postReports(core, reports)
+        #expect(posted == Array(repeating: true, count: min(reports, 8)) + Array(repeating: false, count: max(reports - 8, 0)), "\(posted)")
         // A waiter on the land's failure flag, woken by the step that sets it.
         #expect(await keeper.waitForFailureForTesting(), "the land never failed: its failure was noted, not applied")
         #expect(keeper.failure?.detail == "report 0", "the first cause: \(String(describing: keeper.failure))")
@@ -67,5 +79,30 @@ struct KeeperNotedFailureTests {
         let recorded = try await ReevaluationRecordFile.openSource(filePath: path).getLandFailure()
         #expect(recorded != nil, "the record carries the failure as its terminal entry")
         #expect(result.serverEventMismatches.isEmpty)
+    }
+
+    /// The check's completion after the land's stop (Codex on #1501, S2): `endAll` neither
+    /// changes the core's incarnation nor drops an untracked completion, so a held check can
+    /// still step after the stop. It finds the land draining and changes nothing: the land's
+    /// end, and its cause, stay what they were before the check let go.
+    @Test("a check that returns after the land's stop changes nothing")
+    func checkAfterShutdownIsANoOp() async throws {
+        let definition = Land("noted-failure-stop", using: PrologueState.self) { Rules {} }
+        let keeper = LandKeeper(definition: definition, initialState: PrologueState()) // keeper-entry: allow the row holds the keeper's check across its stop (#1498)
+        await keeper.awaitInitialization()
+        let check = TestGate()
+        defer { check.open() }
+        await keeper.installHolds { point in if point == .landFailureCheck { await check.arrive() } }
+        keeper.notePendingFailure(notedFailure("report 0"))
+        try #require(await check.waitForArrivals(1), "the mail's step started the check")
+        await keeper.forceShutdown()
+        try #require(await withinHangBound { await keeper.waitUntilDrained() }, "the land never drained")
+        let cause = keeper.destructionCause
+        let failure = keeper.failure
+        check.open()
+        let core = try #require(keeper.liveTurns)
+        #expect(await withinHangBound { _ = await core.waitForQuiescence(.effects) }, "the check never returned")
+        #expect(keeper.destructionCause == cause, "the land's end stays: \(String(describing: keeper.destructionCause))")
+        #expect(keeper.failure == failure, "the cause stays: \(String(describing: keeper.failure))")
     }
 }

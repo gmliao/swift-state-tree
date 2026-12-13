@@ -1232,6 +1232,9 @@ extension KeeperModel {
             reads.notedFailure.note(failure)
             // Before `.startLand` the start's steps read the box; the side store may be unbound,
             // so no input may step then (as `.landFailureSubmitted`'s stash says).
+            // The check carries this mail's failure, which equals the box's first cause: this is
+            // the first `.landFailure` mail on a started land, and a note from before the start was
+            // applied by the start's own reader (Review on #1501).
             if turn.isLive(.land), !landFailureCheckStarted {
                 landFailureCheckStarted = true
                 turn.run(.landFailureCheck(failure))
