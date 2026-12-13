@@ -188,18 +188,17 @@ private struct NewestWinsFixture {
         await adapter.onConnect(sessionID: session, clientID: client)
     }
 
-    /// The router's join: admission, then the initial sync.
+    /// The router's join, in-turn: admission, then the flip with its JoinResponse and firstSync.
     @discardableResult
     func join(_ session: SessionID, _ client: ClientID, as player: PlayerID) async throws -> TransportAdapter.JoinResult {
-        let result = try await adapter.performJoin(
+        let result = try await adapter.performJoin( // keeper-entry: allow the fixture's in-turn join
             playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
             clientID: client,
             sessionID: session,
-            authInfo: nil
+            authInfo: nil,
+            joinResponse: testJoinResponseBuilder(landID: "newest-wins")
         )
-        let joined = try #require(result)
-        await adapter.syncStateForNewPlayer(playerID: joined.playerID, sessionID: session)
-        return joined
+        return try #require(result)
     }
 
     /// A bump action sent by the client of `session`.
@@ -285,14 +284,15 @@ struct TransportAdapterNewestWinsTests {
         #expect(state.joins == 2 && state.leaves == 1)
         #expect(await f.keeper.playerCount() == 1)
 
-        // From the kick on, only the new session gets frames; its first is the firstSync.
+        // From the kick on, only the new session gets frames; its first are the JoinResponse and
+        // the firstSync, from its flip.
         let s1Frames = await f.transport.kinds(for: s1).count
         try await f.bump(from: s2)
         await f.adapter.syncNow()
         await f.adapter.waitForOutboundIdleForTesting()
         #expect(await f.transport.kinds(for: s1).count == s1Frames)
         let s2Kinds = await f.transport.kinds(for: s2)
-        #expect(s2Kinds.first == "firstSync", "\(s2Kinds)")
+        #expect(Array(s2Kinds.prefix(2)) == ["joinResponse", "firstSync"], "\(s2Kinds)")
         #expect(s2Kinds.contains("diff"), "\(s2Kinds)")
         #expect(await f.keeper.currentState().bumps == 1)
 
