@@ -1,0 +1,60 @@
+# commit 892c7d837be2f165b325dce9f4aca82c6f477527 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+## M1 stop clears the queues and the mappings in bulk, before awaiting each close
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:311:        sessionQueues.removeAll()
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:312:        playerSessions.removeAll()
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:320:                try? await queue.connection.close(with: close)
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:322:                try? await queue.connection.close()
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:775:            try? await queue.connection.close()
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:777:            try? await queue.connection.close(with: close)
+Sources/SwiftStateTreeNIO/NIOLandServer.swift:434:        await transport.stop(closingWith: .goingAway)
+## M2 the binds reach the transport as a cast; a protocol default would answer for a non-witness
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:394:                guard let webSocketTransport = transport as? WebSocketTransport else { return plan }
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:410:                if undo, let mapped = plan.mappedGeneration, let webSocketTransport = transport as? WebSocketTransport {
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:463:                guard let webSocketTransport = transport as? WebSocketTransport else { return plan }
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:480:                    if followUp.undoMapping, let mapped = plan.mappedGeneration, let webSocketTransport = transport as? WebSocketTransport {
+## M4 the public registerSession wrapper keeps only the generation
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:588:        mapSession(sessionID, for: playerID, connectionGeneration: connectionGeneration)?.generation
+## M5 an immediate send stamps by the coordinator's session membership; no stamp, no send
+Sources/SwiftStateTreeTransport/MembershipCoordinator.swift:182:    func currentMembershipStamp(for sessionID: SessionID) -> MembershipStamp? {
+Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift:60:                let stamp = membershipCoordinator.currentMembershipStamp(for: playerID)
+Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift:67:                let stamp = membershipCoordinator.currentMembershipStamp(for: sessionID)
+Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift:76:            let stamp = membershipCoordinator.currentMembershipStamp(for: target)
+Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift:112:            guard let stamp = membershipCoordinator.currentMembershipStamp(for: playerID),
+Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift:124:            guard let stamp = membershipCoordinator.currentMembershipStamp(for: sessionID),
+Sources/SwiftStateTreeTransport/Pipeline/EventSendingPipeline.swift:132:            guard let stamp = membershipCoordinator.currentMembershipStamp(for: sessionID),
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3718:            let admitted = membershipCoordinator.currentMembershipStamp(for: sessionID).flatMap { stamp in
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3826:              membershipCoordinator.currentMembershipStamp(for: sessionID) == admitted.stamp else {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3969:                        guard membershipCoordinator.currentMembershipStamp(for: sessionID) == admitted.stamp else {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4277:                    guard let stamp = membershipCoordinator.currentMembershipStamp(for: playerID),
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4149:            let outcome = enqueueEventSynchronously(item.event, to: item.target, digest: digest)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1523:        guard membershipCoordinator.sessionIDs(for: playerID).isEmpty else { return false }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1648:            let otherSessions = membershipCoordinator.sessionIDs(for: playerID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2112:        membershipCoordinator.sessionIDs(for: playerID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2483:        let superseded = membershipCoordinator.sessionIDs(for: playerID).filter { $0 != sessionID }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2594:        guard membershipCoordinator.sessionIDs(for: playerID).isEmpty else { return }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3557:        if membershipCoordinator.sessionIDs(for: playerID).contains(where: { member in
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7562:        membershipCoordinator.sessionIDs(for: playerID)
+## M6 the join end checks the admitted ticket before its bind; the admission issues the session ticket
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1571:        if case .entry(let generation)? = membershipCoordinator.admittedTicket(for: sessionID) { memberEntry = generation } else { memberEntry = nil }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2614:              membershipCoordinator.admittedTicket(for: sessionID) == .entry(entryGeneration) else { return }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3352:                  membershipCoordinator.admittedTicket(for: sessionID) == SenderTicket.entry(entryGeneration) else {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3723:                    guard let ticket = membershipCoordinator.admittedTicket(for: sessionID) else {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2197:        let ticket = sessionTickets.issue(SessionLifeKey(sessionID))
+## M7 the supersede ends the old session's lag through an adapter-core query from the keeper's step
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2506:        _ = lagQuery("endSyncLag", .lagEnd(old))
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4443:        case .query: stops = core.isStepping || core.isReading
+## S1 the router's disconnect forwards from a Task
+Sources/SwiftStateTreeTransport/LandRouter.swift:399:                    await adapter.onDisconnect(sessionID: sessionID, clientID: clientID, generation: generation)
+## S3 the keeper's kick retires the old session in its step, before the admission
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2612:    func retireSessionIsolated(playerID: PlayerID, sessionID: SessionID, entryGeneration: Epoch, joiningSessionID: SessionID, clears: SyncStreamClearSink) {
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:667:                port.admitJoiningSessionInStep(playerID: committed.player, clientID: call.clientID, sessionID: call.sessionID, joinSequence: joinSequence, entryGene
+## S4 the joining record's consumed flag is the keeper's acknowledgement today
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2427:    func noteJoinInputsConsumedIsolated(_ results: [JoinInputResult]) {
+## R8 correction: a full sync reaches applySyncLag, an adapter-core query
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4825:    private func applySyncLagTick(_ tick: SyncLagTick, epoch: UInt64) -> Bool {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4927:    private func applySyncLag(_ plan: SyncPhasePlan) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4927:    private func applySyncLag(_ plan: SyncPhasePlan) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5736:        applySyncLag(plan)
+## Nit: the join end's transport link already has a hold
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:403:                await holds.at(.registrationTransportAnswered)
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:472:                await holds.at(.registrationTransportAnswered)

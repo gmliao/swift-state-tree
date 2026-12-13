@@ -1,0 +1,6 @@
+# commit 892c7d837be2f165b325dce9f4aca82c6f477527 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+$ swiftc -o p3 P3-witness.swift && ./p3
+mismatched, concrete: false
+mismatched, through any Transport: nil
+witness, concrete: Optional(false)
+witness, through any Transport: Optional(false)

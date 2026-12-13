@@ -1,0 +1,42 @@
+# commit 7ff9adb963f1338e9086320cbeb8c82c01f4717e · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+## B5a stop detaches every queue and closes it; it never calls handleDisconnection
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:304:    package func stop(closingWith close: SessionClose?) async {
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:311:        sessionQueues.removeAll()
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:320:                try? await queue.connection.close(with: close)
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:322:                try? await queue.connection.close()
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:775:            try? await queue.connection.close()
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:777:            try? await queue.connection.close(with: close)
+0
+## B5b a later handleDisconnection with no queue returns early only for a server-closed session, else reaches onDisconnect
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:531:        if sessionQueues[sessionID] == nil, serverClosedSessions.remove(sessionID) != nil {
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:797:        guard sessionQueues[sessionID] == nil, serverClosedSessions.remove(sessionID) != nil else { return }
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:554:        await delegate?.onDisconnect(sessionID: sessionID, clientID: clientID)
+## B5c the NIO handler enqueues its own disconnect when the handler goes
+Sources/SwiftStateTreeNIO/WebSocketSessionHandler.swift:389:            await self.transport.handleDisconnection(sessionID: self.sessionID)
+Sources/SwiftStateTreeNIO/WebSocketSessionHandler.swift:376:        enqueueDisconnect()
+Sources/SwiftStateTreeNIO/WebSocketSessionHandler.swift:380:    private func enqueueDisconnect() {
+Sources/SwiftStateTreeNIO/WebSocketSessionHandler.swift:454:        enqueueDisconnect()
+Sources/SwiftStateTreeNIO/WebSocketSessionHandler.swift:766:            enqueueDisconnect()
+Sources/SwiftStateTreeNIO/WebSocketSessionHandler.swift:802:        enqueueDisconnect()
+## B5d the managed host's shutdown: leaves, destroy, end the abandoned lands' sessions, then stop the transports
+Sources/SwiftStateTreeNIO/NIOLandHost.swift:775:    /// 3. **Close the sessions** with 1001 Going Away, each joined one after its leave ran
+Sources/SwiftStateTreeNIO/NIOLandHost.swift:779:    /// 4. **Destroy the lands** through the normal path: destroy handlers, the save on destroy,
+Sources/SwiftStateTreeNIO/NIOLandHost.swift:783:    /// 5. The abandoned lands' session tickets are ended.
+Sources/SwiftStateTreeNIO/NIOLandHost.swift:784:    /// 6. The transports and the WebSocket server stop; from here, late work is dropped by the
+Sources/SwiftStateTreeNIO/NIOLandHost.swift:869:        // 3. Close the sessions, awaiting their leaves.
+Sources/SwiftStateTreeNIO/NIOLandHost.swift:881:        // 4. Destroy the lands. Leaves still queued are rejected from each land's drain on.
+Sources/SwiftStateTreeNIO/NIOLandHost.swift:896:        // 5. End the abandoned lands' sessions (a fixed bound: the adapters are not the ones
+Sources/SwiftStateTreeNIO/NIOLandHost.swift:908:        // 6. Stop the transports, then the server behind its stop fence.
+Sources/SwiftStateTreeNIO/NIOLandServer.swift:426:            await adapter.endSessionTicketsForTeardown()
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:132:        endSessionTicketsForTeardown()
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:131:    public func onLandDestroyed() async {
+Sources/SwiftStateTreeNIO/NIOLandServer.swift:434:        await transport.stop(closingWith: .goingAway)
+## B5e the bind checks its ticket first: an ended ticket refuses before any write
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1894:        guard let pending = pendingRegistrations[plan.key], var ticket = sessionTickets.resolve(pending.ticket) else {
+## B6 a nil accepted generation maps the live connection; the plan carries the transport's answer
+Sources/SwiftStateTreeTransport/WebSocketTransport.swift:597:        if let connectionGeneration, queue.generation != connectionGeneration { return nil }
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:400:                answered.acceptedByTransport = mapping?.generation
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:469:                answered.acceptedByTransport = mapping?.generation
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1903:        if plan.transportAsked && plan.acceptedByTransport == nil && plan.acceptedGeneration != nil {
+Sources/SwiftStateTreeTransport/TransportAdapter+Membership.swift:56:        connectionGeneration: UInt64? = nil,
+Sources/SwiftStateTreeTransport/TransportAdapter+Membership.swift:73:        connectionGeneration: UInt64? = nil, waitBudget: Duration
