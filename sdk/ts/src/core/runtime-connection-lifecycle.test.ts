@@ -228,3 +228,54 @@ describe('connection lifecycle (#143)', () => {
     })
   })
 })
+
+/** A binary frame (a browser delivers one as a Blob) whose bytes are read only when the test releases them. */
+class HeldBlob extends Blob {
+  private releaseRead: (() => void) | null = null
+  readonly readStarted: Promise<void>
+  private markStarted!: () => void
+  constructor(text: string) {
+    super([text])
+    this.readStarted = new Promise<void>((resolve) => { this.markStarted = resolve })
+  }
+  override async arrayBuffer(): Promise<ArrayBuffer> {
+    this.markStarted()
+    await new Promise<void>((release) => { this.releaseRead = release })
+    return super.arrayBuffer()
+  }
+  release(): void {
+    this.releaseRead?.()
+  }
+}
+
+describe('a binary frame still being read when its socket is dropped (#190)', () => {
+  beforeEach(() => {
+    factory = new FakeFactory()
+    registerWebSocketFactory(factory)
+  })
+
+  it('is dropped after disconnect(), not decoded against the cleared key maps', async () => {
+    const runtime = makeRuntime()
+    const socket = await connectOpen(runtime, 1)
+    const blob = new HeldBlob(undefinedSlotFrame)
+    socket.onmessage?.({ type: 'message', data: blob })
+    await blob.readStarted
+    runtime.disconnect()
+    blob.release()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(runtime.decodeErrorStats()).toMatchObject({ beforeLeave: 0, afterLeave: 0 })
+  })
+
+  it('is dropped after a reconnect, not decoded against the next connection', async () => {
+    const runtime = makeRuntime()
+    const first = await connectOpen(runtime, 1)
+    const blob = new HeldBlob(undefinedSlotFrame)
+    first.onmessage?.({ type: 'message', data: blob })
+    await blob.readStarted
+    runtime.disconnect()
+    await connectOpen(runtime, 2)
+    blob.release()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(runtime.decodeErrorStats()).toMatchObject({ beforeLeave: 0, afterLeave: 0 })
+  })
+})
