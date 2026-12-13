@@ -621,6 +621,12 @@ public actor NIOWebSocketServer {
     /// Shuts down the server: closes the listener, fails the upgrades still waiting for their
     /// auth, stops the stop fence, then shuts the event loop group down. From the fence's stop
     /// on, a hand-off from another thread is dropped and counted (#351).
+    ///
+    /// A shutdown during a start runs after it. A second call joins the shutdown in flight; a call
+    /// after it returns at once. The error of the event loop group's graceful shutdown goes to the
+    /// call that ran the stop; a call that joined it returns without the error. A shutdown also
+    /// ends the server's life: it doesn't start again (a shutdown before any start included), and
+    /// `running` is false from the moment the shutdown begins.
     public func shutdown() async throws {
         onLifecycleCall?("shutdown")
         switch lifecycle.beginStop({ start, token in Task { await self.runShutdown(after: start, token) } }) {
