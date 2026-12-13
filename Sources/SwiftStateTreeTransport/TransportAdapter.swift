@@ -257,10 +257,15 @@ package actor TransportAdapter: TransportDelegate {
         await keeper.requestJoinSyncTurn()
     }
 
-    /// Tests only (#546 B3-3d rows r23k): run once, synchronously, in the next flip commit after
-    /// its plan is built and before its flip loop, on the adapter's actor. Nothing can await
-    /// there, so what it does happens inside the commit's segment.
-    private var commitAfterPlanForTesting: (@Sendable (isolated TransportAdapter) -> Void)?
+    /// Where a commit seam runs in the next flip commit (#546 B3-3d): after its plan is built,
+    /// before its flip loop (rows r23k); or after the loop, before the gate check that guards the
+    /// enqueue (row r23i-gate).
+    package enum CommitSeamPoint: Hashable, Sendable { case afterPlan, beforeEnqueue }
+
+    /// Tests only: each runs once, synchronously, at its point in the next flip commit, on the
+    /// adapter's actor. Nothing can await there, so what it does happens inside the commit's
+    /// segment.
+    private var commitSeamsForTesting: [CommitSeamPoint: @Sendable (isolated TransportAdapter) -> Void] = [:]
 
     /// Tests only (#546 B3-3d rows r23g, r23k): the frames handed to the outbound path for each
     /// session, before `enqueueFrames`' `endedSessions` filter, and the final frames enqueued
@@ -279,9 +284,9 @@ package actor TransportAdapter: TransportDelegate {
         for frame in frames { outboundInputForTesting?[frame.sessionID, default: []].append(frame) }
     }
 
-    /// Installs `commitAfterPlanForTesting` (tests only).
-    package func setCommitAfterPlanForTesting(_ seam: (@Sendable (isolated TransportAdapter) -> Void)?) {
-        commitAfterPlanForTesting = seam
+    /// Installs a `commitSeamsForTesting` entry (tests only).
+    package func setCommitSeamForTesting(_ point: CommitSeamPoint, _ seam: (@Sendable (isolated TransportAdapter) -> Void)?) {
+        commitSeamsForTesting[point] = seam
     }
 
     /// Tests only: the adapter's half of a supersede of `sessionID` by a newer join of
@@ -5793,10 +5798,7 @@ package actor TransportAdapter: TransportDelegate {
         // The flips (#69), in the commit's segment: the joins end, their waiters resume. Each
         // flip's held events follow its firstSync in this element.
         #if DEBUG
-        if let seam = commitAfterPlanForTesting {
-            commitAfterPlanForTesting = nil
-            seam(self)
-        }
+        commitSeamsForTesting.removeValue(forKey: .afterPlan)?(self)
         #endif
         var frames = plan.frames.map { sessionFrame($0.data, kind: $0.kind, to: $0.sessionID) }
         var drainsToStart: [(sessionID: SessionID, ticket: SessionTicket)] = []
@@ -5857,6 +5859,9 @@ package actor TransportAdapter: TransportDelegate {
             profilerCounters?.incrementSyncCycles()
         }
         applySyncLag(plan)
+        #if DEBUG
+        commitSeamsForTesting.removeValue(forKey: .beforeEnqueue)?(self)
+        #endif
         // A failed land sends no new state or event frame (#535 output gate), and starts no
         // inbound drain; the join failures below still run.
         if !outputGate.isClosed {

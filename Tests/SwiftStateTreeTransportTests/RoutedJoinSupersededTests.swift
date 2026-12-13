@@ -897,7 +897,7 @@ struct RoutedJoinSupersededInCommitTests {
         let cJoin = try h.startRoutedJoin(c, ended: cEnded, playerID: "p2")
         defer { cJoin.cancel() }
         guard await admitted.waitForArrivals(2) else { Issue.record("C was never admitted"); return ([], []) }
-        await adapter.setCommitAfterPlanForTesting { adapter in
+        await adapter.setCommitSeamForTesting(.afterPlan) { adapter in
             adapter.supersedeForTesting(a, of: PlayerID("p1"))
             if evictEnded {
                 adapter.setEndedSessionCapacityForTesting(1)
@@ -973,3 +973,41 @@ struct RoutedJoinInFlightAtLandFailureTests {
         await adapter.setJoinFlipHeldForTesting(false)
     }
 }
+
+/// B3-3d plan §R6.2 row r23i-gate (rev 11): the land's output gate closes between the flip loop
+/// and the enqueue, after the commit resolved A's waiter with its success. The failure's teardown
+/// then closes A with 4016. Expect no JoinResponse, the 4016 close, and no router frame. The
+/// obligation-state half (the commit, not the close, took the answer) comes with the take.
+@Suite("A flipped join whose land fails before its frames go out (#546 B3-3d r23i-gate)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+struct RoutedJoinGateClosedAtCommitTests {
+    @Test("r23i-gate: the gate closes after the flip loop, before the enqueue: no JoinResponse, the 4016 close, no router frame")
+    func gateClosedBeforeTheEnqueue() async throws {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        await adapter.recordOutboundInputForTesting()
+        await adapter.setJoinFlipHeldForTesting(true)
+        let admitted = TestGate()
+        admitted.open()
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.afterAdmit, arrival: 1) { await admitted.arrive() }
+            .hook)
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        guard await admitted.waitForArrivals(1) else { Issue.record("the routed join was never admitted"); return }
+        let failure = LandFailure(kind: .syncPlan, detail: "r23i-gate", position: LandFailurePosition(stage: .syncPhase))
+        await adapter.setCommitSeamForTesting(.beforeEnqueue) { adapter in adapter.outputGate.close(failure) }
+        await adapter.setJoinFlipHeldForTesting(false)
+        #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "the router's flip answer didn't end")
+        await h.container.keeper.failLandForTesting(failure)
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        #expect(closed, "the land's failure didn't close the session")
+        let events = await connection.events
+        #expect(events == ["close:\(SessionClose.Code.landFailed)"], "\(events)")
+        #expect((await adapter.outboundInputForTesting?[session] ?? []).isEmpty, "frames were handed to the writer for the session")
+    }
+}
+
