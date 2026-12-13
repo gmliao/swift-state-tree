@@ -90,4 +90,60 @@ struct LandRouterJoinEventOverflowTests {
         #expect(await container.transportAdapter.isJoining(session) == false, "no joining record left")
         #expect(await container.transportAdapter.inTurnJoinFailures[.eventOverflow] == 1)
     }
+
+    /// B3-3d plan r30 (§R6.3 cell 4a): pins today's answer to a held-event overflow through the
+    /// router. The error frame is the session's only frame, then a normal close; no
+    /// JOIN_DENIED. A W-failed join keeps this shape (the session isn't put in `endedSessions`
+    /// before the router's final frame).
+    @Test("r30: the overflow's error frame reaches the wire through the router, then close 1000, with no JOIN_DENIED")
+    func overflowErrorFrameReachesTheWireThroughTheRouter() async throws {
+        let definition = Land("overflow-test", using: OverflowRouterTestState.self) {
+            ServerEvents { Register(OverflowRouterTestEvent.self) }
+            Rules {
+                OnJoin { state, ctx in
+                    state.players[ctx.playerID] = "Joined"
+                    for n in 0..<3 {
+                        ctx.emitEvent(OverflowRouterTestEvent(n: n), to: .session(ctx.sessionID))
+                    }
+                }
+                OnLeave { state, ctx in
+                    state.players.removeValue(forKey: ctx.playerID)
+                }
+            }
+        }
+        let transport = WebSocketTransport()
+        let registry = try LandTypeRegistry(
+            landFactory: { _, _ in definition },
+            initialStateFactory: { _, _ in OverflowRouterTestState() }
+        )
+        let manager = LandManager<OverflowRouterTestState>(
+            landFactory: { _ in definition },
+            initialStateFactory: { _ in OverflowRouterTestState() },
+            transport: transport
+        )
+        let router = LandRouter<OverflowRouterTestState>(
+            landManager: manager,
+            landTypeRegistry: registry,
+            transport: transport,
+            allowAutoCreateOnJoin: true
+        )
+        await transport.setDelegate(router)
+        let landID = LandID(landType: "overflow-test", instanceId: "one")
+        let container = try await manager.getOrCreateLand(landID: landID, definition: definition, initialState: OverflowRouterTestState(), metadata: [:])
+        await container.transportAdapter.setHeldEventsLimitForTesting(count: 2, bytes: 1 << 20)
+        let session = SessionID("s-overflow-r30")
+        let connection = RecordingConnection()
+        await transport.handleConnection(sessionID: session, connection: connection, authInfo: nil)
+        let join = try JSONEncoder().encode(TransportMessage.join(
+            requestID: "join-1", landType: "overflow-test", landInstanceId: "one",
+            playerID: "p1", deviceID: nil, metadata: nil
+        ))
+        await transport.handleIncomingMessage(sessionID: session, data: join)
+        #expect(await withinHangBound { await router.waitForNoPendingFlipForTesting() }, "the join's flip wait never ended")
+        #expect(await connection.waitUntilClosed(), "the session is closed")
+        #expect(await connection.errorCodes == [ErrorCode.joinEventOverflow.rawValue])
+        #expect(await connection.messages.count == 1, "the error is the session's only frame")
+        #expect(await connection.closeCode == 1000)
+    }
 }
+

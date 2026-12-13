@@ -35,6 +35,9 @@ extension TransportAdapter {
     /// 4016 closes don't come through here (`sendFinalFrameAndClose`, `landDidFail`), so they
     /// still go out.
     func enqueueFrames(_ frames: [SessionFrame], isSyncCycle: Bool = false) {
+        #if DEBUG
+        noteOutboundInputForTesting(frames)
+        #endif
         guard !outputGate.isClosed else {
             framesDroppedLandFailed += frames.count
             // After the commit in progress, if any: the gate can close while a sync commit's part
@@ -63,7 +66,13 @@ extension TransportAdapter {
     /// Its log lines, the writer's included, wait for the end of the sync commit in progress
     /// (`logAfterCommit`, #1105).
     func writeElement(_ frames: [SessionFrame], isSyncCycle: Bool = false) {
+        #if DEBUG
+        let enqueued = takeWriterDropForTesting()
+            ? .droppedOverCeiling
+            : outboundWriter.enqueue(frames, isSyncCycle: isSyncCycle, log: { logAfterCommit($0) })
+        #else
         let enqueued = outboundWriter.enqueue(frames, isSyncCycle: isSyncCycle, log: { logAfterCommit($0) })
+        #endif
         guard enqueued == .droppedOverCeiling else { return }
         var addressed: [SessionID] = []
         var seen = Set<SessionID>()
@@ -91,6 +100,8 @@ extension TransportAdapter {
             }
         }
         for sessionID in addressed {
+            // The close owns the router's answer it ends, with no frame (#546 B3-3d §R6.2).
+            routerAnswerOwed.removeValue(forKey: sessionID)
             // By ID, as the close below: the dropped frames' generations aren't the close's.
             markJoinAttemptClosed(sessionID, generation: nil)
             endedSessions.insert(sessionID)
@@ -118,7 +129,7 @@ extension TransportAdapter {
     /// A `generation` other than the one recorded for the session is an older connection's: a
     /// later connection the adapter registered under the ID took over, so nothing here is for
     /// it, and no adapter state changes (#911).
-    func sendFinalFrameAndClose(_ data: Data, kind: WebSocketFrameKind, to sessionID: SessionID, generation: UInt64? = nil, close: SessionClose = .normal) {
+    func sendFinalFrameAndClose(_ data: Data, kind: WebSocketFrameKind, to sessionID: SessionID, generation: UInt64? = nil, close: SessionClose = .normal, attemptEnd: JoinAttemptEnd? = nil) {
         if let generation, let current = connectionGenerations[sessionID], current != generation { return }
         // The same for an older connection's close while a later connection's join under the
         // ID is before its registration (#1097, I1): nothing is recorded in
@@ -128,6 +139,10 @@ extension TransportAdapter {
         if let generation, connectionGenerations[sessionID] == nil,
            let record = joinAttempts[sessionID], let own = record.connectionGeneration,
            record.isLive ? generation != own : generation < own { return }
+        // A waiter-backed attempt's answer: taken first, in this segment (#546 B3-3d §R6.2). A
+        // failed take (the supersede, a close, the disconnect or the commit answered first)
+        // sends nothing and closes nothing.
+        if let attemptEnd, !takeRouterAnswer(sessionID, attemptEnd: attemptEnd) { return }
         let generation = generation ?? closeGeneration(of: sessionID)
         // Before the early return below: an ID that ended once and joins again is still in
         // `endedSessions` until its registration.
@@ -137,6 +152,9 @@ extension TransportAdapter {
             return
         }
         let frame = SessionFrame(data: data, sessionID: sessionID, connectionGeneration: generation, kind: kind)
+        #if DEBUG
+        noteOutboundInputForTesting([frame])
+        #endif
         let result = outboundWriter.enqueue(
             [frame], closingSessions: [ClosingSession(sessionID: sessionID, generation: generation, close: close)]
         )
