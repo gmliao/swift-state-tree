@@ -2969,14 +2969,13 @@ extension KeeperCoreDifferentialTests {
         // The batch's join report re-enters: `failLand` runs in the batch, before its
         // `completeShutdownTurn`.
         port.armReportReentry(source)
-        let flowStepsBefore = await pair.harness.steppedCount("flowStep")
         let joined = Task { await coreJoin(pair, "p2", "c2") }
         guard await pair.harness.waitForInputs(named: "join", count: 2) else { return }
-        // The join is a flow: its input turn is appended by its own `flowStep`, after the `.join`
-        // step. The stop must come after that append, or the batch is [shutdown, join] and the
-        // stop's ordinary drain wins (a race the serial runs lost). Counted from before p2's
-        // join, so it names p2's append whatever the setup stepped (Review on #1375).
-        guard await pair.harness.waitForInputs(named: "flowStep", count: flowStepsBefore + 1) else { return }
+        // The join is a flow whose input turn is appended before the stop's step, or the batch is
+        // [shutdown, join] and the stop's ordinary drain wins (a race the serial runs lost). This
+        // land has no join resolver, so the `.join` step appends it itself (#1424: no request, no
+        // worker, no `flowStep` after it); the wait above is that step. A join with resolvers
+        // would need the `flowStep` its worker's result comes back as (Review on #1375).
         let stop = Task { try await pair.harness.call(.shutdown) }
         guard await pair.harness.waitForInputs(named: "shutdown", count: 1) else { return }
         #expect(await pair.harness.differentialRead().model.pendingItems.count == 2, "the join and the shutdown wait for one batch")
