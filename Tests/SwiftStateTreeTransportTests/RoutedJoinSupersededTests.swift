@@ -170,10 +170,10 @@ private struct RoutedSupersedeHarness {
     /// The routed join of p1, sent from its own task: the transport handles the frame through
     /// the router's join, which parks at the held resolver. `ended` is arrived at once the
     /// router's handling returns.
-    func startRoutedJoin(_ session: SessionID, ended: TestGate) throws -> Task<Void, Never> {
+    func startRoutedJoin(_ session: SessionID, ended: TestGate, playerID: String = "p1") throws -> Task<Void, Never> {
         let join = try JSONEncoder().encode(TransportMessage.join(
             requestID: "join-1", landType: "routed-supersede", landInstanceId: "one",
-            playerID: "p1", deviceID: nil, metadata: StateUpdateFeature.joinMetadata
+            playerID: playerID, deviceID: nil, metadata: StateUpdateFeature.joinMetadata
         ))
         let transport = self.transport
         return Task {
@@ -840,3 +840,59 @@ struct RoutedJoinSupersededAfterFlipFailureTests {
     }
 }
 
+/// B3-3d plan §R6.2 rows r23k-1 and r23k-3 (rev 12): two routed joins, A (p1) and C (p2), ready
+/// for the same flip commit; A is superseded inside the commit, after its plan holds A's
+/// JoinResponse and firstSync and before the flip loop. Expect nothing of A's join on the wire
+/// (no JoinResponse, no firstSync, no held event), and C flips in that commit.
+@Suite("A routed join superseded inside its flip commit (#546 B3-3d r23k)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+struct RoutedJoinSupersededInCommitTests {
+    private func supersedeInCommit(evictEnded: Bool) async throws -> (a: [String], c: [String]) {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        let admitted = TestGate()
+        admitted.open()
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.afterAdmit) { await admitted.arrive() }
+            .hook)
+        let (a, aConnection, aGate) = await h.connect()
+        let (c, cConnection, cGate) = await h.connect()
+        aGate.open(); cGate.open()
+        let aEnded = TestGate(), cEnded = TestGate()
+        defer { aEnded.open(); cEnded.open() }
+        let aJoin = try h.startRoutedJoin(a, ended: aEnded)
+        defer { aJoin.cancel() }
+        guard await admitted.waitForArrivals(1) else { Issue.record("A was never admitted"); return ([], []) }
+        let cJoin = try h.startRoutedJoin(c, ended: cEnded, playerID: "p2")
+        defer { cJoin.cancel() }
+        guard await admitted.waitForArrivals(2) else { Issue.record("C was never admitted"); return ([], []) }
+        await adapter.setCommitAfterPlanForTesting { adapter in
+            adapter.supersedeForTesting(a, of: PlayerID("p1"))
+            if evictEnded {
+                adapter.setEndedSessionCapacityForTesting(1)
+                adapter.insertEndedSessionForTesting(SessionID("s-evicts-a"))
+            }
+        }
+        await adapter.setJoinFlipHeldForTesting(false)
+        #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "the flips' answers didn't end")
+        #expect(await withinHangBound { await cConnection.waitFor { $0.contains("frame") } }, "C never flipped")
+        #expect(await withinHangBound { await aConnection.waitFor { $0.contains { $0.hasPrefix("close:") } } }, "A wasn't closed")
+        return (await aConnection.events, await cConnection.events)
+    }
+
+    @Test("r23k-1: superseded inside the commit: no JoinResponse or firstSync for A; C flips")
+    func supersedeBeforeTheCommitDropsOnlyThatJoin() async throws {
+        let (a, c) = try await supersedeInCommit(evictEnded: false)
+        #expect(!a.contains("frame"), "A's join frames went out: \(a)")
+        #expect(a.last == "close:\(SessionClose.Code.superseded)", "\(a)")
+        #expect(!c.contains { $0.hasPrefix("close:") }, "\(c)")
+    }
+
+    @Test("r23k-3: superseded inside the commit, its endedSessions entry evicted: no JoinResponse or firstSync for A; C flips")
+    func supersedeBeforeTheCommitWithEviction() async throws {
+        let (a, c) = try await supersedeInCommit(evictEnded: true)
+        #expect(!a.contains("frame"), "A's join frames went out: \(a)")
+        #expect(a.last == "close:\(SessionClose.Code.superseded)", "\(a)")
+        #expect(!c.contains { $0.hasPrefix("close:") }, "\(c)")
+    }
+}

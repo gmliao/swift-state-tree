@@ -257,6 +257,28 @@ package actor TransportAdapter: TransportDelegate {
         await keeper.requestJoinSyncTurn()
     }
 
+    /// Tests only (#546 B3-3d rows r23k): run once, synchronously, in the next flip commit after
+    /// its plan is built and before its flip loop, on the adapter's actor. Nothing can await
+    /// there, so what it does happens inside the commit's segment.
+    private var commitAfterPlanForTesting: (@Sendable (isolated TransportAdapter) -> Void)?
+
+    /// Installs `commitAfterPlanForTesting` (tests only).
+    package func setCommitAfterPlanForTesting(_ seam: (@Sendable (isolated TransportAdapter) -> Void)?) {
+        commitAfterPlanForTesting = seam
+    }
+
+    /// Tests only: ends `sessionID` as a newer join of `playerID` supersedes it, in the caller's
+    /// segment (`endSupersededSession`).
+    package func supersedeForTesting(_ sessionID: SessionID, of playerID: PlayerID) {
+        endSupersededSession(sessionID, of: playerID, newSessionID: nil)
+    }
+
+    /// Tests only: marks `sessionID` ended, as a later supersede or close of another session
+    /// would churn the bounded `endedSessions` past it.
+    package func insertEndedSessionForTesting(_ sessionID: SessionID) {
+        endedSessions.insert(sessionID)
+    }
+
     /// Installs `syncPlanFaultForTesting` (tests only).
     func setSyncPlanFaultForTesting(_ fault: (@Sendable () throws -> Void)?) {
         syncPlanFaultForTesting = fault
@@ -5749,6 +5771,12 @@ package actor TransportAdapter: TransportDelegate {
         noteEventsDroppedForJoiningSessions(targetedEventsForJoiningSessions(endingBefore: plan.consumedEvents.targeted))
         // The flips (#69), in the commit's segment: the joins end, their waiters resume. Each
         // flip's held events follow its firstSync in this element.
+        #if DEBUG
+        if let seam = commitAfterPlanForTesting {
+            commitAfterPlanForTesting = nil
+            seam(self)
+        }
+        #endif
         var frames = plan.frames.map { sessionFrame($0.data, kind: $0.kind, to: $0.sessionID) }
         var drainsToStart: [(sessionID: SessionID, ticket: SessionTicket)] = []
         let flipsBefore = inTurnJoinFlips
