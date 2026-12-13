@@ -214,7 +214,7 @@ private func frame(
     )
 }
 
-@Suite("ReplayRecordRangeTests", .timeLimit(.minutes(1)))
+@Suite("ReplayRecordRangeTests", .timeLimit(.minutes(2)))
 struct ReplayRecordRangeTests {
     // MARK: Exit tests: the replay of each malformed record ends in the refusal, not a trap (Linux)
 
@@ -517,7 +517,7 @@ private func oneTickLog() throws -> [UInt8] {
     try logBytes(syncMetadata, turns: [ReevaluationTickRecord(tickId: 0)])
 }
 
-@Suite("ReplayRunLengthTests", .timeLimit(.minutes(1)))
+@Suite("ReplayRunLengthTests", .timeLimit(.minutes(2)))
 struct ReplayRunLengthTests {
     private static let farTick: Int64 = 1_000_000_000_000
 

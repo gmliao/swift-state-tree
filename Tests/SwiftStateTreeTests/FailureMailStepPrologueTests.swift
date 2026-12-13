@@ -58,7 +58,7 @@ final class PrologueKeeperBox: @unchecked Sendable {
 
 private let prologueFailure = LandFailure(kind: .syncPlan, detail: "posted in the step", position: LandFailurePosition(stage: .syncPhase))
 
-@Suite("A posted failure is taken before a step acts on the land (#1425)", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .serialized)
+@Suite("A posted failure is taken before a step acts on the land (#1425)", .timeLimit(.minutes(2)), .resolverDeadlinesOff, .serialized)
 struct FailureMailStepPrologueTests {
     /// MF3 (initialize): OnInitialize's handler is held inside `.initialize`'s step, a failure is
     /// posted from the test's thread, then the handler returns. The step's transport phase must

@@ -1,0 +1,11 @@
+# commit 7d5f04d7ae02369fcea5535062ca8fc3003fa000 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+## M2 the handler leaves the answer to the timer; the timer suspends, then sends
+Sources/SwiftStateTreeTransport/LandRouter.swift:1296:            if leaveAnswerToExpiry(sessionID, code: errorCode, message: errorMessage, superseded: superseded, voided: voided) {
+Sources/SwiftStateTreeTransport/LandRouter.swift:1538:    private func leaveAnswerToExpiry(_ sessionID: SessionID, code: ErrorCode, message: String, superseded: Bool = false, voided: Bool = false) -> 
+Sources/SwiftStateTreeTransport/LandRouter.swift:1463:        await holds.at(.joinBudgetAdmissionAnswered)
+Sources/SwiftStateTreeTransport/LandRouter.swift:1500:            await sendJoinError(requestID: after.requestID, sessionID: sessionID, refusing: nil, code: unanswered.code, message: unanswered.messag
+## M3 the flip loop marks flipped before the gate check and the enqueue
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5764:            joining.inTurn?.attemptEnd?.markFlipped()
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5798:        if !outputGate.isClosed {
+Sources/SwiftStateTreeTransport/OutboundWriter.swift:257:            counters.droppedAfterFinish += 1
+Sources/SwiftStateTreeTransport/OutboundWriter.swift:305:            counters.droppedAfterFinish += 1

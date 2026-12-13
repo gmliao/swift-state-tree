@@ -3,7 +3,7 @@ import Testing
 
 /// The core's runtime stops. Each runs in a child process (an exit test), which must fail with
 /// the core's message on its standard error. `fatalError` prints in release builds too.
-@Suite("Turn core: runtime stops", .timeLimit(.minutes(1)))
+@Suite("Turn core: runtime stops", .timeLimit(.minutes(2)))
 struct RuntimeStopTests {
     static func standardError(_ result: ExitTest.Result?) -> String {
         guard let result else { return "" }

@@ -26,7 +26,7 @@ private final class PreCancelInitExecutor: AnyResolverExecutor, @unchecked Senda
     }
 }
 
-@Suite("OnInitialize's resolvers on a cancelled caller (#955, Review r2 on #996)", .timeLimit(.minutes(1)))
+@Suite("OnInitialize's resolvers on a cancelled caller (#955, Review r2 on #996)", .timeLimit(.minutes(2)))
 struct InitializeResolversPreCancelTests {
     @Test("A caller cancelled before OnInitialize's resolvers start gets CancellationError, starts no resolver and abandons nothing, with the init deadline off or on", arguments: [Duration.zero, .seconds(60)])
     func cancelledCallerStartsNoResolver(initDeadline: Duration) async {

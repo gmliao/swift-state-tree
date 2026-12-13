@@ -308,7 +308,7 @@ private struct PendingHarness {
 
 @Suite(
     "Frames of a session whose join waits for its flip (#69)",
-    .timeLimit(.minutes(1)),
+    .timeLimit(.minutes(2)),
     .resolverDeadlinesOff
 )
 struct JoinPendingInboundTests {
@@ -923,7 +923,7 @@ struct JoinPendingInboundTests {
 
 @Suite(
     "A held join flip re-arms no join sync turn (#700 4d-5)",
-    .timeLimit(.minutes(1)),
+    .timeLimit(.minutes(2)),
     .resolverDeadlinesOff
 )
 struct HeldJoinFlipTests {

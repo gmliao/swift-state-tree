@@ -1,0 +1,13 @@
+# commit 7d5f04d7ae02369fcea5535062ca8fc3003fa000 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+## Review's must: the batch before the loop's guard; the bounded filter at the enqueue
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5737:        var frames = plan.frames.map { sessionFrame($0.data, kind: $0.kind, to: $0.sessionID) }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5740:        for flip in plan.flips where joiningSessions[flip.sessionID]?.ticket == flip.ticket {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5741:            guard let joining = joiningSessions.removeValue(forKey: flip.sessionID) else { continue }
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:53:        let live = endedSessions.isEmpty ? frames : frames.filter { !endedSessions.contains($0.sessionID) }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:229:    func setEndedSessionCapacityForTesting(_ capacity: Int) {
+## Codex M1: the budget's cancel needs a keeper that hasn't returned
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2344:        if let record = joinAttempts[sessionID], record.state == .started, record.isLive, !record.keeperReturned,
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3222:            self.joinAttempts[sessionID]?.keeperReturned = true
+## Codex M2: the counted over-budget refusal
+Sources/SwiftStateTreeTransport/LandRouter.swift:1759:    private func refuseOverBudget(_ sessionID: SessionID, errorData: Data, kind: WebSocketFrameKind) async {
+Sources/SwiftStateTreeTransport/LandRouter.swift:1764:        await refuseHandshakeSession(sessionID, errorData: errorData, kind: kind, close: .handshakeRefusedFrames)

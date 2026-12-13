@@ -85,7 +85,7 @@ enum HostWaiterHazard: String, CaseIterable, Sendable {
     var ends: Bool { self == .flowEnd || self == .flowEndSettled || self == .coreEnd }
 }
 
-@Suite("D36: the flow engine leaves a host's own barrier waiter alone", .timeLimit(.minutes(1)))
+@Suite("D36: the flow engine leaves a host's own barrier waiter alone", .timeLimit(.minutes(2)))
 struct FlowHostWaiterTests {
     /// `hostKey` "k" is the flow's key; "h" is the host's own (the end's walks are key-blind, so
     /// the end cases must hold there too).

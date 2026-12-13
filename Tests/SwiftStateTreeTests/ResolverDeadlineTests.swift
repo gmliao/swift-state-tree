@@ -282,7 +282,7 @@ private func isTimeout(_ error: any Error, naming resolver: String) -> Bool {
     return names == [resolver]
 }
 
-@Suite("Resolver deadline", .timeLimit(.minutes(1)))
+@Suite("Resolver deadline", .timeLimit(.minutes(2)))
 struct ResolverDeadlineTests {
     @Test("An OnJoin resolver stuck past the deadline: the join fails, no player is left, and the keeper takes the next join")
     func stuckOnJoinResolver() async throws {

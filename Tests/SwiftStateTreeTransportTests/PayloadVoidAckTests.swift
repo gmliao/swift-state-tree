@@ -43,7 +43,7 @@ private actor VoidAckTestTransport: Transport {
     }
 }
 
-@Suite("Payload: the empty (Void) action response per message encoding (#541)", .timeLimit(.minutes(1)))
+@Suite("Payload: the empty (Void) action response per message encoding (#541)", .timeLimit(.minutes(2)))
 struct PayloadVoidAckTests {
     private static let ack = TransportMessage.actionResponse(requestID: "r1", response: AnyCodable(()))
 

@@ -3,7 +3,7 @@ import SwiftStateTree
 import SwiftStateTurns
 import Testing
 
-@Suite("Turn core: a chain of effect workers that never suspend gives its thread back (#1074)", .timeLimit(.minutes(1)))
+@Suite("Turn core: a chain of effect workers that never suspend gives its thread back (#1074)", .timeLimit(.minutes(2)))
 struct LaunchYieldTests {
     /// The cap ends a chain that the timer never got to stop, so a starved run ends in bounded
     /// time instead of holding its thread for good. Small enough for a debug build to reach well

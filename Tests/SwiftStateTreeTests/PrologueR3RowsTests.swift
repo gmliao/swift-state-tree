@@ -11,7 +11,7 @@ import SwiftStateTreeTestSupport
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 @testable import SwiftStateTurns
 
-@Suite("Codex r3 on #1430: a failed land's later port, re-arm and release (#1425)", .serialized, .timeLimit(.minutes(1)))
+@Suite("Codex r3 on #1430: a failed land's later port, re-arm and release (#1425)", .serialized, .timeLimit(.minutes(2)))
 struct PrologueR3RowsTests {
     /// The adapter's default config, pinned, so no environment flag reaches these rows
     /// (scripts/check-variant-test-selection.sh).

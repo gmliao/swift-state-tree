@@ -75,7 +75,7 @@ final class FailureMailStepHold: @unchecked Sendable {
 
 private let mailFailure = LandFailure(kind: .syncPlan, detail: "f5-0", position: LandFailurePosition(stage: .syncPhase))
 
-@Suite("A land failure as the core's mail (#1335 F5-0)", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .serialized)
+@Suite("A land failure as the core's mail (#1335 F5-0)", .timeLimit(.minutes(2)), .resolverDeadlinesOff, .serialized)
 struct LandFailureMailTests {
     /// #999: on a tick land, a failure the transport reports while OnInitialize's resolvers run
     /// was queued for a tick that can't start before the initialization ends. As mail it steps

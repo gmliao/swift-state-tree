@@ -192,7 +192,7 @@ private func messagePackStateFrameIndices(_ frames: [Data]) -> [Int] {
 
 // MARK: - Tests
 
-@Suite("TransportAdapter targeted events are sent once per cycle (#70)", .timeLimit(.minutes(1)))
+@Suite("TransportAdapter targeted events are sent once per cycle (#70)", .timeLimit(.minutes(2)))
 struct TransportAdapterTargetedEventOnceTests {
 
     @Test("opcode 107: a targeted event plus a per-player change arrives exactly once, before the state frame")

@@ -487,7 +487,7 @@ struct ReevaluationRunnerMain {
     }
 
     /// Headless batch recording: live keeper + deterministic MoveTo injection, saved as a
-    /// re-evaluation record. The RNG seed is derived from the landID, so each seedId yields
+    /// re-evaluation record. The keeper derives its RNG seed from the landID, so each seedId yields
     /// a distinct recording.
     private static func runRecord(outputPath: String, seedId: Int, ticks: Int64, players: Int, moveEvery: Int64) async throws {
         let landID = "hero-defense:batch-\(seedId)"
@@ -513,7 +513,7 @@ struct ReevaluationRunnerMain {
             landType: "hero-defense",
             createdAt: Date(timeIntervalSince1970: 1_700_000_000),
             metadata: ["seedId": "\(seedId)"],
-            rngSeed: DeterministicSeed.fromLandID(landID),
+            rngSeed: await keeper.getRngSeed(),
             version: ReevaluationRecordVersion.current
         ))
         // The loops are off: each join commits at a tick this steps (#954 5c).

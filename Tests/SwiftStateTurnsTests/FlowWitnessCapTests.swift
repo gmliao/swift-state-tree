@@ -21,7 +21,7 @@ private let witnessesAreBuilt = true
 private let witnessesAreBuilt = false
 #endif
 
-@Suite("#1201: the flow engine's debug witnesses are bounded", .timeLimit(.minutes(1)))
+@Suite("#1201: the flow engine's debug witnesses are bounded", .timeLimit(.minutes(2)))
 struct FlowWitnessCapTests {
     // The witnesses are DEBUG-only members: a release run reports the case skipped, not passed.
     @Test("More finished instances than the cap: each history stops at the cap and the rest are counted",

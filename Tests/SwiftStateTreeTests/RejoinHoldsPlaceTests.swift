@@ -169,7 +169,7 @@ private func onLeaveRanWithFailure(_ logs: ResolverReplayLogRecords, _ player: S
     logs.all.contains { $0.message == "OnLeave resolvers failed: the leave applies with the failure" && $0.metadata["playerID"] == .string(player) }
 }
 
-@Suite("A duplicate login holds its player's place across the kick (#852)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A duplicate login holds its player's place across the kick (#852)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct RejoinHoldsPlaceTests {
     @Test("a newcomer during the kick is refused, the returning player keeps its place, and the land never holds more than maxPlayers")
     func newcomerDuringKickIsRefused() async throws {

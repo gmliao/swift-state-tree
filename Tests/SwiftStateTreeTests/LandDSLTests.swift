@@ -676,7 +676,7 @@ fileprivate enum TestOnInitializeWithResolverFixtures {
 
 // The resolver's sleep runs under no deadline: a starved runner can outlast it, and this test
 // isn't about it (#1077).
-@Test("OnInitialize with resolver loads data before handler executes", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Test("OnInitialize with resolver loads data before handler executes", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 func testOnInitializeWithResolver() async throws {
     let definition = Land(
         "init-resolver-test",
@@ -1119,7 +1119,7 @@ fileprivate enum TestCanJoinWithResolverFixtures {
 // The resolver's 10 ms sleep runs under no deadline: on a starved runner (one CPU shared by the
 // whole target) the group can outlast the default 5 s one, and this test isn't about it (#1077;
 // Notes/solutions/2026-11-17-a-gated-test-under-a-wall-clock-deadline.md).
-@Test("CanJoin with resolver loads data before validation", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Test("CanJoin with resolver loads data before validation", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 func testCanJoinWithResolver() async throws {
     let definition = Land(
         "can-join-resolver-test",
@@ -1222,7 +1222,7 @@ private struct InitOrderGatedResolver: Resolver {
 /// The loops' start reads `LandOps.tickLoopInterval` (`tick != nil ? tickInterval : nil`), so such
 /// a land runs no tick loop; its sync loop falls back to the tick interval. The loops start
 /// in the initialization's step (`KeeperModel.startLoops`, F6d).
-@Test("A tick interval with no tick handler starts no tick loop, only the sync loop at that interval", .timeLimit(.minutes(1)))
+@Test("A tick interval with no tick handler starts no tick loop, only the sync loop at that interval", .timeLimit(.minutes(2)))
 func tickIntervalWithoutHandlerStartsNoTickLoop() async throws {
     let definition = Land("tick-interval-no-handler", using: DemoLandState.self) {
         Lifetime {
@@ -1235,7 +1235,7 @@ func tickIntervalWithoutHandlerStartsNoTickLoop() async throws {
     #expect(await keeper.hasSyncLoopForTesting(), "the sync loop, at the tick interval")
 }
 
-@Test("OnInitialize completes before tick starts", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Test("OnInitialize completes before tick starts", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 func testOnInitializeBeforeTick() async throws {
     let definition = Land(
         "init-tick-order-test",

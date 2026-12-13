@@ -17,8 +17,8 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
         keeper.liveTurns?.keeperHolds.attachHarness(seams)
     }
 
-    /// Waits until the land is settled, in the keeper's turn core (#1154 D1): no input drain is
-    /// scheduled, no sync work is requested, every untracked effect and flow request in flight
+    /// Waits until the land is settled, in the keeper's turn core (#1154 D1): no mail waits in
+    /// the core's mailbox (#1105), no input drain is scheduled, no sync work is requested, every untracked effect and flow request in flight
     /// is a worker parked on a test gate (`park`), and no teardown is pending. One wait, answered
     /// in the segment that leaves that true. `ended`: the land's core ended. `frozen`: the land is
     /// in a debug freeze, read in the same check. `hung`: `bound` ran out first.

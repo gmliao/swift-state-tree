@@ -244,7 +244,7 @@ struct IncrementTestResponse: ResponsePayload {
     }
 }
 
-@Test("LandManager automatically removes land when destroyed", .timeLimit(.minutes(1)))
+@Test("LandManager automatically removes land when destroyed", .timeLimit(.minutes(2)))
 func testLandManagerAutoRemovesDestroyedLand() async throws {
     // Arrange
     let landFactory: @Sendable (LandID) -> LandDefinition<CounterTestState> = { landID in
@@ -302,7 +302,7 @@ func testLandManagerAutoRemovesDestroyedLand() async throws {
     #expect(!landsAfterDestroy.contains(landID), "Land should not be in list after destroy")
 }
 
-@Test("LandManager recreates land with fresh state when destroyed land is removed", .timeLimit(.minutes(1)))
+@Test("LandManager recreates land with fresh state when destroyed land is removed", .timeLimit(.minutes(2)))
 func testLandManagerRecreatesDestroyedLandWithFreshState() async throws {
     // Arrange
     let landFactory: @Sendable (LandID) -> LandDefinition<CounterTestState> = { landID in

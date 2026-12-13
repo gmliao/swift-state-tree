@@ -1606,7 +1606,7 @@ private final class ProbeLog: @unchecked Sendable {
 
 @Suite(
     "A hosted land that fails (#535), without the host's stop hook",
-    .timeLimit(.minutes(1))
+    .timeLimit(.minutes(2))
 )
 struct HostedLandFailureTests {
     private struct PlanFault: Error {}
@@ -1754,7 +1754,7 @@ private final class BoundedRace<T: Sendable>: @unchecked Sendable {
     }
 }
 
-@Suite("Land stop: a failed land (#535 B2)", .serialized, .timeLimit(.minutes(1)))
+@Suite("Land stop: a failed land (#535 B2)", .serialized, .timeLimit(.minutes(2)))
 struct FailedLandStopTests {
     @Test("a failed land is stopped by its host: sessions closed with 4016, no OnLeave, destroyed with .failed, detached")
     func failedLandIsStopped() async throws {

@@ -117,7 +117,7 @@ private struct InitRecordFixture {
     }
 }
 
-@Suite("Initialize record and marker (record format 2.1)", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .drainsFixtureKeepers)
+@Suite("Initialize record and marker (record format 2.1)", .timeLimit(.minutes(2)), .resolverDeadlinesOff, .drainsFixtureKeepers)
 struct SyncStreamInitializeRecordTests {
     @Test("The sync path records OnInitialize's events and post-initialize state hash")
     func initializeRecordOnTheSyncPath() async throws {

@@ -1100,7 +1100,7 @@ struct KeeperReplayTests {
             landID: landID, landType: "harness-rig", createdAt: Date(timeIntervalSince1970: 1_800_000_000), metadata: [:],
             landDefinitionID: "harness-rig", rngSeed: await keeper.getRngSeed()))
         await keeper.waitForRecorderSubmissionsForTesting()
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent("keeper-replay-\(UUID().uuidString).sstr").path
+        let path = ReplayTestTempFiles.path("keeper-replay", "sstr")
         defer { try? FileManager.default.removeItem(atPath: path) }
         try await recorder.save(to: path)
         let state = await keeper.currentState()

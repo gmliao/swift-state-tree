@@ -1,0 +1,29 @@
+# commit 9d537e5ec8a122c21c201eaae44223c5bf52635e · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+## the flip commit: the plan's frames, the flip loop, the success resolve, the gate check before the enqueue
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5753:        var frames = plan.frames.map { sessionFrame($0.data, kind: $0.kind, to: $0.sessionID) }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5756:        for flip in plan.flips where joiningSessions[flip.sessionID]?.ticket == flip.ticket {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5781:            joinWaiters[flip.sessionID]?.resolve(.success(()))
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5814:        if !outputGate.isClosed {
+## the router: the flip answer's first hop, the failure hold, the success arm
+Sources/SwiftStateTreeTransport/LandRouter.swift:1593:        await pending.adapter.forgetFlipWaiter(sessionID, attemptEnd: end)
+Sources/SwiftStateTreeTransport/LandRouter.swift:1630:        await holds.at(.flipFailed)
+Sources/SwiftStateTreeTransport/LandRouter.swift:1193:        case .success(let joinResult?) where joinResult.completedInTurn:
+## the disconnect: the forward's Task holds after removeSession, before the adapter
+Sources/SwiftStateTreeTransport/LandRouter.swift:415:    private func removeSession(_ sessionID: SessionID) -> BoundLand? {
+Sources/SwiftStateTreeTransport/LandRouter.swift:398:                    await holds.at(.disconnectForwarding)
+Sources/SwiftStateTreeTransport/LandRouter.swift:399:                    await adapter.onDisconnect(sessionID: sessionID, clientID: clientID, generation: generation)
+## the writer's ceiling is a config value
+Sources/SwiftStateTreeTransport/TransportEnvConfig.swift:45:    public let outboundWriterMaxBytes: Int
+Sources/SwiftStateTreeTransport/TransportEnvConfig.swift:117:    /// Default for `outboundWriterMaxBytes` (64 MiB).
+Sources/SwiftStateTreeTransport/TransportEnvConfig.swift:125:        outboundWriterMaxBytes: Int = TransportEnvConfig.defaultOutboundWriterMaxBytes
+Sources/SwiftStateTreeTransport/TransportEnvConfig.swift:131:        self.outboundWriterMaxBytes = outboundWriterMaxBytes
+Sources/SwiftStateTreeTransport/TransportEnvConfig.swift:154:        let outboundWriterMaxBytes = max(1024, EnvHelpers.getEnvInt(
+Sources/SwiftStateTreeTransport/TransportEnvConfig.swift:155:            key: TransportEnvKeys.outboundWriterMaxBytes,
+Sources/SwiftStateTreeTransport/TransportEnvConfig.swift:165:            outboundWriterMaxBytes: outboundWriterMaxBytes
+## the rev 4 mutants and their rows
+Notes/plans/2026-12-13-b3-3d-one-join-chain.md:899:- M-D2d-a: the bind back in a mail step. r16 goes red (the takeover's kick races the bind).
+Notes/plans/2026-12-13-b3-3d-one-join-chain.md:900:- M-D2d-b: makeJoin before `mapSession`. r19 goes red (a keeper join for a dead connection).
+Notes/plans/2026-12-13-b3-3d-one-join-chain.md:901:- M-D2e-a: the retryable mode via `abandonJoining` alone. r17b goes red (`memberJoinAttempts` left), and r17 too (no session end).
+Notes/plans/2026-12-13-b3-3d-one-join-chain.md:902:- M-D2e-b: no identity check. r16 goes red (s2's record torn down).
+Notes/plans/2026-12-13-b3-3d-one-join-chain.md:903:- M-D2e-c: the terminal mode's lag end through `lagQuery`. r17 goes red (a nested refusal ends the land).
+Notes/plans/2026-12-13-b3-3d-one-join-chain.md:810:- Each adapter-side function that may run in an adapter step gets a debug assert that it makes no keeper-core call. Row r20 pins the rule; mutant M-E

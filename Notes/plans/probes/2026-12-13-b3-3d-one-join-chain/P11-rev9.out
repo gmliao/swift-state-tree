@@ -1,0 +1,19 @@
+# commit 7d5f04d7ae02369fcea5535062ca8fc3003fa000 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+## M1 a send's entry steps the mailbox before its own input
+Sources/SwiftStateTurns/TurnActor.swift:146:            takeMailBeforeStep()
+Sources/SwiftStateTurns/TurnActor.swift:251:    @inlinable func takeMailBeforeStep() {
+## M1 the teardown's order: tickets, the core send, then the waiters
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2103:        sessionTickets.endAll()
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2105:        coreSend("endSessionTicketsForTeardown", .membershipTeardown)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2114:            failInTurnJoin(sessionID: sessionID, reason: .landClosed)
+## M2a the adapter's closes mark the attempt closed; that cancels the handle, no waiter
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5075:    func closeSessionsForLandFailure(_ failure: LandFailure) async {
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:95:            markJoinAttemptClosed(sessionID, generation: nil)
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:132:        markJoinAttemptClosed(sessionID, generation: generation)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5083:            markJoinAttemptClosed(sessionID, generation: generation)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5113:        markJoinAttemptClosed(sessionID, generation: generation)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1569:            if record.state == .started { record.handle?.cancel() }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2589:        if record.state == .started { record.handle?.cancel() }
+## M3 the insert callback and the started flag
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3196:            inserted = { attemptEnd.markInserted() }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3185:        attemptEnd?.markKeeperJoinStarted()

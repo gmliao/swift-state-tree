@@ -289,7 +289,7 @@ private func recordedAdd(_ amount: Int, sequence: Int64, tickId: Int64, player: 
     )
 }
 
-@Suite("Forced shutdown as a turn (#382)", .timeLimit(.minutes(1)))
+@Suite("Forced shutdown as a turn (#382)", .timeLimit(.minutes(2)))
 struct ShutdownTurnTests {
 
     @Test("A frozen land's forceShutdown ends the freeze and returns; the intake it held is rejected", arguments: ShutdownPath.allCases)

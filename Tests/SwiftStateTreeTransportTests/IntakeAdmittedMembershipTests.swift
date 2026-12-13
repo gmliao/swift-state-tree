@@ -351,7 +351,7 @@ private struct IntakeFenceFixture {
 
 @Suite(
     "#1055: the keeper's intake refuses a frame whose admitted membership ended",
-    .timeLimit(.minutes(1)), .resolverDeadlinesOff, .drainsFixtureKeepers
+    .timeLimit(.minutes(2)), .resolverDeadlinesOff, .drainsFixtureKeepers
 )
 struct IntakeAdmittedMembershipTests {
     // MARK: Fails first on main

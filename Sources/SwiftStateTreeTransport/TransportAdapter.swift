@@ -257,6 +257,85 @@ package actor TransportAdapter: TransportDelegate {
         await keeper.requestJoinSyncTurn()
     }
 
+    #if DEBUG
+    /// Where a commit seam runs in the next flip commit (#546 B3-3d): after its plan is built,
+    /// before its flip loop (rows r23k); or after the loop, before the gate check that guards the
+    /// enqueue (row r23i-gate).
+    package enum CommitSeamPoint: Hashable, Sendable { case afterPlan, beforeEnqueue }
+
+    /// Tests only: each runs once, synchronously, at its point in the next flip commit, on the
+    /// adapter's actor. Nothing can await there, so what it does happens inside the commit's
+    /// segment.
+    private var commitSeamsForTesting: [CommitSeamPoint: @Sendable (isolated TransportAdapter) -> Void] = [:]
+
+    /// Tests only (#546 B3-3d rows r23g, r23k): the frames handed to the outbound path for each
+    /// session, before `enqueueFrames`' `endedSessions` filter, and the final frames enqueued
+    /// with a close (the supersede's answer, `sendFinalFrameAndClose`). The wire can't show a
+    /// frame queued behind a close, which the transport drops; this can. Nil until
+    /// `recordOutboundInputForTesting()`.
+    private(set) var outboundInputForTesting: [SessionID: [SessionFrame]]?
+
+    /// Starts recording `outboundInputForTesting` (tests only).
+    package func recordOutboundInputForTesting() {
+        if outboundInputForTesting == nil { outboundInputForTesting = [:] }
+    }
+
+    func noteOutboundInputForTesting(_ frames: [SessionFrame]) {
+        guard outboundInputForTesting != nil else { return }
+        for frame in frames { outboundInputForTesting?[frame.sessionID, default: []].append(frame) }
+    }
+
+    /// Tests only (#546 B3-3d rows r23h, r23i-writer): the next element `writeElement` hands the
+    /// writer is answered as dropped over the writer's ceiling, without reaching it; the drop's
+    /// close then runs as for a real one.
+    private var dropsNextWriterElementForTesting = false
+
+    /// Arms `dropsNextWriterElementForTesting` (tests only).
+    package func dropNextWriterElementForTesting() { dropsNextWriterElementForTesting = true }
+
+    func takeWriterDropForTesting() -> Bool {
+        defer { dropsNextWriterElementForTesting = false }
+        return dropsNextWriterElementForTesting
+    }
+
+    /// Installs a `commitSeamsForTesting` entry (tests only).
+    package func setCommitSeamForTesting(_ point: CommitSeamPoint, _ seam: (@Sendable (isolated TransportAdapter) -> Void)?) {
+        commitSeamsForTesting[point] = seam
+    }
+
+    /// Tests only: the adapter's half of a supersede of `sessionID` by a newer join of
+    /// `playerID`, in the caller's segment (`endSupersededSession`, with no newer session ID):
+    /// no keeper takeover runs, so no row should read it as a full supersede.
+    package func supersedeForTesting(_ sessionID: SessionID, of playerID: PlayerID) {
+        endSupersededSession(sessionID, of: playerID, newSessionID: nil)
+    }
+
+    /// Tests only: marks `sessionID` ended, as a later supersede or close of another session
+    /// would churn the bounded `endedSessions` past it.
+    package func insertEndedSessionForTesting(_ sessionID: SessionID) {
+        endedSessions.insert(sessionID)
+    }
+
+    /// Tests only (#546 B3-3d row r23k-1): the sessions whose flip commit found their router
+    /// answer taken by another owner, in commit order.
+    private(set) var failedCommitTakesForTesting: [SessionID] = []
+
+    /// Tests only (#546 B3-3d row r23e, abandon): for each session whose in-turn join was
+    /// abandoned with a routed attempt, whether that abandon took the owed answer.
+    private(set) var abandonTakesForTesting: [SessionID: Bool] = [:]
+
+    /// Whether `sessionID`'s in-turn join is marked failed while its record stays (tests only).
+    func isJoinFailedForTesting(_ sessionID: SessionID) -> Bool {
+        joiningSessions[sessionID]?.inTurn?.failed == true
+    }
+
+    /// `sessionID`'s flip waiter's result, described: "unresolved" before it has one; nil with
+    /// no waiter (tests only).
+    func flipWaiterResultForTesting(_ sessionID: SessionID) -> String? {
+        joinWaiters[sessionID].map { waiter in waiter.result.map { "\($0)" } ?? "unresolved" }
+    }
+    #endif
+
     /// Installs `syncPlanFaultForTesting` (tests only).
     func setSyncPlanFaultForTesting(_ fault: (@Sendable () throws -> Void)?) {
         syncPlanFaultForTesting = fault
@@ -1498,6 +1577,8 @@ package actor TransportAdapter: TransportDelegate {
         connectionGenerations.removeValue(forKey: sessionID)
         endedSessions.insert(sessionID)
         memberJoinAttempts.removeValue(forKey: sessionID)
+        // The disconnect owns the router's answer it ends, with no frame (#546 B3-3d §R6.2).
+        routerAnswerOwed.removeValue(forKey: sessionID)
         failInTurnJoin(sessionID: sessionID, reason: .disconnected, removeRecord: true)
         joiningSessions.removeValue(forKey: sessionID)
         // A drain in progress stops at its next step (its ticket ends below); what it still
@@ -2247,10 +2328,27 @@ package actor TransportAdapter: TransportDelegate {
         return override ?? JoinTimeoutConfig.flipWait(deadline: deadline)
     }
 
+    /// The router's answer still owed for a routed attempt whose flip waiter exists (#546 B3-3d
+    /// §R6.2, #1451), keyed by session and naming the attempt by identity. Set with the waiter;
+    /// taken once, by whichever owner ends the attempt first: the flip commit (a success), the
+    /// supersede (its JOIN_DENIED), a close (4016, the writer's drop, `endAndCloseSession`), the
+    /// disconnect, or the router's final frame. Every frame-sending owner takes before it sends,
+    /// so the attempt gets exactly one answer, whatever `endedSessions` (bounded) still holds.
+    var routerAnswerOwed: [SessionID: JoinAttemptEnd] = [:]
+
+    /// Takes `sessionID`'s owed router answer when it names `attemptEnd`. False: another owner
+    /// took it first (or a newer attempt owns the entry), so the caller sends nothing.
+    func takeRouterAnswer(_ sessionID: SessionID, attemptEnd: JoinAttemptEnd) -> Bool {
+        guard let owed = routerAnswerOwed[sessionID], owed === attemptEnd else { return false }
+        routerAnswerOwed.removeValue(forKey: sessionID)
+        return true
+    }
+
     private func startJoinWaiter(sessionID: SessionID, ticket: SessionTicket, joinDeadline: ContinuousClock.Instant?, attemptEnd: JoinAttemptEnd?) {
         joinWaiters[sessionID]?.resolve(.failure(.superseded))
         let waiter = JoinWaiter(ticket: ticket, attemptEnd: attemptEnd)
         joinWaiters[sessionID] = waiter
+        if let attemptEnd { routerAnswerOwed[sessionID] = attemptEnd }
         let deadline = joinDeadline ?? JoinTimeoutConfig.budget.map { ContinuousClock.now + $0 }
         guard let timeout = Self.joinFlipTimeout(override: joinFlipTimeoutForTesting, deadline: deadline) else { return }
         waiter.timeout = Task { [weak self] in
@@ -2514,9 +2612,13 @@ package actor TransportAdapter: TransportDelegate {
         // The close runs later, behind the frames queued for the session: it closes only
         // this connection, never a later one that reuses the ID (#531).
         let generation = closeGeneration(of: old)
-        // A routed in-turn join the router will answer `.superseded` (its flip waiter is still
-        // unresolved) carries that answer, prebuilt: it goes with the close below (#1443).
-        let answer = joinWaiters[old].flatMap { $0.result == nil ? $0.attemptEnd?.supersededAnswer : nil }
+        // A routed in-turn join whose router answer is still owed, its waiter resolved or not,
+        // carries that answer, prebuilt: it goes with the close below (#1443). The supersede
+        // takes the answer first, so the router's later answer finds it taken and sends nothing
+        // (#1451): exactly once rests on the obligation, not on `endedSessions`.
+        let answer = routerAnswerOwed[old].flatMap { owed in
+            takeRouterAnswer(old, attemptEnd: owed) ? owed.supersededAnswer : nil
+        }
         // Before the membership goes: its queued targeted events still match it, and are
         // counted with its held ones.
         failInTurnJoin(sessionID: old, reason: .superseded, removeRecord: true)
@@ -2533,6 +2635,9 @@ package actor TransportAdapter: TransportDelegate {
         // Not `sendFinalFrameAndClose`: it would mark the join attempt closed, which changes the
         // join end's undo (#1097, I1); this is `closeSessionBehindQueuedFrames` with the frame.
         let answered = answer.map { data in
+            #if DEBUG
+            noteOutboundInputForTesting([SessionFrame(data: data, sessionID: old, connectionGeneration: generation, kind: .text)])
+            #endif
             let result = outboundWriter.enqueue(
                 [SessionFrame(data: data, sessionID: old, connectionGeneration: generation, kind: .text)],
                 closingSessions: [ClosingSession(sessionID: old, generation: generation, close: .superseded)]
@@ -2710,6 +2815,16 @@ package actor TransportAdapter: TransportDelegate {
         discardHeldEvents(of: sessionID, includingQueued: true)
         discardDeferredInbound(of: sessionID)
         guard let joining = joiningSessions.removeValue(forKey: sessionID) else { return }
+        // The router answers this refusal through its ordinary error path; the abandon settles
+        // the owed answer first, frameless, so it doesn't outlive the attempt (#546 B3-3d
+        // §R6.2, transitional until PR 1c's cell 4b operation).
+        if let end = joining.inTurn?.attemptEnd {
+            let took = takeRouterAnswer(sessionID, attemptEnd: end)
+            #if DEBUG
+            abandonTakesForTesting[sessionID] = took
+            #endif
+            _ = took
+        }
         // The join's caller gets the join's error; nobody awaits this waiter.
         joinWaiters.removeValue(forKey: sessionID)?.resolve(.failure(.disconnected))
         sessionTickets.end(joining.ticket)
@@ -2894,6 +3009,8 @@ package actor TransportAdapter: TransportDelegate {
     /// - Parameter connectionGeneration: The transport connection generation read when the
     ///   session's connection was accepted (see `connectionGenerations`); `nil` reads it now.
     ///
+    /// `sessionID` is never reused across connections: a host or transport passes a fresh ID for every connection, also after the old one is fully gone (the contract, #652).
+    ///
     /// **The session is the caller's assertion.** A caller of this entry is server code. The
     /// keeper uses `playerSession` as passed, its `playerID` and its `isVerified` included, to
     /// decide who joins and whether the join may take over a joined player (#1097 step 6).
@@ -2978,6 +3095,8 @@ package actor TransportAdapter: TransportDelegate {
     /// refused (nil), having done nothing, if its deadline's wake is delivered before the order
     /// is handed to it. A hand-off that comes first wins, even past the deadline (release
     /// first, as a registration's `deadline:`).
+    ///
+    /// `sessionID` is never reused across connections: a host or transport passes a fresh ID for every connection, also after the old one is fully gone (the contract, #652).
     public func admitJoin(
         playerSession: PlayerSession,
         clientID: ClientID,
@@ -3700,8 +3819,7 @@ package actor TransportAdapter: TransportDelegate {
             if let data = try? messageEncoder.encode(TransportMessage.error(error)) {
                 sendFinalFrameAndClose(data, kind: messageEncoder.encoding.frameKind, to: sessionID)
             } else {
-                let transport = self.transport
-                Task { await transport.closeSession(sessionID) }
+                closeSessionDetached(sessionID, generation: nil)
             }
             return
         }
@@ -5063,6 +5181,8 @@ package actor TransportAdapter: TransportDelegate {
         for sessionID in sessions {
             let generation = closeGeneration(of: sessionID)
             closes.append((sessionID, generation))
+            // The close owns the router's answer it ends, with no frame (#546 B3-3d §R6.2).
+            routerAnswerOwed.removeValue(forKey: sessionID)
             markJoinAttemptClosed(sessionID, generation: generation)
             endedSessions.insert(sessionID)
             inboundClosedSessions.insert(sessionID)
@@ -5085,6 +5205,14 @@ package actor TransportAdapter: TransportDelegate {
         }
     }
 
+    #if DEBUG
+    /// Tests only (#546 B3-3d row r23h, the lag close): the lag close's end and close of
+    /// `sessionID` (`endAndCloseSession`) with no lag decision behind it, in the caller's segment.
+    package func endAndCloseSessionForTesting(_ sessionID: SessionID, code: UInt16) {
+        endAndCloseSession(sessionID, code: code, reason: "test")
+    }
+    #endif
+
     private func endAndCloseSession(_ sessionID: SessionID, code: UInt16, reason: String) {
         // The decision, per session: the caller's counters count it; the session's
         // `sessionClosed` line says whether this close or another cause ended the connection.
@@ -5093,6 +5221,8 @@ package actor TransportAdapter: TransportDelegate {
             logAfterCommit { log.logSyncLagCloseDecided(sessionID: sessionID, code: code) }
         }
         let generation = closeGeneration(of: sessionID)
+        // The close owns the router's answer it ends, with no frame (#546 B3-3d §R6.2).
+        routerAnswerOwed.removeValue(forKey: sessionID)
         markJoinAttemptClosed(sessionID, generation: generation)
         // Both directions end with the decision: no more frames to it, and nothing it sends
         // after reaches the keeper (its acks are ignored once closing).
@@ -5717,11 +5847,26 @@ package actor TransportAdapter: TransportDelegate {
         noteEventsDroppedForJoiningSessions(targetedEventsForJoiningSessions(endingBefore: plan.consumedEvents.targeted))
         // The flips (#69), in the commit's segment: the joins end, their waiters resume. Each
         // flip's held events follow its firstSync in this element.
+        #if DEBUG
+        commitSeamsForTesting.removeValue(forKey: .afterPlan)?(self)
+        #endif
         var frames = plan.frames.map { sessionFrame($0.data, kind: $0.kind, to: $0.sessionID) }
         var drainsToStart: [(sessionID: SessionID, ticket: SessionTicket)] = []
         let flipsBefore = inTurnJoinFlips
+        var flippedSessions = Set<SessionID>()
         for flip in plan.flips where joiningSessions[flip.sessionID]?.ticket == flip.ticket {
+            // The commit owns a routed join's success: it takes the router's answer first, in
+            // this segment (#546 B3-3d §R6.2). A failed take (a close or a disconnect took it)
+            // flips nothing: the join fails, and its frames are filtered below.
+            if let end = joiningSessions[flip.sessionID]?.inTurn?.attemptEnd, !takeRouterAnswer(flip.sessionID, attemptEnd: end) {
+                joiningSessions[flip.sessionID]?.inTurn?.failed = true
+                #if DEBUG
+                failedCommitTakesForTesting.append(flip.sessionID)
+                #endif
+                continue
+            }
             guard let joining = joiningSessions.removeValue(forKey: flip.sessionID) else { continue }
+            flippedSessions.insert(flip.sessionID)
             noteSessionJoined(flip.sessionID, playerID: joining.playerID)
             startSyncLagTracking(flip.sessionID, plan: plan)
             for held in joining.heldEvents {
@@ -5776,6 +5921,13 @@ package actor TransportAdapter: TransportDelegate {
             profilerCounters?.incrementSyncCycles()
         }
         applySyncLag(plan)
+        // Every planned flip that didn't flip (skipped by the loop's guard, or by a failed take)
+        // has its JoinResponse and firstSync filtered here, not left to `endedSessions` (bounded).
+        let notFlipped = Set(plan.flips.map(\.sessionID)).subtracting(flippedSessions)
+        if !notFlipped.isEmpty { frames.removeAll { notFlipped.contains($0.sessionID) } }
+        #if DEBUG
+        commitSeamsForTesting.removeValue(forKey: .beforeEnqueue)?(self)
+        #endif
         // A failed land sends no new state or event frame (#535 output gate), and starts no
         // inbound drain; the join failures below still run.
         if !outputGate.isClosed {

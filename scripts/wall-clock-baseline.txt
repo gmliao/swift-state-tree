@@ -31,7 +31,7 @@ Tests/SwiftStateTreeTransportTests/LandKeeperInputTurnTests.swift bare-sleep 3
 Tests/SwiftStateTreeTransportTests/LandReleaseTests.swift helper-poll 8
 Tests/SwiftStateTreeTransportTests/LandRouterJoinAttemptTests.swift bare-sleep 1
 Tests/SwiftStateTreeTransportTests/LandRouterJoinTimeoutTests.swift bare-sleep 1
-Tests/SwiftStateTreeTransportTests/LandRouterTests.swift helper-poll 3
+Tests/SwiftStateTreeTransportTests/LandRouterTests.swift helper-poll 2
 Tests/SwiftStateTreeTransportTests/MockLandServer.swift bare-sleep 1
 Tests/SwiftStateTreeTransportTests/OutboundWriterIdleWaitTests.swift bare-sleep 1
 Tests/SwiftStateTreeTransportTests/OutboundWriterSyncCycleDrainWaitTests.swift bare-sleep 1
@@ -44,11 +44,7 @@ Tests/SwiftStateTreeTransportTests/TransportAdapterJoiningAdmissionTests.swift h
 Tests/SwiftStateTreeTransportTests/TransportAdapterMembershipTests.swift helper-poll 5
 Tests/SwiftStateTreeTransportTests/TransportAdapterMergedBroadcastTests.swift bare-sleep 1
 Tests/SwiftStateTreeTransportTests/TransportAdapterNewestWinsTests.swift bare-sleep 1
-Tests/SwiftStateTreeTransportTests/TransportAdapterOrderedSendTests.swift clock-poll 1
-Tests/SwiftStateTreeTransportTests/TransportAdapterOrderedSendTests.swift sleep-poll 1
 Tests/SwiftStateTreeTransportTests/TransportAdapterOutboundWriterTests.swift bare-sleep 1
-Tests/SwiftStateTreeTransportTests/TransportTestHelpers.swift clock-poll 1
 Tests/SwiftStateTreeTransportTests/TransportTestHelpers.swift helper-poll 1
-Tests/SwiftStateTreeTransportTests/TransportTestHelpers.swift sleep-poll 1
 Tests/SwiftStateTreeTransportTests/WallClockCadenceSmokeTests.swift helper-poll 1
 Tests/SwiftStateTurnsTests/Support/HangBound.swift bare-sleep 1

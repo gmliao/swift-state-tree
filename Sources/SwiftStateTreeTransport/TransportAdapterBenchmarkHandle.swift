@@ -60,6 +60,7 @@ public struct TransportAdapterBenchmarkHandle<State: StateNodeProtocol>: Sendabl
 
     @_spi(Diagnostics) public var effectiveStateUpdateFeatures: [String] { adapter.effectiveStateUpdateFeatures }
 
+    /// A client connected. `sessionID` is never reused across connections: a host or transport passes a fresh ID for every connection, also after the old one is fully gone (the contract, #652).
     nonisolated(nonsending) public func onConnect(sessionID: SessionID, clientID: ClientID, authInfo: AuthenticatedInfo? = nil) async {
         await adapter.onConnect(sessionID: sessionID, clientID: clientID, authInfo: authInfo)
     }
@@ -99,7 +100,8 @@ public struct TransportAdapterBenchmarkHandle<State: StateNodeProtocol>: Sendabl
         )
     }
 
-    /// The in-turn join, the router's (#1333): the JoinResponse `joinResponse` builds and the
+    /// The in-turn join, the router's (#1333). `sessionID` is never reused across connections
+    /// (the contract, #652): the JoinResponse `joinResponse` builds and the
     /// firstSync go out in the join's flip, after OnJoin, so the caller sends neither. Returns
     /// once the session flipped; `nil` when the join was denied; throws `JoinFlipError` when the
     /// flip failed. It completes in a turn only when the keeper is bound to this adapter

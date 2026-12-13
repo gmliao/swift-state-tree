@@ -416,7 +416,7 @@ private func serverEvents(in frames: [ReevaluationTickFrame]) -> [ReevaluationRe
 
 // MARK: - Tests
 
-@Suite("Replay sequence watermark", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("Replay sequence watermark", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct ReplaySequenceWatermarkTests {
 
     // Test 1

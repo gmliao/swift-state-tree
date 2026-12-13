@@ -28,7 +28,7 @@ describe('StateTreeRuntime decode error counts', () => {
 
   it('counts a frame that fails to decode before disconnect as beforeLeave', async () => {
     const runtime = makeRuntime()
-    await (runtime as any).handleMessage(undefinedSlotFrame)
+    await (runtime as any).handleMessage(undefinedSlotFrame, () => true)
     const stats = runtime.decodeErrorStats()
     expect(stats.beforeLeave).toBe(1)
     expect(stats.afterLeave).toBe(0)
@@ -39,14 +39,14 @@ describe('StateTreeRuntime decode error counts', () => {
   it('counts a frame decoded after disconnect as afterLeave', async () => {
     const runtime = makeRuntime()
     runtime.disconnect()
-    await (runtime as any).handleMessage(undefinedSlotFrame)
+    await (runtime as any).handleMessage(undefinedSlotFrame, () => true)
     expect(runtime.decodeErrorStats()).toMatchObject({ beforeLeave: 0, afterLeave: 1 })
   })
 
   it('keeps at most five samples while counting every error', async () => {
     const runtime = makeRuntime()
     for (let i = 0; i < 7; i += 1) {
-      await (runtime as any).handleMessage(undefinedSlotFrame)
+      await (runtime as any).handleMessage(undefinedSlotFrame, () => true)
     }
     const stats = runtime.decodeErrorStats()
     expect(stats.beforeLeave).toBe(7)

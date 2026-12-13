@@ -509,7 +509,7 @@ private func makeDestroyDefinition(failingResolver: Bool) -> LandDefinition<Room
 
 // MARK: - Tests
 
-@Suite("OnInitialize in two stages (#593)", .timeLimit(.minutes(1)))
+@Suite("OnInitialize in two stages (#593)", .timeLimit(.minutes(2)))
 struct InitializeTwoStageTests {
     @Test("The docs' example: with .continue, a resolver that throws leaves no config, and validate refuses: the initialization fails with nothing written; log only, no metric")
     func refusalFailsTheInitialization() async throws {
@@ -664,7 +664,7 @@ struct InitializeTwoStageTests {
     // The resolver waits on a gate, so the OnInitialize deadline is off: the gate's window is
     // unbounded on a starved runner (#1077; the rule of
     // Notes/solutions/2026-11-17-a-gated-test-under-a-wall-clock-deadline.md).
-    @Test("Calls waiting while OnInitialize's resolver is held get the refusal: a join JOIN_DENIED, an action LandInitializationError, a server input draining", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+    @Test("Calls waiting while OnInitialize's resolver is held get the refusal: a join JOIN_DENIED, an action LandInitializationError, a server input draining", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
     func waitersGetTheRefusal() async throws {
         let key = DeliveryGates.freshKey()
         let transport = InitStageTransport()

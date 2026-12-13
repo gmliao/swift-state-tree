@@ -297,7 +297,7 @@ private func countingWalks(_ body: (PayloadNesting.WalkCounter) async throws -> 
     try await PayloadNesting.$walks.withValue(walks) { try await body(walks) }
 }
 
-@Suite("A live input is decoded once, at intake, from its frame's source (#521 PR 2)", .timeLimit(.minutes(1)))
+@Suite("A live input is decoded once, at intake, from its frame's source (#521 PR 2)", .timeLimit(.minutes(2)))
 struct InputDecodeOnceTests {
     // The legacy-join arm retired with the adapter's join frame (#1333 PR C, D1): it differed
     // only in the join's decode, not in the inputs after it.

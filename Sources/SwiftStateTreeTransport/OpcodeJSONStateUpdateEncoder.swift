@@ -9,13 +9,11 @@ import SwiftStateTree
 ///
 /// Format is determined by presence of PathHasher during initialization.
 ///
-/// A thrown `encode` leaves the scope's dynamic key table invalid. The keys it gave slots to are
-/// already marked as sent (`DynamicKeyTable.reserve`, `getSlot`), so the scope's next diff would
-/// send a bare slot whose definition the receiver never got. After a throw, encode the scope's
-/// next frame as a `.firstSync` (or with `resync: true`), which starts a new table, or use a new
-/// encoder. A frame refused by the nesting bound (`PayloadNesting.TooDeep`, #715) is such a
-/// throw. The transport adapter needs neither: the land ends on that throw. #1059 tracks
-/// committing the slots only after a frame succeeds.
+/// A thrown `encode` leaves the scope's dynamic key table as it was before the frame (#1059):
+/// the slots the frame claimed are rolled back, so the scope's next frame defines its keys again.
+/// A frame refused by the nesting bound (`PayloadNesting.TooDeep`, #715) is such a throw. (A
+/// `.firstSync` that throws has already replaced the scope's table; its next frame defines every
+/// key it uses either way.)
 public struct OpcodeJSONStateUpdateEncoder: SyncSequencedStateUpdateEncoder {
     public let encoding: StateUpdateEncoding = .opcodeJsonArray
 
@@ -72,6 +70,13 @@ public struct OpcodeJSONStateUpdateEncoder: SyncSequencedStateUpdateEncoder {
             }
 
             return tables[scope]!
+        }
+
+        /// The scope's table, if any, without creating or resetting one.
+        func existing(for scope: DynamicKeyScope) -> DynamicKeyTable? {
+            lock.lock()
+            defer { lock.unlock() }
+            return tables[scope]
         }
     }
     
@@ -229,7 +234,15 @@ public struct OpcodeJSONStateUpdateEncoder: SyncSequencedStateUpdateEncoder {
         payload.canonicalOrder = canonicalOrder
         payload.rowAddressing = rowAddressing
 
-        return try boundedServerJSONFrame(encoder.encode(payload))
+        do {
+            return try boundedServerJSONFrame(encoder.encode(payload))
+        } catch {
+            // Nothing of the frame was sent: the slots it claimed go (#1059).
+            if pathHasher != nil, dynamicKeyCompression {
+                keyTableStore.existing(for: keyScope)?.rollBackFrame()
+            }
+            throw error
+        }
     }
     
     // MARK: - Optimized Encoding (without recursion)
@@ -285,6 +298,14 @@ public struct OpcodeJSONStateUpdateEncoder: SyncSequencedStateUpdateEncoder {
         }
         
         func encode(to encoder: Encoder) throws {
+            // The frame takes its key table first, before anything that can throw, so a throw
+            // anywhere in it rolls back to this frame's mark, never to an earlier frame's (#1059).
+            // Without compression no slot is assigned, so the table is not touched.
+            let keyTable = pathHasher != nil && keyTableStore != nil && dynamicKeyCompression
+                ? keyTableStore?.table(for: keyTableScope, reset: forceDefinition)
+                : nil
+            keyTable?.beginFrame()
+
             var container = encoder.unkeyedContainer()
             
             // Encode opcode
@@ -294,11 +315,7 @@ public struct OpcodeJSONStateUpdateEncoder: SyncSequencedStateUpdateEncoder {
             }
             
             // Encode patches directly without recursion
-            if let hasher = pathHasher, let keyTableStore = keyTableStore {
-                // Without compression no slot is assigned, so the table is not touched.
-                let keyTable = dynamicKeyCompression
-                    ? keyTableStore.table(for: keyTableScope, reset: forceDefinition)
-                    : nil
+            if let hasher = pathHasher, keyTableStore != nil {
                 let rowPlan = rowAddressing
                     ? RowEntryPlan.plan(patches: patches, hasher: hasher, id: { hasher.pathIndex(of: $0) ?? Int($0) })
                     : (rest: patches, rows: [])

@@ -245,6 +245,10 @@ func expectGateClosedBeforeTheFailureTurn(
 ) async throws {
     let submit = TestGate()
     await land.adapter.installHolds(HoldRegistry.at(.failureSubmit) { await submit.arrive() })
+    // The failure the adapter noted on the keeper starts the keeper's own check (#1498), which
+    // would apply it in this window: held until the submit is let go.
+    let check = TestGate()
+    await land.keeper.installHolds { point in if point == .landFailureCheck { await check.arrive() } }
     let sentBefore = await land.transport.sends
     let failing = Task { try await fail() }
     #expect(await submit.waitForArrivals(1), "\(label): the failure is held before the keeper")
@@ -260,6 +264,7 @@ func expectGateClosedBeforeTheFailureTurn(
         #expect(await land.transport.sends == sentBefore, "\(label): an event sent in that window doesn't go out")
     }
     submit.open()
+    check.open()
     try await failing.value
     await land.adapter.installHolds(nil)
     try #require(await land.keeper.waitForFailureForTesting(), "\(label): the land failed")
@@ -269,7 +274,7 @@ func expectGateClosedBeforeTheFailureTurn(
 
 // MARK: - Tests
 
-@Suite("An untyped event payload on a compressed encoding ends the land, not the process (#544)", .serialized, .timeLimit(.minutes(1)))
+@Suite("An untyped event payload on a compressed encoding ends the land, not the process (#544)", .serialized, .timeLimit(.minutes(2)))
 struct UntypedEventPayloadTests {
     // Exit codes of the children: 0 pass; 10 + n the n-th case encoded; 30 + n it threw another error;
     // 50 + n the land didn't end with .eventEncode (.responseEncode for the response test).

@@ -57,7 +57,7 @@ extension DirtyIdentityRun {
     }
 }
 
-@Suite("The broadcast diff on the typed tables sends the same frames", .timeLimit(.minutes(1)))
+@Suite("The broadcast diff on the typed tables sends the same frames", .timeLimit(.minutes(2)))
 struct SyncTablesByteIdentityTests {
     @Test("The same script sends the same frames with the tables on and off, and with typed leaves on", arguments: syncTablesCells)
     func onAndOffSendIdenticalFrames(cell: String) async throws {

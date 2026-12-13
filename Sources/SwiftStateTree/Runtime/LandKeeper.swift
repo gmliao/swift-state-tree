@@ -47,6 +47,10 @@ package typealias SyncTurnTicket = Ticket<SyncBindingKey>
 
 /// Where a `LandKeeper` awaits its test hold hook (`installHolds`).
 enum LandKeeperHoldPoint: Hashable, Sendable {
+    /// The core's check of a land failure noted from mail (#1498), before it returns the
+    /// `.landFailure` input that applies it: the window in which the failure is noted and not
+    /// yet applied by the check.
+    case landFailureCheck
     /// `forceShutdown`, right after its shutdown turn applied and before the destroy (#382).
     case shutdownTurnApplied
     /// The start of the destruction, after `isDraining` is set and before any destroy handler.
@@ -387,8 +391,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// closed the land's output gate (#704), as the core's `landFailure` mail (#1335 F5-0):
     /// nonisolated, no await. A step running now takes it before anything of that step goes out
     /// (`finishApply`, the sync-only turn, `runTurnOutputs`, the flow engine's final check) and
-    /// ends the land with it; otherwise the core steps it before its next step, which wakes a
-    /// tick land too (#999).
+    /// ends the land with it; otherwise the mail's step starts a check (`.landFailureCheck`)
+    /// whose result, a later entry, applies it unless a step did first, so an idle tickless
+    /// land fails too (#1498); a tick land's next step may apply it first (#999).
     ///
     /// The first failure wins. A keeper in re-evaluation never gets one: replay has no transport.
     package nonisolated func notePendingFailure(_ failure: LandFailure) {
@@ -4019,6 +4024,9 @@ extension KeeperModel {
         // as before. Then it decodes with the descriptor's type, as its handler did at apply, and
         // holds a failure as `.failed`: the event is recorded and dropped at apply, with no error
         // to the client, as before (#700 K1b-1, F11).
+        // A closed land refuses before the payload is read: its `landClosed` wins over a payload
+        // error (#1105).
+        try side.rejectIfLandClosed()
         func recordedBytes() throws -> RecordedPayloadBytes? {
             do {
                 return behavior.recordsInputs ? try RecordedPayloadBytes(of: event.source) : nil
@@ -4047,7 +4055,6 @@ extension KeeperModel {
             payload = KeeperModel.decodeWithDescriptorType(descriptor, recorded?.appliedSource ?? event.source)
         }
 
-        try side.rejectIfLandClosed()
         // Tests read the ticket each intake saw (#1055); the argument isn't built without a probe.
         side.probe?("intake-ticket \(ticket)")
         try rejectSenderIfSuperseded(behavior, playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: ticket, input: event.type, probe: side.probe)
@@ -4488,6 +4495,9 @@ extension KeeperModel {
             throw LandError.actionNotRegistered
         }
 
+        // A closed land refuses before the payload is read: its `landClosed` wins over a payload
+        // error (#1105).
+        try side.rejectIfLandClosed()
         // Decoded once, here (#521): the apply step runs this value. The source refuses what
         // today's round trip refuses in the whole tree first, so nothing is refused at apply.
         let source = envelope.source
@@ -4502,8 +4512,8 @@ extension KeeperModel {
 
         // Intake segment: the sender check, the sequence and the ticket (the sender's entry
         // generation). After the resolvers' await, only `deliverResolvedAction` runs, which
-        // validates the ticket against the current state and appends the input.
-        try side.rejectIfLandClosed()
+        // validates the ticket against the current state and appends the input. The land-closed
+        // check ran before the decode, above.
         // Tests read the ticket each intake saw (#1055); the argument isn't built without a probe.
         side.probe?("intake-ticket \(sender)")
         try rejectSenderIfSuperseded(behavior, playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: sender, input: typeIdentifier, probe: side.probe)

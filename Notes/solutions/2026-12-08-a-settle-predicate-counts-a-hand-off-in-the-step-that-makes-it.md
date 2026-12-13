@@ -75,3 +75,7 @@ predicate covers, and for each one name the value that is non-zero between the h
 input it leads to. A path with no such value is a window. A test forces it with a hold at the
 receiver (here the keeper's `.landFailedTeardown` hold, and the initialization's deferral), and
 asserts the wait is parked while the hold is closed.
+
+The core's mailbox is a hand-off too (#1105): a posted mail changes nothing the predicate reads
+until a step takes it, and a settle's own check takes no mail, so the predicate counts stored
+mail (`TurnSettleView.hasMail`).

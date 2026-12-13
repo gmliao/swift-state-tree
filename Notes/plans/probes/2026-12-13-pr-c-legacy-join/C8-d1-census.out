@@ -1,0 +1,115 @@
+# commit c682724533e6288425c6aed8702a096ff096efe4 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== enableLegacyJoin outside Tests (Sources, Examples, Benchmarks)
+Sources/SwiftStateTreeBenchmarks/TransportAdapterConcurrentStabilityBenchmarkRunner.swift:145:            enableLegacyJoin: false,
+Sources/SwiftStateTreeBenchmarks/TransportAdapterSyncBenchmarkRunner.swift:249:            enableLegacyJoin: false,
+Sources/SwiftStateTreeTransport/Pipeline/MessageDecodingPipeline.swift:12:/// In legacy mode (`enableLegacyJoin = true`), join messages are always JSON (even if server
+Sources/SwiftStateTreeTransport/Pipeline/MessageDecodingPipeline.swift:20:    let enableLegacyJoin: Bool
+Sources/SwiftStateTreeTransport/Pipeline/MessageDecodingPipeline.swift:35:        if enableLegacyJoin {
+== enableLegacyJoin in TransportAdapter.swift
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:453:    private let enableLegacyJoin: Bool
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1055:    /// **Join / lifecycle**: `createGuestSession`, `onLandDestroyed`, `enableLegacyJoin`
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1069:        enableLegacyJoin: Bool = false,
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1086:            onLandDestroyed: onLandDestroyed, enableLegacyJoin: enableLegacyJoin,
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1108:        enableLegacyJoin: Bool = false,
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1234:        self.enableLegacyJoin = enableLegacyJoin
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1306:            enableLegacyJoin: enableLegacyJoin
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3845:        if enableLegacyJoin {
+== enableLegacyJoin: true, per test file
+Tests/SwiftStateTreeTransportTests/JoinPlayerIdentityTests.swift:2
+Tests/SwiftStateTreeTransportTests/MessagePackJoinMessageTests.swift:1
+Tests/SwiftStateTreeTransportTests/MessagePackTransportTests.swift:1
+Tests/SwiftStateTreeTransportTests/ReservedSystemIDJoinTests.swift:2
+Tests/SwiftStateTreeTransportTests/RoutedJoinSupersededTests.swift:1
+Tests/SwiftStateTreeTransportTests/TransportAdapterConcurrencyTests.swift:5
+Tests/SwiftStateTreeTransportTests/TransportAdapterEdgeCasesTests.swift:5
+Tests/SwiftStateTreeTransportTests/TransportAdapterEndToEndTests.swift:3
+Tests/SwiftStateTreeTransportTests/TransportAdapterErrorHandlingTests.swift:4
+Tests/SwiftStateTreeTransportTests/TransportAdapterGuestModeTests.swift:5
+Tests/SwiftStateTreeTransportTests/TransportAdapterInitialSyncOrderingTests.swift:3
+Tests/SwiftStateTreeTransportTests/TransportAdapterInitialSyncTests.swift:1
+Tests/SwiftStateTreeTransportTests/TransportAdapterJWTErrorHandlingTests.swift:4
+Tests/SwiftStateTreeTransportTests/TransportAdapterMembershipTests.swift:1
+Tests/SwiftStateTreeTransportTests/TransportAdapterStateManagementTests.swift:5
+Tests/SwiftStateTreeTransportTests/TransportAdapterStateTransitionTests.swift:4
+Tests/SwiftStateTreeTransportTests/TransportTests.swift:3
+== total
+50
+== every other legacy-join site in Tests, case-insensitive (the 'true' sites above excluded)
+Tests/SwiftStateTreeTestSupport/AdapterTestHarness.swift:81:            enableLegacyJoin: options.enableLegacyJoin, transportEnvConfig: transportEnvConfig,
+Tests/SwiftStateTreeTestSupport/AdapterTestHarness.swift:148:    package var enableLegacyJoin: Bool
+Tests/SwiftStateTreeTestSupport/AdapterTestHarness.swift:157:        enableLegacyJoin: Bool = false,
+Tests/SwiftStateTreeTestSupport/AdapterTestHarness.swift:165:        self.enableLegacyJoin = enableLegacyJoin
+Tests/SwiftStateTreeTests/LegacyJoinAdmissionTests.swift:1:// Tests/SwiftStateTreeTests/LegacyJoinAdmissionTests.swift
+Tests/SwiftStateTreeTests/LegacyJoinAdmissionTests.swift:14:struct LegacyJoinState: StateNodeProtocol {
+Tests/SwiftStateTreeTests/LegacyJoinAdmissionTests.swift:23:private func makeLegacyJoinDefinition(maxPlayers: Int) -> LandDefinition<LegacyJoinState> {
+Tests/SwiftStateTreeTests/LegacyJoinAdmissionTests.swift:24:    Land("legacy-join-admission", using: LegacyJoinState.self) {
+Tests/SwiftStateTreeTests/LegacyJoinAdmissionTests.swift:41:private func makeLegacyJoinKeeper(maxPlayers: Int = 4) -> LandKeeper<LegacyJoinState> {
+Tests/SwiftStateTreeTests/LegacyJoinAdmissionTests.swift:42:    LandKeeper<LegacyJoinState>(
+Tests/SwiftStateTreeTests/LegacyJoinAdmissionTests.swift:43:        definition: makeLegacyJoinDefinition(maxPlayers: maxPlayers),
+Tests/SwiftStateTreeTests/LegacyJoinAdmissionTests.swift:44:        initialState: LegacyJoinState(),
+Tests/SwiftStateTreeTests/LegacyJoinAdmissionTests.swift:49:private func legacyJoin(_ keeper: LandKeeper<LegacyJoinState>, _ player: String, client: String) async throws {
+Tests/SwiftStateTreeTests/LegacyJoinAdmissionTests.swift:54:struct LegacyJoinAdmissionTests {
+Tests/SwiftStateTreeTests/LegacyJoinAdmissionTests.swift:57:        let keeper = makeLegacyJoinKeeper()
+Tests/SwiftStateTreeTests/LegacyJoinAdmissionTests.swift:59:            try await legacyJoin(keeper, "banned", client: "c0")
+Tests/SwiftStateTreeTests/LegacyJoinAdmissionTests.swift:71:        let keeper = makeLegacyJoinKeeper(maxPlayers: 1)
+Tests/SwiftStateTreeTests/LegacyJoinAdmissionTests.swift:72:        try await legacyJoin(keeper, "p1", client: "c1")
+Tests/SwiftStateTreeTests/LegacyJoinAdmissionTests.swift:74:            try await legacyJoin(keeper, "p2", client: "c2")
+Tests/SwiftStateTreeTests/LegacyJoinAdmissionTests.swift:85:        let keeper = makeLegacyJoinKeeper()
+Tests/SwiftStateTreeTests/LegacyJoinAdmissionTests.swift:86:        try await legacyJoin(keeper, "p1", client: "c-a")
+Tests/SwiftStateTreeTests/LegacyJoinAdmissionTests.swift:87:        try await legacyJoin(keeper, "p1", client: "c-b")
+Tests/SwiftStateTreeTests/RejoinHoldsPlaceTests.swift:199:    func legacyJoinInsertsAfterItsKick() async throws {
+Tests/SwiftStateTreeTransportTests/ClientFrameDepthTests.swift:159:        stage("pipeline") { try ClientFrameTargets.pipeline(encoding, legacyJoin: false).decode(data) }
+Tests/SwiftStateTreeTransportTests/ClientFrameDepthTests.swift:161:        stage("pipeline-legacy-join") { try ClientFrameTargets.pipeline(encoding, legacyJoin: true).decode(data) }
+Tests/SwiftStateTreeTransportTests/ClientFrameDepthTests.swift:399:        let message = try ClientFrameTargets.pipeline(encoding, legacyJoin: false).decode(data)
+Tests/SwiftStateTreeTransportTests/ClientFrameFuzzTests.swift:310:    static func pipeline(_ encoding: FrameEncoding, legacyJoin: Bool) -> MessageDecodingPipeline {
+Tests/SwiftStateTreeTransportTests/ClientFrameFuzzTests.swift:314:            enableLegacyJoin: legacyJoin
+Tests/SwiftStateTreeTransportTests/ClientFrameFuzzTests.swift:395:                let message = try ClientFrameTargets.pipeline(frame.encoding, legacyJoin: false).decode(data)
+Tests/SwiftStateTreeTransportTests/ClientFrameFuzzTests.swift:412:            let message = try ClientFrameTargets.pipeline(encoding, legacyJoin: false).decode(Data(frame.bytes))
+Tests/SwiftStateTreeTransportTests/ClientFrameFuzzTests.swift:484:    func adapterPipelineDecode(encoding: FrameEncoding, legacyJoin: Bool) async {
+Tests/SwiftStateTreeTransportTests/ClientFrameFuzzTests.swift:485:        let pipeline = ClientFrameTargets.pipeline(encoding, legacyJoin: legacyJoin)
+Tests/SwiftStateTreeTransportTests/ClientFrameFuzzTests.swift:486:        let target = "T3-pipeline-\(encoding)-\(legacyJoin)"
+Tests/SwiftStateTreeTransportTests/ClientFrameFuzzTests.swift:500:        let pipeline = ClientFrameTargets.pipeline(encoding, legacyJoin: false)
+Tests/SwiftStateTreeTransportTests/ClientFrameFuzzTests.swift:548:        let pipeline = ClientFrameTargets.pipeline(encoding, legacyJoin: false)
+Tests/SwiftStateTreeTransportTests/InputDecodeOnceTests.swift:251:private func makeFixture(_ choice: DecodeOnceCodec, legacyJoin: Bool = false, tick: Bool = false, recording: Bool = false, deliveryHold: TestGate? = nil) async throws -> DecodeOnceFixture {
+Tests/SwiftStateTreeTransportTests/InputDecodeOnceTests.swift:274:        adapter = TransportAdapter(keeper: keeper, transport: sent, landID: "decode-once", enableLegacyJoin: legacyJoin, encodingConfig: config)
+Tests/SwiftStateTreeTransportTests/InputDecodeOnceTests.swift:276:        adapter = TransportAdapter(keeper: keeper, transport: sent, landID: "decode-once", enableLegacyJoin: legacyJoin, codec: choice.codec)
+Tests/SwiftStateTreeTransportTests/InputDecodeOnceTests.swift:304:    func walkedOncePerInput(choice: DecodeOnceCodec, legacyJoin: Bool) async throws {
+Tests/SwiftStateTreeTransportTests/InputDecodeOnceTests.swift:306:            let fixture = try await makeFixture(choice, legacyJoin: legacyJoin)
+Tests/SwiftStateTreeTransportTests/JoinPlayerIdentityTests.swift:179:    private func legacyJoin(playerID: String?) -> Data {
+Tests/SwiftStateTreeTransportTests/JoinPlayerIdentityTests.swift:189:        await transport.handleIncomingMessage(sessionID: session, data: legacyJoin(playerID: "p2"))
+Tests/SwiftStateTreeTransportTests/JoinPlayerIdentityTests.swift:204:        await transport.handleIncomingMessage(sessionID: session, data: legacyJoin(playerID: "p2"))
+Tests/SwiftStateTreeTransportTests/JoinPlayerIdentityTests.swift:219:        await transport.handleIncomingMessage(sessionID: session, data: legacyJoin(playerID: requested))
+Tests/SwiftStateTreeTransportTests/JoinPlayerIdentityTests.swift:427:        func legacyJoin() -> Data {
+Tests/SwiftStateTreeTransportTests/JoinPlayerIdentityTests.swift:434:        await transport.handleIncomingMessage(sessionID: first, data: legacyJoin())
+Tests/SwiftStateTreeTransportTests/JoinPlayerIdentityTests.swift:443:        await transport.handleIncomingMessage(sessionID: second, data: legacyJoin())
+Tests/SwiftStateTreeTransportTests/PayloadDecodeDifferentialTests.swift:442:        let pipeline = MessageDecodingPipeline(codec: encoding.makeCodec(), opcodeDecoder: OpcodeTransportMessageDecoder(), enableLegacyJoin: false)
+Tests/SwiftStateTreeTransportTests/ReservedSystemIDJoinTests.swift:69:private func legacyJoin(playerID: String) -> Data {
+Tests/SwiftStateTreeTransportTests/ReservedSystemIDJoinTests.swift:132:        await transport.handleIncomingMessage(sessionID: ids.sessionID, data: legacyJoin(playerID: ids.playerID))
+Tests/SwiftStateTreeTransportTests/ReservedSystemIDJoinTests.swift:254:        await transport.handleIncomingMessage(sessionID: session, data: legacyJoin(playerID: "p1"))
+Tests/SwiftStateTreeTransportTests/TransportAdapterJoiningAdmissionTests.swift:123:private func legacyJoin(
+Tests/SwiftStateTreeTransportTests/TransportAdapterJoiningAdmissionTests.swift:299:        _ = try await legacyJoin(fixture, session: s1, client: ClientID("c1"), player: PlayerID("p1"))
+Tests/SwiftStateTreeTransportTests/TransportAdapterNewestWinsTests.swift:218:private func makeFixture(legacyJoin: Bool = false) async -> NewestWinsFixture {
+Tests/SwiftStateTreeTransportTests/TransportAdapterNewestWinsTests.swift:249:        enableLegacyJoin: legacyJoin
+Tests/SwiftStateTreeTransportTests/TransportAdapterNewestWinsTests.swift:397:    func legacyJoinSupersedes() async throws {
+Tests/SwiftStateTreeTransportTests/TransportAdapterNewestWinsTests.swift:398:        let f = await makeFixture(legacyJoin: true)
+== the adapter's own frame-path helpers and performJoinAnyPath's callers
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2925:        try await performJoinAnyPath(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2943:        try await performJoinAnyPath(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2951:    package func performJoinAnyPath(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7391:            await sendJoinError(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7402:            await sendJoinError(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7413:            await sendJoinError(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7430:                await sendJoinError(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7446:            await sendJoinError(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7467:            await sendJoinError(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7488:            await sendJoinError(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7552:            if let joinResult = try await performJoinAnyPath(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7568:                await sendJoinError(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7582:                if let errorData = joinErrorData(requestID: requestID, code: errorCode, message: errorMessage) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7589:            await sendJoinError(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7641:    private func sendJoinError(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7683:    private func joinErrorData(requestID: String, code: ErrorCode, message: String) -> Data? {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7696:    private func sendJoinResponse(
+Sources/SwiftStateTreeTransport/TransportAdapterBenchmarkHandle.swift:93:        guard let result = try await adapter.performJoinAnyPath(
+== what a join frame reaching the adapter gets without legacy mode
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3869:            logger.warning("Received Join message in TransportAdapter (should be handled by Router)", metadata: ["sessionID": .string(sessionID.rawValue)])

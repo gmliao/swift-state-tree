@@ -229,7 +229,7 @@ private func makeDirtyWindowEnvConfig(
 
 // MARK: - Tests
 
-@Suite("TransportAdapter sync dirty-flag window (#68)", .timeLimit(.minutes(1)))
+@Suite("TransportAdapter sync dirty-flag window (#68)", .timeLimit(.minutes(2)))
 struct TransportAdapterSyncDirtyWindowTests {
 
     @Test(

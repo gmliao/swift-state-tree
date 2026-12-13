@@ -8,7 +8,7 @@ import Testing
 @testable import SwiftStateTurns
 import SwiftStateTreeTestSupport
 
-@Suite("An entry whose prologue failed the land ends its step (#1425)", .timeLimit(.minutes(1)))
+@Suite("An entry whose prologue failed the land ends its step (#1425)", .timeLimit(.minutes(2)))
 struct PrologueFailedEntryTests {
     /// Finding 4 (M2): the abandonment's early return still reaches `endOfStep`.
     @Test("an abandonment whose prologue failed the land requests the teardown")

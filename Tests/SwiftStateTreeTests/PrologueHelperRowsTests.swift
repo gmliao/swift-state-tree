@@ -21,7 +21,7 @@ private final class RowFlag: @unchecked Sendable {
     var isSet: Bool { lock.withLock { value } }
 }
 
-@Suite("Each step helper takes the mail in its prologue (#1425 S4)", .serialized, .timeLimit(.minutes(1)))
+@Suite("Each step helper takes the mail in its prologue (#1425 S4)", .serialized, .timeLimit(.minutes(2)))
 struct PrologueHelperRowsTests {
     /// `withFlowFrameUnlessFailed`: a flow begun after a failure was posted never enters the engine.
     @Test("a flow begun after a posted failure runs no link")

@@ -24,7 +24,7 @@ function setup() {
   ;(runtime as any).ws = { send: (data: unknown) => sent.push(data), close: () => {} }
   ;(runtime as any).isConnected = true
   runtime.updateStateUpdateFeatures([StateUpdateFeatures.syncSequence])
-  const frame = (opcode: number, seq: number) => (runtime as any).handleMessage(JSON.stringify([opcode, seq, ['/score', 1, seq]]))
+  const frame = (opcode: number, seq: number) => (runtime as any).handleMessage(JSON.stringify([opcode, seq, ['/score', 1, seq]]), () => true)
   return { runtime, sent, frame }
 }
 
@@ -84,7 +84,7 @@ describe('sync acks', () => {
     runtime.createView('test-land', { schema } as any)
     const sent: unknown[] = []
     ;(runtime as any).ws = { send: (data: unknown) => sent.push(data), close: () => {} }
-    await (runtime as any).handleMessage(JSON.stringify([1, ['/score', 1, 1]]))
+    await (runtime as any).handleMessage(JSON.stringify([1, ['/score', 1, 1]]), () => true)
     vi.advanceTimersByTime(3000)
     expect(sent).toEqual([])
     runtime.disconnect()

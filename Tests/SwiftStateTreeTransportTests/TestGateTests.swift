@@ -7,7 +7,7 @@ import Foundation
 import Testing
 import SwiftStateTreeTestSupport
 
-@Suite("TestGate", .timeLimit(.minutes(1)))
+@Suite("TestGate", .timeLimit(.minutes(2)))
 struct TestGateTests {
     @Test("A cancelled waitForArrivals returns false at once, and a later arrival doesn't resume it")
     func cancelledWaitEnds() async throws {

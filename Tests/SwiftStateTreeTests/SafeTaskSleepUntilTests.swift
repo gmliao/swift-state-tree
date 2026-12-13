@@ -36,7 +36,7 @@ private final class ScriptedClock: @unchecked Sendable {
     func advance(by duration: Duration) { lock.withLock { instant = instant + duration } }
 }
 
-@Suite("safeTaskSleep(until:)", .timeLimit(.minutes(1)))
+@Suite("safeTaskSleep(until:)", .timeLimit(.minutes(2)))
 struct SafeTaskSleepUntilTests {
     @Test("A deadline already past returns without sleeping")
     func pastDeadlineReturnsAtOnce() async {

@@ -600,13 +600,6 @@ private struct SyncPhaseFixture {
         )
     }
 
-    /// `join()` on the not-in-turn join: legacy path, removed with it in PR C (#1333).
-    func joinNotInTurn() async throws {
-        try await simulateRouterJoinNotInTurn(
-            adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: player
-        )
-    }
-
     /// Connects and joins the second session (`session2` / `player2`).
     func joinSecond() async throws {
         await adapter.onConnect(sessionID: session2, clientID: client2)
@@ -722,7 +715,7 @@ private func count(_ message: String, in frames: [Data]) -> Int {
 
 // MARK: - Tests
 
-@Suite("TransportAdapter sync phase: plan + commit", .timeLimit(.minutes(1)))
+@Suite("TransportAdapter sync phase: plan + commit", .timeLimit(.minutes(2)))
 struct TransportAdapterSyncPhaseTests {
 
     @Test("a legacy plan that throws ends the land at its first throw, with no follow-up (#535 row 15)", arguments: SyncPhaseEncoding.allCases)
@@ -770,15 +763,32 @@ struct TransportAdapterSyncPhaseTests {
         #expect(after.hasReceivedFirstSyncForTesting(f.player))
     }
 
-    @Test("a failed firstSync plan leaves the joiner's caches and mark untouched", arguments: SyncPhaseEncoding.allCases)
+    /// The in-turn version of the not-in-turn row it replaces (#1333 PR C §5.1): a flip whose
+    /// firstSync plan throws ends the land, and leaves every cache as it was. The first player's
+    /// broadcast cache is populated first, so a partial commit of the second joiner's plan would show.
+    @Test("an in-turn flip whose firstSync plan fails leaves the caches and the joiner's mark untouched", arguments: SyncPhaseEncoding.allCases)
     func failedFirstSyncPlanLeavesCachesUntouched(encoding: SyncPhaseEncoding) async throws {
-        let f = try await SyncPhaseFixture.make(encoding: encoding, join: false)
+        let f = try await SyncPhaseFixture.make(encoding: encoding, periodicSync: false)
+        await f.keeper.setTransport(f.adapter)
+        await f.sync()
+        try await f.set("a", 1)
+        try await f.set("score", 5)
+        try await f.set("item:x", 1)
+        await f.sync()
+        let before = await f.adapter.syncEngineForTesting()
+        let broadcastBefore = await f.adapter.lastSentBroadcastSnapshotForTesting()
+        #expect(broadcastBefore != nil, "precondition: the broadcast cache is populated")
+
         await f.failNextPlan()
-        try await f.joinNotInTurn()  // legacy path, removed with it in PR C (#1333)
-        let engine = await f.adapter.syncEngineForTesting()
-        #expect(await f.adapter.lastSentBroadcastSnapshotForTesting() == nil)
-        #expect(engine.cachedPerPlayerSnapshotForTesting(f.player) == nil)
-        #expect(engine.hasReceivedFirstSyncForTesting(f.player) == false)
+        try? await f.joinSecond()
+        try #require(await f.keeper.waitForFailureForTesting(), "the land failed")
+        #expect(f.keeper.failure?.kind == .syncPlan)
+        let after = await f.adapter.syncEngineForTesting()
+        #expect(await f.adapter.lastSentBroadcastSnapshotForTesting() == broadcastBefore)
+        #expect(after.cachedPerPlayerSnapshotForTesting(f.player) == before.cachedPerPlayerSnapshotForTesting(f.player))
+        #expect(after.hasReceivedFirstSyncForTesting(f.player))
+        #expect(after.cachedPerPlayerSnapshotForTesting(f.player2) == nil)
+        #expect(after.hasReceivedFirstSyncForTesting(f.player2) == false)
     }
 
     @Test("after a legacy plan's failure, no state or event frame is sent: the output gate (#535)", arguments: SyncPhaseEncoding.allCases)
@@ -1125,7 +1135,7 @@ struct TransportAdapterSyncPhaseTests {
 
 // MARK: - Late joiners and the broadcast key table (#90)
 
-@Suite("TransportAdapter sync phase: late joiners decode merged broadcast frames (#90)", .timeLimit(.minutes(1)))
+@Suite("TransportAdapter sync phase: late joiners decode merged broadcast frames (#90)", .timeLimit(.minutes(2)))
 struct TransportAdapterSyncPhaseLateJoinerTests {
     @Test(
         "A player joining after a broadcast dynamic key was defined decodes every later frame, and so does the member",

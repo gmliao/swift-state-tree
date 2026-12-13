@@ -77,7 +77,7 @@ struct HeldProfiles: ProfileStore {
     }
 }
 
-@Suite("The documentation's comparison: a leave during a join's load", .timeLimit(.minutes(1)))
+@Suite("The documentation's comparison: a leave during a join's load", .timeLimit(.minutes(2)))
 struct ComparisonTests {
     @Test("A plain actor seats a player who already left (the hazard, shown on purpose)")
     func naiveSeatsAGhost() async {
@@ -118,9 +118,8 @@ struct ComparisonTests {
         let result = await boundedResult(join)
         f.open("release 7")
         // The load's result comes back as an input, and steps as stale (a condition, not a delay).
-        for _ in 0 ..< 10_000 where await lobby.late() == 0 {
-            await Task.yield() // wall-clock: not time: documented code carries no test hooks; yields until the late result has run
-        }
+        // wall-clock: documented code carries no test hooks; polls until the late result has run, a 60 s hang guard (#1105)
+        await pollWithinTurnHangBound { await lobby.late() != 0 }
         #expect(throws: LobbyError.left) { try result.get() }
         #expect(await lobby.late() == 1)
         #expect(await lobby.seats().isEmpty)

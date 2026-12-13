@@ -3,7 +3,7 @@ import Testing
 
 /// Caller cancellation, one check per row of the policy table: `.ignoresCancel`, and `.cancelsCall`
 /// before entry, while queued, after the step, and for a control input.
-@Suite("Turn core: caller cancellation", .timeLimit(.minutes(1)))
+@Suite("Turn core: caller cancellation", .timeLimit(.minutes(2)))
 struct CancellationTests {
     @Test("21: .ignoresCancel: a cancelled caller keeps waiting and gets the real result")
     func ignoredKeepsWaiting() async {

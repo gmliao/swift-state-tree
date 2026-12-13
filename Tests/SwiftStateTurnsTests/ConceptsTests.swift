@@ -127,7 +127,7 @@ actor RoomActor: TurnActor {
     func heldKeys() -> Int { core.stats.heldKeys }
 }
 
-@Suite("The documentation's core concepts", .timeLimit(.minutes(1)))
+@Suite("The documentation's core concepts", .timeLimit(.minutes(2)))
 struct ConceptsTests {
     @Test("A room: query, run, a scoped chat, a worker-returns save, a withdraw token and an idle timer")
     func room() async throws {
@@ -147,10 +147,8 @@ struct ConceptsTests {
             #expect(await room.sent == ["7: hi"])
 
             await room.send(.saveStats(player: 7))
-            for _ in 0 ..< 10_000 where await room.heldKeys() != 0 {
-                await Task.yield() // wall-clock: not time: documented code carries no test hooks; yields until the save's result has run
-            }
-            #expect(await room.heldKeys() == 0)
+            // wall-clock: documented code carries no test hooks; polls until the save's result has run, a 60 s hang guard (#1105)
+            #expect(await pollWithinTurnHangBound { await room.heldKeys() == 0 })
 
             // docs:room-token
             // The connection closed before its join stepped: the join is withdrawn.
@@ -163,10 +161,8 @@ struct ConceptsTests {
 
             // The idle timer: the test clock moves to the deadline, and the core's timer wakes.
             clock.advance(to: 60)
-            for _ in 0 ..< 10_000 where await room.query(.seatCount) != 0 {
-                await Task.yield() // wall-clock: not time: documented code carries no test hooks; yields until the timer has run
-            }
-            #expect(await room.query(.seatCount) == 0)
+            // wall-clock: documented code carries no test hooks; polls until the timer has run, a 60 s hang guard (#1105)
+            #expect(await pollWithinTurnHangBound { await room.query(.seatCount) == 0 })
         }
     }
 

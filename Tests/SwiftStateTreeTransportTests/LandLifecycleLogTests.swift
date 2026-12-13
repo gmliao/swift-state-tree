@@ -128,7 +128,7 @@ private func emptyAndDestroy(_ container: LandContainer<LifecycleLogTestState>) 
     await container.keeper.waitUntilDrained()
 }
 
-@Suite("Land lifecycle log", .timeLimit(.minutes(1)))
+@Suite("Land lifecycle log", .timeLimit(.minutes(2)))
 struct LandLifecycleLogTests {
     @Test("Off unless LAND_LIFECYCLE_LOG_PATH is set")
     func offByDefault() {

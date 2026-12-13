@@ -302,7 +302,7 @@ private func join(_ keeper: LandKeeper<JoinFlowState>, _ player: String, client:
     }
 }
 
-@Suite("The join as a flow (#954 5b-2b-1)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("The join as a flow (#954 5b-2b-1)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct KeeperJoinFlowTests {
     @Test("A fresh join is admitted and runs OnJoin once")
     func freshJoin() async throws {

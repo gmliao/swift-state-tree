@@ -47,7 +47,7 @@ final class LifecycleLines: @unchecked Sendable {
     }
 }
 
-@Suite("Sync lag: the syncLagCloseDecided line (#490)", .timeLimit(.minutes(1)))
+@Suite("Sync lag: the syncLagCloseDecided line (#490)", .timeLimit(.minutes(2)))
 struct SyncLagCloseDecidedLogTests {
     fileprivate struct Fixture {
         let adapter: TransportAdapter

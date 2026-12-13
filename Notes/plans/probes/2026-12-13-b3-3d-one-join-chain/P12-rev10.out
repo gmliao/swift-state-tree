@@ -1,0 +1,19 @@
+# commit 7d5f04d7ae02369fcea5535062ca8fc3003fa000 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+## B1 the JoinResponse is the adapter commit's frame
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:637:    /// A join that completes in a turn (#69): its JoinResponse and firstSync are frames of the
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2224:        if let inTurn, let response = inTurn.joinResponse(playerID, slot) {
+Sources/SwiftStateTreeTransport/LandRouter.swift:1194:            // JoinResponse and firstSync are sent in the flip.
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2566:        if !answered { closeSessionBehindQueuedFrames(old, generation: generation, with: .superseded) }
+## B2 the flip error has no general case; the admission's failure is a refusal
+Sources/SwiftStateTreeTransport/TransportEnvKeys.swift:91:public enum JoinFlipError: Error, Sendable, Hashable {
+Sources/SwiftStateTreeTransport/TransportEnvKeys.swift:100:    case onJoinFailed
+Sources/SwiftStateTreeTransport/LandRouter.swift:1043:            await sendJoinError(requestID: requestID, sessionID: sessionID, refusing: frame.unlessServerCaused(error), code: errorCode, message: e
+Sources/SwiftStateTreeTransport/LandRouter.swift:1314:                refusing: frame.unlessServerCaused(error),
+## B3 the close returns early without the attempt record
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2585:        guard var record = joinAttempts[sessionID], !record.closed else { return }
+## markKeeperJoinStarted before makeJoin
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3185:        attemptEnd?.markKeeperJoinStarted()
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3201:        let handle = keeper.makeJoin(
+## the writer drops after finish
+Sources/SwiftStateTreeTransport/OutboundWriter.swift:257:            counters.droppedAfterFinish += 1
+Sources/SwiftStateTreeTransport/OutboundWriter.swift:305:            counters.droppedAfterFinish += 1

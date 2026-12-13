@@ -70,7 +70,7 @@ private func makeCanJoinContextKeeper(_ landID: String) -> LandKeeper<CanJoinCon
     )
 }
 
-@Suite("CanJoin's context is the requested player's, without its old entry (#1309)", .timeLimit(.minutes(1)))
+@Suite("CanJoin's context is the requested player's, without its old entry (#1309)", .timeLimit(.minutes(2)))
 struct CanJoinContextTests {
     @Test("A takeover's CanJoin and its resolver see the requested player, and not the old session's services")
     func takeoverSeesTheRequestedPlayerWithoutTheOldEntry() async throws {

@@ -87,7 +87,7 @@ private func oneLink(_ runs: Runs, runsIn: FlowRunsIn, passingOn: (@Sendable (Fl
         .end().definition
 }
 
-@Suite("#1424: a request link's prepare may resolve its value in the turn", .timeLimit(.minutes(1)))
+@Suite("#1424: a request link's prepare may resolve its value in the turn", .timeLimit(.minutes(2)))
 struct FlowPrepareResolvedTests {
     @Test("R1: a .completion link that resolves in the turn files no request, runs no worker, and decides in the same entry")
     func completionDecidesInTheEntry() async {

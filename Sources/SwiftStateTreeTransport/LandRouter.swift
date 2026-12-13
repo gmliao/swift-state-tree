@@ -323,7 +323,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     
     // MARK: - Connection Management
     
-    /// Called when a client connects via WebSocket.
+    /// Called when a client connects via WebSocket. `sessionID` is never reused across connections: a host or transport passes a fresh ID for every connection, also after the old one is fully gone (the contract, #652).
     ///
     /// - Parameters:
     ///   - sessionID: The session identifier
@@ -1038,9 +1038,18 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // keeper's join error, so `landShuttingDown` stays a retryable JOIN_DENIED here too.
             guard isCurrent(sessionID, attempt: attempt) else { return }
             endAttempt(sessionID)
-            let (errorCode, errorMessage) = (error as? JoinError).map(AdapterErrorMapping.joinErrorResponse)
+            let (errorCode, errorMessage) = (error as? UnservedLandType).map { (ErrorCode.joinLandTypeNotFound, "Land type not served: \($0.landType)") }
+                ?? (error as? JoinError).map(AdapterErrorMapping.joinErrorResponse)
                 ?? (ErrorCode.joinRoomNotFound, "\(error)")
             await sendJoinError(requestID: requestID, sessionID: sessionID, refusing: frame.unlessServerCaused(error), code: errorCode, message: errorMessage)
+            if let unserved = error as? UnservedLandType {
+                // A client's bad input, not a server failure.
+                logger.warning("Join refused: land type not served", metadata: [
+                    "sessionID": .string(sessionID.rawValue),
+                    "landType": .string(unserved.landType)
+                ])
+                return
+            }
             logger.error("Join failed (land creation or replay load)", metadata: [
                 "sessionID": .string(sessionID.rawValue),
                 "error": .string("\(error)")
@@ -1185,7 +1194,19 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             await adapter.onDisconnect(sessionID: sessionID, clientID: clientID, generation: connectionGeneration)
             // The stale attempt arms no flip answer, so nothing else forgets its flip waiter,
             // which the disconnect resolved (#1346 S1).
-            if let admissionEnd { await adapter.forgetFlipWaiter(sessionID, attemptEnd: admissionEnd) }
+            // Its owed answer too, frameless and by identity: with a later connection
+            // registered under the ID, the disconnect above leaves the adapter's state, this
+            // attempt's obligation included (#546 B3-3d §R6.2, transitional until PR 1c).
+            // On in-turn paths the take finds nothing: a later connection's in-turn admission
+            // registers its own answer over this one. It settles two other cases, where the
+            // disconnect above returns without touching the adapter's state: a later
+            // connection registered through the router's non-in-turn path (no waiter of its
+            // own), and a later connection's join refused before its admission while its live
+            // record carries the newer generation. Replaced by PR 1c's cell 4b operation.
+            if let admissionEnd {
+                _ = await adapter.takeRouterAnswer(sessionID, attemptEnd: admissionEnd)
+                await adapter.forgetFlipWaiter(sessionID, attemptEnd: admissionEnd)
+            }
             return
         }
 
@@ -1284,7 +1305,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // overflow). Before the hand-off to the budget's expiry below: the expiry would
             // send the answer with no connection generation, and on the flip's own path an
             // admitted join is never handed to it.
-            await answerFlipFailure(flipFailure, requestID: requestID, adapter: adapter, sessionID: sessionID, clientID: clientID)
+            await answerFlipFailure(flipFailure, requestID: requestID, adapter: adapter, sessionID: sessionID, clientID: clientID, attemptEnd: admissionEnd)
 
         case .failure(let error):
             let (errorCode, errorMessage) = (error as? JoinError).map(AdapterErrorMapping.joinErrorResponse)
@@ -1319,8 +1340,23 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         }
     }
 
+    /// A join for a land type the registry doesn't serve (#1490): thrown before any creation.
+    private struct UnservedLandType: Error {
+        let landType: String
+    }
+
+    /// The registry's definition for `landType`, checked before a creation: the land type is
+    /// the one the client's join frame names, and the registry may not serve it (#1490).
+    private func servedDefinition(landType: String, landID: LandID) throws -> LandDefinition<State> {
+        guard let definition = landTypeRegistry.definition(servedFor: landType, landID: landID) else {
+            throw UnservedLandType(landType: landType)
+        }
+        return definition
+    }
+
     /// The land a join goes to: an existing one, or a new one where creation is allowed. `nil`
-    /// when it doesn't exist and may not be created.
+    /// when it doesn't exist and may not be created. Throws `UnservedLandType` before creating a
+    /// land of a type the registry doesn't serve.
     private func lookUpLand(landType: String, landInstanceId: String?, sessionID: SessionID) async throws -> (LandID, LandContainer<State>)? {
         if let instanceId = landInstanceId {
             // Case A: Join existing land, or create if allowed and doesn't exist
@@ -1346,7 +1382,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // Land doesn't exist, but auto-create is allowed (for demo/testing)
             let container = try await landManager.getOrCreateLand(
                 landID: landID,
-                definition: landTypeRegistry.getLandDefinition(landType: landType, landID: landID),
+                definition: try servedDefinition(landType: landType, landID: landID),
                 initialState: landTypeRegistry.initialStateFactory(landType, landID),
                 metadata: [:]
             )
@@ -1370,7 +1406,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         let landID = LandID.generate(landType: landType)
         let container = try await landManager.getOrCreateLand(
             landID: landID,
-            definition: landTypeRegistry.getLandDefinition(landType: landType, landID: landID),
+            definition: try servedDefinition(landType: landType, landID: landID),
             initialState: landTypeRegistry.initialStateFactory(landType, landID),
             metadata: [:]
         )
@@ -1589,6 +1625,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     ) async {
         // On every exit, the error sends below included.
         defer { flipWaitEnded() }
+        await holds.at(.flipEnded)
         // The adapter drops the waiter the outcome came from, as its `awaitJoined` did.
         await pending.adapter.forgetFlipWaiter(sessionID, attemptEnd: end)
         switch outcome {
@@ -1600,7 +1637,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             logger.info("Join successful: session=\(sessionID.rawValue), landID=\(pending.landID.rawValue), playerID=\(playerID.rawValue)")
         case .failure(let failure):
             guard isCurrent(sessionID, attempt: attempt) else { return }
-            await answerFlipFailure(failure, requestID: pending.requestID, adapter: pending.adapter, sessionID: sessionID, clientID: clientID)
+            await answerFlipFailure(failure, requestID: pending.requestID, adapter: pending.adapter, sessionID: sessionID, clientID: clientID, attemptEnd: end)
         }
     }
 
@@ -1610,7 +1647,8 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     /// failure: an admission that ended between the keeper's admitting step and the join's end
     /// (#1097, I1) is answered with what ended it, as the flip's waiter would have answered.
     private func answerFlipFailure(
-        _ failure: JoinFlipError, requestID: String, adapter: TransportAdapter, sessionID: SessionID, clientID: ClientID
+        _ failure: JoinFlipError, requestID: String, adapter: TransportAdapter, sessionID: SessionID, clientID: ClientID,
+        attemptEnd: JoinAttemptEnd?
     ) async {
         // The connection this failure is about, read in the segment of the check: the final
         // frame's close below must not reach a later connection under the same ID. A supersede
@@ -1645,7 +1683,24 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // session when it runs that close, so a frame sent from here would be lost.
             break
         case .landClosed:
-            await sendJoinError(requestID: requestID, sessionID: sessionID, refusing: nil, code: .joinDenied, message: "Land is shutting down, retry the join", generation: connectionGeneration)
+            // The router owns this answer: it takes the owed answer first, so an owner that
+            // answered meanwhile (a supersede, a close, the disconnect) leaves it unsent
+            // (#546 B3-3d §R6.2). The error doesn't close the session. Its frame and its
+            // destination are fixed before the take's hop: `endAttempt` above lets the client
+            // retry on this connection, and a retry admitted meanwhile must not get this
+            // refusal through its writer or its encoder. So it goes to this connection's
+            // generation only, JSON as for a session in the handshake.
+            let errorData = joinErrorData(requestID: requestID, code: .joinDenied, message: "Land is shutting down, retry the join")
+            if let attemptEnd, !(await adapter.takeRouterAnswer(sessionID, attemptEnd: attemptEnd)) { break }
+            await holds.at(.landClosedTaken)
+            guard let errorData else {
+                // The encoding failed: the close alone, as the final frame's fallback does.
+                await transport.closeSession(sessionID, with: .normal, generation: connectionGeneration)
+                break
+            }
+            await transport.sendSessionFrames([
+                SessionFrame(data: errorData, sessionID: sessionID, connectionGeneration: connectionGeneration, kind: .text)
+            ])
         case .timeout, .onJoinFailed, .eventOverflow, .inboundOverflow:
             let (code, message): (ErrorCode, String) = switch failure {
             case .timeout: (.joinDenied, JoinTimeoutPhase.flip.message)
@@ -1657,9 +1712,12 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // the close behind it, so the close can't overtake it (handed to the connection
             // within `JoinFlipConfig.finalFrameCloseTimeout`).
             if let errorData = joinErrorData(requestID: requestID, code: code, message: message) {
-                await adapter.sendFinalFrameAndClose(errorData, kind: .text, to: sessionID, generation: connectionGeneration)
+                await adapter.sendFinalFrameAndClose(errorData, kind: .text, to: sessionID, generation: connectionGeneration, attemptEnd: attemptEnd)
             } else {
-                await transport.closeSession(sessionID, with: .normal, generation: connectionGeneration)
+                // The encoding failed: the close alone, still only for the answer's owner.
+                var owns = true
+                if let attemptEnd { owns = await adapter.takeRouterAnswer(sessionID, attemptEnd: attemptEnd) }
+                if owns { await transport.closeSession(sessionID, with: .normal, generation: connectionGeneration) }
             }
             // The adapter's cleanup (membership, slot, joining record, and the keeper's player
             // through `keeper.leave`) runs here, through its membership queue: the session is
@@ -2024,6 +2082,12 @@ enum LandRouterHoldPoint: Hashable, Sendable {
     /// A flip wait after its join flipped (the JoinResponse is sent), before the phase becomes
     /// `.joined` (#69).
     case flipWaitResumed
+    /// A flip's answer as it starts, before the router drops the adapter's waiter
+    /// (`forgetFlipWaiter`, #1451): the window before the router's first hop back.
+    case flipEnded
+    /// A flip's `.landClosed` refusal after it took the owed answer, before it sends to the
+    /// connection it read (#546 B3-3d): a retry on the same connection can be admitted here.
+    case landClosedTaken
     /// A flip wait whose join failed, after it read the connection generation and ended the
     /// attempt, before it sends the failure (#911): another join of the player can supersede
     /// the session, and its client reconnect under the ID, before the final frame goes out.

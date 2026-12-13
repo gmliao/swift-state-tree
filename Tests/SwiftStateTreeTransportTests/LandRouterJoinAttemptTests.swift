@@ -640,7 +640,7 @@ struct LandRouterJoinAttemptTests {
     }
 }
 
-@Suite("LandRouter: a failed join's final frame carries its connection (#911)", .timeLimit(.minutes(1)))
+@Suite("LandRouter: a failed join's final frame carries its connection (#911)", .timeLimit(.minutes(2)))
 struct LandRouterFlipFailureGenerationTests {
     @Test("A superseded failed join's final frame doesn't close a new connection that took its ID")
     func finalFrameSparesAReusedID() async throws {

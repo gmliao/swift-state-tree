@@ -59,7 +59,7 @@ struct HeroDefenseFreezeResumeTests {
                 let before = await keeper.debugLastCommittedTickId()
                 let frozenHash = ReevaluationEngine.calculateStateHash(await keeper.currentState())
                 // Ticks asked for while frozen don't run (the tick loop's, here stepped by hand).
-                for _ in 0..<5 { await keeper.stepTickOnce() }
+                for _ in 0..<5 { await stepOnce(keeper) }
                 #expect(await keeper.debugLastCommittedTickId() == before)
                 #expect(ReevaluationEngine.calculateStateHash(await keeper.currentState()) == frozenHash)
                 await keeper.debugResume(generation: 1)
@@ -84,9 +84,9 @@ struct HeroDefenseFreezeResumeTests {
                     await Task.yield()  // wall-clock: the keeper has no queued-input event to wait on; bounded at 100,000 spins
                 }
             }
-            await keeper.stepTickOnce()
+            await stepOnce(keeper)
             await Task.yield()  // wall-clock: cooperative yield between CPU-bound ticks, not a wait
-            for send in sends { try await send.value }
+            for send in sends { try await boundedCall("tick \(i): a queued action's answer") { try await send.value } }
             var state = await keeper.currentState()
             if scoreless { state.score = 0 }
             if let sample = stats.takeWindow()[landID] {

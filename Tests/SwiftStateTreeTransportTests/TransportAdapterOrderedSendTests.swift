@@ -606,21 +606,6 @@ final class OrderedSendFlag: @unchecked Sendable {
     var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
 }
 
-func orderedWaitUntil(
-    _ what: String,
-    timeout: Duration = .seconds(3),
-    _ condition: () -> Bool
-) async throws {
-    let deadline = ContinuousClock.now + timeout
-    while !condition() {
-        guard ContinuousClock.now < deadline else {
-            Issue.record("timed out waiting for \(what)")
-            throw CancellationError()
-        }
-        try await Task.sleep(for: .milliseconds(1))
-    }
-}
-
 /// Lock-protected state of `BlockingTransport`, readable from the test without hopping onto it.
 final class BlockingTransportBox: @unchecked Sendable {
     private let lock = NSLock()
