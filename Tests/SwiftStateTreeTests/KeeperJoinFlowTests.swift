@@ -915,3 +915,61 @@ extension KeeperJoinFlowTests {
         }
     }
 }
+
+/// Rows of the B3-3d plan's keeper credits (#546, PR 1a; plan
+/// `Notes/plans/2026-12-13-b3-3d-one-join-chain.md` §R5.3, §R6.1, §R6.9): a cancelled caller's
+/// void wakes the join parked on its player's leave, and a destroyed keeper is released.
+/// These are pins on today's wake (a `Task` that sends `.joinCallerCancelled`); PR 1a moves the
+/// wake to the keeper's standing void credit and keeps them green.
+@Suite("The keeper's void wake and credits (#546 B3-3d PR 1a)", .timeLimit(.minutes(2)))
+struct KeeperVoidWakeRowsTests {
+    /// v6 (§R5.3, §R6.9): a takeover parked on the old entry's leave, its caller cancelled. The
+    /// void alone ends the parked join's instance: no tick, input or leave end carries it. The
+    /// caller gets `CancellationError`, the join holds nothing, and the old entry stays.
+    @Test("v6: a cancelled takeover parked on the leave is answered by its void alone", arguments: [false, true])
+    func cancelledParkedTakeoverIsAnsweredByItsVoid(tick: Bool) async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(heldLeaveResolver: true, tick: tick))
+        let leaveGate = JoinFlowGates.gate("\(landID):leave")
+        defer { leaveGate.open() }
+        let first = try await keeper.stepTicks { await join(keeper, "p1", client: "a") }
+        #expect(first == .allowed("p1"))
+        let takeover = Task { await join(keeper, "p1", client: "b") }
+        guard await leaveGate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the old entry's OnLeave resolver: not reached"); return }
+        await keeper.waitForLeaveEndWaitersForTesting(PlayerID("p1"), count: 1)
+        #expect(await keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 1, "the takeover is parked on the leave's end")
+        takeover.cancel()
+        guard let answer = await valueWithinHangBound(takeover) else { Issue.record("the cancelled parked takeover was never answered"); return }
+        #expect(answer == .other(String(describing: CancellationError())), "\(answer)")
+        #expect(await keeper.leaveEndWaiterCountForTesting(PlayerID("p1")) == 0, "the parked join's wait outlived it")
+        let holds = await keeper.testPort.joinHolds()
+        #expect(holds.reservations == 0 && holds.attempts == 0, "the cancelled join's holds outlived it: \(holds)")
+        leaveGate.open()
+    }
+
+    /// r25 (§R6.1): a destroyed land's keeper is released. PR 1a stores the keeper's own credits
+    /// on it, each holding the keeper; the retirement in `drainFinished`/`drainEnded` breaks that
+    /// cycle, and without it this row goes red (M-R6.1).
+    @Test("r25: a destroyed land releases its keeper", arguments: [false, true])
+    func destroyedLandReleasesItsKeeper(tick: Bool) async throws {
+        weak var weakKeeper: LandKeeper<JoinFlowState>?
+        weak var weakCore: LiveLandTurns?
+        do {
+            let (keeper, _) = makeJoinFlowKeeper(JoinFlowLandShape(tick: tick))
+            let first = try await keeper.stepTicks { await join(keeper, "p1", client: "a") }
+            #expect(first == .allowed("p1"))
+            await keeper.forceShutdown()
+            await keeper.waitUntilDrained()
+            await keeper.waitForDrainTaskForTesting()
+            weakKeeper = keeper
+            weakCore = keeper.liveTurns
+            #expect(weakCore != nil, "control: a live keeper runs on its core")
+        }
+        // A credit's wake holds the core (D0), and the core's behavior would hold the credits.
+        var released = false
+        for _ in 0..<10_000 {
+            if weakKeeper == nil && weakCore == nil { released = true; break }
+            await Task.yield() // wall-clock: a weak reference has no event to wait on; the bound is a yield count (#1466 d13c)
+        }
+        #expect(released, "the destroyed land's keeper or core is still held: keeper \(weakKeeper == nil ? "released" : "held"), core \(weakCore == nil ? "released" : "held")")
+    }
+}
