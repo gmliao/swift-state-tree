@@ -50,10 +50,10 @@ extension KeeperModel {
 
     /// The model-level invariants (#1382 §6, layer 2; #1335 F4a). Checked only where they
     /// hold by construction:
-    /// - X1 (on the leave flow path): every leave in flight has an owner that ends it, a pending
-    ///   leave input of its player or a leave flow's unresolved window of that entry. On the
-    ///   drive, a running OnLeave effect owns it, which the model doesn't hold.
-    /// - X2 (on both leave paths): every join attempt in membership is held by a live join flow
+    /// - X1: every leave in flight has an owner that ends it, a pending leave input of its player
+    ///   or a leave flow's unresolved window of that entry. The report runs only on a core, which
+    ///   only a live keeper has, and every live keeper declares the leave flows (F4c).
+    /// - X2: every join attempt in membership is held by a live join flow
     ///   instance's `reservation`, and every such hold names an attempt membership has. The join
     ///   is a flow on both paths: its intake begins the attempt and acquires the reservation in
     ///   one apply, and the instance's exit releases it (`flowReleaseAcquired` → `endAttempt`).
@@ -71,16 +71,14 @@ extension KeeperModel {
         for number in holders.subtracting(attempts).sorted() {
             violations.append("X2: a join flow instance holds attempt \(number)'s reservation, which membership has no record of")
         }
-        if behavior.leaveFlowIndex != nil {
-            let pendingLeaves = Set(pendingItems.compactMap { item -> PlayerID? in
-                guard case let .lifecycle(lifecycle) = item, lifecycle.kind == .leave else { return nil }
-                return lifecycle.playerID
-            })
-            let windows = Set(membership.leaveFlowWindows.values.filter { !$0.resolved }.map { "\($0.player.rawValue)@\($0.generation)" })
-            for (player, generation) in membership.leavesInFlight.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
-                if !pendingLeaves.contains(player) && !windows.contains("\(player.rawValue)@\(generation)") {
-                    violations.append("X1: \(player.rawValue)'s leave in flight (entry \(generation)) has no owner: no pending leave input, no leave flow's window")
-                }
+        let pendingLeaves = Set(pendingItems.compactMap { item -> PlayerID? in
+            guard case let .lifecycle(lifecycle) = item, lifecycle.kind == .leave else { return nil }
+            return lifecycle.playerID
+        })
+        let windows = Set(membership.leaveFlowWindows.values.filter { !$0.resolved }.map { "\($0.player.rawValue)@\($0.generation)" })
+        for (player, generation) in membership.leavesInFlight.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+            if !pendingLeaves.contains(player) && !windows.contains("\(player.rawValue)@\(generation)") {
+                violations.append("X1: \(player.rawValue)'s leave in flight (entry \(generation)) has no owner: no pending leave input, no leave flow's window")
             }
         }
         return violations

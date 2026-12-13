@@ -132,6 +132,7 @@ extension KeeperModel {
                 }
                 // The transport goes with its last call (#346): the side keeps no port past the end.
                 frame.side.teardownPort = nil
+                frame.side.failureClosedPort = nil
                 frame.side.teardownRandom = nil
                 return progress
             }

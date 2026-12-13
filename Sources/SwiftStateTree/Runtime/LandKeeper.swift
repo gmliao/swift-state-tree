@@ -1079,8 +1079,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             coreBehavior.declareDrainFlow()
             // The initialization flow (F6a-1), the only path since F6c-1.
             coreBehavior.declareInitializationFlow()
-            // The leave flows (F4a), the default since F4b; `KEEPER_LEAVE_PATH=drive` keeps the drive leave.
-            if KeeperLeavePath.forNewKeepers == .flow { coreBehavior.declareLeaveFlows() }
+            // The leave flows (F4a), the only live leave since F4c.
+            coreBehavior.declareLeaveFlows()
             // A join's input turn takes a record number only when it will be OnJoin's (#954
             // 5b-2b, case 12): a land without OnJoin records nothing for a join.
             self.model.membership.setJoinInputTurnTakesSequence(coreBehavior.ops.onJoin != nil && coreBehavior.config.mode != .reevaluation)
@@ -1788,7 +1788,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         twin.declareJoinFlow()
         twin.declareDrainFlow()
         twin.declareInitializationFlow()
-        if KeeperLeavePath.forNewKeepers == .flow { twin.declareLeaveFlows() }
+        twin.declareLeaveFlows()
         return (twinModel, twin, store, self)
     }
 
@@ -2777,7 +2777,12 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             // Inside a core step, that step fails on the sentinel's cause (`applyReentryFailure`);
             // a post would hand the cause a second consumer at the next boundary (F5-0, plan §3.1
             // (c)). The refusal's own call decided it, with no second read.
-            if !refusal.inStep { notePendingFailure(refusal.failure) }
+            // Outside one, post and submit, as the adapter's `failOutsideTurn` does (#1425 nit):
+            // the submit wakes a keeper with no step due.
+            if !refusal.inStep {
+                notePendingFailure(refusal.failure)
+                submitLandFailure(refusal.failure)
+            }
             return
         }
         let reported = sentinel.noteRefusal(through: entry)
@@ -5219,18 +5224,8 @@ extension KeeperModel {
     /// append as a success, with no outputs and the failure. Its handler is OnLeaveFailed, or
     /// OnLeave with `ctx.resolverFailure`. A drain that started during the resolvers drops it as
     /// it drops a success.
-    mutating func leaveResolversFailed(
-        _ behavior: KeeperBehavior,
-        _ side: inout KeeperTurnSide,
-        _ outputs: inout TurnOutputs,
-        _ capture: KeeperLeaveCapture,
-        error: any Error
-    ) -> KeeperLeaveRequest {
-        leaveResolversFailed(behavior, &side, &outputs, capture, failure: ResolverFailure(error), logged: "\(error)")
-    }
-
-    /// `leaveResolversFailed` with the failure already built: a leave flow's worker caught the
-    /// error and carried it as a value (F4a), with the text the warning logs.
+    /// The failure is already built: the leave flow's worker caught the error and carried it as a
+    /// value (F4a), with the text the warning logs.
     mutating func leaveResolversFailed(
         _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,
@@ -5494,6 +5489,9 @@ extension KeeperModel {
         endAllLeavesInFlight(&side)
         // A keeper never attached reaches the adapter bound by its first sync request (#546 L2a).
         let transport = side.attachedTransport ?? side.sharedBoundRequester.port
+        // #698: the port this failure closes is the teardown's, whatever a later step binds
+        // (an attach whose prologue failed the land binds its port after this, #1425).
+        side.failureClosedPort = transport
         // The output gate closes in the mark: no new state or event frame from here (§3.2 step 4).
         // The sentinel already closed it for a re-entry when it is the same gate; a second close
         // outside the sentinel's guard could nest a re-entry through a misbehaving port.
@@ -5808,8 +5806,10 @@ extension KeeperModel {
             }
         case .failed:
             // A transport that reports a thrown plan without its failure: the first throw ends
-            // the land, as `.landFailed` does (#535).
+            // the land, as `.landFailed` does (#535). A failure posted before it is older and
+            // wins: the mailbox is taken first (#1425 S1).
             inTurnSyncDue = false
+            if applyPendingTransportFailure(behavior, &side, &outputs) { return }
             failLand(behavior, &side, &outputs, LandFailure(
                 kind: .syncPlan,
                 detail: "the transport reported a failed sync plan",
@@ -5817,6 +5817,8 @@ extension KeeperModel {
             ))
         case let .landFailed(reported):
             inTurnSyncDue = false
+            // As `.failed`: an older posted failure is the land's cause (#1425 S1).
+            if applyPendingTransportFailure(behavior, &side, &outputs) { return }
             failLand(behavior, &side, &outputs, reported)
         case .notRequested, .unsupported:
             break

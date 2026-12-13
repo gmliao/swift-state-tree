@@ -199,6 +199,12 @@ struct KeeperModel: FlowHost {
     /// The drain flow's begin is owed to the tick in flight (F5a): its record's step begins the
     /// teardown once no tick is in flight.
     var teardownOwedAfterTick: Bool = false
+    /// A step prologue failed the land since its machine entry reset it (#1425 M2): the entries
+    /// that don't end through `handle`'s epilogue (`handleAbandoned`, `handleWaitEnded`) then
+    /// end their step on exit, once.
+    var prologueFailedLand: Bool = false
+    /// `endOfStep`'s runs, for those entries' once-check (#1425 M2).
+    var endOfStepRuns: Int = 0
     /// The drain was started by the land's failure (`startFailureTeardownIfNeeded`, F5a): the
     /// drain flow's start carries the failure, and its notice link tells the port. An ordinary
     /// drain the land failed during makes no `landDidFail` call.
@@ -328,8 +334,8 @@ struct KeeperBehavior: Sendable {
     /// The initialization flow's index in `flowDefinitions` (F6a-1), on a live keeper (a
     /// re-evaluation keeper declares none, #612).
     var initializationFlowIndex: Int?
-    /// The leave flows' indices in `flowDefinitions` (F4a), on a live keeper whose leave path is
-    /// `.flow` (`KeeperLeavePath`): `leave` (a caller's) and `takeoverLeave` (no caller).
+    /// The leave flows' indices in `flowDefinitions` (F4a), on a live keeper (every live keeper
+    /// since F4c): `leave` (a caller's) and `takeoverLeave` (no caller).
     var leaveFlowIndex: Int?
     var takeoverLeaveFlowIndex: Int?
 }

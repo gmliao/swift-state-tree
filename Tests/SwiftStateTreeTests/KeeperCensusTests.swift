@@ -144,7 +144,7 @@ enum KeeperCensus {
             "behavior.drainFlowIndex": .behavior,
             "behavior.initializationFlowIndex": .behavior,
             "behavior.joinLandEndAnswers": .behavior,
-            // #1335 F4a: the leave flows' indices; the flow is the default since F4b (KEEPER_LEAVE_PATH=drive keeps the drive leave until F4c).
+            // #1335 F4a: the leave flows' indices, every live keeper's since F4c.
             "behavior.leaveFlowIndex": .behavior,
             "behavior.takeoverLeaveFlowIndex": .behavior,
             // #546 row c (#1269): the entry notices' sink slot, a set-once, lock-guarded
@@ -181,6 +181,7 @@ enum KeeperCensus {
             "turnSide.attachedSyncsInTurn": .outside(.bindingToken),
             "turnSide.releasedStandIn": .outside(.bindingToken),
             "turnSide.teardownPort": .outside(.bindingToken),
+            "turnSide.failureClosedPort": .outside(.bindingToken),
             "turnSide.teardownRandom": .outside(.stepScope),
             "turnSide.sharedBoundRequester": .outside(.bindingToken),
             "turnSide.sharedAttachedGate": .outside(.bindingToken),
@@ -282,6 +283,10 @@ enum KeeperCensus {
             "model.flows": .model,
             "model.flowInputTurnAppended": .model,
             "model.flowFrameLent": .model,
+            // #1425 M2: bookkeeping, no land state. The core's count of step ends, for the
+            // entry's once check, and that check's flag, set and cleared within one entry.
+            "model.endOfStepRuns": .model,
+            "model.prologueFailedLand": .model,
             "model.recorderSubmissionCount": .model,
             "model.membership.leavesInFlight": .model,
             // #954 5b-2b: the join flow's attempts.
@@ -399,6 +404,7 @@ extension KeeperCensus {
         "turnSide.attachedSyncsInTurn": "the binding token: the stored witness answer, set by .setTransport's step (K2-2 commit 3a)",
         "turnSide.releasedStandIn": "the binding token: the released stand-in the drain's end (drainEnded) makes and a later .setTransport attaches",
         "turnSide.teardownPort": "the binding token: the port the drain flow's begin captured, which its notify link tells (F5a, #698)",
+        "turnSide.failureClosedPort": "the binding token: the port the land's failure closed, which the failure's teardown captures (#698, Codex r2 F2 on #1430)",
         "turnSide.teardownRandom": "the step scope's generator: the drain flow's one detached copy, which its destroy handlers and AfterFinalize continue (F5a)",
         "turnSide.sharedBoundRequester": "the binding token",
         "turnSide.sharedAttachedGate": "the binding token: the attached transport's copy a facade reads during a step (K2-2 commit 4, plan §14.2), written through attachedTransport's didSet",
@@ -605,7 +611,8 @@ struct KeeperCensusTests {
         // drive's `.destroyHandlerResolved`, `.afterFinalizeReturned` and `.drainFinished`, 45 → 42.
         // #1335 F6c-1: the initialization drive's `.initializeResolved`, `.initializeRecorded` and
         // `.initializeDone`, 42 → 39.
-        #expect(routed.count == 39 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
+        // #1335 F4c: the drive leave's `.leaveStepped` left with the drive, 39 → 38.
+        #expect(routed.count == 38 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
         #expect(KeeperInputRoutes.deferred.values.allSatisfy { !$0.isEmpty })
         let queries = KeeperQueryRoutes.routed, deferredQueries = Set(KeeperQueryRoutes.deferred.keys)
         #expect(queries.isDisjoint(with: deferredQueries))
