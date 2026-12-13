@@ -1,0 +1,82 @@
+# commit 849e82e28b6a0de3f21bbe6dfe412fb2cf4658b8 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+
+## C1a enableLegacyJoin: true anywhere outside tests
+(none)
+
+## C1b builder-less public join or syncStateForNewPlayer outside the package's tests
+Examples/Demo/Tests/DemoContentTests/SyncTablesFrameIdentityTests.swift:69:        _ = try await keeper.stepTicks(until: { try await adapter.performJoin(
+Examples/Demo/Tests/DemoContentTests/SyncTablesFrameIdentityTests.swift:75:        await adapter.syncStateForNewPlayer(playerID: PlayerID(name), sessionID: session)
+Examples/GameDemo/Sources/EncodingBenchmark/BenchmarkExecution.swift:329:            if let result = try? await keeper.stepTicks(until: { try await adapter.performJoin(
+Examples/GameDemo/Sources/EncodingBenchmark/BenchmarkExecution.swift:335:                await adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
+Examples/GameDemo/Sources/EncodingBenchmark/BenchmarkExecution.swift:532:                if let result = try? await room.keeper.stepTicks(until: { try await room.adapter.performJoin(
+Examples/GameDemo/Sources/EncodingBenchmark/BenchmarkExecution.swift:538:                    await room.adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
+Examples/GameDemo/Sources/EncodingBenchmark/BenchmarkExecution.swift:727:                if let result = try? await room.keeper.stepTicks(until: { try await room.adapter.performJoin(
+Examples/GameDemo/Sources/EncodingBenchmark/BenchmarkExecution.swift:733:                    await room.adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
+Examples/GameDemo/Sources/EncodingBenchmark/BenchmarkExecution.swift:923:            if let result = try? await keeper.stepTicks(until: { try await adapter.performJoin(
+Examples/GameDemo/Sources/EncodingBenchmark/BenchmarkExecution.swift:929:                await adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
+Examples/GameDemo/Sources/EncodingBenchmark/BenchmarkExecution.swift:1156:        if let result = try? await keeper.stepTicks(until: { try await adapter.performJoin(
+Examples/GameDemo/Sources/EncodingBenchmark/BenchmarkExecution.swift:1162:            await adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
+Examples/GameDemo/Sources/EncodingBenchmark/EncodingBenchmarkMain.swift:190:            if let result = try? await keeper.stepTicks(until: { try await adapter.performJoin(
+Examples/GameDemo/Sources/EncodingBenchmark/EncodingBenchmarkMain.swift:196:                await adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
+Examples/GameDemo/Sources/EncodingBenchmark/EncodingBenchmarkMain.swift:540:            if let result = try? await keeper.stepTicks(until: { try await adapter.performJoin(
+Examples/GameDemo/Sources/EncodingBenchmark/EncodingBenchmarkMain.swift:546:                await adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
+Examples/GameDemo/Sources/EncodingBenchmark/EncodingBenchmarkMain.swift:951:        if let result = try? await keeper.stepTicks(until: { try await adapter.performJoin(
+Examples/GameDemo/Sources/EncodingBenchmark/EncodingBenchmarkMain.swift:957:            await adapter.syncStateForNewPlayer(playerID: result.playerID, sessionID: sessionID)
+Examples/GameDemo/Sources/EncodingBenchmark/Rejoin.swift:78:        guard let result = try? await room.keeper.stepTicks(until: { try await room.adapter.performJoin(
+Examples/GameDemo/Sources/EncodingBenchmark/Rejoin.swift:97:        await room.adapter.syncStateForNewPlayer(playerID: playerID, sessionID: sessionID)
+Examples/GameDemo/Tests/SyncTablesFrameIdentityTests.swift:84:        _ = try await keeper.stepTicks(until: { try await adapter.performJoin(
+Examples/GameDemo/Tests/SyncTablesFrameIdentityTests.swift:90:        await adapter.syncStateForNewPlayer(playerID: PlayerID(name), sessionID: session)
+Sources/SwiftStateTreeBenchmarks/TransportAdapterConcurrentStabilityBenchmarkRunner.swift:164:            if let joined = try? await adapter.performJoin(
+Sources/SwiftStateTreeBenchmarks/TransportAdapterConcurrentStabilityBenchmarkRunner.swift:171:                await adapter.syncStateForNewPlayer(playerID: joined.playerID, sessionID: sessionID)
+Sources/SwiftStateTreeBenchmarks/TransportAdapterSyncBenchmarkRunner.swift:268:            if let joined = try? await adapter.performJoin(
+Sources/SwiftStateTreeBenchmarks/TransportAdapterSyncBenchmarkRunner.swift:275:                await adapter.syncStateForNewPlayer(playerID: joined.playerID, sessionID: sessionID)
+
+## C1c recorded reason values: behindCommitRepair in fixtures, goldens or docs
+(none)
+
+## C1d holds and counters that die with the path: their test users
+Tests/SwiftStateTreeTransportTests/AdapterNestedEntryTests.swift:71:        await land.adapter.installHolds(HoldRegistry.at(.failedPlanFollowUp) { await gate.arrive() })
+Tests/SwiftStateTreeTransportTests/AdapterNestedEntryTests.swift:92:        await land.adapter.installHolds(HoldRegistry.at(.failedPlanFollowUp) { await gate.arrive() })
+Tests/SwiftStateTreeTransportTests/LandRouterJoinAttemptTests.swift:450:        #expect(registry.arrivalCount(at: .sendingInitialSync) == 0)
+Tests/SwiftStateTreeTransportTests/LandRouterJoinAttemptTests.swift:579:        #expect(registry.arrivalCount(at: .sendingInitialSync) == 0)
+Tests/SwiftStateTreeTransportTests/PerPlayerSyncTablesScenarioTests.swift:198:        await adapter.installHolds(HoldRegistry.at(.failedPlanFollowUp) { await followUps.arrive() })
+Tests/SwiftStateTreeTransportTests/SyncOutputVerifierTests.swift:333:        await adapter.installHolds(HoldRegistry.at(.failedPlanFollowUp) { await gate.arrive() })
+Tests/SwiftStateTreeTransportTests/TicklessPassOrdinalTests.swift:406:        await f.adapter.installHolds(HoldRegistry.at(.initialSyncAfterRead) { await afterRead.arrive() })
+Tests/SwiftStateTreeTransportTests/TicklessPassOrdinalTests.swift:420:        #expect(await f.adapter.initialSyncsDroppedLandFailed == 1)
+Tests/SwiftStateTreeTransportTests/TicklessPassOrdinalTests.swift:421:        #expect(await f.adapter.initialSyncsDroppedStale == 0)
+
+## C1e the same names in Sources
+Sources/SwiftStateTree/Runtime/LandKeeperTransport.swift:364:    case behindCommitRepair
+Sources/SwiftStateTreeTransport/LandRouter.swift:1222:            // Note: initialSyncingPlayers is managed by syncStateForNewPlayer via withInitialSync
+Sources/SwiftStateTreeTransport/LandRouter.swift:1249:            // syncStateForNewPlayer automatically manages initialSyncingPlayers via withInitialSync
+Sources/SwiftStateTreeTransport/LandRouter.swift:1250:            await holds.at(.sendingInitialSync)
+Sources/SwiftStateTreeTransport/LandRouter.swift:2063:    case sendingInitialSync
+Sources/SwiftStateTreeTransport/SyncPhaseTypes.swift:67:struct StandaloneFirstSyncRefused: Error {}
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:259:                await holds.at(.failedPlanFollowUp)
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:261:                return await worker.interimAct { access in _ = access.syncTurnNow(reason: .behindCommitRepair, ticket: ticket) } != nil
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:24:    case failedPlanFollowUp
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:50:    case initialSyncAfterRead
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:701:    private(set) var initialSyncsDroppedStale = 0
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:705:    private(set) var initialSyncsDroppedBehindCommit = 0
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:709:    private(set) var initialSyncsDroppedLandFailed = 0
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:952:    package func setFirstSyncPlanFaultForTesting(_ fault: (@Sendable () throws -> Void)?) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2134:    private func withInitialSync<T: Sendable>(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2702:    /// Note: Prefer using `withInitialSync(for:operation:)` for automatic cleanup.
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4537:    private func startDelayedFollowUpSync() {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4538:        coreSend("startDelayedFollowUpSync", .repair)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:6737:        await holds.at(.initialSyncAfterRead)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:6745:            initialSyncsDroppedStale += 1
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:6755:            initialSyncsDroppedLandFailed += 1
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:6771:            initialSyncsDroppedBehindCommit += 1
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:6778:            if !keeper.hasPeriodicSync { startDelayedFollowUpSync() }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:6808:            throw StandaloneFirstSyncRefused()
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:6890:        _ = await withInitialSync(for: playerID, sessionID: sessionID) { ticket in
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7548:        _ = await withInitialSync(for: joinResult.playerID, sessionID: joinResult.sessionID) { ticket in
+
+## C1f inTurn == nil readers (the joining record's optional)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2107:        joiningSessions[sessionID]?.inTurn != nil
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2347:        guard joiningSessions[sessionID]?.ticket == ticket, joiningSessions[sessionID]?.inTurn != nil else { return }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2682:        return joiningSessions[sessionID]?.inTurn != nil ? .admittedCompletesInTurn : .admitted
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3419:        plan.completesInTurn = admitted && joining?.inTurn != nil
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5517:        if includingQueued && useStateUpdateWithEvents && joining.inTurn != nil {
+

@@ -1,0 +1,14 @@
+# commit 849e82e28b6a0de3f21bbe6dfe412fb2cf4658b8 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# macOS debug; whole Transport target serially with the patch; count | test | the frame join's completedInTurn
+Test run with 1279 tests in 192 suites failed after 50.957 seconds with 5 issues (including 4 known issues).
+The one failure: RequestedSyncTurn 'a keeper never attached closes its bound adapter's output when the land fails' :281, #1453 (fails serially on main without the patch too).
+Parallel run: Test run with 1279 tests in 192 suites passed after 18.434 seconds with 4 known issues.
+Frame joins: 60 completedInTurn=true, 7 completedInTurn=false (their keeper isn't bound to the adapter).
+completedInTurn=false (keeper not bound; these fixtures never call setTransport):
+1 | "TransportAdapter accepts MessagePack join and responds in MessagePack"
+1 | "TransportAdapter can handle client SDK MessagePack Join"
+1 | "TransportAdapter forwards events to LandKeeper"
+1 | "TransportAdapter handles connection and disconnection"
+1 | "TransportAdapter syncs state"
+2 | "Queued targeted event is dropped after duplicate login kicks stale session"
+completedInTurn=true: the other 39 tests (60 joins), including "Join sends joinResponse then firstSync, even if syncNow runs during join", "UI leave (disconnect) then rejoin sends a fresh firstSync", "syncNow skips players that are initial syncing (no diff sent during firstSync)" and the JWT, guest, supersede and state-transition rows.

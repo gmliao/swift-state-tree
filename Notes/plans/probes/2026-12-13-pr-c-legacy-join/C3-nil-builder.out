@@ -1,0 +1,5 @@
+# commit 849e82e28b6a0de3f21bbe6dfe412fb2cf4658b8 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# macOS debug; swift test --filter probeNilJoinResponse
+PROBE-NIL router-not-in-turn branch (LR:1251)
+PROBE-NIL answered=true frames=["message:joinResponse", "firstSync"] joined=true players=["p1"] inTurnAdmissions=1 closed=false
+✔ Test run with 1 test in 1 suite passed after 0.021 seconds.
