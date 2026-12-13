@@ -552,7 +552,7 @@ struct TransportAdapterJoinHeldEventsTests {
         #expect(fixture.keeper.failure?.kind == .eventEncode)
         // No drain wait: the held event is never enqueued, before the failure or after it (the gate).
         #expect(!(await fixture.sent.kinds(for: late)).contains("event:note-late"), "the event went nowhere, and the land ended for it")
-        _ = await withinHangBound { _ = try? await lateJoin.value }
+        #expect(await withinHangBound { _ = try? await lateJoin.value }, "the late join never ended")
     }
 
     @Test("Over the held-event count or byte bound: the join fails with eventOverflow and is never flipped; another joiner of that commit flips", arguments: HeldEncoding.allCases, [true, false])
