@@ -113,6 +113,10 @@ struct PrologueFailedEntryTests {
         let frames = await recorder.getAllFrames()
         #expect(frames.contains(where: { $0.initialize != nil }) == midEntry)
         #expect(frames.flatMap(\.syncMarkers).allSatisfy { $0.kind != .initialize })
+        // The closed port is told once (#698), as the drive initialization's row asserted before
+        // F6c-1 deleted that path (Review on #1430's remerge).
+        try #require(await withinHangBound { await keeper.waitUntilDrained() }, "the land never drained")
+        #expect(port.failureNotices == 1, "\(port.failureNotices)")
     }
 }
 
