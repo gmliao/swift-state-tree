@@ -153,7 +153,7 @@ public struct SyncOutputUnverifiedOutput: Sendable, Equatable {
     public let playerID: String
     public let observedTickId: Int64
     public let streamIndex: UInt64
-    /// The output's index in the record; nil for a marker.
+    /// The output's position among the outputs after the same tick (0-based); nil for a marker.
     public let outputIndex: Int?
     public let reason: String
 
