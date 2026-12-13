@@ -1,0 +1,35 @@
+# commit 1c63cafcc8a22e2775db804b769fd17649a5ee19 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+
+## H1 today the admission reads and writes adapter ACTOR state through assumeIsolated (joinAttempts), not the core's model
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:23:        assumeIsolated { adapter in
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:34:        assumeIsolated { adapter in
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:43:        assumeIsolated { adapter in
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:50:        assumeIsolated { adapter in
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:57:        assumeIsolated { adapter in
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:94:        assumeIsolated { adapter in
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:106:        assumeIsolated { adapter in
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2639:        guard let expected = joinAttempts[sessionID], expected.state == .started, expected.isLive else { return .notAdmitted }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2640:        joinAttempts[sessionID]?.state = .admitted(entryGeneration)
+
+## H2 the session tickets are actor state, ended in actor code (the disconnect's endSessionOwnState)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:525:    private var sessionTickets = GenerationTable<SessionLifeKey>()
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1491:    private func endSessionOwnState(_ sessionID: SessionID) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1505:        sessionTickets.end(SessionLifeKey(sessionID))
+
+## H3 the void flag lives in a lock-guarded reference, set from the router and the adapter (not the model)
+Sources/SwiftStateTreeTransport/JoinTimeout.swift:131:final class JoinAttemptEnd: @unchecked Sendable {
+Sources/SwiftStateTreeTransport/JoinTimeout.swift:154:    func markEnded() { lock.withLock { ended = true } }
+
+## H4 a core's model can be read from outside its step (reads nest), never from inside it
+Sources/SwiftStateTurns/TurnCore.swift:562:    /// Reads the machine. Between steps only: from inside a step it stops the process. Reads
+Sources/SwiftStateTurns/TurnCore.swift:563:    /// nest; a step entered from a read's body (a `send`, a `query`) stops the process.
+
+## H5 a send steps the core at once when it is idle: from a keeper step it would nest an adapter step
+Sources/SwiftStateTurns/TurnActor.swift:50:    /// Submits `input`. Steps now when the core is idle; queued when a step or batch runs.
+
+## H6 the B3 plan's row d: the admission reaches the adapter core as mail, taken first by the next adapter step
+Notes/plans/2026-12-10-b3-membership-on-the-core.md:106:| (d) | **the admission's record, and flip readiness** (rev 4) | **the admission creates the joining record**, as on main (`admitJoini
+
+## H7 B3 puts the bind's writes (membership, sessionTickets, the joining record) in an adapter step's apply
+Notes/plans/2026-12-10-b3-membership-on-the-core.md:193:   - apply binds the session (membership, `sessionTickets`, the coordinator's client), writes the joining record with `consumed = true
+
