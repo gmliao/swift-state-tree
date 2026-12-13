@@ -71,7 +71,7 @@ private func makeRouter(transport: WebSocketTransport) throws -> LandRouter<Orde
     )
 }
 
-@Suite("Router and transport: session state around an await (#1215)", .timeLimit(.minutes(1)))
+@Suite("Router and transport: session state around an await (#1215)", .timeLimit(.minutes(2)))
 struct RouterTransportOrderingTests {
     @Test("a session removed while its connect reads the connection generation keeps no generation entry")
     func connectAfterRemovalWritesNothing() async throws {

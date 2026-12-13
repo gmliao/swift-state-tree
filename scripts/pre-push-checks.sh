@@ -21,6 +21,9 @@
 #   order-proxies  scripts/check-order-proxies.py --self-test, then Tests and Examples against
 #               scripts/order-proxies-baseline.txt: a release ordered on a frozen settle or a
 #               count poll instead of the event the row asserts (#1399) (CI: build › Order proxies)
+#   timelimit-hangbound  scripts/check-timelimit-hangbound.py --self-test, then Tests: every
+#               `.timeLimit` is longer than the largest hang bound (60 s, read from its source), so a
+#               wait's named failure doesn't race "Time limit was exceeded" (#1105)
 #   turns-doc-blocks  scripts/check-turns-doc-blocks.py --self-test, then the repository: every
 #               Swift block of the Turns docs appears in a tested file, the comparison
 #               SwiftStateTurnsTests makes after a build (CI: build › swift test)
@@ -417,6 +420,7 @@ run gate-close bash -c 'scripts/gate-close-census.sh --self-test && scripts/gate
 run fortesting fortesting
 run keeper-entry keeper_entry
 run order-proxies bash -c 'python3 -I scripts/check-order-proxies.py --self-test && python3 -I scripts/check-order-proxies.py'
+run timelimit-hangbound bash -c 'python3 -I scripts/check-timelimit-hangbound.py --self-test && python3 -I scripts/check-timelimit-hangbound.py'
 run turns-doc-blocks bash -c 'python3 scripts/check-turns-doc-blocks.py --self-test && python3 scripts/check-turns-doc-blocks.py'
 run turns-generic bash -c 'python3 -I scripts/check-turns-generic-machines.py --self-test && python3 -I scripts/check-turns-generic-machines.py'
 run submodels bash -c 'python3 -I scripts/lint-submodels.py --self-test && python3 -I scripts/lint-submodels.py'

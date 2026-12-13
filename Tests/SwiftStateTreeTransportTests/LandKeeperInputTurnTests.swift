@@ -381,7 +381,7 @@ private struct InputTurnFixture {
 
 @Suite(
     "In-turn sync: tickless input turns",
-    .timeLimit(.minutes(1))
+    .timeLimit(.minutes(2))
 )
 struct LandKeeperInputTurnTests {
 

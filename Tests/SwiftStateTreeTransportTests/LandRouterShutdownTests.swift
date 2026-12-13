@@ -135,7 +135,7 @@ private struct RouterShutdownHarness {
     }
 }
 
-@Suite("LandRouter shutdown (#351)", .timeLimit(.minutes(1)))
+@Suite("LandRouter shutdown (#351)", .timeLimit(.minutes(2)))
 struct LandRouterShutdownTests {
     @Test("the sessions step waits for each connection to close: the close grace runs inside it")
     func closeGraceAwaited() async throws {

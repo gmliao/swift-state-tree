@@ -353,7 +353,7 @@ private let p1 = PlayerID("p1"), c1 = ClientID("c1"), s1 = SessionID("s1")
 /// OnInitialize's validate throws it: a synchronous initialization failure.
 private struct SyncInitFailure: Error {}
 
-@Suite("A live keeper on the core path (#700 K2-2 4d-5 step 3a)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A live keeper on the core path (#700 K2-2 4d-5 step 3a)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct KeeperCorePathTests {
     @Test("A live keeper builds a core")
     func liveKeeperBuildsACore() {
@@ -1895,7 +1895,7 @@ private final class GatedDestroyTransport: LandKeeperTransport, @unchecked Senda
     func waitForWriterDrainForInTurnSync() async {}
 }
 
-@Suite("The empty-room timer of a live keeper on the core path (#700 K2-2 4d-5)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("The empty-room timer of a live keeper on the core path (#700 K2-2 4d-5)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct KeeperCoreDestroyTimerTests {
     private func makeKeeper(_ name: String) -> LandKeeper<DemoLandState> {
         let definition = Land(name, using: DemoLandState.self) {
@@ -2120,7 +2120,7 @@ private func boundedWait(_ what: String, sourceLocation: SourceLocation = #_sour
 /// keeper's `KeeperTurnClock`). The core reports each sleep; the case advances to its instant.
 /// The routing-pin land's sync loop runs at the tick's interval (an hour), so one timer serves
 /// both, and every fire runs the sync, then the tick.
-@Suite("The loops of a live keeper on the core path (#700 K2-2 4d-5 PR C, 4e; F6d)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("The loops of a live keeper on the core path (#700 K2-2 4d-5 PR C, 4e; F6d)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct KeeperCoreLoopTests {
     private func looping(_ clock: ManualTickClock, _ name: String, autoStartLoops: Bool = true) -> LandKeeper<RoutingPinState> {
         KeeperTurnClock.$forNewKeepers.withValue(clock) {
@@ -2676,7 +2676,7 @@ private final class KeepsEventsTransport: LandKeeperTransport, @unchecked Sendab
     func waitForWriterDrainForInTurnSync() async {}
 }
 
-@Suite("A core whose keeper is gone stops its follow-ups (#700 4d-5 PR C)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("A core whose keeper is gone stops its follow-ups (#700 4d-5 PR C)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct KeeperCoreOwnerGoneTests {
     /// The keeper's staged follow-up Task held the keeper weakly, so a chain of follow-ups ended
     /// with it. The core's follow-up worker holds the core: without a stop, a dropped keeper's

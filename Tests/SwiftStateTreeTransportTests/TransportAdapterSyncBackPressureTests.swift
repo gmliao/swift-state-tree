@@ -164,7 +164,7 @@ private func waitForSettleEnd(_ ended: EventLog, transport: BlockingTransport) a
     return freezeEnded
 }
 
-@Suite("TransportAdapter sync back-pressure", .timeLimit(.minutes(1)))
+@Suite("TransportAdapter sync back-pressure", .timeLimit(.minutes(2)))
 struct TransportAdapterSyncBackPressureTests {
     @Test("a cycle is skipped while an earlier cycle's element is in the writer; flags and events are kept and delivered after the drain")
     func skipsWhileWriterHoldsCycleAndDeliversAfterDrain() async throws {

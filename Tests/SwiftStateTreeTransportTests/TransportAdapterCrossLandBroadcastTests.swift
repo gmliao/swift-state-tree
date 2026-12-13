@@ -117,7 +117,7 @@ private func awaitBoundary(
     await roomB.connection.frameArrival(containing: boundary)
 }
 
-@Suite("Server events stay inside their land on a shared transport", .timeLimit(.minutes(1)))
+@Suite("Server events stay inside their land on a shared transport", .timeLimit(.minutes(2)))
 struct TransportAdapterCrossLandBroadcastTests {
 
     @Test(

@@ -75,7 +75,7 @@ private func runOneCycle(_ id: String, profiling: TransportProfilingConfig?) asy
     return adapter
 }
 
-@Suite("TransportAdapter sync phase timing", .timeLimit(.minutes(1)))
+@Suite("TransportAdapter sync phase timing", .timeLimit(.minutes(2)))
 struct TransportAdapterSyncPhaseTimingTests {
     @Test("Profiling off: a committed sync plan carries no phase times")
     func offWritesNoPhaseTimes() async throws {

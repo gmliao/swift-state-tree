@@ -127,7 +127,7 @@ actor RoomActor: TurnActor {
     func heldKeys() -> Int { core.stats.heldKeys }
 }
 
-@Suite("The documentation's core concepts", .timeLimit(.minutes(1)))
+@Suite("The documentation's core concepts", .timeLimit(.minutes(2)))
 struct ConceptsTests {
     @Test("A room: query, run, a scoped chat, a worker-returns save, a withdraw token and an idle timer")
     func room() async throws {

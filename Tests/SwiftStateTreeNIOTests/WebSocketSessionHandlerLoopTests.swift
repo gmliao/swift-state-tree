@@ -89,7 +89,7 @@ private func drain(_ loop: EventLoop) async throws {
     try await loop.submit {}.get()
 }
 
-@Suite("WebSocketSessionHandler: loop-bound state (#144)", .timeLimit(.minutes(1)))
+@Suite("WebSocketSessionHandler: loop-bound state (#144)", .timeLimit(.minutes(2)))
 struct WebSocketSessionHandlerLoopTests {
     @Test("A send called off the loop before the handler's removal writes nothing once the loop runs it")
     func sendQueuedBeforeRemovalWritesNothing() async throws {

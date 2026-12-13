@@ -228,7 +228,7 @@ private let erasureGoldens: [InTurnEncoding: String] = [
     """,
 ]
 
-@Suite("Adapter erasure golden: the frames and sync stream of a scripted land (#1097 step 8)", .timeLimit(.minutes(1)))
+@Suite("Adapter erasure golden: the frames and sync stream of a scripted land (#1097 step 8)", .timeLimit(.minutes(2)))
 struct AdapterErasureGoldenTests {
     @Test("A scripted land's frames and sync stream match the golden", arguments: InTurnEncoding.allCases)
     func matchesTheGolden(encoding: InTurnEncoding) async throws {

@@ -29,7 +29,7 @@ private func makeContexts(player: String) -> (ResolverContext, LandContext) {
     return (resolverContext, landContext)
 }
 
-@Suite("Resolver deadline: a finished group's result", .timeLimit(.minutes(1)))
+@Suite("Resolver deadline: a finished group's result", .timeLimit(.minutes(2)))
 struct ResolverDeadlineSettledResultTests {
     /// Runs `DeadlineJoinResolver` for `player` with a 1 ms deadline, the result's delivery held
     /// until the call returns, and the timer reading the running resolvers only after the

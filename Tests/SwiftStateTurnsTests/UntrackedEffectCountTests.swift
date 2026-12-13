@@ -7,7 +7,7 @@ import Testing
 // runs its work through `run` (the keeper's resolvers and action jobs) is otherwise read as quiet
 // while a worker is still out.
 
-@Suite("TurnWork.effects counts untracked effects in flight (#1136)", .timeLimit(.minutes(1)))
+@Suite("TurnWork.effects counts untracked effects in flight (#1136)", .timeLimit(.minutes(2)))
 struct UntrackedEffectCountTests {
     /// Starts the `n`-th waiter on `.effects` and returns once it is registered in the core, so
     /// what the test does next can't run ahead of it. Nil: it never registered, and its task is

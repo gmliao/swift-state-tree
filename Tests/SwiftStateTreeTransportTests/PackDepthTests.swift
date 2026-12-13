@@ -213,7 +213,7 @@ private func opcode(_ frame: MessagePackValue) -> Int64? {
     }
 }
 
-@Suite("A server-built MessagePack frame nests at most 64 deep; a deeper one ends the land (#697)", .serialized, .timeLimit(.minutes(1)))
+@Suite("A server-built MessagePack frame nests at most 64 deep; a deeper one ends the land (#697)", .serialized, .timeLimit(.minutes(2)))
 struct PackDepthTests {
     // MARK: Packer
 

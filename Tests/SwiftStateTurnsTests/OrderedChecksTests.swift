@@ -3,7 +3,7 @@ import Testing
 
 /// The core's rules one at a time, on `DemoMachine`. Every interleaving is ordered by a gate,
 /// a core diagnostic or an awaited reply.
-@Suite("Turn core: ordered checks", .timeLimit(.minutes(1)))
+@Suite("Turn core: ordered checks", .timeLimit(.minutes(2)))
 struct OrderedChecksTests {
     @Test("1: a completion after its key ended goes to handleLateResult")
     func completionAfterKeyEndedIsStale() async {

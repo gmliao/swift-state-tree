@@ -274,7 +274,7 @@ func expectGateClosedBeforeTheFailureTurn(
 
 // MARK: - Tests
 
-@Suite("An untyped event payload on a compressed encoding ends the land, not the process (#544)", .serialized, .timeLimit(.minutes(1)))
+@Suite("An untyped event payload on a compressed encoding ends the land, not the process (#544)", .serialized, .timeLimit(.minutes(2)))
 struct UntypedEventPayloadTests {
     // Exit codes of the children: 0 pass; 10 + n the n-th case encoded; 30 + n it threw another error;
     // 50 + n the land didn't end with .eventEncode (.responseEncode for the response test).

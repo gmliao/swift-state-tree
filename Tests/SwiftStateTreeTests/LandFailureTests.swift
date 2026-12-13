@@ -139,7 +139,7 @@ private func addAction(_ amount: Int) -> ActionEnvelope {
                    payload: AnyCodable(LandFailureAddAction(amount: amount)))
 }
 
-@Suite("A sync failure ends the land: keeper (#535)", .timeLimit(.minutes(1)))
+@Suite("A sync failure ends the land: keeper (#535)", .timeLimit(.minutes(2)))
 struct LandFailureKeeperTests {
     private func make() async -> (LandKeeper<LandFailureTestState>, FailingInTurnTransport, SeenCauses) {
         let transport = FailingInTurnTransport()
@@ -344,7 +344,7 @@ private func makeTickFailureDefinition() -> LandDefinition<LandFailureTestState>
     }
 }
 
-@Suite("Land failure: the legacy tick path (#535 B1)", .timeLimit(.minutes(1)))
+@Suite("Land failure: the legacy tick path (#535 B1)", .timeLimit(.minutes(2)))
 struct LandFailureLegacyTickTests {
     @Test("a failure submitted from the legacy path applies with the next tick's inputs; that tick's handler doesn't run")
     func submittedFailureSkipsTheTickHandler() async throws {

@@ -73,7 +73,7 @@ private let p1 = PlayerID("p1")
 private let c1 = ClientID("c1")
 private let s1 = SessionID("s1")
 
-@Suite("A closed land refuses before decoding the payload (#1105)", .timeLimit(.minutes(1)))
+@Suite("A closed land refuses before decoding the payload (#1105)", .timeLimit(.minutes(2)))
 struct ClosedLandBeforeDecodeTests {
     @Test("an action whose payload doesn't decode, on a failed land, gets landClosed", arguments: [true, false])
     func actionGetsLandClosed(tick: Bool) async throws {

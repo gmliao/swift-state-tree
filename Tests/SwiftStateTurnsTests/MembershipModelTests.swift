@@ -6,7 +6,7 @@ import Testing
 /// `revoke` while queued, `reply(after:)` behind a worker, and `query` inside an admission. A core
 /// bug that only shows in these combinations surfaces here. Slice 1 repeats each scenario
 /// against the real adapter and keeper.
-@Suite("Turn core: membership model", .timeLimit(.minutes(1)))
+@Suite("Turn core: membership model", .timeLimit(.minutes(2)))
 struct MembershipModelTests {
     @Test("M1: a registration queued behind the hold, then a disconnect: withdrawn by scope")
     func parkedRegistrationThenDisconnect() async {

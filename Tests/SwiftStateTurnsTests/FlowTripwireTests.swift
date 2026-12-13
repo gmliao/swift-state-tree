@@ -19,7 +19,7 @@ private func stderr(_ result: ExitTest.Result?) -> String {
     String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
 }
 
-@Suite("#1239: the D27 commit tripwire", .timeLimit(.minutes(1)))
+@Suite("#1239: the D27 commit tripwire", .timeLimit(.minutes(2)))
 struct FlowTripwireTests {
     // MARK: the commit flag (D27, §4.8): no user code after the final check
 

@@ -40,7 +40,7 @@ private func parkedDeadline(_ actor: FlowProbeActor) async -> Int64? {
     await actor.flows.records.values.first?.waitDeadline?.nanoseconds
 }
 
-@Suite("#1291: a gate's wait until an absolute instant", .timeLimit(.minutes(1)))
+@Suite("#1291: a gate's wait until an absolute instant", .timeLimit(.minutes(2)))
 struct FlowWaitUntilTests {
     @Test("A re-park keeps the instant: released at 3 s, the gate parks again until 5 s and ends there")
     func reparkKeepsTheInstant() async {

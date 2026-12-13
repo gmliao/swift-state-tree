@@ -146,7 +146,7 @@ private func text(_ outcome: FlowHarness.LinkOutcome<FlowProbeMachine>) -> Strin
     }
 }
 
-@Suite("#954 step 3c: FlowHarness runs one link by name, and checks a model after a run", .timeLimit(.minutes(1)))
+@Suite("#954 step 3c: FlowHarness runs one link by name, and checks a model after a run", .timeLimit(.minutes(2)))
 struct FlowHarnessTests {
     // One link, run synchronously against a model: no actor, no core, no instance.
 

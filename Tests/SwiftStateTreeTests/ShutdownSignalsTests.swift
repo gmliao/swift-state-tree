@@ -14,7 +14,7 @@ import Darwin
 /// test), so the test process never gets SIGTERM. Signals are sent with `kill(getpid(), …)`, a
 /// process-directed signal like a supervisor's, not the thread-directed `raise`. A child reports
 /// a failed check through its exit code.
-@Suite("Process signals: shutdown signals", .timeLimit(.minutes(1)))
+@Suite("Process signals: shutdown signals", .timeLimit(.minutes(2)))
 struct ShutdownSignalsTests {
     @Test("a signal sent after the call returns is delivered on the stream")
     func deliversAfterReturn() async {

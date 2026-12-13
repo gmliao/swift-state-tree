@@ -44,7 +44,7 @@ private func stuckInitLand(_ landID: LandID) -> LandDefinition<FailedInitTestSta
     }
 }
 
-@Suite("LandManager and a failed initialization", .timeLimit(.minutes(1)))
+@Suite("LandManager and a failed initialization", .timeLimit(.minutes(2)))
 struct LandManagerFailedInitializationTests {
     @Test("A land torn down before its publication is not stored: the creation fails with landShuttingDown")
     func tornDownBeforePublication() async throws {

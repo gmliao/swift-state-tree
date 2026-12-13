@@ -262,7 +262,7 @@ private func expectInitializationFailed(
     return failure
 }
 
-@Suite("OnInitialize resolver failure policy (#238)", .timeLimit(.minutes(1)))
+@Suite("OnInitialize resolver failure policy (#238)", .timeLimit(.minutes(2)))
 struct InitializeResolverFailureTests {
     @Test("A throwing resolver fails the initialization by default, as a timeout does; counted as a failure, not a timeout")
     func throwFailsInitializationByDefault() async throws {

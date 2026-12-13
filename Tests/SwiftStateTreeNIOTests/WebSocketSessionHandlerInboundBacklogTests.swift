@@ -514,7 +514,7 @@ struct InboundBacklogLandState: StateNodeProtocol {
 
 @Suite(
     "Inbound backlog bound and the pending-join bound (#113, 4c)",
-    .timeLimit(.minutes(1))
+    .timeLimit(.minutes(2))
 )
 struct InboundBacklogPendingJoinTests {
     @Test("A pending join and 300 frames: the adapter's bound closes it (JOIN_INBOUND_OVERFLOW), no read pause")

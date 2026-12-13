@@ -170,7 +170,7 @@ private func makeScalarOutputLand() -> LandDefinition<PlainFormsState> {
 
 // MARK: - Tests
 
-@Suite("The keeper's queued items keep their behaviour as they become plain (#700 K1b-1)", .timeLimit(.minutes(1)))
+@Suite("The keeper's queued items keep their behaviour as they become plain (#700 K1b-1)", .timeLimit(.minutes(2)))
 struct QueuedItemPlainFormsTests {
     @Test("An action's record entry holds its type's name and today's keys, and no handler position (F9)")
     func recordHoldsOnlyTheActionTypeName() async throws {

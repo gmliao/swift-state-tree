@@ -8,7 +8,7 @@ import Foundation
 import Testing
 @testable import SwiftStateTree
 
-@Suite("safeTaskSleep(for:)", .timeLimit(.minutes(1)))
+@Suite("safeTaskSleep(for:)", .timeLimit(.minutes(2)))
 struct SafeTaskSleepForTests {
     @Test("A negative duration returns at once")
     func negativeDurationReturnsAtOnce() async throws {

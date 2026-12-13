@@ -21,7 +21,7 @@ private func postReports(_ core: isolated LiveLandTurns, _ count: Int) -> [Bool]
     (0..<count).map { core.post(.landFailure(notedFailure("report \($0)"))) }
 }
 
-@Suite("A noted land failure is applied (#1498)", .serialized, .timeLimit(.minutes(1)))
+@Suite("A noted land failure is applied (#1498)", .serialized, .timeLimit(.minutes(2)))
 struct KeeperNotedFailureTests {
     /// v8: a started, tickless keeper, idle. One report, or nine, which fill its 8 mail slots
     /// and have the ninth refused. The land fails with the first cause, with no tick or other

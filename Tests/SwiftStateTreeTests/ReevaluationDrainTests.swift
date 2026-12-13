@@ -130,7 +130,7 @@ private func makeLiveKeeper(
 
 // MARK: - Tests
 
-@Suite("A live keeper's forced shutdown runs its destroy handlers (#826)", .timeLimit(.minutes(1)))
+@Suite("A live keeper's forced shutdown runs its destroy handlers (#826)", .timeLimit(.minutes(2)))
 struct ReevaluationDrainTests {
 
     @Test("Live keeper: forced shutdown runs all destroy handlers")

@@ -4,7 +4,7 @@ import Testing
 /// The barrier wait (#953): every way a wait ends hands its payload back once, the caller is
 /// answered once, and nothing is left behind (no table entry, no live timer, no cancellation
 /// flag). Interleavings are forced by gates, diagnostics and awaited replies, never by timing.
-@Suite("Turn core: barrier waits (#953)", .timeLimit(.minutes(1)))
+@Suite("Turn core: barrier waits (#953)", .timeLimit(.minutes(2)))
 struct BarrierTests {
     /// Starts a `.wait` call and returns once it registered (its `n`th registration).
     private func waiting(

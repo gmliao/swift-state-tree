@@ -310,7 +310,7 @@ private func answer(_ task: Task<Int, any Error>) async -> String {
     return outcome(result)
 }
 
-@Suite("#954 step 3: the typed flow builder", .timeLimit(.minutes(1)))
+@Suite("#954 step 3: the typed flow builder", .timeLimit(.minutes(2)))
 struct FlowBuilderTests {
     @Test("The chain lowers to the engine's definition: the links in order under their labels, the commit link, the acquires")
     func lowering() {

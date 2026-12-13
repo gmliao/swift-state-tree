@@ -189,7 +189,7 @@ actor MailStepFlowActor: TurnActor {
     var lostWaitState: Int { core.rt.watchedBarriers.count + core.rt.barrierRemovals.count + core.rt.barrierRemovalsHeld.values.reduce(0) { $0 + $1.count } }
 }
 
-@Suite("#1157: part 3 runs nothing of the host's, and a recorded failure stops the seams", .timeLimit(.minutes(1)))
+@Suite("#1157: part 3 runs nothing of the host's, and a recorded failure stops the seams", .timeLimit(.minutes(2)))
 struct FlowPartThreeTests {
     private func park(_ actor: MeteredFlowActor, value: Int = 7) -> Task<Int, any Error> {
         Task {
