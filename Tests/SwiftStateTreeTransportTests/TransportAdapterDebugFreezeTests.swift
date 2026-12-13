@@ -209,9 +209,11 @@ private struct Fixture {
         // deadline sets its own short one (#928).
         await adapter.setDebugFreezeSettleDeadline(freezeWithoutDeadline)
         await adapter.setDebugFreezeAutoResumeTimeout(freezeWithoutDeadline)
+        // A keeper with members that was never bound exists only on the not-in-turn join: the
+        // in-turn join binds the keeper's transport. This branch goes with that path (#1333 PR C).
         for member in [alice, bob] {
             await adapter.onConnect(sessionID: member.session, clientID: member.client)
-            try await simulateRouterJoin(
+            try await simulateRouterJoinNotInTurn(
                 adapter: adapter, keeper: keeper,
                 sessionID: member.session, clientID: member.client, playerID: member.player
             )

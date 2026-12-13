@@ -121,14 +121,16 @@ final class SyncHold: @unchecked Sendable {
     }
 }
 
+/// The not-in-turn join (the keeper's `join`, then `registerSession`), for the rows whose premise
+/// exists only on that path: a keeper with members never bound to a transport. They go with the
+/// path's removal (#1333 PR C). Every other row uses `simulateRouterJoin`.
 func simulateRouterJoinNotInTurn<State: StateNodeProtocol>(
     adapter: TransportAdapter,
     keeper: LandKeeper<State>,
     sessionID: SessionID,
     clientID: ClientID,
     playerID: PlayerID,
-    authInfo: AuthenticatedInfo? = nil,
-    waitsByEvent: Bool = false
+    authInfo: AuthenticatedInfo? = nil
 ) async throws {
     let playerSession = PlayerSession(
         playerID: playerID.rawValue,
@@ -172,10 +174,5 @@ func simulateRouterJoinNotInTurn<State: StateNodeProtocol>(
     // In tests we call it directly since we don't have the actual WebSocket message flow.
     await adapter.syncStateForNewPlayer(playerID: finalPlayerID, sessionID: sessionID)
     // The adapter's outbound writer sends asynchronously; let firstSync reach the transport.
-    // `waitsByEvent` waits for the writer's consumer instead of polling.
-    if waitsByEvent {
-        #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
-    } else {
-        #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
-    }
+    #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
 }
