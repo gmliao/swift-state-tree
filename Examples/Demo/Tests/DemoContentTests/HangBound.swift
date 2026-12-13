@@ -79,7 +79,7 @@ func boundedCall<T: Sendable>(
             do { race.finish(.success(try await body())) } catch { race.finish(.failure(error)) }
         })
         race.setTimer(Task {
-            try? await Task.sleep(for: bound)
+            try? await Task.sleep(for: bound)  // wall-clock: the hang bound itself, the limit on a wait that has no event to end it
             race.expire(HangBoundExpired(what: what, bound: bound))
         })
     }
