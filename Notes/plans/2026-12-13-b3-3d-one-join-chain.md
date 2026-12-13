@@ -253,13 +253,17 @@ No other mail or input runs between the two halves.
 
 Any of them set: the answer becomes `.ended(hold:)` and the task returns, so the `defer` posts and no keeper join runs. `makeJoin` is called with the task's cancellation handler forwarding to the attempt end's void. Every throw from `makeJoin` becomes an answer that keeps the hold and the insert pair. A cancel that lands after the check is the void path the keeper already honours (the caller flag).
 
-**The guard (B6c; P8 B6c held).** `isLive` is `!left && !closed` (TA:820) and doesn't read `isEnded` (JoinTimeout:145). So the admission's guard becomes:
+**The guard (B6c): Codex's defect doesn't hold.** P8 B6c's read held: `isLive` is `!left && !closed` (TA:820) and doesn't read `isEnded` (JoinTimeout:145). But mini-1's probe at b3b3c4f9 shows the keeper reads it first:
+- `callerCancelled` is `callerCancellation?.isSet == true || attemptEnded?() == true` (KeeperJoinTypes:44). `attemptEnded` is built in `makeJoinStart`, and the flag is read before the insert (KeeperMachine ~3748).
+- Result: a budget-expired builder join with an open connection was refused, with `CancellationError`, an admission count of 0, no mapping and no joins. That held both with the mark alone and in the production sequence, where `answerJoinBudget` with the keeper join started takes the cancel branch.
+
+The adapter's guard still adds `!attemptEnd.isEnded`, the epoch and the ledger, as defence in depth, so the guard doesn't depend on the keeper's earlier read:
 
 ```
 .started && isLive && !attemptEnd.isEnded && epoch current && ledger(mapped generation) == true
 ```
 
-The ledger read is B3-4's. The guard is read again after the lag query (§R6.6). Row r29 `budgetExpiredJoinWithAnOpenConnectionIsNotAdmitted`: the join budget ends between the insert and the admission, with the connection open. Expect `.notAdmitted`, cell 8 (retryable), and no binding. Mutant M-R6.12, the guard without `isEnded`: r29 goes red.
+The guard is read again after the lag query (§R6.6). Row r29 `budgetExpiredJoinWithAnOpenConnectionIsNotAdmitted` is a characterization: the budget ends before the insert, with the connection open. Expect `CancellationError` from the keeper's read, no admission, no binding and the hold undone. No mutant, because removing either read alone leaves the other.
 
 ### R6.13 Leaves after failure or drain, and the supersede's close (Codex B7)
 
@@ -818,6 +822,10 @@ Rev 3: `Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P4-homes.sh`, output 
 - H6: the B3 plan's row d, the admission as mail;
 - H7: the B3 plan's bind apply.
 
+Probes: none — this push runs no probe of its own. It relays mini-1's behaviour probes for Codex's B4 and B6c: at main b3b3c4f9, debug, throwaway tests, reverted (logs on mini-1, `~/sst-runs/pB3-3d/`), as Main relayed them:
+- **B4:** three runs gave the same order, `stepped mail P, stepped mail A, applied Y (sent from P's flush), applied X (sent from A's flush), Y's follow-on`. A flush's send lands after later mail (§R6.11).
+- **B6c:** a budget-expired builder join with an open connection gives `admitJoin threw CancellationError`, `inTurnAdmissionCount 0`, `mapping nil`, `joins 0`. Same result with the mark alone and in the production sequence (§R6.12).
+
 Probes: P8 — `Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P8-rev6.sh`, output `P8-rev6.out`, git grep at main b3b3c4f9, no build (rev 6). It reads:
 - K1: the drain flow's `end` link, the keeper's last step, drops its ports in turn (§R6.1's site);
 - K2: `onLandDestroyed` ends the tickets and finishes the writer; zero lines close a core or a mailbox (§R6.4);
@@ -828,10 +836,14 @@ Probes: P8 — `Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P8-rev6.sh`, 
   - B1: the only parked-join wake is the `.joinCallerCancelled` input's `flowCallerWake`; `takeFailureMail` is static (§R6.9);
   - B4: `submit` queues inside a segment, and `query` steps at once (§R6.11);
   - B6a: `inserted: (@Sendable () -> Void)?` (§R6.11);
-  - B6c: `isLive` is `!left && !closed`, and `isEnded` is separate (§R6.12);
+  - B6c: `isLive` is `!left && !closed`, and `isEnded` is separate (§R6.12). The read held, but the defect didn't: mini-1's behaviour probe found the keeper's own read (KeeperJoinTypes:44);
   - B7b: the close's guard compares `sessionQueues[sessionID]?.generation` (§R6.13).
 
-  None was run as a behaviour test: the code each would exercise (the void mail, the decision query) doesn't exist yet. Each is a red row in PR 1: v1, r16b, r29.
+  mini-1 ran behaviour probes for B4 and B6c at b3b3c4f9 (logs on mini-1, `~/sst-runs/pB3-3d/`):
+  - **B4 holds:** a send from a flush lands after later mail. Three runs gave the same order: mail P, mail A, Y (sent from P's flush), X (sent from A's flush).
+  - **B6c doesn't hold as a defect**, as above.
+
+  B1 can't run as a behaviour test yet, because the void mail doesn't exist; it is red row v1 in PR 1.
 
 Probes: P7 — `Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P7-rev5.sh`, output `P7-rev5.out`, git grep at main 4cb8e094, no build (rev 5). It reads:
 - T1: the teardown fails `joinWaiters` and ends the membership epoch; no line answers a started attempt (§R5.1);
@@ -890,7 +902,7 @@ The list of tests that set `joinFlipTimeoutForTesting` is due before code (D3's 
 | Codex B3: standing-credit owner and teardown | §R6.1: one mutex, start-step reservation, `ended` |
 | Codex B4: send from the flush is deferred | §R6.11: a synchronous query (P8 B4 held) |
 | Codex B5: modes still incomplete | §R6.3: reply split from cleanup, W added, T before C |
-| Codex B6: settlements | §R6.11 (insert pair, P8 B6a held), §R6.12 (wrapper; guard with `isEnded`, P8 B6c held); r29 |
+| Codex B6: settlements | §R6.11 (insert pair, P8 B6a held), §R6.12 (wrapper; B6c's defect doesn't hold: the keeper reads `attemptEnded` before the insert, per mini-1's probe; the adapter's guard reads it too, as defence in depth); r29 |
 | Codex B7: OnLeave owner; the close's key | §R6.13: three-way split; generation, not owner (P8 B7b held); r28 |
 | Codex B8–B10 | §R6.14 |
 
