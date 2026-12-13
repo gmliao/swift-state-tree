@@ -402,33 +402,52 @@ struct BindFenceJoinEndTests {
         #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty)
     }
 
-    @Test("r1t on the join's end: a bind before stop is committed late, and the handler's disconnect after stop ends it")
-    func joinEndBindBeforeStopIsEndedByTheHandlersDisconnect() async throws {
+    /// r1t on the join's end: the join's bind is made on a live read, then `stop` removes the
+    /// connection before the commit (held at `.registrationBound`). The commit is counted late.
+    /// The binding's owner is the disconnect `stop` delivers (#1460): it queues on the session's
+    /// lane behind the held join, ends the binding and leaves the keeper's entry once. The NIO
+    /// handler's disconnect after `stop` is the same connection's, a no-op.
+    @Test("r1t on the join's end: a bind before stop is committed late, and stop's disconnect ends it once")
+    func joinEndBindBeforeStopIsEndedByStopsDisconnect() async throws {
         let f = await BindFenceFixture()
-        await f.connect()
+        let closeGate = TestGate()
+        defer { closeGate.open() }
+        await f.connect(closeGate: closeGate)
         let gate = TestGate()
         defer { gate.open() }
         await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBound, arrival: 1) { await gate.arrive() }.hook)
         let join = f.join(generation: 1)
         try #require(await gate.waitForArrivals(1), "the join's end never bound")
-        await f.transport.stop(closingWith: nil)
+        // `stop` removes the connection, then awaits its close (held): the join commits after
+        // the removal. The disconnect `stop` delivers after the close queues behind it.
+        let stop = Task { await f.transport.stop(closingWith: nil) }
+        try #require(await closeGate.waitForArrivals(1), "stop never reached its close")
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        closeGate.open()
+        try #require(await withinHangBound { await stop.value }, "stop never ended")
         #expect(await f.transport.lateMappingCommits == 1, "the commit after stop wasn't counted")
         #expect(await f.transport.mappingRecordCountForTesting() == 0)
+        #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty, "stop's disconnect didn't end the binding")
+        #expect(await f.keeper.currentState().leaves == 1, "stop's disconnect didn't leave the keeper's entry")
+        // As WebSocketSessionHandler sends after stop: the same connection's, already delivered.
         await f.transport.handleDisconnection(sessionID: f.session)
-        #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty, "the disconnect after stop didn't end the binding")
+        #expect(await f.keeper.currentState().leaves == 1, "the handler's disconnect after stop left the entry again")
     }
 
-    @Test("r1t control on the join's end: a join made before stop is ended by the handler's disconnect")
+    /// r1t's control on the join's end, with no race: `stop` delivers the disconnect, which
+    /// leaves the player once; the handler's disconnect after it is a no-op (#1460).
+    @Test("r1t control on the join's end: stop on a joined session leaves the player once; the handler's disconnect after it is a no-op")
     func joinBeforeStopControl() async throws {
         let f = await BindFenceFixture()
         await f.connect()
         let joined = try #require(try await f.join(generation: 1).value)
         #expect(joined.completedInTurn)
         await f.transport.stop(closingWith: nil)
+        #expect(await f.keeper.currentState().leaves == 1, "stop's disconnect didn't leave the player")
         await f.transport.handleDisconnection(sessionID: f.session)
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
+        #expect(await f.keeper.currentState().leaves == 1, "the handler's disconnect after stop left the player again")
         #expect(await f.transport.lateMappingCommits == 0)
     }
 

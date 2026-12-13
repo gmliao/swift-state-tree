@@ -22,8 +22,12 @@ private struct LateRegistrationConnection: WebSocketConnection {
 /// held) before forwarding it.
 private actor ArrivalNotingDelegate: TransportDelegate {
     let adapter: TransportAdapter
+    /// Opened at the start: the gate counts arrivals and never holds one.
     let arrived = TestGate()
-    init(_ adapter: TransportAdapter) { self.adapter = adapter }
+    init(_ adapter: TransportAdapter) {
+        self.adapter = adapter
+        arrived.open()
+    }
     func onConnect(sessionID: SessionID, clientID: ClientID, authInfo: AuthenticatedInfo?) async {
         await adapter.onConnect(sessionID: sessionID, clientID: clientID, authInfo: authInfo)
     }
