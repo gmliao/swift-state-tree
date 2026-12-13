@@ -640,6 +640,13 @@ enum KeeperEffect: Sendable {
     /// hop), after `delay` (`.joinSync`), or once `port`'s writer drained (`.writerDrain`). An
     /// abandoned one's worker is cancelled, so the wait honours cancellation.
     case syncFollowUp(id: UInt64, KeeperSyncFollowUpKind, port: any LandKeeperTransport)
+    /// A land failure noted from mail (#1498), untracked (`run`): `perform` returns
+    /// `.landFailure(failure)` at once (after the `.landFailureCheck` hold). The result steps as
+    /// a later entry, after the entry whose mail take started it, so a step of that entry
+    /// whose prologue reads the noted box applies the failure first; the check then finds the
+    /// land draining and changes nothing. An idle land, with no step to read the box, fails
+    /// by the check.
+    case landFailureCheck(LandFailure)
 }
 
 /// Which sync follow-up a core request wakes (K2-2 commit 3c). The keeper's three staged Tasks.
@@ -1209,7 +1216,11 @@ extension KeeperModel {
     /// `.cancelled` when an attach or detach left a writer-drain retry on the old port. Its
     /// worker is cancelled (#988); its slot or binding and its work end here.
     /// The keeper's mail (#1335 F5-0, plan §3.1). `.landFailure` is noted in the land's set-once
-    /// box, which the next step boundary reads (a reader mid-step takes it first).
+    /// box, which the next step boundary reads (a reader mid-step takes it first). On a started
+    /// land the first one also starts the check (`KeeperEffect.landFailureCheck`, #1498): a step
+    /// may never come (an idle tickless land), and the check, a later entry, applies the box
+    /// then. Queued here instead, the input would step in this entry's mail segment, ahead of
+    /// the entry's own step, and take the failure from the step whose prologue applies it.
     /// `.landFailureSubmitted` queues the `.landFailure` input behind `.land`, which sequences it
     /// as a pending item, as the keeper's awaited submit did. A mail step has no turn of its own
     /// to fail the land in with the step's epilogue, so it queues the input.
@@ -1219,6 +1230,12 @@ extension KeeperModel {
         case let .landFailure(failure):
             guard let reads = turn.behavior.flowReads else { preconditionFailure("F5-0: a core-driven keeper's mail needs its flow reads") }
             reads.notedFailure.note(failure)
+            // Before `.startLand` the start's steps read the box; the side store may be unbound,
+            // so no input may step then (as `.landFailureSubmitted`'s stash says).
+            if turn.isLive(.land), !landFailureCheckStarted {
+                landFailureCheckStarted = true
+                turn.run(.landFailureCheck(failure))
+            }
         case let .landFailureSubmitted(failure):
             // Before `.startLand` the side store may be unbound: the input waits for the start.
             // After the land's end (`.land` retired) the stash is never read: the land already

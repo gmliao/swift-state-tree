@@ -835,9 +835,14 @@ struct KeeperTurnSkeletonTests {
         if viaTestHook {
             await keeper.failLandForTesting(noted)
         } else {
+            // The noted failure's own check (#1498) is held, so the sync-only turn's prologue is
+            // the one that applies it, whichever of the mail's wake and the turn runs first.
+            let check = TestGate()
+            await keeper.installHolds { point in if point == .landFailureCheck { await check.arrive() } }
             keeper.notePendingFailure(noted)
             let result = await keeper.syncTurnNow(via: transport, reason: .syncNow)
             #expect(result == .landFailed(noted))
+            check.open()
         }
         // Refused, and the land failed once, with the failure it applied: a re-entry that ended
         // it instead would be `keeperReentry`.

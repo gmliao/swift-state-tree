@@ -458,6 +458,10 @@ actor LiveLandTurns: TurnActor {
             // does (the stock ports' waits end with their writers).
             if ownerBox.isReleased { return nil }
             result = .syncFollowUpDue(id: id)
+        case let .landFailureCheck(failure):
+            // #1498: no work; the hold lets a row keep the noted-not-applied window open.
+            await keeperHolds.holds.at(.landFailureCheck)
+            result = .landFailure(failure)
         case let .awaitRecordTaken(submission, applied, results, endsTickWork):
             if let hooks { await hooks.hold(.recordHandOff) }
             // A live keeper's `.turnRecord` (4d-5 PR B, from PR C's 0da11d62): the seam the

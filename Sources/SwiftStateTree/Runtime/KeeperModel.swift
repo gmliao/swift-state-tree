@@ -244,6 +244,11 @@ struct KeeperModel: FlowHost {
     /// The core steps a mail before the keeper binds its side store, so no input may step then.
     /// The first cause wins.
     var failureSubmittedBeforeStart: LandFailure?
+    /// The noted failure's check is out or has run (#1498): set by the first `.landFailure`
+    /// mail stepped on a started land, and never cleared. The land's first failure is the one
+    /// that ends it, so one check per land is enough; a later failure is never applied (the
+    /// first cause wins), so re-arming the check per failure would only add no-op steps.
+    var landFailureCheckStarted: Bool = false
     /// A stop's callers kept past the core's end (#953 §3.1): a barrier wait can't outlive
     /// `endAll`, so `endCore` moves the `.drained` waiters here while the stop still waits for
     /// its tick, its shutdown turn or its record (`stopKeepsCallersAfterTheEnd`), and a late
