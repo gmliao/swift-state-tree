@@ -322,6 +322,11 @@ public actor WebSocketTransport: Transport {
     /// `stop()`, closing each connection still held with `close` (`nil`: the connection's
     /// default close). A server shutdown passes 1001 Going Away (#351), so a session its
     /// close-sessions step cut gets the same close as the others.
+    ///
+    /// After the closes it delivers each session's disconnect (#1460) and awaits the delegate's
+    /// `onDisconnect`, with no bound: with the router as delegate that returns at once (its
+    /// forward runs in a task); with an adapter as the direct delegate it waits for each
+    /// session's leave, OnLeave included.
     package func stop(closingWith close: SessionClose?) async {
         // Stopped, and the send state detached, before the first await (#1215, #101): a
         // connection that arrives during the closes below is refused, not registered into maps
