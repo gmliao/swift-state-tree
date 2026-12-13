@@ -86,6 +86,7 @@ Sources/SwiftStateTreeTransport/AdapterMachine.swift:268:                turn.ti
 Sources/SwiftStateTreeTransport/AdapterMachine.swift:316:            turn.timer(at: endedAt + interval, for: .lagTimer, .lagWake)
 
 ## F6 Turn.timer: one per key, ended with the key, a no-op on a key not live, refused while a link decides
+Sources/SwiftStateTurns/Turn.swift:242:    /// Arms `key`'s timer: `input` steps as a control input at `instant`. One timer per key; a
 Sources/SwiftStateTurns/Turn.swift:244:    /// on its way. Does nothing when `key` isn't live. The machine puts the instant into `input`
 Sources/SwiftStateTurns/Turn.swift:248:        if core.rt.flowDeciding { flowDecidingTrap("arming a timer") }
 

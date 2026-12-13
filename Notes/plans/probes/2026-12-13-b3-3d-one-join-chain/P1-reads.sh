@@ -19,7 +19,7 @@ g "F4 who sets it: handle cancels and attempt ends" "$S/SwiftStateTreeTransport"
 g "F5 the admission (past the keeper's commit) checks only the adapter's liveness" "$S" -e 'state == .started && .*isLive' -e 'admitJoiningSessionInStep'
 g "F6 #1428 items 4 and 5: the waiter's timeout Task and the start's completion Task" "$S/SwiftStateTreeTransport/TransportAdapter.swift" -e 'waiter.timeout = Task' -e 'timeout: Task<Void, Never>?' -e 'completion: Task<JoinResult'
 g "F6 the adapter core's timer and its key (the lag timer, the shape F6d chose)" "$S/SwiftStateTreeTransport/AdapterMachine.swift" -e 'turn.timer(at:' -e 'case lagTimer'
-g "F6 Turn.timer: one per key, ended with the key, a no-op on a key not live, refused while a link decides" "$S/SwiftStateTurns/Turn.swift" -e 'Arms .key.s timer' -e 'Does nothing when .key. isn.t live' -e 'flowDecidingTrap("arming a timer")'
+g "F6 Turn.timer: one per key, ended with the key, a no-op on a key not live, refused while a link decides" "$S/SwiftStateTurns/Turn.swift" -e 'Arms .key..s timer' -e 'Does nothing when .key. isn.t live' -e 'flowDecidingTrap("arming a timer")'
 g "F6 the keeper's notices reach the adapter's core by post (no await, in the keeper's step)" "$S/SwiftStateTreeTransport/TransportAdapter.swift" -e 'self.post(.entry'
 g "F7 the hand-written compensation: leaveGeneration filings" "$S/SwiftStateTreeTransport/TransportAdapter.swift" -e 'leaveGeneration = ' -e 'leaveGeneration:'
 g "F7 the end chain's leave calls" "$S/SwiftStateTreeTransport/TransportAdapter+Flows.swift" -e 'leaveEntry('
