@@ -324,7 +324,7 @@ struct JoinByNameOnTheWireTests {
             return
         }
         #expect(payload.code == ErrorCode.joinAlreadyJoined.rawValue)
-        #expect(payload.message == "The player is already joined from another session")
+        #expect(payload.message == "The player is already joined from another session: retry after that session ends")
         #expect(await router.getBoundLandID(for: second) == nil)
         #expect(await router.getBoundLandID(for: first) == landID, "the joined session was displaced")
         let container = try #require(await manager.getLand(landID: landID))
@@ -446,7 +446,7 @@ struct JoinByNameOnTheWireTests {
             return
         }
         #expect(payload.code == ErrorCode.joinAlreadyJoined.rawValue)
-        #expect(payload.message == "The player is already joined from another session")
+        #expect(payload.message == "The player is already joined from another session: retry after that session ends")
         #expect(await adapter.isJoined(sessionID: first))
         #expect(await adapter.isJoined(sessionID: second) == false)
         #expect(await keeper.currentState().players == [PlayerID("p2"): "Joined"])
@@ -712,13 +712,14 @@ struct ReusedIDWhileTheOldDisconnectIsInFlightTests {
     }
 
     /// The same window on a transport that reports no connection generation: nothing tells the
-    /// two connections apart, so the join is admitted. Its identity is still the second
-    /// connection's own: the router's value, not the token the adapter cached for the ID.
-    /// Limit (#1040): on such a transport the old connection's disconnect then removes the
-    /// ID's membership by key. What is left: both players are still in the keeper with no
-    /// session behind either, the adapter has no membership for the ID, and the router still
-    /// binds it. A land in that state never empties.
-    @Test("With no connection generation, a join on the reused ID before the old disconnect ran is admitted as the player it names, unverified", arguments: [nil, "new"] as [String?])
+    /// two connections apart, but the adapter still has the ID bound to the old player, so the
+    /// second connection's join, as another player, is refused at its start (#1469,
+    /// `JOIN_ALREADY_JOINED`; the client retries after the old session ends). Before #1469 it was
+    /// admitted, and after the old disconnect both players stayed in the keeper with no session
+    /// behind either (#1040's limit for this window). Now only the old player is there, and its
+    /// disconnect leaves it. This row drives the router directly, so the refusal's reply isn't
+    /// on a connection; the answer is pinned by `JoinAsAnotherPlayerRefusalTests`.
+    @Test("With no connection generation, a join on the reused ID as another player before the old disconnect ran is refused, and the old player then leaves", arguments: [nil, "new"] as [String?])
     func joinBeforeTheForwardedDisconnectWithoutGenerations(requested: String?) async throws {
         let (_, router, manager) = try await reuseRouter(authenticating: false)
         let instance = "nogen-\(requested ?? "none")-\(UUID().uuidString)"
@@ -732,28 +733,24 @@ struct ReusedIDWhileTheOldDisconnectIsInFlightTests {
         await router.onMessage(reuseJoin(instance, playerID: nil), from: s)
         let landID = try #require(await router.getBoundLandID(for: s))
         let land = try #require(await manager.getLand(landID: landID))
+        let adapter = land.transportAdapter
         try #require(ReuseAdmissions.seen(landID.stringValue) == ["old:verified"])
         await router.onDisconnect(sessionID: s, clientID: ClientID("c-old"))
         try #require(await atForward.waitForArrivals(1), "the forward never reached its hold")
         await router.onConnect(sessionID: s, clientID: ClientID("c-new"), authInfo: nil)
         await router.onMessage(reuseJoin(instance, playerID: requested), from: s)
-        let seen = ReuseAdmissions.seen(landID.stringValue)
-        try #require(seen.count == 2, "CanJoin saw \(seen)")
-        #expect(seen[1].hasSuffix(":unverified") && !seen[1].hasPrefix("old:"), "the second connection joined as \(seen[1])")
-        if let requested { #expect(seen[1] == "\(requested):unverified") }
-        let second = PlayerID(String(seen[1].split(separator: ":")[0]))
+        // Refused at the adapter's join start: CanJoin never saw the second session, and the
+        // router doesn't bind it.
+        #expect(ReuseAdmissions.seen(landID.stringValue) == ["old:verified"], "CanJoin saw \(ReuseAdmissions.seen(landID.stringValue))")
+        #expect(await router.getBoundLandID(for: s) == nil, "the router bound the refused join")
+        #expect(await land.keeper.currentState().players == [PlayerID("old"): s.rawValue], "control: the old player's leave hasn't run")
         atForward.open()
         await router.waitForDisconnectForwardsForTesting()
-        // The right end: the old connection's disconnect ends the old player only. Not so
-        // today (the limit above); the case turns when the disconnect is fenced by connection.
-        let adapter = land.transportAdapter
-        let players = await land.keeper.currentState().players
-        let members = await adapter.membershipSessionIDs(for: second)
-        withKnownIssue("#1040: with no connection generation the old disconnect removes the ID's membership by key") {
-            #expect(players[PlayerID("old")] == nil, "the old player never left: \(players)")
-            #expect(members == [s], "the second connection lost its membership: \(members)")
-        }
-        #expect(await router.getBoundLandID(for: s) == landID, "the router dropped the second connection's binding")
+        // The old disconnect ends the old player, and nothing is left behind.
+        #expect(await land.keeper.playerCount() == 0, "a player stayed in the land with no session")
+        #expect(await land.keeper.currentState().players.isEmpty)
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("old")).isEmpty)
+        #expect(await !adapter.isJoined(sessionID: s))
         await land.keeper.forceShutdown()
     }
 
