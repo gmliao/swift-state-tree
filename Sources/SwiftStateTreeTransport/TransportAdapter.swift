@@ -3691,8 +3691,7 @@ package actor TransportAdapter: TransportDelegate {
             if let data = try? messageEncoder.encode(TransportMessage.error(error)) {
                 sendFinalFrameAndClose(data, kind: messageEncoder.encoding.frameKind, to: sessionID)
             } else {
-                let transport = self.transport
-                Task { await transport.closeSession(sessionID) }
+                closeSessionDetached(sessionID, generation: nil)
             }
             return
         }
