@@ -59,7 +59,13 @@ private struct RequestedSyncTurnFixture {
         await transport.setDelegate(adapter)
         let f = RequestedSyncTurnFixture(keeper: keeper, adapter: adapter, transport: transport)
         await adapter.onConnect(sessionID: f.session, clientID: f.client)
-        try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: f.session, clientID: f.client, playerID: f.player)
+        if attached {
+            try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: f.session, clientID: f.client, playerID: f.player)
+        } else {
+            // A keeper with a member that was never bound exists only on the not-in-turn join
+            // (the in-turn join binds it): legacy path, removed with it in PR C (#1333).
+            try await simulateRouterJoinNotInTurn(adapter: adapter, keeper: keeper, sessionID: f.session, clientID: f.client, playerID: f.player)
+        }
         await adapter.waitForOutboundIdleForTesting()
         return f
     }

@@ -188,6 +188,7 @@ struct TransportAdapterSyncLagTests {
         holds: HoldRegistry<TransportAdapterHoldPoint>? = nil,
         policy: SyncLagPolicy? = nil,
         captureJoinCommits: Bool = false,
+        notInTurnJoin: Bool = false,
         logger: Logger? = nil
     ) async throws -> Fixture {
         // nil: the environment's side (`USE_SYNC_TABLES`), so the suite runs on either.
@@ -235,11 +236,25 @@ struct TransportAdapterSyncLagTests {
             await adapter.installHolds(holds.hook)
         }
         await adapter.onConnect(sessionID: fixture.sessionID, clientID: fixture.clientID)
-        try await simulateRouterJoin(
-            adapter: adapter, keeper: keeper,
-            sessionID: fixture.sessionID, clientID: fixture.clientID, playerID: fixture.playerID,
-            waitsByEvent: true
-        )
+        if notInTurnJoin {
+            // Legacy path, removed with it in PR C (#1333).
+            try await simulateRouterJoinNotInTurn(
+                adapter: adapter, keeper: keeper,
+                sessionID: fixture.sessionID, clientID: fixture.clientID, playerID: fixture.playerID
+            )
+            return fixture
+        }
+        do {
+            try await simulateRouterJoin(
+                adapter: adapter, keeper: keeper,
+                sessionID: fixture.sessionID, clientID: fixture.clientID, playerID: fixture.playerID,
+                waitsByEvent: true
+            )
+        } catch JoinFlipError.landClosed where failViewEncode {
+            // The in-turn join's firstSync is the view that doesn't encode: the land ends in the
+            // flip's sync phase, and the join answers landClosed (#1333: the builder-less join
+            // returned before its initial sync failed). The row checks the land's end.
+        }
         return fixture
     }
 
@@ -442,7 +457,7 @@ struct TransportAdapterSyncLagTests {
         #endif
 
         // The keeper has no transport here, so the join's first view is the standalone firstSync.
-        let f = try await makeFixture(captureJoinCommits: true)
+        let f = try await makeFixture(captureJoinCommits: true, notInTurnJoin: true)  // legacy path, removed with it in PR C (#1333)
         #expect(try await f.stateFrames().map(\.op) == [1], "the firstSync was sent")
         // The capture is DEBUG-only: outside DEBUG the hooks answer `false`.
         #if DEBUG

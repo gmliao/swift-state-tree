@@ -461,6 +461,10 @@ struct TransportAdapterOutboundWriterTests {
                 sessionID: session, clientID: client, playerID: PlayerID("wr-lifetime-player")
             )
             await adapter.sendEvent(AnyServerEvent(WriterEvent(message: "wr-lifetime")), to: .all)
+            // The in-turn join binds the keeper to the adapter, and a bound keeper holds its
+            // transport until its drain ends (then the released stand-in replaces it, #346).
+            // Unbind as that end does, so the row checks the writer's consumer alone.
+            await keeper.setTransport(nil)
             weakAdapter = adapter
         }
         // wall-clock: a deinit has no event the test can await, and the consumer's last hop releases its reference in a Task of its own; a poll bounded by the hang bound, which a passing run leaves at once

@@ -49,6 +49,24 @@ private actor HeldFrames: Transport {
         }
     }
 
+    /// How many times `note` appears in the frames `sessionID` received, with the index of each
+    /// frame that holds it (an opcode 107 frame may merge an event into a state update).
+    func occurrences(of note: String, for sessionID: SessionID) -> [Int] {
+        let needle = Data("\"\(note)\"".utf8), packed = Data(note.utf8)
+        return own(sessionID).enumerated().flatMap { index, data -> [Int] in
+            var found: [Int] = []
+            var from = data.startIndex
+            // JSON quotes the string; MessagePack stores its bytes after a length prefix, so a
+            // bare match there is bounded by the notes' distinct suffixes.
+            let pattern = data.range(of: needle) != nil ? needle : packed
+            while let range = data.range(of: pattern, in: from ..< data.endIndex) {
+                found.append(index)
+                from = range.upperBound
+            }
+            return found
+        }
+    }
+
     /// What `sessionID` received, in order: "joinResponse", "firstSync", "diff", "noChange",
     /// "event:<note>" or "other", in json or MessagePack.
     func kinds(for sessionID: SessionID) -> [String] {
@@ -78,6 +96,15 @@ private func heldFrameKind(_ data: Data) -> String {
         case .noChange: return "noChange"
         case .firstSync: return "firstSync"
         case .diff: return "diff"
+        }
+    }
+    // An opcode JSON array state update (`jsonOpcode`): `[opcode, ...]`.
+    if let array = try? JSONSerialization.jsonObject(with: data) as? [Any], let opcode = array.first as? Int {
+        switch opcode {
+        case Int(StateUpdateOpcode.noChange.rawValue): return "noChange"
+        case Int(StateUpdateOpcode.firstSync.rawValue): return "firstSync"
+        case Int(StateUpdateOpcode.diff.rawValue): return "diff"
+        default: return "other"
         }
     }
     guard let value = try? unpack(data), case .array(let array) = value, case .int(let opcode)? = array.first else {
@@ -181,9 +208,25 @@ private func heldEventsOnJoin(_ state: inout HeldEventsTestState, _ ctx: LandCon
 
 /// `tick`: a land with an hourly tick and its loops started (periodic sync, stepped by hand);
 /// otherwise tickless with no periodic sync. OnJoin is `heldEventsOnJoin`. `logger`: the adapter's.
-private func makeFixture(_ encoding: HeldEncoding, tick: Bool = true, logger: Logger? = nil) async -> Fixture {
+private func makeFixture(
+    _ encoding: HeldEncoding, tick: Bool = true, logger: Logger? = nil,
+    config override: TransportEncodingConfig? = nil, tickBroadcasts counter: TickCounter? = nil
+) async -> Fixture {
     let definition: LandDefinition<HeldEventsTestState>
-    if tick {
+    if let counter {
+        definition = Land("held-events", using: HeldEventsTestState.self) {
+            AccessControl { UnverifiedTakeover() }  // these tests take over by name through the adapter, without a token (#1097 step 6)
+            ServerEvents { Register(HeldEventsTestEvent.self) }
+            Rules {
+                OnJoin { state, ctx in heldEventsOnJoin(&state, ctx) }
+            }
+            Lifetime {
+                Tick(every: .seconds(3600)) { _, ctx in
+                    ctx.emitEvent(HeldEventsTestEvent(note: "cut-tick-\(counter.next())"), to: .all)
+                }
+            }
+        }
+    } else if tick {
         definition = Land("held-events", using: HeldEventsTestState.self) {
             AccessControl { UnverifiedTakeover() }  // these tests take over by name through the adapter, without a token (#1097 step 6)
             ServerEvents { Register(HeldEventsTestEvent.self) }
@@ -205,10 +248,11 @@ private func makeFixture(_ encoding: HeldEncoding, tick: Bool = true, logger: Lo
     }
     let sent = HeldFrames()
     let keeper = LandKeeper(definition: definition, initialState: HeldEventsTestState(), autoStartLoops: tick)
-    let config: TransportEncodingConfig = switch encoding {
+    let base: TransportEncodingConfig = switch encoding {
     case .messagepack: .messagepack
     case .json: .json
     }
+    let config = override ?? base
     let adapter = TransportAdapter(
         keeper: keeper,
         transport: sent,
@@ -323,6 +367,14 @@ private final class FirstReturned: @unchecked Sendable {
     private var stored: Int?
     var value: Int? { lock.withLock { stored } }
     func set(_ index: Int) { lock.withLock { if stored == nil { stored = index } } }
+}
+
+/// Numbers the tick handler's broadcasts: "cut-tick-1", "cut-tick-2", ...
+private final class TickCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func next() -> Int { lock.withLock { count += 1; return count } }
+    var last: Int { lock.withLock { count } }
 }
 
 /// A joined member, so later joins have another recipient in their plans.
@@ -623,6 +675,51 @@ struct TransportAdapterJoinHeldEventsTests {
         #expect(await fixture.sent.kinds(for: s1) == [])
         #expect(await fixture.adapter.eventsDroppedForJoiningSessions == 3, "two held, one still queued")
         #expect(await fixture.adapter.eventsHeldForJoiningSessions == heldBefore + (disconnect ? 0 : 2), "only the newer join's own")
+    }
+
+    /// The joiner's firstSync is the cut (#1333): everything at or before its tick reaches the
+    /// joiner as state. A broadcast reaches the members at its emit, and a joining session isn't
+    /// one, so the `.all` event of the joiner's own join tick never reaches it, in any encoding
+    /// (the not-in-turn join's MessagePack path delivered it after the snapshot: a double
+    /// apply). An event that names the joiner is held and follows the firstSync, once.
+    @Test("A broadcast emitted in the joiner's join tick doesn't reach it; OnJoin's targeted events follow its firstSync once", arguments: InTurnEncoding.allCases)
+    func joinTickBroadcastStaysBeforeTheCut(encoding: InTurnEncoding) async throws {
+        let counter = TickCounter()
+        let held: HeldEncoding = encoding == .messagepack ? .messagepack : .json
+        let fixture = await makeFixture(held, config: encoding.config, tickBroadcasts: counter)
+        try await joinMember(fixture)
+        let s0 = SessionID("s0"), s1 = SessionID("s1")
+        let ticksBefore = counter.last
+        let join = Task { try await joinInTurnUnstepped(fixture, session: s1, player: PlayerID("p1")) }
+        // The join commits at a tick of its own (#954 5c): step exactly that one.
+        #expect(await fixture.keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: testHangBound))
+        await fixture.keeper.stepTickOnce() // keeper-entry: allow exactly the join's tick, whose broadcast the row names
+        try await joined(join, "the join")
+        await fixture.idle()
+        #expect(counter.last == ticksBefore + 1, "one tick: the join's")
+        let joinTick = "cut-tick-\(counter.last)"
+        #expect(await fixture.sent.occurrences(of: joinTick, for: s0).count == 1, "the member gets the join tick's broadcast")
+        #expect(await fixture.sent.occurrences(of: joinTick, for: s1).isEmpty, "the joiner never does")
+        #expect(Array(await fixture.sent.kinds(for: s1).prefix(2)) == ["joinResponse", "firstSync"])
+        for note in ["note-a", "note-b"] {
+            let at = await fixture.sent.occurrences(of: note, for: s1)
+            #expect(at.count == 1 && at.allSatisfy { $0 >= 2 }, "\(note): once, after the firstSync: \(at)")
+        }
+        // After its flip the joiner is a member: the next broadcast reaches it once. (The tick
+        // changes no state; with opcode 107 its event waits for a sync to carry it.)
+        await fixture.keeper.stepTickOnce() // keeper-entry: allow the one tick after the flip, whose broadcast the row names
+        await fixture.adapter.syncNow()
+        await fixture.idle()
+        let next = "cut-tick-\(counter.last)"
+        #expect(await fixture.sent.occurrences(of: next, for: s1).count == 1)
+        #expect(await fixture.sent.occurrences(of: next, for: s0).count == 1)
+        // After the last sync: a pre-cut broadcast a later sync merged in (the not-in-turn join's
+        // MessagePack defect) would show here, so the cut and the held events are checked again.
+        #expect(await fixture.sent.occurrences(of: joinTick, for: s1).isEmpty, "the joiner never gets the join tick's broadcast, later either")
+        #expect(await fixture.sent.occurrences(of: joinTick, for: s0).count == 1, "the member gets it once")
+        for note in ["note-a", "note-b"] {
+            #expect(await fixture.sent.occurrences(of: note, for: s1).count == 1, "\(note): once")
+        }
     }
 }
 

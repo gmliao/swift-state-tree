@@ -608,6 +608,18 @@ func playScript(_ f: VerifierFixture) async throws {
     await f.tick()
 }
 
+/// The stream's entries in order: an output as `<turnKind>@<observedTickId>`, a marker as its kind.
+/// An in-turn join records its tick's output and its flip's sync-only output before its seed
+/// (#1333; replay reproduces both), so rows pin the whole sequence rather than count around them.
+private func verifierShape(_ stream: [ReevaluationSyncStreamEntry]) -> [String] {
+    stream.map {
+        switch $0 {
+        case .output(let output): return "\(output.turnKind.rawValue)@\(output.observedTickId.map(String.init) ?? "-")"
+        case .marker(let marker): return marker.kind.rawValue
+        }
+    }
+}
+
 /// The first entry where a faulted run's stream differs from a clean run of the same script:
 /// where the fault fired, which is where the verifier must report it.
 private func faultLocation(
@@ -1150,7 +1162,9 @@ struct SyncOutputVerifierTests {
         fails.set(false)
         await f.tick()      // a failed land runs no further tick
         let ticks = try await f.stream().compactMap { if case .output(let o) = $0, o.turnKind == .tick { return o } else { return nil } }
-        #expect(ticks.count == 1, "only the tick before the failure committed sync output")
+        // The join's tick (in-turn, #1333) and the one before the failure; no later tick.
+        #expect(verifierShape(try await f.stream()) == ["tick@0", "syncOnly@0", "seed", "tick@1"], "only the tick before the failure committed sync output")
+        #expect(ticks.count == 2)
     }
 
     @Test("A gap in the stream indices is malformed")
@@ -1195,9 +1209,13 @@ struct SyncOutputVerifierTests {
             if case .output(let o) = $0, o.turnKind == .tick, let id = o.observedTickId, own.contains(id) { return o } else { return nil }
         }
         #expect(outputs.count == 2, "the two ticks that synced")
-        // Each tick's event to nobody, listed by the next output. The join's tick committed no
-        // output (its member had not flipped), so the first output lists that tick's too.
-        #expect(outputs.map { $0.eventsNotQueued?.count } == [2, 1], "each tick's event to nobody")
+        // Each tick's event to nobody, listed by that tick's output. The in-turn join's tick
+        // records an output of its own, which lists that tick's event (#1333).
+        let all = try await f.stream()
+        #expect(verifierShape(all) == ["tick@0", "syncOnly@0", "seed", "tick@1", "tick@2"])
+        let joinTick = all.compactMap { if case .output(let o) = $0 { return o } else { return nil } }.first
+        #expect(joinTick?.eventsNotQueued?.count == 1, "the join's tick's event to nobody")
+        #expect(outputs.map { $0.eventsNotQueued?.count } == [1, 1], "each tick's event to nobody")
         let sync = try await f.replay().syncOutput
         // `passed` does not vouch for events no output covers.
         #expect(sync.verdict == .partial, "\(sync.summary)")
@@ -1314,13 +1332,15 @@ struct SyncOutputVerifierTests {
             if case .output(let o) = $0, o.turnKind == .tick, let id = o.observedTickId, own.contains(id) { return o } else { return nil }
         }
         try #require(ticks.count == 3)
+        #expect(verifierShape(try await f.stream()) == ["tick@0", "syncOnly@0", "seed", "tick@1", "tick@2", "tick@3"])
         let unmerged = ticks.map { $0.eventsNotMerged ?? ReevaluationUnmergedEvents() }
         #expect(unmerged.map { $0.all.count } == [0, 3, 0])
         #expect(unmerged[1].sentAlone.count == 3 && unmerged[1].lost.isEmpty)
         #expect(ticks[1].eventsNotQueued == nil, "an event to nobody that did not encode is not merged either")
         let sync = try await f.replay().syncOutput
         #expect(sync.verdict == .partial, "\(sync.summary)")
-        #expect(sync.events.compared == 2)
+        // Two more than the test's ticks: the in-turn join's tick and flip outputs compare too (#1333).
+        #expect(sync.events.compared == 4)
         #expect(sync.events.unverifiable == 1)
         #expect(sync.eventsAfterLastOutput == 0)
         #expect((sync.eventsLost, sync.eventsSentAlone) == (0, 3))
@@ -1343,7 +1363,9 @@ struct SyncOutputVerifierTests {
         #expect(f.keeper.failure?.position.stage == .syncPhase, "\(encoding): the in-turn flush")
         #expect(f.adapter.outputGate.isClosed, "\(encoding)")
         let ticks = try await f.stream().compactMap { if case .output(let o) = $0, o.turnKind == .tick { return o } else { return nil } }
-        #expect(ticks.count == 1, "\(encoding): the failing tick commits no sync output")
+        // The join's tick (in-turn, #1333) and the test's first; the failing tick commits nothing.
+        #expect(verifierShape(try await f.stream()) == ["tick@0", "syncOnly@0", "seed", "tick@1"], "\(encoding): the failing tick commits no sync output")
+        #expect(ticks.count == 2)
     }
 
     @Test("Opcode 107: an unsent per-player update is a benign skip once a later comparison sees the resend")
@@ -1578,7 +1600,9 @@ struct SyncOutputVerifierOldDropTests {
         // Player 1: compared on the test's first tick, unverifiable on its second and third.
         // Player 2: compared on all three. Player 2's join commits at a tick of its own (#954
         // 5c), before player 2 flips: its output compares player 1 once more.
-        #expect(sync.perPlayer.compared == 5)
+        // One more than before #1333: the in-turn joins' own outputs (above) add a comparison.
+        #expect(verifierShape(try await f.stream()) == ["tick@0", "syncOnly@0", "seed", "tick@1", "syncOnly@1", "seed", "tick@2", "tick@3", "tick@4"])
+        #expect(sync.perPlayer.compared == 6)
         #expect(sync.perPlayer.unverifiable == 2)
     }
 

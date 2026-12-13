@@ -6,20 +6,18 @@ import Testing
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 import SwiftStateTreeTestSupport
 
-/// Simulate the join process usually handled by LandRouter.
-/// This allows testing TransportAdapter in isolation without needing the full LandRouter stack.
-///
-/// Steps:
-/// 1. Calls `keeper.join` to execute OnJoin rules and update Land state.
-/// 2. Calls `adapter.registerSession` to bind the session in the adapter.
-/// 3. Sends initial state snapshot (simulates what happens AFTER JoinResponse is sent).
-///
-/// Note: In production, the order is:
-/// 1. performJoin() - keeper.join + registerSession
-/// 2. sendJoinResponse() - client receives join confirmation
-/// 3. syncStateForNewPlayer() - client receives initial state
-///
-/// In tests, we simulate this without the actual JoinResponse message.
+/// Binds `keeper` to `adapter` as a host does: only when its transport isn't this adapter
+/// already. A repeat `setTransport` isn't a no-op: it rebinds, which cancels the keeper's
+/// writer-drain retries and makes earlier sync tickets stale, and a host never does it.
+func bindKeeperOnce<State: StateNodeProtocol>(_ keeper: LandKeeper<State>, to adapter: TransportAdapter) async {
+    if let bound = await keeper.transportForTesting, (bound as AnyObject) === adapter { return }
+    await keeper.setTransport(adapter)
+}
+
+/// The router's join, without the router: the adapter's in-turn join (#69) with a JoinResponse
+/// builder, so the join completes at its flip with its JoinResponse and firstSync (#1333: this
+/// was `keeper.join` + `registerSession` + `syncStateForNewPlayer`, the not-in-turn path). The
+/// keeper needs the adapter as its transport.
 func simulateRouterJoin<State: StateNodeProtocol>(
     adapter: TransportAdapter,
     keeper: LandKeeper<State>,
@@ -37,39 +35,24 @@ func simulateRouterJoin<State: StateNodeProtocol>(
         // takes over by name without it opts its land in.
         isVerified: authInfo != nil
     )
-    
-    // 1. Join Keeper (executes OnJoin rules)
-    // We explicitly call keeper.join here because TransportAdapter expects the keeper to be aware of the player
-    // AND TransportAdapter.registerSession expects to be called AFTER a successful join.
+    // The in-turn join needs the keeper's transport to be this adapter (the keeper admits in its
+    // join's step only then), as a host binds it. `runsSyncPhaseInTurn` is the adapter's side
+    // and is true before the keeper's binding, so bind it here, once.
+    await bindKeeperOnce(keeper, to: adapter)
+    let builder = testJoinResponseBuilder(landID: await adapter.landIDForOutbound)
     // On a tick land the join completes at the next tick (#954 5c): step ticks at settled
     // points until it is answered.
-    let decision = try await joinSteppingTicksOnTickLand(keeper) {
-        try await keeper.join(session: playerSession, clientID: clientID, sessionID: sessionID, services: LandServices())
+    let result = try await joinSteppingTicksOnTickLand(keeper) {
+        try await adapter.performJoin( // keeper-entry: allow the shared in-turn join
+            playerSession: playerSession, clientID: clientID, sessionID: sessionID, authInfo: authInfo,
+            joinResponse: builder
+        )
     }
-    
-    // The join joins as the player it requested (#1309).
-
-    let finalPlayerID = PlayerID(playerSession.playerID)
-
-    guard decision == .allow else {
+    guard let joined = result else {
         throw NSError(domain: "TestError", code: 1, userInfo: [NSLocalizedDescriptionKey: "Join denied"])
     }
-    
-    // 2. Register with Adapter
-    await adapter.registerSession(
-        sessionID: sessionID,
-        clientID: clientID,
-        playerID: finalPlayerID,
-        authInfo: authInfo
-    )
-    
-    // 3. Allocate playerSlot (simulates what performJoin does)
-    _ = await adapter.allocatePlayerSlot(accountKey: finalPlayerID.rawValue, for: finalPlayerID)
-    
-    // 4. Send initial state snapshot
-    // In production this happens AFTER JoinResponse is sent to ensure correct message order.
-    // In tests we call it directly since we don't have the actual WebSocket message flow.
-    await adapter.syncStateForNewPlayer(playerID: finalPlayerID, sessionID: sessionID)
+    // Loud, not silent: a join that fell back to the not-in-turn path would still answer.
+    #expect(joined.completedInTurn, "the join took the not-in-turn path")
     // The adapter's outbound writer sends asynchronously; let firstSync reach the transport.
     // `waitsByEvent` waits for the writer's consumer instead of polling.
     if waitsByEvent {
@@ -144,4 +127,61 @@ final class SyncHold: @unchecked Sendable {
             try await Task.sleep(for: .milliseconds(1))
         }
     }
+}
+
+/// The not-in-turn join (the keeper's `join`, then `registerSession`), for the rows whose premise
+/// exists only on that path: a keeper with members never bound to a transport, or a scenario
+/// written on this path (the deferred-leave row splits a join open on it; its keeper is bound).
+/// They go with the path's removal (#1333 PR C). Every other row uses `simulateRouterJoin`.
+func simulateRouterJoinNotInTurn<State: StateNodeProtocol>(
+    adapter: TransportAdapter,
+    keeper: LandKeeper<State>,
+    sessionID: SessionID,
+    clientID: ClientID,
+    playerID: PlayerID,
+    authInfo: AuthenticatedInfo? = nil
+) async throws {
+    let playerSession = PlayerSession(
+        playerID: playerID.rawValue,
+        deviceID: "dev-mock-\(playerID.rawValue)",
+        metadata: authInfo?.metadata ?? [:],
+        // As the adapter does (#1097 step 6): verified only with authentication. A test that
+        // takes over by name without it opts its land in.
+        isVerified: authInfo != nil
+    )
+    
+    // 1. Join Keeper (executes OnJoin rules)
+    // We explicitly call keeper.join here because TransportAdapter expects the keeper to be aware of the player
+    // AND TransportAdapter.registerSession expects to be called AFTER a successful join.
+    // On a tick land the join completes at the next tick (#954 5c): step ticks at settled
+    // points until it is answered.
+    let decision = try await joinSteppingTicksOnTickLand(keeper) {
+        try await keeper.join(session: playerSession, clientID: clientID, sessionID: sessionID, services: LandServices())
+    }
+    
+    // The join joins as the player it requested (#1309).
+
+    let finalPlayerID = PlayerID(playerSession.playerID)
+
+    guard decision == .allow else {
+        throw NSError(domain: "TestError", code: 1, userInfo: [NSLocalizedDescriptionKey: "Join denied"])
+    }
+    
+    // 2. Register with Adapter
+    await adapter.registerSession(
+        sessionID: sessionID,
+        clientID: clientID,
+        playerID: finalPlayerID,
+        authInfo: authInfo
+    )
+    
+    // 3. Allocate playerSlot (simulates what performJoin does)
+    _ = await adapter.allocatePlayerSlot(accountKey: finalPlayerID.rawValue, for: finalPlayerID)
+    
+    // 4. Send initial state snapshot
+    // In production this happens AFTER JoinResponse is sent to ensure correct message order.
+    // In tests we call it directly since we don't have the actual WebSocket message flow.
+    await adapter.syncStateForNewPlayer(playerID: finalPlayerID, sessionID: sessionID)
+    // The adapter's outbound writer sends asynchronously; let firstSync reach the transport.
+    #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
 }
