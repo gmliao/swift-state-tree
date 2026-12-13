@@ -4478,9 +4478,11 @@ extension KeeperCoreDifferentialTests {
         #expect(after.initializationParkedIsEmpty, "the core's end left the initialization's parked row")
     }
 
+    #if DEBUG
     /// F6c-2 (Codex S2 on #1442): the box's clear drops a submission still parked for the record
     /// gate (one the host filled after its entry, which the gate's owner work hasn't taken yet), so
     /// the submission's task, which holds the recorder, doesn't outlive the instance or the core.
+    /// Debug only: it builds a submission with `RecorderSubmission(forTesting:)`, a debug-only seam.
     @Test("F6c-2: the initialization box's clear drops a parked record submission")
     func initializationBoxClearDropsAParkedSubmission() async throws {
         let box = KeeperInitializationFlowBox()
@@ -4491,6 +4493,7 @@ extension KeeperCoreDifferentialTests {
         #expect(box.isEmpty, "the clear left the parked submission")
         #expect(box.takeRecord().submission == nil, "the record gate still finds a submission after the clear")
     }
+    #endif
 
     /// F6c-2 (Codex S1 on #1442, Review's shape): the resolvers' owner work offers its result for
     /// the run it started; the box keeps it only while that run is parked (its cancel handle is the
