@@ -709,6 +709,14 @@ enum KeeperMail: Sendable {
     /// The transport's submit of a failure it noted (`submitLandFailure`): sequenced as a
     /// pending `.landFailure` item, as the keeper's awaited submit was.
     case landFailureSubmitted(LandFailure)
+    /// A join caller was cancelled (#546 B3-3d PR 1a, §R5.3): posted through the keeper's
+    /// standing void credit, at most one outstanding. Its consumer re-arms the credit and queues
+    /// `.joinCallerCancelled`, whose scan ends each flagged join's instance (§R6.9).
+    case joinVoided
+    /// The first failure reported to a started keeper (§R6.10), posted through the
+    /// first-failure credit, which a full mailbox can't refuse. Noted as `.landFailure` is, and
+    /// applied: the in-step take queues the `.landFailure` input.
+    case landFailureClaimed(LandFailure)
 }
 
 extension KeeperModel {
@@ -811,6 +819,9 @@ extension KeeperModel {
             inputDrainStep(behavior, store, &turn, endsTickWork: false)
         case .startLand:
             _ = turn.start(.land)
+            // The keeper's two credits (§R5.3, §R6.1): reserved here, not at init, so a keeper
+            // that never starts holds none.
+            behavior.flowReads?.credits.arm()
             if let failure = failureSubmittedBeforeStart {
                 failureSubmittedBeforeStart = nil
                 _ = turn.queue(.landFailure(failure), behind: .land)
@@ -1248,6 +1259,15 @@ extension KeeperModel {
                 return
             }
             _ = turn.queue(.landFailure(failure), behind: .land)
+        case let .landFailureClaimed(failure):
+            guard let reads = turn.behavior.flowReads else { preconditionFailure("F5-0: a core-driven keeper's mail needs its flow reads") }
+            reads.notedFailure.note(failure)
+        case .joinVoided:
+            // Re-arm and clear first (§R5.3), then the scan's input (§R6.9). A void credit
+            // exists only after `.startLand`, so `.land` was started; after its end the queue
+            // returns false and there is no parked join left to wake.
+            turn.behavior.flowReads?.credits.voidTaken()
+            _ = turn.queue(.joinCallerCancelled, behind: .land)
         }
     }
 
@@ -1261,6 +1281,12 @@ extension KeeperModel {
             case let .landFailure(failure): reads.notedFailure.note(failure)
             // A take runs in a step of a started land: `.land` is live.
             case let .landFailureSubmitted(failure): _ = turn.queue(.landFailure(failure), behind: .land)
+            case let .landFailureClaimed(failure):
+                reads.notedFailure.note(failure)
+                _ = turn.queue(.landFailure(failure), behind: .land)
+            case .joinVoided:
+                reads.credits.voidTaken()
+                _ = turn.queue(.joinCallerCancelled, behind: .land)
             }
         }
     }
@@ -1920,6 +1946,9 @@ extension KeeperModel {
     /// emitted a `.detachTransport` output no owner ever read, since #969; F5a removed it.)
     mutating func drainEnded(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
         drainPhase = .finished
+        // The credits' retirement (§R6.1): also here, for a teardown link that failed before the
+        // drain's `end`, which `drainFlowEndIfDone` finishes. Idempotent with `drainFinished`'s.
+        behavior.flowReads?.credits.retire()
         // The keeper's two calls after `onLandDestroyed` (M10), in this step: the released
         // stand-in replaces the transport, so the adapter is let go (#346), and a later
         // `.setTransport` attaches the stand-in too (`setTransportBody`).

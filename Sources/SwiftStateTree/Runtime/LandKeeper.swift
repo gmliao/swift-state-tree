@@ -400,8 +400,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         guard behavior.config.mode == .live else { return }
         postedFailureForTesting.note(failure)
         if let liveTurns {
-            // A full mailbox drops this post. Every mail is a land failure (a note or a submit),
-            // so the held ones fail the land; only this cause can be lost, not the failure.
+            // A full mailbox drops this post. Every ordinary mail is a land failure (a note or a
+            // submit), so the held ones fail the land; only this cause can be lost, not the failure.
             _ = liveTurns.post(.landFailure(failure))
         } else {
             landNotedFailure.note(failure)
@@ -1343,6 +1343,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         tickTask?.cancel()
         syncTask?.cancel()
         turnSide.destroyTicket?.cancel()
+        // A keeper let go without a destruction (#546 B3-3d PR 1a): its core's stored credits hold
+        // the core through their wakes, so they retire here too, or the core is never freed. Its
+        // joins and failures end with it; idempotent with the destruction's retirement.
+        liveTurns?.keeperBehavior.flowReads?.credits.retire()
     }
 
     // MARK: - Debug Freeze
@@ -6969,6 +6973,9 @@ extension KeeperModel {
         assertDrainIsClosed(side)
         side.sharedBoundRequester.object = nil
         destructionFinished = true
+        // The credits' retirement (§R6.1): each stored credit holds the core through its wake,
+        // so a destroyed keeper drops them here or is never freed.
+        behavior.flowReads?.credits.retire()
     }
 
     // MARK: Initialization segments (#700 K2-1b)

@@ -44,6 +44,9 @@ protocol LiveLandTurnsTestHooks: AnyObject, Sendable {
 package enum LandTurnCoreLimits {
     package static let queueLimit = 1024
     package static let maxReleasesPerBatch = 64
+    /// The keeper's stored credits (#546 B3-3d PR 1a): the standing void credit and the
+    /// first-failure credit, one unit each, so a re-arm never finds the limit taken.
+    package static let mailCreditLimit = 2
 }
 
 /// The points `LiveLandTurnsTestHooks.hold` is awaited at.
@@ -276,8 +279,11 @@ actor LiveLandTurns: TurnActor {
         self.hooks = hooks
         self.sentinel = behavior.reentrySentinel
         self.core = TurnCore(machine: model, behavior: behavior, queueLimit: LandTurnCoreLimits.queueLimit,
-                            maxReleasesPerBatch: LandTurnCoreLimits.maxReleasesPerBatch, clock: clock)
+                            maxReleasesPerBatch: LandTurnCoreLimits.maxReleasesPerBatch, clock: clock,
+                            mailCreditLimit: LandTurnCoreLimits.mailCreditLimit)
         self.mailbox = core.mailbox
+        // The keeper's credits reserve through this core (#546 B3-3d PR 1a), holding it weakly.
+        behavior.flowReads?.credits.bindReserve { [weak self] in self?.reserveMail() }
     }
 
     /// A core a live keeper builds in its init (4d-5 step 3a): no owner yet (the keeper fills

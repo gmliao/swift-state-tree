@@ -235,6 +235,8 @@ final class KeeperFlowReads: @unchecked Sendable {
     /// The initialization flow's values between links that aren't plain (F6a-1): its links and
     /// the owner's work before its workers reach it through the behavior.
     let initialization = KeeperInitializationFlowBox()
+    /// The keeper's two stored mail credits (#546 B3-3d PR 1a): the void's and the first failure's.
+    let credits = KeeperCredits()
     private let lock = NSLock()
     private var callerFlags: [InputID: @Sendable () -> Bool] = [:]
 
