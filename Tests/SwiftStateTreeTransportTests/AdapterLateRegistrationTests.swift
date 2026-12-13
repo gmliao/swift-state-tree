@@ -18,6 +18,22 @@ private struct LateRegistrationConnection: WebSocketConnection {
     func close() async throws {}
 }
 
+/// The adapter as the transport's delegate, noting each disconnect's arrival (not awaited, never
+/// held) before forwarding it.
+private actor ArrivalNotingDelegate: TransportDelegate {
+    let adapter: TransportAdapter
+    let arrived = TestGate()
+    init(_ adapter: TransportAdapter) { self.adapter = adapter }
+    func onConnect(sessionID: SessionID, clientID: ClientID, authInfo: AuthenticatedInfo?) async {
+        await adapter.onConnect(sessionID: sessionID, clientID: clientID, authInfo: authInfo)
+    }
+    func onDisconnect(sessionID: SessionID, clientID: ClientID) async {
+        Task { await arrived.arrive() }
+        await adapter.onDisconnect(sessionID: sessionID, clientID: clientID)
+    }
+    func onMessage(_ message: Data, from sessionID: SessionID) async { await adapter.onMessage(message, from: sessionID) }
+}
+
 /// An adapter over a real `WebSocketTransport` whose connections get the clients `c1`, `c2`,
 /// ... in connection order.
 private struct LateRegistrationFixture {
@@ -99,6 +115,50 @@ struct AdapterLateRegistrationTests {
         #expect(await f.transport.playerSessionsForTesting(player) == [s2], "the undo removed only the refused registration's mapping")
         // A pending hold never touches the routing index: the record shows a leak (Codex on #1459).
         #expect(await f.transport.mappingRecordForTesting(s1, for: player) == nil, "the refused registration's hold leaked")
+    }
+
+    /// The row above on the join's end (#1333 PR C §5.1): the join's end has no row c, so its
+    /// refusal here is the ledger's (s1's connection ended after the transport's answer). The
+    /// undo removes the join's own pending mapping only: a newer mapping of the player, s2's,
+    /// stays.
+    @Test("A join end the transport accepted and the ledger then refused leaves no mapping of its own, and the newer one stays")
+    func refusedJoinEndUndoesItsTransportMapping() async throws {
+        let f = await LateRegistrationFixture()
+        let delegate = ArrivalNotingDelegate(f.adapter)
+        await f.transport.setDelegate(delegate)
+        let s1 = SessionID("s1"), s2 = SessionID("s2")
+        await f.connect(s1)  // c1, generation 1
+        await f.connect(s2)  // c2, generation 2
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationTransportAnswered, arrival: 1) { await gate.arrive() }.hook)
+        let adapter = f.adapter, player = player
+        let join = Task {
+            try await adapter.admitJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join
+                playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
+                clientID: ClientID("c1"), sessionID: s1, authInfo: nil, connectionGeneration: 1,
+                joinResponse: testJoinResponseBuilder(landID: "late-registration")
+            )
+        }
+        #expect(await gate.waitForArrivals(1))
+        #expect(await f.transport.mappingRecordForTesting(s1, for: player).map { $0.holds == 1 && !$0.active } == true, "the transport didn't hold the join's mapping")
+        #expect(await f.transport.playerSessionsForTesting(player).isEmpty, "a pending mapping is routable")
+        // s1's connection ends after the transport's answer, and the newer session's mapping
+        // appears.
+        _ = await f.transport.registerSession(s2, for: player, connectionGeneration: 2)
+        // The transport removes the connection before it calls its delegate, so the delegate's
+        // arrival is the removal's signal; the disconnect then queues behind the held join.
+        let disconnect = Task { await f.transport.handleDisconnection(sessionID: s1) }
+        try #require(await delegate.arrived.waitForArrivals(1), "the disconnect never reached its onDisconnect")
+        #expect(f.transport.isLiveConnection(s1, generation: 1) == false, "control: s1's connection is still live")
+        gate.open()
+        #expect(await withinHangBound { _ = await join.result }, "the join never ended")
+        #expect((try? await join.result.get())??.playerID == nil, "the join's end bound an ended connection")
+        #expect(await f.adapter.endedConnectionBindsRefused == 1, "the ledger didn't refuse")
+        #expect(await withinHangBound { await disconnect.value }, "the disconnect never ended")
+        #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty, "the adapter bound an ended connection")
+        #expect(await f.transport.playerSessionsForTesting(player) == [s2], "the undo removed more than the join's own mapping")
+        #expect(await f.transport.mappingRecordForTesting(s1, for: player) == nil, "the refused join's hold leaked")
     }
 
     /// Case 4 (row c), both variants: the registration of s1 read the keeper (s1's entry, or

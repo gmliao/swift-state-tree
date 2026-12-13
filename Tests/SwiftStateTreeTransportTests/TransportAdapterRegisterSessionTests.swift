@@ -1505,8 +1505,8 @@ struct JoinStartEndTests {
 
     /// #1291's scene: s1 joined, its disconnect held at the keeper's leave, owning s1's lane and
     /// `.membership`.
-    fileprivate func scene() async throws -> RegistrationLaneDeadlineTests.Scene {
-        try await RegistrationLaneDeadlineTests().scene()
+    fileprivate func scene(alsoJoin: [(SessionID, ClientID, PlayerID)] = []) async throws -> RegistrationLaneDeadlineTests.Scene {
+        try await RegistrationLaneDeadlineTests().scene(alsoJoin: alsoJoin)
     }
 
     /// s3's admission, as the router runs it (`attemptEnd`) or as a direct caller does.
@@ -1773,5 +1773,118 @@ struct JoinStartEndTests {
         #expect(await sc.f.adapter.membershipLanesForTesting().land.queue.count == 1, "the start left the queue")
         await release(sc)
         #expect(try await join.value != nil)
+    }
+
+    // The registration deadline rows (#1291) on the join's `joinDeadline` (#1333 PR C §5.1, D7):
+    // the subjects the two waits share. C-3 retires the registration's rows.
+
+    /// The registration's "grant first, then the deadline passes while it runs".
+    @Test("R2-g: grant first, then the joinDeadline passes while the start runs: it is admitted")
+    func grantFirstThenTheJoinDeadlinePasses() async throws {
+        let sc = try await scene()
+        let entry = TestGate()
+        sc.holds.on(.joinStartEntry) { await entry.arrive() }
+        let start = sc.clock.now
+        let join = admit(sc.f.adapter, attemptEnd: nil, joinDeadline: .now + .seconds(5))
+        #expect(await sc.queued.waitForArrivals(2))
+        #expect(await sc.clock.waitForParked(1), "the start's gate armed no sleep")
+        sc.leaveGate.open()
+        // Handed both lanes: the start is past its gate, held at its entry.
+        #expect(await entry.waitForArrivals(1), "the start didn't pass its gate after the release")
+        sc.clock.advance(to: start + .seconds(60))
+        entry.open()
+        #expect(try await join.value != nil)
+        #expect(await sc.f.adapter.joinStartDeadlineRefusals == 0)
+        await sc.owner.value
+        #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
+    }
+
+    /// The registration's "deadline first: it leaves .membership's queue unread, and the owner's
+    /// release hands it to the next item".
+    @Test("R2-h: joinDeadline first: the start leaves .membership's queue, and the owner's release hands it to the next item")
+    func joinDeadlineFirstHandsTheQueueOn() async throws {
+        let s2 = SessionID("s2"), c2 = ClientID("c2")
+        let sc = try await scene(alsoJoin: [(s2, c2, PlayerID("p2"))])
+        let start = sc.clock.now
+        let join = admit(sc.f.adapter, attemptEnd: nil, joinDeadline: .now + .seconds(5))
+        #expect(await sc.queued.waitForArrivals(2))
+        #expect(await sc.clock.waitForParked(1), "the start's gate armed no sleep")
+        let next = Task { await sc.f.adapter.onDisconnect(sessionID: s2, clientID: c2) }
+        #expect(await sc.queued.waitForArrivals(3))
+        let before = await sc.f.adapter.membershipLanesForTesting()
+        #expect(before.land.queue.count == 2, "the start and s2's disconnect aren't both queued: \(before.land)")
+        sc.clock.advance(to: start + .seconds(5))
+        #expect(refused(await answer(join)), "the start wasn't refused at its joinDeadline")
+        let after = await sc.f.adapter.membershipLanesForTesting()
+        #expect(after.land.queue == Array(before.land.queue.dropFirst()), "the start didn't leave .membership's queue: \(after.land)")
+        await release(sc)
+        await next.value
+        #expect(await sc.f.adapter.joinStartDeadlineRefusals == 1)
+        #expect(await sc.f.keeper.currentState().joins == 2, "the refused start reached the keeper")
+        #expect(await sc.f.keeper.currentState().leaves == 2, "s2's disconnect didn't run after the owner")
+        #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
+    }
+
+    /// The registration's "owning its session lane and waiting on .membership, it times out and
+    /// its session's next item takes the lane". The start is a second one of the joined s3 (no
+    /// new connection); its session's next item is s3's disconnect.
+    @Test("R2-i: owning its session lane and waiting on .membership, a start is refused at its joinDeadline and its session's next item takes the lane")
+    func ownsItsSessionLaneAndIsRefusedAtTheJoinDeadline() async throws {
+        let sc = try await scene(alsoJoin: [(s3, c3, p3)])
+        let start = sc.clock.now
+        let join = admit(sc.f.adapter, attemptEnd: nil, joinDeadline: .now + .seconds(5), connect: false)
+        #expect(await sc.queued.waitForArrivals(2))
+        #expect(await sc.clock.waitForParked(1), "the start's gate armed no sleep")
+        let disconnect = Task { [s3, c3] in await sc.f.adapter.onDisconnect(sessionID: s3, clientID: c3) }
+        #expect(await sc.queued.waitForArrivals(3))
+        let before = await sc.f.adapter.membershipLanesForTesting()
+        let startID = before.sessions[s3]?.owner
+        #expect(before.sessions[s3]?.queue.count == 1, "the disconnect isn't queued behind the start: \(String(describing: before.sessions[s3]))")
+        sc.clock.advance(to: start + .seconds(5))
+        #expect(refused(await answer(join)), "the start wasn't refused at its joinDeadline")
+        let after = await sc.f.adapter.membershipLanesForTesting()
+        let next = after.sessions[s3]?.owner
+        #expect(next != nil && next != startID, "s3's lane didn't pass to the disconnect: \(String(describing: after.sessions[s3]))")
+        #expect(after.land.queue == next.map { [$0] }, "the disconnect should wait on .membership only: \(after.land)")
+        await release(sc)
+        await disconnect.value
+        #expect(await sc.f.keeper.currentState().leaves == 2)
+        #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
+    }
+
+    /// The registration's "a re-park keeps the caller's deadline". X and R are two direct starts
+    /// of s3 (R1-f: both queue). X waits on .membership, R behind it on s3's lane. When X is
+    /// refused, R is handed s3's lane and parks again for .membership with its own instant
+    /// (about t0+7), not a fresh budget (about t0+10).
+    @Test("R2-j: a re-park keeps the joinDeadline: handed one lane after the other start's refusal, a start still ends at its own instant")
+    func reparkKeepsTheJoinDeadline() async throws {
+        let sc = try await scene()
+        let t0 = sc.clock.now
+        let x = admit(sc.f.adapter, attemptEnd: nil, joinDeadline: .now + .seconds(5))
+        #expect(await sc.queued.waitForArrivals(2))
+        #expect(await sc.clock.waitForParked(1), "X's gate armed no sleep")
+        sc.clock.advance(to: t0 + .seconds(2))
+        // The core keeps one sleep, for its earliest deadline: R's park files its deadline
+        // without a sleep of its own.
+        let bothParked = sc.parks.whenParked(2)
+        let r = admit(sc.f.adapter, attemptEnd: nil, joinDeadline: .now + .seconds(5), connect: false)
+        #expect(await sc.queued.waitForArrivals(3))
+        if sc.parksObserved {
+            #expect(await bothParked.waitForArrivals(1), "R never parked behind X")
+            #expect(sc.parks.liveAtPark(2) == 2, "R's first park filed no deadline of its own")
+        }
+        sc.clock.advance(to: t0 + .seconds(5))
+        #expect(refused(await answer(x)), "X wasn't refused at t0+5")
+        // R was handed s3's lane and parked again, for .membership; the core sleeps for it.
+        #expect(await sc.clock.waitForParked(2), "the core didn't sleep for R's deadline")
+        let lanes = await sc.f.adapter.membershipLanesForTesting()
+        #expect(lanes.land.queue.count == 1, "R isn't queued on .membership: \(lanes.land)")
+        // Its own instant is before t0+7; a fresh budget from the re-park would be after it.
+        sc.clock.advance(to: t0 + .seconds(7))
+        #expect(refused(await answer(r)), "R didn't end at its own instant")
+        await release(sc)
+        #expect(await sc.f.adapter.joinStartDeadlineRefusals == 2)
+        #expect(await sc.f.keeper.currentState().joins == 1)
+        #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }
 }
