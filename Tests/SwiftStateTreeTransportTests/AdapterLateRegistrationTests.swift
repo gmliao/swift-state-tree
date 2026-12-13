@@ -97,6 +97,8 @@ struct AdapterLateRegistrationTests {
         await registration.value
         #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty, "the adapter bound a retired entry")
         #expect(await f.transport.playerSessionsForTesting(player) == [s2], "the undo removed only the refused registration's mapping")
+        // A pending hold never touches the routing index: the record shows a leak (Codex on #1459).
+        #expect(await f.transport.mappingRecordForTesting(s1, for: player) == nil, "the refused registration's hold leaked")
     }
 
     /// Case 4 (row c), both variants: the registration of s1 read the keeper (s1's entry, or
@@ -297,6 +299,8 @@ struct AdapterEntryNoticeSinkTests {
         gate.open()
         #expect(await again.value == .refused(.entryReplaced))
         #expect(await f.transport.playerSessionsForTesting(player) == [s1], "the refused repeat removed the committed mapping")
+        let record = await f.transport.mappingRecordForTesting(s1, for: player)
+        #expect(record.map { $0.holds == 0 && $0.active } == true, "the refused repeat's hold leaked: \(String(describing: record))")
     }
 
     /// MF3: the keeper isn't attached to this adapter (its first requester), yet the keeper's

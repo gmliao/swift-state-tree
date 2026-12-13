@@ -56,6 +56,59 @@ extension DifferentialHarness {
             )
         }
 
+        /// Review's should on #1459 (A4): #676's subject was the disconnect's own queued leave.
+        /// Since B3-4 the pinned row's leave is the join end's, so this variant moves the
+        /// disconnect after the bind (A is registered and held before its flip): the disconnect
+        /// finds a member and its queued leave runs in its own input turn, a `tick` after the
+        /// leave's pass. Oracle only; it has no golden.
+        @Test("A disconnect after the bind keeps its queued leave's sync in its own turn")
+        func disconnectAfterBindKeepsItsLeaveInItsTurn() async throws {
+            let variant = DiffScenario(
+                name: "disconnect-after-registration",
+                cells: .all,
+                steps: witnessJoins + [
+                    .connect("A", session: "s-a"),
+                    .arm(.adapter(.keeperJoinReturned)),
+                    .startJoin("A", player: "pa"),
+                    .reach(.adapter(.keeperJoinReturned)),
+                    .tick,
+                    .check("OnJoin's drain is idle") { run in await run.keeper.waitForInputDrainIdleForTesting() },
+                    .arm(.adapter(.joinSyncRequested)),
+                    .release(.adapter(.keeperJoinReturned)),
+                    .reach(.adapter(.joinSyncRequested)),
+                    .check("registered, not flipped") { run in
+                        try expect(await !run.adapter.admittedNotRegisteredForTesting(SessionID("s-a")), "A isn't registered at joinSyncRequested")
+                        try expect(await !run.adapter.joinFlippedForTesting(attemptA1), "A1 flipped before its sync request")
+                    },
+                    .observe(.adapter(.membershipQueued)),
+                    .startDisconnect("A"),
+                    .reach(.adapter(.membershipQueued)),
+                    .arm(.keeper(.leave)),
+                    .release(.adapter(.joinSyncRequested)),
+                    .reach(.keeper(.leave)),
+                    .check("flipped before the disconnect's leave, OnLeave not run") { run in
+                        try expect(await run.adapter.joinFlippedForTesting(attemptA1), "A1 didn't flip before its leave")
+                        try expect(await run.keeper.currentState().players.contains("pa"), "OnLeave ran before the pre-leave checkpoint")
+                        try expect(await run.adapter.endedConnectionBindsRefused == 0, "the bind refused: the disconnect came before it")
+                    },
+                    .flushOutbound,
+                    .release(.keeper(.leave)),
+                    .awaitDisconnectForwards,
+                    .awaitJoin("A"),
+                    .settleDisconnects,
+                    .liveCheckpoint,
+                    .disconnect("B"),
+                ],
+                outcomes: ["join-B": .reply, "join-A": .none],
+                lifecycle: ["pb": [.join, .leave], "pa": [.join, .leave]]
+            )
+            let result = try await runChecked(variant, cell)
+            let diagnostics = result.diagnostics.summary.isEmpty ? "" : " (\(result.diagnostics.summary))"
+            let outputs = try syncOutputs(result)
+            let leaveOutput = try #require(outputs.first { $0.afterPass == leavePass }, "no output after the leave's pass: \(outputs)\(diagnostics)")
+            #expect(leaveOutput == SyncOutput(kind: "tick", afterPass: leavePass, sequence: 3), "\(leaveOutput)\(diagnostics)")
+        }
+
         /// One recorded sync output's turn kind and read position.
         private struct SyncOutput: Equatable, CustomStringConvertible {
             let kind: String

@@ -190,7 +190,7 @@ struct BindFenceTests {
         // As WebSocketSessionHandler sends after stop: not swallowed (no server close of it).
         await f.transport.handleDisconnection(sessionID: f.session)
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty, "the disconnect after stop didn't end the binding")
-        // The keeper's entry stays, as for any binding when `stop` runs first: `stop` drops the
+        // The keeper's entry stays (#1460), as for any binding when `stop` runs first: `stop` drops the
         // client IDs once its closes are done, so the later disconnect names client
         // "disconnected", and the keeper's leave by client and session matches no entry. A host
         // stops its transports after the land's destroy (NIOLandHost's shutdown), which owns the
@@ -233,6 +233,53 @@ struct BindFenceTests {
         gate.open()
         #expect(await registration.value == .registered)
         #expect(await f.transport.playerSessionsForTesting(f.player) == [f.session], "the committed mapping isn't routable")
+    }
+
+    /// The never-routable row's refusal variant (Codex's nit on #1459): the bind refuses (a
+    /// newer keeper join retired the registration's entry), and player-targeted sends during
+    /// the hold, through `send` and `sendBatch`, reach nothing; after the refusal no record is
+    /// left and the player isn't routable.
+    @Test("A refused bind's pending mapping is never routable, through send or sendBatch")
+    func refusedBindsPendingMappingIsNeverRoutable() async throws {
+        let f = await BindFenceFixture()
+        let received = ReceivedFrames()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: RecordingConnection(received))
+        try await f.keeperJoin()
+        let gate = await f.holdAfterTheTransportAnswer()
+        defer { gate.open() }
+        let registration = f.register(generation: 1)
+        try #require(await gate.waitForArrivals(1), "the registration never reached the transport's answer")
+        _ = try await f.keeper.join( // keeper-entry: allow a newer keeper join retires the registration's entry (row c)
+            session: PlayerSession(playerID: f.player.rawValue, deviceID: "dev2", metadata: [:], isVerified: true),
+            clientID: ClientID("c2"), sessionID: SessionID("s2"), services: LandServices()
+        )
+        await f.transport.send(Data("to-player".utf8), to: .player(f.player))
+        await f.transport.sendBatch([(Data("to-player-batch".utf8), .player(f.player))])
+        gate.open()
+        #expect(await registration.value != .registered, "the bind didn't refuse")
+        await f.transport.sendBatch([(Data("after".utf8), .player(f.player))])
+        await f.transport.send(Data("marker".utf8), to: .session(f.session))
+        try #require(await received.marker.waitForArrivals(1), "the marker never arrived")
+        let frames = await received.frames
+        #expect(frames == [Data("marker".utf8)], "a pending or refused mapping took a player send: \(frames)")
+        #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player) == nil, "the refused hold leaked")
+    }
+
+    /// r3: a connection the transport removed before its answer: the transport refuses the
+    /// mapping, and the bind refuses as before #546 B3-4 (row e's check), ahead of the ledger.
+    @Test("r3: a close before the transport's answer is refused by the transport's own answer, as before")
+    func closeBeforeTransportAnswerUnchanged() async throws {
+        let f = await BindFenceFixture()
+        let delegate = NotingDelegate(f.adapter, forwards: false)
+        await f.transport.setDelegate(delegate)
+        await f.connect()
+        try await f.keeperJoin()
+        await f.transport.handleDisconnection(sessionID: f.session)
+        let outcome = await f.register(generation: 1).value
+        #expect(outcome == .refused(.connectionNotLive), "\(outcome)")
+        #expect(await f.adapter.endedConnectionBindsRefused == 0, "the ledger, not the transport's answer, refused")
+        #expect(await f.transport.mappingRecordCountForTesting() == 0)
+        await delegate.forward()
     }
 
     /// r2: the same on the join's end, whose transport link reuses `.registrationTransportAnswered`.
@@ -371,6 +418,25 @@ struct MappingRecordTests {
         }
         #expect(await transport.mappingRecordForTesting(session, for: player) == nil)
         #expect(await transport.playerSessionsForTesting(player).isEmpty)
+    }
+
+    /// r7d (Codex S1 on #1459): the outstanding-owner check, with the record still present. A
+    /// and B hold the pair; A undoes, then A commits: false, B's pending hold stays, nothing is
+    /// active or routable. And a duplicate commit on an active record answers false.
+    @Test("r7d: a commit by an owner no longer outstanding is refused while the record lives")
+    func commitByASettledOwnerIsRefused() async throws {
+        let transport = await connected()
+        let a = try #require(await transport.mapSession(session, for: player, connectionGeneration: 1))
+        let b = try #require(await transport.mapSession(session, for: player, connectionGeneration: 1))
+        await transport.unregisterSession(session, for: player, owner: a.owner)
+        #expect(await transport.commitMapping(session, for: player, owner: a.owner) == false)
+        let record = await transport.mappingRecordForTesting(session, for: player)
+        #expect(record.map { $0.holds == 1 && !$0.active } == true, "\(String(describing: record))")
+        #expect(await transport.playerSessionsForTesting(player).isEmpty)
+        #expect(await transport.commitMapping(session, for: player, owner: b.owner))
+        #expect(await transport.commitMapping(session, for: player, owner: b.owner) == false, "a duplicate commit")
+        #expect(await transport.lateMappingCommits == 2)
+        #expect(await transport.mappingRecordForTesting(session, for: player).map { $0.holds == 0 && $0.active } == true)
     }
 
     /// r7: one hold, undone: the record goes, as the undo did before.

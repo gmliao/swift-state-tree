@@ -219,7 +219,8 @@ public actor WebSocketTransport: Transport {
     /// committed (active). The record exists while it has a hold or is active; the routable
     /// mapping in `playerSessions` exists exactly while it is active. Dropped at every removal
     /// site of the session's connection.
-    private var mappingRecords: [MappingKey: MappingRecord] = [:]
+    /// Keyed by session first, so a connection's removal drops its records in one lookup.
+    private var mappingRecords: [SessionID: [PlayerID: MappingRecord]] = [:]
     /// The last owner token `mapSession` gave out; one counter per transport, never reused.
     private var lastMappingOwner: UInt64 = 0
     /// Commits that found their hold gone (`commitMapping` answered false): the connection's
@@ -568,7 +569,7 @@ public actor WebSocketTransport: Transport {
         let clientID = sessionToClientID.removeValue(forKey: sessionID) ?? ClientID("disconnected")
         // Cleanup player mapping: every record of the session, pending or active, and the
         // routable index.
-        mappingRecords = mappingRecords.filter { $0.key.sessionID != sessionID }
+        mappingRecords.removeValue(forKey: sessionID)
         for (playerID, sessionIDs) in playerSessions {
             if sessionIDs.contains(sessionID) {
                 playerSessions[playerID]?.remove(sessionID)
@@ -631,7 +632,7 @@ public actor WebSocketTransport: Transport {
         if let connectionGeneration, queue.generation != connectionGeneration { return nil }
         lastMappingOwner += 1
         let owner = lastMappingOwner
-        mappingRecords[MappingKey(playerID: playerID, sessionID: sessionID), default: MappingRecord()].holds.insert(owner)
+        mappingRecords[sessionID, default: [:]][playerID, default: MappingRecord()].holds.insert(owner)
         return (queue.generation, owner)
     }
 
@@ -639,12 +640,12 @@ public actor WebSocketTransport: Transport {
     /// that hold isn't outstanding (settled already, or dropped with the connection). The
     /// mapping goes when no hold is left and none committed.
     package func unregisterSession(_ sessionID: SessionID, for playerID: PlayerID, owner: UInt64) {
-        let key = MappingKey(playerID: playerID, sessionID: sessionID)
-        guard var record = mappingRecords[key], record.holds.remove(owner) != nil else { return }
+        guard var record = mappingRecords[sessionID]?[playerID], record.holds.remove(owner) != nil else { return }
         if record.holds.isEmpty && !record.active {
-            mappingRecords.removeValue(forKey: key)
+            mappingRecords[sessionID]?.removeValue(forKey: playerID)
+            if mappingRecords[sessionID]?.isEmpty == true { mappingRecords.removeValue(forKey: sessionID) }
         } else {
-            mappingRecords[key] = record
+            mappingRecords[sessionID]?[playerID] = record
         }
     }
 
@@ -654,13 +655,12 @@ public actor WebSocketTransport: Transport {
     /// `lateMappingCommits`; the binding's owner is the session's disconnect or the land's
     /// teardown), or after its own undo.
     package func commitMapping(_ sessionID: SessionID, for playerID: PlayerID, owner: UInt64) -> Bool {
-        let key = MappingKey(playerID: playerID, sessionID: sessionID)
-        guard var record = mappingRecords[key], record.holds.remove(owner) != nil else {
+        guard var record = mappingRecords[sessionID]?[playerID], record.holds.remove(owner) != nil else {
             lateMappingCommits += 1
             return false
         }
         record.active = true
-        mappingRecords[key] = record
+        mappingRecords[sessionID]?[playerID] = record
         playerSessions[playerID, default: []].insert(sessionID)
         lastMissingPlayerLogAt.removeValue(forKey: playerID)
         return true
@@ -669,11 +669,11 @@ public actor WebSocketTransport: Transport {
     /// Tests: the pending holds and whether the player's mapping to the session is active; nil
     /// when no record is kept.
     func mappingRecordForTesting(_ sessionID: SessionID, for playerID: PlayerID) -> (holds: Int, active: Bool)? {
-        mappingRecords[MappingKey(playerID: playerID, sessionID: sessionID)].map { ($0.holds.count, $0.active) }
+        mappingRecords[sessionID]?[playerID].map { ($0.holds.count, $0.active) }
     }
 
     /// Tests: how many mapping records the transport keeps.
-    func mappingRecordCountForTesting() -> Int { mappingRecords.count }
+    func mappingRecordCountForTesting() -> Int { mappingRecords.values.reduce(0) { $0 + $1.count } }
 
     /// Whether the connection of `generation` is `sessionID`'s live one (#1272, #546 B3-4 D1),
     /// read from the ledger without awaiting this actor: true live, false ended or replaced.
@@ -1063,12 +1063,6 @@ extension WebSocketConnection {
 package protocol ClosedAwaitingConnection: WebSocketConnection {
     /// Returns once the connection has closed.
     func closed() async
-}
-
-/// A player-to-session mapping's key (#1274).
-private struct MappingKey: Hashable {
-    let playerID: PlayerID
-    let sessionID: SessionID
 }
 
 /// Who holds a player-to-session mapping (#1274, #546 B3-4 D2): the owner tokens still

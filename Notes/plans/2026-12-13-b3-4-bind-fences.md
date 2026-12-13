@@ -260,9 +260,13 @@ Mutants M-D1a–e and M-D2a–d are listed in the PR body. A mutant that may tra
 
 **A5. E1 in `JoinEndChainTests`** pinned main's answer (success to a closed connection). Restated: the end is refused and leaves the entry, and the forwarded disconnect leaves nothing more. Exactly one OnLeave.
 
+**A6. A dependency to keep (Codex on #1459).** The ledger's refusal on the join end reuses `joinEndUndoClosed` (TA `joinEndUndoClosed`). That function does session-keyed cleanup (held events, deferred inbound, the session's own state, the waiter, the membership) in a fenced act that runs after the bind link may have awaited the transport (Flows, the `unregisterSession`/`commitMapping` await before `followUp.undoClosed`). It compares no ticket. It is safe only because the chain still holds the session's and the land's membership lanes (`.acquires(MembershipHolds.session, MembershipHolds.land)`) across that await, and because a session ID isn't reused while its lane is held. B3-3d, which moves the bind into the keeper's in-step admission and changes the lanes, must keep that guarantee or capture a ticket before the await and check it in the cleanup's act.
+
 ## Probes
 
 Probes: none — §10 records what the code PR's rows and mutants show; their output is in the PR body.
+
+Probes: none — A6 cites the code at the PR's head (the fenced act and the chain's `acquires`), read in the diff; the folded rows' output is in the PR's round comment.
 
 Probes: P4 — `Notes/plans/probes/2026-12-13-b3-4-bind-fences/P4-rev2-reads.sh`, output `P4-rev2-reads.out`, git grep at main 7ff9adb9, no build: `stop` delivers no disconnect and swallows close errors; a later `handleDisconnection` still reaches `onDisconnect`; the NIO handler enqueues its own; the managed host stops the transports after the lands' destroy and the abandoned lands' ticket end; the bind's ticket check comes first; a nil accepted generation maps the live connection (B5, B6; rev 2).
 
