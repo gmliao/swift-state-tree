@@ -1501,9 +1501,9 @@ extension KeeperModel {
         // Every failure a step's prologue applied has its teardown requested by the step's end
         // (Codex r2 F3 on #1430): a failed land with no drain requested never tears down.
         // A failure only noted, or latched by the flow engine, counts: the land is failed for the
-        // engine (Codex r3 on #1430). A drain whose cause is already set (a stop's shutdown turn)
-        // is the land's end, and that cause's own path requests it: a failure noted after the cause
-        // isn't the land's (Codex r4 on #1430). An ended core asks no teardown.
+        // engine (Codex r3 on #1430). A drain whose cause is set and isn't a failure (a stop's
+        // shutdown turn) is the land's end, and that cause's own path requests it: a failure noted
+        // after the cause isn't the land's (Codex r4 on #1430). An ended core asks no teardown.
         assert(!turn.isLive(.land) || !store.withSide { side in
             KeeperModel.failedWithoutTeardown(drainRequested: drainRequested, draining: side.isDraining, failure: side.failure,
                                               noted: behavior.flowReads?.notedFailure.failure, latched: flows.landFailure)
@@ -2776,19 +2776,23 @@ extension KeeperModel {
         return true
     }
 
+    /// Whether the land is failed (applied, noted from the mail, or latched by the flow engine)
+    /// with no teardown on its way: none requested, and no cause but the failure's own. A cause
+    /// that isn't a failure (a stop's shutdown turn) is the land's end, which its own path
+    /// requests; an applied failure sets the drain flag too (`setFailed`), so `draining` with a
+    /// failure is no teardown on its way (Review on #1430). The step's end asserts it false; an
+    /// entry that ends its route with it true ends its step (Codex r4 on #1430).
+    static func failedWithoutTeardown(drainRequested: Bool, draining: Bool, failure: LandFailure?, noted: LandFailure?, latched: String?) -> Bool {
+        guard !drainRequested else { return false }
+        if draining, failure == nil { return false }
+        return failure != nil || noted != nil || latched != nil
+    }
+
     /// The machine entries that don't end through `handle`'s epilogue (`handleAbandoned`,
     /// `handleWaitEnded`) run their route in this (#1425 M2): a prologue that failed the land on
     /// the way, the entry's own or a step's inside the route (`withFlowFrameUnlessFailed`), gets
     /// its step's end (`endOfStep`: the failure's teardown starts) on every exit, exactly once.
     /// A route that ended its step itself (a freeze timeout's epilogue) isn't ended again.
-    /// Whether the land is failed (applied, noted from the mail, or latched by the flow engine)
-    /// with no teardown on its way: none requested, and no drain cause set. The step's end
-    /// asserts it false; an entry that ends its route with it true ends its step (Codex r4 on #1430).
-    static func failedWithoutTeardown(drainRequested: Bool, draining: Bool, failure: LandFailure?, noted: LandFailure?, latched: String?) -> Bool {
-        guard !drainRequested, !draining else { return false }
-        return failure != nil || noted != nil || latched != nil
-    }
-
     mutating func runEntryEndingFailedStep(_ turn: inout Turn<KeeperModel>, _ route: (inout KeeperModel, inout Turn<KeeperModel>) -> Void) {
         let behavior = turn.behavior
         let stepBaseline = behavior.reentrySentinel.reentryViolations
