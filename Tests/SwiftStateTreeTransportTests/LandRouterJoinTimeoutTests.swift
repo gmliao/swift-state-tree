@@ -589,8 +589,12 @@ struct LandRouterJoinTimeoutTests {
     func admissionDoneIsLeftAlone() async throws {
         let h = try await TimeoutHarness.make(budget: short)
         await h.adapter.setJoinFlipLimitsForTesting(timeout: generous, budget: nil)
-        let (timer, gate) = await holdTimer(h, andRouterAt: .afterAdmit)
-        defer { timer.open(); gate.open() }
+        let timer = TestGate(), gate = TestGate(), left = TestGate()
+        defer { timer.open(); gate.open(); left.open() }
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.joinBudgetExpired, arrival: 1) { await timer.arrive() }
+            .on(.afterAdmit, arrival: 1) { await gate.arrive() }
+            .on(.joinBudgetLeftToHandler, arrival: 1) { await left.arrive() }.hook)
         let session = SessionID("s-done")
         let connection = await h.connect(session)
 
@@ -598,12 +602,13 @@ struct LandRouterJoinTimeoutTests {
         #expect(await gate.waitForArrivals(1))
         #expect(await timer.waitForArrivals(1))
         timer.open()
-        // wall-clock: the budget check's count has no event; the check runs in the timer's Task once the hold opens
-        #expect(await pollUntil { await h.router.joinBudgetChecksForTesting == 1 })
-        // The adapter's answer comes back to the router after the check: wait for the attempt
-        // to be left as it was.
-        // wall-clock: the router's attempt state after the budget check has no event; the adapter's answer comes back to the router in a Task of its own
-        #expect(await pollUntil { await h.router.isJoining(session) })
+        // The check's end, not its count (#1399): the count goes up where the check begins, and
+        // the attempt stays joining while the adapter answers. The adapter answered "admitted",
+        // and the check left the attempt to the handler.
+        #expect(await left.waitForArrivals(1), "the budget check never left the attempt to the handler")
+        left.open()
+        #expect(await h.router.joinBudgetChecksForTesting == 1)
+        #expect(await h.router.isJoining(session))
 
         gate.open()
         await join.value

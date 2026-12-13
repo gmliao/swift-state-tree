@@ -368,16 +368,14 @@ struct LandRouterTests {
 
         // 3. Disconnect
         await router.onDisconnect(sessionID: sessionID, clientID: clientID)
-        // The router forwards the disconnect to the adapter from a Task, and the keeper's leave
-        // (OnLeave) runs after it: wait for the outcome, not for a fixed time.
+        // The router forwards the disconnect to the adapter from a Task; the adapter's disconnect
+        // returns after the keeper's leave (OnLeave). Wait for the forward, not for a state poll.
         let playerID = PlayerID("player-1")
         let keeper = container.keeper
-        let cleanedUp = await routerTestPollUntil {
-            let gone = await keeper.currentState().players[playerID] == nil
-            let left = !(await adapter.isJoined(sessionID: sessionID))
-            return gone && left
-        }
-        #expect(cleanedUp, "cleanup did not finish")
+        await router.waitForDisconnectForwardsForTesting()
+        let gone = await keeper.currentState().players[playerID] == nil
+        let left = !(await adapter.isJoined(sessionID: sessionID))
+        #expect(gone && left, "cleanup did not finish")
 
         // Assert: LandRouter state should be cleaned up
         let connectedAfter = await router.isConnected(sessionID: sessionID)
