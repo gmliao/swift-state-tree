@@ -427,15 +427,15 @@ final class OutboundWriter: @unchecked Sendable {
         return continuation
     }
 
+    /// The last `finish`'s timeout Task (tests: cancelled once the drain won, #110).
+    private let finishTimer = OutboundTimerBox()
+    var finishTimerForTesting: Task<Void, Never>? { finishTimer.task }
+
     /// Stops accepting frames, lets the consumer hand the queued ones to the transport and waits
     /// for that up to `timeout`. Returns within about `timeout` even when the transport never
     /// returns: the wait races the consumer against a deadline in unstructured tasks (a task
     /// group would have to join the consumer), then cancels the consumer and logs what is left.
     /// Returns whether the backlog drained.
-    /// The last `finish`'s timeout Task (tests: cancelled once the drain won, #110).
-    private let finishTimer = OutboundTimerBox()
-    var finishTimerForTesting: Task<Void, Never>? { finishTimer.task }
-
     @discardableResult
     func finish(timeout: Duration) async -> Bool {
         takeContinuation()?.finish()
@@ -471,7 +471,6 @@ final class OutboundWriter: @unchecked Sendable {
     }
 }
 
-/// Resumes a continuation once; later calls are ignored.
 /// The finish's timeout Task, set inside the continuation's body and read after it.
 final class OutboundTimerBox: @unchecked Sendable {
     private let lock = NSLock()
@@ -482,6 +481,7 @@ final class OutboundTimerBox: @unchecked Sendable {
     }
 }
 
+/// Resumes a continuation once; later calls are ignored.
 final class OutboundResumeOnce: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Bool, Never>?
