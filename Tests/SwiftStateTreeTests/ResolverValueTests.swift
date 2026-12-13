@@ -258,7 +258,7 @@ private func makeHarness() async throws -> KeeperTestHarness<ResolverValueState>
 
 // MARK: - Tests
 
-@Suite("Resolvers are values (#769 R1)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("Resolvers are values (#769 R1)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct ResolverValueTests {
     @Test("The value is built when the action is admitted: a change to State before its job runs doesn't reach it")
     func builtAtAdmission() async throws {

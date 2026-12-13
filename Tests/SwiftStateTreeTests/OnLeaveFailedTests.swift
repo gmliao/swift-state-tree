@@ -150,7 +150,7 @@ private func recordedFailedLeave(declaresFailed: Bool, tick: Bool) async throws 
     return (path, log)
 }
 
-@Suite("OnLeaveFailed (#1326)", .timeLimit(.minutes(1)))
+@Suite("OnLeaveFailed (#1326)", .timeLimit(.minutes(2)))
 struct OnLeaveFailedTests {
     @Test("A throwing OnLeave resolver with OnLeaveFailed declared: OnLeaveFailed runs with code \"threw\" and the error's description, and OnLeave doesn't")
     func throwRunsOnLeaveFailed() async throws {

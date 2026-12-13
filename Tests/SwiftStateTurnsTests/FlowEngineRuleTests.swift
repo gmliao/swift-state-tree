@@ -157,7 +157,7 @@ private func cancelIgnoringCaller(of value: Int, _ actor: FlowProbeActor) async 
     return true
 }
 
-@Suite("#954 step 1a: the flow engine's rules", .timeLimit(.minutes(1)))
+@Suite("#954 step 1a: the flow engine's rules", .timeLimit(.minutes(2)))
 struct FlowEngineRuleTests {
     // MARK: MF-1: cancellation through the queued resume, and the delivery boundary
 

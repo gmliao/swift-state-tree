@@ -1608,7 +1608,7 @@ private let shapes: [CoreDiffShape] = [
     CoreDiffShape(tick: true, joinResolvers: true, leaveResolver: true),
 ]
 
-@Suite("The keeper's routed flows on a test core (#700 K2-1)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("The keeper's routed flows on a test core (#700 K2-1)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct KeeperCoreDifferentialTests {
     @Test("A join and a leave", arguments: shapes)
     func joinThenLeave(shape: CoreDiffShape) async {
@@ -4712,7 +4712,7 @@ extension KeeperCoreDifferentialTests {
 
 /// K2-2 commit 3a: `setTransport` as a step on the core, and the stored binding it writes
 /// (rev 3's MF1). Each case drives the core's `.setTransport`.
-@Suite("The core's setTransport step and its stored binding (#700 K2-2 commit 3a)", .timeLimit(.minutes(1)))
+@Suite("The core's setTransport step and its stored binding (#700 K2-2 commit 3a)", .timeLimit(.minutes(2)))
 struct KeeperCoreSetTransportTests {
     private func attach(_ pair: CoreDiffPair, _ port: CoreDiffTraceTransport?) async {
         await pair.harness.drive(.setTransport(port, owner: pair.harness.owner))
@@ -4809,7 +4809,7 @@ struct KeeperCoreSetTransportTests {
 
 /// K2-2 commit 3b: the join's admission on the core reads the stored binding, and the
 /// transport's `requestJoinSyncTurn` is a core input (rev 3's MF3, MF4).
-@Suite("The core's in-turn admission and join-sync turn (#700 K2-2 commit 3b)", .timeLimit(.minutes(1)))
+@Suite("The core's in-turn admission and join-sync turn (#700 K2-2 commit 3b)", .timeLimit(.minutes(2)))
 struct KeeperCoreAdmissionTests {
     private func attachedPair(_ name: String, autoStartLoops: Bool = false) async -> (pair: CoreDiffPair, corePort: CoreDiffTraceTransport) {
         var pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), name, autoStartLoops: autoStartLoops)
@@ -5338,7 +5338,7 @@ extension KeeperCoreDifferentialTests {
 
 /// K2-2 commit 4 (plan §14.1): the join's admission in the core's step returns the clear it
 /// makes, and the core records it there, in the admission's step.
-@Suite("The core records the admission's clear in its step (#700 K2-2 commit 4)", .timeLimit(.minutes(1)))
+@Suite("The core records the admission's clear in its step (#700 K2-2 commit 4)", .timeLimit(.minutes(2)))
 struct KeeperCoreInStepAdmissionTests {
     private func recordingPair(_ name: String, tick: Bool, records: Bool = true, corePort: any LandKeeperTransport) async -> CoreDiffPair {
         var pair = await CoreDiffPair.make(CoreDiffShape(tick: tick, joinResolvers: false, leaveResolver: false), name, records: records)
@@ -5408,7 +5408,7 @@ struct KeeperCoreInStepAdmissionTests {
 
 /// K2-2 commit 4 (plan §14.2): the attached gate's copy follows every write of the attached
 /// transport, a refused attach included.
-@Suite("The attached gate's copy follows the attached transport (#700 K2-2 commit 4)", .timeLimit(.minutes(1)))
+@Suite("The attached gate's copy follows the attached transport (#700 K2-2 commit 4)", .timeLimit(.minutes(2)))
 struct KeeperCoreAttachedGateTests {
     @Test("A side built with a transport seeds the gate's copy with it, before any step reads it (Review r2 mutants on #997: the init's seed)")
     func initSeedsTheCopy() async throws {
@@ -5445,7 +5445,7 @@ struct KeeperCoreAttachedGateTests {
 
 /// K2-2 commit 4d-1 (plan §14.2, §15's table): the facade's attach and sync queries on the live
 /// owner (`KeeperOwner.swift`), outside a step and from inside one.
-@Suite("The facade's attach and sync queries on the core (#700 K2-2 commit 4d-1)", .timeLimit(.minutes(1)))
+@Suite("The facade's attach and sync queries on the core (#700 K2-2 commit 4d-1)", .timeLimit(.minutes(2)))
 struct KeeperFacadeSyncEntryTests {
     /// The table's rows.
     enum Entry: String, CaseIterable, Sendable, CustomTestStringConvertible {

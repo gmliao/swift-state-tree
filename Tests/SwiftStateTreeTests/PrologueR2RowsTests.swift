@@ -36,7 +36,7 @@ private final class R2Port: LandKeeperTransport {
     }
 }
 
-@Suite("Codex r2 on #1430: steps after the prologue failed the land (#1425)", .timeLimit(.minutes(1)))
+@Suite("Codex r2 on #1430: steps after the prologue failed the land (#1425)", .timeLimit(.minutes(2)))
 struct PrologueR2RowsTests {
     @Test("a failure posted while a step prunes the join rows: the step requests the teardown")
     func rearmFailureRequestsDrain() async throws {

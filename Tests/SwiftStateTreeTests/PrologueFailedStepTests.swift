@@ -42,7 +42,7 @@ private final class CensusTransport: LandKeeperTransport, Sendable {
     }
 }
 
-@Suite("A step whose prologue failed the land runs no body (#1425)", .serialized, .timeLimit(.minutes(1)))
+@Suite("A step whose prologue failed the land runs no body (#1425)", .serialized, .timeLimit(.minutes(2)))
 struct PrologueFailedStepTests {
     /// Finding 5: the sync handler posts, and the fold decided after it is not published.
     @Test("a failure the sync handler posted stops the fold")

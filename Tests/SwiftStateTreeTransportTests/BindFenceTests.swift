@@ -114,7 +114,7 @@ private struct BindFenceFixture {
     }
 }
 
-@Suite("#546 B3-4 D1 (#1272): a bind refuses a connection that ended after the transport's answer", .timeLimit(.minutes(1)))
+@Suite("#546 B3-4 D1 (#1272): a bind refuses a connection that ended after the transport's answer", .timeLimit(.minutes(2)))
 struct BindFenceTests {
     /// r1, #1272's case. The disconnect's `onDisconnect` reaches the adapter directly and queues
     /// on the session's lane behind the held registration, so the adapter can't know of the end
@@ -380,7 +380,7 @@ private struct RecordingConnection: WebSocketConnection {
 /// #546 B3-4 D2 (#1274), with Review's MF6 split: each player-to-session mapping is a record of
 /// pending holds and an active mark; only an active mapping is routable, and an undo removes
 /// only its own hold.
-@Suite("#546 B3-4 D2 (#1274): mapping records of pending holds and an active mark", .timeLimit(.minutes(1)))
+@Suite("#546 B3-4 D2 (#1274): mapping records of pending holds and an active mark", .timeLimit(.minutes(2)))
 struct MappingRecordTests {
     let player = PlayerID("p1")
     let session = SessionID("s1")

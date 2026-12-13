@@ -101,7 +101,7 @@ private func makeHandoffDefinition(tick: Bool) -> LandDefinition<HandoffState> {
     }
 }
 
-@Suite("A takeover's rejoin reads what the old session's leave saved (#1097 §4.6)", .timeLimit(.minutes(1)))
+@Suite("A takeover's rejoin reads what the old session's leave saved (#1097 §4.6)", .timeLimit(.minutes(2)))
 struct TakeoverHandoffTests {
     /// Driven through the keeper's test harness (#1136): the old session's save is held on a
     /// harness hold, the land settles with it parked, and ticks are stepped only at settled

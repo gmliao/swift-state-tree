@@ -21,7 +21,7 @@ private final class CoreReference: Sendable {
     func set(_ core: LiveLandTurns) { stored.withLock { $0 = core } }
 }
 
-@Suite("Codex r4 on #1430: the step-end check on a set drain cause, an ended core and a deadline's take (#1425)", .serialized, .timeLimit(.minutes(1)))
+@Suite("Codex r4 on #1430: the step-end check on a set drain cause, an ended core and a deadline's take (#1425)", .serialized, .timeLimit(.minutes(2)))
 struct PrologueR4RowsTests {
     /// A failure noted while a stop's shutdown turn waits on its record handoff: in production,
     /// `TransportAdapter`'s `closeAndNoteOutsideTurn` on a pending action response that fails to

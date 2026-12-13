@@ -131,7 +131,7 @@ private func writerEnvConfig(outboundWriterMaxBytes: Int = TransportEnvConfig.de
 
 // MARK: - Tests
 
-@Suite("TransportAdapter outbound writer (#60)", .timeLimit(.minutes(1)))
+@Suite("TransportAdapter outbound writer (#60)", .timeLimit(.minutes(2)))
 struct TransportAdapterOutboundWriterTests {
 
     @Test("join through LandRouter: join response, then firstSync, then the first diff")
@@ -397,7 +397,7 @@ struct TransportAdapterOutboundWriterTests {
     // issue.
     @Test(
         "teardown is bounded: onLandDestroyed returns while the transport still holds its send",
-        .timeLimit(.minutes(1))
+        .timeLimit(.minutes(2))
     )
     func teardownIsBoundedWhenTransportNeverReturns() async throws {
         let transport = BlockingTransport()

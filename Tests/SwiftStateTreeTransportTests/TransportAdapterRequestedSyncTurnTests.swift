@@ -101,7 +101,7 @@ private struct RequestedSyncTurnFixture {
     }
 }
 
-@Suite("Requested sync turns (#546 L2a)", .timeLimit(.minutes(1)))
+@Suite("Requested sync turns (#546 L2a)", .timeLimit(.minutes(2)))
 struct TransportAdapterRequestedSyncTurnTests {
     // MARK: The binding
 

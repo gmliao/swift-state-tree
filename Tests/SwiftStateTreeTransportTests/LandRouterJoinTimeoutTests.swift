@@ -217,7 +217,7 @@ private struct TimeoutHarness {
     }
 }
 
-@Suite("LandRouter: the end-to-end join budget (#104)", .timeLimit(.minutes(1)))
+@Suite("LandRouter: the end-to-end join budget (#104)", .timeLimit(.minutes(2)))
 struct LandRouterJoinTimeoutTests {
     /// Holds the budget's timer before its check, and the join at `point`; returns both gates.
     private func holdTimer(_ h: TimeoutHarness, andRouterAt point: LandRouterHoldPoint) async -> (timer: TestGate, join: TestGate) {

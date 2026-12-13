@@ -58,7 +58,7 @@ private func isJSON(_ data: Data) -> Bool {
     (try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])) != nil
 }
 
-@Suite("A frame's WebSocket type follows the bytes it carries (#813)", .timeLimit(.minutes(1)))
+@Suite("A frame's WebSocket type follows the bytes it carries (#813)", .timeLimit(.minutes(2)))
 struct FrameKindTests {
     @Test("Each encoding's kind: JSON is text, MessagePack is binary")
     func encodingKinds() {

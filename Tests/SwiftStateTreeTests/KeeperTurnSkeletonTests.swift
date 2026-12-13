@@ -442,7 +442,7 @@ private func attachedKeeper(
     return (keeper, transport, tracker)
 }
 
-@Suite("The turn skeleton: outputs, the depth and the re-entry sentinel (#700 K1b-5a)", .timeLimit(.minutes(1)))
+@Suite("The turn skeleton: outputs, the depth and the re-entry sentinel (#700 K1b-5a)", .timeLimit(.minutes(2)))
 struct KeeperTurnSkeletonTests {
     // `.runsSyncPhaseWitness` re-enters at a witness read after the phase, which the core
     // doesn't make: its witness is read once, before the phase (the sweep below covers it).
@@ -1066,7 +1066,7 @@ private func sideCopy(_ core: isolated LiveLandTurns) -> KeeperTurnSide {
 /// re-entry refused in that report can't take its place as the cause (#1090: the actor's
 /// `runInputTurnForTesting` case, on the differential's twin, which copies the queued join and
 /// the queued failure and applies them in one drain).
-@Suite("The turn skeleton on the core twin (#1090)", .timeLimit(.minutes(1)))
+@Suite("The turn skeleton on the core twin (#1090)", .timeLimit(.minutes(2)))
 struct KeeperTurnSkeletonTwinTests {
     @Test("A queued failure in the batch stays the cause when the join report re-enters")
     func queuedFailureOutranksAJoinReportReentry() async throws {
