@@ -10,6 +10,31 @@
       "ticks" : 1
     },
     "before" : {
+      "board" : {
+        "init" : 1,
+        "t1" : 1
+      },
+      "box" : 0,
+      "fragile" : 0,
+      "ticks" : 1
+    },
+    "patches" : [
+
+    ],
+    "scope" : "broadcast",
+    "streamIndex" : 1
+  },
+  {
+    "after" : {
+      "board" : {
+        "init" : 1,
+        "t1" : 1
+      },
+      "box" : 0,
+      "fragile" : 0,
+      "ticks" : 1
+    },
+    "before" : {
 
     },
     "patches" : [
@@ -38,7 +63,7 @@
       }
     ],
     "scope" : "seed (player p1)",
-    "streamIndex" : 0
+    "streamIndex" : 2
   },
   {
     "after" : {
@@ -73,7 +98,7 @@
       }
     ],
     "scope" : "broadcast",
-    "streamIndex" : 1
+    "streamIndex" : 3
   },
   {
     "after" : {
@@ -108,7 +133,7 @@
       }
     ],
     "scope" : "per-player (player p1)",
-    "streamIndex" : 1
+    "streamIndex" : 3
   },
   {
     "after" : {
@@ -163,7 +188,7 @@
       }
     ],
     "scope" : "broadcast",
-    "streamIndex" : 2
+    "streamIndex" : 4
   },
   {
     "after" : {
@@ -218,7 +243,7 @@
       }
     ],
     "scope" : "per-player (player p1)",
-    "streamIndex" : 2
+    "streamIndex" : 4
   },
   {
     "after" : {
@@ -278,7 +303,7 @@
       }
     ],
     "scope" : "broadcast",
-    "streamIndex" : 3
+    "streamIndex" : 5
   },
   {
     "after" : {
@@ -338,7 +363,81 @@
       }
     ],
     "scope" : "per-player (player p1)",
-    "streamIndex" : 3
+    "streamIndex" : 5
+  },
+  {
+    "after" : {
+      "board" : {
+        "a\/b" : 2,
+        "init" : 1,
+        "t1" : 1,
+        "t2" : 2,
+        "t3" : 3,
+        "t4" : 4,
+        "t~1" : 2,
+        "x[1]" : 2
+      },
+      "box" : 0,
+      "fragile" : 0,
+      "ticks" : 4
+    },
+    "before" : {
+      "board" : {
+        "a\/b" : 2,
+        "init" : 1,
+        "t1" : 1,
+        "t2" : 2,
+        "t3" : 3,
+        "t4" : 4,
+        "t~1" : 2,
+        "x[1]" : 2
+      },
+      "box" : 0,
+      "fragile" : 0,
+      "ticks" : 4
+    },
+    "patches" : [
+
+    ],
+    "scope" : "broadcast",
+    "streamIndex" : 6
+  },
+  {
+    "after" : {
+      "board" : {
+        "a\/b" : 2,
+        "init" : 1,
+        "t1" : 1,
+        "t2" : 2,
+        "t3" : 3,
+        "t4" : 4,
+        "t~1" : 2,
+        "x[1]" : 2
+      },
+      "box" : 0,
+      "fragile" : 0,
+      "ticks" : 4
+    },
+    "before" : {
+      "board" : {
+        "a\/b" : 2,
+        "init" : 1,
+        "t1" : 1,
+        "t2" : 2,
+        "t3" : 3,
+        "t4" : 4,
+        "t~1" : 2,
+        "x[1]" : 2
+      },
+      "box" : 0,
+      "fragile" : 0,
+      "ticks" : 4
+    },
+    "patches" : [
+
+    ],
+    "scope" : "per-player (player p1)",
+    "streamIndex" : 6
   },
   {
     "after" : {
@@ -391,7 +490,7 @@
       }
     ],
     "scope" : "seed (player p2)",
-    "streamIndex" : 4
+    "streamIndex" : 7
   },
   {
     "after" : {
@@ -438,7 +537,7 @@
       }
     ],
     "scope" : "broadcast",
-    "streamIndex" : 5
+    "streamIndex" : 8
   },
   {
     "after" : {
@@ -485,7 +584,7 @@
       }
     ],
     "scope" : "per-player (player p1)",
-    "streamIndex" : 5
+    "streamIndex" : 8
   },
   {
     "after" : {
@@ -532,6 +631,6 @@
       }
     ],
     "scope" : "per-player (player p2)",
-    "streamIndex" : 5
+    "streamIndex" : 8
   }
 ]

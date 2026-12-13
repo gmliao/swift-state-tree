@@ -600,6 +600,13 @@ private struct SyncPhaseFixture {
         )
     }
 
+    /// `join()` on the not-in-turn join: legacy path, removed with it in PR C (#1333).
+    func joinNotInTurn() async throws {
+        try await simulateRouterJoinNotInTurn(
+            adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: player
+        )
+    }
+
     /// Connects and joins the second session (`session2` / `player2`).
     func joinSecond() async throws {
         await adapter.onConnect(sessionID: session2, clientID: client2)
@@ -767,7 +774,7 @@ struct TransportAdapterSyncPhaseTests {
     func failedFirstSyncPlanLeavesCachesUntouched(encoding: SyncPhaseEncoding) async throws {
         let f = try await SyncPhaseFixture.make(encoding: encoding, join: false)
         await f.failNextPlan()
-        try await f.join()
+        try await f.joinNotInTurn()  // legacy path, removed with it in PR C (#1333)
         let engine = await f.adapter.syncEngineForTesting()
         #expect(await f.adapter.lastSentBroadcastSnapshotForTesting() == nil)
         #expect(engine.cachedPerPlayerSnapshotForTesting(f.player) == nil)

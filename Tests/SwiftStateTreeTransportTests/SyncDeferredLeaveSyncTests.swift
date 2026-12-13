@@ -27,7 +27,8 @@ private extension DirtyIdentityRun {
     /// `runScript`, with the sync after `leave(2)` deferred when `deferLeaveSync`: the override
     /// holds its writer-drain retry until the keeper's join of p4 has applied OnJoin.
     func runScriptDeferringLeaveSync(_ deferLeaveSync: Bool) async throws {
-        for n in 1...3 { try await join(n) }
+        // Legacy path, removed with it in PR C (#1333): the late join below is split open on it.
+        for n in 1...3 { try await joinNotInTurn(n) }
         await sync()
         for round in 1...4 {
             try await step(1, add: round, title: "r\(round)", addUnit: round)
