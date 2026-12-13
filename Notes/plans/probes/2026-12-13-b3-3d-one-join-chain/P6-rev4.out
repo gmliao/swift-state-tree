@@ -1,0 +1,88 @@
+# commit 5b00f86045d6d7ba9364c389a72a25d46c7cc4b3 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+## E1 the adapter's machine holds no keeper: no 'keeper' outside comments in AdapterMachine*.swift (count)
+0
+## E2 the adapter core's effects run after the step, async; its one output is the lag pass
+Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift:11:    @concurrent package nonisolated func perform(_ effect: AdapterMachine.Effect) async -> AdapterMachine.Input? {
+Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift:20:            case .lagViewNeeded(let epoch): runSyncLagTimerPass(epoch: epoch)
+## E3 every synchronous keeper call in the adapter (assumeIsolated or nonisolated)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4467:        keeper.assumeIsolated { $0.refuseNestedQuery(through: "TransportAdapter.\(entry)", closing: self) }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4512:        keeper.assumeIsolated { $0.syncTurnTicket(via: self) }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4517:        keeper.assumeIsolated { $0.syncTurnNow(via: self, reason: reason, ticket: ticket) }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5195:        keeper.assumeIsolated { $0.recordsSyncStream }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5226:        keeper.assumeIsolated { $0.submitSyncStream(drafts, outsideTurn: false) }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5377:        keeper.assumeIsolated { $0.submitSyncStream([draft], outsideTurn: outsideTurn) }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1399:        if !keeper.installEntryNoticeSink(entryNoticeSink) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3176:        let handle = keeper.makeJoin(
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4852:        if wantsSync, !keeper.hasPeriodicSync, !lagSyncLive(epoch: epoch) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:6778:            if !keeper.hasPeriodicSync { startDelayedFollowUpSync() }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7187:        keeper.notePendingFailure(failure)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7965:        pendingEventManager.hasAnyEvents && !keeper.hasPeriodicSync
+## E4 the two that step the keeper are a flow worker's acts
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4515:    /// One sync-only keeper turn under `ticket`, in the adapter's segment: a flow worker's act.
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:45:        adapter.assumeIsolated { $0.keeperSyncTurnTicket() }
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:50:        adapter.assumeIsolated { $0.keeperSyncTurnNow(reason: reason, ticket: ticket) }
+## E5 the refusal enters no keeper core: it notes and closes the gate
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:64:    func refuseNestedQuery(through entry: String, closing gate: any LandKeeperTransport) -> (failure: LandFailure, inStep: Bool) {
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:54:        let reported = sentinel.noteRefusal(through: entry)
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:66:        let reported = sentinel.noteRefusal(through: entry)
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:67:        sentinel.closeGate(gate, for: reported)
+## E6 the guard: a query stops only in a step or a read of the adapter's own core
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4462:        case .query: stops = core.isStepping || core.isReading
+## E7 a keeper step already queries the idle adapter core: the in-turn sync's lag commit
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4977:        guard case .committed(let done)? = lagQuery("applySyncLag", .lagCommit(commit)) else { return }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1511:        _ = lagQuery("endSyncLag", .lagEnd(sessionID))
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1931:            _ = lagQuery("endSyncLag", .lagEnd(sessionID))
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2081:        _ = lagQuery("endSyncLag", .lagEndAll)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2509:        _ = lagQuery("endSyncLag", .lagEnd(old))
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3478:            _ = lagQuery("endSyncLag", .lagEnd(sessionID))
+## E8 submitSyncStream steps the keeper core; the player's last-session clear submits one outside a turn
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:696:        sendNoted(.syncStreamDraft(drafts, outsideTurn: outsideTurn))
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1528:        recordSyncStreamClear(playerID, outsideTurn: true)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1522:    private func clearPlayerStateIfLastSession(_ playerID: PlayerID, endingAttemptOf ending: SessionID? = nil) -> Bool {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1645:        if clearPlayerStateIfLastSession(playerID) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3539:        _ = clearPlayerStateIfLastSession(plan.playerID, endingAttemptOf: plan.sessionID)
+## M1 the mailboxes: the adapter's capacity, the keeper's default, refusal when full
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1136:            mailboxCapacity: LandTurnCoreLimits.queueLimit
+Sources/SwiftStateTurns/TurnCore.swift:469:    public convenience init(_ machine: M, queueLimit: Int, maxReleasesPerBatch: Int, clock: some TurnClock, mailboxCapacity: Int = 8)
+Sources/SwiftStateTurns/TurnCore.swift:477:    public init(machine: M, behavior: M.Behavior, queueLimit: Int, maxReleasesPerBatch: Int, clock: some TurnClock, mailboxCapacity: Int = 8) where M: PlainData {
+Sources/SwiftStateTurns/TurnMailbox.swift:56:            refusals += 1
+Sources/SwiftStateTurns/TurnActor.swift:176:        guard let needsWake = mailbox.append(mail) else { return false }
+Sources/SwiftStateTurns/TurnActor.swift:191:        guard let needsWake = mailbox.append(mail) else { return false }
+Sources/SwiftStateTurns/TurnActor.swift:145:            core.mailBudget = mailbox.capacity
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:403:            _ = liveTurns.post(.landFailure(failure))
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:401:            // A full mailbox drops this post. Every mail is a land failure (a note or a submit),
+## A1 the in-step admission: a live started attempt, else .notAdmitted before any write
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2671:        guard let expected = joinAttempts[sessionID], expected.state == .started, expected.isLive else { return .notAdmitted }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2672:        joinAttempts[sessionID]?.state = .admitted(entryGeneration)
+## A2 the join end's bind writes after the admission's (registerPlayer again, client, connection generation)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1942:        membershipCoordinator.registerClient(sessionID: sessionID, clientID: pending.clientID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3488:        membershipCoordinator.registerClient(sessionID: sessionID, clientID: pending.clientID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3494:            if let generation = plan.acceptedByTransport { connectionGenerations[sessionID] = generation }
+## U1 the closed-connection undo and its post-leave clear; the session end's lag query
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1496:    private func endSessionOwnState(_ sessionID: SessionID) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3524:    func joinEndUndoClosed(_ plan: JoinEndPlan) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3538:    func joinEndClearPlayer(_ plan: JoinEndPlan) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1511:        _ = lagQuery("endSyncLag", .lagEnd(sessionID))
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1931:            _ = lagQuery("endSyncLag", .lagEnd(sessionID))
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3478:            _ = lagQuery("endSyncLag", .lagEnd(sessionID))
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3463:            return JoinEndFollowUp(undoMapping: mapped, undoClosed: true)
+## U2 abandonJoining keeps the connection and doesn't clear memberJoinAttempts
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2689:    private func abandonJoining(sessionID: SessionID) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1501:        memberJoinAttempts.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3304:                memberJoinAttempts.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3311:                memberJoinAttempts.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3329:                memberJoinAttempts.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3341:            memberJoinAttempts.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3348:            memberJoinAttempts.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3374:                memberJoinAttempts.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3404:            memberJoinAttempts.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3440:            memberJoinAttempts.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3469:                memberJoinAttempts.removeValue(forKey: sessionID)
+## T1 the transport mapping today: the end chain's transport link and undo
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:397:                let mapping = await webSocketTransport.mapSession(
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:466:                let mapping = await webSocketTransport.mapSession(
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:411:                    await webSocketTransport.unregisterSession(plan.sessionID, for: plan.playerID, connectionGeneration: mapped)
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:481:                        await webSocketTransport.unregisterSession(plan.sessionID, for: plan.playerID, connectionGeneration: mapped)
+## K1 makeJoin's parameters
+Sources/SwiftStateTree/Runtime/AdapterKeeperPort.swift:55:    nonisolated func makeJoin(
+Sources/SwiftStateTree/Runtime/AdapterKeeperPort.swift:61:        attemptEnded: (@Sendable () -> Bool)?,
