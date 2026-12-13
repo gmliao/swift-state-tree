@@ -298,6 +298,14 @@ public struct OpcodeJSONStateUpdateEncoder: SyncSequencedStateUpdateEncoder {
         }
         
         func encode(to encoder: Encoder) throws {
+            // The frame takes its key table first, before anything that can throw, so a throw
+            // anywhere in it rolls back to this frame's mark, never to an earlier frame's (#1059).
+            // Without compression no slot is assigned, so the table is not touched.
+            let keyTable = pathHasher != nil && keyTableStore != nil && dynamicKeyCompression
+                ? keyTableStore?.table(for: keyTableScope, reset: forceDefinition)
+                : nil
+            keyTable?.beginFrame()
+
             var container = encoder.unkeyedContainer()
             
             // Encode opcode
@@ -307,13 +315,7 @@ public struct OpcodeJSONStateUpdateEncoder: SyncSequencedStateUpdateEncoder {
             }
             
             // Encode patches directly without recursion
-            if let hasher = pathHasher, let keyTableStore = keyTableStore {
-                // Without compression no slot is assigned, so the table is not touched.
-                let keyTable = dynamicKeyCompression
-                    ? keyTableStore.table(for: keyTableScope, reset: forceDefinition)
-                    : nil
-                // Before anything that can throw: a throw from here rolls the frame's claims back.
-                keyTable?.beginFrame()
+            if let hasher = pathHasher, keyTableStore != nil {
                 let rowPlan = rowAddressing
                     ? RowEntryPlan.plan(patches: patches, hasher: hasher, id: { hasher.pathIndex(of: $0) ?? Int($0) })
                     : (rest: patches, rows: [])

@@ -198,6 +198,11 @@ public struct OpcodeMessagePackStateUpdateEncoder: SyncSequencedStateUpdateEncod
 
     /// Encode a state update into a MessagePack array without serializing to Data.
     /// This is used to build opcode 107 frames without an extra unpack step.
+    ///
+    /// It takes the frame's key-table mark (`beginFrame`) but doesn't roll back: `encode` does,
+    /// for a throw here or from its pack. Another caller (the opcode 107 merge) owns the rollback
+    /// of a throw (#1059); the transport adapter ends the land on that throw, so it sends nothing
+    /// more on the scope.
     func encodeToMessagePackArray(
         update: StateUpdate,
         landID: String,
