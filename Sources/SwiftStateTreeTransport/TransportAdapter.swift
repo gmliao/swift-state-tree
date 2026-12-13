@@ -2900,6 +2900,8 @@ package actor TransportAdapter: TransportDelegate {
     /// - Parameter connectionGeneration: The transport connection generation read when the
     ///   session's connection was accepted (see `connectionGenerations`); `nil` reads it now.
     ///
+    /// `sessionID` is never reused across connections: a host or transport passes a fresh ID for every connection, also after the old one is fully gone (the contract, #652).
+    ///
     /// **The session is the caller's assertion.** A caller of this entry is server code. The
     /// keeper uses `playerSession` as passed, its `playerID` and its `isVerified` included, to
     /// decide who joins and whether the join may take over a joined player (#1097 step 6).
@@ -2985,6 +2987,8 @@ package actor TransportAdapter: TransportDelegate {
     /// refused (nil), having done nothing, if its deadline's wake is delivered before the order
     /// is handed to it. A hand-off that comes first wins, even past the deadline (release
     /// first, as a registration's `deadline:`).
+    ///
+    /// `sessionID` is never reused across connections: a host or transport passes a fresh ID for every connection, also after the old one is fully gone (the contract, #652).
     public func admitJoin(
         playerSession: PlayerSession,
         clientID: ClientID,

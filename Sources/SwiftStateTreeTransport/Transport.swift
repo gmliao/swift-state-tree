@@ -176,7 +176,7 @@ extension Transport {
 }
 
 public protocol TransportDelegate: Sendable {
-    /// Called when a client connects.
+    /// Called when a client connects. `sessionID` is never reused across connections: a host or transport passes a fresh ID for every connection, also after the old one is fully gone (the contract, #652).
     /// - Parameters:
     ///   - sessionID: The session identifier
     ///   - clientID: The client identifier
