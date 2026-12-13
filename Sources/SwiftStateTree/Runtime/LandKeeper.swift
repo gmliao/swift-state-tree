@@ -3354,9 +3354,9 @@ public struct PendingAction<ID: Hashable & Sendable>: Sendable {
 /// holds one of their awaits.
 struct KeeperLifecycleFlagsForTesting: Sendable, Equatable {
     var didInitialize: Bool
-    /// `InitializationPhase.applied`: OnInitialize set the state up. It differs from
-    /// `didInitialize` in `.recording`, `.finishing` and `.startingLoops` (applied, not
-    /// over), where the drain's `stateIsSetUp` reads it, and in `.failed` and
+    /// `KeeperModel.initializationApplied`: OnInitialize set the state up. It differs from
+    /// `didInitialize` while a live flow runs after OnInitialize applied, and in a replay's
+    /// `.startingLoops` (applied, not over), where the drain's `stateIsSetUp` reads it, and in `.failed` and
     /// `.abandonedByDrain` (over, not applied), where `initializationFailure` guards the
     /// drain first.
     var initializationApplied: Bool
@@ -3619,15 +3619,6 @@ struct KeeperTickTurnOutput {
 }
 
 /// What initialization's turn body leaves for the work after it.
-/// OnInitialize's turn after its state write, owed by the initialization flow's link to the
-/// host (F6a-1): what `initializeOwedOutputs` needs for the call-outs and the record.
-struct KeeperInitializeOwedOutputs: Sendable {
-    let ctx: LandContext
-    let sequence: Int64
-    let tickId: Int64
-    let record: ReevaluationRecordedInitialize?
-}
-
 fileprivate struct KeeperInitializeTurnOutput {
     let record: ReevaluationRecordedInitialize?
     let marker: ReevaluationRecordedSyncMarker?
@@ -5489,7 +5480,7 @@ extension KeeperModel {
         cancelAllActionJobs(behavior, &side)
         // OnInitialize's resolvers, if they run (#955): their await returns now, and the
         // segment after it ends the initialization with this failure (`initializeEndedByDrain`).
-        side.initializeResolversTask?.cancel()
+        behavior.flowReads?.initialization.cancelResolvers()
         releaseHeldInputsForDrain(behavior, &side)
         side.resumeShutdownTurnWaiters()
         players.removeAll()
@@ -7014,8 +7005,11 @@ extension KeeperModel {
         // Execute OnInitialize immediately in live mode (preserve existing semantics). Record it
         // as a lifecycle event under tick 0 so replay can apply it deterministically before the
         // first tick handler runs.
-        guard behavior.config.mode == .live, behavior.ops.initialize != nil else {
-            initializationPhase = .finishing
+        initializationPhase = .inFlight
+        guard behavior.ops.initialize != nil else {
+            // No OnInitialize to apply: past that point, as an applied one (#946's drain reads
+            // the definition for it as well).
+            initializationAppliedInFlight = true
             return initializeFinish(behavior, &side, &outputs)
         }
         let taken = sequence.take()
@@ -7035,9 +7029,9 @@ extension KeeperModel {
         // (#769). A closure that built none has no group to run.
         if let entry = ops.initialize,
            case let executors = entry.prepare(state, NoEntryInput(), ValidateContext(ctx)), !executors.isEmpty {
-            initializationPhase = .resolving(sequence: taken)
+            // Parked with the resolving by the begin link (F6c-2, D3): a land failure cancels it
+            // there (`failLand`).
             let cancellation = KeeperInitializeResolversTask()
-            side.initializeResolversTask = cancellation
             return .runResolvers(KeeperInitializeResolving(
                 ctx: ctx,
                 sequence: taken,
@@ -7071,7 +7065,8 @@ extension KeeperModel {
 
     /// I2: OnInitialize's resolvers ended. A timeout, or a failure under `.failLand`, fails the
     /// initialization; otherwise OnInitialize runs, without the group's outputs on a failure.
-    /// `initializationTaskCancelled`: the initialization's task was cancelled, which the
+    /// `resolved` is the resolvers' result as a value (F6c-2), whose error a failed run parked
+    /// (`parkedError`); `resolved.cancelled`: the initialization's task was cancelled, which the
     /// shutdown exemption of `.failLand` reads. No current path cancels that task, so the case
     /// is defensive; a draining land ends here first, by the guard below (#946). A land failure
     /// cancels the resolvers' own run instead (#955), so their result can be a cancellation; the
@@ -7080,32 +7075,34 @@ extension KeeperModel {
         _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        _ resolving: KeeperInitializeResolving,
-        _ result: Result<LandContext, any Error>,
-        initializationTaskCancelled: Bool
+        _ ask: KeeperInitializationAsk,
+        _ resolved: KeeperInitializationResolved,
+        error parkedError: (any Error)?
     ) -> KeeperInitializeRequest {
         // No intake that waits for the initialization took a number during the resolvers:
         // every join, leave, action, client event, server input and `forceShutdown` awaits
         // `ensureInitialized` first, and the loops aren't configured yet. A failure the
         // transport reported meanwhile is the one exception (`numbersTakenOnlyByLandFailures`).
         assert(
-            numbersTakenOnlyByLandFailures(since: resolving.sequenceAfterTake, side),
+            numbersTakenOnlyByLandFailures(since: ask.sequenceAfterTake, side),
             "an intake took a sequence number during OnInitialize's resolvers"
         )
-        // The run has ended: a later failure has nothing to cancel, and the initialization's
-        // record hand-off that may follow is never cut by one.
-        side.initializeResolversTask = nil
+        // The run has ended: the apply link took its resolving, so a later failure has nothing
+        // to cancel, and the initialization's record hand-off that may follow is never cut by one.
         // The segment after the resolvers' await, before any of its exits (the apply, a
         // timeout, a `.failLand` throw): a drain that began during the resolvers (a land failure
         // the transport reported, #946) ends the initialization with the land's failure, and
         // owns the teardown.
         guard !side.isDraining else { return initializeEndedByDrain(behavior, &side, &outputs) }
-        var ctx = resolving.ctx
-        switch result {
-        case let .success(resolved):
-            ctx = resolved
-        case let .failure(error):
-            if case ResolverExecutionError.timedOut = error {
+        // The context OnInitialize reads: the begin's, with the resolvers' outputs when they
+        // returned (F6c-2: rebuilt from the plain outputs, as the join's verdict rebuilds its).
+        var resolverOutputs: [String: HeldResolverOutput] = [:]
+        switch resolved.outcome {
+        case let .outputs(outputs):
+            resolverOutputs = outputs
+        case .timedOut, .threw:
+            guard let error = parkedError else { preconditionFailure("F6c-2: a failed resolvers' run parked no error") }
+            if case .timedOut = resolved.outcome {
                 // Timed out (#104): the initialization fails. OnInitialize doesn't run, and the
                 // land is torn down; its waiters get the error from `ensureInitialized`.
                 behavior.logger.error("❌ OnInitialize resolvers timed out: the land is torn down", metadata: [
@@ -7116,7 +7113,7 @@ extension KeeperModel {
             if KeeperModel.initializeResolverFailureFailsLand(
                 error,
                 policy: behavior.ops.onInitializeResolverFailure,
-                shuttingDown: initializationTaskCancelled
+                shuttingDown: resolved.cancelled
             ) {
                 // A resolver threw, with `.failLand` (#238): the same as a timeout.
                 ResolverDeadline.metrics.noteInitFailed()
@@ -7132,7 +7129,14 @@ extension KeeperModel {
                 "error": .string(String(describing: error)),
             ])
         }
-        return initializeApply(behavior, &side, &outputs, ctx: ctx, sequence: resolving.sequence)
+        let ctx = makeContext(behavior, side,
+            playerID: behavior.config.systemPlayerID,
+            clientID: behavior.config.systemClientID,
+            sessionID: behavior.config.systemSessionID,
+            tickId: lastCommittedTickId,
+            resolverOutputs: resolverOutputs
+        )
+        return initializeApply(behavior, &side, &outputs, ctx: ctx, sequence: ask.sequence)
     }
 
     /// Whether every sequence number taken since `start` was taken by a failure the transport
@@ -7182,26 +7186,25 @@ extension KeeperModel {
             output = initialized
         }
         // OnInitialize has applied: the drain's handlers may run from here, also during the
-        // record wait, before `didInitialize` (#946). The phase set next says so
-        // (`InitializationPhase.applied`).
+        // record wait, before `didInitialize` (#946): `initializationAppliedInFlight` says so.
+        initializationAppliedInFlight = true
+        // A test's hook in the applying step (a failure posted while it runs settles it).
+        side.probe?("initialization-applied")
         // Without a record, the guard runs in a turn of its own: this turn's late re-entry
         // backstop (`withTurn`'s defer) can fail the land after the body (#944).
-        guard behavior.reevaluationRecorder != nil else {
-            initializationPhase = .finishing
-            behavior.flowReads?.initialization.oweOutputs(KeeperInitializeOwedOutputs(ctx: ctx, sequence: taken, tickId: ctx.tickId ?? lastCommittedTickId, record: nil))
-            return .finish
-        }
-        initializationPhase = .recording
-        // The flow's record link waits for the record the host stages after the entry, with
-        // the marker its call-outs read (`initializeOwedOutputs`).
-        behavior.flowReads?.initialization.oweOutputs(KeeperInitializeOwedOutputs(ctx: ctx, sequence: taken, tickId: ctx.tickId ?? lastCommittedTickId, record: output.record))
+        // The host takes them after the entry (F6c-2: plain values in the model, the record
+        // parked beside them, P2). The flow's record link waits for the record the host stages,
+        // with the marker its call-outs read (`initializeOwedOutputs`).
+        initializationOwed = KeeperInitializeOwed(sequence: taken, tickId: ctx.tickId ?? lastCommittedTickId,
+                                                  resolverOutputs: ctx.getAllResolverOutputs())
+        if behavior.reevaluationRecorder != nil { behavior.flowReads?.initialization.parkOwedRecord(output.record) }
         return .finish
     }
 
     /// The initialize record's tick-0 record: OnInitialize's lifecycle item, its sync marker and
     /// its record.
     fileprivate func initializeTickRecord(
-        _ behavior: KeeperBehavior, ctx: LandContext, sequence taken: Int64, _ output: KeeperInitializeTurnOutput
+        _ behavior: KeeperBehavior, resolverOutputs: [String: HeldResolverOutput], sequence taken: Int64, _ output: KeeperInitializeTurnOutput
     ) -> ReevaluationTickRecord {
         let recorded = ReevaluationRecordedLifecycleEvent(
             kind: LifecycleKind.initialize.rawValue,
@@ -7213,7 +7216,7 @@ extension KeeperModel {
             deviceID: nil,
             isGuest: nil,
             metadata: [:],
-            resolverOutputs: ctx.getAllResolverOutputs().recordedEntries,
+            resolverOutputs: resolverOutputs.recordedEntries,
             resolvedAtTick: lastCommittedTickId
         )
         // Only a live keeper runs OnInitialize here, and its initialization goes through the
@@ -7236,7 +7239,8 @@ extension KeeperModel {
         _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        _ owed: KeeperInitializeOwedOutputs,
+        _ owed: KeeperInitializeOwed,
+        record owedRecord: ReevaluationRecordedInitialize?,
         settled: Bool
     ) {
         // A land OnInitialize's step failed (its late backstop, T11), or a step the engine
@@ -7257,8 +7261,8 @@ extension KeeperModel {
             }
         }
         guard behavior.reevaluationRecorder != nil else { return }
-        let record = initializeTickRecord(behavior, ctx: owed.ctx, sequence: owed.sequence,
-                                          KeeperInitializeTurnOutput(record: owed.record, marker: marker))
+        let record = initializeTickRecord(behavior, resolverOutputs: owed.resolverOutputs, sequence: owed.sequence,
+                                          KeeperInitializeTurnOutput(record: owedRecord, marker: marker))
         stageRecorderSubmission(behavior, record, endsTurn: behavior.isTickless, outputs: &outputs)
         behavior.flowReads?.initialization.noteStagedRecord()
     }
@@ -7269,8 +7273,7 @@ extension KeeperModel {
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs
     ) -> KeeperInitializeRequest {
-        initializationPhase = .finishing
-        return initializeFinish(behavior, &side, &outputs)
+        initializeFinish(behavior, &side, &outputs)
     }
 
     /// Then the tick and sync loops, if configured. Not on a land that is ending: a refusal in
@@ -7285,7 +7288,8 @@ extension KeeperModel {
             initializeDone(behavior, &side, &outputs, tickLoopConfigured: false, syncLoopConfigured: false)
             return .done
         }
-        initializationPhase = .startingLoops
+        // A live keeper stays `.inFlight` until its end link's `initializeDone` (F6c-2).
+        if behavior.config.mode == .reevaluation { initializationPhase = .startingLoops }
         return .startLoops
     }
 
@@ -7324,16 +7328,22 @@ extension KeeperModel {
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs
     ) {
-        side.initializeResolversTask = nil
+        // Both taken in the entry before this step (`initializationFlowAfterEntry`, plan D2.3).
+        assert(initializationOwed == nil && !initializationOwesLoopStart,
+               "F6c-2: the initialization ended with an owed record or loop start untaken")
         behavior.flowReads?.initialization.clear()
         switch initializationPhase {
         case .done, .failed, .abandonedByDrain:
             break
-        case .notStarted, .resolving:
-            _ = initializeEndedByDrain(behavior, &side, &outputs)
-        case .recording, .finishing, .startingLoops:
-            initializeDone(behavior, &side, &outputs, tickLoopConfigured: false, syncLoopConfigured: false)
-        case .replaying:
+        case .notStarted, .inFlight:
+            // Before OnInitialize applied, a drain stopped the links (F6c-2 reads the stored
+            // fact, not a phase per link): before or during the resolvers, at a seam.
+            if initializationAppliedInFlight {
+                initializeDone(behavior, &side, &outputs, tickLoopConfigured: false, syncLoopConfigured: false)
+            } else {
+                _ = initializeEndedByDrain(behavior, &side, &outputs)
+            }
+        case .replaying, .startingLoops:
             preconditionFailure("F6a-1: a re-evaluation keeper's initialization stays on the keeper (#612)")
         }
     }

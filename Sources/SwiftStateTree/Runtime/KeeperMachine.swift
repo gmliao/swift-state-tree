@@ -969,7 +969,7 @@ extension KeeperModel {
                     preconditionFailure("the initialization on a core that declared no initialization flow")
                 }
                 initializationFlowStart(behavior, store, &turn, index)
-            case .replaying, .resolving, .recording, .finishing, .startingLoops, .done, .failed, .abandonedByDrain:
+            case .replaying, .inFlight, .startingLoops, .done, .failed, .abandonedByDrain:
                 preconditionFailure("the initialization runs once: .initialize in phase \(initializationPhase)")
             }
         case .awaitInitialized:
@@ -1598,6 +1598,10 @@ extension KeeperModel {
     /// an initialization wait with its answer (or `closed` if it never ended), and the stops and
     /// drain waits `.done`.
     mutating func endCore(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
+        // An initialization instance still live (only a test's early end, `.endCoreForTesting`)
+        // ends in `flowEndAll` without `initializationFlowEnded`: what it parked goes here, so a
+        // submission or the resolvers' executors don't outlive the core (F6c-2 S3).
+        behavior.flowReads?.initialization.clear()
         let landEnd = store.debugDrainLandEnd
         for wait in releaseFreezeWaits(&turn) {
             let outcome = drainOutcome(wait.generation == debugActiveGeneration ? .drained : .released, landEnd)
@@ -1989,14 +1993,21 @@ extension KeeperModel {
     /// applied OnInitialize and recorded it before the failure applied.
     mutating func initializationFlowAfterEntry(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, settled: Bool) {
         guard initializationInstance != nil else { return }
-        if let box = behavior.flowReads?.initialization, let owed = box.takeOwedOutputs() {
+        // In this order within the entry (plan D2.3): the owed outputs and the parked record are
+        // taken and the record staged, then the loop start, and only then the end's acts, whose
+        // `initializationFlowEnded` clears what is still parked. Each is reset as it is taken.
+        if let owed = initializationOwed {
+            initializationOwed = nil
+            let box = behavior.flowReads?.initialization
+            let record = box?.takeOwedRecord()
             let submission = stepSubmittingOnFailure(behavior, store, &turn) { m, side, outputs in
-                m.initializeOwedOutputs(behavior, &side, &outputs, owed, settled: settled)
+                m.initializeOwedOutputs(behavior, &side, &outputs, owed, record: record, settled: settled)
             }.submission
-            box.fillSubmission(submission)
+            box?.fillSubmission(submission)
         }
-        // The loops' start the end link decided (F6b), taken before the end's acts clear the box.
-        let owedLoopStart = behavior.flowReads?.initialization.takeOwedLoopStart()
+        // The loops' start the end link decided (F6b), taken before the end's acts.
+        let owedLoopStart: UInt64? = initializationOwesLoopStart ? loopEpoch : nil
+        initializationOwesLoopStart = false
         initializationFlowEndIfDue(behavior, store, &turn)
         // Emitted in this step, so the owner starts the tasks in its flush, in this segment,
         // after the initialization is done; a loop's first send steps after it. The guard reads
@@ -2251,8 +2262,8 @@ extension KeeperModel {
         // Not only while the resolvers run: a failure submitted before the start is queued at
         // `.startLand`, before `.initialize` (Codex on #1371). Applied then, `.initialize` sees
         // the drain and ends the initialization by it. Only before OnInitialize applied (the
-        // phases `.abandonedByDrain` ends): from `.recording` on a tick comes soon, and a drain
-        // begun in `.startingLoops` would start before the owner configures the loops (Review r4).
+        // links `.abandonedByDrain` ends): from the record gate on a tick comes soon, and a drain
+        // begun at the loops' start would start before the owner configures the loops (Review r4).
         if !behavior.isTickless, !initializationApplied, !didInitialize {
             side.sharedNotedFailure.note(failure)
             _ = applyPendingTransportFailure(behavior, &side, &outputs)

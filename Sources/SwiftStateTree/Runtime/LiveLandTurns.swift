@@ -664,7 +664,7 @@ actor LiveLandTurns: TurnActor {
     }
 
     /// OnInitialize's resolvers, for the initialization flow's resolvers link: the run's result, and whether this task was
-    /// cancelled (`initializationTaskCancelled`).
+    /// cancelled (`KeeperInitializationResolved.cancelled`).
     private nonisolated func runInitializeResolvers(
         _ resolving: KeeperInitializeResolving, counter: LandAbandonmentCounter
     ) async -> (Result<LandContext, any Error>, Bool) {
@@ -727,7 +727,7 @@ actor LiveLandTurns: TurnActor {
         case KeeperInitializationLink.resolvers:
             guard let resolving = box.pendingResolving else { return }
             let (resolved, cancelled) = await runInitializeResolvers(resolving, counter: abandonmentCounter)
-            box.holdResolved(resolved, cancelled: cancelled)
+            box.holdResolved(resolved, cancelled: cancelled, for: resolving.cancellation)
         case KeeperInitializationLink.record:
             let record = box.takeRecord()
             guard record.staged else { return }
