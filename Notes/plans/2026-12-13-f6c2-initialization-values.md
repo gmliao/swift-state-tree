@@ -1,6 +1,6 @@
 # F6c-2: the initialization's phases and box as values (#1335 §5)
 
-Status: rev 1, Review r1 answered (§7: MF1, S1–S3, the nit). Rev 0 plus P2 (D2.2's record is parked: the initialize record isn't plain). This plan follows F6c-1 (#1438, 2dd25611), which deleted the drive initialization. The F6 plan (`2026-12-12-f6-initialization-onto-the-flow.md` §4.2, rev 0.5) split F6c and gave F6c-2 this scope: the phases and `KeeperInitializationFlowBox` as link values, `initializationFlowEnded` reading the instance's exit instead of a phase, and `initializeResolversTask`'s place as the #955 cancel.
+Status: rev 2, Review r2 GO with one nit folded (D2.3's order within one entry). Rev 1: Review r1 answered (§7: MF1, S1–S3, the nit). Rev 0 plus P2 (D2.2's record is parked: the initialize record isn't plain). This plan follows F6c-1 (#1438, 2dd25611), which deleted the drive initialization. The F6 plan (`2026-12-12-f6-initialization-onto-the-flow.md` §4.2, rev 0.5) split F6c and gave F6c-2 this scope: the phases and `KeeperInitializationFlowBox` as link values, `initializationFlowEnded` reading the instance's exit instead of a phase, and `initializeResolversTask`'s place as the #955 cancel.
 
 It also closes two items the F6 plan still owes: #593's OnInitialize item, and #744, which was to be checked at F6 (§6).
 
@@ -67,7 +67,14 @@ It also keeps one plain stored fact, `onInitializeAppliedInFlight: Bool`, which 
 2. **The owed outputs (a model value).** The apply link writes a plain `KeeperInitializeOwed { sequence, tickId, resolverOutputs, record }` to the model, and the host takes it after the entry. This works with or without a recorder, where the instance may already have ended. The record can't be in it. P2 (verified, red) adds `@PlainData` to `ReevaluationRecordedInitialize` and its `ReevaluationRecordedServerEvent`, and the build fails: two of the event's fields aren't plain, and its stored fields include `payload: AnyCodable`. So the model value carries `{ sequence, tickId, resolverOutputs }`, and the record (`ReevaluationRecordedInitialize?`) is parked in the instance's `KeeperFlowReads` row by the apply link and taken by the host after the entry. That is a link → host transfer through the exception, the one place this design uses the exception outside owner work. Making the recorded event plain (a canonical-bytes payload, as `RecordedResolverOutput` did, #700 K1b-1) would remove it, but that is a record-format change and out of scope.
 3. **The loop start (a model value).** The end link sets `owesLoopStart` in the model. The epoch is already the model's `loopEpoch` (`KeeperInitializationFlow.swift:163`). The host takes the flag after the entry, as it takes `owedLoopStart` today.
 
-   **Taken exactly once (rev 1, S1).** `initializationFlowAfterEntry` (`KeeperMachine.swift:1900`) takes `KeeperInitializeOwed?` and `owesLoopStart` and resets both to nil/false in the same entry, before it acts on them. Nothing else reads them, so a second entry finds nothing to act on. A debug assert in `initializationFlowEnded` checks both are empty when the instance ends. New row (§5): an entry that stages the owed outputs, then a second host entry in the same step's drain (a queued input), and the record and the loop start each appear once (`initializeTickRecord` count 1, `startFlowLoops` once).
+   **Taken exactly once (rev 1, S1).** `initializationFlowAfterEntry` (`KeeperMachine.swift:1900`) takes `KeeperInitializeOwed?` and `owesLoopStart` and resets both to nil/false in the same entry, before it acts on them. Nothing else reads them, so a second entry finds nothing to act on. A debug assert in `initializationFlowEnded` checks both are empty when the instance ends, with the message "F6c-2: the initialization ended with an owed record or loop start untaken".
+
+   **Order within one entry (rev 2, the r2 nit).** `initializationFlowAfterEntry` (`KeeperMachine.swift:1900`) does three things in order:
+   1. It takes the owed outputs and the parked record, and stages the record in a host step (`:1902`–`:1906`).
+   2. It takes the loop start (`:1909`).
+   3. Only then does it call `initializationFlowEndIfDue` (`:1910`), whose `initializationFlowEnded` clears the parked row.
+
+   So an entry that ends the instance takes what that entry owed before the clear. The collision case is a final check that takes a land failure and settles the entry, ending the instance in that same entry. The record is still taken and staged: a settled entry keeps OnInitialize's write, makes no port call, and stages its record, as the drive did (`settled:`, `:1895`–`:1899`, Review on #1413). What the clear drops is only what no later step can use: the parked submission whose record gate won't run, plus any inputs or error left by an exit before the apply. That is what today's `clear()` drops. The F6c-2 PR keeps this order, and the S1 row's second variant pins it: a settled final check in the applying entry, with the record staged once and nothing left parked. New row (§5): an entry that stages the owed outputs, then a second host entry in the same step's drain (a queued input), and the record and the loop start each appear once (`initializeTickRecord` count 1, `startFlowLoops` once).
 4. **The record's submission (a parked owner slot).** It is a Task made in the step's flush, so it can't be a value. The host parks it under the instance in `KeeperFlowReads` after the flush (`fillSubmission` today), and the record gate's worker takes it once. This is the join's exception again, owner → owner.
 
 With these, `KeeperInitializationFlowBox` goes. `KeeperFlowReads` gains one per-instance initialization row (inputs, error, submission), cleared at the instance's end as the box is today (`clear()`, Codex S4 on #1413).
@@ -148,6 +155,10 @@ If Review prefers the engine handoff (D2), that core PR goes first and this PR s
 - **Nit (the rows that decide split segment or live flag): named in D1.**
 
 ## Probes
+
+Rev 2:
+
+Probes: none — wording only. The order and the settled entry's record are read from `KeeperMachine.swift:1895`–`:1910` at a6f105df, the lines P3's end-path greps sit in.
 
 Rev 1:
 
