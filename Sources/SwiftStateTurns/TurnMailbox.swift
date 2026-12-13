@@ -12,16 +12,26 @@ import Foundation
 /// `Turn.takeMail()` takes from the same queue, in order.
 public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     @usableFromInline let lock = NSLock()
-    /// A ring of `capacity` slots, guarded by `lock`. Accepted posts are numbered one after
-    /// another and removed in order, so the head's sequence number is
-    /// `lastSequence - count + 1` and no slot stores one. A removal moves its mail out and
-    /// leaves the slot empty, so the mailbox never holds a mail it has handed out.
-    private var slots: [Mail?]
+    /// A ring of `capacity + creditLimit` slots, guarded by `lock`. Accepted posts, ordinary
+    /// and credited, are numbered one after another and removed in order, so the head's
+    /// sequence number is `lastSequence - count + 1` and no slot stores one. Each slot keeps
+    /// its mail's class, which a removal reads to decrement the right count (#546 D0). A
+    /// removal moves its mail out and leaves the slot empty, so the mailbox never holds a mail
+    /// it has handed out. Every index is modulo the physical slot count, `slots.count`: the
+    /// ordinary quota `capacity` is a count, not the ring's size.
+    private var slots: [Slot?]
     private var head = 0
-    /// How much mail the mailbox holds, guarded by `lock`. A plain `Int`, so `isEmpty` and the
-    /// capacity check touch no generic storage (unspecialized, each access to it would look up
-    /// metadata at run time).
+    /// How much mail the mailbox holds, guarded by `lock`: `ordinaryQueued + creditedQueued`.
+    /// A plain `Int`, so `isEmpty` and the capacity check touch no generic storage
+    /// (unspecialized, each access to it would look up metadata at run time).
     @usableFromInline var count = 0
+    /// Ordinary mail in the ring, guarded by `lock`: an ordinary post is refused at `capacity`.
+    private var ordinaryQueued = 0
+    /// Credits reserved and not yet spent or released, guarded by `lock` (#546 D0).
+    private var reservedUnspent = 0
+    /// Credited mail in the ring, guarded by `lock`. A credit counts against `creditLimit`
+    /// from its reservation until its mail is removed.
+    private var creditedQueued = 0
     private var lastSequence: UInt64 = 0
     /// A span on the actor removed mail and will run its closing check (`closeCheck`) before it
     /// ends, so a post meanwhile needs no wake of its own (#1093). Guarded by `lock` and changed
@@ -33,18 +43,30 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     /// follow-up). Guarded by `lock`; debug builds only.
     private var edgeWakesOwned = 0
     #endif
-    /// How much mail the mailbox holds at once; a post past it is refused. Also the budget of
-    /// mail one entry steps (`TurnCore.init`'s `mailboxCapacity:`).
+    /// How much ordinary mail the mailbox holds at once; an ordinary post past it is refused.
+    /// Also the budget of mail one entry steps (`TurnCore.init`'s `mailboxCapacity:`).
     public let capacity: Int
+    /// How many credits may be outstanding at once (`TurnCore.init`'s `mailCreditLimit:`): a
+    /// credit is outstanding from its reservation until its mail is removed, or until it is
+    /// released unspent. 0 for a mailbox that takes no credited mail.
+    public let creditLimit: Int
 
-    @usableFromInline package init(capacity: Int) {
+    @usableFromInline package init(capacity: Int, creditLimit: Int = 0) {
         // `fatalError`, not `precondition`: its message prints in release builds too.
         if capacity < 1 { fatalError("TurnMailbox: capacity must be at least 1") }
+        if creditLimit < 0 { fatalError("TurnMailbox: creditLimit must not be negative") }
         self.capacity = capacity
-        slots = Array(repeating: nil, count: capacity)
+        self.creditLimit = creditLimit
+        slots = Array(repeating: nil, count: capacity + creditLimit)
     }
 
-    /// Appends `mail`, unless the mailbox is full: then it counts a refusal and returns nil.
+    /// One ring slot: a mail and whether a credit posted it.
+    @usableFromInline struct Slot {
+        var mail: Mail
+        var credited: Bool
+    }
+
+    /// Appends `mail`, unless the mailbox's ordinary mail is at `capacity`: then it counts a refusal and returns nil.
     /// Otherwise returns whether this post owns a wake: the mailbox was empty and no span on the
     /// actor will check it again (`checking`), both read in the same critical section as the
     /// append. A post that finds a span checking leaves its mail to that span's closing check
@@ -52,18 +74,82 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     @usableFromInline package func append(_ mail: Mail) -> Bool? {
         lock.lock()
         defer { lock.unlock() }
-        if count >= capacity {
+        if ordinaryQueued >= capacity {
             refusals += 1
             return nil
         }
+        ordinaryQueued += 1
+        return enqueueLocked(mail, credited: false)
+    }
+
+    /// Appends under `lock`, held by the caller: the next sequence number, the slot after the
+    /// last, and whether this post owns the wake (`append`'s rule).
+    private func enqueueLocked(_ mail: Mail, credited: Bool) -> Bool {
         let needsWake = count == 0 && !checking
         lastSequence &+= 1
-        slots[(head + count) % capacity] = mail
+        slots[(head + count) % slots.count] = Slot(mail: mail, credited: credited)
         count += 1
         #if DEBUG
         if needsWake { edgeWakesOwned += 1 }
         #endif
         return needsWake
+    }
+
+    // MARK: Credits (#546 D0)
+
+    /// Reserves one slot past the ordinary capacity, or nil when `creditLimit` credits are
+    /// outstanding. `wake` runs after the credit's post when that post owns the wake (the
+    /// ordinary post's predicate); the credit owns it, and the mailbox never stores it.
+    package func reserve(wake: @escaping @Sendable () -> Void) -> MailCredit<Mail>? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard reservedUnspent + creditedQueued < creditLimit else { return nil }
+        reservedUnspent += 1
+        return MailCredit(mailbox: self, wake: wake)
+    }
+
+    /// The credit's spend, under `lock`: its flag set (a second spend traps), the reservation
+    /// moved to a queued credited mail, appended with the next sequence number. Never refused:
+    /// the reservation holds its slot. The wake predicate is the ordinary post's, read in the
+    /// same critical section as the append. Takes the credit's wake either way, so a spent
+    /// credit retains nothing, and returns it with whether this post owns the wake. The caller
+    /// runs or drops it after the lock is dropped: the wake holds the actor, and its last
+    /// reference must not go (running the actor's `deinit`, which may drop a credit of this
+    /// mailbox) inside this lock.
+    fileprivate func spend(_ mail: Mail, by credit: MailCredit<Mail>) -> (wake: (@Sendable () -> Void)?, owns: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        if credit.spentLocked { fatalError("MailCredit: posted twice") }
+        credit.spentLocked = true
+        let wake = credit.wakeLocked.take()
+        reservedUnspent -= 1
+        creditedQueued += 1
+        return (wake, enqueueLocked(mail, credited: true))
+    }
+
+    /// An unspent credit's release, from its `deinit`, on any thread, under `lock`.
+    fileprivate func release(_ credit: MailCredit<Mail>) {
+        lock.lock()
+        defer { lock.unlock() }
+        if !credit.spentLocked { reservedUnspent -= 1 }
+    }
+
+    /// Tests: the three counts.
+    package var creditCountsForTesting: (ordinaryQueued: Int, reservedUnspent: Int, creditedQueued: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (ordinaryQueued, reservedUnspent, creditedQueued)
+    }
+
+    /// Takes the slot at `head` under `lock`: its class's count goes down.
+    private func takeHeadLocked() -> Mail? {
+        let slot = slots[head].take()
+        head = (head + 1) % slots.count
+        count -= 1
+        if let slot {
+            if slot.credited { creditedQueued -= 1 } else { ordinaryQueued -= 1 }
+        }
+        return slot?.mail
     }
 
     /// True when the mailbox holds no mail.
@@ -89,9 +175,7 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
         defer { lock.unlock() }
         // Modular: the head's sequence number is at or below the watermark across a rollover.
         guard count > 0, Int64(bitPattern: watermark &- (lastSequence &- UInt64(count) &+ 1)) >= 0 else { return nil }
-        let mail = slots[head].take()
-        head = (head + 1) % capacity
-        count -= 1
+        let mail = takeHeadLocked()
         checking = true
         return mail
     }
@@ -124,9 +208,7 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
         var taken: [Mail] = []
         taken.reserveCapacity(count)
         while count > 0 {
-            if let mail = slots[head].take() { taken.append(mail) }
-            head = (head + 1) % capacity
-            count -= 1
+            if let mail = takeHeadLocked() { taken.append(mail) }
         }
         return taken
     }
@@ -149,7 +231,7 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
     }
     #endif
 
-    /// The slots the mailbox's storage holds, stepped or not: always `capacity`.
+    /// The slots the mailbox's storage holds, stepped or not: always `capacity + creditLimit`.
     package var slotCountForTesting: Int {
         lock.lock()
         defer { lock.unlock() }
@@ -162,6 +244,45 @@ public final class TurnMailbox<Mail: Sendable>: @unchecked Sendable {
         defer { lock.unlock() }
         return slots.reduce(0) { $0 + ($1 == nil ? 0 : 1) }
     }
+}
+
+/// A reservation of one mail slot in a core's mailbox past its ordinary capacity (#546 D0),
+/// from `TurnActor.reserveMail()`. Its `post(_:)` stores the mail in that slot, on the mailbox it
+/// was reserved from (it holds that mailbox, and no API takes a credit and another mailbox), so
+/// the post is never refused. Spent exactly once: a second `post` traps; a credit released
+/// without a post (its last reference gone) gives its slot back, from any thread.
+///
+/// While unspent, the credit holds its actor strongly, through the wake it owns (the edge
+/// task's shape, as an ordinary `post`'s), so the mail it promises always has a core to step
+/// it: a credit exists so that post can't be lost. The mailbox never stores that closure. A
+/// post hands the reference to the edge task and drops it; an unspent drop releases the slot
+/// and the reference; a spent or dropped credit retains nothing but its mailbox and its flag.
+/// An actor that stores its own unspent credit is a cycle its adopter breaks in teardown.
+public final class MailCredit<Mail: Sendable>: @unchecked Sendable {
+    private let mailbox: TurnMailbox<Mail>
+    /// The edge wake, guarded by the mailbox's lock; taken at the spend.
+    fileprivate var wakeLocked: (@Sendable () -> Void)?
+    /// Whether the credit was spent, guarded by the mailbox's lock.
+    fileprivate var spentLocked = false
+
+    fileprivate init(mailbox: TurnMailbox<Mail>, wake: @escaping @Sendable () -> Void) {
+        self.mailbox = mailbox
+        self.wakeLocked = wake
+    }
+
+    /// Posts `mail` into the slot this credit reserved: never refused. A second call is a
+    /// precondition failure. The core takes it as it takes any mail, in post order: an entry's
+    /// mail step, or an in-step take with no `handleMail`; during a mail replay it stays queued,
+    /// charged against the limit, and isn't stepped. The wake, when this post owns it, runs (and
+    /// is dropped otherwise) after the mailbox's lock is dropped.
+    public func post(_ mail: Mail) {
+        let spent = mailbox.spend(mail, by: self)
+        if spent.owns { spent.wake?() }
+    }
+
+    /// Released after the last reference: happens-after any spend through it, so the flag it
+    /// reads under the lock is final.
+    deinit { mailbox.release(self) }
 }
 
 // MARK: - Recording and replay

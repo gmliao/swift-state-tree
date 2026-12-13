@@ -24,11 +24,11 @@ actor MailboxActor: TurnActor {
     /// Runs once at the next entry's boundary (after its mailbox take, before its own work).
     nonisolated let atNextBoundary = OneShot()
 
-    init(fixture: Fixture, maxReleasesPerBatch: Int, mailboxCapacity: Int, queueLimit: Int = 64, replay: [MailRecordEntry<MailNote>]? = nil, divergenceHook: Bool = true) {
+    init(fixture: Fixture, maxReleasesPerBatch: Int, mailboxCapacity: Int, mailCreditLimit: Int = 0, queueLimit: Int = 64, replay: [MailRecordEntry<MailNote>]? = nil, divergenceHook: Bool = true) {
         let clock = TestClock(fixture: fixture)
         self.fixture = fixture
         self.clock = clock
-        let core = TurnCore(MailboxMachine(), queueLimit: queueLimit, maxReleasesPerBatch: maxReleasesPerBatch, clock: clock, mailboxCapacity: mailboxCapacity)
+        let core = TurnCore(MailboxMachine(), queueLimit: queueLimit, maxReleasesPerBatch: maxReleasesPerBatch, clock: clock, mailboxCapacity: mailboxCapacity, mailCreditLimit: mailCreditLimit)
         core.onDiagnostic = { event in fixture.observe(event) }
         let wakes = self.wakes
         let jobs = self.jobs
@@ -63,10 +63,11 @@ actor MailboxActor: TurnActor {
         _ fixture: Fixture = Fixture(),
         maxReleasesPerBatch: Int = 64,
         mailboxCapacity: Int = 8,
+        mailCreditLimit: Int = 0,
         queueLimit: Int = 64,
         replay: [MailRecordEntry<MailNote>]? = nil
     ) async -> MailboxActor {
-        let actor = MailboxActor(fixture: fixture, maxReleasesPerBatch: maxReleasesPerBatch, mailboxCapacity: mailboxCapacity, queueLimit: queueLimit, replay: replay)
+        let actor = MailboxActor(fixture: fixture, maxReleasesPerBatch: maxReleasesPerBatch, mailboxCapacity: mailboxCapacity, mailCreditLimit: mailCreditLimit, queueLimit: queueLimit, replay: replay)
         await actor.send(.control([.start(0)]))
         return actor
     }
@@ -141,6 +142,10 @@ actor MailboxActor: TurnActor {
     }
 
     var log: [String] { core.read { $0.log } }
+    /// A credit kept in the actor's state (#1466's lock row: a spent credit whose `deinit` runs
+    /// in the actor's).
+    private var keptCredit: MailCredit<MailNote>?
+    func keep(_ credit: MailCredit<MailNote>) { keptCredit = credit }
     var stats: TurnStats { core.stats }
     /// The core's own jobs that yielded at their start (`TurnCore.ownJobYieldBudget`, #1076).
     var ownJobYields: Int { core.ownJobYieldsForTesting }
