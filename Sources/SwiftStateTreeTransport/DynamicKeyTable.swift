@@ -38,6 +38,39 @@ final class DynamicKeyTable: @unchecked Sendable {
     private var nextSlot: Int = 0
     private let lock = NSLock()
 
+    /// Where the table stood when the current frame took it (`beginFrame`): the next slot, and the
+    /// keys still undefined then (nil when none, the usual case, so taking the mark allocates
+    /// nothing). A frame that throws rolls back to it (#1059).
+    private struct Mark {
+        let nextSlot: Int
+        let undefined: Set<Bytes>?
+    }
+    private var frameMark: Mark?
+
+    /// Marks where the table stands before a frame claims slots. Call it when the frame takes the
+    /// table, before anything that can throw: a later frame's mark replaces it.
+    func beginFrame() {
+        lock.lock()
+        defer { lock.unlock() }
+        frameMark = Mark(nextSlot: nextSlot, undefined: undefined.isEmpty ? nil : undefined)
+    }
+
+    /// The frame since `beginFrame` threw, so nothing it encoded was sent: its claims go. The keys
+    /// it gave slots get them again on their next use, which defines them; the keys it marked as
+    /// sent are undefined again (#1059). Slots are taken in increasing order from `nextSlot`, so
+    /// the frame's new keys are exactly those at or past the mark's slot.
+    func rollBackFrame() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let mark = frameMark else { return }
+        frameMark = nil
+        if nextSlot > mark.nextSlot {
+            keyToSlot = keyToSlot.filter { $0.value < mark.nextSlot }
+            nextSlot = mark.nextSlot
+        }
+        undefined = mark.undefined ?? []
+    }
+
     /// Gives every key of `keys` without a slot one, in UTF-8 byte order. Their first `getSlot`
     /// reports them new.
     func reserve<Keys: Sequence>(_ keys: Keys) where Keys.Element == String {
