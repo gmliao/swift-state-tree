@@ -922,6 +922,10 @@ struct KeeperCorePathTests {
         await keeper.submitLandFailure(failure)
         // The submit posts the core's `landFailureSubmitted` mail (#1335 F5-0): the core steps it,
         // then `.landFailure` and its input turn; the drain wait returns after them.
+        // `waitUntilDrained` returns at once when no drain has started, and the failure's mail is
+        // taken by a step of its own: wait for the failure first. A resolver-less join leaves no
+        // trailing step to take the mail ahead of the wait (#1424), which this row used to rely on.
+        #expect(await keeper.waitForFailureForTesting(), "the submitted failure was never applied")
         await keeper.waitUntilDrained()
         #expect(keeper.isDraining)
         #expect(keeper.failure?.detail == "core-path", "\(String(describing: keeper.failure))")

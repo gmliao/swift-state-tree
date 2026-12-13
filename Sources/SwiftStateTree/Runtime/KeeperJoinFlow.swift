@@ -372,7 +372,11 @@ extension KeeperModel {
                 }
                 return .open(admitted)
             }
-            .prepare("resolve", resolving: KeeperJoinResolved.self, yields: KeeperJoinDecidedValue.self, runsIn: .inputTurn) { m, frame, gated in
+            // Without a resolver in CanJoin or OnJoin there is nothing to ask (#1424): the link keeps
+            // its input turn, and the request, its worker's hop and the parked inputs are skipped.
+            .prepare("resolve", resolving: KeeperJoinResolved.self, yields: KeeperJoinDecidedValue.self,
+                     resolvedInTurn: { _, gated in KeeperModel.joinResolvedWithoutResolvers(behavior, gated.value) },
+                     runsIn: .inputTurn) { m, frame, gated in
                 m.joinParkResolverInputs(behavior, frame, gated.value)
                 return KeeperJoinResolveAsk(admitted: gated.value)
             } run: { ask, worker in
@@ -453,6 +457,13 @@ extension KeeperModel {
         guard !call.isVerified, !behavior.ops.config.unverifiedTakeover else { return false }
         return players[player] != nil
             || membership.joinAttempts.contains { $0.key != call.attempt && $0.value.requested == player }
+    }
+
+    /// The resolve link's resolved value when CanJoin and OnJoin declare no resolver (#1424), read
+    /// from the behavior's fixed fields and the carried value alone, so replay makes the same decision.
+    static func joinResolvedWithoutResolvers(_ behavior: KeeperBehavior, _ admitted: KeeperJoinAdmitted) -> KeeperJoinResolved? {
+        guard behavior.ops.canJoinResolverExecutors.isEmpty, behavior.ops.onJoinResolverExecutors.isEmpty else { return nil }
+        return KeeperJoinResolved(admitted: admitted, outputs: [:])
     }
 
     /// The resolve link's `prepare`: the merged resolvers' contexts, built read-only from the

@@ -659,12 +659,16 @@ package actor TransportAdapter: TransportDelegate {
     /// flip or a failure resolves it; it may resolve before the join's caller awaits it.
     final class JoinWaiter {
         let ticket: SessionTicket
+        /// The router's attempt mailbox: told the outcome when the waiter resolves, so the
+        /// router answers the flip without a task waiting for it (#546 B3-3c).
+        let attemptEnd: JoinAttemptEnd?
         var result: Result<Void, JoinFlipError>?
         var continuation: CheckedContinuation<Void, any Error>?
         var timeout: Task<Void, Never>?
 
-        init(ticket: SessionTicket) {
+        init(ticket: SessionTicket, attemptEnd: JoinAttemptEnd?) {
             self.ticket = ticket
+            self.attemptEnd = attemptEnd
         }
 
         func resolve(_ outcome: Result<Void, JoinFlipError>) {
@@ -672,6 +676,7 @@ package actor TransportAdapter: TransportDelegate {
             result = outcome
             timeout?.cancel()
             timeout = nil
+            attemptEnd?.endFlip(outcome)
             if let continuation {
                 self.continuation = nil
                 continuation.resume(with: outcome.mapError { $0 as any Error })
@@ -2200,7 +2205,7 @@ package actor TransportAdapter: TransportDelegate {
                 consumed: inTurn.joinSequence == nil,
                 attemptEnd: inTurn.attemptEnd
             )
-            startJoinWaiter(sessionID: sessionID, ticket: ticket, joinDeadline: inTurn.joinDeadline)
+            startJoinWaiter(sessionID: sessionID, ticket: ticket, joinDeadline: inTurn.joinDeadline, attemptEnd: inTurn.attemptEnd)
         }
         joiningSessions[sessionID] = joining
         return slot
@@ -2222,9 +2227,9 @@ package actor TransportAdapter: TransportDelegate {
         return override ?? JoinTimeoutConfig.flipWait(deadline: deadline)
     }
 
-    private func startJoinWaiter(sessionID: SessionID, ticket: SessionTicket, joinDeadline: ContinuousClock.Instant?) {
+    private func startJoinWaiter(sessionID: SessionID, ticket: SessionTicket, joinDeadline: ContinuousClock.Instant?, attemptEnd: JoinAttemptEnd?) {
         joinWaiters[sessionID]?.resolve(.failure(.superseded))
-        let waiter = JoinWaiter(ticket: ticket)
+        let waiter = JoinWaiter(ticket: ticket, attemptEnd: attemptEnd)
         joinWaiters[sessionID] = waiter
         let deadline = joinDeadline ?? JoinTimeoutConfig.budget.map { ContinuousClock.now + $0 }
         guard let timeout = Self.joinFlipTimeout(override: joinFlipTimeoutForTesting, deadline: deadline) else { return }
@@ -2374,6 +2379,14 @@ package actor TransportAdapter: TransportDelegate {
             ])
         }
         waiter.resolve(.failure(reason))
+    }
+
+    /// The router answered the flip of `attemptEnd`'s join (#546 B3-3c): its resolved waiter is
+    /// no longer kept, as `awaitJoined` drops the waiter it returned from. A newer attempt's
+    /// waiter, or one not yet resolved, stays.
+    func forgetFlipWaiter(_ sessionID: SessionID, attemptEnd: JoinAttemptEnd) {
+        guard let waiter = joinWaiters[sessionID], waiter.attemptEnd === attemptEnd, waiter.result != nil else { return }
+        joinWaiters.removeValue(forKey: sessionID)
     }
 
     /// Waits until the in-turn join of `sessionID` flips (returns) or fails (throws

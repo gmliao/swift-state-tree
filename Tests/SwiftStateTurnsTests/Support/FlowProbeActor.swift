@@ -14,6 +14,7 @@ final class ProbeBoard: @unchecked Sendable {
     /// A failure the next read reports, once (`failOnce`).
     private var onceFailure: String?
     private var cancelled: Set<InputID> = []
+    private var everyoneCancelled = false
     private var flagReads = 0
     private var takesMail = false
     /// The host takes `.fail` mail before its final check (#1335 F5-0's row).
@@ -46,6 +47,9 @@ final class ProbeBoard: @unchecked Sendable {
     /// the engine recorded (the release's fail-stop case).
     func recover() { lock.withLock { failure = nil } }
     func cancel(_ caller: InputID) { lock.withLock { _ = cancelled.insert(caller) } }
+    /// Every caller reads as cancelled from now on: a cancel that lands from another thread in the
+    /// middle of a segment, set by a link's own closure so the row needs no timing.
+    func cancelEveryone() { lock.withLock { everyoneCancelled = true } }
 
     #if DEBUG
     private var seams: [FlowSeamPassage] = []
@@ -74,7 +78,7 @@ final class ProbeBoard: @unchecked Sendable {
     func isCancelled(_ caller: InputID) -> Bool {
         lock.withLock {
             flagReads += 1
-            return cancelled.contains(caller)
+            return everyoneCancelled || cancelled.contains(caller)
         }
     }
 }

@@ -132,6 +132,10 @@ package enum FlowHarness {
                 switch files(model, frame, carried) {
                 case .request(let ask, _): return done(.request(ask, deadline: deadline))
                 case .passOn(let value): return done(.next(value))
+                case .resolved(let value):
+                    // #1424: known in the turn; the link's decision runs on it, as on a result.
+                    if let wrong = decision.input?.mismatch(value, link: index) { return done(.mismatch(wrong)) }
+                    return decided(decision.run(&model, &frame, value))
                 }
             }
             if let wrong = decision.input?.mismatch(resolved, link: index) { return done(.mismatch(wrong)) }

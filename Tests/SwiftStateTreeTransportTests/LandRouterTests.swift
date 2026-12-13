@@ -21,8 +21,9 @@ struct RouterTestState: StateNodeProtocol {
 
 /// The join's flip has run (#1399 H2). The bind is final once `onMessage` returns: the router
 /// binds the session inside it, before the admission, and a refusal unbinds it there too. An
-/// admitted join's JoinResponse and firstSync go out from a task of its own (`awaitFlip`),
-/// which can still end the attempt; this waits for that task, so it doesn't outlive the row.
+/// admitted join's JoinResponse and firstSync go out at the flip, and the router answers it in
+/// `flipEnded` (#546 B3-3c: the attempt's mailbox tells it how the flip ended), which can still end
+/// the attempt; this waits for that answer, so it doesn't outlive the row.
 /// Bounded: a flip that never ends fails the row instead of hanging it.
 private func joinFlipped(_ router: LandRouter<RouterTestState>, sourceLocation: SourceLocation = #_sourceLocation) async {
     if case .timedOut = await raceDeadline(testHangBound, { await router.waitForNoPendingFlipForTesting() }) {

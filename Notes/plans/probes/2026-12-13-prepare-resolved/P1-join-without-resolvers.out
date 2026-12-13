@@ -1,0 +1,3 @@
+# commit 358a4f14b29be6b9396ed01ce9419fdc97acaab6 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+PROBE onJoin=false flowStep=1 joinRows=0 players=1 routes=["awaitInitialized", "join", "flowStep", "inputDrainDue"]
+PROBE onJoin=true flowStep=1 joinRows=0 players=1 routes=["awaitInitialized", "join", "flowStep", "inputDrainDue", "recordTaken"]
