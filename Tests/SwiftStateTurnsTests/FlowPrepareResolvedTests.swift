@@ -175,6 +175,38 @@ struct FlowPrepareResolvedTests {
         await actor.send(.end)
     }
 
+    @Test("U9: a hand-built link that resolves a value of another type than its input ends the instance with the framework's answer, before validate runs", arguments: [FlowRunsIn.completion, .inputTurn])
+    func resolvedValueMismatch(_ runsIn: FlowRunsIn) async {
+        let runs = Runs()
+        let typed = oneLink(runs, runsIn: runsIn)
+        // The builder can't spell this one: a typed link resolves its own input type.
+        let wrong: FlowLink<FlowProbeMachine> = .prepare(
+            "link", deadline: nil, runsIn: runsIn,
+            files: { _, _, _ in .resolved("seventy") },
+            run: { ask, _ in ask },
+            decision: FlowDecision(
+                input: Int.self, mismatch: { "\(type(of: $0))" },
+                validate: { _, _ -> FlowVerdict<Void> in
+                    runs.note("validate")
+                    return .accept(())
+                },
+                apply: { _, resolved, _ -> Int in
+                    runs.note("apply")
+                    return resolved
+                }))
+        let definition = FlowDefinition<FlowProbeMachine>(
+            name: "ResolvedMismatch", links: [wrong] + typed.links.dropFirst(), call: typed.call, hasCaller: typed.hasCaller,
+            refusesDuringDrain: typed.refusesDuringDrain, commitLink: typed.commitLink,
+            onDrain: typed.onDrain, onSuperseded: typed.onSuperseded, onCancelled: typed.onCancelled, onFailure: typed.onFailure)
+        let actor = FlowProbeActor([definition], fixture: Fixture())
+        #expect(await answer(call(actor, 7)) == "\(FlowError.mismatch(link: 0, expected: "Int", got: "String"))")
+        #expect(runs.all.isEmpty, "\(runs.all)")
+        #expect(await actor.flows.mismatches == 1)
+        #expect(await actor.flows.isEmpty)
+        #expect(await actor.flows.nextFiling == 0)
+        await actor.send(.end)
+    }
+
     @Test("R8: the seam a result would have met runs when a link resolves in the turn: on a draining land an .inputTurn link is answered the drain at once, before any input turn", arguments: [FlowRunsIn.completion, .inputTurn])
     func drainSeamRunsAtOnce(_ runsIn: FlowRunsIn) async {
         let runs = Runs()

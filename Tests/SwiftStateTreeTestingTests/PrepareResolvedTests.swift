@@ -56,6 +56,33 @@ struct PrepareResolvedTests {
         #expect(joined == (onJoin ? ["p1"] : []), "OnJoin's run: \(joined)")
     }
 
+    /// What the record holds for a join with no join resolvers: the same entries, in the same order,
+    /// as before the join stopped taking a worker's hop. `expected` is a literal captured on main
+    /// before #1424 (the row passes there too), so a join that lost or reordered an entry shows here.
+    @Test("R4: the record of a join with no join resolvers holds the entries it held before: the join events in order, with no resolver outputs")
+    func joinRecordIsUnchanged() async throws {
+        let definition = Land("resolved-record", using: ResolvedJoinState.self) {
+            Rules { OnJoin { state, ctx in state.joined.append(ctx.playerID.rawValue) } }
+            Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+        }
+        let land = try await KeeperTestHarness(definition, initialState: ResolvedJoinState(), landID: "resolved-record:\(UUID().uuidString)", recording: true, hangBound: testHangBound)
+        try await land.join("p1", client: "a")
+        try await land.join("p2", client: "b")
+        try await land.advance(ticks: 2)
+        let recorder = try #require(await land.keeper.getReevaluationRecorder())
+        let frames = try await recorder.getAllFrames()
+        let entries = frames.flatMap { frame in
+            frame.lifecycleEvents.map { "tick \(frame.tickId): \($0.kind) \($0.playerID ?? "-") as \($0.clientID ?? "-") seq \($0.sequence) outputs \($0.resolverOutputs.count)" }
+        }
+        let joined = await land.keeper.currentState().joined
+        try await land.finish()
+        #expect(joined == ["p1", "p2"])
+        #expect(entries == [
+            "tick 0: join p1 as a seq 0 outputs 0",
+            "tick 1: join p2 as b seq 1 outputs 0",
+        ], "\(entries)")
+    }
+
     @Test("R5: a stop of a land whose OnDestroyWhenEmpty and OnFinalize declare no resolvers takes one flowStep, the notify's, and runs both handlers in order")
     func drainWithoutResolversTakesOnlyTheNotify() async throws {
         let definition = Land("resolved-drain", using: ResolvedDrainState.self) {
