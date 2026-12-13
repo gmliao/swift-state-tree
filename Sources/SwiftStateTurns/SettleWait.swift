@@ -32,7 +32,8 @@
     /// an entry whose epilogue re-checks the settle waiters, so a check that waits on it is
     /// answered in the segment that took the mail (#1105). Not under a replay: its wake returns
     /// before `beginEntry`, so physical mail can stay stored, and a check that waits on it there
-    /// waits for its bound.
+    /// waits until the caller's timeout: `waitForSettle` has no bound of its own, and the caller
+    /// (`KeeperTestPort.settle(within:)`) ends the wait by cancelling it.
     package var hasMail: Bool { core.mailbox.map { !$0.isEmpty } ?? false }
 }
 
