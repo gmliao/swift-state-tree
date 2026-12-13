@@ -92,6 +92,12 @@ package struct KeeperTurnSide {
     /// The takeovers' leaves the join flow's intake started in this step (#954 5b-2b): the
     /// `.join` step drives each after the engine's entry returns.
     var joinTakeovers: [KeeperJoinTakeover] = []
+    /// The OnLeave resolvers' inputs a leave flow's begin hands its resolve link (F4a), by the
+    /// begin's attempt: set and emptied by the host around the begin, in one step.
+    var leaveFlowResolverInputs: [UInt64: KeeperLeaveResolverInputs] = [:]
+    /// `takeoverLeave`'s append answers (F4a), which no caller takes: the host continues them
+    /// after the frame's step, in the same core turn.
+    var leaveFlowCallerlessAnswers: [KeeperLeaveFlowAnswer] = []
     /// Tickless inputs waiting for `debugResume()`.
     var debugHeldInputs: [CheckedContinuation<Void, Never>] = []
     /// The replay fields (D17): set on a re-evaluation keeper, nil on a live one, so a body's

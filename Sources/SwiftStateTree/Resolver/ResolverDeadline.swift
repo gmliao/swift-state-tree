@@ -122,12 +122,14 @@ public final class ResolverDeadlineMetrics: @unchecked Sendable {
         /// cancellation. It goes down when the task ends, so one that never ends shows. Every
         /// kind counts, and groups no land owns too.
         public var abandoned: Int
-        /// Leaves whose OnLeave never ran: a drain that started during their resolvers dropped
-        /// them. Since #1326 a leave whose resolvers fail isn't dropped: it counts in
-        /// `onLeaveResolverFailures`, and its handler runs.
+        /// Leaves whose OnLeave never ran because the land's end dropped them: a drain that
+        /// started during their resolvers, or one that dropped their input while it waited to
+        /// apply. A leave whose resolvers failed and that is dropped counts here only. Since #1326
+        /// a resolver failure alone doesn't drop a leave: its handler runs.
         public var onLeaveDropped: Int
-        /// Leaves whose OnLeave resolvers failed or timed out (#1326). Their handler still ran:
-        /// OnLeaveFailed, or OnLeave with `ctx.resolverFailure`.
+        /// Leaves whose OnLeave resolvers failed or timed out (#1326) and whose handler then ran,
+        /// counted when their input applies: OnLeaveFailed, or OnLeave with
+        /// `ctx.resolverFailure`. Disjoint from `onLeaveDropped`.
         public var onLeaveResolverFailures: Int
         /// A gauge: abandoned action jobs whose resolvers' task still runs (a subset of
         /// `abandoned`: actions only, not joins, leaves or OnInitialize). Capped by

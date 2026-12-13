@@ -246,6 +246,10 @@ actor LiveLandTurns: TurnActor {
     /// The owner's `.startLoops` (K2-2 commit 1a): it configures the loops and sends
     /// `.initializeDone`. The keeper's loops are 4e's; until then the caller supplies it.
     private let startLoops: (isolated LiveLandTurns, _ epoch: UInt64) -> Void
+    /// The initialization flow's start of the loops (F6b): the host's commit effect, flushed in
+    /// the segment of the step that decided it, with no `.initializeDone` (the end link already
+    /// applied it). A test core supplies its own.
+    private let startFlowLoops: (isolated LiveLandTurns, _ epoch: UInt64) -> Void
     nonisolated let hooks: (any LiveLandTurnsTestHooks)?
     /// The behavior's re-entry sentinel, the one a step's `callOut` reads: a facade entry
     /// refused during a step counts and reports through it (`refusesDuringStep`). Used on the
@@ -260,6 +264,7 @@ actor LiveLandTurns: TurnActor {
         executorHost: LandExecutorHost? = nil,
         clock: any TurnClock = SystemTurnClock(),
         startLoops: @escaping (isolated LiveLandTurns, _ epoch: UInt64) -> Void,
+        startFlowLoops: @escaping (isolated LiveLandTurns, _ epoch: UInt64) -> Void = { turns, epoch in turns.startLoopTasks(epoch: epoch) },
         hooks: (any LiveLandTurnsTestHooks)? = nil
     ) {
         self.ownerBox = LiveLandTurnsOwnerBox(owner)
@@ -271,6 +276,7 @@ actor LiveLandTurns: TurnActor {
         self.keeperBehavior = behavior
         self.abandonmentCounter = store.abandonmentCounter
         self.startLoops = startLoops
+        self.startFlowLoops = startFlowLoops
         self.hooks = hooks
         self.sentinel = behavior.reentrySentinel
         self.core = TurnCore(machine: model, behavior: behavior, queueLimit: LandTurnCoreLimits.queueLimit,
@@ -325,16 +331,17 @@ actor LiveLandTurns: TurnActor {
 
     /// Starts the loops with `epoch`, after cancelling any running ones: the one place a start
     /// or a restart creates loop tasks.
-    private func startLoopTasks(epoch: UInt64) {
+    func startLoopTasks(epoch: UInt64) {
         cancelLoops()
         let generation = loopGeneration
         let ops = keeperBehavior.ops
-        let tickInterval = ops.tickInterval
-        if let interval = tickInterval, ops.tick != nil {
+        // One source for which loops run: `LandOps.tickLoopInterval` and `syncLoopInterval`,
+        // which the flow's end link also reads for `initializeDone`'s flags (F6b).
+        if let interval = ops.tickLoopInterval {
             startTickLoop(interval: interval, epoch: epoch, generation: generation)
         }
         // The sync interval, else the tick interval (the keeper warns at that fallback).
-        if let interval = ops.syncInterval ?? tickInterval {
+        if let interval = ops.syncLoopInterval {
             if ops.syncInterval == nil {
                 keeperBehavior.logger.warning(
                     "⚠️ Sync interval not configured for land '\(keeperBehavior.ops.landID)'. Auto-configuring sync to match tick interval (\(interval)). Consider explicitly setting StateSync(every:) in Lifetime block for better control.",
@@ -568,6 +575,16 @@ actor LiveLandTurns: TurnActor {
                 // The join flow's merged resolvers (#954 5c, F1 seam a): a harness holds them as
                 // CanJoin's run, the group's deadline kind (F-d).
                 result = .flowStep(.result(seam, await harnessRun(.canJoin, filing: seam.filing) { await self.flowRun(seam, call, behavior: behavior) }))
+            } else if call.definition == behavior.initializationFlowIndex {
+                // The initialization flow's requests (F6a-1): the owner's work, with the drive's
+                // holds and notes, before the worker's run.
+                await initializationFlowWork(call, behavior: behavior)
+                result = .flowStep(.result(seam, await flowRun(seam, call, behavior: behavior)))
+            } else if call.definition == behavior.leaveFlowIndex || call.definition == behavior.takeoverLeaveFlowIndex,
+                      behavior.flowDefinitions[call.definition].links[call.link].label == "resolve" {
+                // A leave flow's OnLeave resolvers (F4a): a harness holds them as the drive's
+                // `.leave` effect's, now by the seam's filing.
+                result = .flowStep(.result(seam, await harnessRun(.onLeave, filing: seam.filing) { await self.flowRun(seam, call, behavior: behavior) }))
             } else {
                 result = .flowStep(.result(seam, await flowRun(seam, call, behavior: behavior)))
             }
@@ -639,52 +656,10 @@ actor LiveLandTurns: TurnActor {
             await abandonment.waitUntilEnded()
             result = .actionJobReleased(sequence: sequence)
         case let .initializeResolvers(resolving):
-            hooks?.noteInitializeResolving(resolving)
-            // As the keeper's driver: the resolvers in a task started through the request's box,
-            // which a land failure cancels (#955), then this task's cancellation, read here
-            // (Notes/solutions/2026-11-27-a-core-step-reads-the-drivers-task-not-the-callers.md).
-            let abandonment = ResolverAbandonment(kind: .onInitialize, counter: counter, metrics: ResolverDeadline.metrics)
-            // An attached test harness's deadline setting covers the initialization's run too.
-            let deadlinesOff = keeperHolds.harness?.resolverDeadlinesOff ?? false
-            let makeRun = {
-                Task { () -> Result<LandContext, any Error> in
-                    do {
-                        // Off for the harness: the init override for the run's timer, and the
-                        // general and per-kind ones as the other runs bind them, so
-                        // `current(for: .onInitialize)` answers nil as well.
-                        return .success(try await Self.withResolverDeadlines(off: deadlinesOff) {
-                            try await ResolverDeadline.$initOverrideForTesting.withValue(deadlinesOff ? .zero : ResolverDeadline.initOverrideForTesting) {
-                                try await ResolverExecutor.executeInitializeResolvers(
-                                    executors: resolving.executors,
-                                    resolverContext: resolving.resolverContext,
-                                    landContext: resolving.ctx,
-                                    abandonment: abandonment
-                                )
-                            }
-                        })
-                    } catch {
-                        return .failure(error)
-                    }
-                }
-            }
-            if let hooks { await hooks.hold(.initializeStart) }
-            let resolved: Result<LandContext, any Error>
-            if let run = resolving.cancellation.start(makeRun) {
-                resolved = await withTaskCancellationHandler { await run.value } onCancel: { run.cancel() }
-            } else {
-                // The box was cancelled before the start (a land failure stepped first).
-                resolved = .failure(CancellationError())
-            }
-            result = .initializeResolved(resolving, resolved, initializationTaskCancelled: Task.isCancelled)
+            let (resolved, cancelled) = await runInitializeResolvers(resolving, counter: counter)
+            result = .initializeResolved(resolving, resolved, initializationTaskCancelled: cancelled)
         case let .initializeRecord(submission):
-            if let hooks { await hooks.hold(.initializeRecordHandOff) }
-            hooks?.noteInitializeRecord(hasSubmission: submission != nil)
-            // A live keeper's `.turnRecord` for the initialization's record (K2-3): the seam the
-            // keeper's `performInitialization` takes it at (`submitTurnRecord`), the record
-            // enqueued and not yet taken. Only with a submission, as the core's other record
-            // effects, which run only when there is one.
-            if submission != nil { await keeperHolds.holds.at(.turnRecord) }
-            await submission?.taken()
+            await awaitInitializeRecord(submission)
             result = .initializeRecorded
         case let .awaitTickRecord(submission, tickId):
             if let hooks { await hooks.hold(.recordHandOff) }
@@ -709,6 +684,82 @@ actor LiveLandTurns: TurnActor {
         // that returned nothing here would lower the core's count with no step to re-check in.
         assert(result != nil, "LiveLandTurns: an effect returned no input; a harness's settle would not be re-checked")
         return result
+    }
+
+    /// OnInitialize's resolvers, for the drive's `.initializeResolvers` effect and the
+    /// initialization flow's resolvers link: the run's result, and whether this task was
+    /// cancelled (`initializationTaskCancelled`).
+    private nonisolated func runInitializeResolvers(
+        _ resolving: KeeperInitializeResolving, counter: LandAbandonmentCounter
+    ) async -> (Result<LandContext, any Error>, Bool) {
+        hooks?.noteInitializeResolving(resolving)
+        // As the keeper's driver: the resolvers in a task started through the request's box,
+        // which a land failure cancels (#955), then this task's cancellation, read here
+        // (Notes/solutions/2026-11-27-a-core-step-reads-the-drivers-task-not-the-callers.md).
+        let abandonment = ResolverAbandonment(kind: .onInitialize, counter: counter, metrics: ResolverDeadline.metrics)
+        // An attached test harness's deadline setting covers the initialization's run too.
+        let deadlinesOff = keeperHolds.harness?.resolverDeadlinesOff ?? false
+        let makeRun = {
+            Task { () -> Result<LandContext, any Error> in
+                do {
+                    // Off for the harness: the init override for the run's timer, and the
+                    // general and per-kind ones as the other runs bind them, so
+                    // `current(for: .onInitialize)` answers nil as well.
+                    return .success(try await Self.withResolverDeadlines(off: deadlinesOff) {
+                        try await ResolverDeadline.$initOverrideForTesting.withValue(deadlinesOff ? .zero : ResolverDeadline.initOverrideForTesting) {
+                            try await ResolverExecutor.executeInitializeResolvers(
+                                executors: resolving.executors,
+                                resolverContext: resolving.resolverContext,
+                                landContext: resolving.ctx,
+                                abandonment: abandonment
+                            )
+                        }
+                    })
+                } catch {
+                    return .failure(error)
+                }
+            }
+        }
+        if let hooks { await hooks.hold(.initializeStart) }
+        let resolved: Result<LandContext, any Error>
+        if let run = resolving.cancellation.start(makeRun) {
+            resolved = await withTaskCancellationHandler { await run.value } onCancel: { run.cancel() }
+        } else {
+            // The box was cancelled before the start (a land failure stepped first).
+            resolved = .failure(CancellationError())
+        }
+        return (resolved, Task.isCancelled)
+    }
+
+    /// The initialization's record hand-off, for the drive's `.initializeRecord` effect and the
+    /// initialization flow's record link.
+    private nonisolated func awaitInitializeRecord(_ submission: RecorderSubmission?) async {
+        if let hooks { await hooks.hold(.initializeRecordHandOff) }
+        hooks?.noteInitializeRecord(hasSubmission: submission != nil)
+        // A live keeper's `.turnRecord` for the initialization's record (K2-3): the seam the
+        // keeper's `performInitialization` takes it at (`submitTurnRecord`), the record
+        // enqueued and not yet taken. Only with a submission, as the core's other record
+        // effects, which run only when there is one.
+        if submission != nil { await keeperHolds.holds.at(.turnRecord) }
+        await submission?.taken()
+    }
+
+    /// The initialization flow's owner work before its worker runs (F6a-1), by gate: the
+    /// resolvers' run, left in the flow's box; the record's hand-off; the loops' hold.
+    private nonisolated func initializationFlowWork(_ call: FlowCall, behavior: KeeperBehavior) async {
+        guard let box = behavior.flowReads?.initialization else { return }
+        switch behavior.flowDefinitions[call.definition].links[call.link].label {
+        case KeeperInitializationLink.resolvers:
+            guard let resolving = box.pendingResolving else { return }
+            let (resolved, cancelled) = await runInitializeResolvers(resolving, counter: abandonmentCounter)
+            box.holdResolved(resolved, cancelled: cancelled)
+        case KeeperInitializationLink.record:
+            let record = box.takeRecord()
+            guard record.staged else { return }
+            await awaitInitializeRecord(record.submission)
+        default:
+            return
+        }
     }
 
     /// A join's or a leave's resolver run, through an attached test harness's seams (#1136): its
@@ -736,8 +787,12 @@ actor LiveLandTurns: TurnActor {
     func flush(_ outputs: consuming [KeeperOutput]) {
         let outputs = Array(outputs)
         hooks?.noteFlush(outputs)
-        for case let .startLoops(epoch) in outputs {
-            startLoops(self, epoch)
+        for output in outputs {
+            switch output {
+            case let .startLoops(epoch): startLoops(self, epoch)
+            case let .startFlowLoops(start): startFlowLoops(self, start.epoch)
+            default: break
+            }
         }
         // The loop driver's fold (4e): held for the next tick, dropped by a freeze.
         for output in outputs {

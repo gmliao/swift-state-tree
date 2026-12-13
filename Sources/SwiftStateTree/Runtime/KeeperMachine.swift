@@ -668,12 +668,23 @@ struct KeeperCoreSyncFollowUp: Sendable {
 
 /// What a step leaves for the adopter's flush (plan §4.4, §4.5): record drafts, and the writes
 /// to the binding token and the services table.
+/// The token of a flow's loops start (F6b): made only by `initializationFlowAfterEntry`, after a
+/// committed step, so a link body or an act can't start an input producer (rule 6).
+struct KeeperFlowLoopStart: Sendable {
+    let epoch: UInt64
+    fileprivate init(epoch: UInt64) { self.epoch = epoch }
+}
+
 enum KeeperOutput: Sendable {
     case record(ReevaluationTickRecord, endsTurn: Bool)
     /// The initialization's `.startLoops`: the owner configures its loops, then sends
     /// `.initializeDone` with the two flags (K2-2 commit 1a). `epoch`: the `loopEpoch` its loop
     /// Tasks capture (K2-2 commit 1b, M5).
     case startLoops(epoch: UInt64)
+    /// The initialization flow's start of the loops (F6b): the owner starts the loop tasks in
+    /// this output's flush, with no `.initializeDone`. Only the host's after-commit step makes
+    /// one: `KeeperFlowLoopStart`'s init is private to this file.
+    case startFlowLoops(KeeperFlowLoopStart)
     case services(PlayerID, Epoch, LandServices?)
     /// A sync folded into the tick due next (`.syncDue`): the driver keeps it, as the keeper's
     /// `pendingFold`, and passes it back on that tick's `.tickDue`.
@@ -878,7 +889,7 @@ extension KeeperModel {
             guard let caller else { preconditionFailure("#954: a join flow begins only from a call") }
             joinFlowBegin(behavior, store, &turn, call, caller: caller)
         case let .flowStep(step):
-            withFlowFrame(behavior, store) { m, frame in
+            let handoffs = withFlowFrame(behavior, store, handsOff: true) { m, frame in
                 guard let entry = m.flowRoute(input, &frame, &turn) else {
                     preconditionFailure("#1238: a .flowStep input is the engine's")
                 }
@@ -888,8 +899,14 @@ extension KeeperModel {
                 }
                 return entry
             }
+            // Read before any later entry clears it.
+            let settled = flows.stepSettled
+            // A `leave` flow's append hands its caller to the host (F4a): parked or answered
+            // here, after the frame's step, in the same core turn.
+            leaveFlowAnswers(behavior, store, &turn, handoffs)
             flowKickInputTurns(behavior, &turn)
             drainFlowEndIfDone(behavior, store, &turn)
+            initializationFlowAfterEntry(behavior, store, &turn, settled: settled)
         case let .leave(who):
             let caller = turn.input
             let request = step(behavior, store) { m, side, outputs in
@@ -904,7 +921,7 @@ extension KeeperModel {
                 }
                 return m.leaveBegin(behavior, &side, &outputs, playerID: who.playerID, clientID: who.clientID, sessionID: who.sessionID)
             }
-            leaveDrive(behavior, store, &turn, request, .reply(caller))
+            leaveDriveOrFlow(behavior, store, &turn, request, caller: caller)
         case let .leaveStepped(capture, continuation, result):
             switch result {
             case let .failure(error):
@@ -964,6 +981,14 @@ extension KeeperModel {
             // The keeper's `performInitialization`, its first segment.
             switch initializationPhase {
             case .notStarted:
+                guard initializationInstance == nil else {
+                    preconditionFailure("the initialization runs once: .initialize while its flow instance is live")
+                }
+                // The initialization flow (F6a-1), on a keeper that declared it.
+                if let index = behavior.initializationFlowIndex {
+                    initializationFlowStart(behavior, store, &turn, index)
+                    break
+                }
                 let request = step(behavior, store) { m, side, outputs in m.initializeBegin(behavior, &side, &outputs) }
                 initializeDrive(behavior, store, &turn, request)
             case .replaying, .resolving, .recording, .finishing, .startingLoops, .done, .failed, .abandonedByDrain:
@@ -1382,6 +1407,9 @@ extension KeeperModel {
         // step (`handle` or `answer`, from `stepBaseline`) that no frame, `callOut` or site
         // backstop applied ends the land in this step (Review r1 on #997, MF1).
         applyLateReentryOutsideFrame(behavior, store, since: stepBaseline, endsTicklessTurn: true)
+        // F4a: a leave flow's resolver inputs cross only within the step that begins it.
+        assert(store.withSide { $0.leaveFlowResolverInputs.isEmpty && $0.leaveFlowCallerlessAnswers.isEmpty },
+               "F4a: a leave flow's resolver inputs or callerless answer outlived its step")
         releaseCoreHeldIntakes(behavior, store, &turn)
         startFailureTeardownIfNeeded(behavior, store, &turn)
         resumeStopAfterShutdownTurn(behavior, store, &turn)
@@ -1958,6 +1986,62 @@ extension KeeperModel {
         drainFlowEndIfDone(behavior, store, &turn)
     }
 
+    /// `.initialize`'s step on the flow path: the instance begins, and the host keeps its ticket
+    /// (§3.2 (c)): no producer sends a second `.initialize`, which traps.
+    mutating func initializationFlowStart(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, _ index: Int) {
+        withFlowFrame(behavior, store) { m, frame in
+            let result = m.flowBegin(index, caller: nil, value: KeeperInitializationStart(live: true), &frame, &turn)
+            m.initializationInstance = result.begun
+            return result
+        }
+        initializationFlowAfterEntry(behavior, store, &turn, settled: flows.stepSettled)
+    }
+
+    /// After an entry that may have stepped the initialization: OnInitialize's port calls and
+    /// record, owed by the link that applied it (rule 6), in a step of the host's right after the
+    /// entry, whose submission goes to the record link's worker; then the acts owed to the end,
+    /// if due. The owed outputs are always taken, so the box never keeps them. A `settled`
+    /// entry (its final check took a failure and refused the commit) keeps its links' writes, so
+    /// OnInitialize's state stays: like a committed step on a land that failed after it (T11),
+    /// it makes no port call and still stages its record (Review on #1413), as the drive, which
+    /// applied OnInitialize and recorded it before the failure applied.
+    mutating func initializationFlowAfterEntry(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, settled: Bool) {
+        guard initializationInstance != nil else { return }
+        if let box = behavior.flowReads?.initialization, let owed = box.takeOwedOutputs() {
+            let submission = stepSubmitting(behavior, store) { m, side, outputs in
+                m.initializeOwedOutputs(behavior, &side, &outputs, owed, settled: settled)
+            }.submission
+            box.fillSubmission(submission)
+        }
+        // The loops' start the end link decided (F6b), taken before the end's acts clear the box.
+        let owedLoopStart = behavior.flowReads?.initialization.takeOwedLoopStart()
+        initializationFlowEndIfDue(behavior, store, &turn)
+        // Emitted in this step, so the owner starts the tasks in its flush, in this segment,
+        // after the initialization is done; a loop's first send steps after it. The guard reads
+        // the step's final state, after the end's owed acts: none for a settled step, a land
+        // that failed in it, or a stop the end admitted, which drains from this step on (Codex
+        // S1 on #1420), and none once the end ended the core.
+        if let epoch = owedLoopStart, !settled, turn.isLive(.land),
+           store.withSide({ side in side.failure == nil && !side.isDraining }) {
+            turn.emit(.startFlowLoops(KeeperFlowLoopStart(epoch: epoch)), for: .land)
+        }
+    }
+
+    /// The acts owed to the initialization's end (§3.2 (b)), once its instance has no request in
+    /// flight left: it is gone (by its end link or an exit), or a failed land settled it at a
+    /// result and it waits for the land's end. In the drive's order: the waiters, a failed
+    /// initialization's teardown, the stop that waited, then the core's end a drain left for it.
+    mutating func initializationFlowEndIfDue(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
+        guard let instance = initializationInstance else { return }
+        if let record = flows.records[instance], !(record.awaitingEnd && record.inFlight == nil) { return }
+        initializationInstance = nil
+        step(behavior, store) { m, side, outputs in m.initializationFlowEnded(behavior, &side, &outputs) }
+        answerInitializationWaits(behavior, store, &turn)
+        if initializationPhase == .failed { tearDownAfterFailedInitialization(behavior, store, &turn) }
+        beginStopAfterInitialization(behavior, store, &turn)
+        endCoreAfterInitializationIfDue(behavior, store, &turn)
+    }
+
     /// The drain flow's end on the host: once its instance is gone, the host's half of the end
     /// (`drainEnded`). A teardown that ended before its `end` link (a link that failed) still
     /// finishes the destruction here.
@@ -2411,11 +2495,17 @@ extension KeeperModel {
         if scheduleInputDrain() { turn.queue(.inputDrainDue, behind: .land) }
     }
 
+    /// With `handsOff`, returns the entry's handoffs: only a `leave` flow's append answer (F4a),
+    /// which the caller parks or answers after this step returns. Only the `.flowStep` route
+    /// takes them; every other entry hands none off, and a handoff there traps, so no caller can
+    /// drop a leave's answer by ignoring the result (Review on #1422).
+    @discardableResult
     mutating func withFlowFrame(
         _ behavior: KeeperBehavior,
         _ store: KeeperSideStore,
+        handsOff: Bool = false,
         _ entry: (inout KeeperModel, inout KeeperFlowFrame) -> FlowEntryResult
-    ) {
+    ) -> [FlowHandoff] {
         step(behavior, store) { m, side, outputs in
             var frame = KeeperFlowFrame(held: consume side)
             m.flowFrameLent = true
@@ -2433,9 +2523,16 @@ extension KeeperModel {
                 }
                 m.failLand(behavior, &side, &outputs, cause, endsInputs: true, appliedInputs: false)
             }
-            // A handoff comes only from a commit, and the join's commit runs in its input turn
-            // (`applyInputs`, whose drain answers it): no entry outside a batch hands one off.
-            precondition(result.handoffs.isEmpty, "#954: a keeper flow handed off a reply outside applyInputs' flow item")
+            // A handoff comes only from a commit. The join's commit runs in its input turn
+            // (`applyInputs`, whose drain answers it): no join hands one off outside a batch. A
+            // `leave` flow's append does (F4a): its caller is parked or answered by the host.
+            precondition(handsOff || result.handoffs.isEmpty, "#954: a keeper flow handed off a reply outside applyInputs' flow item and the .flowStep route")
+            for handoff in result.handoffs {
+                guard case let .done(value) = handoff.reply, value is KeeperLeaveFlowAnswer else {
+                    preconditionFailure("#954: a keeper flow handed off a reply outside applyInputs' flow item")
+                }
+            }
+            return result.handoffs
         }
     }
 
@@ -3089,6 +3186,55 @@ extension KeeperModel {
         }
     }
 
+    /// A begun leave (`leaveBegin`'s request) on this keeper's leave path (F4a, plan rev 3.1):
+    /// only a leave whose OnLeave resolvers run begins a leave flow, `leave` for a caller and
+    /// `takeoverLeave` for none. Every other request is answered here, in this step, as the drive
+    /// answers it.
+    mutating func leaveDriveOrFlow(
+        _ behavior: KeeperBehavior,
+        _ store: KeeperSideStore,
+        _ turn: inout Turn<KeeperModel>,
+        _ request: KeeperLeaveRequest,
+        caller: InputID?
+    ) {
+        guard case let .runOnLeaveResolvers(capture, resolverContext, landContext) = request,
+              let index = caller == nil ? behavior.takeoverLeaveFlowIndex : behavior.leaveFlowIndex else {
+            leaveDrive(behavior, store, &turn, request, .reply(caller))
+            return
+        }
+        withFlowFrame(behavior, store) { m, frame in
+            let attempt = m.membership.takeLeaveFlowNumber()
+            frame.side.leaveFlowResolverInputs[attempt] = KeeperLeaveResolverInputs(
+                resolverContext: resolverContext, landContext: landContext, counter: frame.side.sharedAbandonmentCounter)
+            let start = KeeperLeaveFlowStart(attempt: attempt, capture: capture, callerless: caller == nil)
+            let result = m.flowBegin(index, caller: caller, value: start, &frame, &turn)
+            // The resolve link's prepare took its inputs in this entry, or the begin ended
+            // before it: either way the slot is empty at the step's end.
+            frame.side.leaveFlowResolverInputs[attempt] = nil
+            return result
+        }
+        flowKickInputTurns(behavior, &turn)
+    }
+
+    /// The leave flows' append answers (F4a): `leave`'s, handed to the host with its caller,
+    /// and `takeoverLeave`'s, left on the step's side. Each continues as the drive continues the
+    /// same request: a tick land's applied leave ends now, a tickless one waits on the item's
+    /// input turn (the shared input turn reply, which also arms the empty-room timer), and a
+    /// dropped one ends `landClosed`.
+    mutating func leaveFlowAnswers(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, _ handoffs: [FlowHandoff]) {
+        for handoff in handoffs {
+            guard case let .done(value) = handoff.reply, let answer = value as? KeeperLeaveFlowAnswer else {
+                preconditionFailure("F4a: a keeper handoff outside a batch is a leave flow's answer")
+            }
+            leaveDrive(behavior, store, &turn, answer.request, .reply(handoff.caller))
+        }
+        let callerless = store.withSide { side in
+            defer { side.leaveFlowCallerlessAnswers.removeAll() }
+            return side.leaveFlowCallerlessAnswers
+        }
+        for answer in callerless { leaveDrive(behavior, store, &turn, answer.request, .reply(nil)) }
+    }
+
     /// The keeper's `driveLeave` from `request` on, in this step, until the leave's next await
     /// or its end, which goes to `continuation`.
     mutating func leaveDrive(
@@ -3233,6 +3379,20 @@ extension KeeperModel {
     mutating func joinFlowDriveTakeovers(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
         let takeovers: [KeeperJoinTakeover] = store.withSide { side in
             defer { side.joinTakeovers = [] }
+            if !side.joinTakeovers.isEmpty { side.probe?("join-takeovers-driven failed=\(side.failure != nil)") }
+            // #1414: a failure the begin's step took (a mail posted while it ran, taken at the
+            // flow engine's final check) failed the land after intake filed its takeovers.
+            // `failLand` cleared the entries and the leaves in flight; the old session's
+            // retirement and its OnLeave belong to a land that no longer runs, so neither starts.
+            guard side.failure == nil else {
+                // Each such leave began (its entry is gone) and its OnLeave never runs: it counts
+                // as a drop. A leave with no resolvers already appended its input, which
+                // `failLand`'s drop counted.
+                for takeover in side.joinTakeovers {
+                    if case .runOnLeaveResolvers = takeover.request { KeeperModel.noteLeaveDropped() }
+                }
+                return []
+            }
             return side.joinTakeovers
         }
         for takeover in takeovers {
@@ -3243,7 +3403,7 @@ extension KeeperModel {
                                               joiningSessionID: takeover.joiningSessionID, entryGeneration: takeover.generation)
                 }
             }
-            leaveDrive(behavior, store, &turn, takeover.request, .reply(nil))
+            leaveDriveOrFlow(behavior, store, &turn, takeover.request, caller: nil)
         }
     }
 }

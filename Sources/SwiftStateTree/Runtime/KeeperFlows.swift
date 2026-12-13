@@ -41,9 +41,6 @@ enum KeeperFlowInputDisposition {
     case settled
 }
 
-/// The keeper's actor is its flows' fence host (#1227): workers act through the engine's fenced
-/// acts. No keeper flow's worker gets an access yet (`Access` is `Never`).
-extension LiveLandTurns: FlowFenceHost {}
 
 /// The keeper's frame for a flow entry (#954 plan §7.5, the maintainer's F): what a link body
 /// reaches besides the model. It holds the step's turn side, moved in by `consume` for the
@@ -82,6 +79,8 @@ struct KeeperFlowFrame {
 // The `FlowHost` conformance is on the declaration, with `@TurnMachine` (KeeperModel.swift).
 extension KeeperModel {
     typealias Frame = KeeperFlowFrame
+    /// What a worker's value act gets (`KeeperInitializationFlow.swift`).
+    typealias FlowAccess = KeeperFlowAccess
 
     /// Built once with the behavior (`KeeperBehavior.flowDefinitions`), so a link body reaches
     /// the land's operations and the turn side through what it captured, not through the model.
@@ -128,11 +127,17 @@ extension KeeperModel {
     /// The join flow's reservation (#954 5b-2b), released on every exit of its instance: the
     /// attempt's record and its place. Its row in
     /// `KeeperFlowReads` goes at the step's end (`pruneJoinRows`), which has the behavior.
+    /// The leave flows' window (F4a), released on every exit of their instance: an unresolved
+    /// window ends and counts as a drop (`leaveFlowReleaseWindow`).
     mutating func flowReleaseAcquired(_ hold: String, of instance: FlowInstanceID, call: any FlowValue) {
-        guard hold == "reservation", let call = call as? KeeperJoinFlowCall else {
+        switch (hold, call) {
+        case let ("reservation", call as KeeperJoinFlowCall):
+            membership.endAttempt(call.attempt)
+        case let ("leaveWindow", start as KeeperLeaveFlowStart):
+            leaveFlowReleaseWindow(start.attempt)
+        default:
             preconditionFailure("#954: a keeper flow released \(hold) of \(instance) with a \(type(of: call)) call")
         }
-        membership.endAttempt(call.attempt)
     }
 
     /// The input turn takes a keeper sequence here and waits in `pendingItems` in the land's
@@ -227,6 +232,9 @@ extension KeeperModel {
 final class KeeperFlowReads: @unchecked Sendable {
     let drainFlag: KeeperDrainFlag
     let notedFailure: KeeperNotedFailure
+    /// The initialization flow's values between links that aren't plain (F6a-1): its links and
+    /// the owner's work before its workers reach it through the behavior.
+    let initialization = KeeperInitializationFlowBox()
     private let lock = NSLock()
     private var callerFlags: [InputID: @Sendable () -> Bool] = [:]
 
