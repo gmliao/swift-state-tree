@@ -44,9 +44,10 @@ protocol LiveLandTurnsTestHooks: AnyObject, Sendable {
 package enum LandTurnCoreLimits {
     package static let queueLimit = 1024
     package static let maxReleasesPerBatch = 64
-    /// The keeper's stored credits (#546 B3-3d PR 1a): the standing void credit and the
-    /// first-failure credit, one unit each, so a re-arm never finds the limit taken.
-    package static let mailCreditLimit = 2
+    /// The keeper's stored credits (#546 B3-3d PR 1a): the standing void credit and one
+    /// first-failure credit per reporter kind (a note, a submit), one unit each. The failure
+    /// credits are one-shot, so a void's re-arm never finds the limit taken.
+    package static let mailCreditLimit = 3
 }
 
 /// The points `LiveLandTurnsTestHooks.hold` is awaited at.

@@ -1,10 +1,11 @@
 // Sources/SwiftStateTree/Runtime/KeeperCredits.swift
 //
-// The keeper's two stored mail credits (#546 B3-3d PR 1a; plan
+// The keeper's three stored mail credits (#546 B3-3d PR 1a; plan
 // `Notes/plans/2026-12-13-b3-3d-one-join-chain.md` §R5.3, §R6.1, §R6.9, §R6.10): the standing
 // void credit, which wakes a join parked on its player's leave once its caller is cancelled,
-// and the first-failure credit, which the first failure reporter claims. Both are reserved at
-// the keeper's start step and retired by every destruction (`drainFinished`, `drainEnded`).
+// and one first-failure credit per reporter kind (a note, a submit), which the first reporter
+// of that kind claims. All are reserved at the keeper's start step and retired by every
+// destruction (`drainFinished`, `drainEnded`) and by a keeper's deinit.
 
 import Foundation
 import SwiftStateTurns
@@ -18,14 +19,18 @@ final class KeeperCredits: @unchecked Sendable {
     /// A void was posted and its mail not yet taken: later voids post nothing (one outstanding).
     private var voidPending = false
     private var voidCredit: MailCredit<KeeperMail>?
-    private var failureCredit: MailCredit<KeeperMail>?
-    private var failureClaimed = false
-    /// The start step armed the credits: only before it does a setter fall back.
+    private var noteCredit: MailCredit<KeeperMail>?
+    private var submitCredit: MailCredit<KeeperMail>?
+    private var noteClaimed = false
+    private var submitClaimed = false
+    /// The start step armed the credits. A void setter falls back before it, and after the
+    /// retirement (`ended`).
     private var armed = false
     private var ended = false
     private var reserve: (@Sendable () -> MailCredit<KeeperMail>?)?
 
-    /// Test seams, synchronous: each runs outside this lock, at the point its name says.
+    /// Test seams, synchronous, at the point each name says: outside this lock, except the
+    /// claim's `claimInsideBeforePost` and the retirement's `retireInsideLock`, which run under it.
     let holdsForTesting = KeeperCreditHolds()
 
     /// The core's `reserveMail`, bound once the core exists (it holds the core weakly).
@@ -33,17 +38,18 @@ final class KeeperCredits: @unchecked Sendable {
         lock.withLock { self.reserve = reserve }
     }
 
-    /// The start step: reserves both credits (the keeper's `mailCreditLimit` is 2, one unit
-    /// each). A keeper that never starts holds none; a second start, or one after the
-    /// retirement, reserves nothing.
+    /// The start step: reserves the three credits (the keeper's `mailCreditLimit` is 3, one
+    /// unit each; the failure credits are one-shot, so no more are ever reserved). A keeper that
+    /// never starts holds none; a second start, or one after the retirement, reserves nothing.
     func arm() {
         lock.withLock {
-            guard !ended, voidCredit == nil, failureCredit == nil, !failureClaimed, let reserve else { return }
-            guard let void = reserve(), let failure = reserve() else {
-                preconditionFailure("KeeperCredits: the keeper's two credits must fit its credit limit")
+            guard !ended, !armed, let reserve else { return }
+            guard let void = reserve(), let note = reserve(), let submit = reserve() else {
+                preconditionFailure("KeeperCredits: the keeper's three credits must fit its credit limit")
             }
             voidCredit = void
-            failureCredit = failure
+            noteCredit = note
+            submitCredit = submit
             armed = true
         }
     }
@@ -92,21 +98,35 @@ final class KeeperCredits: @unchecked Sendable {
 
     // MARK: The first failure (§R5.3, §R6.10)
 
-    /// The first failure reporter's claim: it posts `.landFailureClaimed` through the
-    /// first-failure credit while still holding the lock, so a later reporter, which takes the
-    /// lock to find the claim gone, posts after it (first cause = the claimant). The mail keeps
-    /// the reporter's kind (`submitted`): a submit stays sequenced as an input, a note is
-    /// applied at once. False when the claim was taken, retired or never armed: the caller
-    /// posts its ordinary mail.
-    func claimFailure(_ failure: LandFailure, submitted: Bool) -> Bool {
-        holdsForTesting.claimBeforeLock?()
+    /// The first reporter of a kind claims that kind's credit: it posts `.landFailureClaimed`
+    /// through it while still holding the lock, so a later reporter of the same kind, which
+    /// takes the lock to find the claim gone, posts after it (the first cause among that kind is
+    /// the claimant). The mail keeps the kind: a submit stays sequenced as an input, a note is
+    /// applied at once. Across kinds the order is today's: a note, applied at the next step,
+    /// can win over an earlier submit still queued behind an input. False when the kind's claim
+    /// was taken, retired or never armed: the caller posts its ordinary mail, whose refusal by a
+    /// full mailbox is harmless, since the kind's claimed mail already fails the land or stops
+    /// the step's commit.
+    func claimFailure(_ failure: LandFailure, kind: KeeperFailureKind) -> Bool {
+        holdsForTesting.claimBeforeLock?(kind)
         lock.lock()
         defer { lock.unlock() }
-        guard !ended, !failureClaimed, let credit = failureCredit else { return false }
-        failureClaimed = true
-        failureCredit = nil
-        holdsForTesting.claimInsideBeforePost?()
-        credit.post(.landFailureClaimed(failure, submitted: submitted))
+        guard !ended else { return false }
+        let credit: MailCredit<KeeperMail>
+        switch kind {
+        case .note:
+            guard !noteClaimed, let taken = noteCredit else { return false }
+            noteClaimed = true
+            noteCredit = nil
+            credit = taken
+        case .submit:
+            guard !submitClaimed, let taken = submitCredit else { return false }
+            submitClaimed = true
+            submitCredit = nil
+            credit = taken
+        }
+        holdsForTesting.claimInsideBeforePost?(kind)
+        credit.post(.landFailureClaimed(failure, kind))
         return true
     }
 
@@ -119,22 +139,46 @@ final class KeeperCredits: @unchecked Sendable {
     /// drop gives a slot back and may release the core's last strong reference, and no release
     /// runs inside this lock.
     func retire() {
-        let dropped: (MailCredit<KeeperMail>?, MailCredit<KeeperMail>?) = lock.withLock {
-            guard !ended else { return (nil, nil) }
+        holdsForTesting.retireBeforeLock?()
+        let dropped: [MailCredit<KeeperMail>?] = lock.withLock {
+            guard !ended else { return [] }
             ended = true
-            defer { voidCredit = nil; failureCredit = nil }
-            return (voidCredit, failureCredit)
+            holdsForTesting.retireInsideLock?()
+            defer { voidCredit = nil; noteCredit = nil; submitCredit = nil }
+            return [voidCredit, noteCredit, submitCredit]
         }
         _ = dropped
     }
 
     /// Tests: the credits' state, read under the lock.
-    var stateForTesting: (voidPending: Bool, voidArmed: Bool, failureArmed: Bool, failureClaimed: Bool, ended: Bool) {
-        lock.withLock { (voidPending, voidCredit != nil, failureCredit != nil, failureClaimed, ended) }
+    var stateForTesting: KeeperCreditsState {
+        lock.withLock {
+            KeeperCreditsState(voidPending: voidPending, voidArmed: voidCredit != nil, noteArmed: noteCredit != nil, submitArmed: submitCredit != nil, noteClaimed: noteClaimed, submitClaimed: submitClaimed, ended: ended)
+        }
     }
 }
 
-/// Which consumer took a `.joinVoided` mail.
+/// A failure reporter's kind: `notePendingFailure` (applied at once) or `submitLandFailure`
+/// (sequenced as an input). Each kind has its own first-failure credit.
+enum KeeperFailureKind: Sendable, Equatable {
+    case note
+    case submit
+}
+
+/// The credits' state, for tests.
+struct KeeperCreditsState: Sendable, Equatable {
+    var voidPending: Bool
+    var voidArmed: Bool
+    var noteArmed: Bool
+    var submitArmed: Bool
+    var noteClaimed: Bool
+    var submitClaimed: Bool
+    var ended: Bool
+
+    func claimed(_ kind: KeeperFailureKind) -> Bool { kind == .note ? noteClaimed : submitClaimed }
+}
+
+/// Which consumer took a keeper credit's mail (`.joinVoided`, `.landFailureClaimed`).
 enum KeeperVoidConsumer: Sendable, Equatable {
     /// `handleMail`: a mail step (an entry's, or a segment's check).
     case mailStep
@@ -151,7 +195,14 @@ final class KeeperCreditHolds: @unchecked Sendable {
     /// A consumer re-armed and cleared, before it queues `.joinCallerCancelled`: which one.
     var voidTaken: (@Sendable (KeeperVoidConsumer) -> Void)?
     /// A failure reporter, right before it takes the lock (v9's B).
-    var claimBeforeLock: (@Sendable () -> Void)?
-    /// The claimant, inside the critical section, after it took the credit, before its post (v9's A).
-    var claimInsideBeforePost: (@Sendable () -> Void)?
+    var claimBeforeLock: (@Sendable (KeeperFailureKind) -> Void)?
+    /// The claimant, inside the critical section, after it took the credit, before its post
+    /// (v9's A). Runs under the lock.
+    var claimInsideBeforePost: (@Sendable (KeeperFailureKind) -> Void)?
+    /// A consumer took a claimed failure mail of this kind (v7).
+    var claimTaken: (@Sendable (KeeperFailureKind, KeeperVoidConsumer) -> Void)?
+    /// The retirement, right before it takes the lock (r25d).
+    var retireBeforeLock: (@Sendable () -> Void)?
+    /// The retirement, under the lock, after it set `ended`, before it moves the credits out (r25d).
+    var retireInsideLock: (@Sendable () -> Void)?
 }

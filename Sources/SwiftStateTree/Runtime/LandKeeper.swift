@@ -400,10 +400,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         guard behavior.config.mode == .live else { return }
         postedFailureForTesting.note(failure)
         if let liveTurns {
-            // The first failure of a started keeper claims its credit (§R6.10), which a full
-            // mailbox can't refuse. A later one posts ordinary mail; a full mailbox drops it,
-            // which is harmless: the claimed mail already fails the land.
-            if liveTurns.keeperBehavior.flowReads?.credits.claimFailure(failure, submitted: false) == true { return }
+            // The first note of a started keeper claims the note credit (§R6.10), which a full
+            // mailbox can't refuse. A later note posts ordinary mail; a full mailbox drops it,
+            // which is harmless: the claimed note already fails the land, or stops the commit.
+            if liveTurns.keeperBehavior.flowReads?.credits.claimFailure(failure, kind: .note) == true { return }
             _ = liveTurns.post(.landFailure(failure))
         } else {
             landNotedFailure.note(failure)
@@ -2922,10 +2922,10 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// (#1335 F5-0: the post wakes the core, so no awaited input hop is left), which sequences it
     /// as a pending item. The first cause stays.
     package func submitLandFailure(_ failure: LandFailure) {
-        // The first failure claims the keeper's credit (§R6.10); a later one's post, dropped by
-        // a full mailbox, is harmless: the claimed mail already fails the land.
+        // The first submit claims the submit credit (§R6.10); a later submit's post, dropped by
+        // a full mailbox, is harmless: the claimed submit, sequenced ahead of it, fails the land.
         if let liveTurns {
-            if liveTurns.keeperBehavior.flowReads?.credits.claimFailure(failure, submitted: true) == true { return }
+            if liveTurns.keeperBehavior.flowReads?.credits.claimFailure(failure, kind: .submit) == true { return }
             _ = liveTurns.post(.landFailureSubmitted(failure))
         }
         // A re-evaluation keeper's failures come from its replay, not from a transport (K2-3).
