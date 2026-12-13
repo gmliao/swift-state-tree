@@ -9,7 +9,7 @@ import Testing
 @testable import SwiftStateTree
 import SwiftStateTreeTestSupport
 
-private func stepOnce<S: StateNodeProtocol>(_ keeper: LandKeeper<S>) async { await keeper.stepTickOnce() }
+private func stepOnce<S: StateNodeProtocol>(_ keeper: LandKeeper<S>) async { await keeper.stepTickOnce() } // keeper-entry: allow a live run recorded and saved as a record, which the harness doesn't give
 
 @StateNodeBuilder
 struct ExportRatioState: StateNodeProtocol {
@@ -42,7 +42,7 @@ private func makeExportRatioLand(_ value: Double) -> LandDefinition<ExportRatioS
 /// non-finite value, #714).
 private func recordExportRatioRun(_ definition: LandDefinition<ExportRatioState>) async throws -> String {
     let landID = "export-ratio:\(UUID().uuidString)"
-    let keeper = LandKeeper<ExportRatioState>(
+    let keeper = LandKeeper<ExportRatioState>( // keeper-entry: allow a live run recorded and saved as a record, which the harness doesn't give
         definition: definition,
         initialState: ExportRatioState(),
         enableLiveStateHashRecording: true,
@@ -60,7 +60,7 @@ private func recordExportRatioRun(_ definition: LandDefinition<ExportRatioState>
         version: ReevaluationRecordVersion.current
     ))
     let player = PlayerID("p-1"), client = ClientID("c-p-1"), session = SessionID("s-p-1")
-    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) }
+    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) } // keeper-entry: allow a live run recorded and saved as a record, which the harness doesn't give
     await stepOnce(keeper)
     await stepOnce(keeper)
     await keeper.waitForRecorderSubmissionsForTesting()
