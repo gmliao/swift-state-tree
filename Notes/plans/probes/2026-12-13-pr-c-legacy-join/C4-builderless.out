@@ -1,5 +1,5 @@
-# commit 57a34c6f5719e7a960874360de7d94ea259fd3eb · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
-# #1452 head (849e82e2 plus the shared test join moves); no build. One line per call: file:line: name
+# commit c4750dd974bdb6f0b6be7b31e1e5e93c092f0ede · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# main after #1452; no build. One line per call: file:line: name
 Examples/Demo/Tests/DemoContentTests/SyncTablesFrameIdentityTests.swift:69: performJoin
 Examples/Demo/Tests/DemoContentTests/SyncTablesFrameIdentityTests.swift:75: syncStateForNewPlayer
 Examples/GameDemo/Sources/EncodingBenchmark/BenchmarkExecution.swift:329: performJoin

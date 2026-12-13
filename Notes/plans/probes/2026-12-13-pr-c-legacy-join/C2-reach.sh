@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# #1333 PR C plan, C2-reach. Applies the probe patch below on a throwaway branch at 08b6321423f7c17a3f631fc5c87f26d84f40772d and runs:
+# #1333 PR C plan, C2-reach. Applies the probe patch below on a throwaway branch at c4750dd974bdb6f0b6be7b31e1e5e93c092f0ede and runs:
 #   swift test --skip-build --no-parallel 2>&1 | grep -E 'Test .* started|PROBE-REACH'
 # Usage (from the repo root, on a clean tree): bash Notes/plans/probes/2026-12-13-pr-c-legacy-join/C2-reach.sh
 set -euo pipefail
-git checkout -q --detach 08b6321423f7c17a3f631fc5c87f26d84f40772d
+git checkout -q --detach c4750dd974bdb6f0b6be7b31e1e5e93c092f0ede
 git apply <<'PATCH'
 diff --git a/Sources/SwiftStateTreeTransport/LandRouter.swift b/Sources/SwiftStateTreeTransport/LandRouter.swift
 index b97caa985..6d6a1ae83 100644

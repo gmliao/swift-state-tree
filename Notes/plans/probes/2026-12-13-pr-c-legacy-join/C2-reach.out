@@ -1,10 +1,19 @@
-# commit 08b6321423f7c17a3f631fc5c87f26d84f40772d · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
-# reach markers per test on #1452 as of 08b632142; swift test --no-parallel over the whole package, macOS debug; count | marker | test
-# Transport target: 1280 tests, 1 failure: RequestedSyncTurn 'a keeper never attached closes its bound adapter's output' (#1453, flaky serially on main too)
+# commit c4750dd974bdb6f0b6be7b31e1e5e93c092f0ede · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# main after #1452; swift test --no-parallel over the whole package, macOS debug; count | marker | test
+# ✔ Test run with 704 tests in 54 suites passed after 5.007 seconds.
+# ✔ Test run with 147 tests in 14 suites passed after 214.050 seconds.
+# ✘ Test run with 1281 tests in 192 suites failed after 45.283 seconds with 5 issues (including 4 known issues).
+# ━ Test run with 1797 tests in 211 suites passed after 38.797 seconds with 6 known issues.
+# ✔ Test run with 108 tests in 11 suites passed after 4.096 seconds.
+# ✔ Test run with 399 tests in 63 suites passed after 6.292 seconds.
+# ✔ Test run with 96 tests in 13 suites passed after 7.343 seconds.
+# ✔ Test run with 146 tests in 2 suites passed after 0.014 seconds.
+# ✔ Test run with 3 tests in 1 suite passed after 0.001 seconds.
+# the one failure: RequestedSyncTurn 'a keeper never attached closes its bound adapter's output' (#1453, fails serially on main without the markers too)
 # router-not-in-turn: 0 hits; behind-commit-repair: 0 hits
 # tests per marker:   46 adapter-join-frame
 # tests per marker:   72 joining-without-inTurn
-# tests per marker:   12 public-syncStateForNewPlayer
+# tests per marker:   14 public-syncStateForNewPlayer
    1 adapter-join-frame | "A reserved-ID registration with an older connection's generation doesn't mark the live session ended"
    1 adapter-join-frame | "A stale registration (another client than the keeper's entry) with an older connection's generation doesn't mark the live session ended"
    1 adapter-join-frame | "Complete flow: Guest user joins and interacts"
@@ -114,8 +123,8 @@
    2 joining-without-inTurn | "Two players join and sync completes without crash (covers guard when using snapshotForSync path)"
    3 joining-without-inTurn | "Two queued join ends run in the order they entered the membership queue"
    2 joining-without-inTurn | "UI leave (disconnect) then rejoin sends a fresh firstSync"
-   1 joining-without-inTurn | case passing 1 argument records → false to "The adapter's in-step admission returns a superseded session's clear instead of submitting it to the keeper; told not to record, it returns none (plan §14.1
-   1 joining-without-inTurn | case passing 1 argument records → true to "The adapter's in-step admission returns a superseded session's clear instead of submitting it to the keeper; told not to record, it returns none (plan §14.1)
+   1 joining-without-inTurn | case passing 1 argument records → false to "The adapter's in-step admission returns a superseded session's clear instead of submitting it to the keeper; told not to record, it returns none (plan §14.1)"
+   1 joining-without-inTurn | case passing 1 argument records → true to "The adapter's in-step admission returns a superseded session's clear instead of submitting it to the keeper; told not to record, it returns none (plan §14.1)"
    1 joining-without-inTurn | case passing 2 arguments fenced → false, tick → false to "leaveEntry and the public leave wait for OnLeave's resolvers alike, then the tickless input"
    1 joining-without-inTurn | case passing 2 arguments fenced → false, tick → true to "leaveEntry and the public leave wait for OnLeave's resolvers alike, then the tickless input"
    1 joining-without-inTurn | case passing 2 arguments fenced → true, tick → false to "leaveEntry and the public leave wait for OnLeave's resolvers alike, then the tickless input"
@@ -123,7 +132,9 @@
    1 joining-without-inTurn | case passing 3 arguments requested → "p1", withToken → true, expected → "p1" to "Legacy join: a JWT for p1 joins as p1 with playerID p1 or none; no JWT joins as p2"
    1 joining-without-inTurn | case passing 3 arguments requested → "p2", withToken → false, expected → "p2" to "Legacy join: a JWT for p1 joins as p1 with playerID p1 or none; no JWT joins as p2"
    1 joining-without-inTurn | case passing 3 arguments requested → nil, withToken → true, expected → "p1" to "Legacy join: a JWT for p1 joins as p1 with playerID p1 or none; no JWT joins as p2"
+   1 public-syncStateForNewPlayer | "a keeper never attached closes its bound adapter's output when the land fails; later requests retire"
    2 public-syncStateForNewPlayer | "A keeper never attached settles through the adapter it syncs with"
+   1 public-syncStateForNewPlayer | "a keeper never attached syncs through its first requester only"
    1 public-syncStateForNewPlayer | "An older session's disconnect keeps the player's state while a newer session is in its initial sync"
   16 public-syncStateForNewPlayer | "Recording twice gives the same bytes"
    8 public-syncStateForNewPlayer | "The fixture for this sync mode is current"
