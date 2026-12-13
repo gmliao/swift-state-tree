@@ -73,6 +73,7 @@ struct LoopSchedule: Sendable {  // Equatable by hand (a tuple field)
 - It runs on every exit of a loop tick, not only in `endTick`: `tickDueStep` returns `TickDueEnd` (`.ended` or `.awaitingRecord(tickId)`), a non-optional enum, so every `return` in it names how the tick ended. The route calls `finishLoopTick` on `.ended`; the `.tickRecordTaken` step's `endTick` calls it for `.awaitingRecord`. §6.1 lists every exit (P5).
 - A re-arm at an instant already past fires at the next wake, at the clock's current instant (P6). So a sync whose fire was due in the wake where the tick's record was taken, and which `armLoops` replaced (P2), runs at the next wake: late by that wake, never lost (row n6).
 - A tick whose record handoff runs past later deadlines starts no other tick, because no tick fires while one is in flight; the skip then drops the missed ones. That is today's L2 behavior (`KeeperCorePathTests.swift:2287`).
+- So while a loop tick is still in flight (its record not yet taken), a sync due at the next instant runs alone and that tick is skipped. The loops before F6d did the same: the tick loop cleared its deadline before awaiting its record. Row n1b pins it, with the record held at `.turnRecord` (#1445, CI on macOS).
 - A manual tick (`stepTickOnce`, which sends no epoch) leaves `tickInFlight` nil and touches no schedule.
 
 **A failed or draining land.** A tick that fails the land ends `.loops` in the failure's step (D5), so `endTick`'s re-arm finds the key not live and arms nothing (`Turn.timer` does nothing on a key that isn't live).
@@ -195,6 +196,8 @@ Review decides D2 (one key) against two keys with a handler-side tie rule. D2's 
 ## Probes
 
 Probes: none — rev 1.1's restart line is a design rule pinned by row n9; the overlap fact is the cited doc comment.
+
+Probes: none — the in-flight skip line (D4) states what row n1b pins with a hold at `.turnRecord`; its red is the n1 failure on macOS CI at c1cbbd96, 50/50 when run alone.
 - `Notes/plans/probes/2026-12-13-f6d-loops-on-core-timers/P5-tick-due-exits.sh` — `.tickDue`'s exits at ffa1f7a0: the route's stale-epoch and tickless branches, then `tickDueStep`'s precondition, `tickAdmit` refused (frozen only), `tickStart` nil, the no-submission `endTick`, and a submitted record ending in `.tickRecordTaken`'s `endTick` (§6.1).
 - `Notes/plans/probes/2026-12-13-f6d-loops-on-core-timers/P6-past-instant-arm.md` — A timer armed at an instant already past fires at the next wake at the clock's current instant (`tick 2 at 6` for an arm at 5 with the clock at 6), also when the arm comes from a fire's own step (`tick 4 at 6`) (D4, S1).
 - `Notes/plans/probes/2026-12-13-f6d-loops-on-core-timers/P7-removed-symbol-consumers.sh` — For each removed or moved symbol, the files under `Sources/` and `Tests/` that name it, with counts (S3).

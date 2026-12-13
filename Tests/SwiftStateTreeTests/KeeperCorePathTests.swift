@@ -276,6 +276,10 @@ extension LiveLandTurns {
     func onTickWaitParkForTesting(_ hook: @escaping @Sendable () -> Void) {
         store.testHooks.tickWaitParked = hook
     }
+    /// Calls `hook` in the step where the schedule's in-flight loop tick ends (F6d n1).
+    func onLoopTickEndForTesting(_ hook: @escaping @Sendable () -> Void) {
+        store.testHooks.loopTickEnded = hook
+    }
     /// Calls `hook` in each step that parks a `waitUntilDrained` caller on the drain's end.
     func onAwaitDrainedParkForTesting(_ hook: @escaping @Sendable () -> Void) {
         store.testHooks.awaitDrainedParked = hook
@@ -2388,20 +2392,75 @@ struct KeeperCoreLoopTests {
     }
 
     /// (n1) The determinism contract (plan §D4): a tick and a sync due at one instant run sync
-    /// first, so the sync folds into the tick, on every fire. On a land whose ticks end in their
-    /// own step the tick's end re-arms last; with a recorded tick the record's take does, after
-    /// the fire's own re-arm. Both histories fold every time.
+    /// first, so the sync folds into the tick, when the previous loop tick has ended. On a land
+    /// whose ticks end in their own step the tick's end re-arms last; with a recorded tick the
+    /// record's take does, after the fire's own re-arm. Each instant is stepped only after the
+    /// previous tick's end (the core's `loopTickEnded` hook, fired in `finishLoopTick`'s step),
+    /// so the record's take can't land after the next instant (n1b pins what happens then).
     @Test("F6d n1: a tick and a sync due at one instant: the sync folds into the tick, whichever re-arm came last", arguments: [false, true])
     func sameInstantFolds(recorded: Bool) async throws {
         let clock = ManualTickClock()
         let keeper = recorded ? loopingRecorded(clock, "same-instant") : looping(clock, "same-instant-\(UUID().uuidString)")
+        let ends = LoopTickEnds()
+        let core = try #require(keeper.liveTurns)
+        await core.onLoopTickEndForTesting { ends.note() }
         await boundedWait("the initialization") { await keeper.awaitInitialization() }
         let port = DestroyGatedTransport()
         defer { port.gate.open() }
         await keeper.setTransport(port)
-        try await tick(clock, 3)
+        for k in 0..<3 {
+            let deadline = try #require(await clock.nextSleep(), "no deadline before tick \(k)")
+            clock.advance(to: deadline)
+            await boundedWait("tick \(k)'s end") { await ends.wait(for: k + 1) }
+        }
         let counters = await keeper.cadenceCountersForTesting()
         #expect(counters.foldedSyncs == 3 && counters.ticksStarted == 3, "\(counters)")
+        port.gate.open()
+        await boundedWait("the shutdown") { await keeper.forceShutdown() }
+    }
+
+    /// (n1b) A recorded loop tick whose record isn't taken by the next instant (plan §D4): that
+    /// instant's sync runs alone, and the tick due there is skipped; the next instant folds again.
+    /// The record's take is held at `.turnRecord`, armed only for tick 1's record.
+    @Test("F6d n1b: while a loop tick's record is held past the next instant, that instant's sync runs alone and its tick is skipped")
+    func heldRecordSkipsTheNextTick() async throws {
+        let clock = ManualTickClock()
+        let keeper = loopingRecorded(clock, "held-record")
+        let ends = LoopTickEnds()
+        let core = try #require(keeper.liveTurns)
+        await core.onLoopTickEndForTesting { ends.note() }
+        let hold = TestGate()
+        defer { hold.open() }
+        let armed = LoopTickEnds()
+        await keeper.installHolds { point in
+            guard point == .turnRecord, armed.take() else { return }
+            await hold.arrive()
+        }
+        await boundedWait("the initialization") { await keeper.awaitInitialization() }
+        let port = DestroyGatedTransport()
+        defer { port.gate.open() }
+        await keeper.setTransport(port)
+        // Instant 0: a fold, and tick 0's end.
+        clock.advance(to: try #require(await clock.nextSleep(), "no deadline before instant 0"))
+        await boundedWait("tick 0's end") { await ends.wait(for: 1) }
+        // Instant 1: a fold; tick 1's record is held.
+        armed.note()
+        clock.advance(to: try #require(await clock.nextSleep(), "no deadline before instant 1"))
+        try #require(await hold.waitForArrivals(1), "tick 1's record never reached its hold")
+        // Instant 2: tick 1 is still in flight, so the sync runs alone and no tick starts.
+        clock.advance(to: try #require(await clock.nextSleep(), "no deadline before instant 2"))
+        let three = try #require(await clock.nextSleep(), "no deadline after instant 2")
+        let during = await keeper.cadenceCountersForTesting()
+        #expect(during.foldedSyncs == 2 && during.ticksStarted == 2, "instant 2's sync folded or a tick started: \(during)")
+        // The take places the next tick past instant 2 (the skip), at instant 3, the instant the
+        // core already sleeps for; that instant folds.
+        hold.open()
+        await boundedWait("tick 1's end") { await ends.wait(for: 2) }
+        #expect(await core.loopScheduleForTesting()?.nextTick == three, "the take didn't place the next tick at instant 3")
+        clock.advance(to: three)
+        await boundedWait("tick 3's end") { await ends.wait(for: 3) }
+        let after = await keeper.cadenceCountersForTesting()
+        #expect(after.foldedSyncs == 3 && after.ticksStarted == 3, "\(after)")
         port.gate.open()
         await boundedWait("the shutdown") { await keeper.forceShutdown() }
     }
@@ -2686,4 +2745,38 @@ private func fireThenRestartThenRelease(_ core: isolated LiveLandTurns, at: Turn
     let restarted = core.core.read { $0.loops }
     core.runSegment()
     return (queued, restarted, core.core.read { $0.loops })
+}
+
+/// Counts events from a core hook, and lets a test await a count (F6d n1, n1b): no poll. Also a
+/// one-shot arm (`note` then `take`) for a hold that should catch one occurrence.
+private final class LoopTickEnds: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    private var waiters: [(Int, CheckedContinuation<Void, Never>)] = []
+
+    func note() {
+        lock.lock()
+        count += 1
+        let ready = waiters.filter { $0.0 <= count }
+        waiters.removeAll { $0.0 <= count }
+        lock.unlock()
+        for (_, waiter) in ready { waiter.resume() }
+    }
+
+    /// Consumes one noted event; false when none is pending.
+    func take() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard count > 0 else { return false }
+        count -= 1
+        return true
+    }
+
+    func wait(for target: Int) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if count >= target { lock.unlock(); continuation.resume(); return }
+            waiters.append((target, continuation))
+            lock.unlock()
+        }
+    }
 }

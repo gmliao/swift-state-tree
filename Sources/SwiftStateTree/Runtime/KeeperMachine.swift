@@ -201,7 +201,9 @@ enum KeeperInput: Sendable {
     /// The loops' timer fired at `at` (F6d, D4): the sync due by then runs first, then the tick
     /// due by then is queued as its own `.tickDue`, so a tick and a sync due at one instant run
     /// sync first whatever order their timers were armed in (the determinism contract, plan
-    /// 2026-12-13 §D4). A fire after the keeper's owner was released ends `.loops` and steps
+    /// 2026-12-13 §D4). While a loop tick is still in flight (its record not yet taken), a sync
+    /// due at the next instant runs alone and that tick is skipped (fixed rate with skip, as the
+    /// loops before F6d). A fire after the keeper's owner was released ends `.loops` and steps
     /// nothing.
     case loopsDue(at: TurnInstant)
     /// A loop tick that ended in its own step (no record to wait for) places the next tick from
@@ -784,7 +786,7 @@ extension KeeperModel {
             loopsDueStep(behavior, store, &turn, at: at)
         case .loopTickEnded:
             // A new entry: `turn.now` is read after the ended tick's handler.
-            finishLoopTick(&turn, tickId: nil)
+            finishLoopTick(store, &turn, tickId: nil)
         case let .recordTaken(applied, results, endsTickWork):
             // The keeper's drain after `submitTurnRecord`'s await: the callers resume (the
             // keeper's, then the core's waits), then the next batch. The carried results go back
@@ -1106,7 +1108,7 @@ extension KeeperModel {
             answerTickWaits(&turn, through: tickId)
             // A loop tick's end re-arms the schedule (plan §D4); another tick's record (a manual
             // tick's, or one from before a restart) leaves it as it is (§D5, row n9).
-            finishLoopTick(&turn, tickId: tickId)
+            finishLoopTick(store, &turn, tickId: tickId)
         case .shutdown:
             // The keeper's `forceShutdown`: `ensureInitialized` first, so a stop before the
             // initialization ended, done or failed, waits for it, whatever drain runs meanwhile.
@@ -2938,13 +2940,14 @@ extension KeeperModel {
     /// scheduled for, skipping instants past, then the re-arm. Only the end of the schedule's
     /// in-flight tick acts (`tickId` nil: a tick that ended in its own step), so a tick from
     /// before a restart, or a manual one, changes nothing (§D5).
-    mutating func finishLoopTick(_ turn: inout Turn<KeeperModel>, tickId: Int64?) {
+    mutating func finishLoopTick(_ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, tickId: Int64?) {
         guard var schedule = loops, let inFlight = schedule.tickInFlight, inFlight.tickId == tickId,
               let interval = schedule.tickInterval else { return }
         schedule.nextTick = Self.nextLoopInstant(after: inFlight.scheduled, interval: interval, now: turn.now)
         schedule.tickInFlight = nil
         loops = schedule
         armLoops(&turn)
+        store.testHooks.loopTickEnded?()
     }
 
     /// Answers the `stepTickOnce` callers whose tick ended (4d-5 PR B): on a tick land the caller
