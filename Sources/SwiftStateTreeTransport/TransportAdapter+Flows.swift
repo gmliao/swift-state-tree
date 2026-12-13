@@ -398,17 +398,23 @@ extension AdapterFlowBehavior {
                     plan.sessionID, for: plan.playerID, connectionGeneration: plan.acceptedGeneration
                 )
                 answered.acceptedByTransport = mapping?.generation
-                // Only a mapping this call inserted is the chain's to undo.
-                answered.mappedGeneration = mapping.flatMap { $0.inserted ? $0.generation : nil }
+                // The chain's own hold on the mapping (#1274): committed or undone at the bind.
+                answered.mappingOwner = mapping?.owner
                 await holds.at(.registrationTransportAnswered)
                 return answered
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, plan, _ in plan }
             .prepare("bind", resolving: Bool.self, yields: Bool.self, commits: .cancelContract) { _, plan in plan } run: { plan, worker in
                 guard plan.proceeds else { return false }
-                // An ended chain's act doesn't run: nothing was bound, so a mapping is undone.
-                let undo = await worker.interimAct { access in access.registerBind(plan) } ?? (plan.mappedGeneration != nil)
-                if undo, let mapped = plan.mappedGeneration, let webSocketTransport = transport as? WebSocketTransport {
-                    await webSocketTransport.unregisterSession(plan.sessionID, for: plan.playerID, connectionGeneration: mapped)
+                // An ended chain's act doesn't run: nothing was bound, so the hold is undone.
+                let undo = await worker.interimAct { access in access.registerBind(plan) } ?? (plan.mappingOwner != nil)
+                if let owner = plan.mappingOwner, let webSocketTransport = transport as? WebSocketTransport {
+                    // Settled exactly once (#1274): undone after a refusal, committed after a bind.
+                    if undo {
+                        await webSocketTransport.unregisterSession(plan.sessionID, for: plan.playerID, owner: owner)
+                    } else {
+                        await holds.at(.registrationBound)
+                        _ = await webSocketTransport.commitMapping(plan.sessionID, for: plan.playerID, owner: owner)
+                    }
                 }
                 return !undo
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, bound, _ in bound }
@@ -467,8 +473,8 @@ extension AdapterFlowBehavior {
                     plan.sessionID, for: plan.playerID, connectionGeneration: plan.acceptedGeneration
                 )
                 answered.acceptedByTransport = mapping?.generation
-                // Only a mapping this call inserted is the chain's to undo.
-                answered.mappedGeneration = mapping.flatMap { $0.inserted ? $0.generation : nil }
+                // The chain's own hold on the mapping (#1274): committed or undone at the bind.
+                answered.mappingOwner = mapping?.owner
                 await holds.at(.registrationTransportAnswered)
                 return answered
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, plan, _ in plan }
@@ -476,9 +482,15 @@ extension AdapterFlowBehavior {
                 if plan.proceeds {
                     // An ended chain's act doesn't run: nothing was bound, so a mapping is undone.
                     let followUp = await worker.interimAct { access in access.joinEndBind(plan) }
-                        ?? JoinEndFollowUp(undoMapping: plan.mappedGeneration != nil)
-                    if followUp.undoMapping, let mapped = plan.mappedGeneration, let webSocketTransport = transport as? WebSocketTransport {
-                        await webSocketTransport.unregisterSession(plan.sessionID, for: plan.playerID, connectionGeneration: mapped)
+                        ?? JoinEndFollowUp(undoMapping: plan.mappingOwner != nil)
+                    if let owner = plan.mappingOwner, let webSocketTransport = transport as? WebSocketTransport {
+                        // Settled exactly once (#1274): undone after a refusal, committed after a bind.
+                        if followUp.undoMapping {
+                            await webSocketTransport.unregisterSession(plan.sessionID, for: plan.playerID, owner: owner)
+                        } else {
+                            await holds.at(.registrationBound)
+                            _ = await webSocketTransport.commitMapping(plan.sessionID, for: plan.playerID, owner: owner)
+                        }
                     }
                     if let leave = followUp.leaveGeneration {
                         await leaveEntry(keeper, plan, leave, worker)

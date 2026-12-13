@@ -98,9 +98,10 @@ struct JoinEndChainTests {
     /// E1 (Review 6291879680 S; the order forced, Codex r0 (3) on #1320): the connection goes
     /// while the join's end awaits the transport. The transport removes it before the end asks
     /// for the mapping, and the adapter's disconnect comes after the end. The transport refuses
-    /// the mapping; the bind still answers success (as main's registration did: the answer goes
-    /// to a closed connection), and the disconnect then leaves the keeper's entry exactly once,
-    /// with nothing of the session bound or mapped.
+    /// the mapping, and since #546 B3-4 D1 (#1272) the bind reads the transport's ledger and
+    /// refuses too (before, it answered success to a closed connection): the end undoes the
+    /// admission and leaves the keeper's entry by its generation, and the disconnect, which
+    /// finds no member, leaves nothing more. Exactly one leave, nothing bound or mapped.
     @Test("E1: a disconnect during the join's transport step leaves the keeper's entry once, and nothing stays bound")
     func disconnectDuringTheTransportStep() async throws {
         let f = await JoinEndChainFixture()
@@ -117,10 +118,11 @@ struct JoinEndChainTests {
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
         let answer = await join.result
-        #expect((try? answer.get())??.playerID == f.player, "the bind answers success, as main did: \(answer)")
+        #expect((try? answer.get())??.playerID == nil, "the bind answered success for an ended connection: \(answer)")
         #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty, "the transport mapped a removed connection")
         #expect(await f.adapter.connectionGenerations[f.session] == nil, "no generation for a mapping the transport refused")
-        #expect(await f.keeper.currentState().leaves == 0, "control: the disconnect hasn't reached the adapter")
+        #expect(await f.keeper.currentState().leaves == 1, "the end didn't leave the entry it refused")
+        #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty, "the end bound an ended connection")
 
         let forwarded = Task { await deferred.forward() }
         try #require(await withinHangBound { await forwarded.value }, "the disconnect never ended")
@@ -284,11 +286,12 @@ struct JoinEndChainTests {
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
         let join = f.admit()
         try #require(await gate.waitForArrivals(1), "the join's end never reached its bind")
-        try #require(await f.transport.playerSessionsForTesting(f.player) == [f.session], "the transport didn't map the player")
+        try #require(await f.transport.mappingRecordForTesting(f.session, for: f.player).map { $0.holds == 1 } == true, "the transport didn't hold the player's mapping")
         await f.adapter.endSessionTicketsForTeardown()
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
         #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty, "the refused bind's mapping stayed")
+        #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player) == nil, "the refused bind's hold stayed")
         #expect(await f.adapter.connectionGenerations[f.session] == nil)
         let state = await f.keeper.currentState()
         #expect(state.leaves == state.joins, "an entry of the ended admission wasn't left")

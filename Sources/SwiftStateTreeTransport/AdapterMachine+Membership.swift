@@ -85,10 +85,10 @@ package struct RegisterPlan: FlowValue, Equatable {
     /// The transport's answer (row e): the live connection's generation when it accepted the
     /// registration's connection; nil when it refused or wasn't asked.
     package var acceptedByTransport: UInt64?
-    /// The generation this registration's own mapping was inserted under: set only when the
-    /// transport inserted it (it wasn't mapped already), so an undo never removes an earlier,
-    /// committed mapping (Review on #1269).
-    package var mappedGeneration: UInt64?
+    /// The owner token of the transport's hold on this registration's mapping (#1274, #546
+    /// B3-4 D2): the chain commits it after a bind that bound and undoes it otherwise, so it
+    /// never touches another call's hold or a committed mapping.
+    package var mappingOwner: UInt64?
     /// Whether the transport was asked (a `WebSocketTransport`).
     package var transportAsked: Bool
     /// The entry notice sink's ticket, taken before the keeper read (`KeeperEntryNoticeSink`);
@@ -105,7 +105,7 @@ package struct RegisterPlan: FlowValue, Equatable {
         self.lastIssued = lastIssued
         self.acceptedGeneration = acceptedGeneration
         self.acceptedByTransport = nil
-        self.mappedGeneration = nil
+        self.mappingOwner = nil
         self.transportAsked = false
         self.noticeTicket = nil
     }
@@ -141,9 +141,9 @@ package struct JoinEndPlan: FlowValue, Equatable {
     /// The transport's answer: the mapped connection's generation; nil when it refused or
     /// wasn't asked.
     package var acceptedByTransport: UInt64? = nil
-    /// The generation this end's own mapping was inserted under, only when it inserted it: the
-    /// one mapping the chain may undo.
-    package var mappedGeneration: UInt64? = nil
+    /// The owner token of the transport's hold on this end's mapping (#1274, #546 B3-4 D2):
+    /// committed after a bind that bound, undone otherwise.
+    package var mappingOwner: UInt64? = nil
 
     package init(key: UInt64, sessionID: SessionID, playerID: PlayerID) {
         self.key = key

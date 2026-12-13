@@ -194,10 +194,15 @@ let diffScenarios: [DiffScenario] = [
         lifecycle: ["pb": [.join, .leave]]
     ),
     // A disconnect at the in-turn registration: after the keeper's admission and before the
-    // registration; then registered and not flipped; then the pre-leave checkpoint.
+    // registration. The transport removed A's connection when the disconnect started, so the
+    // join's end reads the transport's ledger at its bind and refuses (#1272, #546 B3-4 D1):
+    // A is never registered or flipped, the end leaves the entry it admitted by its
+    // generation, and the disconnect, queued behind the end, finds no member. (Before B3-4
+    // the end bound and flipped A for a connection that was gone, and the disconnect left
+    // the entry.)
     // Prerequisites: the run captures the join commits, and while `keeperJoinReturned` holds
     // the runner waits for the keeper's input drain (a tick land steps the tick that applies
-    // OnJoin there), so OnJoin's turn can't run after the registration and flip the join first.
+    // OnJoin there), so OnJoin's turn can't run after the end.
     DiffScenario(
         name: "disconnect-at-registration",
         cells: .all,
@@ -215,27 +220,17 @@ let diffScenarios: [DiffScenario] = [
             .observe(.adapter(.membershipQueued)),
             .startDisconnect("A"),
             .reach(.adapter(.membershipQueued)),
-            .arm(.adapter(.joinSyncRequested)),
             .release(.adapter(.keeperJoinReturned)),
-            .reach(.adapter(.joinSyncRequested)),
-            .check("registered, not flipped") { run in
-                try expect(await !run.adapter.admittedNotRegisteredForTesting(SessionID("s-a")), "A isn't registered at joinSyncRequested")
-                try expect(await !run.adapter.joinFlippedForTesting(attemptA1), "A1 flipped before its sync request")
-            },
-            .arm(.keeper(.leave)),
-            .release(.adapter(.joinSyncRequested)),
-            .reach(.keeper(.leave)),
-            .check("flipped before the leave, OnLeave not run") { run in
-                try expect(await run.adapter.joinFlippedForTesting(attemptA1), "A1 didn't flip before its leave")
-                try expect(await run.keeper.currentState().players.contains("pa"), "OnLeave ran before the pre-leave checkpoint")
-            },
-            // The writer hands off what A's flip queued before the leave's in-turn sync (#676).
-            .flushOutbound,
-            .release(.keeper(.leave)),
-            // The rest of the leave goes before the next step's sync cycle (#676).
             .awaitDisconnectForwards,
             .awaitJoin("A"),
             .settleDisconnects,
+            .check("refused at its bind: never registered or flipped, the entry left") { run in
+                try expect(await run.adapter.endedConnectionBindsRefused == 1, "A's end wasn't refused by the ledger")
+                try expect(await !run.adapter.joinFlippedForTesting(attemptA1), "A1 flipped for a removed connection")
+                try expect(await run.adapter.membershipSessionIDs(for: PlayerID("pa")).isEmpty, "A stayed a member")
+                try expect(await run.keeper.entrySession(for: PlayerID("pa")) == nil, "A's entry wasn't left")
+                try expect(await !run.keeper.currentState().players.contains("pa"), "OnLeave didn't run for A")
+            },
             .liveCheckpoint,
             .disconnect("B"),
         ],
