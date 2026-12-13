@@ -608,7 +608,7 @@ export class StateTreeRuntime {
    * socket can be dropped or replaced while it is read: the frame is then dropped, not decoded
    * against key maps that `disconnect()` cleared or the next connection owns (#190).
    */
-  private async handleMessage(data: unknown, isCurrent: () => boolean = () => true): Promise<void> {
+  private async handleMessage(data: unknown, isCurrent: () => boolean): Promise<void> {
     if (this.strictClosed) {
       this.decodeErrors.droppedAfterStrictClose += 1
       return
