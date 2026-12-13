@@ -83,6 +83,9 @@ package final class LandOps: Sendable {
         package let clientEventMismatches: [String]
         package let unrecognizedNodes: [String]
         package let resolverDeclarationProblems: [String]
+        /// The loop intervals under one nanosecond (`LandDefinition.loopIntervalProblems`, Review
+        /// on #1445): the registration's row and the keeper's backstop read this one check.
+        package let loopIntervalProblems: [String]
         /// The declared services type; nil for a land that declares none.
         package let servicesType: Any.Type?
         /// Whether a value is the declared services type; nil for a land that declares none.
@@ -92,6 +95,7 @@ package final class LandOps: Sendable {
         package var hasProblems: Bool {
             !syncProblems.isEmpty || !duplicateHandlers.isEmpty || !clientEventMismatches.isEmpty
                 || !unrecognizedNodes.isEmpty || !resolverDeclarationProblems.isEmpty
+                || !loopIntervalProblems.isEmpty
         }
     }
 
@@ -176,6 +180,7 @@ package final class LandOps: Sendable {
             clientEventMismatches: definition.clientEventMismatches,
             unrecognizedNodes: definition.unrecognizedNodes,
             resolverDeclarationProblems: definition.resolverDeclarationProblems,
+            loopIntervalProblems: definition.loopIntervalProblems(),
             servicesType: definition.servicesType,
             acceptsServices: definition.acceptsServices
         )

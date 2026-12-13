@@ -2899,8 +2899,9 @@ extension KeeperModel {
     /// `LandRegistrationError.loopIntervals`; a keeper built without that check still gets
     /// here) can't stall the step.
     static func nextLoopInstant(after x: TurnInstant, interval: Duration, now: TurnInstant) -> TurnInstant {
-        let parts = interval.components
-        let step = max(Int128(parts.seconds) * 1_000_000_000 + Int128(parts.attoseconds / 1_000_000_000), 1)
+        // Whole nanoseconds as `TurnInstant.+` takes them: `Duration.components` traps on a
+        // duration past `Int64.max` seconds.
+        let step = max(interval.attoseconds / 1_000_000_000, 1)
         let first = Int128(x.nanoseconds) + step
         let current = Int128(now.nanoseconds)
         let next = first > current ? first : first + ((current - first) / step + 1) * step
