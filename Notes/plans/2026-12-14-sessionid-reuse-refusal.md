@@ -1,6 +1,6 @@
 # Plan: refuse a reused SessionID where the adapter can see it (#652)
 
-Rev 0, plan only, for the maintainer's approval. Base: main at 4462551a. The source sites below were inventoried at 98b189f7, and none of the cited Transport sources changed between the two. Inputs: #652, #1040, #1159 (what is already enforced), #1499 (the rule stated in docs).
+Rev 0.1, plan only, for the maintainer's approval (rev 0.1: Review-2 on rev 0, F1–F5 folded: §5 option (d), C's reach, the second ended-marker removal, the order with B3-3d and #1487, the PR cut E → G → C). Rev 0 was the first draft. Base: main at 4462551a. The source sites below were inventoried at 98b189f7, and none of the cited Transport sources changed between the two. Inputs: #652, #1040, #1159 (what is already enforced), #1499 (the rule stated in docs).
 
 Abbreviations, all under `Sources/SwiftStateTreeTransport/`:
 - **A** is `TransportAdapter.swift`;
@@ -65,7 +65,10 @@ When B3-3d PR 1b (#1497) lands, its `routerAnswerOwed` entry is one more piece o
 - **Answer:** a warning naming the `sessionID`, the incoming client and the reason, then a close with **1008, reason `SessionID reused; use a fresh ID`**, addressed to the incoming connection (see §5 for how). The first connection's state is untouched.
 - **Order:**
   - It runs before #1159's auth replacement. #1159's legitimate case, the same connection registering again without auth, never reaches `onConnect` twice, so it keeps its behavior (`JoinPlayerIdentityTests.swift:506–520`).
-  - The WebSocket transport's own live-duplicate refusal (W:521–547) runs first for the stock transport, so C only fires for custom transports and the router.
+  - The WebSocket transport's own refusal of a held ID (`isHeld`, W:576–579: connected, closing, or server-closed and awaiting its disconnect) runs first.
+- **Reach (rev 0.1, Review F1/F2):**
+  - **At the adapter**, C's only reachable case is a custom transport, since the stock WebSocket transport refuses a held ID before the adapter's `onConnect`. `TransportDelegate.onConnect` (`Transport.swift:184`) carries no connection generation, and the `Transport` protocol has no generation query (the router asks the concrete `WebSocketTransport`, R:39, 350). So without §5's (d), C at the adapter can only log. Log-only leaves N5's harm: B's `onMessage` and its later `onDisconnect`, both by ID, act on A. §5 decides how that case is enforced.
+  - **At the router**, the transport is always `WebSocketTransport`, whose `isHeld` refuses N1–N3 first. Router-C is defense in depth. Its reachable paths are a server-close expiry (#110, #1485), which releases the ID while the router still holds it, and N4. Rows s1–s3 are built on the server-close-expiry path, or are labelled direct-call pins (see §7).
 
 ### E. Retained ended IDs (N8–N10, N12)
 
@@ -83,7 +86,16 @@ When B3-3d PR 1b (#1497) lands, its `routerAnswerOwed` entry is one more piece o
   - `.entryNamesAnotherSession` keeps its place.
 
   E only answers where nothing else would.
-- **Ended marker:** a successful registration no longer removes the marker for a reused ID, because the reuse is refused before that point.
+- **Ended marker:** two sites remove it today:
+  - a successful registration (N10);
+  - the join's bind, `endedSessions.remove(sessionID)` at A:3552 (rev 0.1, Review F3).
+
+  Both are reached only after E's check, so a reused ID never gets that far.
+- **Best effort (rev 0.1, Review F3):** E sees an ended ID only while `endedSessions` still holds it. The set is bounded (O:346–376, capacity 4096), so after eviction the reuse is N13, out of scope.
+- **Same-connection refresh:** E doesn't refuse it. Every `endedSessions` insert comes with that connection's close, so an ID in the set has no live connection to refresh (Review's check 2).
+- **Dependencies (rev 0.1, Review F4):**
+  - E's connect check also reads B3-3d's `routerAnswerOwed` (PR 1b, #1497) as retained state, and its admission check sits next to 1c's lifecycle (`JoinAttemptEnd`). E lands after both: 1b, then 1c, then E. 1b doesn't edit `makeJoinStart`.
+  - If #1487 (PR C-D1, open) lands first, it removes N9's legacy direct-join path (A:7392–7575), and E's admission check covers only `admitJoin`.
 
 ### G. Conflicting registration generation (N11)
 
@@ -124,8 +136,11 @@ H would remember retired IDs in the router or the WebSocket transport and refuse
 | (a) `onConnect` returns a result (accepted / refused with a reason) | Public API change: every custom transport must handle the refusal and close its own connection | A source break for external transports; the clearest contract |
 | (b) The refusal goes through a connection-addressed close | The adapter asks the transport to close the *incoming* connection by its generation, via the existing generation-addressed close (`O:122–145`, W:907) | Only for transports that supply a generation; a transport without one gets a log only |
 | (c) Stock transports only; custom transports documented | WebSocketTransport and the router enforce it; the docs (#1499) say a custom transport must not reuse an ID | No API change; custom transports stay unprotected |
+| (d) An additive delegate entry (rev 0.1, Review F1) | A new `onConnect(sessionID:clientID:authInfo:connectionGeneration:)` (or one returning an accept/refuse decision), with a protocol-extension default forwarding to today's method | No source break: an existing custom transport keeps compiling and is log-only. A transport that adopts the new entry gets the refusal, and with a generation it can be closed with (b)'s connection-addressed close |
 
-**Recommendation: (b), with (c)'s doc line for transports that supply no generation.** It enforces the rule everywhere a connection can be addressed and needs no public API break. A transport without generations gets the warning and the documented contract. (a) is worth revisiting if a later API change touches `onConnect` anyway.
+(b) alone can't address the incoming connection at connect (Review F1). `onConnect` carries no generation, so for a custom transport, which is the only adapter-level case C reaches, there is nothing to close with. (b) works only once the connection has a generation, which (d) supplies.
+
+**Recommendation: (d) with (b)'s close, and (c)'s doc line for a transport that doesn't adopt the new entry.** Until a transport adopts (d), C at the adapter is a warning, and E and G are the enforcement: they refuse the reused ID's admission and registration, which needs no connection address. (a) remains the clean end state if a later API change touches `onConnect` anyway.
 
 ## 6. Test fallout
 
@@ -154,11 +169,12 @@ One red row per not-refused case. Each is red at main and green with its check, 
 
 | Row | Case | Expect |
 |---|---|---|
-| s1 | N1: router duplicate connect before joining | 1008 to B; A's auth and phase unchanged |
-| s2 | N2: router duplicate connect while A is joining (A held at the keeper) | 1008 to B; A's attempt completes for A |
-| s3 | N3: router duplicate connect while A is joined | 1008 to B; A's binding, client and auth unchanged |
+| s1 | N1: router duplicate connect before joining, reached through a server-close expiry (#110, #1485) that frees the ID in `WebSocketTransport` while the router still holds it; otherwise labelled a direct-call pin | 1008 to B; A's auth and phase unchanged |
+| s2 | N2: as s1, while A is joining (A held at the keeper) | 1008 to B; A's attempt completes for A |
+| s3 | N3: as s1, while A is joined | 1008 to B; A's binding, client and auth unchanged |
 | s4 | N4: B connects at the router after A's removal, A's adapter disconnect held | B is refused at the adapter (E) until A's disconnect lands; nothing of B's is ended by A's disconnect |
-| s5 | N5: adapter duplicate direct connect, unjoined, A's disconnect queued | B refused; A's disconnect removes only A |
+| s5 | N5: adapter duplicate direct connect from a custom transport, unjoined, A's disconnect queued | With (d) adopted: B refused, A's disconnect removes only A. With (d) not adopted: the warning is logged, and the row pins today's harm until E or G refuses B's admission |
+| s5b | N5: B's later `onDisconnect` by ID (rev 0.1, Review F1) | With (d) adopted: B was never connected, so its disconnect is a no-op for A. Not adopted: it ends A, which is pinned as the known log-only gap |
 | s6 | N6: adapter duplicate direct connect, joined | B refused; membership, client and auth stay A's |
 | s7 | N7: connect during A's held admission | B refused; A's admission completes |
 | s8 | N8: connect after A's disconnect, ID still in `endedSessions` | Refused; the ended marker stays |
@@ -178,18 +194,19 @@ Mutants (each must turn a named row red):
 | M-C3: run C *after* the auth replacement | s1, s5 (A's auth changed) |
 | M-E1: keep the admission's stale check conditional on `joinAttempt` | s9 |
 | M-E2: let a successful registration clear the ended marker before the check | s10 |
+| M-E2b: let the join's bind (A:3552) clear the ended marker before the check (rev 0.1, Review F3) | s9 (its in-turn twin, routed through `admitJoin` and the bind) |
 | M-E3: E answers before `.connectionNotLive` | `AdapterLateRegistrationTests.swift:267–303` |
 | M-G1: compare generations only when both are non-nil and equal | s11 |
 | M-S1: a blanket "the ID has a ticket" refusal | s13 |
 
 ## 8. Pull requests
 
-Three small PRs, in this order. Each carries its rows, its mutants (run by hand, recorded in the PR body) and its test migrations.
+Three small PRs, in this order (rev 0.1, Review F5: E first, since it needs no §5 answer and carries most of the fallout). Each carries its rows, its mutants (run by hand, recorded in the PR body) and its test migrations.
 
-1. **C, connect ownership**: the adapter's `onConnect` and the router's connect; §5's chosen delivery; rows s1–s7 and s13; mutants M-C1–M-C3 and M-S1; C's fallout. It needs the maintainer's answer to §5 first.
-2. **E, retained ended IDs**: connect, admission and registration; `JoinError.sessionIDReused` and `.refused(.sessionIDReused)`; rows s8–s10, s12 and s14; mutants M-E1–M-E3; the root package's reconnect migrations, the examples' fixed-ID fixtures, and the ActionJob and JoinFlip eviction forms.
-3. **G, conflicting registration generation**: the registration lane; row s11; mutant M-G1; G's fallout.
+1. **E, retained ended IDs**, after B3-3d 1b (#1497) and 1c, since it reads `routerAnswerOwed` and sits next to 1c's lifecycle. It covers connect, admission and registration, with `JoinError.sessionIDReused` and `.refused(.sessionIDReused)`. Rows s8–s10, s12 and s14; mutants M-E1–M-E3 and M-E2b. Migrations: the root package's reconnect rows, the examples' fixed-ID fixtures, and the ActionJob and JoinFlip eviction forms.
+2. **G, conflicting registration generation**: the registration lane; row s11; mutant M-G1; G's fallout.
+3. **C, connect ownership**, after the maintainer answers §5. It covers the adapter's `onConnect` (with (d) if chosen) and the router's connect. Rows s1–s7, s5b and s13; mutants M-C1–M-C3 and M-S1; C's fallout. This PR needs the §5 trade-off, which is why it comes last.
 
 ## Probes
 
-Probes: none — a decision record built from a source inventory at 98b189f7 (unchanged at 4462551a for the cited Transport files). The design choices rest on cited lines, and the behavior of each not-refused case is the acceptance row listed for it in §7, which the PR carrying that check adds.
+Probes: none — a decision record built from a source inventory at 98b189f7 (unchanged at 4462551a for the cited Transport files). Rev 0.1 adds no behavioral claim beyond Review-2's cited lines (`Transport.swift:184`, R:39 and 350, W:576–579, A:3552). The design choices rest on cited lines, and the behavior of each not-refused case is the acceptance row listed for it in §7, which the PR carrying that check adds.
