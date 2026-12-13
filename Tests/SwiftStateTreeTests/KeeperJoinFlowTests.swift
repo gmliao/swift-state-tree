@@ -1081,6 +1081,149 @@ struct KeeperVoidWakeRowsTests {
     }
     #endif
 
+    /// v8 through the claim (§R6.10): a started, idle, tickless keeper; the reports go through
+    /// `notePendingFailure`, so the first claims the credit and the rest post ordinary mail. With
+    /// one report only the claimed mail can fail the land: M-V3 (the claimed mail only notes)
+    /// leaves it noted and never applied.
+    @Test("v8 claimed: an idle tickless land fails on its first, claimed failure", arguments: [1, 9])
+    func idleTicklessLandFailsOnClaimedFailure(reports: Int) async throws {
+        let (keeper, _) = makeJoinFlowKeeper(JoinFlowLandShape())
+        await keeper.awaitInitialization()
+        let core = try #require(keeper.liveTurns)
+        let credits = try #require(keeper.credits)
+        // All reports in one job on the core, so no wake drains the mailbox between them.
+        await reportFailures(core, keeper, count: reports, prefix: "report")
+        #expect(credits.stateForTesting.failureClaimed, "the first report didn't claim the credit")
+        #expect(await keeper.waitForFailureForTesting(), "the land never failed: its claimed failure was noted, not applied")
+        #expect(keeper.failure?.detail == "report 0", "the first cause: \(String(describing: keeper.failure))")
+    }
+
+    #if DEBUG
+    /// v8, the claimed submit (Review on the claim's kind): with the edge wake held, eight
+    /// ordinary submits fill the mailbox, so a ninth ordinary post would be refused; then the
+    /// keeper's first submit claims the credit and is accepted. Its mail is taken as a submit
+    /// (queued behind `.land`), the land fails with the first cause, and nothing is left.
+    @Test("v8 claimed submit: a full mailbox can't refuse the first submit; it is applied as a submit")
+    func fullMailboxClaimedSubmitIsApplied() async throws {
+        let (keeper, _) = makeJoinFlowKeeper(JoinFlowLandShape())
+        await keeper.awaitInitialization()
+        let core = try #require(keeper.liveTurns)
+        let credits = try #require(keeper.credits)
+        let edge = TestGate()
+        defer { edge.open() }
+        await core.holdEdgeWakesForVoidRows(edge)
+        let posted = await postSubmitted(core, count: 9, prefix: "fill")
+        #expect(posted == Array(repeating: true, count: 8) + [false], "the ordinary slots fill: \(posted)")
+        await keeper.submitLandFailure(LandFailure(kind: .syncPlan, detail: "claimant", position: LandFailurePosition(stage: .syncPhase)))
+        #expect(credits.stateForTesting.failureClaimed, "the submit didn't claim")
+        let counts = try #require(keeper.mailCreditCounts)
+        #expect(counts.ordinaryQueued == 8 && counts.creditedQueued == 1, "the claimed submit was accepted: \(counts)")
+        edge.open()
+        #expect(await keeper.waitForFailureForTesting(), "the land never failed")
+        #expect(keeper.failure?.detail == "fill 0", "the first cause: \(String(describing: keeper.failure))")
+        #expect(await keeper.waitUntilMailCountsSettle(), "mail left: \(String(describing: keeper.mailCreditCounts))")
+    }
+
+    /// v7 (§R5.3, §R6.10): mixed kinds at saturation. With the edge wake held, a note claims
+    /// the credit, eight submits fill the ordinary slots, and a second note is refused. A join
+    /// whose CanJoin resolver was held then resumes: its step takes the mail, and the claimed
+    /// failure, noted there, stops the join's commit. The claimant is the first cause.
+    @Test("v7: at saturation the claimed failure still stops a commit, and is the first cause")
+    func claimedFailureStopsTheCommitAtSaturation() async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(heldResolver: true))
+        await keeper.awaitInitialization()
+        let gate = JoinFlowGates.gate(landID)
+        defer { gate.open() }
+        let core = try #require(keeper.liveTurns)
+        let joining = Task { await join(keeper, "p1", client: "a") }
+        guard await gate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("CanJoin's resolver: not reached"); return }
+        let edge = TestGate()
+        defer { edge.open() }
+        await core.holdEdgeWakesForVoidRows(edge)
+        keeper.notePendingFailure(LandFailure(kind: .syncPlan, detail: "claimant", position: LandFailurePosition(stage: .syncPhase)))
+        for i in 0..<8 { await keeper.submitLandFailure(LandFailure(kind: .syncPlan, detail: "fill \(i)", position: LandFailurePosition(stage: .syncPhase))) }
+        keeper.notePendingFailure(LandFailure(kind: .syncPlan, detail: "refused", position: LandFailurePosition(stage: .syncPhase)))
+        let counts = try #require(keeper.mailCreditCounts)
+        #expect(counts.ordinaryQueued == 8 && counts.creditedQueued == 1, "the claim credited, the slots full: \(counts)")
+        gate.open()
+        edge.open()
+        guard let answer = await valueWithinHangBound(joining) else { Issue.record("the join was never answered"); return }
+        #expect(answer != .allowed("p1"), "the join committed on a failed land: \(answer)")
+        #expect(await keeper.waitForFailureForTesting(), "the land never failed")
+        #expect(keeper.failure?.detail == "claimant", "the first cause: \(String(describing: keeper.failure))")
+    }
+    #endif
+
+    /// v9 (§R6.10): two reporters of one kind (notes) on dedicated threads. A is held inside the claim's critical
+    /// section, after it took the claim and before its post; B is let go from a hold right before
+    /// its `lock()`, so it is about to contend, and blocks on the lock. Then A is released: A's
+    /// claimed mail is published first, B's ordinary mail after it, and A is the first cause.
+    /// M-V5 (the post after the unlock) lets B post first.
+    @Test("v9: the claimant is the first cause")
+    func claimantIsTheFirstCause() async throws {
+        let (keeper, _) = makeJoinFlowKeeper(JoinFlowLandShape())
+        await keeper.awaitInitialization()
+        let credits = try #require(keeper.credits)
+        let aHeld = DispatchSemaphore(value: 0), aRelease = DispatchSemaphore(value: 0)
+        let bAtLock = DispatchSemaphore(value: 0), done = DispatchSemaphore(value: 0)
+        credits.holdsForTesting.claimInsideBeforePost = {
+            guard Thread.current.name == "v9-A" else { return }
+            aHeld.signal(); aRelease.wait()
+        }
+        credits.holdsForTesting.claimBeforeLock = {
+            guard Thread.current.name == "v9-B" else { return }
+            bAtLock.signal()
+        }
+        let a = Thread { keeper.notePendingFailure(LandFailure(kind: .syncPlan, detail: "A", position: LandFailurePosition(stage: .syncPhase))); done.signal() }
+        a.name = "v9-A"
+        let b = Thread { keeper.notePendingFailure(LandFailure(kind: .syncPlan, detail: "B", position: LandFailurePosition(stage: .syncPhase))); done.signal() }
+        b.name = "v9-B"
+        a.start()
+        await waitOnThread(aHeld)
+        b.start()
+        await waitOnThread(bAtLock)
+        aRelease.signal()
+        await waitOnThread(done)
+        await waitOnThread(done)
+        #expect(credits.stateForTesting.failureClaimed)
+        #expect(await keeper.waitForFailureForTesting(), "the land never failed")
+        #expect(keeper.failure?.detail == "A", "the claimant is the first cause: \(String(describing: keeper.failure))")
+    }
+
+    /// r25d (§R6.1, Codex B6): a failure claim from a reporter thread racing the retirement, both
+    /// under the one lock, in both orders. Publication: the claim is taken, or it isn't.
+    /// Application: a published claim's failure applies, or finds the land ended. Reclamation:
+    /// no credit or mail is left once the reporter's mail is taken.
+    @Test("r25d: a claim racing the retirement: published or not, applied or ended, nothing left", arguments: [true, false])
+    func claimRacingTheRetirement(claimFirst: Bool) async throws {
+        let (keeper, _) = makeJoinFlowKeeper(JoinFlowLandShape())
+        await keeper.awaitInitialization()
+        let credits = try #require(keeper.credits)
+        let failure = LandFailure(kind: .syncPlan, detail: "racer", position: LandFailurePosition(stage: .syncPhase))
+        if claimFirst {
+            // The reporter holds the lock with its claim taken; the destruction's retirement
+            // waits on that lock, then runs.
+            let held = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0), done = DispatchSemaphore(value: 0)
+            credits.holdsForTesting.claimInsideBeforePost = { held.signal(); release.wait() }
+            Thread { keeper.notePendingFailure(failure); done.signal() }.start()
+            await waitOnThread(held)
+            let shutdown = Task { await keeper.forceShutdown(); await keeper.waitUntilDrained() }
+            release.signal()
+            await waitOnThread(done)
+            await shutdown.value
+            #expect(credits.stateForTesting.failureClaimed, "publication: the claim was taken")
+            #expect(keeper.failure?.detail == "racer" || keeper.failure == nil, "application: the claim applied, or found the land ended: \(String(describing: keeper.failure))")
+        } else {
+            await keeper.forceShutdown()
+            await keeper.waitUntilDrained()
+            keeper.notePendingFailure(failure)
+            #expect(!credits.stateForTesting.failureClaimed, "publication: no claim after the retirement")
+        }
+        await keeper.waitForDrainTaskForTesting()
+        #expect(credits.stateForTesting.ended)
+        #expect(await keeper.waitUntilMailCountsSettle(), "reclamation: \(String(describing: keeper.mailCreditCounts))")
+    }
+
     /// r25c (§R6.1), the setter's half: a setter held after it took the void credit and
     /// unlocked, before its post, while the land is destroyed. The retirement leaves the
     /// transferred credit charged (`reservedUnspent` 1); once the setter posts and the mail is
@@ -1227,4 +1370,22 @@ extension LandKeeper {
     nonisolated var mailCreditCounts: (ordinaryQueued: Int, reservedUnspent: Int, creditedQueued: Int)? {
         liveTurns?.mailbox?.creditCountsForTesting
     }
+}
+
+/// Reports `count` failures through the keeper's nonisolated entry, in one job on the core.
+private func reportFailures(_ core: isolated LiveLandTurns, _ keeper: LandKeeper<JoinFlowState>, count: Int, prefix: String) {
+    for i in 0..<count {
+        keeper.notePendingFailure(LandFailure(kind: .syncPlan, detail: "\(prefix) \(i)", position: LandFailurePosition(stage: .syncPhase)))
+    }
+}
+
+/// Waits for `semaphore` on a dedicated thread, so no cooperative-pool thread blocks.
+private func waitOnThread(_ semaphore: DispatchSemaphore) async {
+    await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in Thread { semaphore.wait(); c.resume() }.start() }
+}
+
+/// Posts `count` ordinary submitted-failure mail from inside one job on the core, bypassing the
+/// claim (the reporters' ordinary post). The posts' results, in order.
+private func postSubmitted(_ core: isolated LiveLandTurns, count: Int, prefix: String) -> [Bool] {
+    (0..<count).map { core.post(.landFailureSubmitted(LandFailure(kind: .syncPlan, detail: "\(prefix) \($0)", position: LandFailurePosition(stage: .syncPhase)))) }
 }

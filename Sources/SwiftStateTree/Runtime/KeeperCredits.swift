@@ -94,9 +94,11 @@ final class KeeperCredits: @unchecked Sendable {
 
     /// The first failure reporter's claim: it posts `.landFailureClaimed` through the
     /// first-failure credit while still holding the lock, so a later reporter, which takes the
-    /// lock to find the claim gone, posts after it (first cause = the claimant). False when the
-    /// claim was taken, retired or never armed: the caller posts its ordinary mail.
-    func claimFailure(_ failure: LandFailure) -> Bool {
+    /// lock to find the claim gone, posts after it (first cause = the claimant). The mail keeps
+    /// the reporter's kind (`submitted`): a submit stays sequenced as an input, a note is
+    /// applied at once. False when the claim was taken, retired or never armed: the caller
+    /// posts its ordinary mail.
+    func claimFailure(_ failure: LandFailure, submitted: Bool) -> Bool {
         holdsForTesting.claimBeforeLock?()
         lock.lock()
         defer { lock.unlock() }
@@ -104,7 +106,7 @@ final class KeeperCredits: @unchecked Sendable {
         failureClaimed = true
         failureCredit = nil
         holdsForTesting.claimInsideBeforePost?()
-        credit.post(.landFailureClaimed(failure))
+        credit.post(.landFailureClaimed(failure, submitted: submitted))
         return true
     }
 

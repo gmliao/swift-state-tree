@@ -466,6 +466,40 @@ struct TicklessPassOrdinalTests {
         #expect(reason.contains("has no ordinal"), "\(reason)")
     }
 
+    /// The claim keeps its reporter's kind (#546 B3-3d PR 1a, §R6.10): the keeper's first
+    /// submit claims the credit and is queued behind a held action, as a submit is; a note that
+    /// follows is applied by the next step's prologue, ahead of it. The note's cause wins.
+    @Test("A claimed submit queued behind an action stays sequenced: a later note's cause wins")
+    func claimedSubmitStaysSequencedBehindAnAction() async throws {
+        let f = await OrdinalFixture.make(encoding: .messagepack)
+        try await f.join(1)
+        await f.keeper.waitForInputDrainIdleForTesting()
+        let queued = ClosedGateProbeCounter(label: "action-queued")
+        await f.keeper.setInTurnProbeForTesting(queued.probe)
+        let record = TestGate()
+        defer { record.open() }
+        let claimed = NSLock()
+        nonisolated(unsafe) var taken = false
+        await f.keeper.installHolds { point in
+            guard point == .turnRecord else { return }
+            let mine = claimed.withLock { () -> Bool in defer { taken = true }; return !taken }
+            if mine { await record.arrive() }
+        }
+        let earlier = Task { try? await f.emit(1, 1) }
+        #expect(await record.waitForArrivals(1), "the earlier action's record is held")
+        let action = Task { try? await f.emit(1, 7) }
+        #expect(await queued.wait(count: 1), "the action is queued behind the held turn")
+        await f.keeper.submitLandFailure(LandFailure(kind: .syncEncode, detail: "submitted", position: LandFailurePosition(stage: .syncPhase)))
+        f.keeper.notePendingFailure(LandFailure(kind: .syncEncode, detail: "noted", position: LandFailurePosition(stage: .syncPhase)))
+        await f.keeper.setInTurnProbeForTesting(nil)
+        await f.keeper.installHolds(nil)
+        record.open()
+        _ = await earlier.value
+        _ = await action.value
+        #expect(await f.keeper.waitForFailureForTesting())
+        #expect(f.keeper.failure?.detail == "noted", "the note's cause wins: \(String(describing: f.keeper.failure))")
+    }
+
     /// The core's version of `ticklessFailureInsideAPass` (K2-3). An earlier action's turn is
     /// held at its record, so the drain stays scheduled: the emitting action and then the
     /// failure queue as pending items behind it, and the next pass applies both. (A freeze

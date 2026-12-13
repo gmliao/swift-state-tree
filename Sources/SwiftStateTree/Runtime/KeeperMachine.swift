@@ -714,9 +714,10 @@ enum KeeperMail: Sendable {
     /// `.joinCallerCancelled`, whose scan ends each flagged join's instance (§R6.9).
     case joinVoided
     /// The first failure reported to a started keeper (§R6.10), posted through the
-    /// first-failure credit, which a full mailbox can't refuse. Noted as `.landFailure` is, and
-    /// applied: the in-step take queues the `.landFailure` input.
-    case landFailureClaimed(LandFailure)
+    /// first-failure credit, which a full mailbox can't refuse. It keeps its reporter's kind:
+    /// a claimed submit is taken as `.landFailureSubmitted` (sequenced as an input), a claimed
+    /// note as `.landFailure` (noted, and applied by the check or the step that reads it).
+    case landFailureClaimed(LandFailure, submitted: Bool)
 }
 
 extension KeeperModel {
@@ -1262,9 +1263,20 @@ extension KeeperModel {
                 return
             }
             _ = turn.queue(.landFailure(failure), behind: .land)
-        case let .landFailureClaimed(failure):
+        case let .landFailureClaimed(failure, submitted):
+            // The claimed first failure (§R6.10): taken as its reporter's kind. A claimed note is
+            // noted and applied through #1501's check (rev 16.1); a claimed submit is queued
+            // behind `.land`, sequenced as a submit is. A claim exists only after `.startLand`.
+            if submitted {
+                _ = turn.queue(.landFailure(failure), behind: .land)
+                return
+            }
             guard let reads = turn.behavior.flowReads else { preconditionFailure("F5-0: a core-driven keeper's mail needs its flow reads") }
             reads.notedFailure.note(failure)
+            if turn.isLive(.land), !landFailureCheckStarted {
+                landFailureCheckStarted = true
+                turn.run(.landFailureCheck(failure))
+            }
         case .joinVoided:
             // Re-arm and clear first (§R5.3), then the scan's input (§R6.9). A void credit
             // exists only after `.startLand`, so `.land` was started; after its end the queue
@@ -1284,8 +1296,10 @@ extension KeeperModel {
             case let .landFailure(failure): reads.notedFailure.note(failure)
             // A take runs in a step of a started land: `.land` is live.
             case let .landFailureSubmitted(failure): _ = turn.queue(.landFailure(failure), behind: .land)
-            case let .landFailureClaimed(failure):
-                reads.notedFailure.note(failure)
+            case let .landFailureClaimed(failure, submitted):
+                // As its reporter's kind: a claimed note is noted (the reader that took it reads
+                // it next), a claimed submit queued behind `.land`.
+                if !submitted { reads.notedFailure.note(failure) }
                 _ = turn.queue(.landFailure(failure), behind: .land)
             case .joinVoided:
                 reads.credits.voidTaken(by: .inStepTake)
