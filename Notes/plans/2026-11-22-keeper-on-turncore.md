@@ -544,6 +544,10 @@ package final class ReplayLandOwner<State: StateNodeProtocol> {  // isolated to 
   So #756's "before any adopter records mail" holds, and #745's limitation never meets a keeper path. Both stay with #612.
   - The keeper's decisions from `core.read` (the initialization barrier, the frozen flag, the adapter's reads) are a reader #756 §3.3 names: under #612's replay, such a reader runs #756's pump first, or #612 owns that ordering.
 - **Later, at #546 B** (Code-1): once the adapter has its own core on the shared executor, a keeper step that calls the adapter's in-turn methods nests two cores. That needs its own rule then; #700 doesn't create it.
+- **2026-12-13 (F6d, #762): the loops are core timers.** A live keeper's tick and sync loops run on the core's `.loops` key: one timer at the earlier of the next sync and the next tick, firing `.loopsDue(at:)`. The contract #612 and #756 read at the keeper's replay boundary:
+  - a tick and a sync due at one instant run sync first, in one entry, so the coincident-sync rule folds the sync into the tick; the order is the handler's, not the timers' arm order, the wake grouping or the per-wake caps (plan `2026-12-13-f6d-loops-on-core-timers.md` §D2, §D4);
+  - the tick is its own entry, queued behind `.loops` by the fire, so its record is the tick's (`tickId`, its inputs), whichever wake fired it; the keeper's recorder records it as before, and no core wake is recorded;
+  - a keeper that isn't live runs no loops (`autoStartLoops == false`), so replay has no fire to reproduce.
 
 ### 3.11 K1a: the record keeps raw bytes (PlainData Q4, slice P5)
 
@@ -1210,3 +1214,5 @@ These are the edges K1b cuts. A turn function called from an async flow either b
 ## Probes
 
 Probes: none — the K6 row gains an open design input (a voided join as a recorded disposition, 2026-12-09) and where it came from; no behaviour or code is stated that a probe could run.
+
+Probes (2026-12-13, §3.10's F6d note): `Notes/plans/probes/2026-12-13-f6d-loops-on-core-timers/P1-P2-equal-instant-timers.md` — two keys' timers due at one instant fire in the order of their latest arms, so the note states the sync-first order as the handler's, not the timers'; `Notes/plans/probes/2026-12-13-f6d-loops-on-core-timers/P6-past-instant-arm.md` — a re-arm at an instant already past fires at the next wake, so a sync is late, never lost.
