@@ -1501,9 +1501,13 @@ extension KeeperModel {
         // Every failure a step's prologue applied has its teardown requested by the step's end
         // (Codex r2 F3 on #1430): a failed land with no drain requested never tears down.
         // A failure only noted, or latched by the flow engine, counts: the land is failed for the
-        // engine (Codex r3 on #1430).
-        assert(drainRequested || (store.withSide { $0.failure == nil } && behavior.flowReads?.notedFailure.failure == nil && flows.landFailure == nil),
-               "#1425: a step ended on a failed land with no teardown requested")
+        // engine (Codex r3 on #1430). A drain whose cause is already set (a stop's shutdown turn)
+        // is the land's end, and that cause's own path requests it: a failure noted after the cause
+        // isn't the land's (Codex r4 on #1430). An ended core asks no teardown.
+        assert(!turn.isLive(.land) || !store.withSide { side in
+            KeeperModel.failedWithoutTeardown(drainRequested: drainRequested, draining: side.isDraining, failure: side.failure,
+                                              noted: behavior.flowReads?.notedFailure.failure, latched: flows.landFailure)
+        }, "#1425: a step ended on a failed land with no teardown requested")
         // Tests only: the close comes last, after the step's cancels, requests and freeze replies.
         if closesIntake { turn.close() }
     }
@@ -2777,6 +2781,14 @@ extension KeeperModel {
     /// the way, the entry's own or a step's inside the route (`withFlowFrameUnlessFailed`), gets
     /// its step's end (`endOfStep`: the failure's teardown starts) on every exit, exactly once.
     /// A route that ended its step itself (a freeze timeout's epilogue) isn't ended again.
+    /// Whether the land is failed (applied, noted from the mail, or latched by the flow engine)
+    /// with no teardown on its way: none requested, and no drain cause set. The step's end
+    /// asserts it false; an entry that ends its route with it true ends its step (Codex r4 on #1430).
+    static func failedWithoutTeardown(drainRequested: Bool, draining: Bool, failure: LandFailure?, noted: LandFailure?, latched: String?) -> Bool {
+        guard !drainRequested, !draining else { return false }
+        return failure != nil || noted != nil || latched != nil
+    }
+
     mutating func runEntryEndingFailedStep(_ turn: inout Turn<KeeperModel>, _ route: (inout KeeperModel, inout Turn<KeeperModel>) -> Void) {
         let behavior = turn.behavior
         let stepBaseline = behavior.reentrySentinel.reentryViolations
@@ -2784,7 +2796,16 @@ extension KeeperModel {
         prologueFailedLand = false
         _ = entryPrologue(&turn)
         route(&self, &turn)
-        guard prologueFailedLand else { return }
+        // A route that takes the mail outside a step's prologue (a flow's deadline, whose engine
+        // latches the failure) leaves it pending too: the step's end applies it and requests the
+        // teardown in this entry (Codex r4 on #1430).
+        let pendingFailure = behavior.sideStore.map { store in
+            store.withSide { side in
+                KeeperModel.failedWithoutTeardown(drainRequested: drainRequested, draining: side.isDraining, failure: side.failure,
+                                                  noted: behavior.flowReads?.notedFailure.failure, latched: flows.landFailure)
+            }
+        } ?? false
+        guard prologueFailedLand || (pendingFailure && turn.isLive(.land)) else { return }
         prologueFailedLand = false
         if endOfStepRuns == endsBefore, let store = behavior.sideStore {
             endOfStep(behavior, store, &turn, since: stepBaseline)
