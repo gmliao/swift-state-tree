@@ -12,18 +12,19 @@ struct MailReplayTests {
     static func liveThenReplay(
         maxReleasesPerBatch: Int = 64,
         mailboxCapacity: Int = 8,
+        mailCreditLimit: Int = 0,
         queueLimit: Int = 64,
         edit: ([MailRecordEntry<MailNote>]) -> [MailRecordEntry<MailNote>] = { $0 },
         _ inputs: @escaping (MailboxActor, Bool) async -> Void
     ) async -> (live: [String], replayed: [String], record: [MailRecordEntry<MailNote>], diverged: [TurnReplayDivergence]) {
-        let live = await MailboxActor.started(maxReleasesPerBatch: maxReleasesPerBatch, mailboxCapacity: mailboxCapacity, queueLimit: queueLimit)
+        let live = await MailboxActor.started(maxReleasesPerBatch: maxReleasesPerBatch, mailboxCapacity: mailboxCapacity, mailCreditLimit: mailCreditLimit, queueLimit: queueLimit)
         await inputs(live, true)
         // A hop onto the live actor first lets the jobs already on it end, so a wake that ran
         // before it has recorded its take. A post whose wake task isn't enqueued yet can still
         // land after the hop: tests that post reach the wake (`wake #n`) through the actor.
         _ = await live.log
         let record = live.records.entries
-        let replay = await MailboxActor.started(maxReleasesPerBatch: maxReleasesPerBatch, mailboxCapacity: mailboxCapacity, queueLimit: queueLimit, replay: edit(record))
+        let replay = await MailboxActor.started(maxReleasesPerBatch: maxReleasesPerBatch, mailboxCapacity: mailboxCapacity, mailCreditLimit: mailCreditLimit, queueLimit: queueLimit, replay: edit(record))
         await inputs(replay, false)
         await replay.finishReplay()
         return (await live.log, await replay.log, record, replay.records.diverged)

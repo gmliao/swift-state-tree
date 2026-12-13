@@ -178,6 +178,18 @@ extension TurnActor {
         return true
     }
 
+    /// Reserves one slot in the core's mailbox past its ordinary capacity (#546 D0), so a mail
+    /// that must reach the core (an answer someone waits for) can't be refused: the credit's
+    /// `post(_:)` stores it there, and the core steps it in post order, as any mail. Nil when the
+    /// core's `mailCreditLimit` credits are outstanding (reserved, or posted and not yet taken):
+    /// an ordinary answer, before the work that would post. A credit dropped unspent gives its
+    /// slot back. While unspent, the credit holds this actor strongly, so its mail always has a
+    /// core to step it (`MailCredit`).
+    public nonisolated func reserveMail() -> MailCredit<M.Mail>? {
+        guard let mailbox else { fatalError("TurnActor: reserveMail on an actor whose machine takes no mail") }
+        return mailbox.reserve(wake: { Task { await self.ownJob(.edgeWake) } })
+    }
+
     /// Tests: `post`, with `beforeAppend` awaited before the mailbox's critical section (its "was
     /// empty" read and the append) and `afterAppend` between the append and the wake, so a test
     /// can hold a post at either point.
