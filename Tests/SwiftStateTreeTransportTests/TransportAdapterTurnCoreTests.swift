@@ -5,6 +5,7 @@
 
 import Foundation
 import SwiftStateTurns
+import SwiftStateTreeTestSupport
 import Testing
 @testable import SwiftStateTree
 @testable import SwiftStateTreeTransport
@@ -42,7 +43,7 @@ struct TransportAdapterTurnCoreTests {
         let player = PlayerID("p-core")
         await adapter.onConnect(sessionID: session, clientID: client)
         try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: player)
-        await keeper.waitForInFlightWorkForTesting()
+        #expect(await withinHangBound { await keeper.waitForInFlightWorkForTesting() }, "the keeper's in-flight work never ended")
         #expect(await keeper.currentState().players[player] == "joined")
         #expect(await adapter.pendingWork(all) == 0, "after the join")
 
@@ -50,7 +51,7 @@ struct TransportAdapterTurnCoreTests {
         #expect(await adapter.pendingWork(all) == 0, "after the sync")
 
         await adapter.onDisconnect(sessionID: session, clientID: client)
-        await keeper.waitForInFlightWorkForTesting()
+        #expect(await withinHangBound { await keeper.waitForInFlightWorkForTesting() }, "the keeper's in-flight work never ended")
         #expect(await keeper.currentState().players[player] == nil)
         #expect(await adapter.pendingWork(all) == 0, "after the leave")
     }

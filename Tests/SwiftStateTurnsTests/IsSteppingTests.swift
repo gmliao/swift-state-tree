@@ -81,6 +81,8 @@ actor SteppingActor: TurnActor {
     /// What `isInSegment` and `isReading` said at each flush (#546 B1).
     private(set) var inSegmentAtFlush: [Bool] = []
     private(set) var readingAtFlush: [Bool] = []
+    /// What `isReading` said inside a `read` opened in each flush (#1105).
+    private(set) var readingInReadAtFlush: [Bool] = []
 
     init(fixture: Fixture) {
         self.fixture = fixture
@@ -105,6 +107,7 @@ actor SteppingActor: TurnActor {
         steppingAtFlush.append(core.isStepping)
         inSegmentAtFlush.append(core.isInSegment)
         readingAtFlush.append(core.isReading)
+        readingInReadAtFlush.append(core.read { _ in core.isReading })
         for line in outputs { fixture.open(line) }
     }
 

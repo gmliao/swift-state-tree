@@ -149,8 +149,8 @@ public final class TurnCore<M: TurnMachine> {
     /// nests (#546 B1, plan `2026-12-05-adapter-b1-b2-on-the-turn-core.md` §4.2).
     package var isInSegment: Bool { inSegment }
     /// Whether a `read` borrow is open now (the borrow state is above 0): a `query` or a step
-    /// from inside it stops the process. False between steps, in every step and in `flush`
-    /// (#546 B1).
+    /// from inside it stops the process. False between steps and in every step. In `flush` it is
+    /// false too, except inside a `read` that the flush itself opens (#546 B1).
     package var isReading: Bool { borrows > 0 }
     #if !DEBUG && !TURNS_EXCLUSIVITY_CHECKED
     @exclusivity(unchecked)

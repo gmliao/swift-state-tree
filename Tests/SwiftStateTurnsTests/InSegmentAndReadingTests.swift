@@ -47,7 +47,7 @@ struct InSegmentAndReadingTests {
         #expect(atFlush.allSatisfy { $0 }, "flush runs inside the segment that drained the step")
     }
 
-    @Test("isReading: true only inside a read; false in every step kind and in flush")
+    @Test("isReading: true only inside a read; false in the step kinds checked here and in flush, true in a read made in flush")
     func readingOnlyInsideARead() async {
         let fixture = Fixture()
         let actor = SteppingActor(fixture: fixture)
@@ -69,5 +69,8 @@ struct InSegmentAndReadingTests {
         let atFlush = await actor.readingAtFlush
         #expect(!atFlush.isEmpty)
         #expect(atFlush.allSatisfy { !$0 })
+        let inReadAtFlush = await actor.readingInReadAtFlush
+        #expect(inReadAtFlush.count == atFlush.count)
+        #expect(inReadAtFlush.allSatisfy { $0 }, "a read opened inside flush is a read")
     }
 }
