@@ -1154,6 +1154,9 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         // The attempt's end, handed to the adapter: the `inserted` mark is read from this
         // object after the await, not from a lookup by session ID.
         let admissionEnd = attemptEnd(sessionID)
+        // Sent by the adapter with the 4017 close if a newer join supersedes this one after its
+        // admission (#1443): the adapter decides that close, so the frame goes in its element.
+        admissionEnd?.setSupersededAnswer(joinErrorData(requestID: requestID, code: .joinDenied, message: "Join superseded by a newer join of the player"))
         let admission: Result<TransportAdapter.JoinResult?, any Error>
         do {
             admission = .success(try await adapter.admitJoin(
@@ -1636,12 +1639,11 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // The client is gone.
             break
         case .superseded:
-            // A newer join of the player replaced this session. For the connection that joined
-            // (#941): a later one under the ID doesn't get it. Known issue (#1443,
-            // `RoutedJoinSupersededAtFlipTests`): at the flip stage the adapter's supersede has
-            // already closed the connection with 4017 when this runs, so the error is dropped
-            // and the client gets only the close.
-            await sendJoinError(requestID: requestID, sessionID: sessionID, refusing: nil, code: .joinDenied, message: "Join superseded by a newer join of the player", generation: connectionGeneration)
+            // A newer join of the player replaced this session. The adapter decided that
+            // supersede's 4017 close and sent this join's JOIN_DENIED ahead of it, in one writer
+            // element (`JoinAttemptEnd.supersededAnswer`, #1443): the transport drops the
+            // session when it runs that close, so a frame sent from here would be lost.
+            break
         case .landClosed:
             await sendJoinError(requestID: requestID, sessionID: sessionID, refusing: nil, code: .joinDenied, message: "Land is shutting down, retry the join", generation: connectionGeneration)
         case .timeout, .onJoinFailed, .eventOverflow, .inboundOverflow:

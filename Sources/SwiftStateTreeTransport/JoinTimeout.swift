@@ -153,6 +153,15 @@ final class JoinAttemptEnd: @unchecked Sendable {
 
     func markEnded() { lock.withLock { ended = true } }
 
+    /// The router's answer to this join if a newer join of its player supersedes it after its
+    /// admission (#1443): the JOIN_DENIED frame, prebuilt by the router before the admission.
+    /// The adapter, which decides that supersede's 4017 close, sends it as the session's last
+    /// frame, in the same writer element as the close; the router answers the flip's
+    /// `.superseded` without a send, since by then the transport has already dropped the session.
+    private var superseded: Data?
+    var supersededAnswer: Data? { lock.withLock { superseded } }
+    func setSupersededAnswer(_ data: Data?) { lock.withLock { superseded = data } }
+
     /// The key of the attempt's join start item (#1295), set once by `admitJoin` in the segment
     /// that submits the start's begin (#546 B3-2b): the budget's expiry ends that item, and no
     /// other start queued under the same session ID.

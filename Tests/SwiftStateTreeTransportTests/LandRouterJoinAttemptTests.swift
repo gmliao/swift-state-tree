@@ -773,9 +773,17 @@ struct LandRouterFlipFailureGenerationTests {
         await newerJoin?.value
         await h.adapter.waitForOutboundIdleForTesting()
         await h.transport.flushSessionQueues()
-        // A is back in the handshake, so the error took the transport branch, named for A's
-        // old connection, which is gone: the transport drops it.
-        #expect(await h.transport.framesDroppedStaleGeneration == staleDropsBefore + 1, "the JOIN_DENIED wasn't named for A's old connection")
+        switch stage {
+        case .superseded:
+            // The adapter sent A's JOIN_DENIED with its 4017, on A's old connection (#1443):
+            // the router's failure path sends nothing, so nothing is left to drop.
+            #expect(await first.errorCodes == [ErrorCode.joinDenied.rawValue], "A's old connection didn't get its JOIN_DENIED before the 4017")
+            #expect(await h.transport.framesDroppedStaleGeneration == staleDropsBefore)
+        case .landClosed:
+            // A is back in the handshake, so the error took the transport branch, named for
+            // A's old connection, which is gone: the transport drops it.
+            #expect(await h.transport.framesDroppedStaleGeneration == staleDropsBefore + 1, "the JOIN_DENIED wasn't named for A's old connection")
+        }
         let reusedCodes = await reused.errorCodes
         #expect(reusedCodes.isEmpty, "the new connection got A's error: \(reusedCodes)")
         #expect(await !reused.closed)
