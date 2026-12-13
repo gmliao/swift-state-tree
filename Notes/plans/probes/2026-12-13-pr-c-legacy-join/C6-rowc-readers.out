@@ -1,0 +1,71 @@
+# commit 4cb8e094bfe1e576506d8512de61d75c7a50bb8a · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== entryRead\(
+Sources/SwiftStateTree/Runtime/AdapterKeeperPort.swift:69
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:713
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1304
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1306
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:387
+== installEntryNoticeSink
+Sources/SwiftStateTree/Runtime/AdapterKeeperPort.swift:75
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1294
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1403
+== KeeperEntryNoticeSink
+Sources/SwiftStateTree/Runtime/AdapterKeeperPort.swift:75
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:24
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:25
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:42
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:150
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:155
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:168
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1294
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:5313
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:190
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:376
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:144
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:139
+== entryReadBinds
+Sources/SwiftStateTreeTransport/AdapterMachine+Lag.swift:113
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:116
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:389
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1789
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1790
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1874
+== noteRegistrationMarks
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1838
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1873
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1918
+== entryMarks
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:210
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:391
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:411
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:413
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1876
+== entriesClearedForGood
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:213
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:390
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:415
+== entryInserted|entryRemoved|entriesCleared
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:123
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:124
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:126
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:213
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:390
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:410
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:412
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:414
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:415
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1387
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1388
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1389
+== registerCheck
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:65
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:66
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:389
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1801
+== registerBind
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:71
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:72
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:409
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1894
+== \.unfenced = ticket
+Sources/SwiftStateTreeTransport/MembershipCoordinator.swift:105
