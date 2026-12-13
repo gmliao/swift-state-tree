@@ -3,7 +3,9 @@
 // #676: on a tickless land, a disconnect queued behind a held join runs its leave in its own input
 // turn once the join returns. The row that pinned it was disconnect-during-keeper-join; since the
 // join queue split (#1097, I1) that join is voided and has no leave, so the pin reads
-// disconnect-at-registration, the row that still has a join followed by its queued leave. A legacy sync cycle that held the keeper's sync flag while
+// disconnect-at-registration, the row that still has a join followed by a leave in its own
+// input turn (since #546 B3-4 D1 the join's end leaves the entry, refused at its bind by the
+// transport's ledger, and the queued disconnect finds no member). A legacy sync cycle that held the keeper's sync flag while
 // that turn ran moved the turn's sync phase into a sync-only turn after the cycle's `endSync`,
 // so the record's output after the leave's pass read `syncOnly` instead of `tick`. The row pins
 // the order with `awaitDisconnectForwards` (and a flush before the leave, against the writer's

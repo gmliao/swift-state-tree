@@ -87,6 +87,10 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// A registration's chain, after the transport's answer and before its bind (#546 B3-1, row
     /// e): a takeover here raises row c's marks, so the bind refuses and undoes the mapping.
     case registrationTransportAnswered
+    /// A registration's or join end's chain, after a bind act that bound and before the
+    /// transport's `commitMapping` (#546 B3-4 r1t): a `stop` here removes the connection after
+    /// the bind's ledger read, so the commit finds its hold gone.
+    case registrationBound
     /// A registration's chain answered its caller: right after its `sendAndWait` returned or
     /// threw, before the outcome is read (#1291).
     case registrationChainAnswered
@@ -1890,7 +1894,7 @@ package actor TransportAdapter: TransportDelegate {
     func registerBind(_ plan: RegisterPlan) -> Bool {
         let sessionID = plan.sessionID
         let playerID = plan.playerID
-        let mapped = plan.mappedGeneration != nil
+        let mapped = plan.mappingOwner != nil
         guard let pending = pendingRegistrations[plan.key], var ticket = sessionTickets.resolve(pending.ticket) else {
             // A teardown or the session's disconnect during the transport's await.
             pendingRegistrations[plan.key]?.outcome = .refused(.ended)
@@ -1920,6 +1924,14 @@ package actor TransportAdapter: TransportDelegate {
             pendingRegistrations[plan.key]?.outcome = .refused(.ended)
             return mapped
         }
+        // The liveness ledger (#1272, B3-4 D1), before the first binding write: a connection the
+        // transport removed after its answer is refused here. The disconnect that removal sends
+        // reaches this adapter after the bind, on the session's lane.
+        if connectionEnded(plan.acceptedByTransport ?? plan.acceptedGeneration, of: sessionID) {
+            endedConnectionBindsRefused += 1
+            pendingRegistrations[plan.key]?.outcome = .refused(.connectionNotLive)
+            return mapped
+        }
         // Rebinding the session to another player starts a new generation: work captured for
         // the previous player's binding (an initial sync reading the state) must not act on it.
         if let previous = membershipCoordinator.playerID(for: sessionID), previous != playerID {
@@ -1947,6 +1959,19 @@ package actor TransportAdapter: TransportDelegate {
         logger.info("Session registered via Router: session=\(sessionID.rawValue), player=\(playerID.rawValue)")
         pendingRegistrations[plan.key]?.outcome = .registered
         return false
+    }
+
+    /// Registrations and join ends refused at their bind because the transport's ledger said
+    /// their connection had ended (#1272, #546 B3-4 D1). Diagnostics.
+    package private(set) var endedConnectionBindsRefused = 0
+
+    /// Whether the transport's ledger says the connection of `generation` ended (#1272, #546
+    /// B3-4 D1): the generation the transport mapped, else the one the caller accepted (B6).
+    /// With neither, or a transport that keeps no ledger (`nil`), nothing is known and the bind
+    /// goes on as before.
+    func connectionEnded(_ generation: UInt64?, of sessionID: SessionID) -> Bool {
+        guard let generation else { return false }
+        return transport.isLiveConnection(sessionID, generation: generation) == false
     }
 
     /// Registrations refused because the keeper's entry for the player named another session
@@ -3427,7 +3452,7 @@ package actor TransportAdapter: TransportDelegate {
     /// outside the lanes isn't registered, and neither is an admission whose ticket ended.
     func joinEndBind(_ plan: JoinEndPlan) -> JoinEndFollowUp {
         let sessionID = plan.sessionID, playerID = plan.playerID, key = plan.key
-        let mapped = plan.mappedGeneration != nil
+        let mapped = plan.mappingOwner != nil
         guard let pending = pendingJoinEnds[key], let entryGeneration = plan.entryGeneration else {
             return JoinEndFollowUp(undoMapping: mapped)
         }
@@ -3459,6 +3484,21 @@ package actor TransportAdapter: TransportDelegate {
                 // and doesn't count the frame against the connection.
                 joinAttempts[sessionID]?.attemptEnd?.markAnsweredByClose()
                 refuseJoinEndAsStale(key)
+            }
+            return JoinEndFollowUp(undoMapping: mapped, undoClosed: true)
+        }
+        // The liveness ledger (#1272, B3-4 D1), before the first binding write: the transport
+        // removed the connection after its answer. The end undoes the admission as for a close
+        // outside the lanes (the entry by its generation, then the player's state), so the
+        // disconnect that removal sends finds no member and leaves nothing a second time.
+        if connectionEnded(plan.acceptedByTransport ?? plan.acceptedGeneration, of: sessionID) {
+            endedConnectionBindsRefused += 1
+            // No answer reaches a connection the transport removed: the end answers nothing
+            // (as a stale end does), without counting it as stale.
+            if let failure = takeEndedAdmissionFailure(sessionID) {
+                answerJoinEnd(key, .failure(failure))
+            } else {
+                answerJoinEnd(key, .success(nil))
             }
             return JoinEndFollowUp(undoMapping: mapped, undoClosed: true)
         }

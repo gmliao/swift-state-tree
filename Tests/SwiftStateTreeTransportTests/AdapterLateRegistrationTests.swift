@@ -85,7 +85,10 @@ struct AdapterLateRegistrationTests {
             await f.adapter.registerSession(sessionID: s1, clientID: ClientID("c1"), playerID: player, authInfo: nil, connectionGeneration: 1)
         }
         #expect(await gate.waitForArrivals(1))
-        #expect(await f.transport.playerSessionsForTesting(player) == [s1], "the transport mapped the registration's connection")
+        // The transport holds the registration's mapping, pending: not routable before its bind
+        // commits (#546 B3-4 D2, MF6).
+        #expect(await f.transport.mappingRecordForTesting(s1, for: player).map { $0.holds == 1 && !$0.active } == true, "the transport didn't hold the registration's mapping")
+        #expect(await f.transport.playerSessionsForTesting(player).isEmpty, "a pending mapping is routable")
         // The takeover: the keeper retires s1's entry (row c's retirement notice), and the newer
         // session's mapping appears.
         try await f.keeperJoin(s2, ClientID("c2"), as: player)

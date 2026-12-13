@@ -1,5 +1,6 @@
 import Foundation
 import Logging
+import Synchronization
 import SwiftStateTree
 
 // MARK: - Per-Session Send Queue
@@ -204,7 +205,26 @@ public actor WebSocketTransport: Transport {
 
     private var sessionQueues: [SessionID: SessionSendQueue] = [:]
     private var sessionToClientID: [SessionID: ClientID] = [:]
+    /// The routable player-to-session mappings, which a player-targeted send expands: only the
+    /// active ones of `mappingRecords` (#546 B3-4 D2, MF6). A pair with only pending holds isn't
+    /// routable.
     private var playerSessions: [PlayerID: Set<SessionID>] = [:]
+    /// The liveness ledger (#1272, #546 B3-4 D1): each session's live connection generation,
+    /// a lock-guarded mirror of `sessionQueues` that a bind reads without awaiting this actor
+    /// (`isLiveConnection`). Written in the same segment as every write of `sessionQueues` that
+    /// adds or removes a connection: the accept, the disconnect's removal, and `stop`.
+    private let liveConnections = Mutex<[SessionID: UInt64]>([:])
+    /// Who holds each player-to-session mapping (#1274, #546 B3-4 D2): the owner tokens of the
+    /// calls that mapped it and haven't committed or undone (pending holds), and whether one
+    /// committed (active). The record exists while it has a hold or is active; the routable
+    /// mapping in `playerSessions` exists exactly while it is active. Dropped at every removal
+    /// site of the session's connection.
+    private var mappingRecords: [MappingKey: MappingRecord] = [:]
+    /// The last owner token `mapSession` gave out; one counter per transport, never reused.
+    private var lastMappingOwner: UInt64 = 0
+    /// Commits that found their hold gone (`commitMapping` answered false): the connection's
+    /// removal dropped the record after the bind read the ledger. Diagnostics.
+    private(set) var lateMappingCommits = 0
     private var lastMissingSessionLogAt: [SessionID: Date] = [:]
     private var lastMissingPlayerLogAt: [PlayerID: Date] = [:]
     private let logger: Logger
@@ -309,7 +329,9 @@ public actor WebSocketTransport: Transport {
         isStopped = true
         let queues = sessionQueues
         sessionQueues.removeAll()
+        liveConnections.withLock { $0.removeAll() }
         playerSessions.removeAll()
+        mappingRecords.removeAll()
         // Finish all continuations so drain tasks exit, then close connections
         for (_, queue) in queues {
             queue.continuation.finish()
@@ -504,6 +526,7 @@ public actor WebSocketTransport: Transport {
         )
         queue.generation = generation
         sessionQueues[sessionID] = queue
+        liveConnections.withLock { $0[sessionID] = generation }
         lastMissingSessionLogAt.removeValue(forKey: sessionID)
         // Generate short client ID (6 characters) for better identification. A test may name
         // it per connection attempt instead, so two runs give the same IDs.
@@ -541,8 +564,11 @@ public actor WebSocketTransport: Transport {
             queue.flushWaiters.endAll()
         }
         sessionQueues.removeValue(forKey: sessionID)
+        liveConnections.withLock { _ = $0.removeValue(forKey: sessionID) }
         let clientID = sessionToClientID.removeValue(forKey: sessionID) ?? ClientID("disconnected")
-        // Cleanup player mapping
+        // Cleanup player mapping: every record of the session, pending or active, and the
+        // routable index.
+        mappingRecords = mappingRecords.filter { $0.key.sessionID != sessionID }
         for (playerID, sessionIDs) in playerSessions {
             if sessionIDs.contains(sessionID) {
                 playerSessions[playerID]?.remove(sessionID)
@@ -584,32 +610,76 @@ public actor WebSocketTransport: Transport {
     /// §3.0 row e): when the ID's live connection is another one (the accepted connection ended
     /// and the ID connected again), nothing is written and the answer is nil. The comparison and
     /// the write are one segment of this actor. With nil, the live connection is mapped.
+    ///
+    /// Not part of a bind that can refuse, so it commits its own hold before it returns (#546
+    /// B3-4 D2, Codex M4): the mapping it made is committed, as before.
     package func registerSession(_ sessionID: SessionID, for playerID: PlayerID, connectionGeneration: UInt64?) -> UInt64? {
-        mapSession(sessionID, for: playerID, connectionGeneration: connectionGeneration)?.generation
+        guard let mapping = mapSession(sessionID, for: playerID, connectionGeneration: connectionGeneration) else { return nil }
+        _ = commitMapping(sessionID, for: playerID, owner: mapping.owner)
+        return mapping.generation
     }
 
-    /// `registerSession(_:for:connectionGeneration:)`, also answering whether this call inserted
-    /// the mapping (false: the player was mapped to the session already). Only an inserting call
-    /// may undo it (`unregisterSession`), so a refused repeat registration never removes an
-    /// earlier, committed mapping (#546, Review on #1269).
-    package func mapSession(_ sessionID: SessionID, for playerID: PlayerID, connectionGeneration: UInt64?) -> (generation: UInt64, inserted: Bool)? {
+    /// `registerSession(_:for:connectionGeneration:)` as a bind's provisional step (#1274, #546
+    /// B3-4 D2): maps the player and takes a hold on the mapping, owned by the token it answers.
+    /// The caller settles the hold exactly once: `commitMapping` once its bind bound, or
+    /// `unregisterSession(_:for:owner:)` once it refused. A hold is pending: the pair becomes
+    /// routable for player-targeted sends only at a commit (MF6), so a bind that refuses never
+    /// made it routable. The record stays while any hold or the active mark is on it, so one
+    /// call's undo never removes a mapping another call holds or committed.
+    package func mapSession(_ sessionID: SessionID, for playerID: PlayerID, connectionGeneration: UInt64?) -> (generation: UInt64, owner: UInt64)? {
         guard let queue = sessionQueues[sessionID] else { return nil }
         if let connectionGeneration, queue.generation != connectionGeneration { return nil }
-        let inserted = playerSessions[playerID, default: []].insert(sessionID).inserted
-        lastMissingPlayerLogAt.removeValue(forKey: playerID)
-        return (queue.generation, inserted)
+        lastMappingOwner += 1
+        let owner = lastMappingOwner
+        mappingRecords[MappingKey(playerID: playerID, sessionID: sessionID), default: MappingRecord()].holds.insert(owner)
+        return (queue.generation, owner)
     }
 
-    /// Removes `playerID`'s mapping to `sessionID` only while the ID's live connection is the one
-    /// of `connectionGeneration` (#546, plan §3.0 row e): a registration that mapped the player
-    /// and was then refused by the adapter undoes its own mapping, never a newer connection's.
-    /// The comparison and the removal are one segment of this actor.
-    package func unregisterSession(_ sessionID: SessionID, for playerID: PlayerID, connectionGeneration: UInt64) {
-        guard sessionQueues[sessionID]?.generation == connectionGeneration else { return }
-        playerSessions[playerID]?.remove(sessionID)
-        if playerSessions[playerID]?.isEmpty == true {
-            playerSessions.removeValue(forKey: playerID)
+    /// Undoes the hold of `owner` on the player's mapping to the session (#1274): a no-op when
+    /// that hold isn't outstanding (settled already, or dropped with the connection). The
+    /// mapping goes when no hold is left and none committed.
+    package func unregisterSession(_ sessionID: SessionID, for playerID: PlayerID, owner: UInt64) {
+        let key = MappingKey(playerID: playerID, sessionID: sessionID)
+        guard var record = mappingRecords[key], record.holds.remove(owner) != nil else { return }
+        if record.holds.isEmpty && !record.active {
+            mappingRecords.removeValue(forKey: key)
+        } else {
+            mappingRecords[key] = record
         }
+    }
+
+    /// Commits the hold of `owner` (#1274, Codex S2 on the B3-4 plan): the mapping becomes
+    /// active, routable for player-targeted sends, and stays until the connection's removal. False, with nothing changed, when that hold isn't
+    /// outstanding: a commit after the connection's removal dropped the record (counted in
+    /// `lateMappingCommits`; the binding's owner is the session's disconnect or the land's
+    /// teardown), or after its own undo.
+    package func commitMapping(_ sessionID: SessionID, for playerID: PlayerID, owner: UInt64) -> Bool {
+        let key = MappingKey(playerID: playerID, sessionID: sessionID)
+        guard var record = mappingRecords[key], record.holds.remove(owner) != nil else {
+            lateMappingCommits += 1
+            return false
+        }
+        record.active = true
+        mappingRecords[key] = record
+        playerSessions[playerID, default: []].insert(sessionID)
+        lastMissingPlayerLogAt.removeValue(forKey: playerID)
+        return true
+    }
+
+    /// Tests: the pending holds and whether the player's mapping to the session is active; nil
+    /// when no record is kept.
+    func mappingRecordForTesting(_ sessionID: SessionID, for playerID: PlayerID) -> (holds: Int, active: Bool)? {
+        mappingRecords[MappingKey(playerID: playerID, sessionID: sessionID)].map { ($0.holds.count, $0.active) }
+    }
+
+    /// Tests: how many mapping records the transport keeps.
+    func mappingRecordCountForTesting() -> Int { mappingRecords.count }
+
+    /// Whether the connection of `generation` is `sessionID`'s live one (#1272, #546 B3-4 D1),
+    /// read from the ledger without awaiting this actor: true live, false ended or replaced.
+    /// Never nil: this transport knows every connection it accepted.
+    public nonisolated func isLiveConnection(_ sessionID: SessionID, generation: UInt64) -> Bool? {
+        liveConnections.withLock { $0[sessionID] == generation }
     }
 
     /// Test hook: the sessions mapped to `playerID`.
@@ -993,4 +1063,18 @@ extension WebSocketConnection {
 package protocol ClosedAwaitingConnection: WebSocketConnection {
     /// Returns once the connection has closed.
     func closed() async
+}
+
+/// A player-to-session mapping's key (#1274).
+private struct MappingKey: Hashable {
+    let playerID: PlayerID
+    let sessionID: SessionID
+}
+
+/// Who holds a player-to-session mapping (#1274, #546 B3-4 D2): the owner tokens still
+/// pending (each call's token is unique, so a set is the plan's multiset) and whether a bind
+/// committed it, which makes it active and routable (MF6).
+private struct MappingRecord {
+    var holds: Set<UInt64> = []
+    var active = false
 }

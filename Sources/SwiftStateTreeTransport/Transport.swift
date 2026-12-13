@@ -97,6 +97,15 @@ public protocol Transport: Actor {
     /// the transport to implement this method; the default closes at once with the code
     /// (`closeSession(_:with:generation:)`), which may drop frames still queued.
     func closeSessionAfterQueuedFrames(_ sessionID: SessionID, generation: UInt64?, with close: SessionClose) async
+
+    /// Whether the connection of `generation` is still `sessionID`'s live one, read without
+    /// awaiting the transport (#1272, #546 B3-4): `true` live, `false` ended (or replaced), `nil`
+    /// not known. A bind reads it in its own synchronous segment, before its first binding write,
+    /// and refuses only on `false`. The read races the transport's own removal of a connection;
+    /// a removal after the read reaches the adapter as a disconnect, after the bind.
+    ///
+    /// The default answers `nil`: a transport that keeps no such ledger binds as before.
+    nonisolated func isLiveConnection(_ sessionID: SessionID, generation: UInt64) -> Bool?
 }
 
 extension Transport {
@@ -142,6 +151,9 @@ extension Transport {
             await closeSession(sessionID, with: close, generation: generation)
         }
     }
+
+    /// Default: not known.
+    public nonisolated func isLiveConnection(_ sessionID: SessionID, generation: UInt64) -> Bool? { nil }
 
     /// Default: no generation check; forwards to `sendBatch`.
     public func sendSessionFrames(_ frames: [SessionFrame]) async {
