@@ -38,9 +38,11 @@ struct HybridGoldenEvent: ServerEventPayload {
 }
 
 /// Each tick emits to everyone, to nobody (never queued) and to one player, and requests a sync.
-/// `skipsJoinTick`: the tick body returns at the land's join tick (`isJoinTick`), where a
-/// fixture's joins complete on the join flow (#954 5c), so the fixture's own ticks are the ones that act. The checked-in record
-/// was made before the flip, with no such tick, so its replay uses the land as it was.
+/// `skipsJoinTick`: the tick body returns at a tick that completes a join (`isJoinTick`, #954
+/// 5c). Since the fixture joins in turn one player at a time (#1333), p2's join is stepped by
+/// ticks of its own, and the one before its join tick acts (n = 1, while p2 is still joining);
+/// the fixture's own ticks act after it. The checked-in record was made before the flip, with
+/// no such tick, so its replay uses the land as it was.
 func makeHybridGoldenLand(skipsJoinTick: Bool = false) -> LandDefinition<HybridGoldenState> {
     Land("hybrid-event-frames", using: HybridGoldenState.self) {
         ServerEvents { Register(HybridGoldenEvent.self) }

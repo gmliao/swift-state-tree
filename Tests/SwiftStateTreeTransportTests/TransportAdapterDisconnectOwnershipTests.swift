@@ -86,9 +86,17 @@ func olderSessionDisconnectKeepsPlayerState() async throws {
     #expect(await adapter.getPlayerSlot(for: player) == first.playerSlot)
     #expect(await adapter.membershipSessionIDs(for: player) == [s2])
 
+    // S2's flip, released after S1's disconnect, still completes: its JoinResponse and its
+    // firstSync go out, so the disconnect left S2's join and its sync state in place.
+    await adapter.setJoinFlipHeldForTesting(false)
+    try await adapter.awaitJoined(sessionID: s2)
+    #expect(await adapter.isJoiningInTurn(s2) == false)
+    #expect(await adapter.isJoined(sessionID: s2))
+    #expect(await adapter.syncEngineForTesting().hasReceivedFirstSyncForTesting(player))
+
     // The last session's disconnect clears it all.
     await adapter.onDisconnect(sessionID: s2, clientID: c2)
-    #expect(await adapter.isJoiningInTurn(s2) == false)
+    #expect(await adapter.isJoined(sessionID: s2) == false)
     #expect(await adapter.getPlayerSlot(for: player) == nil)
     #expect(await adapter.syncEngineForTesting().hasReceivedFirstSyncForTesting(player) == false)
 }
