@@ -87,7 +87,7 @@ private func unrecordedAction(sequence: Int64, n: Int) -> KeeperPendingItem {
     ))
 }
 
-@Suite("A fallback record encode's error stays with its input (#1090)", .serialized, .timeLimit(.minutes(2)))
+@Suite("A fallback record encode's error stays with its input (#1090)", .timeLimit(.minutes(2)))
 struct FallbackEncodeErrorTests {
     /// Finding 1 (#1425): the drain picked its batch before the step whose prologue failed the land.
     @Test("a batch picked before the step's prologue failed the land is not applied, and its callers are answered")
