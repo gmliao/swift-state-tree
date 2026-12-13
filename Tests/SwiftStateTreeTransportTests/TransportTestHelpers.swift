@@ -40,9 +40,11 @@ func simulateRouterJoin<State: StateNodeProtocol>(
             joinResponse: builder
         )
     }
-    guard result != nil else {
+    guard let joined = result else {
         throw NSError(domain: "TestError", code: 1, userInfo: [NSLocalizedDescriptionKey: "Join denied"])
     }
+    // Loud, not silent: a join that fell back to the not-in-turn path would still answer.
+    #expect(joined.completedInTurn, "the join took the not-in-turn path")
     // The adapter's outbound writer sends asynchronously; let firstSync reach the transport.
     // `waitsByEvent` waits for the writer's consumer instead of polling.
     if waitsByEvent {

@@ -365,18 +365,31 @@ struct TransportAdapterDebugFreezeTests {
         #expect(patchCount(await f.aliceFrames()) > 0, "deferred sync did not run on resume")
     }
 
-    @Test("A join during freeze sets membershipChanged")
+    @Test("A join during freeze sets membershipChanged; its flip waits for the resume")
     func joinFlagsMembershipChange() async throws {
         let f = try await Fixture()
         let token = try await f.adapter.debugFreeze().freezeToken
         let carol = (session: SessionID("s-carol"), client: ClientID("c-carol"), player: PlayerID("carol"))
         await f.adapter.onConnect(sessionID: carol.session, clientID: carol.client)
-        try await simulateRouterJoin(
-            adapter: f.adapter, keeper: f.keeper,
-            sessionID: carol.session, clientID: carol.client, playerID: carol.player
-        )
+        // The in-turn join flips in a sync phase, which the freeze defers (#1333: the builder-less
+        // join returned at its admission). Admitted and registered, it is flagged while frozen.
+        let registered = TestGate()
+        registered.open()
+        await f.adapter.installHolds(HoldRegistry.at(.joinSyncRequested) { await registered.arrive() })
+        let adapter = f.adapter, keeper = f.keeper
+        let join = Task {
+            try await simulateRouterJoin(
+                adapter: adapter, keeper: keeper,
+                sessionID: carol.session, clientID: carol.client, playerID: carol.player
+            )
+        }
+        defer { join.cancel() }
+        try #require(await registered.waitForArrivals(1, within: testHangBound), "carol's join never registered")
         #expect(try await f.adapter.debugProjection(playerID: f.alice.player).membershipChanged)
+        #expect(await f.adapter.isJoining(carol.session), "flipped while frozen")
         _ = await f.adapter.debugResume(freezeToken: token)
+        try await join.value
+        #expect(await !f.adapter.isJoining(carol.session), "the resume flipped the join")
     }
 
     @Test("Auto-resume after the timeout; each freeze call restarts the timer")
