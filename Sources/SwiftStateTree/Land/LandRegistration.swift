@@ -120,6 +120,11 @@ public struct LandRegistrationError: Error, CustomStringConvertible, Sendable {
     /// resolvers of one declaration that store their outputs under one name (`Price` and
     /// `PriceResolver` both store `price`). Empty when there are none.
     public let resolverDeclarations: [String]
+    /// Loop intervals shorter than one nanosecond, zero or negative included (Review on #1445,
+    /// MF2), one line each: `Tick(every: …)` or `StateSync(every: …)` with its value. A loop
+    /// steps once per interval on the keeper's core, which counts time in whole nanoseconds.
+    /// Empty when there are none.
+    public let loopIntervals: [String]
 
     init(
         landType: String,
@@ -136,7 +141,8 @@ public struct LandRegistrationError: Error, CustomStringConvertible, Sendable {
         decimalFields: [String] = [],
         missingServices: String? = nil,
         wrongServices: String? = nil,
-        resolverDeclarations: [String] = []
+        resolverDeclarations: [String] = [],
+        loopIntervals: [String] = []
     ) {
         self.landType = landType
         self.payload = payload
@@ -153,6 +159,7 @@ public struct LandRegistrationError: Error, CustomStringConvertible, Sendable {
         self.missingServices = missingServices
         self.wrongServices = wrongServices
         self.resolverDeclarations = resolverDeclarations
+        self.loopIntervals = loopIntervals
     }
 
     public var description: String {
@@ -186,9 +193,12 @@ public struct LandRegistrationError: Error, CustomStringConvertible, Sendable {
         let wrong = wrongServices.map { "its services value is the wrong type (\($0))" }
         let resolvers = resolverDeclarations.isEmpty ? nil
             : "these resolver declarations can't run: " + resolverDeclarations.joined(separator: ", ")
+        let intervals = loopIntervals.isEmpty ? nil
+            : "these loop intervals are shorter than one nanosecond; give each a positive duration: "
+                + loopIntervals.joined(separator: ", ")
         return "land type '\(landType)' can't be registered: "
             + ([payload?.description, sync?.description, decimals].compactMap { $0 } + duplicateHandlers.map(\.description)
-                + [unrecognized, resolvers, services, wrong, unmatchedEvents, mismatched, unhashed, schemaFingerprint?.description, collided, undecodable].compactMap { $0 })
+                + [unrecognized, resolvers, intervals, services, wrong, unmatchedEvents, mismatched, unhashed, schemaFingerprint?.description, collided, undecodable].compactMap { $0 })
             .joined(separator: "; ")
     }
 }
@@ -217,9 +227,10 @@ extension LandDefinition {
         var typeNameCollisions: [SchemaTypeNameCollision] = []
         // #769 §3.4: a land that declares services runs live only with its services value.
         let missingServices = context.servicesProvided == false ? servicesType.map { String(reflecting: $0) } : nil
+        let intervals = loopIntervalProblems()
         if context.recordsForReplay == true, payload == nil, sync == nil, duplicateHandlers.isEmpty,
            clientEventMismatches.isEmpty, unrecognizedNodes.isEmpty, mismatched.isEmpty, unhashed.isEmpty, decimals.isEmpty,
-           resolverDeclarationProblems.isEmpty, missingServices == nil {
+           resolverDeclarationProblems.isEmpty, missingServices == nil, intervals.isEmpty {
             do {
                 _ = try ReevaluationSchemaFingerprint.cached(for: self)
             } catch let error as SchemaFingerprintError {
@@ -235,7 +246,7 @@ extension LandDefinition {
         if payload != nil || sync != nil || !duplicateHandlers.isEmpty || !clientEventMismatches.isEmpty
             || !unrecognizedNodes.isEmpty || fingerprint != nil || !undecodable.isEmpty
             || !mismatched.isEmpty || !unhashed.isEmpty || !typeNameCollisions.isEmpty || !decimals.isEmpty
-            || !resolverDeclarationProblems.isEmpty || missingServices != nil {
+            || !resolverDeclarationProblems.isEmpty || missingServices != nil || !intervals.isEmpty {
             throw LandRegistrationError(
                 landType: id, payload: payload, sync: sync,
                 duplicateHandlers: duplicateHandlers, clientEventMismatches: clientEventMismatches,
@@ -243,9 +254,20 @@ extension LandDefinition {
                 serverEventsWithoutDecoder: undecodable,
                 wireNameMismatches: mismatched, serverEventsWithoutHash: unhashed,
                 typeNameCollisions: typeNameCollisions, decimalFields: decimals,
-                missingServices: missingServices, resolverDeclarations: resolverDeclarationProblems
+                missingServices: missingServices, resolverDeclarations: resolverDeclarationProblems,
+                loopIntervals: intervals
             )
         }
+    }
+
+    /// MF2 (Review on #1445): the tick and sync intervals shorter than one nanosecond. The phase
+    /// offset already reads a non-positive interval as none (`LandLoopPhase.offset`); the loops
+    /// can't run one.
+    func loopIntervalProblems() -> [String] {
+        var problems: [String] = []
+        if let tick = lifetimeHandlers.tickInterval, tick < .nanoseconds(1) { problems.append("Tick(every: \(tick))") }
+        if let sync = lifetimeHandlers.syncInterval, sync < .nanoseconds(1) { problems.append("StateSync(every: \(sync))") }
+        return problems
     }
 
     /// #597: the payload fields that hold a `Decimal`, by role: client and server events,

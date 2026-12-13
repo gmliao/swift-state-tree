@@ -614,8 +614,9 @@ struct KeeperCensusTests {
         // #1335 F6c-1: the initialization drive's `.initializeResolved`, `.initializeRecorded` and
         // `.initializeDone`, 42 → 39.
         // #1335 F4c: the drive leave's `.leaveStepped` left with the drive, 39 → 38.
-        // #762 F6d: the loops' fire `.loopsDue` and the test-only `.restartLoopsForTesting`, 38 → 40.
-        #expect(routed.count == 40 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
+        // #762 F6d: the loops' fire `.loopsDue`, an unrecorded loop tick's end `.loopTickEnded` and
+        // the test-only `.restartLoopsForTesting`, 38 → 41.
+        #expect(routed.count == 41 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
         #expect(KeeperInputRoutes.deferred.values.allSatisfy { !$0.isEmpty })
         let queries = KeeperQueryRoutes.routed, deferredQueries = Set(KeeperQueryRoutes.deferred.keys)
         #expect(queries.isDisjoint(with: deferredQueries))

@@ -2438,6 +2438,31 @@ struct KeeperCoreLoopTests {
         #expect(await core.liveDeadlinesForTesting == 0, "the failed tick's end armed a timer")
     }
 
+    /// MF1 (Review on #1445): a loop tick with no record ends in its own step, in the batch of
+    /// the fire that queued it, whose clock reading predates the handler. The next tick is placed
+    /// from a reading after the handler (`.loopTickEnded`, a new entry): fixed rate with skip,
+    /// decided against the time after the work. The handler moves the held clock 3.5 intervals.
+    @Test("MF1: a slow unrecorded loop tick places the next tick past its handler's end, with no tick at the wake after it")
+    func slowUnrecordedTickSkipsFromItsEnd() async throws {
+        let clock = ManualTickClock()
+        let box = LoopTickFailureBox()
+        let keeper = KeeperTurnClock.$forNewKeepers.withValue(clock) {
+            LandKeeper<RoutingPinState>(definition: loopFailingTickLand(box, every: .milliseconds(10)), initialState: RoutingPinState(), // keeper-entry: allow MF1's land, whose tick handler moves the bound manual clock
+                                        enableLoopPhaseOffset: false, landID: "core-loops-slow-\(UUID().uuidString)")
+        }
+        await boundedWait("the initialization") { await keeper.awaitInitialization() }
+        let core = try #require(keeper.liveTurns)
+        let schedule = try #require(await core.loopScheduleForTesting())
+        let first = try #require(schedule.nextTick)
+        // The first tick's handler runs 35 ms: the clock moves while it runs.
+        box.set { if box.fired == 1 { clock.advance(to: first + .milliseconds(35)) } }
+        clock.advance(to: first)
+        let expected = first + .milliseconds(40)
+        await until("the next tick placed after the handler", core) { $0.loops?.nextTick == expected && $0.loops?.tickInFlight == nil }
+        #expect(box.fired == 1, "a tick ran at the wake after the slow one: \(box.fired) ticks")
+        await boundedWait("the shutdown") { await keeper.forceShutdown() }
+    }
+
     /// (n8, plan §6.1 exit 8) A loop tick queued by a fire and then superseded before it steps
     /// (a restart; the drain's `endLoops` the same way): a queued input is pinned, so the key's
     /// end doesn't withdraw it, and the tick's route drops it. Stepped by hand, so the restart
@@ -2636,11 +2661,11 @@ private final class LoopTickFailureBox: @unchecked Sendable {
     var fired: Int { lock.withLock { count } }
 }
 
-private func loopFailingTickLand(_ box: LoopTickFailureBox) -> LandDefinition<RoutingPinState> {
+private func loopFailingTickLand(_ box: LoopTickFailureBox, every interval: Duration = .seconds(3600)) -> LandDefinition<RoutingPinState> {
     Land("routing-pin-failing-tick", using: RoutingPinState.self) {
         Rules {}
         Lifetime {
-            Tick(every: .seconds(3600)) { state, _ in
+            Tick(every: interval) { state, _ in
                 state.ticks += 1
                 box.fire()
             }

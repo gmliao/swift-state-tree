@@ -629,6 +629,15 @@ final class CoreDiffHooks: LiveLandTurnsTestHooks, @unchecked Sendable {
     func noteInitializeRecord(hasSubmission: Bool) { recordHandOffs.append(hasSubmission ? "awaiting the hand-off" : "no submission") }
     func noteInitializeResolvedOffered() { resolvedOffers.append("offered") }
     func noteFollowUpWake(_ id: UInt64) { followUpWakes.append("wake \(id)") }
+    /// S2 (Review on #1445): the drain phase at the end of each flush that carried
+    /// `.drainStarting`, whose unheld arm sends `.drainStart` from inside the flush.
+    private var drainPhasesStore: [DrainPhase] = []
+    var drainPhaseAfterDrainStartingFlush: [DrainPhase] { lock.withLock { drainPhasesStore } }
+    func afterFlush(_ turns: isolated LiveLandTurns, _ outputs: [KeeperOutput]) {
+        guard outputs.contains(where: { if case .drainStarting = $0 { true } else { false } }) else { return }
+        let phase = turns.core.read { $0.drainPhase }
+        lock.withLock { drainPhasesStore.append(phase) }
+    }
 }
 
 extension LiveLandTurns {
@@ -3317,6 +3326,21 @@ extension KeeperCoreDifferentialTests {
         #expect(await pair.harness.differentialRead().model.loops == schedule, "a stale tick moved the schedule")
         await pair.harness.drive(.tickDue())
         #expect((await pair.harness.differentialRead().model.state as! CoreDiffState).log == before + ["tick"])
+    }
+
+    /// S2 (Review on #1445): of the flush's two arms left after F6d, `.drainStarting`'s unheld
+    /// one sends `.drainStart` from inside the flush (`LiveLandTurns.flush`). The core queues a
+    /// send made in a segment (`TurnActor.submit`), so the drain hasn't started when the flush
+    /// ends; it steps after, as its own entry's work. (`.failureTeardown`'s arm sends from a
+    /// Task.) The keeper-level form of the deleted `flushSendsThenQueries`.
+    @Test("S2: a stop's .drainStarting flush sends .drainStart queued behind it: the drain hasn't started when the flush ends, then runs")
+    func drainStartingFlushQueuesTheStart() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "drain-start-queued")
+        guard case .success(.done)? = await resultWithinHangBound(Task { try await pair.harness.call(.shutdown) }) else {
+            Issue.record("the stop wasn't answered"); return
+        }
+        #expect(pair.harness.diff.drainPhaseAfterDrainStartingFlush == [.notStarted], "\(pair.harness.diff.drainPhaseAfterDrainStartingFlush)")
+        #expect(await pair.harness.differentialRead().model.drainPhase == .finished)
     }
 
     @Test("A second stop joins the first and is answered with it, and a third after the drain finished is answered at once, on the core (K2-2 commit 1b; Review r1 on #969, MF1 (a))")

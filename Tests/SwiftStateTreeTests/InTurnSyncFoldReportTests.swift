@@ -486,6 +486,20 @@ struct InTurnSyncFoldReportTests {
         await keeper.forceShutdown()
     }
 
+    /// S1 (Review on #1445): a restart installs a new schedule without the old one's fold.
+    @Test("S1: a fold pending when the loops restart is dropped with the old schedule")
+    func restartDropsPendingFold() async throws {
+        let transport = FoldRecordingTransport(records: true)
+        let clock = ManualTickClock()
+        let keeper = try await makeKeeper(transport, clock: clock)
+        try await foldNextTick(keeper, syncAt: .milliseconds(1), clock: clock)
+        let turns = try #require(keeper.liveTurns, "the keeper runs on its core")
+        #expect(await turns.loopFoldForTesting() != nil, "the sync's fold is held")
+        await turns.restartLoopsForTesting()
+        #expect(await turns.loopFoldForTesting() == nil, "the restart kept the old schedule's fold")
+        await keeper.forceShutdown()
+    }
+
     @Test("a fold pending when the land freezes isn't reported; a fold after the resume is")
     func freezeDropsPendingFold() async throws {
         let transport = FoldRecordingTransport(records: true)

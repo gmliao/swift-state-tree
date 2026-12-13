@@ -204,6 +204,12 @@ enum KeeperInput: Sendable {
     /// 2026-12-13 §D4). A fire after the keeper's owner was released ends `.loops` and steps
     /// nothing.
     case loopsDue(at: TurnInstant)
+    /// A loop tick that ended in its own step (no record to wait for) places the next tick from
+    /// a clock reading taken after its handler: its step arms this on `.loops` at once, and the
+    /// next wake, a new entry that reads the clock fresh, steps it (Review on #1445, MF1). The
+    /// batch that ran the tick read the clock before the handler (`Turn.now` is read once per
+    /// batch), so placing the next tick there would skip against a time before the work.
+    case loopTickEnded
     case freeze(generation: UInt64, timeout: Duration)
     case resume(generation: UInt64)
     case shutdown
@@ -338,7 +344,7 @@ enum KeeperInput: Sendable {
 /// that the two lists split the cases, and the differential that no deferred input is sent.
 enum KeeperInputRoutes {
     static let routed: Set<KeeperInputRoute> = [
-        .tickDue, .syncDue, .loopsDue, .recordTaken, .inputDrainDue, .join, .flowStep, .leave, .action, .clientEvent, .startLand,
+        .tickDue, .syncDue, .loopsDue, .loopTickEnded, .recordTaken, .inputDrainDue, .join, .flowStep, .leave, .action, .clientEvent, .startLand,
         .actionResolved, .actionJobReleased, .awaitActionResult,
         .freeze, .resume, .awaitInitialized, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled,
         .syncStreamDraft,
@@ -396,7 +402,7 @@ extension KeeperQuery {
 /// Each `KeeperInput` case by name: `route` is exhaustive, so a new case needs a route here, and
 /// the census checks that every route is routed or deferred.
 enum KeeperInputRoute: String, CaseIterable, Sendable {
-    case action, clientEvent, join, leave, flowStep, tickDue, syncDue, loopsDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, actionResolved, actionJobReleased, awaitActionResult, initialize, recordTaken, inputDrainDue, startLand, drainStart, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitTest, countLeaveEndWaiters, markDrainingForTesting, takeSequenceWhileLentForTesting, restartLoopsForTesting, flowForTesting
+    case action, clientEvent, join, leave, flowStep, tickDue, syncDue, loopsDue, loopTickEnded, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, actionResolved, actionJobReleased, awaitActionResult, initialize, recordTaken, inputDrainDue, startLand, drainStart, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitTest, countLeaveEndWaiters, markDrainingForTesting, takeSequenceWhileLentForTesting, restartLoopsForTesting, flowForTesting
 }
 
 extension KeeperInput {
@@ -410,6 +416,7 @@ extension KeeperInput {
         case .tickDue: .tickDue
         case .syncDue: .syncDue
         case .loopsDue: .loopsDue
+        case .loopTickEnded: .loopTickEnded
         case .freeze: .freeze
         case .resume: .resume
         case .shutdown: .shutdown
@@ -723,7 +730,7 @@ extension KeeperModel {
     /// depends on the input alone, as `TurnMachine.inputPolicy` requires.
     func inputPolicy(for input: KeeperInput) -> InputPolicy<KeeperKey> {
         switch input {
-        case .flowStep, .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .initialize, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .loopsDue, .failLandForTesting, .awaitActionResult, .awaitTest, .countLeaveEndWaiters, .markDrainingForTesting, .takeSequenceWhileLentForTesting, .restartLoopsForTesting, .flowForTesting: .control
+        case .flowStep, .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .initialize, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .loopsDue, .loopTickEnded, .failLandForTesting, .awaitActionResult, .awaitTest, .countLeaveEndWaiters, .markDrainingForTesting, .takeSequenceWhileLentForTesting, .restartLoopsForTesting, .flowForTesting: .control
         default: .normal(waitsFor: nil, belongsTo: nil)
         }
     }
@@ -761,14 +768,23 @@ extension KeeperModel {
                 ticklessTickStep(behavior, store, &turn)
             } else {
                 let end = tickDueStep(behavior, store, &turn)
-                guard loop != nil else { break }
+                guard let loop else { break }
                 switch end {
-                case .ended: finishLoopTick(&turn, tickId: nil)
+                case .ended:
+                    // The next tick is placed at the next wake (`.loopTickEnded`), past the
+                    // handler. The timer replaces the loops' armed one; `finishLoopTick` re-arms
+                    // it, so a sync due meanwhile runs at that wake (plan §6.1, row n6).
+                    if loops?.tickInFlight == LoopTickInFlight(tickId: nil, scheduled: loop) {
+                        turn.timer(at: turn.now, for: .loops, .loopTickEnded)
+                    }
                 case let .awaitingRecord(tickId): loops?.tickInFlight?.tickId = tickId
                 }
             }
         case let .loopsDue(at):
             loopsDueStep(behavior, store, &turn, at: at)
+        case .loopTickEnded:
+            // A new entry: `turn.now` is read after the ended tick's handler.
+            finishLoopTick(&turn, tickId: nil)
         case let .recordTaken(applied, results, endsTickWork):
             // The keeper's drain after `submitTurnRecord`'s await: the callers resume (the
             // keeper's, then the core's waits), then the next batch. The carried results go back
@@ -2877,11 +2893,18 @@ extension KeeperModel {
     }
 
     /// `x + interval`, then on by whole intervals past `now`: fixed rate with skip, a missed
-    /// tick or sync dropped, never run late (`LiveLandTurns`' loops before F6d).
+    /// tick or sync dropped, never run late (`LiveLandTurns`' loops before F6d). In one step,
+    /// whatever the gap (Review on #1445, MF2): the interval is taken in whole nanoseconds, at
+    /// least one, so a sub-nanosecond or non-positive interval (refused at registration,
+    /// `LandRegistrationError.loopIntervals`; a keeper built without that check still gets
+    /// here) can't stall the step.
     static func nextLoopInstant(after x: TurnInstant, interval: Duration, now: TurnInstant) -> TurnInstant {
-        var next = x + interval
-        while next <= now { next = next + interval }
-        return next
+        let parts = interval.components
+        let step = max(Int128(parts.seconds) * 1_000_000_000 + Int128(parts.attoseconds / 1_000_000_000), 1)
+        let first = Int128(x.nanoseconds) + step
+        let current = Int128(now.nanoseconds)
+        let next = first > current ? first : first + ((current - first) / step + 1) * step
+        return TurnInstant(nanoseconds: Int64(clamping: next))
     }
 
     /// The loops' fire (plan §D4): the owner check, the sync due by `at`, then the tick due by
