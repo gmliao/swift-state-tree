@@ -193,12 +193,11 @@ enum KeeperInput: Sendable {
     /// manual tick (`stepTickOnce`, the tests' `drive`), which touches no schedule. A loop tick
     /// that isn't the schedule's in-flight one any more (the loops ended or restarted before it
     /// stepped: a queued input isn't withdrawn by its key's end) steps nothing.
-    /// `epoch`: a stale `loopEpoch` is a no-op; nil is never stale.
-    case tickDue(loop: TurnInstant? = nil, epoch: UInt64? = nil)
+    case tickDue(loop: TurnInstant? = nil)
     /// A sync is due outside the loops (tests), with fixed readings: the tick's next deadline
     /// (nil without one). `now` nil: the step reads the core's clock after the sync handler, as
     /// `runSync` does (Review r1 on #1074, L4). The loops' own sync runs in `.loopsDue`.
-    case syncDue(now: TurnInstant?, tickDeadline: TurnInstant?, epoch: UInt64? = nil)
+    case syncDue(now: TurnInstant?, tickDeadline: TurnInstant?)
     /// The loops' timer fired at `at` (F6d, D4): the sync due by then runs first, then the tick
     /// due by then is queued as its own `.tickDue`, so a tick and a sync due at one instant run
     /// sync first whatever order their timers were armed in (the determinism contract, plan
@@ -761,12 +760,7 @@ extension KeeperModel {
         // noted fails the land before the route decides anything.
         _ = stepPrologue(behavior, store, &turn)
         switch input {
-        case let .tickDue(loop, epoch):
-            // A tick from a loop the drain or a restart replaced: no step, no work (M5).
-            if let epoch, epoch != loopEpoch {
-                if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
-                break
-            }
+        case let .tickDue(loop):
             // A loop tick the schedule no longer waits for (plan §6.1, exit 8): the loops ended
             // or restarted after `.loopsDue` queued it. A queued input is pinned: the key's end
             // doesn't withdraw it, so this guard does.
@@ -927,8 +921,7 @@ extension KeeperModel {
                 }
                 leaveDrive(behavior, store, &turn, request, continuation)
             }
-        case let .syncDue(now, tickDeadline, epoch):
-            if let epoch, epoch != loopEpoch { break }
+        case let .syncDue(now, tickDeadline):
             syncDueStep(behavior, store, now: now, tickDeadline: tickDeadline, &turn)
         case let .actionResolved(sequence, resolved):
             // The worker's segment (A2), after the keeper's `.actionComplete` hold (the harness
@@ -1100,10 +1093,9 @@ extension KeeperModel {
         case .drainStart:
             switch drainPhase {
             case .notStarted:
-                // No tick or sync from before this step starts after it (`loopEpoch`). A
-                // started drain is a requested one, whoever sent the start, so a later claimer
-                // joins it (`startDrainIfIdle` keys on the request, as the keeper on `drainTask`).
-                loopEpoch &+= 1
+                // A started drain is a requested one, whoever sent the start, so a later
+                // claimer joins it (`startDrainIfIdle` keys on the request, as the keeper on
+                // `drainTask`).
                 // The loops end in the drain's first step: a fire already due is dropped with the
                 // key (plan §D5).
                 endLoops(&turn)
@@ -2007,7 +1999,7 @@ extension KeeperModel {
             box.fillSubmission(submission)
         }
         // The loops' start the end link decided (F6b), taken before the end's acts clear the box.
-        let owedLoopStart = behavior.flowReads?.initialization.takeOwedLoopStart()
+        let owedLoopStart = behavior.flowReads?.initialization.takeOwedLoopStart() ?? false
         initializationFlowEndIfDue(behavior, store, &turn)
         // Started in this step, after the initialization is done (F6d: the loops' schedule and
         // timer are set here; their first fire steps after it). The guard reads
@@ -2019,7 +2011,7 @@ extension KeeperModel {
         // No step between the end's last one (`initializationFlowEndIfDue`'s first act is a step
         // whose prologue takes the mail, #1425) and this read: a failure posted after it is the
         // loops' first step's to take, which tears them down.
-        guard owedLoopStart != nil, turn.isLive(.land) else { return }
+        guard owedLoopStart, turn.isLive(.land) else { return }
         let draining = store.withSide { side in
             assert(side.isDraining || (!settled && side.failure == nil), "a settled step or a failed land that is not draining (#1429)")
             return side.isDraining

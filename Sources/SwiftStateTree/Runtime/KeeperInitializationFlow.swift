@@ -46,11 +46,10 @@ enum KeeperInitializationNext: Sendable, Equatable {
     case done
 }
 
-/// What every link carries: the next work, and the loops' epoch once the finish asked for them.
+/// What every link carries: the next work.
 @PlainData
 struct KeeperInitializationProgress: FlowValue {
     let next: KeeperInitializationNext
-    let epoch: UInt64
 }
 
 // MARK: - The definition
@@ -122,8 +121,8 @@ extension KeeperModel {
                     // A test's hook in the end's step (a failure posted while it runs settles it).
                     side.probe?("initialization-end")
                 }
-                behavior.flowReads?.initialization.oweLoopStart(epoch: progress.epoch)
-                return KeeperInitializationProgress(next: .done, epoch: progress.epoch)
+                behavior.flowReads?.initialization.oweLoopStart()
+                return KeeperInitializationProgress(next: .done)
             }
             // No caller: these exits answer nobody. The host reads the phase the links left.
             .onDrain { _, _ in .refused(LandInputRejection.landClosed) }
@@ -153,17 +152,15 @@ extension KeeperModel {
             preconditionFailure("F6a-1: a re-evaluation keeper's initialization stays on the keeper (#612)")
         case let .runResolvers(resolving):
             box.holdResolving(resolving)
-            return KeeperInitializationProgress(next: .resolve, epoch: 0)
+            return KeeperInitializationProgress(next: .resolve)
         case .finish:
             // OnInitialize applied (its outputs owed to the host, which stages the record) or the
             // land has none: the record gate, whose result's step runs the finish.
-            return KeeperInitializationProgress(next: .record, epoch: 0)
+            return KeeperInitializationProgress(next: .record)
         case .startLoops:
-            // The loops' start reads it (F6d removes it in its last commit).
-            loopEpoch &+= 1
-            return KeeperInitializationProgress(next: .loops, epoch: loopEpoch)
+            return KeeperInitializationProgress(next: .loops)
         case .done:
-            return KeeperInitializationProgress(next: .done, epoch: 0)
+            return KeeperInitializationProgress(next: .done)
         }
     }
 }

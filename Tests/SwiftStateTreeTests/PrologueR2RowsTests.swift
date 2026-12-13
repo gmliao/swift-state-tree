@@ -135,7 +135,7 @@ private func fireAndReadPruningStep(
 private func postAndSyncDue(_ core: isolated LiveLandTurns, _ keeper: LandKeeper<PrologueState>) -> Int {
     let now = ContinuousClock.now
     keeper.notePendingFailure(r2Failure("before syncDue"))
-    core.sendNoted(.syncDue(now: TurnInstant(now), tickDeadline: TurnInstant(now), epoch: nil))
+    core.sendNoted(.syncDue(now: TurnInstant(now), tickDeadline: TurnInstant(now)))
     return core.core.read { $0.foldedSyncs }
 }
 

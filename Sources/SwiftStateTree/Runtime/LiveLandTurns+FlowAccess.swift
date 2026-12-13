@@ -20,19 +20,19 @@ final class KeeperInitializationFlowBox: @unchecked Sendable {
     private var stagedRecord = false
     private var owedOutputs: KeeperInitializeOwedOutputs?
     private var submission: RecorderSubmission?
-    private var owedLoopStart: UInt64?
+    private var owedLoopStart = false
 
     init() {}
 
-    /// The end link decided to start the loops at `epoch`: the host's commit effect, made in the
-    /// same step after the entry when the step committed (F6b, rule 6).
-    func oweLoopStart(epoch: UInt64) {
-        lock.withLock { owedLoopStart = epoch }
+    /// The end link decided to start the loops: the host's commit effect, made in the same step
+    /// after the entry when the step committed (F6b, rule 6).
+    func oweLoopStart() {
+        lock.withLock { owedLoopStart = true }
     }
 
-    func takeOwedLoopStart() -> UInt64? {
+    func takeOwedLoopStart() -> Bool {
         lock.withLock {
-            defer { owedLoopStart = nil }
+            defer { owedLoopStart = false }
             return owedLoopStart
         }
     }
@@ -91,7 +91,7 @@ final class KeeperInitializationFlowBox: @unchecked Sendable {
     /// leaves the resolvers' resolving and result, or a staged record, that no link took.
     func clear() {
         lock.withLock {
-            resolving = nil; resolved = nil; stagedRecord = false; owedOutputs = nil; submission = nil; owedLoopStart = nil
+            resolving = nil; resolved = nil; stagedRecord = false; owedOutputs = nil; submission = nil; owedLoopStart = false
         }
     }
 

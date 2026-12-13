@@ -1225,7 +1225,6 @@ struct CoreDiffDigest: Equatable, Sendable, CustomStringConvertible {
         "drainPhase": "the core's drain phase (plan §13.2); the keeper's drain is its `drainTask`",
         "stopPhase": "the core's stop phase (plan §13.3); the keeper's is `forceShutdownFlight`",
         "stopAwaitsInitialization": "the core's stop before the initialization's end; the keeper's awaits `ensureInitialized`",
-        "loopEpoch": "the core's loop epoch (M5); the keeper's loops are its own Tasks",
         "loops": "the core's loop schedule (F6d); the keeper's loops are its own Tasks",
         "loopFold": "the core's held fold (F6d); the keeper holds its own `pendingFold`",
         "loopsStartedAt": "the core's loops' start instant (F6d); the keeper's loops are its own Tasks",
@@ -2797,7 +2796,7 @@ extension KeeperCoreDifferentialTests {
         #expect(after.ticksInFlight == 0 && after.drainPhase == .finished)
     }
 
-    @Test("A tick or sync from before the drain's epoch bump is a no-op on the core, delivered mid-drain (the drain waits for a tick held at its record, the port still attached): no step, no call to the port, the model unchanged (M5, plan §13.1)")
+    @Test("A loop fire or loop tick from before the drain's start is a no-op on the core, delivered mid-drain (the drain waits for a tick held at its record, the port still attached): no step, no call to the port, the model unchanged (M5, plan §13.1; F6d: the loops' end replaces the epoch)")
     func staleTickDueAfterDrainStart() async throws {
         let pair = try await TracePair.make("stale-epoch")
         let coreHold = WatermarkGate()
@@ -2805,23 +2804,23 @@ extension KeeperCoreDifferentialTests {
         pair.harness.armedRecordGate.arm(coreHold)
         await pair.harness.drive(.tickDue())
         guard await coreHold.waitUntilEntered("the core's tick record") else { return }
-        let epochBefore = await pair.harness.differentialRead().model.loopEpoch
         // A drain that starts with a tick in flight: the flag first, then the owner's
         // `.drainStart`, as a land failure's teardown sends it (the failure itself would also
         // mute the sync, so only the flag is set here; no player is joined).
         await pair.harness.markDraining(cause: .forceShutdown)
         await pair.harness.drive(.drainStart)
         let draining = await pair.harness.differentialRead().model
-        #expect(draining.loopEpoch == epochBefore &+ 1, "the drain start bumps the epoch")
+        #expect(draining.loops == nil, "the drain start ends the loops")
         #expect(draining.drainPhase == .waitingForTick, "the drain waits for the held tick: \(draining.drainPhase)")
         let before = CoreDiffDigest(await pair.harness.differentialRead())
         pair.coreTrace.clear()
 
-        // A sync and a tick that the replaced loops sent before the bump. A sync step doesn't
-        // read the drain flag, so only the epoch keeps this one from reaching the port; the
-        // tick's step would also stop at `tickStart`'s drain check.
-        await pair.harness.drive(.syncDue(now: TurnInstant(ContinuousClock.now), tickDeadline: nil, epoch: epochBefore))
-        await pair.harness.drive(.tickDue(epoch: epochBefore))
+        // A fire and a loop tick of the ended loops. The fire's sync doesn't read the drain flag,
+        // so only the loops' end keeps it from reaching the port; the tick's step would also stop
+        // at `tickStart`'s drain check.
+        let stale = TurnInstant(ContinuousClock.now)
+        await pair.harness.drive(.loopsDue(at: stale))
+        await pair.harness.drive(.tickDue(loop: stale))
         #expect(pair.coreTrace.all.isEmpty, "a stale loop input reached the port: \(pair.coreTrace.all)")
         let after = CoreDiffDigest(await pair.harness.differentialRead())
         #expect(after == before, "differ in \(after.differingFields(from: before))")
@@ -3292,17 +3291,18 @@ extension KeeperCoreDifferentialTests {
         #expect(await !pair.harness.hasBoundRequester(), "cleared at the drain's end")
     }
 
-    @Test("A stale-epoch .tickDue on an open tick land after the initialization's loops start is a no-op; the current epoch's runs (Review r1 on #969, m2)")
+    @Test("A loop .tickDue the schedule doesn't wait for, on an open tick land after the initialization's loops start, is a no-op; a manual one runs (Review r1 on #969, m2; F6d: the in-flight guard replaces the epoch)")
     func staleTickDueOnAnOpenLand() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "stale-open", initializes: false, autoStartLoops: true)
         await pair.harness.drive(.initialize)
         guard await pair.harness.waitForInitializationStep("initializeDone", until: { $0.didInitialize }) else { return }
-        let current = await pair.harness.differentialRead().model.loopEpoch
-        #expect(current > 0, "the initialization's finish bumped the epoch")
+        let schedule = try #require(await pair.harness.differentialRead().model.loops, "the initialization's finish started the loops")
+        #expect(schedule.tickInFlight == nil)
         let before = (await pair.harness.differentialRead().model.state as! CoreDiffState).log
-        await pair.harness.drive(.tickDue(epoch: current &- 1))
+        await pair.harness.drive(.tickDue(loop: TurnInstant(ContinuousClock.now)))
         #expect((await pair.harness.differentialRead().model.state as! CoreDiffState).log == before, "a stale tick ran")
-        await pair.harness.drive(.tickDue(epoch: current))
+        #expect(await pair.harness.differentialRead().model.loops == schedule, "a stale tick moved the schedule")
+        await pair.harness.drive(.tickDue())
         #expect((await pair.harness.differentialRead().model.state as! CoreDiffState).log == before + ["tick"])
     }
 

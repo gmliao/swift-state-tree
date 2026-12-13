@@ -320,7 +320,7 @@ actor LiveLandTurns: TurnActor {
     /// behind it in the core's FIFO (`.awaitActionJobs`, answered at once with no job), so the
     /// sync's step has run when this returns.
     func driveSyncDueForTesting(now: ContinuousClock.Instant?, tickDeadline: ContinuousClock.Instant?) async {
-        sendNoted(.syncDue(now: now.map(TurnInstant.init), tickDeadline: tickDeadline.map(TurnInstant.init), epoch: nil))
+        sendNoted(.syncDue(now: now.map(TurnInstant.init), tickDeadline: tickDeadline.map(TurnInstant.init)))
         _ = try? await callNoted(.awaitActionJobs, cancellation: .ignoresCancel)
     }
 

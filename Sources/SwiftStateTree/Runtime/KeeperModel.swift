@@ -252,9 +252,6 @@ struct KeeperModel: FlowHost {
     /// later start joins it (the keeper's `drainTask`, set before its task's first await, and
     /// never cleared).
     var drainRequested: Bool = false
-    /// The loops' epoch (M5): bumped by the initialization's finish and by the drain start. A
-    /// `.tickDue` or `.syncDue` that carries an older one is a no-op (plan §13.1).
-    var loopEpoch: UInt64 = 0
     /// The tick and sync loops' schedule (#762, F6d): nil while no loop runs. Their one timer is
     /// the `.loops` key's, armed at the earlier of the next sync and the next tick (`armLoops`).
     var loops: LoopSchedule?

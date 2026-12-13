@@ -244,7 +244,6 @@ enum KeeperCensus {
             "model.endsCoreAfterInitialization": .model,
             "model.initializationInstance": .model,
             "model.drainRequested": .model,
-            "model.loopEpoch": .model,
             "model.loops": .model,
             "model.loopFold": .model,
             "model.loopsStartedAt": .model,
