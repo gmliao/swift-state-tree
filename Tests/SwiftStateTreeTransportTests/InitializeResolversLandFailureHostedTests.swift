@@ -68,8 +68,8 @@ struct InitializeResolversLandFailureHostedTests {
             do {
                 let result = try await adapter.admitJoin(
                     playerSession: PlayerSession(playerID: "p1", deviceID: "dev-c1", metadata: [:]),
-                    clientID: client, sessionID: session, authInfo: nil
-                )
+                    clientID: client, sessionID: session, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound))
                 return "returned \(String(describing: result))"
             } catch JoinError.landShuttingDown {
                 return "landShuttingDown"

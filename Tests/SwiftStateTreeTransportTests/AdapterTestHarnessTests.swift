@@ -92,13 +92,15 @@ struct AdapterTestHarnessTests {
         await adapter.onConnect(sessionID: SessionID("s9"), clientID: ClientID("s9"))
         let direct = Task {
             try await adapter.performJoin( // keeper-entry: allow the control: a join the harness didn't begin
-                playerSession: PlayerSession(playerID: "p9"), clientID: ClientID("s9"), sessionID: SessionID("s9"), authInfo: nil)
+                playerSession: PlayerSession(playerID: "p9"), clientID: ClientID("s9"), sessionID: SessionID("s9"), authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound))
         }
         guard case .finished(.success(let result?)) = await raceDeadline(testHangBound, { try await direct.value }) else {
             Issue.record("the direct join wasn't answered")
             return
         }
         #expect(result.playerID == PlayerID("p9"))
+        #expect(result.completedInTurn, "the join took the not-in-turn path")
         #expect(await harness.land.settle() == .settled)
         #expect(try await harness.land.state.joins == 1)
         try await harness.land.finish()

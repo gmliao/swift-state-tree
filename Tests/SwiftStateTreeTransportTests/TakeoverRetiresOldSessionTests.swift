@@ -640,7 +640,8 @@ extension TakeoverRetiresOldSessionTests {
         await adapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
         let direct = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "direct"), clientID: ClientID("direct"),
-                                        sessionID: id, authInfo: nil)
+                                        sessionID: id, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound))
         }
         try #require(await queued.waitForArrivals(1))
         #expect(await adapter.joinBookkeepingForTesting(id).expectedAdmission)
@@ -835,10 +836,11 @@ extension TakeoverRetiresOldSessionTests {
         await transport.handleConnection(sessionID: id, connection: RetireConnection("joiner", EventLog()))
         await keeper.installHolds(HoldRegistry.at(.turnRecord) { await atRecord.arrive() })
         let join = Task {
-            // No JoinResponse builder: the tickless keeper awaits its actual OnJoin record
-            // before the adapter can reach the end check.
+            // The tickless keeper awaits its actual OnJoin record before the adapter can reach
+            // the end check. In turn (#1333), the teardown's answer is the join's.
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: ClientID("c"),
-                                        sessionID: id, authInfo: nil, joinAttempt: 1)
+                                        sessionID: id, authInfo: nil, joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound),
+                joinAttempt: 1)
         }
         try #require(await atRecord.waitForArrivals(1))
         try #require(await adapter.isJoining(id))
@@ -848,9 +850,8 @@ extension TakeoverRetiresOldSessionTests {
         #expect(await adapter.isJoining(id))
         #expect(await adapter.sessionTicketForTesting(id) == nil)
         atRecord.open()
-        let outcome = try await join.value
+        await #expect(throws: JoinFlipError.landClosed, "passing the end check did not mean registration succeeded") { _ = try await join.value }
         #expect(await transport.playerSessionsForTesting(player).isEmpty)
-        #expect(outcome == nil, "passing the end check did not mean registration succeeded")
         await keeper.forceShutdown()
     }
 
@@ -1141,12 +1142,13 @@ extension TakeoverRetiresOldSessionTests {
         // the one the drive path steps after the join.
         if keeper.testPort.isTickLand {
             _ = try #require(try await joinSteppingTicks(keeper) {
-                try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: id, authInfo: nil)
+                try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: id, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound))
             })
         } else {
             _ = try #require(try await adapter.admitJoin(
-                playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: id, authInfo: nil
-            ))
+                playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: id, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound)))
             if tick { await keeper.stepTickOnce() }
         }
         let generation = try #require(await keeper.entrySession(for: PlayerID("p"))?.generation)
@@ -1183,8 +1185,8 @@ extension TakeoverRetiresOldSessionTests {
         let replacementID = SessionID("leave-replacement-2"), replacementClient = ClientID("other")
         let session = PlayerSession(playerID: "p", isVerified: true)
         _ = try #require(try await adapter.admitJoin(
-            playerSession: session, clientID: client, sessionID: id, authInfo: nil
-        ))
+            playerSession: session, clientID: client, sessionID: id, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound)))
         let old = try #require(await keeper.entrySession(for: PlayerID("p"))?.generation)
         let facade = TestGate()
         defer { facade.open() }
@@ -1192,8 +1194,8 @@ extension TakeoverRetiresOldSessionTests {
         let leave = Task { try await keeper.leaveEntry(playerID: p, generation: old) }
         try #require(await facade.waitForArrivals(1))
         _ = try #require(try await adapter.admitJoin(
-            playerSession: session, clientID: replacementClient, sessionID: replacementID, authInfo: nil
-        ))
+            playerSession: session, clientID: replacementClient, sessionID: replacementID, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound)))
         let current = try #require(await keeper.entrySession(for: p))
         try #require(current.generation != old)
         let count = await keeper.currentState().count
@@ -1244,8 +1246,8 @@ extension TakeoverRetiresOldSessionTests {
         let stepper = joinTickStepper(keeper, session: id)
         let rejoin = Task { try await adapter.admitJoin(
             playerSession: PlayerSession(playerID: "p", isVerified: true),
-            clientID: client, sessionID: id, authInfo: nil
-        ) }
+            clientID: client, sessionID: id, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound)) }
         try #require(await intake.waitForArrivals(1))
         try #require(await adapter.joinBookkeepingForTesting(id).expectedAdmission)
         try #require(await adapter.getPlayerSlot(for: p) != nil)
@@ -1313,7 +1315,8 @@ extension TakeoverRetiresOldSessionTests {
         #expect(await adapter.getPlayerSlot(for: player) == nil, "a record that left kept the player's slot")
         // The newer attempt's end item hasn't run; nothing of it is left to be stale against.
         let admitted = try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: ClientID("c1"), sessionID: older,
-                                                   authInfo: nil, joinAttempt: 1)
+                                                   authInfo: nil, joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound),
+                joinAttempt: 1)
         #expect(admitted != nil, "an older attempt was refused as stale against an attempt whose session had left")
         #expect(await adapter.membershipSessionIDs(for: player) == [older])
         outcome.open()
@@ -1628,8 +1631,8 @@ extension TakeoverRetiresOldSessionTests {
         Task {
             try await adapter.admitJoin(
                 playerSession: PlayerSession(playerID: player, isVerified: true),
-                clientID: client, sessionID: session, authInfo: nil
-            )
+                clientID: client, sessionID: session, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound))
         }
     }
 
