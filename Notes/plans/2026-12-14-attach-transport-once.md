@@ -240,7 +240,7 @@ A solutions entry goes with commit 2: "a stage's upstream is attached once; iden
 
 - **P1, attach census at 7fd4aa16:** `Notes/plans/probes/attach-transport-once/P1-census.md`, output in `Notes/plans/probes/attach-transport-once/P1-census.out`.
 - The §4 proofs are reads of the cited lines at 7fd4aa16. The rows R2, R3 and R7 check them in the PR, and MA2, MA3 and MA5 check the rows.
-- Rev 0.1 Probes: none — reads at 7fd4aa16, cited inline: the identity sites I1–I6, the settle's drain gate (LK:7649), the adapter's request sites (TA:4594–8212), LandManager:700–720, the unattached fixtures' `@Test` names.
+- Probes: none — rev 0.1 is reads at 7fd4aa16, cited inline: the identity sites I1–I6, the settle's drain gate (LK:7649), the adapter's request sites (TA:4594–8212), LandManager:700–720, the unattached fixtures' `@Test` names.
 
 ## R0.1 Review on rev 0 (1584cf5d): NOT GO
 
