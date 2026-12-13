@@ -345,7 +345,11 @@ struct LandLifecycleLogTests {
         #expect(result.completedInTurn)
         #expect(sink.sessionRecords.map(\.sessionID) == ["s-turn"])
         #expect(sink.sessionRecords.first?.playerID == "p-turn")
-        #expect(sink.sessionRecords.first?.instance == sink.records.first?.instance)
+        let joined = try #require(sink.sessionRecords.first)
+        #expect(joined.event == .sessionJoined)
+        #expect(joined.landID == "lifecycle:room-10")
+        #expect(joined.instance == sink.records.first?.instance, "the instance its created line names")
+        #expect(joined.instance != nil)
     }
 
     @Test("The file sink appends one JSON line per event")
