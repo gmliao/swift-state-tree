@@ -393,10 +393,9 @@ struct InitAndDrainSegmentTests {
     /// failure while the initialization's record is held at `.turnRecord`. The failure's drain
     /// finishes while the record is still held and runs the destroy handlers (OnInitialize had
     /// applied); after the release no loop is configured.
-    @Test("T2b on the core: a land that fails while its initialization is held at the record configures no loop, and its drain, finished while the record is still held, runs the destroy handlers", arguments: CoreDiffInitPath.both)
-    func failedAtInitializeRecordStartsNoLoopOnTheCore(path: KeeperInitializationPath) async throws {
-        // Both initialization paths (Review on #1413, S1): read at the keeper's init.
-        let (keeper, holds) = await KeeperInitializationPath.$forNewKeepers.withValue(path) { await keeperHeldAtInitializeRecord(tick: true) }
+    @Test("T2b on the core: a land that fails while its initialization is held at the record configures no loop, and its drain, finished while the record is still held, runs the destroy handlers")
+    func failedAtInitializeRecordStartsNoLoopOnTheCore() async throws {
+        let (keeper, holds) = await keeperHeldAtInitializeRecord(tick: true)
         guard let holds else { return }
         defer { holds.release() }
         #expect(keeper.liveTurns != nil, "control: the keeper runs on the core")
@@ -530,17 +529,14 @@ struct InitAndDrainSegmentTests {
         #expect(done.tickLoopConfigured == false)
     }
 
-    @Test("T12: a land failure whose drain destroys the land during OnInitialize's resolvers: whether the resolver then succeeds or throws, the initialization doesn't apply, no destroy handler runs, and every caller gets the land's failure (#946)", arguments: ["init", "initfail"], CoreDiffInitPath.both)
-    func drainFinishedDuringInitializeResolvers(phase: String, path: KeeperInitializationPath) async throws {
+    @Test("T12: a land failure whose drain destroys the land during OnInitialize's resolvers: whether the resolver then succeeds or throws, the initialization doesn't apply, no destroy handler runs, and every caller gets the land's failure (#946)", arguments: ["init", "initfail"])
+    func drainFinishedDuringInitializeResolvers(phase: String) async throws {
         // A tickless land applies the failure at once, during the resolvers; a tick land would
         // only apply it in a tick, and no tick runs before the initialization ends. "initfail"'s
         // resolver throws after the release, under `.failLand`: the exit a timeout takes too.
         let (landID, gate) = segmentLandID(phase)
         defer { gate.release() }
-        // Both initialization paths (Review on #1413, S2): read at the keeper's init.
-        let keeper = KeeperInitializationPath.$forNewKeepers.withValue(path) {
-            makeSegmentKeeper(tick: false, landID: landID, autoStartLoops: true)
-        }
+        let keeper = makeSegmentKeeper(tick: false, landID: landID, autoStartLoops: true)
         guard await gate.waitUntilEntered("OnInitialize's resolver") else { return }
         // A caller that waits for the initialization from before the failure.
         let waitingLeave = Task { () -> (any Error)? in
@@ -603,15 +599,12 @@ struct InitAndDrainSegmentTests {
         }
     }
 
-    @Test("T11: OnInitialize's late re-entry fails the land in its own turn, before the loop guard: no loop is configured", arguments: CoreDiffInitPath.both)
-    func lateReentryInOnInitializeStartsNoLoop(path: KeeperInitializationPath) async throws {
+    @Test("T11: OnInitialize's late re-entry fails the land in its own turn, before the loop guard: no loop is configured")
+    func lateReentryInOnInitializeStartsNoLoop() async throws {
         let (landID, gate) = segmentLandID("reinit")
         defer { gate.release() }
         // No recorder and no transport, with loops on: the guard follows OnInitialize's turn.
-        // Both initialization paths (Review on #1413, S1): read at the keeper's init.
-        let keeper = KeeperInitializationPath.$forNewKeepers.withValue(path) {
-            makeSegmentKeeper(tick: true, landID: landID, autoStartLoops: true)
-        }
+        let keeper = makeSegmentKeeper(tick: true, landID: landID, autoStartLoops: true)
         segmentReentryKeepers[landID] = keeper
         defer { segmentReentryKeepers[landID] = nil }
         guard await gate.waitUntilEntered("OnInitialize's resolver") else { return }
@@ -625,66 +618,51 @@ struct InitAndDrainSegmentTests {
         #expect(await keeper.lifecycleFlagsForTesting().tickLoopConfigured == false)
     }
 
-    @Test("T11 with a recorder: OnInitialize's record survives its late re-entry, the same on both paths: the drive stages it before the backstop fails the land (Review on #1413, Codex MF3)")
+    @Test("T11 with a recorder: OnInitialize's record survives its late re-entry: the host stages it before the backstop fails the land (Review on #1413, Codex MF3)")
     func lateReentryInOnInitializeKeepsItsRecord() async throws {
-        func run(_ path: KeeperInitializationPath) async throws -> [ReevaluationTickFrame]? {
-            let (landID, gate) = segmentLandID("reinit")
-            defer { gate.release() }
-            let keeper = KeeperInitializationPath.$forNewKeepers.withValue(path) {
-                makeSegmentKeeper(tick: true, landID: landID, recording: true, autoStartLoops: true)
-            }
-            segmentReentryKeepers[landID] = keeper
-            defer { segmentReentryKeepers[landID] = nil }
-            guard await gate.waitUntilEntered("OnInitialize's resolver") else { return nil }
-            gate.release()
-            await keeper.awaitInitialization()
-            #expect(keeper.failure?.kind == .keeperReentry, "\(path)")
-            await keeper.waitForRecorderSubmissionsForTesting()
-            return await (try #require(await keeper.getReevaluationRecorder())).getAllFrames()
-        }
-        guard let drive = try await run(.drive), let flow = try await run(.flow) else { return }
-        #expect(drive.contains { $0.initialize != nil }, "control: the drive keeps it: \(initFramesSummary(drive))")
-        #expect(initFramesSummary(flow) == initFramesSummary(drive), "flow \(initFramesSummary(flow)) vs drive \(initFramesSummary(drive))")
+        let (landID, gate) = segmentLandID("reinit")
+        defer { gate.release() }
+        let keeper = makeSegmentKeeper(tick: true, landID: landID, recording: true, autoStartLoops: true)
+        segmentReentryKeepers[landID] = keeper
+        defer { segmentReentryKeepers[landID] = nil }
+        guard await gate.waitUntilEntered("OnInitialize's resolver") else { return }
+        gate.release()
+        await keeper.awaitInitialization()
+        #expect(keeper.failure?.kind == .keeperReentry)
+        await keeper.waitForRecorderSubmissionsForTesting()
+        let frames = await (try #require(await keeper.getReevaluationRecorder())).getAllFrames()
+        // The frames as the drive recorded them before F6c-1 deleted it (Review-2 S1 on #1438).
+        let seen = initFramesSummary(frames)
+        #expect(seen == ["tick 0 init=seq 0 events 0 hash 57d82113601def3f lifecycle=[\"initialize\"]"], "\(seen)")
     }
 
     /// The settled-step route (Review on #1413, line comment at the `settled` guard): OnInitialize
-    /// posts a land failure as mail in its own step. On the flow path the engine's final check
-    /// takes it and settles the step, which keeps the link's writes; the frames and the state are
-    /// compared with the drive's.
-    @Test("A land failure posted as mail inside OnInitialize's step: the same frames and state on both paths (Review on #1413)")
+    /// posts a land failure as mail in its own step. The engine's final check takes it and
+    /// settles the step, which keeps the link's writes: OnInitialize's record is still staged.
+    @Test("A land failure posted as mail inside OnInitialize's step settles it and keeps OnInitialize's record (Review on #1413)")
     func failurePostedInOnInitializeKeepsTheSameRecord() async throws {
-        func run(_ path: KeeperInitializationPath) async throws -> (frames: [ReevaluationTickFrame], rest: [String])? {
-            let (landID, gate) = segmentLandID("reinit")
-            defer { gate.release() }
-            let keeper = KeeperInitializationPath.$forNewKeepers.withValue(path) {
-                makeSegmentKeeper(tick: true, landID: landID, recording: true, autoStartLoops: true)
-            }
-            segmentPostingKeepers[landID] = keeper
-            defer { segmentPostingKeepers[landID] = nil }
-            guard await gate.waitUntilEntered("OnInitialize's resolver") else { return nil }
-            gate.release()
-            await keeper.awaitInitialization()
-            await keeper.waitForRecorderSubmissionsForTesting()
-            // The flow's final check took the mail, so its land failed: the step settled, which
-            // is the case the row is for (Review on #1413).
-            if path == .flow { #expect(keeper.failure != nil, "the flow's step didn't settle on the posted failure") }
-            // Read after the land's end: the failure's teardown runs the destroy handlers on both
-            // paths, and a read before it races the teardown's progress (the drive's log had
-            // `destroyWhenEmpty` or not, by timing; #1430).
-            try #require(await withinHangBound { await keeper.waitUntilDrained() }, "the land never drained")
-            let frames = await (try #require(await keeper.getReevaluationRecorder())).getAllFrames()
-            return (frames, ["log \(await keeper.currentState().log)"])
-        }
-        guard let drive = try await run(.drive), let flow = try await run(.flow) else { return }
+        let (landID, gate) = segmentLandID("reinit")
+        defer { gate.release() }
+        let keeper = makeSegmentKeeper(tick: true, landID: landID, recording: true, autoStartLoops: true)
+        segmentPostingKeepers[landID] = keeper
+        defer { segmentPostingKeepers[landID] = nil }
+        guard await gate.waitUntilEntered("OnInitialize's resolver") else { return }
+        gate.release()
+        await keeper.awaitInitialization()
+        await keeper.waitForRecorderSubmissionsForTesting()
+        // The final check took the mail, so the land failed: the step settled, which is the
+        // case the row is for (Review on #1413).
+        #expect(keeper.failure != nil, "the step didn't settle on the posted failure")
+        // Read after the land's end, within the hang bound: the failure's teardown runs the
+        // destroy handlers, and a read before it races the teardown's progress (#1430).
+        try #require(await withinHangBound { await keeper.waitUntilDrained() }, "the land never drained")
+        let frames = await (try #require(await keeper.getReevaluationRecorder())).getAllFrames()
         // The initialization's record, by what it holds: the frames are read after the land's end,
-        // so the teardown's later frames are left out of the compare (#1430; #1164's trap: a read
-        // closes the open record).
-        let driveRecord = drive.frames.filter { $0.initialize != nil }
-        let flowRecord = flow.frames.filter { $0.initialize != nil }
-        #expect(driveRecord.count == 1, "control: the drive records it once: \(initFramesSummary(drive.frames))")
-        let driveSummary = initFramesSummary(driveRecord) + drive.rest
-        let flowSummary = initFramesSummary(flowRecord) + flow.rest
-        #expect(flowSummary == driveSummary, "flow \(flowSummary) vs drive \(driveSummary)")
+        // so the teardown's later frames are left out (#1430; #1164's trap: a read closes the
+        // open record). The frames and the state as the drive left them before F6c-1 deleted it
+        // (Review-2 S1 on #1438).
+        let seen = initFramesSummary(frames.filter { $0.initialize != nil }) + ["log \(await keeper.currentState().log)"]
+        #expect(seen == ["tick 0 init=seq 0 events 0 hash 57d82113601def3f lifecycle=[\"initialize\"]", "log [\"init:1\", \"destroyWhenEmpty\", \"finalize:7\"]"], "\(seen)")
     }
 
     private func initFramesSummary(_ frames: [ReevaluationTickFrame]) -> [String] {

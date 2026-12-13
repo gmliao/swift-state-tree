@@ -23,10 +23,10 @@ protocol LiveLandTurnsTestHooks: AnyObject, Sendable {
     func noteInput(_ name: String)
     /// What a flush received, in order (before the owner work it asks for).
     func noteFlush(_ outputs: [KeeperOutput])
-    /// The `.initializeResolvers` effect's request, as it starts.
+    /// The initialization flow's resolvers request, as its run starts.
     func noteInitializeResolving(_ resolving: KeeperInitializeResolving)
-    /// The `.initializeRecord` effect, as it starts its wait: whether the step gave it a
-    /// submission.
+    /// The initialization flow's record hand-off, as it starts its wait: whether the entry
+    /// staged a submission.
     func noteInitializeRecord(hasSubmission: Bool)
     /// A sync follow-up's wake returned.
     func noteFollowUpWake(_ id: UInt64)
@@ -49,9 +49,9 @@ enum LiveLandTurnsHoldPoint: Hashable, Sendable {
     /// Before a tick's or an input turn's record hand-off is awaited (`.awaitRecordTaken`,
     /// `.awaitTickRecord`).
     case recordHandOff
-    /// Before the initialization's record hand-off is awaited (`.initializeRecord`).
+    /// Before the initialization's record hand-off is awaited (the record link).
     case initializeRecordHandOff
-    /// Before the `.initializeResolvers` effect starts its run through the request's box.
+    /// Before the initialization's resolvers start their run through the request's box.
     case initializeStart
     /// Before the port hears of a land failure (the keeper's `.landFailedTeardown`).
     case failureTeardown
@@ -243,12 +243,9 @@ actor LiveLandTurns: TurnActor {
     nonisolated var unownedExecutor: UnownedSerialExecutor { executorSource.unownedExecutor }
     /// The land's abandoned-resolver counter (the side's), for the resolver runs.
     nonisolated let abandonmentCounter: LandAbandonmentCounter
-    /// The owner's `.startLoops` (K2-2 commit 1a): it configures the loops and sends
-    /// `.initializeDone`. The keeper's loops are 4e's; until then the caller supplies it.
-    private let startLoops: (isolated LiveLandTurns, _ epoch: UInt64) -> Void
     /// The initialization flow's start of the loops (F6b): the host's commit effect, flushed in
-    /// the segment of the step that decided it, with no `.initializeDone` (the end link already
-    /// applied it). A test core supplies its own.
+    /// the segment of the step that decided it (the end link already applied `initializeDone`).
+    /// A test core supplies its own.
     private let startFlowLoops: (isolated LiveLandTurns, _ epoch: UInt64) -> Void
     nonisolated let hooks: (any LiveLandTurnsTestHooks)?
     /// The behavior's re-entry sentinel, the one a step's `callOut` reads: a facade entry
@@ -263,7 +260,6 @@ actor LiveLandTurns: TurnActor {
         owner: (any KeeperOwnerIdentity)?,
         executorHost: LandExecutorHost? = nil,
         clock: any TurnClock = SystemTurnClock(),
-        startLoops: @escaping (isolated LiveLandTurns, _ epoch: UInt64) -> Void,
         startFlowLoops: @escaping (isolated LiveLandTurns, _ epoch: UInt64) -> Void = { turns, epoch in turns.startLoopTasks(epoch: epoch) },
         hooks: (any LiveLandTurnsTestHooks)? = nil
     ) {
@@ -275,7 +271,6 @@ actor LiveLandTurns: TurnActor {
         self.store = store
         self.keeperBehavior = behavior
         self.abandonmentCounter = store.abandonmentCounter
-        self.startLoops = startLoops
         self.startFlowLoops = startFlowLoops
         self.hooks = hooks
         self.sentinel = behavior.reentrySentinel
@@ -286,12 +281,9 @@ actor LiveLandTurns: TurnActor {
 
     /// A core a live keeper builds in its init (4d-5 step 3a): no owner yet (the keeper fills
     /// the weak box once it exists) and the keeper's executor host. It owns its loops (4e):
-    /// `.startLoops` configures them (`configureLoops`), then sends `.initializeDone`.
+    /// `.startFlowLoops` starts them (`startLoopTasks`).
     init(owned model: KeeperModel, behavior: KeeperBehavior, store: KeeperSideStore, executorHost: LandExecutorHost) {
-        self.init(
-            model: model, behavior: behavior, store: store, owner: nil, executorHost: executorHost,
-            startLoops: { turns, epoch in turns.configureLoops(epoch: epoch) }
-        )
+        self.init(model: model, behavior: behavior, store: store, owner: nil, executorHost: executorHost)
     }
 
     /// The failure teardown's task (`.failureTeardown`), set at most once by the flush that
@@ -321,16 +313,9 @@ actor LiveLandTurns: TurnActor {
     private(set) var tickLoopConfiguredAt: ContinuousClock.Instant?
     private(set) var appliedSyncPhaseOffset: Duration?
 
-    /// The keeper's `configureLoops`, then `.initializeDone` with the two flags, in one segment.
-    /// A second start (a restart) cancels the old loops before it starts the new ones (S2); the
-    /// old loops' sends carry the old epoch, which the steps drop.
-    func configureLoops(epoch: UInt64) {
-        startLoopTasks(epoch: epoch)
-        sendNoted(.initializeDone(tickLoopConfigured: tickLoop != nil, syncLoopConfigured: syncLoop != nil))
-    }
-
     /// Starts the loops with `epoch`, after cancelling any running ones: the one place a start
-    /// or a restart creates loop tasks.
+    /// or a restart creates loop tasks. A second start (a restart) cancels the old loops before
+    /// it starts the new ones (S2); the old loops' sends carry the old epoch, which the steps drop.
     func startLoopTasks(epoch: UInt64) {
         cancelLoops()
         let generation = loopGeneration
@@ -480,8 +465,7 @@ actor LiveLandTurns: TurnActor {
     /// Tests: the tick deadline the sync loop folds against.
     func nextTickDeadlineForTesting() -> ContinuousClock.Instant? { nextTickDeadline }
 
-    /// Tests: configures the loops again with `epoch`, as a second `.startLoops` would (S2). Its
-    /// `.initializeDone` is not sent: the initialization ended at the first start.
+    /// Tests: starts the loops again with `epoch`, as a second start would (S2).
     func restartLoopsForTesting(epoch: UInt64) {
         startLoopTasks(epoch: epoch)
     }
@@ -543,8 +527,7 @@ actor LiveLandTurns: TurnActor {
     /// The start of a core a live keeper built: `bindOwned`, then `.initialize`, once. The keeper
     /// calls it before each forwarded entry that initializes on the actor path (the joins, the
     /// leave, the actions, the events, the server inputs, the shutdown, the initialization
-    /// waits) and from its eager start task. Until 4e's loops, `.startLoops` is answered with no
-    /// loop configured.
+    /// waits) and from its eager start task.
     func startOwned() {
         bindOwned()
         guard !ownedInitialize else { return }
@@ -576,7 +559,7 @@ actor LiveLandTurns: TurnActor {
                 // CanJoin's run, the group's deadline kind (F-d).
                 result = .flowStep(.result(seam, await harnessRun(.canJoin, filing: seam.filing) { await self.flowRun(seam, call, behavior: behavior) }))
             } else if call.definition == behavior.initializationFlowIndex {
-                // The initialization flow's requests (F6a-1): the owner's work, with the drive's
+                // The initialization flow's requests (F6a-1): the owner's work, with its
                 // holds and notes, before the worker's run.
                 await initializationFlowWork(call, behavior: behavior)
                 result = .flowStep(.result(seam, await flowRun(seam, call, behavior: behavior)))
@@ -655,12 +638,6 @@ actor LiveLandTurns: TurnActor {
         case let .actionJobRelease(sequence, abandonment):
             await abandonment.waitUntilEnded()
             result = .actionJobReleased(sequence: sequence)
-        case let .initializeResolvers(resolving):
-            let (resolved, cancelled) = await runInitializeResolvers(resolving, counter: counter)
-            result = .initializeResolved(resolving, resolved, initializationTaskCancelled: cancelled)
-        case let .initializeRecord(submission):
-            await awaitInitializeRecord(submission)
-            result = .initializeRecorded
         case let .awaitTickRecord(submission, tickId):
             if let hooks { await hooks.hold(.recordHandOff) }
             // A live keeper's `.turnRecord` (4d-5 PR B, from PR C's 0da11d62): the seam
@@ -686,8 +663,7 @@ actor LiveLandTurns: TurnActor {
         return result
     }
 
-    /// OnInitialize's resolvers, for the drive's `.initializeResolvers` effect and the
-    /// initialization flow's resolvers link: the run's result, and whether this task was
+    /// OnInitialize's resolvers, for the initialization flow's resolvers link: the run's result, and whether this task was
     /// cancelled (`initializationTaskCancelled`).
     private nonisolated func runInitializeResolvers(
         _ resolving: KeeperInitializeResolving, counter: LandAbandonmentCounter
@@ -731,8 +707,7 @@ actor LiveLandTurns: TurnActor {
         return (resolved, Task.isCancelled)
     }
 
-    /// The initialization's record hand-off, for the drive's `.initializeRecord` effect and the
-    /// initialization flow's record link.
+    /// The initialization's record hand-off, for the initialization flow's record link.
     private nonisolated func awaitInitializeRecord(_ submission: RecorderSubmission?) async {
         if let hooks { await hooks.hold(.initializeRecordHandOff) }
         hooks?.noteInitializeRecord(hasSubmission: submission != nil)
@@ -789,7 +764,6 @@ actor LiveLandTurns: TurnActor {
         hooks?.noteFlush(outputs)
         for output in outputs {
             switch output {
-            case let .startLoops(epoch): startLoops(self, epoch)
             case let .startFlowLoops(start): startFlowLoops(self, start.epoch)
             default: break
             }

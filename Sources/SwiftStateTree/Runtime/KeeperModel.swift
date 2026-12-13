@@ -331,8 +331,8 @@ struct KeeperBehavior: Sendable {
     var joinLandEndAnswers: KeeperJoinLandEndAnswers?
     /// The drain flow's index in `flowDefinitions` (F5a), on a live keeper.
     var drainFlowIndex: Int?
-    /// The initialization flow's index in `flowDefinitions` (F6a-1), on a live keeper whose
-    /// initialization takes the flow (`KeeperInitializationPath`).
+    /// The initialization flow's index in `flowDefinitions` (F6a-1), on a live keeper (a
+    /// re-evaluation keeper declares none, #612).
     var initializationFlowIndex: Int?
     /// The leave flows' indices in `flowDefinitions` (F4a), on a live keeper whose leave path is
     /// `.flow` (`KeeperLeavePath`): `leave` (a caller's) and `takeoverLeave` (no caller).

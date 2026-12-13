@@ -11,8 +11,6 @@ import SwiftStateTurns
 @TurnKey
 enum KeeperKey: Hashable, Sendable {
     case land
-    case initialization
-    case entry(PlayerID, Epoch)
     /// A flow instance's key (#954): the engine starts and ends it with the instance.
     case flow(FlowInstanceID)
 }
@@ -241,16 +239,9 @@ enum KeeperInput: Sendable {
     /// slot holds it, or when the job fills it. The caller's cancel rides the job's box, which
     /// the waiting caller cancels itself (K2-2 plan, commit 0), not this input.
     case awaitActionResult(sequence: Int64)
-    /// The initialization's driver (K2-2 commit 1a): the owner sends `.initialize` once `.land`
-    /// is started; each later request comes back as one of these. `initializeResolved` carries
-    /// what `initializeBegin` built for the resolvers (closures, a context: never the model's),
-    /// their result, and the effect's task's cancellation, read where the resolvers ran.
+    /// The initialization (F6a-1): the owner sends `.initialize` once `.land` is started, and its
+    /// step begins the initialization flow.
     case initialize
-    case initializeResolved(KeeperInitializeResolving, Result<LandContext, any Error>, initializationTaskCancelled: Bool)
-    /// The initialize record was taken by the recorder.
-    case initializeRecorded
-    /// The owner configured its loops (`.startLoops`): the two flags it read.
-    case initializeDone(tickLoopConfigured: Bool, syncLoopConfigured: Bool)
     /// The destroy drain: the owner held the drain's start and cancelled its loops (M7); the
     /// step begins the drain flow (F5c: the only drain path).
     case drainStart
@@ -343,7 +334,7 @@ enum KeeperInputRoutes {
         .actionResolved, .actionJobReleased, .awaitActionResult,
         .freeze, .resume, .awaitInitialized, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled,
         .syncStreamDraft,
-        .initialize, .initializeResolved, .initializeRecorded, .initializeDone,
+        .initialize,
         .shutdown, .drainStart,
         .tickRecordTaken, .shutdownRecorded, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue,
         .serverInput,
@@ -395,7 +386,7 @@ extension KeeperQuery {
 /// Each `KeeperInput` case by name: `route` is exhaustive, so a new case needs a route here, and
 /// the census checks that every route is routed or deferred.
 enum KeeperInputRoute: String, CaseIterable, Sendable {
-    case action, clientEvent, join, leave, flowStep, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, initializeResolved, initializeRecorded, initializeDone, recordTaken, inputDrainDue, startLand, drainStart, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitTest, countLeaveEndWaiters, markDrainingForTesting, takeSequenceWhileLentForTesting, flowForTesting
+    case action, clientEvent, join, leave, flowStep, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, leaveStepped, actionResolved, actionJobReleased, awaitActionResult, initialize, recordTaken, inputDrainDue, startLand, drainStart, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitTest, countLeaveEndWaiters, markDrainingForTesting, takeSequenceWhileLentForTesting, flowForTesting
 }
 
 extension KeeperInput {
@@ -423,9 +414,6 @@ extension KeeperInput {
         case .actionJobReleased: .actionJobReleased
         case .awaitActionResult: .awaitActionResult
         case .initialize: .initialize
-        case .initializeResolved: .initializeResolved
-        case .initializeRecorded: .initializeRecorded
-        case .initializeDone: .initializeDone
         case .recordTaken: .recordTaken
         case .inputDrainDue: .inputDrainDue
         case .startLand: .startLand
@@ -621,16 +609,6 @@ enum KeeperEffect: Sendable {
     /// A completed job whose resolvers were abandoned: `perform` waits for them to end and
     /// returns `.actionJobReleased`.
     case actionJobRelease(sequence: Int64, ResolverAbandonment)
-    /// OnInitialize's resolvers (`.runResolvers`): `perform` runs them and returns
-    /// `.initializeResolved` with the cancellation of its own task. It runs them in a task it
-    /// starts through the request's box (`KeeperInitializeResolving.cancellation.start`), which a land
-    /// failure cancels (#955), and answers `CancellationError` when the box starts none; a driver
-    /// that bypasses the box leaves the initialization's waiters to a resolver that may never
-    /// return. The test harness does it today; #700's production driver must do the same.
-    case initializeResolvers(KeeperInitializeResolving)
-    /// The initialize record's submission, awaited off the core: `perform` returns
-    /// `.initializeRecorded`.
-    case initializeRecord(submission: RecorderSubmission?)
     /// A tick land's tick record, awaited off the core (the tick-record hold): `perform` returns
     /// `.tickRecordTaken`.
     case awaitTickRecord(submission: RecorderSubmission?, tickId: Int64)
@@ -678,13 +656,10 @@ struct KeeperFlowLoopStart: Sendable {
 
 enum KeeperOutput: Sendable {
     case record(ReevaluationTickRecord, endsTurn: Bool)
-    /// The initialization's `.startLoops`: the owner configures its loops, then sends
-    /// `.initializeDone` with the two flags (K2-2 commit 1a). `epoch`: the `loopEpoch` its loop
-    /// Tasks capture (K2-2 commit 1b, M5).
-    case startLoops(epoch: UInt64)
     /// The initialization flow's start of the loops (F6b): the owner starts the loop tasks in
-    /// this output's flush, with no `.initializeDone`. Only the host's after-commit step makes
-    /// one: `KeeperFlowLoopStart`'s init is private to this file.
+    /// this output's flush. Its epoch is the `loopEpoch` the loop Tasks capture (K2-2 commit 1b,
+    /// M5). Only the host's after-commit step makes one: `KeeperFlowLoopStart`'s init is private
+    /// to this file.
     case startFlowLoops(KeeperFlowLoopStart)
     case services(PlayerID, Epoch, LandServices?)
     /// A sync folded into the tick due next (`.syncDue`): the driver keeps it, as the keeper's
@@ -758,7 +733,7 @@ extension KeeperModel {
     /// depends on the input alone, as `TurnMachine.inputPolicy` requires.
     func inputPolicy(for input: KeeperInput) -> InputPolicy<KeeperKey> {
         switch input {
-        case .flowStep, .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .initialize, .initializeDone, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .failLandForTesting, .awaitActionResult, .awaitTest, .countLeaveEndWaiters, .markDrainingForTesting, .takeSequenceWhileLentForTesting, .flowForTesting: .control
+        case .flowStep, .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .initialize, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .failLandForTesting, .awaitActionResult, .awaitTest, .countLeaveEndWaiters, .markDrainingForTesting, .takeSequenceWhileLentForTesting, .flowForTesting: .control
         default: .normal(waitsFor: nil, belongsTo: nil)
         }
     }
@@ -981,14 +956,8 @@ extension KeeperModel {
                 }
             }
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
-        // The initialization's flow (K2-2 commit 1a). Each step switches over every phase: the
-        // one its request left behind runs, and every other is named. Only this flow's own
-        // effects and queue send these inputs, so another phase is a broken flow, not a race.
-        // Since commit 1b a drain can start during the flow (a land failure during OnInitialize's
-        // resolvers): the phase stays `.resolving`, and `initializeResolved`'s body ends the
-        // flow itself (`initializeEndedByDrain`, `.abandonedByDrain`, #952). A stop waits for the
-        // flow's end (`stopAwaitsInitialization`), as `forceShutdown` waits in
-        // `ensureInitialized`.
+        // The initialization (F6a-1, the only path since F6c-1): `.initialize` begins its flow,
+        // whose links run the segments; a drain during it ends the flow at the engine's seams.
         case .initialize:
             // The keeper's `performInitialization`, its first segment.
             switch initializationPhase {
@@ -996,45 +965,12 @@ extension KeeperModel {
                 guard initializationInstance == nil else {
                     preconditionFailure("the initialization runs once: .initialize while its flow instance is live")
                 }
-                // The initialization flow (F6a-1), on a keeper that declared it.
-                if let index = behavior.initializationFlowIndex {
-                    initializationFlowStart(behavior, store, &turn, index)
-                    break
+                guard let index = behavior.initializationFlowIndex else {
+                    preconditionFailure("the initialization on a core that declared no initialization flow")
                 }
-                let request = stepRunningOnFailure(behavior, store, &turn) { m, side, outputs in m.initializeBegin(behavior, &side, &outputs) }
-                initializeDrive(behavior, store, &turn, request)
+                initializationFlowStart(behavior, store, &turn, index)
             case .replaying, .resolving, .recording, .finishing, .startingLoops, .done, .failed, .abandonedByDrain:
                 preconditionFailure("the initialization runs once: .initialize in phase \(initializationPhase)")
-            }
-        case let .initializeResolved(resolving, result, initializationTaskCancelled):
-            switch initializationPhase {
-            case let .resolving(sequence) where sequence == resolving.sequence:
-                let request = stepRunningOnFailure(behavior, store, &turn) { m, side, outputs in
-                    m.initializeResolved(behavior, &side, &outputs, resolving, result, initializationTaskCancelled: initializationTaskCancelled)
-                }
-                initializeDrive(behavior, store, &turn, request)
-            case .resolving, .notStarted, .replaying, .recording, .finishing, .startingLoops, .done, .failed, .abandonedByDrain:
-                preconditionFailure("OnInitialize's resolvers ended in phase \(initializationPhase) (sequence \(resolving.sequence))")
-            }
-        case .initializeRecorded:
-            switch initializationPhase {
-            case .recording:
-                let request = stepRunningOnFailure(behavior, store, &turn) { m, side, outputs in m.initializeRecorded(behavior, &side, &outputs) }
-                initializeDrive(behavior, store, &turn, request)
-            case .notStarted, .replaying, .resolving, .finishing, .startingLoops, .done, .failed, .abandonedByDrain:
-                preconditionFailure("the initialize record was taken in phase \(initializationPhase)")
-            }
-        case let .initializeDone(tickLoopConfigured, syncLoopConfigured):
-            switch initializationPhase {
-            case .startingLoops:
-                stepRunningOnFailure(behavior, store, &turn) { m, side, outputs in
-                    m.initializeDone(behavior, &side, &outputs, tickLoopConfigured: tickLoopConfigured, syncLoopConfigured: syncLoopConfigured)
-                }
-                answerInitializationWaits(behavior, store, &turn)
-                beginStopAfterInitialization(behavior, store, &turn)
-                endCoreAfterInitializationIfDue(behavior, store, &turn)
-            case .notStarted, .replaying, .resolving, .recording, .finishing, .done, .failed, .abandonedByDrain:
-                preconditionFailure("the owner's loops were configured in phase \(initializationPhase)")
             }
         case .awaitInitialized:
             // Open once the initialization ended. A failed one throws its failure, as the keeper's
@@ -1948,51 +1884,6 @@ extension KeeperModel {
 }
 
 extension KeeperModel {
-    /// The keeper's `performInitialization` loop on the core (K2-2 commit 1a), one request at a
-    /// time: an await becomes an effect whose result is the next input, and the finish, the
-    /// keeper's turn of its own, is a second step in the same handler (`.finish`), never a
-    /// queued input. The re-evaluation pair stays the keeper's (#612): a core keeper is live.
-    mutating func initializeDrive(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, _ request: KeeperInitializeRequest) {
-        switch request {
-        case .checkReplayHeader, .runReplayBeforeTickZero:
-            preconditionFailure("K2-2: a re-evaluation keeper's initialization stays on the keeper (#612)")
-        case let .runResolvers(resolving):
-            turn.run(.initializeResolvers(resolving))
-        case let .submitRecord(record):
-            let (_, submission) = stepSubmittingOnFailure(behavior, store, &turn) { m, _, outputs in
-                m.stageRecorderSubmission(behavior, record, endsTurn: behavior.isTickless, outputs: &outputs)
-            }
-            turn.run(.initializeRecord(submission: submission))
-        case .finish:
-            // A step of its own, right after OnInitialize's, in this same handler: the step that
-            // returned `.finish` has ended, so its late backstop has run (T11), and nothing queued
-            // steps in between, as on the keeper, whose `.finish` follows in the same actor turn
-            // (Review on #966). No queue, so no refusal to drop.
-            switch initializationPhase {
-            case .finishing:
-                let next = stepRunningOnFailure(behavior, store, &turn) { m, side, outputs in m.initializeFinish(behavior, &side, &outputs) }
-                initializeDrive(behavior, store, &turn, next)
-            case .notStarted, .replaying, .resolving, .recording, .startingLoops, .done, .failed, .abandonedByDrain:
-                preconditionFailure("the initialization's finish in phase \(initializationPhase)")
-            }
-        case .startLoops:
-            // The loops are the owner's until #762: it configures them with this epoch (their
-            // Tasks carry it on every `.tickDue` and `.syncDue`), then sends `.initializeDone`.
-            // `.land` is started before `.initialize` is sent, as for every other emit on it
-            // (`.syncDue`, `freezeStep`).
-            assert(turn.isLive(.land) || !store.assertsOnUnstartedLandKey, "KeeperModel: .startLoops emitted before .land was started")
-            loopEpoch &+= 1
-            turn.emit(.startLoops(epoch: loopEpoch), for: .land)
-        case .done:
-            answerInitializationWaits(behavior, store, &turn)
-            // A failed initialization tears down in this step, as the keeper's staged task does
-            // (`initializeFail`'s stage finds no keeper on the core).
-            if initializationPhase == .failed { tearDownAfterFailedInitialization(behavior, store, &turn) }
-            beginStopAfterInitialization(behavior, store, &turn)
-            endCoreAfterInitializationIfDue(behavior, store, &turn)
-        }
-    }
-
     /// The core's end that a drain finished during the initialization left for its end.
     mutating func endCoreAfterInitializationIfDue(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
         guard endsCoreAfterInitialization else { return }

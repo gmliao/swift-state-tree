@@ -108,35 +108,6 @@ struct PrologueHelperRowsTests {
         #expect(port.failureNotices == 1, "\(port.failureNotices)")
     }
 
-    /// The drive initialization (`OnFailure`): a failure OnInitialize posts fails the land, the
-    /// drive's later steps run on it, and the port is told once, with no other call.
-    @Test("the drive initialization on a failure OnInitialize posted: one notice, no port call")
-    func initDriveOnAFailurePostedBetweenItsSteps() async throws {
-        let failure = rowFailure("init drive mail")
-        let port = PrologueCountingTransport()
-        let box = PrologueKeeperBox()
-        let definition = Land("row-init-drive", using: PrologueState.self) {
-            Rules {}
-            Lifetime { OnInitialize { state, _ in state.value = 1; box.note(failure) } }
-        }
-        let keeper = KeeperInitializationPath.$forNewKeepers.withValue(.drive) {
-            LandKeeperTesting.$defersInitialization.withValue(true) {
-                LandKeeper( // keeper-entry: allow the row defers the initialization to post from its handler (#1425)
-                    definition: definition, initialState: PrologueState(), autoStartLoops: false,
-                    landID: "row-init-drive:\(UUID().uuidString)", transport: port
-                )
-            }
-        }
-        box.set { [weak keeper] failure in keeper?.notePendingFailure(failure) }
-        await keeper.awaitInitialization()
-        let core = try #require(keeper.liveTurns)
-        try? await core.ensureInitialized()
-        try #require(await withinHangBound { await keeper.waitUntilDrained() }, "the land never drained")
-        #expect(keeper.failure?.detail == failure.detail)
-        #expect(port.callsSinceMark.isEmpty, "\(port.callsSinceMark)")
-        #expect(port.failureNotices == 1, "\(port.failureNotices)")
-    }
-
     /// The leave, on both paths (`OnFailure`): a failure OnLeave posts fails the land; the
     /// leave's caller is answered, and the port is told once.
     @Test("a leave whose OnLeave posted a failure is answered, and the port is told once", arguments: [KeeperLeavePath.drive, .flow])

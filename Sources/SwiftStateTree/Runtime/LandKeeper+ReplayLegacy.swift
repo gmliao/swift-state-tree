@@ -202,7 +202,7 @@ extension LandKeeper {
                 // The legacy replay path, until #612.
                 await replayInitializeBeforeTickZero()
                 request = withTurn { m, side, outputs in m.initializeFinish(behavior, &side, &outputs) }
-            case .runResolvers, .submitRecord, .finish:
+            case .runResolvers, .finish:
                 // Requested only by a live initialization, which runs on the core (K2-3).
                 preconditionFailure("LandKeeper: a live keeper initializes on its core")
             case .startLoops:

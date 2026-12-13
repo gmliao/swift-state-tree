@@ -88,13 +88,11 @@ struct PrologueFailedEntryTests {
                 }
             }
         }
-        let keeper = KeeperInitializationPath.$forNewKeepers.withValue(.flow) {
-            LandKeeperTesting.$defersInitialization.withValue(true) {
-                LandKeeper( // keeper-entry: allow the row drives the raw keeper's core, ports or hooks at a chosen point (#1425)
-                    definition: definition, initialState: PrologueState(), enableLiveStateHashRecording: true,
-                    autoStartLoops: false, landID: "review-init:\(UUID().uuidString)", transport: port
-                )
-            }
+        let keeper = LandKeeperTesting.$defersInitialization.withValue(true) {
+            LandKeeper( // keeper-entry: allow the row drives the raw keeper's core, ports or hooks at a chosen point (#1425)
+                definition: definition, initialState: PrologueState(), enableLiveStateHashRecording: true,
+                autoStartLoops: false, landID: "review-init:\(UUID().uuidString)", transport: port
+            )
         }
         box.set { [weak keeper] failure in keeper?.notePendingFailure(failure) }
         if !midEntry { keeper.notePendingFailure(failure) }
