@@ -329,6 +329,12 @@ public actor WebSocketTransport: Transport {
         // disconnect callback that a close delivers reports the ID its connect was given.
         isStopped = true
         let queues = sessionQueues
+        // Each session's disconnect is this stop's to deliver (#1460), with the client ID its
+        // connect was given, as `closeSession` delivers it: marked server-closed in this segment,
+        // so the connection's own callback after the close (the NIO handler's) is a no-op
+        // instead of a second leave under the client "disconnected".
+        let clientIDs = queues.keys.map { ($0, sessionToClientID[$0] ?? ClientID("disconnected")) }
+        serverClosedSessions.formUnion(queues.keys)
         sessionQueues.removeAll()
         liveConnections.withLock { $0.removeAll() }
         playerSessions.removeAll()
@@ -344,6 +350,12 @@ public actor WebSocketTransport: Transport {
             } else {
                 try? await queue.connection.close()
             }
+        }
+        // After the closes: the delegate's cleanup (the adapter's leave, the router's unbind)
+        // runs for every session this stop removed. A host that destroyed the land first (the
+        // NIO host's shutdown) finds no member, and the leave does nothing.
+        for (sessionID, clientID) in clientIDs {
+            await delegate?.onDisconnect(sessionID: sessionID, clientID: clientID)
         }
         sessionToClientID.removeAll()
         logger.info("WebSocketTransport stopped")
