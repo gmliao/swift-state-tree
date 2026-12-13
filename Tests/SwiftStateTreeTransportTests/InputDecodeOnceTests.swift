@@ -297,7 +297,7 @@ private func countingWalks(_ body: (PayloadNesting.WalkCounter) async throws -> 
     try await PayloadNesting.$walks.withValue(walks) { try await body(walks) }
 }
 
-@Suite("A live input is decoded once, at intake, from its frame's source (#521 PR 2)", .timeLimit(.minutes(1)))
+@Suite("A live input is decoded once, at intake, from its frame's source (#521 PR 2)", .timeLimit(.minutes(2)))
 struct InputDecodeOnceTests {
     @Test("An action and a client event are walked once each, with or without the legacy join",
           arguments: DecodeOnceCodec.all, [false, true])

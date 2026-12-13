@@ -18,7 +18,7 @@ private final class LockedCount: @unchecked Sendable {
     var count: Int { lock.lock(); defer { lock.unlock() }; return value }
 }
 
-@Suite("StopFence", .timeLimit(.minutes(1)))
+@Suite("StopFence", .timeLimit(.minutes(2)))
 struct StopFenceTests {
     @Test("after stop, a hand-off is dropped and counted, and its body doesn't run")
     func dropsAfterStop() async {

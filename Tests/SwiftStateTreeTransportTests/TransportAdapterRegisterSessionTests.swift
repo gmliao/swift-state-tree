@@ -729,7 +729,7 @@ struct B3MembershipGapTests {
 /// B3-1's interim (#546): membership items run on session lanes and the land-wide `.membership`
 /// lane (a join's end placed by #1190's rule), a join start until the keeper's join has its
 /// place in the keeper's order. So join starts of different sessions keep main's order (#234).
-@Suite("#546 B3-1: join starts keep their order on .membership", .timeLimit(.minutes(1)))
+@Suite("#546 B3-1: join starts keep their order on .membership", .timeLimit(.minutes(2)))
 struct B3JoinStartsOrderTests {
     let player = PlayerID("p1")
     let s1 = SessionID("s1"), c1 = ClientID("c1")
@@ -776,7 +776,7 @@ struct B3JoinStartsOrderTests {
 }
 
 /// #1262's review round (Review 6278187004, astra high): the lanes' places and the fencing token.
-@Suite("#546 B3-1: lane places and the teardown's fencing token", .timeLimit(.minutes(1)))
+@Suite("#546 B3-1: lane places and the teardown's fencing token", .timeLimit(.minutes(2)))
 struct B3LanePlacesTests {
     let player = PlayerID("p1")
     let s1 = SessionID("s1"), c1 = ClientID("c1")
@@ -957,7 +957,7 @@ struct B3LanePlacesTests {
 /// disconnect is a leave chain on the adapter's core: its session's lane and `.membership`,
 /// `detach` (a fenced act on the adapter's state), then `keeperLeave`, whose worker awaits the
 /// keeper's leave and clears the player's state in one fenced act that re-reads membership.
-@Suite("#546 B3-1b: the disconnect's leave chain", .timeLimit(.minutes(1)))
+@Suite("#546 B3-1b: the disconnect's leave chain", .timeLimit(.minutes(2)))
 struct AdapterLeaveChainTests {
     let player = PlayerID("p1")
     let s1 = SessionID("s1"), c1 = ClientID("c1")
@@ -1110,7 +1110,7 @@ struct AdapterLeaveChainTests {
 /// A begin admitted before a teardown and stepped after it can't be produced through the adapter:
 /// `.membership` has no key, so its admission is its step (`TurnActor.admit`). #1270's
 /// `beginAdmittedBeforeTheBumpEndsAtItsBegin` covers the engine's half.
-@Suite("#1266 intake: membership items stamped by the machine", .timeLimit(.minutes(1)))
+@Suite("#1266 intake: membership items stamped by the machine", .timeLimit(.minutes(2)))
 struct B3IntakeStampTests {
     let player = PlayerID("p1")
     let s1 = SessionID("s1"), c1 = ClientID("c1")
@@ -1208,7 +1208,7 @@ private final class CoreParks: @unchecked Sendable {
 /// "Queued" is the `.membershipQueued` hold and the core's sleep until the exact instant;
 /// "answered" is the `.registrationChainAnswered` hold, waited on with a hang bound, so a
 /// registration that never answers fails an expectation.
-@Suite("#1291: a registration's lane wait bounded by its caller's deadline", .timeLimit(.minutes(1)))
+@Suite("#1291: a registration's lane wait bounded by its caller's deadline", .timeLimit(.minutes(2)))
 struct RegistrationLaneDeadlineTests {
     let s1 = SessionID("s1"), c1 = ClientID("c1")
     let s2 = SessionID("s2"), c2 = ClientID("c2")
@@ -1505,7 +1505,7 @@ struct RegistrationLaneDeadlineTests {
     }
 }
 
-@Suite("#1295: a queued join start ended with its attempt, and a direct join's deadline", .timeLimit(.minutes(1)))
+@Suite("#1295: a queued join start ended with its attempt, and a direct join's deadline", .timeLimit(.minutes(2)))
 struct JoinStartEndTests {
     let s3 = SessionID("s3"), c3 = ClientID("c3"), p3 = PlayerID("p3")
 

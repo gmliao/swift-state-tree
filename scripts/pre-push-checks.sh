@@ -21,9 +21,9 @@
 #   order-proxies  scripts/check-order-proxies.py --self-test, then Tests and Examples against
 #               scripts/order-proxies-baseline.txt: a release ordered on a frozen settle or a
 #               count poll instead of the event the row asserts (#1399) (CI: build › Order proxies)
-#   timelimit-hangbound  scripts/check-timelimit-hangbound.py --self-test, then Tests: a file that
-#               reaches a hang bound (60 s, read from its source) has every `.timeLimit` longer, so the
-#               named failure doesn't race "Time limit was exceeded" (#1105)
+#   timelimit-hangbound  scripts/check-timelimit-hangbound.py --self-test, then Tests: every
+#               `.timeLimit` is longer than the largest hang bound (60 s, read from its source), so a
+#               wait's named failure doesn't race "Time limit was exceeded" (#1105)
 #   turns-doc-blocks  scripts/check-turns-doc-blocks.py --self-test, then the repository: every
 #               Swift block of the Turns docs appears in a tested file, the comparison
 #               SwiftStateTurnsTests makes after a build (CI: build › swift test)

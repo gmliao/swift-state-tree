@@ -9,13 +9,13 @@ import Testing
 @testable import SwiftStateTurns
 
 struct LoopIntervalTests {
-    @Test("MF2: a 1 ns interval with the clock 10^15 intervals ahead places the next instant in one step", .timeLimit(.minutes(1)))
+    @Test("MF2: a 1 ns interval with the clock 10^15 intervals ahead places the next instant in one step", .timeLimit(.minutes(2)))
     func oneNanosecondFarBehind() {
         let next = KeeperModel.nextLoopInstant(after: TurnInstant(nanoseconds: 0), interval: .nanoseconds(1), now: TurnInstant(nanoseconds: 1_000_000_000_000_000))
         #expect(next == TurnInstant(nanoseconds: 1_000_000_000_000_001), "\(next.nanoseconds)")
     }
 
-    @Test("MF2: a zero interval reaching the schedule (a keeper built without the registration check) still returns, one nanosecond past now", .timeLimit(.minutes(1)))
+    @Test("MF2: a zero interval reaching the schedule (a keeper built without the registration check) still returns, one nanosecond past now", .timeLimit(.minutes(2)))
     func zeroIntervalReturns() {
         let next = KeeperModel.nextLoopInstant(after: TurnInstant(nanoseconds: 5), interval: .zero, now: TurnInstant(nanoseconds: 7))
         #expect(next == TurnInstant(nanoseconds: 8), "\(next.nanoseconds)")

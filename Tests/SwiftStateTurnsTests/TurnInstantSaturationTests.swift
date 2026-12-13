@@ -64,7 +64,7 @@ actor FarTimerActor: TurnActor {
     var sleeperTarget: TurnInstant? { core.sleeperTargetForTesting }
 }
 
-@Suite("TurnInstant arithmetic saturates instead of wrapping (#791)", .timeLimit(.minutes(1)))
+@Suite("TurnInstant arithmetic saturates instead of wrapping (#791)", .timeLimit(.minutes(2)))
 struct TurnInstantSaturationTests {
     @Test("An instant plus a duration that overflows Int64 nanoseconds stays at the range's end")
     func plusSaturates() {

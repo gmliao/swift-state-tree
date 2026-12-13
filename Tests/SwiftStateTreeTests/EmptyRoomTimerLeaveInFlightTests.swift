@@ -108,7 +108,7 @@ private func makeKeeper(tick: Bool = false) async -> (LandKeeper<LeaveInFlightSt
     return (keeper, LeaveInFlightBoxes.box(for: landID), holds)
 }
 
-@Suite("The empty-room timer waits for the leaves in flight (#1167)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("The empty-room timer waits for the leaves in flight (#1167)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct EmptyRoomTimerLeaveInFlightTests {
     @Test("a firing while another leave's OnLeave resolver runs drains nothing; that OnLeave applies, then the timer starts over and drains")
     func firingWaitsForLeaveInFlight() async throws {

@@ -214,7 +214,7 @@ struct RegistrationConvertibleRoot: StateNodeProtocol {
 
 // MARK: - Tests
 
-@Suite("Synced-state registration rows (#535 §4)", .timeLimit(.minutes(1)))
+@Suite("Synced-state registration rows (#535 §4)", .timeLimit(.minutes(2)))
 struct SyncRegistrationTests {
     @Test("An unsupported key type is found through fields, optionals, collections, plain structs and nested nodes; a supported or server-only one isn't")
     func unsupportedKeys() {

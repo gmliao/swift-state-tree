@@ -54,7 +54,7 @@ private func stderr(_ result: ExitTest.Result?) -> String {
     String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
 }
 
-@Suite("#1239: the deciding tripwire", .timeLimit(.minutes(1)))
+@Suite("#1239: the deciding tripwire", .timeLimit(.minutes(2)))
 struct FlowDecidingTripwireTests {
     // MARK: deciding (§3.4): nothing between a link's validate and apply
 

@@ -174,7 +174,7 @@ private struct PPRowsRun {
 
 @Suite(
     "The per-player tables with row addressing in effect (#514)",
-    .timeLimit(.minutes(1))
+    .timeLimit(.minutes(2))
 )
 struct PerPlayerSyncTablesRowsTests {
     @Test("Per-player frames are the same with the per-player tables on and off, and every client reaches its view", arguments: RowAddressingEncoding.allCases)

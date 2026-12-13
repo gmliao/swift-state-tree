@@ -64,7 +64,7 @@ private func twoLinks(_ runs: Runs, holdsSecond: Bool = false) -> FlowDefinition
         .end().definition
 }
 
-@Suite("#1417: a request link's prepare may pass its value on", .timeLimit(.minutes(1)))
+@Suite("#1417: a request link's prepare may pass its value on", .timeLimit(.minutes(2)))
 struct FlowPrepareSkipTests {
     @Test("a link with nothing to resolve runs no worker and files no request; the next link runs in the same entry")
     func nothingToResolveRunsNoWorker() async {

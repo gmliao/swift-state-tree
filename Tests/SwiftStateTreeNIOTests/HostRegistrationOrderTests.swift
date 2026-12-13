@@ -99,7 +99,7 @@ private final class FirstRegistrationHold: Sendable {
     }
 }
 
-@Suite("NIOLandHost: registrations against the start and the shutdown (#1215)", .timeLimit(.minutes(1)))
+@Suite("NIOLandHost: registrations against the start and the shutdown (#1215)", .timeLimit(.minutes(2)))
 struct HostRegistrationOrderTests {
     @Test("a register on a host that has shut down is refused, and nothing is registered")
     func registerAfterShutdownIsRefused() async throws {

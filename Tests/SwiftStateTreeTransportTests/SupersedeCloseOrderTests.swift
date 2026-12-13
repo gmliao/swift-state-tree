@@ -203,7 +203,7 @@ private actor TwoArgumentOrderedTransport: Transport {
     nonisolated var supportsCloseSession: Bool { true }
 }
 
-@Suite("A superseded session's close waits behind its queued frames (#909)", .timeLimit(.minutes(1)))
+@Suite("A superseded session's close waits behind its queued frames (#909)", .timeLimit(.minutes(2)))
 struct SupersedeCloseOrderTests {
     let a = SessionID("a"), ca = ClientID("ca")
     let a2 = SessionID("a2"), ca2 = ClientID("ca2")
@@ -508,7 +508,7 @@ struct SupersedeCloseOrderTests {
 
 // MARK: - #911: the first close decided for a connection is the one it gets
 
-@Suite("The first close decided for a connection is the one it gets (#911)", .timeLimit(.minutes(1)))
+@Suite("The first close decided for a connection is the one it gets (#911)", .timeLimit(.minutes(2)))
 struct CloseDecisionOrderTests {
     let a = SessionID("a"), ca = ClientID("ca")
     let a2 = SessionID("a2"), ca2 = ClientID("ca2")

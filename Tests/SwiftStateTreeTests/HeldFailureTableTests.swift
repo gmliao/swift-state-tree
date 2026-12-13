@@ -42,7 +42,7 @@ private func expectAligned(_ keeper: LandKeeper<HeldFailureState>, _ step: Strin
     #expect(await keeper.failureTableMissesForTesting() == 0, "\(step)", sourceLocation: sourceLocation)
 }
 
-@Suite("The failure table and the action tables", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("The failure table and the action tables", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct HeldFailureTableTests {
 
     @Test("The table holds an unread failure until it is read, and nothing after", arguments: [true, false])

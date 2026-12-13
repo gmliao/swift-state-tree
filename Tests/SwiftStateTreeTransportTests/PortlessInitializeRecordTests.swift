@@ -85,7 +85,7 @@ enum PortlessInitializeScenario {
     }
 }
 
-@Suite("Portless initialize: records across #546 L2d-2", .timeLimit(.minutes(1)), .resolverDeadlinesOff, .drainsFixtureKeepers)
+@Suite("Portless initialize: records across #546 L2d-2", .timeLimit(.minutes(2)), .resolverDeadlinesOff, .drainsFixtureKeepers)
 struct PortlessInitializeRecordTests {
     /// One top-level member of a frame's tree form, re-encoded with sorted keys.
     static func member(_ key: String, of frame: String) throws -> String {

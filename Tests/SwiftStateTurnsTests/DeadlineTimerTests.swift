@@ -4,7 +4,7 @@ import Testing
 /// The core's one timer for every deadline (#621 item 2, Notes/plans/2026-11-21-turns-shared-
 /// deadline-timer.md §4.3). Time is the test clock's release horizon; every wait is an event
 /// ("timer wake #n", "superseded wake #n", "woke deadline N", a diagnostic) under the hang bound.
-@Suite("Turn core: the shared deadline timer (#621 item 2)", .timeLimit(.minutes(1)))
+@Suite("Turn core: the shared deadline timer (#621 item 2)", .timeLimit(.minutes(2)))
 struct DeadlineTimerTests {
     @Test("2: one sleeper for every deadline and timer; due entries step in instant then arm order, each in its own batch")
     func oneSleeper() async {

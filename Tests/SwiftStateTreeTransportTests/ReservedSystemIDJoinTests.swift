@@ -89,7 +89,7 @@ private func legacyAdapter() async -> (TransportAdapter, LandKeeper<RouterTestSt
     return (adapter, keeper, transport)
 }
 
-@Suite("A join under the reserved _system IDs is refused on a land without authentication (#1062)", .timeLimit(.minutes(1)))
+@Suite("A join under the reserved _system IDs is refused on a land without authentication (#1062)", .timeLimit(.minutes(2)))
 struct ReservedSystemIDJoinTests {
     @Test("Router join: a reserved player, session or client ID is refused, and no land binds the session", arguments: ReservedSlot.allCases)
     func routerRefuses(_ slot: ReservedSlot) async throws {
@@ -190,7 +190,7 @@ private func replyMessage(_ data: Data) -> String? {
 
 private let reservedPlayerMessage = "playerID \"_system\" is reserved for the server"
 
-@Suite("A join admitted under the reserved player is refused, wherever the player comes from (#1062, #1247 review)", .timeLimit(.minutes(1)))
+@Suite("A join admitted under the reserved player is refused, wherever the player comes from (#1062, #1247 review)", .timeLimit(.minutes(2)))
 struct ReservedSystemIDAdmissionTests {
 
     @Test("Legacy join: a host guest factory that names _system is refused with JOIN_DENIED, and nothing joins")
@@ -241,7 +241,7 @@ struct ReservedSystemIDAdmissionTests {
 
 // MARK: - A refusal for an older connection leaves the live one alone (#1247 review S1)
 
-@Suite("A registration refused for an older connection doesn't end the session's live connection (#1247 review)", .timeLimit(.minutes(1)))
+@Suite("A registration refused for an older connection doesn't end the session's live connection (#1247 review)", .timeLimit(.minutes(2)))
 struct RegistrationRefusalGenerationTests {
     /// A session joined as p1 on its first connection (generation 1).
     private func joinedSession() async throws -> (TransportAdapter, SessionID, ClientID) {

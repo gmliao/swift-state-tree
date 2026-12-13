@@ -14,7 +14,7 @@ import Testing
 @Suite(
     "Wall-clock cadence smoke",
     .serialized,
-    .timeLimit(.minutes(1)),
+    .timeLimit(.minutes(2)),
     .enabled(
         if: ProcessInfo.processInfo.environment["WALL_CLOCK_TESTS"] == "1",
         "WALL_CLOCK_TESTS=1 runs it, in a process of its own"

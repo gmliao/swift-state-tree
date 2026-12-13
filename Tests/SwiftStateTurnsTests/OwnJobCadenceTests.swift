@@ -8,7 +8,7 @@ import Testing
 /// changed budget, a `>` for `>=`, a missing reset, a missing charge or a per-site counter each
 /// change a count. Each test also counts its site's job starts, so it shows it reached its site.
 /// Every interleaving is ordered by a gate or an awaited hop, never by time.
-@Suite("Turn core: every job the core schedules for itself is charged to one budget (#1076)", .timeLimit(.minutes(1)))
+@Suite("Turn core: every job the core schedules for itself is charged to one budget (#1076)", .timeLimit(.minutes(2)))
 struct OwnJobCadenceTests {
     /// B1's chain: each step arms an `.afterBatch` follow-up, so a chain of `cap` steps runs
     /// `cap - 1` continuation jobs and no other own job.

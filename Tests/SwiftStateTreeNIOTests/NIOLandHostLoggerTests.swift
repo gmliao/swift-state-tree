@@ -111,7 +111,7 @@ private func runHost(hostLogger: Logger, landLogger: Logger?) async throws {
     try await host.shutdown()
 }
 
-@Suite("NIOLandHost: the configured logger reaches the realm and the land's stack", .timeLimit(.minutes(1)))
+@Suite("NIOLandHost: the configured logger reaches the realm and the land's stack", .timeLimit(.minutes(2)))
 struct NIOLandHostLoggerTests {
     @Test("With no land logger, the host's logger and its level reach the realm, router, manager and transport", arguments: [Logger.Level.info, .error])
     func hostLoggerReachesTheStack(level: Logger.Level) async throws {

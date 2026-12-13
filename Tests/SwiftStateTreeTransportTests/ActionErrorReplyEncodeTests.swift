@@ -27,7 +27,7 @@ private func makeThrowingActionLand() -> LandDefinition<UntypedPayloadState> {
     }
 }
 
-@Suite("An action's error reply that doesn't encode ends the land (#691)", .serialized, .timeLimit(.minutes(1)))
+@Suite("An action's error reply that doesn't encode ends the land (#691)", .serialized, .timeLimit(.minutes(2)))
 struct ActionErrorReplyEncodeTests {
     @Test("the error reply reaches the client, and the land runs on", arguments: UntypedPayloadEncoding.allCases)
     func errorReplyIsSent(encoding: UntypedPayloadEncoding) async throws {

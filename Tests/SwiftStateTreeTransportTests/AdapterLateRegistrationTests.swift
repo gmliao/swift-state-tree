@@ -63,7 +63,7 @@ private struct LateRegistrationFixture {
     }
 }
 
-@Suite("#546 B3-1 rows c and e: the registration's success point and its fence", .timeLimit(.minutes(1)))
+@Suite("#546 B3-1 rows c and e: the registration's success point and its fence", .timeLimit(.minutes(2)))
 struct AdapterLateRegistrationTests {
     let player = PlayerID("p1")
     let session = SessionID("s1")
@@ -273,7 +273,7 @@ extension LandKeeper where State == LateRegistrationState {
 
 /// Review on #1269 (MF2 to MF4): the notice carrier is a sink the adapter installs on its
 /// keeper, independent of the attach; a land's clear posts a floor; the fence fails closed.
-@Suite("#546 B3-1 row c: the keeper's entry notice sink", .timeLimit(.minutes(1)))
+@Suite("#546 B3-1 row c: the keeper's entry notice sink", .timeLimit(.minutes(2)))
 struct AdapterEntryNoticeSinkTests {
     let player = PlayerID("p1")
     let s1 = SessionID("s1"), c1 = ClientID("c1")

@@ -98,7 +98,7 @@ private let deferredLeaveCells: [String] = [
     "off|jsonOpcode|false|false|hashes",
 ]
 
-@Suite("A deferred sync after a leave moves a change into the retry's frame (#1163)", .timeLimit(.minutes(1)))
+@Suite("A deferred sync after a leave moves a change into the retry's frame (#1163)", .timeLimit(.minutes(2)))
 struct SyncDeferredLeaveSyncTests {
     @Test("The retry after the late join's OnJoin: s1 and s3 one frame more, s4's first update differs, one deferral", arguments: deferredLeaveCells)
     func deferredLeaveSyncSplitsTheLateJoin(cell: String) async throws {

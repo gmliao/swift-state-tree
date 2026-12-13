@@ -460,7 +460,7 @@ struct JoinByNameOnTheWireTests {
 /// and the stock one refuses it; this is for one that does) never inherits the identity an
 /// earlier connection had under that ID. With #1097 step 6 an inherited identity would also be
 /// a verified one.
-@Suite("A connect replaces the authentication cached for its session ID (#1159)", .timeLimit(.minutes(1)))
+@Suite("A connect replaces the authentication cached for its session ID (#1159)", .timeLimit(.minutes(2)))
 struct ConnectReplacesCachedAuthenticationTests {
     private func makeAdapter() async -> (LandKeeper<RouterTestState>, TransportAdapter) {
         let definition = Land("identity-cache", using: RouterTestState.self) { Rules {} }
@@ -630,7 +630,7 @@ private func reuseRouter(authenticating: Bool) async throws -> (WebSocketTranspo
     return (transport, router, manager)
 }
 
-@Suite("A reused session ID never joins as the earlier connection's player (#1159)", .timeLimit(.minutes(1)))
+@Suite("A reused session ID never joins as the earlier connection's player (#1159)", .timeLimit(.minutes(2)))
 struct ReusedIDWhileTheOldDisconnectIsInFlightTests {
     /// The router ends a session in its own segment and forwards the adapter's disconnect from
     /// a Task. A transport that reuses the ID can connect and join in between. The forward is

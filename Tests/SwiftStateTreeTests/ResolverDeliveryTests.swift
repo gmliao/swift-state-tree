@@ -242,7 +242,7 @@ private func recordedSequenceGaps(_ frames: [ReevaluationTickFrame]) -> [Int64] 
     return (0...highest).filter { !recorded.contains($0) }
 }
 
-@Suite("Resolver result delivered as a validated input", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+@Suite("Resolver result delivered as a validated input", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct ResolverDeliveryTests {
     @Test("The sender leaves while its action's resolvers run: the delivery is rejected", arguments: [true, false], [false, true])
     func senderLeavesDuringResolvers(tick: Bool, inTurn: Bool) async throws {

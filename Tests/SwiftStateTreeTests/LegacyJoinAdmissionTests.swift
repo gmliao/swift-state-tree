@@ -50,7 +50,7 @@ private func legacyJoin(_ keeper: LandKeeper<LegacyJoinState>, _ player: String,
     try await keeper.join(playerID: PlayerID(player), clientID: ClientID(client), sessionID: SessionID(client))
 }
 
-@Suite("join(playerID:) goes through the land's admission (#903)", .timeLimit(.minutes(1)))
+@Suite("join(playerID:) goes through the land's admission (#903)", .timeLimit(.minutes(2)))
 struct LegacyJoinAdmissionTests {
     @Test("J1: a CanJoin denial throws JoinError.custom with its reason, and the land gets no player")
     func canJoinDenialThrows() async throws {

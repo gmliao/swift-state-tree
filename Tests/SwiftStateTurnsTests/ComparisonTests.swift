@@ -77,7 +77,7 @@ struct HeldProfiles: ProfileStore {
     }
 }
 
-@Suite("The documentation's comparison: a leave during a join's load", .timeLimit(.minutes(1)))
+@Suite("The documentation's comparison: a leave during a join's load", .timeLimit(.minutes(2)))
 struct ComparisonTests {
     @Test("A plain actor seats a player who already left (the hazard, shown on purpose)")
     func naiveSeatsAGhost() async {

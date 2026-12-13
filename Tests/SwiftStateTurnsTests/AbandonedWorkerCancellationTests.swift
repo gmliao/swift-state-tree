@@ -147,7 +147,7 @@ actor CancelActor: TurnActor {
     var openRequests: Int { pendingWork(.requests) }
 }
 
-@Suite("An abandoned request's worker is cancelled (structured cancellation)", .timeLimit(.minutes(1)))
+@Suite("An abandoned request's worker is cancelled (structured cancellation)", .timeLimit(.minutes(2)))
 struct AbandonedWorkerCancellationTests {
     /// A worker parked inside its await, then `abandon`: the worker sees the cancellation, its
     /// result goes to `handleLateResult`, and no handle or request is left.
@@ -292,7 +292,7 @@ struct AbandonedWorkerCancellationTests {
 /// The mailbox side of the rule: a cancelled worker that returns nil is an idle completion (no
 /// entry, no ordinal), live and replayed alike; a follow-up's gate has no handle and is never
 /// cancelled.
-@Suite("Cancelled workers on a mailbox core", .timeLimit(.minutes(1)))
+@Suite("Cancelled workers on a mailbox core", .timeLimit(.minutes(2)))
 struct MailboxWorkerCancellationTests {
     @Test("A cancelled worker's nil completion is idle: no step, no handle left, and the replay matches the live run")
     func cancelledNilCompletionIsIdle() async {

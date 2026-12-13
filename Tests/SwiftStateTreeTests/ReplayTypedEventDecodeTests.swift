@@ -558,7 +558,7 @@ struct ReplayTypedEventDecodeTests {
 
 // MARK: - Recorded event targets (#641)
 
-@Suite("ReplayEventTargetTests", .timeLimit(.minutes(1)))
+@Suite("ReplayEventTargetTests", .timeLimit(.minutes(2)))
 struct ReplayEventTargetTests {
     /// Every target form `ReevaluationEventTargetRecord.from(_:)` doesn't write.
     private static let malformed: [(kind: String, ids: [String])] = [

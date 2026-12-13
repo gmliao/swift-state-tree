@@ -103,7 +103,7 @@ private extension FlowProbeActor {
     }
 }
 
-@Suite("#954 Q-5b-1 (B): a supersede ends the parked older instance in the claiming step", .timeLimit(.minutes(1)))
+@Suite("#954 Q-5b-1 (B): a supersede ends the parked older instance in the claiming step", .timeLimit(.minutes(2)))
 struct FlowSupersedeWalkTests {
     @Test("Parked on a request: the older caller is answered, its reservation freed and its request retired before its worker returns")
     func parkedOnARequest() async throws {

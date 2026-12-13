@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""A suite's `.timeLimit` must exceed the hang bound of the waits its tests use (#1105).
+"""Every `.timeLimit` in Tests/ must exceed the hang bound (#1105).
 
 A test's wait on an event that may never come ends at a hang bound (60 s) with a named failure
 message. A suite whose `.timeLimit` is that long or shorter races it: "Time limit was exceeded"
 can win, and the message that names the missing event is lost (#1430 round 5, R5-f).
 
-The bounds are read from the source, not written here. Each row of BOUNDS names the file and the
-declaration that holds a bound, and the identifiers that put a test under it. A Tests/ Swift file
-that names one of the identifiers (outside comments and strings) is under that bound, and every
-`.timeLimit(.minutes(N))` / `.timeLimit(.seconds(N))` in it must be longer. The check is per file,
-not per suite: a file with two suites holds both to the bound.
+The rule fails closed: it doesn't ask which tests reach a bound (the waits reach it through
+many helpers: `TestGate.waitForArrivals`, `pollUntil`, the harnesses), it holds every `.timeLimit`
+in a Tests/ Swift file to the largest bound. The bounds are read from the source, not written
+here: each row of BOUNDS names the file and the declaration that holds one. A bound that can't be
+read fails the check. A `.timeLimit(` that isn't `.minutes(N)` or `.seconds(N)` with a literal N
+fails too, rather than being skipped: the check can't compare it.
 
 Usage: scripts/check-timelimit-hangbound.py [--self-test] [repo root]
 """
@@ -20,27 +21,19 @@ import re
 import sys
 import tempfile
 
-# (file holding the bound, the declaration whose `.seconds(N)` is it, identifiers that use it)
+# (file holding the bound, the declaration whose `.seconds(N)` is it)
 BOUNDS = [
-    (
-        "Sources/SwiftStateTurnsTesting/TurnDriver.swift",
-        r"static\s+let\s+hangBound\s*:\s*Duration\s*=\s*\.seconds\((\d+)\)",
-        ["TurnDriver", "KeeperTestHarness", "FlowHarness", "KeeperReplay", "AdapterTestHarness", "DeterminismCheck"],
-    ),
-    (
-        "Tests/SwiftStateTreeTestSupport/TestGate.swift",
-        r"let\s+testHangBound\s*:\s*Duration\s*=\s*\.seconds\((\d+)\)",
-        ["testHangBound", "withinHangBound", "resultWithinHangBound", "RecordingConnection"],
-    ),
-    (
-        "Tests/SwiftStateTurnsTests/Support/HangBound.swift",
-        r"let\s+turnTestHangBound\s*:\s*Duration\s*=\s*\.seconds\((\d+)\)",
-        ["turnTestHangBound"],
-    ),
+    ("Sources/SwiftStateTurnsTesting/TurnDriver.swift",
+     r"static\s+let\s+hangBound\s*:\s*Duration\s*=\s*\.seconds\((\d+)\)"),
+    ("Tests/SwiftStateTreeTestSupport/TestGate.swift",
+     r"let\s+testHangBound\s*:\s*Duration\s*=\s*\.seconds\((\d+)\)"),
+    ("Tests/SwiftStateTurnsTests/Support/HangBound.swift",
+     r"let\s+turnTestHangBound\s*:\s*Duration\s*=\s*\.seconds\((\d+)\)"),
 ]
 
 STRING = re.compile(r'"(?:\\.|[^"\\])*"')
 LIMIT = re.compile(r"\.timeLimit\(\s*\.(minutes|seconds)\(\s*(\d+)\s*\)\s*\)")
+ANY_LIMIT = re.compile(r"\.timeLimit\(")
 
 
 def code_of(line: str) -> str:
@@ -54,9 +47,9 @@ def code_text(text: str) -> str:
 
 
 def read_bounds(root: pathlib.Path, problems):
-    """(bound in seconds, identifier pattern, source file) per row."""
+    """(bound in seconds, the file that declares it) per row that could be read."""
     rows = []
-    for name, declaration, identifiers in BOUNDS:
+    for name, declaration in BOUNDS:
         path = root / name
         if not path.exists():
             problems.append(f"{name}: the file with the hang bound doesn't exist")
@@ -65,8 +58,7 @@ def read_bounds(root: pathlib.Path, problems):
         if not found:
             problems.append(f"{name}: no declaration matching {declaration}")
             continue
-        pattern = re.compile(r"\b(" + "|".join(identifiers) + r")\b")
-        rows.append((int(found.group(1)), pattern, name))
+        rows.append((int(found.group(1)), name))
     return rows
 
 
@@ -76,35 +68,35 @@ def check(root: pathlib.Path, out) -> int:
     checked = 0
     tests = root / "Tests"
     if tests.is_dir() and rows:
+        bound, source = max(rows)
         for path in sorted(tests.rglob("*.swift")):
             code = code_text(path.read_text(encoding="utf-8"))
-            limits = [(m.group(1), int(m.group(2)), code.count("\n", 0, m.start()) + 1) for m in LIMIT.finditer(code)]
-            if not limits:
-                continue
             name = path.relative_to(root).as_posix()
-            for bound, pattern, source in rows:
-                used = pattern.search(code)
-                if not used:
+            for m in ANY_LIMIT.finditer(code):
+                line = code.count("\n", 0, m.start()) + 1
+                literal = LIMIT.match(code, m.start())
+                if not literal:
+                    problems.append(f"{name}:{line}: a .timeLimit this check can't read (only .minutes(N) / .seconds(N) with a literal N); compare it with the {bound} s hang bound by hand and use that form")
                     continue
-                for unit, value, line in limits:
-                    checked += 1
-                    seconds = value * 60 if unit == "minutes" else value
-                    if seconds <= bound:
-                        problems.append(
-                            f"{name}:{line}: .timeLimit({unit} {value}) is not longer than the {bound} s hang bound "
-                            f"({source}), which this file reaches through `{used.group(1)}`: the named failure races "
-                            f"\"Time limit was exceeded\"; give the suite more than {bound} s"
-                        )
+                checked += 1
+                value = int(literal.group(2))
+                seconds = value * 60 if literal.group(1) == "minutes" else value
+                if seconds <= bound:
+                    problems.append(
+                        f"{name}:{line}: .timeLimit({literal.group(1)} {value}) is not longer than the {bound} s hang bound "
+                        f"({source}): the named failure of a wait that hits the bound races \"Time limit was exceeded\"; "
+                        f"give the suite more than {bound} s"
+                    )
     for problem in problems:
         print(problem, file=out)
     if problems:
         print(f"check-timelimit-hangbound: {len(problems)} failure(s)", file=out)
         return 1
-    print(f"check-timelimit-hangbound: {checked} limit(s) under a hang bound, all longer", file=out)
+    print(f"check-timelimit-hangbound: {checked} limit(s), all longer than the hang bound", file=out)
     return 0
 
 
-# The self-test's tree: the three bound files, then one passing and one failing row.
+# The self-test's tree: the three bound files, plus each case's test files.
 BOUND_FILES = {
     "Sources/SwiftStateTurnsTesting/TurnDriver.swift":
         "package enum TurnDriver {\n    package static let hangBound: Duration = .seconds(60)\n}\n",
@@ -118,26 +110,27 @@ def self_test() -> int:
         return {**BOUND_FILES, **files}
 
     cases = [
-        ("a driver user with two minutes", tree(**{"Tests/A/Ok.swift":
-            '@Suite("x", .timeLimit(.minutes(2)))\nstruct S { let h = KeeperTestHarness() }\n'}), 0),
-        ("a driver user with one minute", tree(**{"Tests/A/Bad.swift":
-            '@Suite("x", .timeLimit(.minutes(1)))\nstruct S { let h = KeeperTestHarness() }\n'}), 1),
-        ("a user of withinHangBound with 60 seconds", tree(**{"Tests/A/Bad.swift":
-            '@Suite("x", .timeLimit(.seconds(60)))\nstruct S { func f() async { _ = await withinHangBound { } } }\n'}), 1),
-        ("a user of withinHangBound with 61 seconds", tree(**{"Tests/A/Ok.swift":
-            '@Suite("x", .timeLimit(.seconds(61)))\nstruct S { func f() async { _ = await withinHangBound { } } }\n'}), 0),
-        ("a suite that uses no bound, one minute", tree(**{"Tests/A/Plain.swift":
-            '@Suite("x", .timeLimit(.minutes(1)))\nstruct S { }\n'}), 0),
-        ("the identifier only in a comment and a string", tree(**{"Tests/A/Plain.swift":
-            '// KeeperTestHarness\n@Suite("KeeperTestHarness", .timeLimit(.minutes(1)))\nstruct S { }\n'}), 0),
-        ("a per-test limit in a user's file", tree(**{"Tests/A/Bad.swift":
-            'struct S {\n    @Test("t", .timeLimit(.minutes(1)))\n    func t() { _ = FlowHarness.self }\n}\n'}), 1),
-        ("the turns' own bound", tree(**{"Tests/B/Bad.swift":
-            '@Suite("x", .timeLimit(.minutes(1)))\nstruct S { let b = turnTestHangBound }\n'}), 1),
-        ("a bound file without its declaration", {**BOUND_FILES, "Tests/SwiftStateTreeTestSupport/TestGate.swift": "// gone\n"}, 1),
-        ("the bound is read from the source (90 s, a 90 s limit)", tree(**{
+        ("a limit of two minutes", tree(**{"Tests/A/Ok.swift":
+            '@Suite("x", .timeLimit(.minutes(2)))\nstruct S { }\n'}), 0),
+        ("a limit of one minute, in a file that uses no helper at all", tree(**{"Tests/A/Bad.swift":
+            '@Suite("x", .timeLimit(.minutes(1)))\nstruct S { }\n'}), 1),
+        ("60 seconds", tree(**{"Tests/A/Bad.swift":
+            '@Suite("x", .timeLimit(.seconds(60)))\nstruct S { }\n'}), 1),
+        ("61 seconds", tree(**{"Tests/A/Ok.swift":
+            '@Suite("x", .timeLimit(.seconds(61)))\nstruct S { }\n'}), 0),
+        ("a per-test limit", tree(**{"Tests/A/Bad.swift":
+            'struct S {\n    @Test("t", .timeLimit(.minutes(1)))\n    func t() { }\n}\n'}), 1),
+        ("a limit only in a comment and a string", tree(**{"Tests/A/Ok.swift":
+            '// .timeLimit(.minutes(1))\nlet s = ".timeLimit(.minutes(1))"\nstruct S { }\n'}), 0),
+        ("a limit of a form the check can't read", tree(**{"Tests/A/Odd.swift":
+            'let n = 5\n@Suite("x", .timeLimit(.minutes(n)))\nstruct S { }\n'}), 1),
+        ("a limit of another unit form", tree(**{"Tests/A/Odd.swift":
+            '@Suite("x", .timeLimit(.hours(1)))\nstruct S { }\n'}), 1),
+        ("the largest bound counts (90 s, a 90 s limit)", tree(**{
             "Tests/SwiftStateTreeTestSupport/TestGate.swift": "package let testHangBound: Duration = .seconds(90)\n",
-            "Tests/A/Bad.swift": '@Suite("x", .timeLimit(.seconds(90)))\nstruct S { let b = testHangBound }\n'}), 1),
+            "Tests/A/Bad.swift": '@Suite("x", .timeLimit(.seconds(90)))\nstruct S { }\n'}), 1),
+        ("a bound file without its declaration", {**BOUND_FILES, "Tests/SwiftStateTreeTestSupport/TestGate.swift": "// gone\n"}, 1),
+        ("a missing bound file", {k: v for k, v in BOUND_FILES.items() if "TurnDriver" not in k}, 1),
     ]
     failed = 0
     for label, files, want in cases:

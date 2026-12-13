@@ -151,7 +151,7 @@ private func holdsPayload(_ value: Any) -> Bool {
     return Mirror(reflecting: value).children.contains { holdsPayload($0.value) }
 }
 
-@Suite("#1321: a flow request carries its worker's input by value", .timeLimit(.minutes(1)))
+@Suite("#1321: a flow request carries its worker's input by value", .timeLimit(.minutes(2)))
 struct FlowRequestPayloadTests {
     @Test("R1: a worker whose instance was superseded between its launch and its run gets its payload, reads its cancel, runs no body")
     func supersededBeforeTheRun() async {
