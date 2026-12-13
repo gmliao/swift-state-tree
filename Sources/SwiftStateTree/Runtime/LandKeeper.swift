@@ -1079,7 +1079,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             coreBehavior.declareDrainFlow()
             // The initialization flow (F6a-1), the default since F6b.
             if KeeperInitializationPath.forNewKeepers == .flow { coreBehavior.declareInitializationFlow() }
-            // The leave flows (F4a), behind `KEEPER_LEAVE_PATH` until F4b flips its default.
+            // The leave flows (F4a), the default since F4b; `KEEPER_LEAVE_PATH=drive` keeps the drive leave.
             if KeeperLeavePath.forNewKeepers == .flow { coreBehavior.declareLeaveFlows() }
             // A join's input turn takes a record number only when it will be OnJoin's (#954
             // 5b-2b, case 12): a land without OnJoin records nothing for a join.

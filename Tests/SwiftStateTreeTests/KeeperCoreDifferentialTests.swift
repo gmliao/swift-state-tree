@@ -831,10 +831,10 @@ extension LiveLandTurns {
     }
 
     /// The step a leave's OnLeave resolvers end in, by the keeper's leave path (#1335 F4a): the
-    /// drive's `leaveStepped`, or the leave flow's resolve result, a `flowStep`. Take the mark
+    /// leave flow's resolve result, a `flowStep` (the default since F4b), or the drive's `leaveStepped`. Take the mark
     /// before the resolvers are released; `waitForLeaveResolversStepped` waits for one more.
     func leaveResolversStepMark() -> (name: String, count: Int) {
-        let name = KeeperLeavePath.forNewKeepers == .flow ? "flowStep" : "leaveStepped"
+        let name = KeeperLeavePath.forNewKeepers == .drive ? "leaveStepped" : "flowStep"
         return (name, diff.steppedEvents.events.filter { $0 == name }.count)
     }
 

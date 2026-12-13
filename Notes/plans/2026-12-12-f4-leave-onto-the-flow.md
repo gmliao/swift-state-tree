@@ -1,6 +1,6 @@
 # F4: the keeper's leave onto the flow, with OnLeaveFailed (#1335 §3, #1326)
 
-Status: rev 3, plan only. F4-0 merged (#1360, 3e011f45). Rev 3 rewrites §3.2 for F4a against the engine as it stands after F5c (#1411): two flow definitions instead of one with two start values, the drain exit (which ends the leave's window), no scope claim, and the selector; it folds in mac-mini-3's premise read at 3e011f45. Rev 2 answered Review on rev 1: the reply to a failed leave, the takeover's start, the counter, the record wiring, `description`'s stability, and who reads the leave's outcome. Umbrella: #1335 §3 (F4a, F4b, F4c; checked at F4: #1326, #1069, #993; #1097 row 4.7.1). After #1238 PR 2: the leave flow is written against the core's router, not hand forwarding.
+Status: rev 3.2, F4b as built (§3.3.1). F4-0 merged (#1360, 3e011f45). Rev 3 rewrites §3.2 for F4a against the engine as it stands after F5c (#1411): two flow definitions instead of one with two start values, the drain exit (which ends the leave's window), no scope claim, and the selector; it folds in mac-mini-3's premise read at 3e011f45. Rev 2 answered Review on rev 1: the reply to a failed leave, the takeover's start, the counter, the record wiring, `description`'s stability, and who reads the leave's outcome. Umbrella: #1335 §3 (F4a, F4b, F4c; checked at F4: #1326, #1069, #993; #1097 row 4.7.1). After #1238 PR 2: the leave flow is written against the core's router, not hand forwarding.
 
 ## 1. What exists (read at origin/main 8919214e; mac-mini-3's inventory at e8aeb23d)
 
@@ -186,6 +186,13 @@ The leave flow becomes the live default. Sweep for callers of the old path, as F
 - the test twins;
 - the drivers that step once per signal (`waitForJoinsAwaitingTick`'s readers).
 
+#### 3.3.1 Rev 3.2: F4b as built
+
+- **The flip** is one default: `KeeperLeavePath.fromEnvironment` falls back to `flow` (KeeperLeaveFlow.swift:20). `KEEPER_LEAVE_PATH=drive` keeps the drive leave until F4c. Both declaration sites (LandKeeper.swift:1083, :1791) read the same TaskLocal, so the core and its twin flip together.
+- **The sweep** found no other caller. Nothing in `Examples/`, `Tools/`, `scripts/`, `docs/` or `.github/` names `KEEPER_LEAVE_PATH` or `KeeperLeavePath`, so before the flip every suite ran on drive unless a row passed a path.
+- **Rows.** The rows that take `[drive, flow]` stay as they are (KeeperLeaveFlowTests; OnLeaveFailedTests:245). The three that branch on the default already read the selector, not a constant: KeeperTestHarnessTests.swift:297 and :732, and KeeperCoreDifferentialTests.swift:837. They now test for `.drive` explicitly, and their comments name flow as the default. The rows that hold OnLeave and pass no path now run on flow. The hold matches on both paths: the drive's `.leave` effect with filing nil, and the flow's resolve seam with its filing (LiveLandTurns.swift:583-596).
+- **For F4c:** the comment on `.leaveStepped`'s failure arm (KeeperMachine.swift:928, "the maintainer's choice is open") is stale. The maintainer decided it on 2026-12-11 (#1326), and it goes with the arm. #1326 is still open on GitHub, although §5 says F4-0 closed it.
+
 ### 3.4 F4c: delete the drive leave
 
 Delete:
@@ -257,6 +264,9 @@ F4-0 doesn't depend on #1238; F4a does (PR 2).
 - P5 (rev 3), read at cfb8df1d, not run: a scope claim supersedes the latest instance of that scope whatever its definition (`endSupersededByClaims`, Flow.swift:2507-2524, keyed by `flows.latest[scope]`; the commit sets it, :2824). F4a's no-supersede row checks it on the keeper.
 
 The call sites in §1 are read at 8919214e.
+
+Rev 3.2, F4b as built:
+Probes: none — the flip is a default, not a claim about how Swift behaves. It is checked by two full `swift test` runs on the dev Mac (debug, Swift 6.4.3), one under the new default (flow) and one under `KEEPER_LEAVE_PATH=drive`. Before that, mac-mini-1's full run on #1434 at 1d8ce11c with `KEEPER_INITIALIZATION_PATH=flow KEEPER_LEAVE_PATH=flow` passed with 0 failures.
 
 Rev 3.1, F4a as built:
 Probes: none — rev 3.1 records F4a as built, and each of its claims is a named test row in F4a's own pull request, run red first on the dev Mac (debug, Swift 6.4.3), not a plan probe. The rows: `drainFlagMeansNoPlayersAndNoLeaves` (mac-mini-3's stop-then-leave premise does not hold), `failureDuringTakeoverIntake` and `failureInTakeoverIntakeRetiresNothing` (#1414), `failedLandDuringTheResolvers`, `takeoverLeaveAppliesItsFailure`, `droppedPendingLeaveCounts`, `stopDuringTheResolvers` and `x1ReportsALeaveWithNoOwner`.
