@@ -588,10 +588,9 @@ struct TransportAdapterInTurnSyncTests {
     func coincidentSyncFolds() async throws {
         // Loops run (hourly), so the keeper has a tick task and a sync task; the test drives one
         // sync loop iteration on the core by hand, with its own tick deadline (#1090).
-        let firstTickSleep = FirstTickSleepSignal()
-        let f = try await Self.makeTimedFixture(tick: .seconds(3600), sync: .seconds(3600), firstTickSleep: firstTickSleep)
-        // The tick loop has written its first deadline: the test's own deadlines stay.
-        await firstTickSleep.waitUntilReached()
+        // The loops' schedule is set in the initialization's step (F6d): no loop writes a
+        // deadline after it, so the test's own deadlines stay.
+        let f = try await Self.makeTimedFixture(tick: .seconds(3600), sync: .seconds(3600))
         try #require(await f.keeper.appliedSyncPhaseOffset != nil, "the keeper's sync loop did not start")
         await f.adapter.waitForOutboundIdleForTesting()
         let base = await f.transport.messages(for: f.session).count
@@ -637,10 +636,7 @@ struct TransportAdapterInTurnSyncTests {
         // (#164); the wall-clock comparison belongs to the perf A/B. The sync loop reads a fixed
         // `now` as its clock, so "due in 1 ms" stays 1 ms however slow the runner is (#335).
         do {
-            let firstTickSleep = FirstTickSleepSignal()
-            let f = try await Self.makeTimedFixture(tick: .seconds(3600), sync: .seconds(3600), firstTickSleep: firstTickSleep)
-            // The tick loop has written its first deadline: the test's own deadlines stay.
-            await firstTickSleep.waitUntilReached()
+            let f = try await Self.makeTimedFixture(tick: .seconds(3600), sync: .seconds(3600))
             try #require(await f.keeper.appliedSyncPhaseOffset != nil, "the keeper's sync loop did not start")
             await f.adapter.waitForOutboundIdleForTesting()
             var seen = await f.transport.messages(for: f.session).count
@@ -679,8 +675,7 @@ struct TransportAdapterInTurnSyncTests {
     /// A land with running loops: `ticks` changes every tick, the sync loop runs at `sync`.
     private static func makeTimedFixture(
         tick: Duration,
-        sync: Duration,
-        firstTickSleep: FirstTickSleepSignal? = nil
+        sync: Duration
     ) async throws -> (keeper: LandKeeper<InTurnSyncTestState>, adapter: TransportAdapter, transport: InTurnSyncTransport, session: SessionID) {
         let definition = Land("in-turn-timed-test", using: InTurnSyncTestState.self) {
             Lifetime {
@@ -691,13 +686,11 @@ struct TransportAdapterInTurnSyncTests {
             }
         }
         let transport = InTurnSyncTransport()
-        let keeper = TickLoopClock.$forNewKeepers.withValue(firstTickSleep?.tickLoopClock ?? .continuous) {
-            LandKeeper<InTurnSyncTestState>(
-                definition: definition,
-                initialState: InTurnSyncTestState(),
-                enableLoopPhaseOffset: false
-            )
-        }
+        let keeper = LandKeeper<InTurnSyncTestState>(
+            definition: definition,
+            initialState: InTurnSyncTestState(),
+            enableLoopPhaseOffset: false
+        )
         let adapter = TransportAdapter(
             keeper: keeper,
             transport: transport,

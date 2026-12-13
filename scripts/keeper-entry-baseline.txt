@@ -76,7 +76,7 @@
 2 keeper-leave Tests/SwiftStateTreeTests/InitializeTwoStageTests.swift
 4 keeper-tick Tests/SwiftStateTreeTests/InitializeTwoStageTests.swift
 2 keeper-init Tests/SwiftStateTreeTests/KeeperCensusTests.swift
-23 keeper-init Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift
+21 keeper-init Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift
 5 keeper-join Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift
 5 keeper-leave Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift
 59 keeper-init Tests/SwiftStateTreeTests/KeeperCorePathTests.swift

@@ -109,15 +109,15 @@ extension KeeperModel {
 
     /// A sync that folds into the tick due within the coincident-sync window: counted once per
     /// tick turn it waits for, and the due sync marked. Returns the fold to keep until that tick
-    /// turn (`takePendingFold`), or nil when one is already pending (`foldPending`). Keyed on the
+    /// turn (`KeeperModel.loopFold`), or nil when one is already pending (`foldPending`). Keyed on the
     /// pending fold, not on `inTurnSyncDue`: a freeze drops the pending fold but keeps the due
     /// sync, and the fold after the resume counts.
-    mutating func foldSyncIntoTick(now: ContinuousClock.Instant, deadline: ContinuousClock.Instant, foldPending: Bool) -> PendingFold? {
-        var fold: PendingFold?
+    mutating func foldSyncIntoTick(now: TurnInstant, deadline: TurnInstant, foldPending: Bool) -> LoopFold? {
+        var fold: LoopFold?
         if !foldPending {
             let overdue = deadline < now
             syncCounters.noteFold(overdue: overdue)
-            fold = PendingFold(deadline: deadline, overdueAtFold: overdue)
+            fold = LoopFold(deadline: deadline, overdueAtFold: overdue)
         }
         inTurnSyncDue = true
         return fold

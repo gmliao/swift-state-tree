@@ -47,13 +47,11 @@ enum KeeperInitializationNext: Sendable, Equatable {
     case done
 }
 
-/// What every link carries: the next work, the loops' epoch once the finish asked for them,
-/// OnInitialize's sequence while its resolvers run, and their result once the gate's worker made
-/// it plain (F6c-2).
+/// What every link carries: the next work, OnInitialize's sequence while its resolvers run, and
+/// their result once the gate's worker made it plain (F6c-2).
 @PlainData
 struct KeeperInitializationProgress: FlowValue {
     let next: KeeperInitializationNext
-    let epoch: UInt64
     var ask: KeeperInitializationAsk? = nil
     var resolved: KeeperInitializationResolved? = nil
 }
@@ -103,7 +101,7 @@ enum KeeperInitializationLink {
 
 extension LandOps {
     /// The tick loop's interval when the land runs one: a tick handler and its interval. One
-    /// source for the owner's start (`startLoopTasks`) and the flow's flags (F6b).
+    /// source for the loops' start (`KeeperModel.startLoops`) and the flow's flags (F6b).
     var tickLoopInterval: Duration? { tick != nil ? tickInterval : nil }
     /// The sync loop's interval: the sync interval, else the tick interval.
     var syncLoopInterval: Duration? { syncInterval ?? tickInterval }
@@ -169,10 +167,9 @@ extension KeeperModel {
                     // A test's hook in the end's step (a failure posted while it runs settles it).
                     side.probe?("initialization-end")
                 }
-                // The host takes it after the entry (`initializationFlowAfterEntry`); the epoch
-                // is the model's `loopEpoch`, which the finish bumped.
+                // The host takes it after the entry (`initializationFlowAfterEntry`).
                 m.initializationOwesLoopStart = true
-                return KeeperInitializationProgress(next: .done, epoch: progress.epoch)
+                return KeeperInitializationProgress(next: .done)
             }
             // No caller: these exits answer nobody. The host reads the phase the links left.
             .onDrain { _, _ in .refused(LandInputRejection.landClosed) }
@@ -202,19 +199,17 @@ extension KeeperModel {
             preconditionFailure("F6a-1: a re-evaluation keeper's initialization stays on the keeper (#612)")
         case let .runResolvers(resolving):
             box.holdResolving(resolving)
-            return KeeperInitializationProgress(next: .resolve, epoch: 0,
+            return KeeperInitializationProgress(next: .resolve,
                                                 ask: KeeperInitializationAsk(sequence: resolving.sequence, sequenceAfterTake: resolving.sequenceAfterTake,
                                                                              tickId: resolving.ctx.tickId ?? lastCommittedTickId))
         case .finish:
             // OnInitialize applied (its outputs owed to the host, which stages the record) or the
             // land has none: the record gate, whose result's step runs the finish.
-            return KeeperInitializationProgress(next: .record, epoch: 0)
+            return KeeperInitializationProgress(next: .record)
         case .startLoops:
-            // The loop tasks carry it on every `.tickDue` and `.syncDue` (F6d's ground).
-            loopEpoch &+= 1
-            return KeeperInitializationProgress(next: .loops, epoch: loopEpoch)
+            return KeeperInitializationProgress(next: .loops)
         case .done:
-            return KeeperInitializationProgress(next: .done, epoch: 0)
+            return KeeperInitializationProgress(next: .done)
         }
     }
 }

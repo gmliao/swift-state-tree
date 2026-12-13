@@ -384,6 +384,9 @@ struct CoreDiffShape: Sendable, CustomStringConvertible {
     /// OnInitialize with a resolver (tickless, no destroy timer): it logs "init:<value>", then
     /// fires the land's `CoreDiffHandlerReentry` hook (the keeper's T11 shape, when registered).
     var onInitialize = false
+    /// With `onInitialize`: a `StateSync` too, so the land has a loop that the initialization's
+    /// end starts (F6d: a land without one starts nothing to count).
+    var onInitializeSyncs = false
     /// OnInitialize in two stages whose `validate` throws (Review on #966, MF2 (b)), after it
     /// fires the land's `CoreDiffHandlerReentry` hook (when registered).
     var initializeRefuses = false
@@ -493,6 +496,14 @@ func coreDiffDefinition(_ shape: CoreDiffShape) -> LandDefinition<CoreDiffState>
             Lifetime {
                 StateSync(every: .seconds(3600)) { _, ctx in CoreDiffHandlerReentry.fire(ctx.landID) }
             }
+        } else if shape.onInitialize && shape.onInitializeSyncs {
+            Lifetime {
+                OnInitialize().prepare { _, ctx in CoreDiffInitResolver(landID: ctx.landID) } apply: { state, output, ctx in
+                    state.log.append("init:\(output?.value ?? -1)")
+                    CoreDiffHandlerReentry.fire(ctx.landID)
+                }
+                StateSync(every: .seconds(3600)) { _, _ in }
+            }
         } else if shape.onInitialize {
             Lifetime {
                 OnInitialize().prepare { _, ctx in CoreDiffInitResolver(landID: ctx.landID) } apply: { state, output, ctx in
@@ -537,34 +548,17 @@ final class CoreDiffHooks: LiveLandTurnsTestHooks, @unchecked Sendable {
     private let lock = NSLock()
     private var flushedStore: [KeeperOutput] = []
     private var inputsSeenStore: [String] = []
-    private var armedFlushStore: (input: KeeperInput, query: KeeperQuery)?
-    private var flushQueryAnswersStore: [(answer: KeeperAnswer, pendingAtQuery: [Int64], tickAtQuery: Int64)] = []
     /// Every output flushed, in order.
     var flushed: [KeeperOutput] { lock.withLock { flushedStore } }
     /// Every input sent and every effect result, by route name, so a case can check that no
     /// deferred input reached the machine.
     var inputsSeen: [String] { lock.withLock { inputsSeenStore } }
-    /// §16 item 5: what the armed flush-time query saw.
-    var flushQueryAnswers: [(answer: KeeperAnswer, pendingAtQuery: [Int64], tickAtQuery: Int64)] { lock.withLock { flushQueryAnswersStore } }
     /// When set, every record hand-off waits here before it runs (released: passes).
     let recordGate: WatermarkGate?
     /// The next record hand-off after `arm` waits here (the freeze cases' held work).
     let armedRecordGate = CoreDiffArmedGate()
     /// Holds the next `.afterTurn` follow-up's wake once armed (K2-2 commit 3c).
     let followUpHold = CoreDiffArmedGate()
-    /// How many times the owner started the loops: the `.startFlowLoops` commit effect (Review on
-    /// #1413, Codex T7; F6b).
-    let loopStarts = CoreDiffCounter()
-    /// Run once by the owner right after its next loop start, in the start's segment: the
-    /// `.startFlowLoops` flush (MF1).
-    private let afterLoopStartLock = NSLock()
-    private var afterLoopStartBody: (@Sendable (isolated LiveLandTurns, UInt64) -> Void)?
-    func armAfterLoopStart(_ body: @escaping @Sendable (isolated LiveLandTurns, UInt64) -> Void) {
-        afterLoopStartLock.withLock { afterLoopStartBody = body }
-    }
-    func takeAfterLoopStart() -> (@Sendable (isolated LiveLandTurns, UInt64) -> Void)? {
-        afterLoopStartLock.withLock { defer { afterLoopStartBody = nil }; return afterLoopStartBody }
-    }
     /// The owner's `.drainStart` hold (the keeper's `holds.at(.drainStart)`, M7).
     let armedDrainStartGate = CoreDiffArmedGate()
     /// The owner's `.landFailedTeardown` hold (the keeper's `runFailureTeardown`).
@@ -635,34 +629,26 @@ final class CoreDiffHooks: LiveLandTurnsTestHooks, @unchecked Sendable {
     func noteInitializeRecord(hasSubmission: Bool) { recordHandOffs.append(hasSubmission ? "awaiting the hand-off" : "no submission") }
     func noteInitializeResolvedOffered() { resolvedOffers.append("offered") }
     func noteFollowUpWake(_ id: UInt64) { followUpWakes.append("wake \(id)") }
-
-    func armFlush(send input: KeeperInput, thenAsk query: KeeperQuery) { lock.withLock { armedFlushStore = (input, query) } }
-    func afterFlush(_ turns: isolated LiveLandTurns) {
-        guard let (input, question) = lock.withLock({ () -> (input: KeeperInput, query: KeeperQuery)? in defer { armedFlushStore = nil }; return armedFlushStore }) else { return }
-        // The core's flush: a send is queued behind this flush, and a query is answered in place,
-        // as its own step (TurnActor.swift's flush rules).
-        turns.sendNoted(input)
-        let answer = turns.query(question)
-        let model = turns.core.read { copy $0 }
-        lock.withLock { flushQueryAnswersStore.append((answer, model.pendingItems.map(\.sequence), model.lastCommittedTickId)) }
+    /// S2 (Review on #1445): the drain phase at the end of each flush that carried
+    /// `.drainStarting`, whose unheld arm sends `.drainStart` from inside the flush.
+    private var drainPhasesStore: [DrainPhase] = []
+    var drainPhaseAfterDrainStartingFlush: [DrainPhase] { lock.withLock { drainPhasesStore } }
+    func afterFlush(_ turns: isolated LiveLandTurns, _ outputs: [KeeperOutput]) {
+        guard outputs.contains(where: { if case .drainStarting = $0 { true } else { false } }) else { return }
+        let phase = turns.core.read { $0.drainPhase }
+        lock.withLock { drainPhasesStore.append(phase) }
     }
 }
 
 extension LiveLandTurns {
-    /// A harness over a keeper's core twin. Its owner counts the loops' start: the twin has no
-    /// loops to start, and a case drives `.tickDue` itself.
+    /// A harness over a keeper's core twin. A twin whose source starts its loops starts them in
+    /// its own initialization's step (F6d): hourly, so no case sees a fire it didn't advance to.
     init(_ twin: (model: KeeperModel, behavior: KeeperBehavior, store: KeeperSideStore, owner: any KeeperOwnerIdentity), recordGate: WatermarkGate? = nil,
          clock: CoreDiffClock? = nil) {
         let hooks = CoreDiffHooks(recordGate: recordGate)
         self.init(
             model: twin.model, behavior: twin.behavior, store: twin.store, owner: twin.owner,
             clock: clock.map { $0 as any TurnClock } ?? SystemTurnClock(),
-            // The loops' start (F6b): the host's commit effect, flushed in the deciding step's
-            // segment; the twin has no loops to start.
-            startFlowLoops: { turns, epoch in
-                hooks.loopStarts.increment()
-                hooks.takeAfterLoopStart()?(turns, epoch)
-            },
             hooks: hooks
         )
         let diff = hooks as! CoreDiffHooks
@@ -691,12 +677,6 @@ extension LiveLandTurns {
     nonisolated var followUpWakes: EventLog { diff.followUpWakes }
     var flushed: [KeeperOutput] { diff.flushed }
     var inputsSeen: [String] { diff.inputsSeen }
-    var flushQueryAnswers: [(answer: KeeperAnswer, pendingAtQuery: [Int64], tickAtQuery: Int64)] { diff.flushQueryAnswers }
-
-    /// §16 item 5: the next flush sends `input`, then asks `query`.
-    func armFlush(send input: KeeperInput, thenAsk query: KeeperQuery) {
-        diff.armFlush(send: input, thenAsk: query)
-    }
 
     /// Binds the side store to this actor and starts `.land` (as the owner's initialization
     /// will, K2-2), unless `startsLand` is false.
@@ -754,10 +734,9 @@ extension LiveLandTurns {
         return (stream, count)
     }
 
-    /// The folds the flush received, in order.
-    var flushedFolds: [PendingFold] {
-        diff.flushed.compactMap { if case let .fold(fold) = $0 { fold } else { nil } }
-    }
+    /// Whether the loops started: their start step sets the start instant (F6d; before F6d the
+    /// owner's flush of the start counted it, Review on #1413, Codex T7).
+    var loopsStartedForTesting: Bool { core.read { $0.loopsStartedAt != nil } }
 
     /// Sends an input that has no reply; its step and flush run before this returns.
     func drive(_ input: KeeperInput) {
@@ -1268,7 +1247,9 @@ struct CoreDiffDigest: Equatable, Sendable, CustomStringConvertible {
         "drainPhase": "the core's drain phase (plan §13.2); the keeper's drain is its `drainTask`",
         "stopPhase": "the core's stop phase (plan §13.3); the keeper's is `forceShutdownFlight`",
         "stopAwaitsInitialization": "the core's stop before the initialization's end; the keeper's awaits `ensureInitialized`",
-        "loopEpoch": "the core's loop epoch (M5); the keeper's loops are its own Tasks",
+        "loops": "the core's loop schedule (F6d); the keeper's loops are its own Tasks",
+        "loopFold": "the core's held fold (F6d); the keeper holds its own `pendingFold`",
+        "loopsStartedAt": "the core's loops' start instant (F6d); the keeper's loops are its own Tasks",
         "drainRequested": "the core's drain request; the keeper's is its `drainTask`",
         // #1425 M2: the entry's once check counts every step end, a no-op input's too.
         "endOfStepRuns": "the core's count of step ends, for the entry's once check (#1425 M2); bookkeeping, no land state",
@@ -1651,7 +1632,7 @@ struct KeeperCoreDifferentialTests {
             // the join go on.
             let joining = Task { await coreJoin(pair, "p1", "c2") }
             guard await leaveEndWaitersWithinHangBound(pair, "p1") else { Issue.record("the kicking join never waited for the kick's leave"); return }
-            await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+            await pair.harness.drive(.tickDue())
             guard let joined = await valueWithinHangBound(joining) else { Issue.record("the kicking join never returned"); return }
             again = joined
         } else {
@@ -1681,7 +1662,7 @@ struct KeeperCoreDifferentialTests {
         coreGate.release()
         guard await pair.harness.waitForLeaveResolversStepped(after: resolved) else { return }
         // The leave's end is its input's apply (#1097 step 6): on a tick land, the tick's step.
-        if tick { await pair.harness.drive(.tickDue(fold: nil, foldStart: nil)) }
+        if tick { await pair.harness.drive(.tickDue()) }
         // The leave's end releases the rejoin in that step (b1, b8 fail here, not at the bound).
         #expect(await pair.harness.barrierTables().waiters == 0, "the leave's end released no waiting rejoin")
         guard let cl = await valueWithinHangBound(coreLeft), let cj = await valueWithinHangBound(coreJoined) else {
@@ -1961,7 +1942,7 @@ struct KeeperCoreDifferentialTests {
         let pair = CoreDiffPair(harness: harness, landID: landID, transports: true)
         let first = await pair.digest().nextSequence
 
-        await harness.drive(.tickDue(fold: nil, foldStart: nil))
+        await harness.drive(.tickDue())
 
         await pair.expectClean("after the tick")
         let after = await pair.digest()
@@ -1971,39 +1952,26 @@ struct KeeperCoreDifferentialTests {
         #expect(coreRead.unlentCount == 0, "unlent: core \(coreRead.unlentCount)")
     }
 
-    @Test("A sync folded into the next tick, round trip: the fold comes out of .syncDue's flush, goes back in .tickDue, and the transport reports one late fold (§16 item 12)")
+    @Test("A sync folded into the next tick, round trip: the fold is held in the model from .syncDue to .tickDue, and the transport reports one late fold (§16 item 12)")
     func foldRoundTrip() async throws {
         // A loop-less twin with its own transport attached: a sync 1 ms before the tick deadline,
-        // the tick 20 ms after it (late).
+        // the tick 20 ms after it (late), on the harness's clock.
         let source = LandKeeper<FoldReportState>(definition: foldReportLandEmitting(), initialState: FoldReportState(), autoStartLoops: false, enableLoopPhaseOffset: false)
         try await joinSteppingTicksOnTickLand(source) { try await source.join(playerID: PlayerID("fold-player"), clientID: ClientID("fold-client"), sessionID: SessionID("fold-session")) }
         let coreTransport = FoldRecordingTransport(records: true)
-        let harness = KeeperCoreHarness(await source.coreTwinForTesting(transport: coreTransport))
+        let clock = CoreDiffClock()
+        let harness = KeeperCoreHarness(await source.coreTwinForTesting(transport: coreTransport), clock: clock)
         await harness.start()
-        let coreDeadline = ContinuousClock.now
-        await harness.drive(.syncDue(now: coreDeadline - .milliseconds(1), tickDeadline: coreDeadline, foldPending: false))
-        let folds = await harness.flushedFolds
-        try #require(folds.count == 1, "the fold left the sync's step for .land")
-        await harness.drive(.tickDue(fold: folds[0], foldStart: coreDeadline + .milliseconds(20)))
+        let coreDeadline = clock.now + .seconds(1)
+        await harness.drive(.syncDue(now: coreDeadline + .milliseconds(-1), tickDeadline: coreDeadline))
+        try #require(await harness.loopFoldForTesting() != nil, "the sync's step held no fold")
+        clock.advance(by: (coreDeadline + .milliseconds(20)) - clock.now)
+        await harness.drive(.tickDue())
+        #expect(await harness.loopFoldForTesting() == nil, "the tick didn't take the fold")
 
         #expect(coreTransport.folds.count == 1, "core \(coreTransport.folds)")
         #expect(coreTransport.folds.first?.isLate == true)
         #expect(await harness.droppedOutputs == 0)
-    }
-
-    @Test("A fold emitted before the owner started .land is dropped and counted by the core; the debug assert is on by default")
-    func foldBeforeLandStarted() async throws {
-        let source = LandKeeper<FoldReportState>(definition: foldReportLandEmitting(), initialState: FoldReportState(), autoStartLoops: false, enableLoopPhaseOffset: false)
-        await source.awaitInitialization()
-        let twin = await source.coreTwinForTesting(transport: FoldRecordingTransport(records: true))
-        #expect(twin.store.assertsOnUnstartedLandKey, "on by default")
-        twin.store.assertsOnUnstartedLandKey = false
-        let harness = KeeperCoreHarness(twin)
-        await harness.start(startsLand: false)
-        let deadline = ContinuousClock.now
-        await harness.drive(.syncDue(now: deadline - .milliseconds(1), tickDeadline: deadline, foldPending: false))
-        #expect(await harness.flushedFolds.isEmpty)
-        #expect(await harness.droppedOutputs == 1)
     }
 
     @Test("An action that arrives while the drain waits on its record joins the same drain: one drain end, two records, both actions applied in order")
@@ -2211,7 +2179,7 @@ struct KeeperCoreDifferentialTests {
         await pair.expectClean("resumed")
         #expect(await pair.digest().otherModelFields["debugFrozen"] == "false")
         #expect(!(await pair.harness.isDebugFrozen()), "the resumed read")
-        #expect(await pair.harness.flushed.contains { if case .dropFold = $0 { true } else { false } }, "the freeze dropped the driver's fold")
+        #expect(await pair.harness.loopFoldForTesting() == nil, "the freeze left a fold held")
     }
 
     @Test("A released generation doesn't freeze again: a late freeze answers false and changes nothing (K2-2 plan, commit 2)")
@@ -2295,7 +2263,7 @@ struct KeeperCoreDifferentialTests {
 
         /// A tick, with its record handed to the recorder and taken.
         func tick() async {
-            await harness.drive(.tickDue(fold: nil, foldStart: nil))
+            await harness.drive(.tickDue())
             await harness.waitForSubmissions()
         }
 
@@ -2454,10 +2422,9 @@ struct KeeperCoreDifferentialTests {
     /// The core's tick through a due sync. A sync due before the tick folds into it (as the fold round trip drives it), so the
     /// tick's phase includes the sync and reaches `applyInTurnSyncResult`'s branches.
     private func harnessTick(_ pair: TracePair) async {
-        let deadline = ContinuousClock.now
-        await pair.harness.drive(.syncDue(now: deadline - .milliseconds(1), tickDeadline: deadline, foldPending: false))
-        let fold = await pair.harness.flushedFolds.last
-        await pair.harness.drive(.tickDue(fold: fold, foldStart: fold.map { _ in deadline + .milliseconds(20) }))
+        let deadline = TurnInstant(ContinuousClock.now)
+        await pair.harness.drive(.syncDue(now: deadline + .milliseconds(-1), tickDeadline: deadline))
+        await pair.harness.drive(.tickDue())
         await pair.harness.waitForSubmissions()
     }
 
@@ -2474,7 +2441,7 @@ struct KeeperCoreDifferentialTests {
         // its second tick reaches the keeper's tick admission, not the closed intake of a core
         // that has ended (Review r2 on #1092).
         try await readHoldingFailureTeardown(pair, step: {
-            await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+            await pair.harness.drive(.tickDue())
         }, read: {
             let coreLate = await source.lateReentriesAppliedForTesting - coreLateBefore
             #expect(coreLate == 1, "backstop: core \(coreLate)")
@@ -2490,7 +2457,7 @@ struct KeeperCoreDifferentialTests {
             CoreDiffHandlerReentry.register(pair.landID) { [source] in
                 source.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: the handler's re-entry the sentinel refuses
             }
-            await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+            await pair.harness.drive(.tickDue())
             #expect(await pair.harness.steppedCount("tickDue") == ticksStepped + 1, "the second tick didn't reach the core's step")
             #expect(CoreDiffHandlerReentry.isArmed(pair.landID), "the failed land ran the tick handler")
             let modelLater = await pair.harness.differentialRead().model
@@ -2500,35 +2467,6 @@ struct KeeperCoreDifferentialTests {
             #expect(await source.lateReentriesAppliedForTesting == lateAfter)
             #expect(await pair.harness.differentialRead().failure == coreFailure, "the first failure stays")
         })
-    }
-
-    @Test("The core's flush sends an input and then asks a query: the query is answered in place, before the queued input steps (§16 item 5)")
-    func flushSendsThenQueries() async throws {
-        let shape = CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false)
-        let source = LandKeeper<CoreDiffState>(definition: coreDiffDefinition(shape), initialState: CoreDiffState(), autoStartLoops: false, landID: "core-diff:flush-query:\(UUID().uuidString)")
-        await source.awaitInitialization()
-        let harness = KeeperCoreHarness(await source.coreTwinForTesting(transport: FoldRecordingTransport(records: true)))
-        await harness.start()
-        let before = await harness.differentialRead().model
-        // The only K2-1 output is a fold, so the armed flush is `.syncDue`'s: it sends a tick and
-        // asks for a tick land's action intake.
-        await harness.armFlush(send: .tickDue(fold: nil, foldStart: nil),
-                               thenAsk: .admitAction(envelope(CoreDiffAction(n: 3, fails: false)), caller("p1", "c1"), enforcingLimits: true))
-        let deadline = ContinuousClock.now
-        await harness.drive(.syncDue(now: deadline - .milliseconds(1), tickDeadline: deadline, foldPending: false))
-        let answers = await harness.flushQueryAnswers
-        try #require(answers.count == 1, "the fold's flush ran the armed calls")
-        guard case let .actionSubmission(submission) = answers[0].answer, (try? submission.get()) != nil else {
-            Issue.record("the query's answer: \(answers[0].answer)")
-            return
-        }
-        #expect(answers[0].pendingAtQuery.count == 1, "the intake appended at the query: \(answers[0].pendingAtQuery)")
-        // Answered in place, as its own step: the sent tick hadn't stepped yet.
-        #expect(answers[0].tickAtQuery == before.lastCommittedTickId, "\(answers[0].tickAtQuery)")
-        let after = await harness.differentialRead().model
-        #expect(after.lastCommittedTickId == before.lastCommittedTickId + 1, "the sent tick stepped after the flush")
-        #expect(after.diffState.log.contains("action:3"), "the queued tick applied the query's action: \(after.diffState.log)")
-        #expect(await harness.inputsSeen.suffix(2) == ["syncDue", "tickDue"])
     }
 
 }
@@ -2862,7 +2800,7 @@ extension KeeperCoreDifferentialTests {
         let coreHold = WatermarkGate()
         defer { coreHold.release() }
         pair.harness.armedRecordGate.arm(coreHold)
-        await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+        await pair.harness.drive(.tickDue())
         guard await coreHold.waitUntilEntered("the core's tick record") else { return }
         let freeze = Task { try await pair.harness.call(.freeze(generation: 1, timeout: .seconds(3600))) }
         guard await pair.harness.waitForInputs(named: "freeze", count: 1) else { return }
@@ -2880,31 +2818,31 @@ extension KeeperCoreDifferentialTests {
         #expect(after.ticksInFlight == 0 && after.drainPhase == .finished)
     }
 
-    @Test("A tick or sync from before the drain's epoch bump is a no-op on the core, delivered mid-drain (the drain waits for a tick held at its record, the port still attached): no step, no call to the port, the model unchanged (M5, plan §13.1)")
+    @Test("A loop fire or loop tick from before the drain's start is a no-op on the core, delivered mid-drain (the drain waits for a tick held at its record, the port still attached): no step, no call to the port, the model unchanged (M5, plan §13.1; F6d: the loops' end replaces the epoch)")
     func staleTickDueAfterDrainStart() async throws {
         let pair = try await TracePair.make("stale-epoch")
         let coreHold = WatermarkGate()
         defer { coreHold.release() }
         pair.harness.armedRecordGate.arm(coreHold)
-        await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+        await pair.harness.drive(.tickDue())
         guard await coreHold.waitUntilEntered("the core's tick record") else { return }
-        let epochBefore = await pair.harness.differentialRead().model.loopEpoch
         // A drain that starts with a tick in flight: the flag first, then the owner's
         // `.drainStart`, as a land failure's teardown sends it (the failure itself would also
         // mute the sync, so only the flag is set here; no player is joined).
         await pair.harness.markDraining(cause: .forceShutdown)
         await pair.harness.drive(.drainStart)
         let draining = await pair.harness.differentialRead().model
-        #expect(draining.loopEpoch == epochBefore &+ 1, "the drain start bumps the epoch")
+        #expect(draining.loops == nil, "the drain start ends the loops")
         #expect(draining.drainPhase == .waitingForTick, "the drain waits for the held tick: \(draining.drainPhase)")
         let before = CoreDiffDigest(await pair.harness.differentialRead())
         pair.coreTrace.clear()
 
-        // A sync and a tick that the replaced loops sent before the bump. A sync step doesn't
-        // read the drain flag, so only the epoch keeps this one from reaching the port; the
-        // tick's step would also stop at `tickStart`'s drain check.
-        await pair.harness.drive(.syncDue(now: ContinuousClock.now, tickDeadline: nil, foldPending: false, epoch: epochBefore))
-        await pair.harness.drive(.tickDue(fold: nil, foldStart: nil, epoch: epochBefore))
+        // A fire and a loop tick of the ended loops. The fire's sync doesn't read the drain flag,
+        // so only the loops' end keeps it from reaching the port; the tick's step would also stop
+        // at `tickStart`'s drain check.
+        let stale = TurnInstant(ContinuousClock.now)
+        await pair.harness.drive(.loopsDue(at: stale))
+        await pair.harness.drive(.tickDue(loop: stale))
         #expect(pair.coreTrace.all.isEmpty, "a stale loop input reached the port: \(pair.coreTrace.all)")
         let after = CoreDiffDigest(await pair.harness.differentialRead())
         #expect(after == before, "differ in \(after.differingFields(from: before))")
@@ -3159,7 +3097,7 @@ extension KeeperCoreDifferentialTests {
 
         // A tick held at its record, the stop waiting for it, then the drain.
         pair.harness.armedRecordGate.arm(coreHold)
-        await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+        await pair.harness.drive(.tickDue())
         guard await coreHold.waitUntilEntered("the core's tick record") else { return }
         let coreStop = Task { try await pair.harness.call(.shutdown) }
         guard await pair.harness.waitForInputs(named: "shutdown", count: 1) else { return }
@@ -3374,18 +3312,34 @@ extension KeeperCoreDifferentialTests {
         #expect(await !pair.harness.hasBoundRequester(), "cleared at the drain's end")
     }
 
-    @Test("A stale-epoch .tickDue on an open tick land after the initialization's loops start is a no-op; the current epoch's runs (Review r1 on #969, m2)")
+    @Test("A loop .tickDue the schedule doesn't wait for, on an open tick land after the initialization's loops start, is a no-op; a manual one runs (Review r1 on #969, m2; F6d: the in-flight guard replaces the epoch)")
     func staleTickDueOnAnOpenLand() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "stale-open", initializes: false, autoStartLoops: true)
         await pair.harness.drive(.initialize)
         guard await pair.harness.waitForInitializationStep("initializeDone", until: { $0.didInitialize }) else { return }
-        let current = await pair.harness.differentialRead().model.loopEpoch
-        #expect(current > 0, "the initialization's finish bumped the epoch")
+        let schedule = try #require(await pair.harness.differentialRead().model.loops, "the initialization's finish started the loops")
+        #expect(schedule.tickInFlight == nil)
         let before = (await pair.harness.differentialRead().model.state as! CoreDiffState).log
-        await pair.harness.drive(.tickDue(fold: nil, foldStart: nil, epoch: current &- 1))
+        await pair.harness.drive(.tickDue(loop: TurnInstant(ContinuousClock.now)))
         #expect((await pair.harness.differentialRead().model.state as! CoreDiffState).log == before, "a stale tick ran")
-        await pair.harness.drive(.tickDue(fold: nil, foldStart: nil, epoch: current))
+        #expect(await pair.harness.differentialRead().model.loops == schedule, "a stale tick moved the schedule")
+        await pair.harness.drive(.tickDue())
         #expect((await pair.harness.differentialRead().model.state as! CoreDiffState).log == before + ["tick"])
+    }
+
+    /// S2 (Review on #1445): of the flush's two arms left after F6d, `.drainStarting`'s unheld
+    /// one sends `.drainStart` from inside the flush (`LiveLandTurns.flush`). The core queues a
+    /// send made in a segment (`TurnActor.submit`), so the drain hasn't started when the flush
+    /// ends; it steps after, as its own entry's work. (`.failureTeardown`'s arm sends from a
+    /// Task.) The keeper-level form of the deleted `flushSendsThenQueries`.
+    @Test("S2: a stop's .drainStarting flush sends .drainStart queued behind it: the drain hasn't started when the flush ends, then runs")
+    func drainStartingFlushQueuesTheStart() async throws {
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "drain-start-queued")
+        guard case .success(.done)? = await resultWithinHangBound(Task { try await pair.harness.call(.shutdown) }) else {
+            Issue.record("the stop wasn't answered"); return
+        }
+        #expect(pair.harness.diff.drainPhaseAfterDrainStartingFlush == [.notStarted], "\(pair.harness.diff.drainPhaseAfterDrainStartingFlush)")
+        #expect(await pair.harness.differentialRead().model.drainPhase == .finished)
     }
 
     @Test("A second stop joins the first and is answered with it, and a third after the drain finished is answered at once, on the core (K2-2 commit 1b; Review r1 on #969, MF1 (a))")
@@ -3475,7 +3429,7 @@ extension KeeperCoreDifferentialTests {
         // A tick held at its record, the stop waiting for it, then the leave, stepped while the
         // stop waits.
         pair.harness.armedRecordGate.arm(coreHold)
-        await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+        await pair.harness.drive(.tickDue())
         guard await coreHold.waitUntilEntered("the core's tick record") else { return }
         let coreStop = Task { try await pair.harness.call(.shutdown) }
         guard await pair.harness.waitForInputs(named: "shutdown", count: 1) else { return }
@@ -3652,7 +3606,7 @@ extension KeeperCoreDifferentialTests {
         // An early return releases the hold, so no tick stays parked past the case.
         defer { coreHold.release() }
         pair.harness.armedRecordGate.arm(coreHold)
-        await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+        await pair.harness.drive(.tickDue())
         guard await coreHold.waitUntilEntered() else { Issue.record("the core's tick never reached its record"); return }
         // The tick is in flight, held at the record: the core counts the work.
         #expect(await pair.harness.differentialRead().model.ticksInFlight == 1)
@@ -4091,8 +4045,8 @@ extension KeeperCoreDifferentialTests {
         // under it, with no failure of its own. A late caller after `.abandonedByDrain` gets the
         // same (the phase is over).
         await expectInitializationCauses(pair, early: answer, "\(LandInputRejection.landClosed)")
-        // Either path's start (the flow's `.startFlowLoops` too; Codex S2 on #1420).
-        #expect(pair.harness.diff.loopStarts.value == 0, "loop starts on a draining land: \(pair.harness.diff.loopStarts.value)")
+        // Either path's start (the flow's too; Codex S2 on #1420).
+        #expect(!(await pair.harness.loopsStartedForTesting), "loop starts on a draining land")
         let coreLog = await pair.digest().log
         #expect(coreLog.isEmpty, "core \(coreLog)")
         await pair.expectClean("after the drain during the resolvers")
@@ -4117,7 +4071,7 @@ extension KeeperCoreDifferentialTests {
         let corePhase = await pair.harness.differentialRead().model.initializationPhase
         #expect(corePhase == .done, "core \(corePhase)")
         guard case .success(.done)? = answer else { Issue.record("the core's waiter: \(String(describing: answer))"); return }
-        #expect(pair.harness.diff.loopStarts.value == 0, "loop starts on a draining land: \(pair.harness.diff.loopStarts.value)")
+        #expect(!(await pair.harness.loopsStartedForTesting), "loop starts on a draining land")
         let coreLog = await pair.digest().log
         #expect(coreLog == ["init:1"], "still applied: core \(coreLog)")
         await pair.expectClean("after the drain during the record")
@@ -4149,9 +4103,9 @@ extension KeeperCoreDifferentialTests {
         guard case .success(.done)? = await resultWithinHangBound(stop) else { Issue.record("the stop wasn't answered"); return }
         let model = await pair.harness.differentialRead().model
         #expect(model.initializationPhase == .done, "phase \(model.initializationPhase)")
-        let starts = pair.harness.diff.loopStarts.value
+        let started = await pair.harness.loopsStartedForTesting
         let stepped = pair.harness.diff.steppedEvents.events
-        #expect(starts == 0, "loop starts on a land the initialization's last step began draining: \(starts); stepped \(stepped)")
+        #expect(!started, "the loops started on a land the initialization's last step began draining; stepped \(stepped)")
     }
 
     /// M1 on #1420: a land failure posted as mail while the initialization's end link runs. The
@@ -4180,7 +4134,7 @@ extension KeeperCoreDifferentialTests {
         let answer = await resultWithinHangBound(waiter)
         await pair.harness.setProbe(nil)
         #expect(posted.value == 1, "the end link's probe ran \(posted.value) times")
-        #expect(pair.harness.diff.loopStarts.value == 0, "loop starts after a failure settled the end's step: \(pair.harness.diff.loopStarts.value); stepped \(pair.harness.diff.steppedEvents.events)")
+        #expect(!(await pair.harness.loopsStartedForTesting), "loop starts after a failure settled the end's step; stepped \(pair.harness.diff.steppedEvents.events)")
         // The teardown runs the destroy handlers in the drain's own work, after the waiter's
         // answer: read the log once the drain finished (Codex 1 on #1438).
         guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the failure's teardown never finished"); return }
@@ -4217,7 +4171,7 @@ extension KeeperCoreDifferentialTests {
         let corePhase = await pair.harness.differentialRead().model.initializationPhase
         #expect(corePhase == .done, "core \(corePhase)")
         guard case .success(.done)? = answer else { Issue.record("the core's waiter: \(String(describing: answer))"); return }
-        #expect(pair.harness.diff.loopStarts.value == 0, "loop starts on a failed land: \(pair.harness.diff.loopStarts.value)")
+        #expect(!(await pair.harness.loopsStartedForTesting), "loop starts on a failed land")
         let coreLog = await pair.digest().log
         #expect(coreLog == ["init:1"], "still applied: core \(coreLog)")
     }
@@ -4232,8 +4186,8 @@ extension KeeperCoreDifferentialTests {
         await expectInitializationCauses(pair, early: await resultWithinHangBound(early), "\(CoreDiffError(token: -2))")
         let corePhase = await pair.harness.differentialRead().model.initializationPhase
         #expect(corePhase == .failed, "core \(corePhase)")
-        // Either path's start (the flow's `.startFlowLoops` too; Codex S2 on #1420).
-        #expect(pair.harness.diff.loopStarts.value == 0, "loop starts after a refusal: \(pair.harness.diff.loopStarts.value)")
+        // Either path's start (the flow's too; Codex S2 on #1420).
+        #expect(!(await pair.harness.loopsStartedForTesting), "loop starts after a refusal")
         let coreLog = await pair.digest().log
         #expect(coreLog.isEmpty, "core \(coreLog)")
     }
@@ -4294,7 +4248,7 @@ extension KeeperCoreDifferentialTests {
         #expect(await source.lateReentriesAppliedForTesting == 1)
         let coreFailure = await pair.harness.differentialRead().failure
         #expect(coreFailure?.kind == .keeperReentry, "core \(String(describing: coreFailure))")
-        #expect(pair.harness.diff.loopStarts.value == 0, "loop starts after the backstop: \(pair.harness.diff.loopStarts.value)")
+        #expect(!(await pair.harness.loopsStartedForTesting), "loop starts after the backstop")
         let corePhase = await pair.harness.differentialRead().model.initializationPhase
         // The initialization itself succeeded (OnInitialize applied); the land failed after it,
         // in that step's backstop. So the phase ends `.done` with no loop, and the waiter is
@@ -4308,7 +4262,7 @@ extension KeeperCoreDifferentialTests {
         #expect(pair.harness.recordHandOffs.events == ["awaiting the hand-off"], "OnInitialize's record, once: \(pair.harness.recordHandOffs.events)")
     }
 
-    @Test("autoStartLoops: the initialization's end applies initializeDone, ends the phase, answers the waiter, and the owner starts the loops once (Review on #966, MF2 (c))")
+    @Test("autoStartLoops: the initialization's end applies initializeDone, ends the phase, answers the waiter, and starts no loop on a land that declares none (Review on #966, MF2 (c); F6d)")
     func initializationStartsLoops() async throws {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, onInitialize: true)
         let pair = await CoreDiffPair.make(shape, "init-loops", initializes: false, autoStartLoops: true)
@@ -4319,48 +4273,46 @@ extension KeeperCoreDifferentialTests {
         // The end link applies `initializeDone`, with no input of its own (F6a-1).
         #expect(!(await pair.harness.inputsSeen.contains("initializeDone")), "an .initializeDone input")
         #expect(await pair.harness.differentialRead().model.initializationPhase == .done)
-        // The owner started the loops once (T7).
-        #expect(pair.harness.diff.loopStarts.value == 1, "loop starts: \(pair.harness.diff.loopStarts.value)")
+        // The land has no Tick and no StateSync: the end's step starts no loop and arms no timer
+        // (F6d; before it, the owner was asked to start loop tasks that ran nothing). A land with
+        // loops starts them in that step: `tickRightAfterTheLoopsStart` below.
+        #expect(await !pair.harness.loopsStartedForTesting, "loops started on a land without any")
+        #expect(await pair.harness.loopScheduleForTesting() == nil, "a schedule on a land without loops")
         await pair.expectClean("after the loops' start")
     }
 
-    /// MF1 (Codex on #1413): the loops once started in the loops gate's act,
-    /// whose result reached the core as a later `.flowStep`, so a loop's first `.tickDue` could
-    /// step before the initialization ended (red at #1420's c9bfca2d). Since F6b the start is
-    /// the host's commit effect: the end link applies `initializeDone`, and the step that
-    /// committed it emits the start, which the owner flushes in that step's segment. The tick is
-    /// sent from the start itself, both from a task it started (as a loop's is) and, the worst
-    /// case, synchronously in the start's segment; either way it steps after the input whose
-    /// step ended the initialization.
-    @Test("MF1: a loop's first tick, sent from the loops' start by a task or synchronously, steps after the initialization ended", arguments: [false, true])
-    func tickRightAfterTheLoopsStart(synchronous: Bool) async throws {
+    /// MF1 (Codex on #1413): the loops once started in the loops gate's act, whose result
+    /// reached the core as a later `.flowStep`, so a loop's first `.tickDue` could step before the
+    /// initialization ended (red at #1420's c9bfca2d). Since F6b the step that committed
+    /// `initializeDone` makes the start; since F6d the start arms the loops' timer in that step,
+    /// so the first tick is the timer's, queued by its fire: it steps after the input whose step
+    /// ended the initialization, however soon the clock reaches it.
+    @Test("MF1: a loop's first tick, at the loops' first fire, steps after the initialization ended")
+    func tickRightAfterTheLoopsStart() async throws {
         // A tick land with OnInitialize (the destroy-handlers shape: the plain OnInitialize shape
         // has no Tick, so its tickDue is the input drain's).
         var shape = CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false)
         shape.appliesWithDestroyHandlers = true
-        let pair = await CoreDiffPair.make(shape, "init-loops-tick", initializes: false, autoStartLoops: true)
-        pair.harness.diff.armAfterLoopStart { turns, epoch in
-            if synchronous {
-                turns.sendNoted(.tickDue(fold: nil, foldStart: nil, epoch: epoch))
-            } else {
-                Task { await turns.sendNoted(.tickDue(fold: nil, foldStart: nil, epoch: epoch)) }
-            }
-        }
+        let clock = CoreDiffClock()
+        let pair = await CoreDiffPair.make(shape, "init-loops-tick", clock: clock, initializes: false, autoStartLoops: true)
         let waiter = Task { try await pair.harness.call(.awaitInitialized) }
         guard await pair.harness.waitForInputs(named: "awaitInitialized", count: 1) else { return }
         await pair.harness.drive(.initialize)
         guard case .success(.done)? = await resultWithinHangBound(waiter) else { Issue.record("the waiter wasn't answered .done"); return }
-        guard await pair.harness.waitForInputs(named: "tickDue", count: 1) else { Issue.record("the tick was never sent"); return }
+        let schedule = try #require(await pair.harness.loopScheduleForTesting(), "the loops never started")
+        let first = try #require(schedule.nextTick)
+        clock.advance(by: first - clock.now)
+        guard await pair.harness.waitForInputs(named: "tickDue", count: 1) else { Issue.record("the loops' first tick never stepped"); return }
         let read = await pair.harness.differentialRead()
         let stepped = pair.harness.diff.steppedEvents.events
         #expect((read.model.state as! CoreDiffState).log.contains("tick"), "control: the tick handler ran: \(stepped)")
-        #expect(pair.harness.diff.loopStarts.value == 1, "loop starts: \(pair.harness.diff.loopStarts.value)")
         // The input whose step ended the initialization: the last `.flowStep` (the record gate's
         // result, whose step runs the end link).
         let end = stepped.lastIndex(of: "flowStep")
+        let fire = stepped.firstIndex(of: "loopsDue")
         let tick = stepped.firstIndex(of: "tickDue")
-        guard let end, let tick else { Issue.record("stepped \(stepped)"); return }
-        #expect(end < tick, "a tick handler ran before the initialization's end: \(stepped)")
+        guard let end, let fire, let tick else { Issue.record("stepped \(stepped)"); return }
+        #expect(end < fire && fire < tick, "a tick handler ran before the initialization's end: \(stepped)")
     }
 
     @Test("The initialization's barrier is open after OnInitialize (Review on #948, MF6: the open case until commit 1)")
@@ -4403,7 +4355,7 @@ extension KeeperCoreDifferentialTests {
         #expect(!during.didInitialize && during.endsCoreAfterInitialization, "phase \(during.initializationPhase), deferred \(during.endsCoreAfterInitialization)")
         // The intake is still open: an ordinary input steps (a manual tick, `.tickDue`, `.normal`;
         // `.awaitActionResult` is `.control` since Review r1 on #1063, P-B8).
-        let open = await resultWithinHangBound(Task { try await harness.call(.tickDue(fold: nil, foldStart: nil)) })
+        let open = await resultWithinHangBound(Task { try await harness.call(.tickDue()) })
         if case let .failure(error)? = open, error as? TurnError == .closed { Issue.record("the intake closed before the initialization ended") }
         guard open != nil else { Issue.record("the ordinary input never answered"); return }
 
@@ -4412,7 +4364,7 @@ extension KeeperCoreDifferentialTests {
         guard ended != nil else { Issue.record("the initialization never ended"); return }
         let after = await harness.differentialRead().model
         #expect(after.didInitialize && !after.endsCoreAfterInitialization, "phase \(after.initializationPhase), deferred \(after.endsCoreAfterInitialization)")
-        let refused = await resultWithinHangBound(Task { try await harness.call(.tickDue(fold: nil, foldStart: nil)) })
+        let refused = await resultWithinHangBound(Task { try await harness.call(.tickDue()) })
         guard case let .failure(error)? = refused, error as? TurnError == .closed else {
             Issue.record("an ordinary input wasn't refused .closed once the initialization ended: \(String(describing: refused))"); return
         }
@@ -4438,7 +4390,7 @@ extension KeeperCoreDifferentialTests {
         guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the drain never finished while the record was held"); return }
         let during = await pair.harness.differentialRead().model
         #expect(!during.didInitialize && during.endsCoreAfterInitialization, "phase \(during.initializationPhase), deferred \(during.endsCoreAfterInitialization)")
-        let open = await resultWithinHangBound(Task { try await pair.harness.call(.tickDue(fold: nil, foldStart: nil)) })
+        let open = await resultWithinHangBound(Task { try await pair.harness.call(.tickDue()) })
         if case let .failure(error)? = open, error as? TurnError == .closed { Issue.record("the intake closed before the initialization ended") }
         guard open != nil else { Issue.record("the ordinary input never answered"); return }
 
@@ -4446,7 +4398,7 @@ extension KeeperCoreDifferentialTests {
         guard await pair.harness.waitForInitializationStep("the record's result", until: { $0.didInitialize }) else { return }
         let after = await pair.harness.differentialRead().model
         #expect(after.didInitialize && !after.endsCoreAfterInitialization, "phase \(after.initializationPhase), deferred \(after.endsCoreAfterInitialization)")
-        let refused = await resultWithinHangBound(Task { try await pair.harness.call(.tickDue(fold: nil, foldStart: nil)) })
+        let refused = await resultWithinHangBound(Task { try await pair.harness.call(.tickDue()) })
         guard case let .failure(error)? = refused, error as? TurnError == .closed else {
             Issue.record("an ordinary input wasn't refused .closed once the initialization ended: \(String(describing: refused))"); return
         }
@@ -4523,6 +4475,7 @@ extension KeeperCoreDifferentialTests {
     func owedInitializationValuesAreTakenOnce(settles: Bool) async throws {
         var shape = CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false, onInitialize: true)
         shape.appliesWithDestroyHandlers = false
+        shape.onInitializeSyncs = true
         let pair = await CoreDiffPair.make(shape, "init-owed-once:\(settles)", initializes: false, records: true, autoStartLoops: true)
         let core = pair.harness
         if settles {
@@ -4548,7 +4501,9 @@ extension KeeperCoreDifferentialTests {
         #expect(read.model.initializationOwed == nil && !read.model.initializationOwesLoopStart, "owed after the end")
         #expect(read.initializationParkedIsEmpty, "parked after the end")
         #expect(pair.harness.recordHandOffs.events.count == (settles ? 0 : 1), "record hand-offs: \(pair.harness.recordHandOffs.events)")
-        #expect(pair.harness.diff.loopStarts.value == (settles ? 0 : 1), "loop starts \(pair.harness.diff.loopStarts.value)")
+        // The loops' start (F6d: the end's step sets the schedule; the land's sync is its loop).
+        let loopsStarted = await pair.harness.loopsStartedForTesting
+        #expect(loopsStarted == !settles, "loops started: \(loopsStarted)")
     }
 
     @Test("A land failure while OnInitialize's resolver is held, with the deadlines off, answers every initialization waiter with the land's failure before the resolver returns, whether the resolver honours cancellation or ignores it: the cancel reaches the resolver, the box is gone, and the group counts as abandoned, not timed out, until it ends (#955)", arguments: [false, true])
@@ -4777,7 +4732,7 @@ struct KeeperCoreSetTransportTests {
         #expect(gate.name == "CoreDiffTraceTransport" && gate.matches, "the attach writes the gate's copy: \(gate)")
         #expect(attached.model.syncBinding.current != coreBefore, "the attach rebinds on the core")
         #expect(attached.model.hasHeldTransport)
-        await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+        await pair.harness.drive(.tickDue())
         await pair.harness.waitForSubmissions()
         #expect(corePort.witnessCount == 1, "a tick reads the stored binding: \(corePort.witnessCount)")
         let corePhases = coreTrace.all.filter { $0.hasPrefix("runSyncPhaseInTurn") }
@@ -4797,7 +4752,7 @@ struct KeeperCoreSetTransportTests {
         #expect(gate.name == "-" && gate.matches, "the detach clears the gate's copy: \(gate)")
         #expect(detached.model.syncBinding.current == coreBound, "a detach doesn't rebind on the core")
         coreTrace.clear()
-        await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+        await pair.harness.drive(.tickDue())
         await pair.harness.waitForSubmissions()
         #expect(!coreTrace.all.contains { $0.hasPrefix("runSyncPhaseInTurn") }, "core \(coreTrace.all)")
     }
@@ -4977,10 +4932,9 @@ extension KeeperCoreDifferentialTests {
             harness = KeeperCoreHarness(await source.coreTwinForTesting(transport: coreTransport))
             await harness.start()
             harness.followUpHold.arm(hold)
-            let deadline = ContinuousClock.now
-            await harness.drive(.syncDue(now: deadline - .milliseconds(1), tickDeadline: deadline, foldPending: false))
-            let fold = await harness.flushedFolds.last
-            await harness.drive(.tickDue(fold: fold, foldStart: fold.map { _ in deadline + .milliseconds(20) }))
+            let deadline = TurnInstant(ContinuousClock.now)
+            await harness.drive(.syncDue(now: deadline + .milliseconds(-1), tickDeadline: deadline))
+            await harness.drive(.tickDue())
             await harness.waitForSubmissions()
             guard await hold.waitUntilEntered("the follow-up's wake") else { return }
             weakSource = source
@@ -5362,7 +5316,7 @@ extension KeeperCoreDifferentialTests {
         guard await pair.harness.closeIntake() else { return }
         // An ordinary input (`.awaitInitialized`, then `.awaitActionResult`, were the example until
         // 4d-4 and Review r1 on #1063 made them `.control`).
-        let refused = await resultWithinHangBound(Task { try await pair.harness.call(.tickDue(fold: nil, foldStart: nil)) })
+        let refused = await resultWithinHangBound(Task { try await pair.harness.call(.tickDue()) })
         guard case let .failure(error)? = refused, error as? TurnError == .closed else {
             Issue.record("an ordinary input wasn't refused TurnError.closed on a closed intake: \(String(describing: refused))"); return
         }
@@ -5734,12 +5688,14 @@ struct KeeperFacadeSyncEntryTests {
             // The positive control (Review r3 on #997, S4): unarmed, the same deadline folds the
             // sync into the tick, so the armed run's "no fold" below isn't vacuous.
             CoreDiffHandlerReentry.clear(pair.landID)
-            let controlBefore = (await pair.harness.differentialRead().model.foldedSyncs, await pair.harness.flushedFolds.count)
-            let controlNow = ContinuousClock.now
-            await pair.harness.drive(.syncDue(now: controlNow, tickDeadline: controlNow + .milliseconds(1), foldPending: false))
-            let controlAfter = (await pair.harness.differentialRead().model.foldedSyncs, await pair.harness.flushedFolds.count)
-            #expect(controlAfter.0 == controlBefore.0 + 1 && controlAfter.1 == controlBefore.1 + 1,
-                    "unarmed, the sync folds: folded \(controlBefore.0) → \(controlAfter.0), folds \(controlBefore.1) → \(controlAfter.1)")
+            let controlBefore = await pair.harness.differentialRead().model.foldedSyncs
+            let controlNow = TurnInstant(ContinuousClock.now)
+            await pair.harness.drive(.syncDue(now: controlNow, tickDeadline: controlNow + .milliseconds(1)))
+            let controlAfter = (await pair.harness.differentialRead().model.foldedSyncs, await pair.harness.loopFoldForTesting() != nil)
+            #expect(controlAfter.0 == controlBefore + 1 && controlAfter.1,
+                    "unarmed, the sync folds: folded \(controlBefore) → \(controlAfter.0), held \(controlAfter.1)")
+            // The control's fold goes with a tick, so the armed run below starts with none held.
+            await pair.harness.drive(.tickDue())
             CoreDiffHandlerReentry.register(pair.landID) {
                 turns.assumeIsolated { calledBack.set(Self.call(.requestJoinSyncTurn, on: $0, via: corePort)) } // lint-allow: turns-isolated: the sync handler's callback into the facade, after the unarmed control
             }
@@ -5748,16 +5704,16 @@ struct KeeperFacadeSyncEntryTests {
         let before = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
         let syncPhasesBefore = corePort.trace.all.filter { $0.hasPrefix("runSyncPhaseInTurn") }.count
         let modelBefore = await pair.harness.differentialRead().model
-        let foldsBefore = await pair.harness.flushedFolds.count
+        let foldsBefore = await pair.harness.differentialRead().model.foldedSyncs
 
         // Everything is read while the teardown is held (Review r3 on #997, S2): the drain after
         // it changes the side and the record.
-        let now = ContinuousClock.now
+        let now = TurnInstant(ContinuousClock.now)
         let (failure, modelAfter, foldsAfter, trace) = await readHoldingFailureTeardown(pair, step: {
-            await pair.harness.drive(.syncDue(now: now, tickDeadline: tick ? now + .milliseconds(1) : nil, foldPending: false))
+            await pair.harness.drive(.syncDue(now: now, tickDeadline: tick ? now + .milliseconds(1) : nil))
         }, read: {
             let read = await pair.harness.differentialRead()
-            return (read.failure, read.model, await pair.harness.flushedFolds.count, tracker.traceForTesting)
+            return (read.failure, read.model, read.model.foldedSyncs, tracker.traceForTesting)
         })
 
         #expect(calledBack.value == "-", "the handler's callback ran: \(String(describing: calledBack.value))")
@@ -5807,7 +5763,7 @@ struct KeeperFacadeSyncEntryTests {
         // stops at the encode instead of ending is seen (Review r3 on #997, S3). Read while the
         // teardown is held.
         let (read, trace) = await readHoldingFailureTeardown(pair, step: {
-            await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+            await pair.harness.drive(.tickDue())
         }, read: { (await pair.harness.differentialRead(), tracker.traceForTesting) })
 
         #expect(calledBack.value == "-", "the encoder's callback ran: \(String(describing: calledBack.value))")
@@ -5839,7 +5795,7 @@ struct KeeperFacadeSyncEntryTests {
         let before = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
 
         let failure = await readHoldingFailureTeardown(pair, step: {
-            await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+            await pair.harness.drive(.tickDue())
         }, read: { await pair.harness.differentialRead().failure })
 
         #expect(calledBack.value == "-", "the probe's callback ran: \(String(describing: calledBack.value))")
@@ -5865,7 +5821,7 @@ struct KeeperFacadeSyncEntryTests {
             turns.assumeIsolated { calledBack.set($0.entrySession(for: PlayerID("p1")) == nil ? "nil" : "entry") } // lint-allow: turns-isolated: a probe's callback reading the facade's entrySession inside a step, which the facade refuses
         }
         let failure = await readHoldingFailureTeardown(pair, step: {
-            await pair.harness.drive(.tickDue(fold: nil, foldStart: nil))
+            await pair.harness.drive(.tickDue())
         }, read: { await pair.harness.differentialRead().failure })
         #expect(calledBack.value == "nil", "the read inside the step: \(String(describing: calledBack.value))")
         #expect(failure?.kind == .keeperReentry && failure?.detail == "entrySession was called while a turn body ran", "\(String(describing: failure))")
@@ -6065,7 +6021,7 @@ struct KeeperFacadeInputsTests {
         // The core: the stop drains, and the drain's end ends the core (`endCore`), which closes
         // the intake: an ordinary input is refused there.
         await pair.harness.forceShutdown()
-        let refused = await resultWithinHangBound(Task { try await pair.harness.call(.tickDue(fold: nil, foldStart: nil)) })
+        let refused = await resultWithinHangBound(Task { try await pair.harness.call(.tickDue()) })
         guard case let .failure(error)? = refused, error as? TurnError == .closed else {
             Issue.record("an ordinary input wasn't refused TurnError.closed: \(String(describing: refused))"); return
         }
@@ -6094,7 +6050,7 @@ struct KeeperFacadeInputsTests {
         // `.control` to get the failure (Review r2 on #1004, MF1, on the real close).
         await pair.harness.drive(.initialize)
         guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the failed initialization's drain never finished"); return }
-        let refused = await resultWithinHangBound(Task { try await pair.harness.call(.tickDue(fold: nil, foldStart: nil)) })
+        let refused = await resultWithinHangBound(Task { try await pair.harness.call(.tickDue()) })
         guard case let .failure(error)? = refused, error as? TurnError == .closed else {
             Issue.record("an ordinary input wasn't refused TurnError.closed on the closed intake: \(String(describing: refused))"); return
         }

@@ -80,9 +80,6 @@ enum LandKeeperHoldPoint: Hashable, Sendable {
     /// The start of an action job's task, before its resolvers run. The values were built in
     /// the intake segment (#769 §3.2); a test changes the State here and checks they don't see it.
     case actionJobStart
-    /// The core's tick loop, woken from its sleep, before it takes the core for its tick (4e,
-    /// L8). The actor path's loop has no such seam.
-    case tickLoopWake
     /// The end of `submitAction`, before it returns or throws to its caller: its intake (and
     /// a job's registration) is done.
     /// On the core it fires at the facade (`KeeperOwner.submitAction`).
@@ -1084,7 +1081,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             // A join's input turn takes a record number only when it will be OnJoin's (#954
             // 5b-2b, case 12): a land without OnJoin records nothing for a join.
             self.model.membership.setJoinInputTurnTakesSequence(coreBehavior.ops.onJoin != nil && coreBehavior.config.mode != .reevaluation)
-            let liveTurns = LiveLandTurns(owned: model, behavior: coreBehavior, store: store, executorHost: executorHost)
+            let liveTurns = LiveLandTurns(owned: model, behavior: coreBehavior, store: store, executorHost: executorHost,
+                                          clock: KeeperTurnClock.forNewKeepers ?? SystemTurnClock())
             coreReference.core = liveTurns
             self.liveTurns = liveTurns
         } else {
@@ -2479,34 +2477,29 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         return LandLoopPhase.offset(landID: behavior.config.actualLandID ?? definition.id, interval: interval)
     }
 
-    /// The clock the tick loop reads and sleeps on: `TickLoopClock.forNewKeepers` when this
-    /// keeper was created (the continuous clock, unless a test bound a manual one).
-    private let tickLoopClock = TickLoopClock.forNewKeepers
-
     private func configureTickLoop(interval: Duration) {
         tickTask?.cancel()
         let phaseOffset = loopPhaseOffset(interval: interval)
-        let clock = tickLoopClock
         actorTickPhaseOffset = phaseOffset
-        actorTickLoopConfiguredAt = clock.now()
+        actorTickLoopConfiguredAt = ContinuousClock.now
         // The loop holds the keeper only for each iteration's work, never across its sleep: a
         // keeper dropped without a drain then ends its loop and is released, with its recorder
         // and the recorder's spool file (#910). The deinit's cancel can't run while a strong
         // reference waits in the loop.
         tickTask = Task { [weak self] in
             if phaseOffset > .zero {
-                await clock.sleepFor(phaseOffset)
+                try? await safeTaskSleep(for: phaseOffset)
             }
 
-            var nextTickTime = clock.now() + interval
+            var nextTickTime = ContinuousClock.now + interval
             // `if let`, not `guard let`: a guard's binding would hold the keeper for the whole loop.
             if let keeper = self { await keeper.noteNextTickDeadline(nextTickTime) } else { return }
 
             while !Task.isCancelled {
                 // If we're already past the scheduled time, execute immediately
                 // Otherwise, sleep until the scheduled time
-                if clock.now() < nextTickTime {
-                    await clock.sleepUntil(nextTickTime)
+                if ContinuousClock.now < nextTickTime {
+                    try? await safeTaskSleep(until: nextTickTime)
                 }
                 guard let keeper = self else { return }
 
@@ -2519,7 +2512,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
                 // If we're still behind schedule after skipping, continue skipping
                 // This prevents the loop from getting stuck if execution time consistently exceeds interval
-                while nextTickTime <= clock.now() {
+                while nextTickTime <= ContinuousClock.now {
                     nextTickTime = nextTickTime + interval
                 }
                 await keeper.noteNextTickDeadline(nextTickTime)
@@ -6952,7 +6945,8 @@ extension KeeperModel {
         // the synced-state rows, a definition with two handlers for one client-event or
         // server-input type, or a node it declares once declared twice (#586, #796), one whose
         // client event registrations and handlers disagree (#771), or one holding a node its
-        // builder doesn't recognize (#794), fails initialization, as an OnInitialize resolver
+        // builder doesn't recognize (#794), or a loop interval under one nanosecond (Review on
+        // #1445), fails initialization, as an OnInitialize resolver
         // timeout does, before any handler runs. One cached lookup per state type.
         let registration = behavior.ops.registration
         let problems = registration.syncProblems
@@ -6980,7 +6974,8 @@ extension KeeperModel {
                 unrecognizedNodes: registration.unrecognizedNodes,
                 missingServices: missingServices,
                 wrongServices: wrongServices,
-                resolverDeclarations: registration.resolverDeclarationProblems
+                resolverDeclarations: registration.resolverDeclarationProblems,
+                loopIntervals: registration.loopIntervalProblems
             )
             behavior.logger.error("❌ The land fails the registration check: the land is torn down", metadata: [
                 "error": .string(error.description),

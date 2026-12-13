@@ -115,6 +115,8 @@ enum ModelHoldsLint {
         "answerQuery": "the query's routes: each intake as a step",
         "tickDueStep": "the tick's driver segments (tickAdmit, tickStart, tickEnd, debugEndWork) around its steps",
         "syncDueStep": "the sync loop's driver segments (the handler, the fold decision, the failure guard) around its step",
+        "loopsDueStep": "the loops' fire (F6d): the owner check, then the sync's step (`syncDueStep`) around the schedule's update",
+        "finishLoopTick": "a loop tick's end (F6d): the schedule's re-arm, then the test hook `loopTickEnded` the row n1 waits on",
         "ticklessTickStep": "the tickless tick's driver segments (tickAdmit, scheduleInputDrain, debugEndWork)",
         "inputDrainStep": "the input drain's loop: the batch, the record's submission and the waiters' resume around its steps",
         // #1425 M1: the step helpers come in pairs, and every site names its choice. Each passes the
@@ -1790,7 +1792,7 @@ struct ModelHoldsLintTests {
         // renamed one can't leave a stale exception.
         let frame = Set(report.holders.filter { $0.path == ModelHoldsLint.sideStoreFramePath && !$0.name.contains(" body in ") }.map(\.name))
         #expect(Set(ModelHoldsLint.sideStoreFrame.keys).isSubset(of: frame), "frame members missing: \(Set(ModelHoldsLint.sideStoreFrame.keys).subtracting(frame).sorted())")
-        #expect(ModelHoldsLint.sideStoreFrame.count == 69, "the side-store frame: \(ModelHoldsLint.sideStoreFrame.keys.sorted())")
+        #expect(ModelHoldsLint.sideStoreFrame.count == 71, "the side-store frame: \(ModelHoldsLint.sideStoreFrame.keys.sorted())")
         #expect(report.holders.contains { $0.path == drivers && $0.name == "tickStart" },
                 "holders in \(drivers): \(report.holders.filter { $0.path == drivers }.map(\.name))")
         // Each family of closure holders is found: every member that gives a closure the model

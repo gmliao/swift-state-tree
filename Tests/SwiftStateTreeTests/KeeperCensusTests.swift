@@ -107,7 +107,6 @@ enum KeeperCensus {
             "actor.testDrainWaiterIDForTesting": .replaced(by: "K2"),
             "actor.syncTask": .replaced(by: "K2"),
             "actor.tickIdleWaiters": .replaced(by: "K2"),
-            "actor.tickLoopClock": .outside(.loopDriver),
             "actor.actorTickLoopConfiguredAt": .outside(.loopDriver),
             "actor.tickTask": .replaced(by: "K2"),
             "actor.transport": .outside(.bindingToken),
@@ -247,7 +246,9 @@ enum KeeperCensus {
             "model.initializationOwed": .model,
             "model.initializationOwesLoopStart": .model,
             "model.drainRequested": .model,
-            "model.loopEpoch": .model,
+            "model.loops": .model,
+            "model.loopFold": .model,
+            "model.loopsStartedAt": .model,
             "model.entryGenerations": .model,
             "model.failureIDs": .model,
             "model.sequence": .model,
@@ -341,7 +342,7 @@ enum KeeperCensus {
     static let exceptions: [KeeperCensusException] = [
         // F4: `ContinuousClock.Instant` isn't plain. K2 passes the time in as the turn's input.
         .init(
-            fields: ["actor.nextTickDeadline", "actor.pendingFold", "actor.actorTickLoopConfiguredAt", "actor.tickLoopClock"],
+            fields: ["actor.nextTickDeadline", "actor.pendingFold", "actor.actorTickLoopConfiguredAt"],
             home: .outside(.loopDriver), why: "F4: instants", endsIn: "K2"
         ),
         // D13: the behavior holds one reference with mutable state, the re-entry sentinel, used on
@@ -613,7 +614,9 @@ struct KeeperCensusTests {
         // #1335 F6c-1: the initialization drive's `.initializeResolved`, `.initializeRecorded` and
         // `.initializeDone`, 42 → 39.
         // #1335 F4c: the drive leave's `.leaveStepped` left with the drive, 39 → 38.
-        #expect(routed.count == 38 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
+        // #762 F6d: the loops' fire `.loopsDue`, an unrecorded loop tick's end `.loopTickEnded` and
+        // the test-only `.restartLoopsForTesting`, 38 → 41.
+        #expect(routed.count == 41 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
         #expect(KeeperInputRoutes.deferred.values.allSatisfy { !$0.isEmpty })
         let queries = KeeperQueryRoutes.routed, deferredQueries = Set(KeeperQueryRoutes.deferred.keys)
         #expect(queries.isDisjoint(with: deferredQueries))

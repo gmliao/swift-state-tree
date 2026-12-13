@@ -176,7 +176,7 @@ struct KeeperModel: FlowHost {
     /// set by `initializeApply`, taken by `initializationFlowAfterEntry` in that same entry
     /// (F6c-2, plan D2.2). The record is parked beside it (not plain).
     var initializationOwed: KeeperInitializeOwed?
-    /// The end link decided to start the loops at `loopEpoch`: the host's commit effect after the
+    /// The end link decided to start the loops: the host's commit effect after the
     /// entry, taken in that entry (F6b; a model value since F6c-2, plan D2.3).
     var initializationOwesLoopStart: Bool = false
     /// The initialization flow's instance (#1335 F6a-1, plan §3.2 (c)): set by `.initialize`'s
@@ -261,10 +261,15 @@ struct KeeperModel: FlowHost {
     /// later start joins it (the keeper's `drainTask`, set before its task's first await, and
     /// never cleared).
     var drainRequested: Bool = false
-    /// The loops' epoch (M5): bumped by the initialization's finish and by the drain start. The
-    /// owner's loop Tasks capture it, and a `.tickDue` or `.syncDue` from an older one is a
-    /// no-op (plan §13.1).
-    var loopEpoch: UInt64 = 0
+    /// The tick and sync loops' schedule (#762, F6d): nil while no loop runs. Their one timer is
+    /// the `.loops` key's, armed at the earlier of the next sync and the next tick (`armLoops`).
+    var loops: LoopSchedule?
+    /// A sync folded into the next tick (the coincident-sync rule), handed to that tick's turn
+    /// (`tickDueStep`); a freeze or the loops' end drops it.
+    var loopFold: LoopFold?
+    /// The core's instant at the loops' last start, kept after they end: the reference their
+    /// phase offsets and first intervals are measured from (`tickLoopConfiguredAt`, tests).
+    var loopsStartedAt: TurnInstant?
     /// Requests by reason, made so far (tests and diagnostics).
     var requestedSyncTurnsForTesting: [SyncTurnReason: Int] = [:]
 #if DEBUG
@@ -505,6 +510,39 @@ struct ReplayFields {
 }
 
 // MARK: - The keeper's nested types the model holds (were private to `LandKeeper.swift`)
+
+/// The tick and sync loops' schedule on the core's clock (#762, F6d). Fixed rate with skip: a
+/// missed tick or sync is dropped, never run late.
+@PlainData
+struct LoopSchedule: Equatable, Sendable {
+    /// `LandOps.tickLoopInterval`: nil on a land with no tick handler.
+    let tickInterval: Duration?
+    /// `LandOps.syncLoopInterval`.
+    let syncInterval: Duration?
+    /// The next tick's instant; nil while a loop tick is in flight, or with no tick loop.
+    var nextTick: TurnInstant?
+    /// The next sync's instant; nil with no sync loop.
+    var nextSync: TurnInstant?
+    /// The loop tick in flight: from its fire until its end re-arms the next one.
+    var tickInFlight: LoopTickInFlight?
+}
+
+/// A loop tick in flight (F6d): the instant it was scheduled for, and its tick id once
+/// `tickStart` gave one. Only the end of the tick it names re-arms the schedule, so the end of a
+/// tick from before a restart changes nothing (ticks can overlap).
+@PlainData
+struct LoopTickInFlight: Equatable, Sendable {
+    var tickId: Int64?
+    let scheduled: TurnInstant
+}
+
+/// A sync folded into the next tick, on the core's clock: the deadline it had, and whether it
+/// was already overdue (`PendingFold`, the keeper's type, on the continuous clock).
+@PlainData
+struct LoopFold: Equatable, Sendable {
+    let deadline: TurnInstant
+    let overdueAtFold: Bool
+}
 
 /// A player's entry in the land (was `InternalPlayerSession`), without its services: those are
 /// references, so they live in the keeper's `playerServices`, keyed by this entry's generation.

@@ -13,6 +13,10 @@ enum KeeperKey: Hashable, Sendable {
     case land
     /// A flow instance's key (#954): the engine starts and ends it with the instance.
     case flow(FlowInstanceID)
+    /// The tick and sync loops (#762, F6d): live while they run; its one timer is armed at the
+    /// earlier of the next sync and the next tick (`armLoops`). The drain's start and the
+    /// failure teardown end it (`endLoops`).
+    case loops
 }
 
 /// What a caller waits on in the core's barrier (#953, `Turn.wait`).
@@ -182,19 +186,32 @@ enum KeeperInput: Sendable {
     /// A join. Its admission reads the stored binding at the `.admit` stage (K2-2 commit 3b).
     case join(KeeperJoinCall)
     case leave(KeeperCaller)
-    /// The tick driver's input. The fold and its start instant are the two arguments
-    /// `runTickTurn` takes from the actor today; the start is read only for a fold.
     /// A tick is due. Its step reads the stored binding (`KeeperTurnSide.syncsInTurn`, K2-2
-    /// commit 3a) at its own point, as `runTick` reads the keeper's transport at its turn.
-    /// `epoch`: the `loopEpoch` the owner's loop Task captured (plan §13.1); one that isn't
-    /// current is a no-op. Nil: a driver without loops (the tests' `drive`), never stale.
-    case tickDue(fold: PendingFold?, foldStart: ContinuousClock.Instant?, epoch: UInt64? = nil)
-    /// The sync loop is due, with the driver's reads made outside the step, as `runSync` makes
-    /// them: the tick loop's next deadline (nil without a tick loop) and whether a fold is already
-    /// pending (the driver holds `pendingFold`); neither changes during the step's sync handler.
-    /// `now` nil: the step reads the clock after the sync handler, as `runSync` does (Review r1
-    /// on #1074, L4); a test passes a fixed reading. The binding is the stored one (see `.tickDue`).
-    case syncDue(now: ContinuousClock.Instant?, tickDeadline: ContinuousClock.Instant?, foldPending: Bool, epoch: UInt64? = nil)
+    /// commit 3a) at its own point, as `runTick` reads the keeper's transport at its turn. The
+    /// fold the last sync left (`KeeperModel.loopFold`) goes with it.
+    /// `loop`: the instant a loop tick was scheduled for, queued by `.loopsDue` (F6d); nil for a
+    /// manual tick (`stepTickOnce`, the tests' `drive`), which touches no schedule. A loop tick
+    /// that isn't the schedule's in-flight one any more (the loops ended or restarted before it
+    /// stepped: a queued input isn't withdrawn by its key's end) steps nothing.
+    case tickDue(loop: TurnInstant? = nil)
+    /// A sync is due outside the loops (tests), with fixed readings: the tick's next deadline
+    /// (nil without one). `now` nil: the step reads the core's clock (`turn.now`) after the sync
+    /// handler. The loops' own sync runs in `.loopsDue`.
+    case syncDue(now: TurnInstant?, tickDeadline: TurnInstant?)
+    /// The loops' timer fired at `at` (F6d, D4): the sync due by then runs first, then the tick
+    /// due by then is queued as its own `.tickDue`, so a tick and a sync due at one instant run
+    /// sync first whatever order their timers were armed in (the determinism contract, plan
+    /// 2026-12-13 §D4). While a loop tick is still in flight (its record not yet taken), a sync
+    /// due at the next instant runs alone and that tick is skipped (fixed rate with skip, as the
+    /// loops before F6d). A fire after the keeper's owner was released ends `.loops` and steps
+    /// nothing.
+    case loopsDue(at: TurnInstant)
+    /// A loop tick that ended in its own step (no record to wait for) places the next tick from
+    /// a clock reading taken after its handler: its step arms this on `.loops` at once, and the
+    /// next wake, a new entry that reads the clock fresh, steps it (Review on #1445, MF1). The
+    /// batch that ran the tick read the clock before the handler (`Turn.now` is read once per
+    /// batch), so placing the next tick there would skip against a time before the work.
+    case loopTickEnded
     case freeze(generation: UInt64, timeout: Duration)
     case resume(generation: UInt64)
     case shutdown
@@ -303,6 +320,9 @@ enum KeeperInput: Sendable {
     /// whose body takes from the model's own counter while it is lent, so the lease counts the
     /// take (K2-3, replacing the actor-path case). A `.control` input.
     case takeSequenceWhileLentForTesting
+    /// Tests only: starts the loops again, as a second start would (S2): `.loops` superseded with
+    /// a fresh schedule. A `.control` input.
+    case restartLoopsForTesting
     /// Tests only (#954 F, Review r0 on #1260): a test flow's begin, through `withFlowFrame` as
     /// the wake entries are, or a release of every flow wait. No production keeper declares a
     /// flow until the join's (5b-2). A `.control` input.
@@ -326,7 +346,7 @@ enum KeeperInput: Sendable {
 /// that the two lists split the cases, and the differential that no deferred input is sent.
 enum KeeperInputRoutes {
     static let routed: Set<KeeperInputRoute> = [
-        .tickDue, .syncDue, .recordTaken, .inputDrainDue, .join, .flowStep, .leave, .action, .clientEvent, .startLand,
+        .tickDue, .syncDue, .loopsDue, .loopTickEnded, .recordTaken, .inputDrainDue, .join, .flowStep, .leave, .action, .clientEvent, .startLand,
         .actionResolved, .actionJobReleased, .awaitActionResult,
         .freeze, .resume, .awaitInitialized, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled,
         .syncStreamDraft,
@@ -347,6 +367,8 @@ enum KeeperInputRoutes {
         .markDrainingForTesting,
         // K2-3: the sequence lease's take-while-lent test.
         .takeSequenceWhileLentForTesting,
+        // F6d: the loops' restart (S2), as a step.
+        .restartLoopsForTesting,
         // #954 F: a test flow's begin and release.
         .flowForTesting,
     ]
@@ -382,7 +404,7 @@ extension KeeperQuery {
 /// Each `KeeperInput` case by name: `route` is exhaustive, so a new case needs a route here, and
 /// the census checks that every route is routed or deferred.
 enum KeeperInputRoute: String, CaseIterable, Sendable {
-    case action, clientEvent, join, leave, flowStep, tickDue, syncDue, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, actionResolved, actionJobReleased, awaitActionResult, initialize, recordTaken, inputDrainDue, startLand, drainStart, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitTest, countLeaveEndWaiters, markDrainingForTesting, takeSequenceWhileLentForTesting, flowForTesting
+    case action, clientEvent, join, leave, flowStep, tickDue, syncDue, loopsDue, loopTickEnded, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, actionResolved, actionJobReleased, awaitActionResult, initialize, recordTaken, inputDrainDue, startLand, drainStart, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitTest, countLeaveEndWaiters, markDrainingForTesting, takeSequenceWhileLentForTesting, restartLoopsForTesting, flowForTesting
 }
 
 extension KeeperInput {
@@ -395,6 +417,8 @@ extension KeeperInput {
         case .leave: .leave
         case .tickDue: .tickDue
         case .syncDue: .syncDue
+        case .loopsDue: .loopsDue
+        case .loopTickEnded: .loopTickEnded
         case .freeze: .freeze
         case .resume: .resume
         case .shutdown: .shutdown
@@ -426,6 +450,7 @@ extension KeeperInput {
         case .countLeaveEndWaiters: .countLeaveEndWaiters
         case .markDrainingForTesting: .markDrainingForTesting
         case .takeSequenceWhileLentForTesting: .takeSequenceWhileLentForTesting
+        case .restartLoopsForTesting: .restartLoopsForTesting
         case .flowForTesting: .flowForTesting
         }
     }
@@ -639,29 +664,11 @@ struct KeeperCoreSyncFollowUp: Sendable {
 
 /// What a step leaves for the adopter's flush (plan §4.4, §4.5): record drafts, and the writes
 /// to the binding token and the services table.
-/// The token of a flow's loops start (F6b): made only by `initializationFlowAfterEntry`, after a
-/// committed step, so a link body or an act can't start an input producer (rule 6).
-struct KeeperFlowLoopStart: Sendable {
-    let epoch: UInt64
-    fileprivate init(epoch: UInt64) { self.epoch = epoch }
-}
-
 enum KeeperOutput: Sendable {
     case record(ReevaluationTickRecord, endsTurn: Bool)
-    /// The initialization flow's start of the loops (F6b): the owner starts the loop tasks in
-    /// this output's flush. Its epoch is the `loopEpoch` the loop Tasks capture (K2-2 commit 1b,
-    /// M5). Only the host's after-commit step makes one: `KeeperFlowLoopStart`'s init is private
-    /// to this file.
-    case startFlowLoops(KeeperFlowLoopStart)
     case services(PlayerID, Epoch, LandServices?)
-    /// A sync folded into the tick due next (`.syncDue`): the driver keeps it, as the keeper's
-    /// `pendingFold`, and passes it back on that tick's `.tickDue`.
-    case fold(PendingFold)
-    /// A freeze drops the fold the driver keeps (the keeper's `pendingFold = nil`, #232): the
-    /// next sync iteration folds again.
-    case dropFold
-    /// The drain's flag is set (M7): the owner holds `.drainStart`, cancels its loops, then
-    /// sends `.drainStart`.
+    /// The drain's flag is set (M7): the owner holds `.drainStart`, then sends `.drainStart`,
+    /// whose step ends the loops.
     case drainStarting
     /// A land failure's teardown (M7, the keeper's `runFailureTeardown`): the owner holds
     /// `.landFailedTeardown`, then starts the drain. The drain flow's notice link calls
@@ -725,7 +732,7 @@ extension KeeperModel {
     /// depends on the input alone, as `TurnMachine.inputPolicy` requires.
     func inputPolicy(for input: KeeperInput) -> InputPolicy<KeeperKey> {
         switch input {
-        case .flowStep, .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .initialize, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .failLandForTesting, .awaitActionResult, .awaitTest, .countLeaveEndWaiters, .markDrainingForTesting, .takeSequenceWhileLentForTesting, .flowForTesting: .control
+        case .flowStep, .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .initialize, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .loopsDue, .loopTickEnded, .failLandForTesting, .awaitActionResult, .awaitTest, .countLeaveEndWaiters, .markDrainingForTesting, .takeSequenceWhileLentForTesting, .restartLoopsForTesting, .flowForTesting: .control
         default: .normal(waitsFor: nil, belongsTo: nil)
         }
     }
@@ -754,17 +761,32 @@ extension KeeperModel {
         // noted fails the land before the route decides anything.
         _ = stepPrologue(behavior, store, &turn)
         switch input {
-        case let .tickDue(fold, foldStart, epoch):
-            // A tick from a loop the drain or a restart replaced: no step, no work (M5).
-            if let epoch, epoch != loopEpoch {
-                if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
-                break
-            }
+        case let .tickDue(loop):
+            // A loop tick the schedule no longer waits for (plan §6.1, exit 8): the loops ended
+            // or restarted after `.loopsDue` queued it. A queued input is pinned: the key's end
+            // doesn't withdraw it, so this guard does.
+            if let loop, loops?.tickInFlight != LoopTickInFlight(tickId: nil, scheduled: loop) { break }
             if behavior.isTickless {
                 ticklessTickStep(behavior, store, &turn)
             } else {
-                tickDueStep(behavior, store, &turn, fold: fold, foldStart: foldStart)
+                let end = tickDueStep(behavior, store, &turn)
+                guard let loop else { break }
+                switch end {
+                case .ended:
+                    // The next tick is placed at the next wake (`.loopTickEnded`), past the
+                    // handler. The timer replaces the loops' armed one; `finishLoopTick` re-arms
+                    // it, so a sync due meanwhile runs at that wake (plan §6.1, row n6).
+                    if loops?.tickInFlight == LoopTickInFlight(tickId: nil, scheduled: loop) {
+                        turn.timer(at: turn.now, for: .loops, .loopTickEnded)
+                    }
+                case let .awaitingRecord(tickId): loops?.tickInFlight?.tickId = tickId
+                }
             }
+        case let .loopsDue(at):
+            loopsDueStep(behavior, store, &turn, at: at)
+        case .loopTickEnded:
+            // A new entry: `turn.now` is read after the ended tick's handler.
+            finishLoopTick(store, &turn, tickId: nil)
         case let .recordTaken(applied, results, endsTickWork):
             // The keeper's drain after `submitTurnRecord`'s await: the callers resume (the
             // keeper's, then the core's waits), then the next batch. The carried results go back
@@ -895,15 +917,8 @@ extension KeeperModel {
                 return m.leaveBegin(behavior, &side, &outputs, playerID: who.playerID, clientID: who.clientID, sessionID: who.sessionID)
             }
             leaveDriveOrFlow(behavior, store, &turn, request, caller: caller)
-        case let .syncDue(now, tickDeadline, foldPending, epoch):
-            if let epoch, epoch != loopEpoch { break }
-            if let fold = syncDueStep(behavior, store, now: now, tickDeadline: tickDeadline, foldPending: foldPending, &turn) {
-                // `.land` is started by the owner at initialization (K2-1: the test harness's
-                // init; K2-2: the core's init), never by a step. An emit before that is a bug:
-                // loud in debug, and the core drops and counts it (`droppedOutputs`).
-                assert(turn.isLive(.land) || !store.assertsOnUnstartedLandKey, "KeeperModel: a fold emitted before .land was started")
-                turn.emit(.fold(fold), for: .land)
-            }
+        case let .syncDue(now, tickDeadline):
+            syncDueStep(behavior, store, now: now, tickDeadline: tickDeadline, &turn)
         case let .actionResolved(sequence, resolved):
             // The worker's segment (A2), after the keeper's `.actionComplete` hold (the harness
             // holds the run instead).
@@ -984,6 +999,9 @@ extension KeeperModel {
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case .takeSequenceWhileLentForTesting:
             stepRunningOnFailure(behavior, store, &turn) { m, side, _ in m.takeSequenceWhileLentForTesting(behavior, side) }
+            if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
+        case .restartLoopsForTesting:
+            startLoops(behavior, &turn)
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case let .flowForTesting(command):
             // Tests: a failure posted here is the flow frame's prologue's to take (#1425).
@@ -1071,11 +1089,12 @@ extension KeeperModel {
         case .drainStart:
             switch drainPhase {
             case .notStarted:
-                // The owner held `.drainStart` and cancelled its loops (M7). No tick or sync
-                // from before this step starts after it (`loopEpoch`). A started drain is a
-                // requested one, whoever sent the start, so a later claimer joins it
-                // (`startDrainIfIdle` keys on the request, as the keeper on `drainTask`).
-                loopEpoch &+= 1
+                // A started drain is a requested one, whoever sent the start, so a later
+                // claimer joins it (`startDrainIfIdle` keys on the request, as the keeper on
+                // `drainTask`).
+                // The loops end in the drain's first step: a fire already due is dropped with the
+                // key (plan §D5).
+                endLoops(&turn)
                 drainRequested = true
                 store.withSide { $0.sharedDrainFlag.noteDrainRequested() }
                 drainFlowStart(behavior, store, &turn)
@@ -1087,6 +1106,9 @@ extension KeeperModel {
             precondition(ticksInFlight > 0, "the record of tick \(tickId) was taken with no tick in flight")
             endTick(behavior, store, &turn)
             answerTickWaits(&turn, through: tickId)
+            // A loop tick's end re-arms the schedule (plan §D4); another tick's record (a manual
+            // tick's, or one from before a restart) leaves it as it is (§D5, row n9).
+            finishLoopTick(store, &turn, tickId: tickId)
         case .shutdown:
             // The keeper's `forceShutdown`: `ensureInitialized` first, so a stop before the
             // initialization ended, done or failed, waits for it, whatever drain runs meanwhile.
@@ -1453,9 +1475,8 @@ extension KeeperModel {
         }
         debugFrozen = true
         debugActiveGeneration = generation
-        // As `.syncDue`'s fold: an output for `.land` before it started is dropped silently.
-        assert(turn.isLive(.land) || !assertsOnUnstartedLandKey, "KeeperModel: a fold drop emitted before .land was started")
-        turn.emit(.dropFold, for: .land)
+        // The freeze drops the sync folded into the next tick (4e).
+        loopFold = nil
         guard debugInFlightWork > 0 else {
             if let caller { turn.reply(to: caller, .success(.frozen(drainOutcome(.drained, landEnd)))) }
             return false
@@ -1984,11 +2005,11 @@ extension KeeperModel {
             box?.fillSubmission(submission)
         }
         // The loops' start the end link decided (F6b), taken before the end's acts.
-        let owedLoopStart: UInt64? = initializationOwesLoopStart ? loopEpoch : nil
+        let owedLoopStart = initializationOwesLoopStart
         initializationOwesLoopStart = false
         initializationFlowEndIfDue(behavior, store, &turn)
-        // Emitted in this step, so the owner starts the tasks in its flush, in this segment,
-        // after the initialization is done; a loop's first send steps after it. The guard reads
+        // Started in this step, after the initialization is done (F6d: the loops' schedule and
+        // timer are set here; their first fire steps after it). The guard reads
         // the step's final state, after the end's owed acts: none on a draining land, and none
         // once the end ended the core. Draining covers the rest (#1429): a settled step took a
         // recorded failure, a land that failed in it set the drain flag with the failure, and a
@@ -1997,14 +2018,12 @@ extension KeeperModel {
         // No step between the end's last one (`initializationFlowEndIfDue`'s first act is a step
         // whose prologue takes the mail, #1425) and this read: a failure posted after it is the
         // loops' first step's to take, which tears them down.
-        guard let epoch = owedLoopStart, turn.isLive(.land) else { return }
+        guard owedLoopStart, turn.isLive(.land) else { return }
         let draining = store.withSide { side in
             assert(side.isDraining || (!settled && side.failure == nil), "a settled step or a failed land that is not draining (#1429)")
             return side.isDraining
         }
-        if !draining {
-            turn.emit(.startFlowLoops(KeeperFlowLoopStart(epoch: epoch)), for: .land)
-        }
+        if !draining { startLoops(behavior, &turn) }
     }
 
     /// The acts owed to the initialization's end (§3.2 (b)), once its instance has no request in
@@ -2424,6 +2443,23 @@ extension KeeperModel {
     }
 }
 
+/// How a `.tickDue` step ended (plan 2026-12-13 §6.1): in the step, or with its record
+/// submitted, ending once `.tickRecordTaken` steps. Every exit of `tickDueStep` names one, so
+/// a loop tick re-arms its schedule on every path (`finishLoopTick`).
+enum TickDueEnd: Equatable {
+    case ended
+    case awaitingRecord(Int64)
+}
+
+extension KeeperBehavior {
+    /// A loop's phase offset: the land ID's slot within `interval` when the offset is enabled,
+    /// else none (the keeper's `loopPhaseOffset(interval:)`).
+    func loopPhaseOffset(interval: Duration) -> Duration {
+        guard config.enableLoopPhaseOffset else { return .zero }
+        return LandLoopPhase.offset(landID: config.actualLandID ?? ops.landID, interval: interval)
+    }
+}
+
 // MARK: - The steps
 
 extension KeeperModel {
@@ -2755,20 +2791,26 @@ extension KeeperModel {
     /// A tick land's `.tickDue`: the driver's live tick (`runTick`) with the same segments, and
     /// the record's submission flushed in the step, where the keeper awaits it (plan §4.4: the
     /// recorder's serial sink keeps the order).
-    mutating func tickDueStep(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, fold: PendingFold?, foldStart: ContinuousClock.Instant?) {
+    /// Returns how the tick ended (plan §6.1): in this step, or once its record is taken.
+    mutating func tickDueStep(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) -> TickDueEnd {
         guard let handler = behavior.ops.tick else {
             preconditionFailure("K2-1: a tickless land's tick is routed with the input drain")
         }
-        // `stepTickOnce`'s call (a loop sends without one): answered when the tick ended.
+        // The fold goes with the tick, taken at its start whatever the tick does next, as the
+        // loop took it before its send (4e). Its diagnostics read the core's clock.
+        let fold = loopFold.map { PendingFold(deadline: $0.deadline.continuous, overdueAtFold: $0.overdueAtFold) }
+        let foldStart = fold.map { _ in turn.now.continuous }
+        loopFold = nil
+        // `stepTickOnce`'s call (a loop tick is queued without one): answered when the tick ended.
         let caller = turn.input
         guard tickAdmit() == .admitted else {
             if let caller { turn.reply(to: caller, .success(.done)) }
-            return
+            return .ended
         }
         guard let tickId = store.withSide({ side in tickStart(side) }) else {
             store.withSide { side in debugEndWork(&side) }
             if let caller { turn.reply(to: caller, .success(.done)) }
-            return
+            return .ended
         }
         // `runTick` fires it right before the turn; `tickTurnBody` fires only "turn-end".
         store.withSide { side in side.probe?("turn-begin") }
@@ -2786,7 +2828,7 @@ extension KeeperModel {
         guard let output else {
             endTick(behavior, store, &turn)
             if let caller { turn.reply(to: caller, .success(.done)) }
-            return
+            return .ended
         }
         let submission = stepSubmittingOnFailure(behavior, store, &turn) { m, _, outputs in
             m.stageRecorderSubmission(behavior, output.record, endsTurn: behavior.isTickless, outputs: &outputs)
@@ -2797,10 +2839,115 @@ extension KeeperModel {
         if let submission {
             if let caller, parkPlainWait(caller, on: .tick(tickId), behavior, store, &turn) { store.testHooks.tickWaitParked?() }
             turn.run(.awaitTickRecord(submission: submission, tickId: tickId))
+            return .awaitingRecord(tickId)
         } else {
             endTick(behavior, store, &turn)
             if let caller { turn.reply(to: caller, .success(.done)) }
+            return .ended
         }
+    }
+
+    // MARK: The loops on the core's timer (#762, F6d)
+
+    /// Starts the tick and sync loops (plan §D5): `.loops` (a restart supersedes it), each loop's
+    /// first instant one phase offset and one interval from now, and the timer. A land with
+    /// neither loop starts nothing.
+    mutating func startLoops(_ behavior: KeeperBehavior, _ turn: inout Turn<KeeperModel>) {
+        let ops = behavior.ops
+        // One source for which loops run: `LandOps.tickLoopInterval` and `syncLoopInterval`,
+        // which the flow's end link also reads for `initializeDone`'s flags (F6b).
+        let tickInterval = ops.tickLoopInterval
+        let syncInterval = ops.syncLoopInterval
+        guard tickInterval != nil || syncInterval != nil else { return }
+        if let syncInterval, ops.syncInterval == nil {
+            behavior.logger.warning(
+                "⚠️ Sync interval not configured for land '\(ops.landID)'. Auto-configuring sync to match tick interval (\(syncInterval)). Consider explicitly setting StateSync(every:) in Lifetime block for better control.",
+                metadata: ["landID": .string(ops.landID), "tickInterval": .string("\(syncInterval)"), "autoSyncInterval": .string("\(syncInterval)")]
+            )
+        }
+        _ = turn.start(.loops)
+        let now = turn.now
+        loops = LoopSchedule(
+            tickInterval: tickInterval,
+            syncInterval: syncInterval,
+            nextTick: tickInterval.map { now + behavior.loopPhaseOffset(interval: $0) + $0 },
+            nextSync: syncInterval.map { now + behavior.loopPhaseOffset(interval: $0) + $0 },
+            tickInFlight: nil
+        )
+        // A restart's new schedule starts without the old one's fold, as `endLoops` leaves it.
+        loopFold = nil
+        loopsStartedAt = now
+        armLoops(&turn)
+    }
+
+    /// Ends the loops (plan §D5): the key, with a fire already on its way; the schedule; the fold.
+    mutating func endLoops(_ turn: inout Turn<KeeperModel>) {
+        turn.end(.loops)
+        loops = nil
+        loopFold = nil
+    }
+
+    /// Arms `.loops`' timer at the earlier of the next sync and the next tick; none while a tick
+    /// is in flight and no sync loop runs. Nothing on a key that isn't live (`Turn.timer`).
+    mutating func armLoops(_ turn: inout Turn<KeeperModel>) {
+        guard let loops, let next = [loops.nextTick, loops.nextSync].compactMap({ $0 }).min() else { return }
+        turn.timer(at: next, for: .loops, .loopsDue(at: next))
+    }
+
+    /// `x + interval`, then on by whole intervals past `now`: fixed rate with skip, a missed
+    /// tick or sync dropped, never run late (`LiveLandTurns`' loops before F6d). In one step,
+    /// whatever the gap (Review on #1445, MF2): the interval is taken in whole nanoseconds, at
+    /// least one, so a sub-nanosecond or non-positive interval (refused at registration,
+    /// `LandRegistrationError.loopIntervals`; a keeper built without that check still gets
+    /// here) can't stall the step.
+    static func nextLoopInstant(after x: TurnInstant, interval: Duration, now: TurnInstant) -> TurnInstant {
+        // Whole nanoseconds as `TurnInstant.+` takes them: `Duration.components` traps on a
+        // duration past `Int64.max` seconds.
+        let step = max(interval.attoseconds / 1_000_000_000, 1)
+        let first = Int128(x.nanoseconds) + step
+        let current = Int128(now.nanoseconds)
+        let next = first > current ? first : first + ((current - first) / step + 1) * step
+        return TurnInstant(nanoseconds: Int64(clamping: next))
+    }
+
+    /// The loops' fire (plan §D4): the owner check, the sync due by `at`, then the tick due by
+    /// `at`, queued as its own `.tickDue`, then the re-arm.
+    mutating func loopsDueStep(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, at: TurnInstant) {
+        guard turn.isLive(.loops), loops != nil else { return }
+        // A released keeper's loops stop at their wake, so no handler runs on a land nobody
+        // owns (Review r1 on #1074). A core with no owner (the differential's twin) is never
+        // released.
+        if store.ownerReleased?() == true {
+            endLoops(&turn)
+            return
+        }
+        if let schedule = loops, let nextSync = schedule.nextSync, nextSync <= at, let interval = schedule.syncInterval {
+            // The tick's next instant: nil while a tick is in flight, as the loop's deadline was.
+            syncDueStep(behavior, store, now: nil, tickDeadline: schedule.nextTick, &turn)
+            // The sync's step may have ended the loops (a land it failed).
+            loops?.nextSync = Self.nextLoopInstant(after: nextSync, interval: interval, now: turn.now)
+        }
+        if var schedule = loops, let nextTick = schedule.nextTick, nextTick <= at, schedule.tickInFlight == nil {
+            schedule.tickInFlight = LoopTickInFlight(tickId: nil, scheduled: nextTick)
+            schedule.nextTick = nil
+            loops = schedule
+            _ = turn.queue(.tickDue(loop: nextTick), behind: .loops)
+        }
+        armLoops(&turn)
+    }
+
+    /// A loop tick's end (plan §D4, §6.1): the next tick one interval after the one it was
+    /// scheduled for, skipping instants past, then the re-arm. Only the end of the schedule's
+    /// in-flight tick acts (`tickId` nil: a tick that ended in its own step), so a tick from
+    /// before a restart, or a manual one, changes nothing (§D5).
+    mutating func finishLoopTick(_ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, tickId: Int64?) {
+        guard var schedule = loops, let inFlight = schedule.tickInFlight, inFlight.tickId == tickId,
+              let interval = schedule.tickInterval else { return }
+        schedule.nextTick = Self.nextLoopInstant(after: inFlight.scheduled, interval: interval, now: turn.now)
+        schedule.tickInFlight = nil
+        loops = schedule
+        armLoops(&turn)
+        store.testHooks.loopTickEnded?()
     }
 
     /// Answers the `stepTickOnce` callers whose tick ended (4d-5 PR B): on a tick land the caller
@@ -2980,7 +3127,10 @@ extension KeeperModel {
             startFailureTeardownIfNeeded(behavior, store, &turn)
             return
         }
-        // The owner holds `.drainStart`, cancels its loops, then sends `.drainStart` (M7).
+        // The loops end in the step that claims the drain, as the owner's flush cancelled them
+        // before F6d (M7): a hold on `.drainStart` sees no fire. The owner then holds
+        // `.drainStart` and sends it.
+        endLoops(&turn)
         drainRequested = true
         store.withSide { $0.sharedDrainFlag.noteDrainRequested() }
         turn.emit(.drainStarting, for: .land)
@@ -3029,6 +3179,8 @@ extension KeeperModel {
     mutating func startFailureTeardownIfNeeded(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
         guard !drainRequested else { return }
         guard let (failure, port) = store.withSide({ side in side.failure.map { ($0, side.failureClosedPort ?? side.attachedTransport ?? side.sharedBoundRequester.port) } }) else { return }
+        // The failed land's loops end in the step that requests its teardown (plan §D5, S2).
+        endLoops(&turn)
         drainRequested = true
         store.withSide { $0.sharedDrainFlag.noteDrainRequested() }
         // The drain flow tells the port itself, in its notice link (F5a).
@@ -3052,16 +3204,15 @@ extension KeeperModel {
     mutating func syncDueStep(
         _ behavior: KeeperBehavior,
         _ store: KeeperSideStore,
-        now fixedNow: ContinuousClock.Instant?,
-        tickDeadline: ContinuousClock.Instant?,
-        foldPending: Bool,
+        now fixedNow: TurnInstant?,
+        tickDeadline: TurnInstant?,
         _ turn: inout Turn<KeeperModel>
-    ) -> PendingFold? {
+    ) {
         // The only sync while frozen is the settle cycle run by the transport.
-        guard !debugFrozen else { return nil }
+        guard !debugFrozen else { return }
         // A failed land (the entry's prologue, or earlier) runs no StateSync and folds nothing
         // (Codex r2 F4 on #1430): the prologue after the handler only sees a failure it applies.
-        guard store.withSide({ side in side.failure }) == nil else { return nil }
+        guard store.withSide({ side in side.failure }) == nil else { return }
         if let handler = behavior.ops.sync {
             // The handler runs outside any frame: a refusal from a callback in it ends the land
             // here, before the sync-only turn below reads the failure (Review r1 on #997, MF1).
@@ -3069,25 +3220,31 @@ extension KeeperModel {
             // r2 on #997, S2).
             let violationsBefore = behavior.reentrySentinel.reentryViolations
             store.withSide { side in runSyncHandler(behavior, side, handler) }
-            if applyLateReentryOutsideFrame(behavior, store, since: violationsBefore, endsTicklessTurn: true) { return nil }
+            if applyLateReentryOutsideFrame(behavior, store, since: violationsBefore, endsTicklessTurn: true) { return }
             // The handler is user code outside any frame: a failure it posted fails the land
             // here, before the fold or the sync-only turn is decided (#1425 M1, finding 5).
-            if stepPrologue(behavior, store, &turn) { return nil }
+            if stepPrologue(behavior, store, &turn) { return }
         }
-        guard let transport = store.withSide({ side in side.storedSyncsInTurn ? side.attachedTransport : nil }) else { return nil }
-        // Read after the sync handler, as `runSync` reads it: a slow handler moves time toward
-        // the tick (Review r1 on #1074, L4).
-        let now = fixedNow ?? store.testHooks.syncNowForTesting?() ?? ContinuousClock.now
+        guard let transport = store.withSide({ side in side.storedSyncsInTurn ? side.attachedTransport : nil }) else { return }
+        // Read after the sync handler, as `runSync` read it (Review r1 on #1074, L4). The core's
+        // clock is read once per batch (`Turn.now`), so this is the batch's first read only when
+        // no step before it read the clock. A fire's step (`.loopsDue`) reads none before the
+        // sync: nothing in the prologue or the schedule's check reads it, and `at` is the timer's
+        // instant, not a reading. So a slow handler still moves this reading toward the tick.
+        // A batch that read the clock earlier (a manual `.syncDue` behind another step) serves
+        // that earlier instant.
+        let now = fixedNow ?? (store.testHooks.syncNowForTesting.map { TurnInstant($0()) }) ?? turn.now
         // The coincident-sync rule, as in `runSync`: a tick due within the window takes the sync.
+        // A fold already pending keeps its deadline (`foldSyncIntoTick`).
         if let deadline = tickDeadline, deadline - now <= behavior.coincidentSyncWindow {
-            return foldSyncIntoTick(now: now, deadline: deadline, foldPending: foldPending)
+            if let fold = foldSyncIntoTick(now: now, deadline: deadline, foldPending: loopFold != nil) { loopFold = fold }
+            return
         }
         // The sync-only turn's guard: a failed land sends nothing more.
-        guard store.withSide({ side in side.failure }) == nil else { return nil }
+        guard store.withSide({ side in side.failure }) == nil else { return }
         stepUnlessFailed(behavior, store, &turn) { m, side, outputs in
             _ = KeeperModel.syncOnlyTurnBody(&m, behavior, &side, &outputs, transport: transport, joinSyncOnly: false)
         }
-        return nil
     }
 
     /// A tickless land's `.tickDue`: the driver's tickless branch of `runTick`. The tick counts as

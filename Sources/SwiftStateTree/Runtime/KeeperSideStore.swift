@@ -31,6 +31,9 @@ final class KeeperSideStore: @unchecked Sendable {
     /// Whether an output for `.land` before the owner started that key stops a debug build;
     /// the test that pins the counted drop turns it off.
     var assertsOnUnstartedLandKey = true
+    /// Whether the keeper that owns this core has been released (`LiveLandTurnsOwnerBox`), set
+    /// once by the core's init: the loops' fire reads it and ends them (F6d). Nil: never released.
+    var ownerReleased: (@Sendable () -> Bool)?
 
     /// A box for one core. `side` is the core's own fresh side, never the keeper's `turnSide`.
     init(side: KeeperTurnSide) {
@@ -203,6 +206,10 @@ final class KeeperStoreTestHooks: @unchecked Sendable {
     var drainEnded: (@Sendable () -> Void)?
     /// A `stepTickOnce` caller parked in the core barrier `ticks` (Review r1 on #1063, MF1).
     var tickWaitParked: (@Sendable () -> Void)?
+    /// Called in the step where the schedule's in-flight loop tick ends (`finishLoopTick`): a
+    /// recorded tick's `.tickRecordTaken`, an unrecorded one's `.loopTickEnded`. A row that
+    /// steps the clock waits for it before the next instant (F6d n1).
+    var loopTickEnded: (@Sendable () -> Void)?
     /// A `waitForActionJobs` caller parked in the core barrier `actionJobs` (Review r1 on #1063).
     var actionJobsWaitParked: (@Sendable () -> Void)?
     /// A requested-sync-work caller parked in the core's barrier (Review r1 on #1063).
