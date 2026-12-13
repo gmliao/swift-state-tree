@@ -1042,6 +1042,14 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
                 ?? (error as? JoinError).map(AdapterErrorMapping.joinErrorResponse)
                 ?? (ErrorCode.joinRoomNotFound, "\(error)")
             await sendJoinError(requestID: requestID, sessionID: sessionID, refusing: frame.unlessServerCaused(error), code: errorCode, message: errorMessage)
+            if let unserved = error as? UnservedLandType {
+                // A client's bad input, not a server failure.
+                logger.warning("Join refused: land type not served", metadata: [
+                    "sessionID": .string(sessionID.rawValue),
+                    "landType": .string(unserved.landType)
+                ])
+                return
+            }
             logger.error("Join failed (land creation or replay load)", metadata: [
                 "sessionID": .string(sessionID.rawValue),
                 "error": .string("\(error)")

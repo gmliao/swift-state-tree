@@ -217,6 +217,7 @@ A: 主要錯誤碼包括：
 - `JOIN_DENIED`：加入被拒絕
 - `JOIN_ROOM_FULL`：房間已滿
 - `JOIN_ROOM_NOT_FOUND`：房間不存在
+- `JOIN_LAND_TYPE_NOT_FOUND`：join 指定的 land type 不是這台伺服器提供的。伺服器在 join 時建立 land（`allowAutoCreateOnJoin`）的情況下送出，送出前不會建立任何 land。關閉自動建立時，這樣的 join 指定了 instance 就收到 `JOIN_ROOM_NOT_FOUND`，沒指定就收到 `JOIN_DENIED`。
 - `JOIN_PLAYER_MISMATCH`：join 的 `playerID` 與 JWT 的不符，或在需驗證玩家的 land 上未帶 JWT 卻指定玩家
 - `JOIN_EVENT_OVERFLOW`：session 加入期間保留的 targeted event 過多
 - `JOIN_INBOUND_OVERFLOW`：client 在 join 完成前送出的 frame 過多；session 會被關閉
