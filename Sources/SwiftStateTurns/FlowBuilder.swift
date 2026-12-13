@@ -460,6 +460,23 @@ extension Flow {
         }, run: eraseRun(label, run), validate, apply), commits: false))
     }
 
+    /// Both decisions (#1417, #1424), with the worker's input by value (#1321).
+    package func prepare<Ask: FlowValue, Payload: Sendable, Resolved: FlowValue, Plan: Sendable, Next: FlowValue>(
+        _ label: String, resolving: Resolved.Type, yields: Next.Type, carrying: Payload.Type,
+        passingOn: @escaping @Sendable (M, Carried) -> Next?,
+        resolvedInTurn: @escaping @Sendable (M, Carried) -> Resolved?,
+        deadline: Duration? = nil, runsIn: FlowRunsIn = .completion,
+        _ prepare: @escaping @Sendable (M, borrowing M.Frame, Carried) -> FlowAsk<Ask, Payload>,
+        run: @escaping @Sendable (Ask, Payload, FlowWorker<M>) async throws -> Resolved,
+        validate: @escaping @Sendable (M, borrowing M.Frame, Resolved) -> FlowVerdict<Plan>,
+        apply: @escaping @Sendable (inout M, inout M.Frame, Resolved, Plan) -> Next
+    ) -> Then<Next> {
+        .init(parts: parts.adding(label, skippableLink(label, deadline, runsIn, passingOn: passingOn, resolvedInTurn: resolvedInTurn, { host, frame, carried in
+            let filing = prepare(host, frame, carried)
+            return FlowFiling(filing.ask, payload: filing.payload)
+        }, run: eraseRun(label, run), validate, apply), commits: false))
+    }
+
     /// A gate: its body reads and returns `.open`, `.wait` or `.after`; it runs again after each
     /// wait or timer, up to `maxRuns` times, and is told why (`wake`). The next link gets the
     /// opened value and whether the gate waited.

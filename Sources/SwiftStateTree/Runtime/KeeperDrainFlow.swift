@@ -90,7 +90,8 @@ extension KeeperModel {
             } validate: { _, _, _ in .accept(()) } apply: { _, _, progress, _ in progress }
             .prepare("onDestroyWhenEmpty", resolving: KeeperDrainHandlerResolved.self, yields: KeeperDrainProgress.self,
                      carrying: KeeperDestroyHandlerStep.self,
-                     passingOn: { _, progress in KeeperModel.drainFlowRuns(behavior, .onDestroyWhenEmpty, progress) ? nil : progress }) { m, frame, progress in
+                     passingOn: { _, progress in KeeperModel.drainFlowRuns(behavior, .onDestroyWhenEmpty, progress) ? nil : progress },
+                     resolvedInTurn: { _, progress in KeeperModel.drainFlowResolvedWithoutResolvers(behavior, .onDestroyWhenEmpty, progress) }) { m, frame, progress in
                 m.drainFlowHandlerAsk(behavior, frame, .onDestroyWhenEmpty, progress)
             } run: { ask, step, _ in
                 await KeeperModel.drainFlowRunHandlerResolvers(ask, step)
@@ -99,7 +100,8 @@ extension KeeperModel {
             }
             .prepare("onFinalize", resolving: KeeperDrainHandlerResolved.self, yields: KeeperDrainProgress.self,
                      carrying: KeeperDestroyHandlerStep.self,
-                     passingOn: { _, progress in KeeperModel.drainFlowRuns(behavior, .onFinalize, progress) ? nil : progress }) { m, frame, progress in
+                     passingOn: { _, progress in KeeperModel.drainFlowRuns(behavior, .onFinalize, progress) ? nil : progress },
+                     resolvedInTurn: { _, progress in KeeperModel.drainFlowResolvedWithoutResolvers(behavior, .onFinalize, progress) }) { m, frame, progress in
                 // Built from the State the handler will see: OnDestroyWhenEmpty's write is in.
                 m.drainFlowHandlerAsk(behavior, frame, .onFinalize, progress)
             } run: { ask, step, _ in
@@ -182,6 +184,22 @@ extension KeeperModel {
         }
     }
 
+    /// A destroy handler's resolved value when it declares no resolvers (#1424): the link files no
+    /// request, and its apply runs the handler in this entry. Read from the behavior's fixed fields
+    /// alone, so replay makes the same decision. An OnFinalize that declares resolvers but builds
+    /// none this time still asks: that is decided from the State, in the frame.
+    static func drainFlowResolvedWithoutResolvers(
+        _ behavior: KeeperBehavior, _ kind: KeeperDestroyHandlerKind, _ progress: KeeperDrainProgress
+    ) -> KeeperDrainHandlerResolved? {
+        let declaresResolvers: Bool
+        switch kind {
+        case .onDestroyWhenEmpty: declaresResolvers = !behavior.ops.onDestroyWhenEmptyResolverExecutors.isEmpty
+        case .onFinalize: declaresResolvers = behavior.ops.onFinalize?.declaration != nil
+        case .afterFinalize: return nil
+        }
+        return declaresResolvers ? nil : KeeperDrainHandlerResolved(progress: progress, outputs: [:], failure: nil)
+    }
+
     /// A destroy handler's request: its resolvers, built from the State it will see. Only a link
     /// whose `drainFlowRuns` holds gets here; the begin sets `teardownRandom` for every drain.
     func drainFlowHandlerAsk(
@@ -235,7 +253,11 @@ extension KeeperModel {
         }
         // The destroy handler runs on a failed land too (LandFailureTests): the
         // one user code a teardown link enters, outside the commit flag.
-        guard let random = frame.side.teardownRandom else { return resolved.progress }
+        // The begin sets it for every drain, and a link that resolves in the turn (#1424) skips
+        // `drainFlowHandlerAsk`'s check, so the apply keeps it: a handler is never skipped silently.
+        guard let random = frame.side.teardownRandom else {
+            fatalError("drain flow: \(kind.name) applies with no teardown random; the begin sets it for every drain")
+        }
         guard let outputs = resolved.outputs ?? (resolved.failure != nil ? [:] : nil) else { return resolved.progress }
         let ctx = makeContext(behavior, frame.side, playerID: behavior.config.systemPlayerID,
                               clientID: behavior.config.systemClientID, sessionID: behavior.config.systemSessionID,
