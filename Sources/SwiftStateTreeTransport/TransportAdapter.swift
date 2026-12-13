@@ -3085,6 +3085,7 @@ package actor TransportAdapter: TransportDelegate {
             // Refused: by the start's own checks (counted there), or ended before its act ran
             // (the teardown's stamp or sweep, its act refused by the moved epoch, the core's
             // end): the stale refusal.
+            if let refusal = started?.refusal { throw refusal }
             if started?.refusedByCheck != true { staleJoinAttemptsRefused += 1 }
             return nil
         }
@@ -3109,6 +3110,8 @@ package actor TransportAdapter: TransportDelegate {
         var completion: Task<JoinResult?, any Error>?
         /// The act refused the start by its checks (and counted it).
         var refusedByCheck = false
+        /// The start's checks refused it with this answer, thrown to the caller (#1469).
+        var refusal: JoinError?
     }
 
     private var pendingJoinStarts: [UInt64: PendingJoinStart] = [:]
@@ -3177,6 +3180,19 @@ package actor TransportAdapter: TransportDelegate {
         // the held queue back).
         if joinAttempts[sessionID] != nil {
             staleJoinAttemptsRefused += 1
+            return nil
+        }
+        // A joined session joins again only as its own player (#1469): as another player, the
+        // admission would rebind it and leave the first player's entry in the keeper with no
+        // session. Refused before the keeper's join, as the router (`sessionToBound`) and the
+        // adapter's join frame (`hasPlayer(sessionID:)`) refuse a joined session.
+        if let bound = membershipCoordinator.playerID(for: sessionID), bound != PlayerID(playerSession.playerID) {
+            logger.warning("Join refused: the session is already joined as another player", metadata: [
+                "sessionID": .string(sessionID.rawValue),
+                "joinedAs": .string(bound.rawValue),
+                "requested": .string(playerSession.playerID),
+            ])
+            pendingJoinStarts[key]?.refusal = .alreadyJoined
             return nil
         }
         if let joinAttempt { memberJoinAttempts[sessionID] = joinAttempt }

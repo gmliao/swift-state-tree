@@ -212,7 +212,7 @@ A: Main error codes include:
 
 **Join errors**:
 - `JOIN_SESSION_NOT_CONNECTED`: Connection not established
-- `JOIN_ALREADY_JOINED`: Already joined, also once the join's response was sent. Also a join that names a player who is in the land, or on the way in, from a session that isn't verified (see AccessControl in the Land DSL page)
+- `JOIN_ALREADY_JOINED`: Already joined, also once the join's response was sent. Also a join that names a player who is in the land, or on the way in, from a session that isn't verified (see AccessControl in the Land DSL page). Also a join of a session that is still joined as another player: on a transport that reuses a session ID, the earlier connection's disconnect may not have been handled yet. Retry the join after the earlier session ends.
 - `JOIN_IN_PROGRESS`: A join is already in progress on this connection; wait for its response
 - `JOIN_DENIED`: Join denied
 - `JOIN_ROOM_FULL`: Room is full

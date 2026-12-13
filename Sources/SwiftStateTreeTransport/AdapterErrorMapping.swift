@@ -44,7 +44,7 @@ enum AdapterErrorMapping {
         case .custom(let message):
             return (.joinDenied, message)
         case .alreadyJoined:
-            return (.joinAlreadyJoined, "The player is already joined from another session")
+            return (.joinAlreadyJoined, "Already joined: retry after the earlier session ends")
         case .landShuttingDown:
             // The land started its destruction during this join, or its previous instance has
             // not finished destruction yet: a later join gets a fresh instance for the same ID.
