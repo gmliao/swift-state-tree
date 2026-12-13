@@ -1284,7 +1284,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // overflow). Before the hand-off to the budget's expiry below: the expiry would
             // send the answer with no connection generation, and on the flip's own path an
             // admitted join is never handed to it.
-            await answerFlipFailure(flipFailure, requestID: requestID, adapter: adapter, sessionID: sessionID, clientID: clientID)
+            await answerFlipFailure(flipFailure, requestID: requestID, adapter: adapter, sessionID: sessionID, clientID: clientID, attemptEnd: admissionEnd)
 
         case .failure(let error):
             let (errorCode, errorMessage) = (error as? JoinError).map(AdapterErrorMapping.joinErrorResponse)
@@ -1601,7 +1601,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             logger.info("Join successful: session=\(sessionID.rawValue), landID=\(pending.landID.rawValue), playerID=\(playerID.rawValue)")
         case .failure(let failure):
             guard isCurrent(sessionID, attempt: attempt) else { return }
-            await answerFlipFailure(failure, requestID: pending.requestID, adapter: pending.adapter, sessionID: sessionID, clientID: clientID)
+            await answerFlipFailure(failure, requestID: pending.requestID, adapter: pending.adapter, sessionID: sessionID, clientID: clientID, attemptEnd: end)
         }
     }
 
@@ -1611,7 +1611,8 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     /// failure: an admission that ended between the keeper's admitting step and the join's end
     /// (#1097, I1) is answered with what ended it, as the flip's waiter would have answered.
     private func answerFlipFailure(
-        _ failure: JoinFlipError, requestID: String, adapter: TransportAdapter, sessionID: SessionID, clientID: ClientID
+        _ failure: JoinFlipError, requestID: String, adapter: TransportAdapter, sessionID: SessionID, clientID: ClientID,
+        attemptEnd: JoinAttemptEnd?
     ) async {
         // The connection this failure is about, read in the segment of the check: the final
         // frame's close below must not reach a later connection under the same ID. A supersede
@@ -1658,7 +1659,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // the close behind it, so the close can't overtake it (handed to the connection
             // within `JoinFlipConfig.finalFrameCloseTimeout`).
             if let errorData = joinErrorData(requestID: requestID, code: code, message: message) {
-                await adapter.sendFinalFrameAndClose(errorData, kind: .text, to: sessionID, generation: connectionGeneration)
+                await adapter.sendFinalFrameAndClose(errorData, kind: .text, to: sessionID, generation: connectionGeneration, attemptEnd: attemptEnd)
             } else {
                 await transport.closeSession(sessionID, with: .normal, generation: connectionGeneration)
             }
