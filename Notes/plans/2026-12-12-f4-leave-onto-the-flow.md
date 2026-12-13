@@ -1,6 +1,6 @@
 # F4: the keeper's leave onto the flow, with OnLeaveFailed (#1335 §3, #1326)
 
-Status: rev 3.2, F4b as built (§3.3.1). F4-0 merged (#1360, 3e011f45). Rev 3 rewrites §3.2 for F4a against the engine as it stands after F5c (#1411): two flow definitions instead of one with two start values, the drain exit (which ends the leave's window), no scope claim, and the selector; it folds in mac-mini-3's premise read at 3e011f45. Rev 2 answered Review on rev 1: the reply to a failed leave, the takeover's start, the counter, the record wiring, `description`'s stability, and who reads the leave's outcome. Umbrella: #1335 §3 (F4a, F4b, F4c; checked at F4: #1326, #1069, #993; #1097 row 4.7.1). After #1238 PR 2: the leave flow is written against the core's router, not hand forwarding.
+Status: rev 3.3, F4c as built (§3.4, corrected). F4-0 merged (#1360, 3e011f45). Rev 3 rewrites §3.2 for F4a against the engine as it stands after F5c (#1411): two flow definitions instead of one with two start values, the drain exit (which ends the leave's window), no scope claim, and the selector; it folds in mac-mini-3's premise read at 3e011f45. Rev 2 answered Review on rev 1: the reply to a failed leave, the takeover's start, the counter, the record wiring, `description`'s stability, and who reads the leave's outcome. Umbrella: #1335 §3 (F4a, F4b, F4c; checked at F4: #1326, #1069, #993; #1097 row 4.7.1). After #1238 PR 2: the leave flow is written against the core's router, not hand forwarding.
 
 ## 1. What exists (read at origin/main 8919214e; mac-mini-3's inventory at e8aeb23d)
 
@@ -195,10 +195,28 @@ The leave flow becomes the live default. Sweep for callers of the old path, as F
 
 ### 3.4 F4c: delete the drive leave
 
-Delete:
-- `leaveDrive`, `continueAfterLeave`'s leave arm, `KeeperLeaveRequest`, `.leaveStepped`;
-- the `.leave` continuation of `awaitCoreInputTurn`;
-- the census rows for each, and the drive-only tests (raw tests of drive-only paths are deleted, not migrated, #1319).
+Rev 3.3 corrects this section. The earlier list ("`leaveDrive`, `continueAfterLeave`'s leave arm, `KeeperLeaveRequest`, `.leaveStepped`; the `.leave` continuation of `awaitCoreInputTurn`") was wrong for four of its five items. The leave flows' answers still run through them:
+- `leaveFlowAnswers` continues each answer with `leaveDrive(answer.request, .reply(caller))`;
+- `KeeperLeaveFlowAnswer.request` converts the three flow outcomes into the matching non-resolver `KeeperLeaveRequest` cases (`.done`, `.awaitInputTurn`, `.droppedByDrain`);
+- a tickless answer waits through `awaitCoreInputTurn(…, .leave(continuation))`.
+
+What F4c deletes (inventory by 7600x-windows at f037e66d):
+- the selector `KeeperLeavePath` and `KEEPER_LEAVE_PATH`, and its two readers, the core's and the twin's declarations, which now always declare the leave flows;
+- the input `.leaveStepped` (its case, its route and its handler, with the stale "the maintainer's choice is open" comment of #1326);
+- the effect `.leave(KeeperLeaveRequest, KeeperContinuation)` and its perform arm, the drive's untracked OnLeave run;
+- `leaveDrive`'s `.runOnLeaveResolvers` arm, which is now a precondition failure, because `leaveDriveOrFlow` begins a flow for every such request;
+- the `leaveResolversFailed(error:)` overload, whose only caller was the drive;
+- X1's `leaveFlowIndex != nil` guard.
+
+**The guard was probed.** It looked like the live/reevaluation gate as well, because a reevaluation keeper declares no flows. It isn't needed for that. A reevaluation keeper has no core (`liveTurns == nil`, LandKeeper.swift:1090), so no machine entry runs and no sub-model report is made. The test port's report hook refuses such a keeper (KeeperTestPort.swift:209). The probe replayed a join and a leave on a reevaluation keeper with no core: `liveTurnsIsNil=true`, log `["join:p1", "tick", "leave:p1", "tick"]`. Output: `Notes/plans/probes/2026-12-12-f4-leave-onto-the-flow/P6-reevaluation-keeper-has-no-core.out`.
+
+Tests:
+- the `[drive, flow]` rows drop the argument;
+- the three rows that branched on the default assert the flow;
+- X1's drive tail is deleted with the guard;
+- the routed input count goes 42 → 41.
+
+`KeeperContinuation` keeps its one case. Collapsing it is a separate cleanup.
 
 ## 4. Public API and maintainer items
 
@@ -264,6 +282,9 @@ F4-0 doesn't depend on #1238; F4a does (PR 2).
 - P5 (rev 3), read at cfb8df1d, not run: a scope claim supersedes the latest instance of that scope whatever its definition (`endSupersededByClaims`, Flow.swift:2507-2524, keyed by `flows.latest[scope]`; the commit sets it, :2824). F4a's no-supersede row checks it on the keeper.
 
 The call sites in §1 are read at 8919214e.
+
+Rev 3.3, F4c as built:
+Probes: `Notes/plans/probes/2026-12-12-f4-leave-onto-the-flow/P6-reevaluation-keeper-has-no-core.swift`, run: a reevaluation keeper has no core, so X1's guard is not a reevaluation gate (output beside it). The deletion is checked by the full `swift test` on the dev Mac.
 
 Rev 3.2, F4b as built:
 Probes: none — the flip is a default, not a claim about how Swift behaves. It is checked by two full `swift test` runs on the dev Mac (debug, Swift 6.4.3), one under the new default (flow) and one under `KEEPER_LEAVE_PATH=drive`. Before that, mac-mini-1's full run on #1434 at 1d8ce11c with `KEEPER_INITIALIZATION_PATH=flow KEEPER_LEAVE_PATH=flow` passed with 0 failures.

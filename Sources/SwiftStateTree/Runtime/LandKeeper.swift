@@ -1079,8 +1079,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             coreBehavior.declareDrainFlow()
             // The initialization flow (F6a-1), the only path since F6c-1.
             coreBehavior.declareInitializationFlow()
-            // The leave flows (F4a), the default since F4b; `KEEPER_LEAVE_PATH=drive` keeps the drive leave.
-            if KeeperLeavePath.forNewKeepers == .flow { coreBehavior.declareLeaveFlows() }
+            // The leave flows (F4a), the only live leave since F4c.
+            coreBehavior.declareLeaveFlows()
             // A join's input turn takes a record number only when it will be OnJoin's (#954
             // 5b-2b, case 12): a land without OnJoin records nothing for a join.
             self.model.membership.setJoinInputTurnTakesSequence(coreBehavior.ops.onJoin != nil && coreBehavior.config.mode != .reevaluation)
@@ -1788,7 +1788,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         twin.declareJoinFlow()
         twin.declareDrainFlow()
         twin.declareInitializationFlow()
-        if KeeperLeavePath.forNewKeepers == .flow { twin.declareLeaveFlows() }
+        twin.declareLeaveFlows()
         return (twinModel, twin, store, self)
     }
 
@@ -5224,18 +5224,8 @@ extension KeeperModel {
     /// append as a success, with no outputs and the failure. Its handler is OnLeaveFailed, or
     /// OnLeave with `ctx.resolverFailure`. A drain that started during the resolvers drops it as
     /// it drops a success.
-    mutating func leaveResolversFailed(
-        _ behavior: KeeperBehavior,
-        _ side: inout KeeperTurnSide,
-        _ outputs: inout TurnOutputs,
-        _ capture: KeeperLeaveCapture,
-        error: any Error
-    ) -> KeeperLeaveRequest {
-        leaveResolversFailed(behavior, &side, &outputs, capture, failure: ResolverFailure(error), logged: "\(error)")
-    }
-
-    /// `leaveResolversFailed` with the failure already built: a leave flow's worker caught the
-    /// error and carried it as a value (F4a), with the text the warning logs.
+    /// The failure is already built: the leave flow's worker caught the error and carried it as a
+    /// value (F4a), with the text the warning logs.
     mutating func leaveResolversFailed(
         _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,

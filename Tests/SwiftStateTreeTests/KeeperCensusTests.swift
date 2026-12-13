@@ -144,7 +144,7 @@ enum KeeperCensus {
             "behavior.drainFlowIndex": .behavior,
             "behavior.initializationFlowIndex": .behavior,
             "behavior.joinLandEndAnswers": .behavior,
-            // #1335 F4a: the leave flows' indices; the flow is the default since F4b (KEEPER_LEAVE_PATH=drive keeps the drive leave until F4c).
+            // #1335 F4a: the leave flows' indices, every live keeper's since F4c.
             "behavior.leaveFlowIndex": .behavior,
             "behavior.takeoverLeaveFlowIndex": .behavior,
             // #546 row c (#1269): the entry notices' sink slot, a set-once, lock-guarded
@@ -611,7 +611,8 @@ struct KeeperCensusTests {
         // drive's `.destroyHandlerResolved`, `.afterFinalizeReturned` and `.drainFinished`, 45 → 42.
         // #1335 F6c-1: the initialization drive's `.initializeResolved`, `.initializeRecorded` and
         // `.initializeDone`, 42 → 39.
-        #expect(routed.count == 39 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
+        // #1335 F4c: the drive leave's `.leaveStepped` left with the drive, 39 → 38.
+        #expect(routed.count == 38 && deferred.isEmpty, "routed \(routed.map(\.rawValue).sorted()), deferred \(deferred.map(\.rawValue).sorted())")
         #expect(KeeperInputRoutes.deferred.values.allSatisfy { !$0.isEmpty })
         let queries = KeeperQueryRoutes.routed, deferredQueries = Set(KeeperQueryRoutes.deferred.keys)
         #expect(queries.isDisjoint(with: deferredQueries))
