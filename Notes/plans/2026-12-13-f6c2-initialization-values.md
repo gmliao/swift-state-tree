@@ -1,6 +1,6 @@
 # F6c-2: the initialization's phases and box as values (#1335 §5)
 
-Status: rev 0, for Review. This plan follows F6c-1 (#1438, 2dd25611), which deleted the drive initialization. The F6 plan (`2026-12-12-f6-initialization-onto-the-flow.md` §4.2, rev 0.5) split F6c and gave F6c-2 this scope: the phases and `KeeperInitializationFlowBox` as link values, `initializationFlowEnded` reading the instance's exit instead of a phase, and `initializeResolversTask`'s place as the #955 cancel.
+Status: rev 0, for Review; P2 run (D2.2's record is parked: the initialize record isn't plain). This plan follows F6c-1 (#1438, 2dd25611), which deleted the drive initialization. The F6 plan (`2026-12-12-f6-initialization-onto-the-flow.md` §4.2, rev 0.5) split F6c and gave F6c-2 this scope: the phases and `KeeperInitializationFlowBox` as link values, `initializationFlowEnded` reading the instance's exit instead of a phase, and `initializeResolversTask`'s place as the #955 cancel.
 
 It also closes two items the F6 plan still owes: #593's OnInitialize item, and #744, which was to be checked at F6 (§6).
 
@@ -64,7 +64,7 @@ It also keeps one plain fact, `initializationApplied: Bool`, written by `initial
    - The worker takes the inputs once and runs the resolvers. It returns a plain `KeeperInitializationResolved { sequence, sequenceAfterTake, outcome, cancelled }`, with `outcome` one of `.outputs([String: HeldResolverOutput])`, `.timedOut` or `.threw`.
    - The error of `.timedOut` and `.threw` is not plain, so the worker parks it under the instance and the apply link takes it. It is the one non-plain value going owner → link, and it follows the join's stated exception.
    - The `initialize` apply link rebuilds the context from the outputs, as `joinResolveVerdict` does. Hypothesis: `makeContext(…, resolverOutputs:)` gives OnInitialize the same context `resolving.ctx` plus `getAllResolverOutputs` gives today. First check: the frames row pins (`InitAndDrainSegmentTests`' two record rows, `57d82113601def3f`) and `InitializeTwoStageTests` at the build.
-2. **The owed outputs (a model value).** The apply link writes a plain `KeeperInitializeOwed { sequence, tickId, resolverOutputs, record }` to the model, and the host takes it after the entry. This works with or without a recorder, where the instance may already have ended. It needs `ReevaluationRecordedInitialize` to be `@PlainData` (with its `ReevaluationRecordedServerEvent`). Hypothesis: both are plain apart from their `Codable` conformance. First check: a compile probe (P2) that adds `@PlainData` to both. If it fails, the record stays parked in `KeeperFlowReads` beside the inputs, and only the record moves out of the model value.
+2. **The owed outputs (a model value).** The apply link writes a plain `KeeperInitializeOwed { sequence, tickId, resolverOutputs, record }` to the model, and the host takes it after the entry. This works with or without a recorder, where the instance may already have ended. The record can't be in it. P2 (verified, red) adds `@PlainData` to `ReevaluationRecordedInitialize` and its `ReevaluationRecordedServerEvent`, and the build fails: two of the event's fields aren't plain, and its stored fields include `payload: AnyCodable`. So the model value carries `{ sequence, tickId, resolverOutputs }`, and the record (`ReevaluationRecordedInitialize?`) is parked in the instance's `KeeperFlowReads` row by the apply link and taken by the host after the entry. That is a link → host transfer through the exception, the one place this design uses the exception outside owner work. Making the recorded event plain (a canonical-bytes payload, as `RecordedResolverOutput` did, #700 K1b-1) would remove it, but that is a record-format change and out of scope.
 3. **The loop start (a model value).** The end link sets `owesLoopStart` in the model. The epoch is already the model's `loopEpoch` (`KeeperInitializationFlow.swift:163`). The host takes the flag after the entry, as it takes `owedLoopStart` today.
 4. **The record's submission (a parked owner slot).** It is a Task made in the step's flush, so it can't be a value. The host parks it under the instance in `KeeperFlowReads` after the flush (`fillSubmission` today), and the record gate's worker takes it once. This is the join's exception again, owner → owner.
 
@@ -96,12 +96,11 @@ The §7 sub-model move of the initialization fields (`initializationPhase`, `ini
 ## 4. Pull requests
 
 One PR, full track (turn core). Its order inside the branch:
-1. P2's `@PlainData` on the record types, if it compiles.
-2. The parked row and the plain values.
-3. The phase split.
-4. The tests' link accessor.
+1. The parked row and the plain values.
+2. The phase split.
+3. The tests' link accessor.
 
-If P2 fails, D2.2's record stays parked, and the PR is the same size. If Review prefers the engine handoff (D2), that core PR goes first and this PR shrinks by the two model values.
+If Review prefers the engine handoff (D2), that core PR goes first and this PR shrinks by the two model values.
 
 ## 5. Tests
 
@@ -123,6 +122,10 @@ If P2 fails, D2.2's record stays parked, and the PR is the same size. If Review 
 
 ## Probes
 
+Rev 0, P2:
+
+`Notes/plans/probes/2026-12-13-f6c2-initialization-values/P2-record-plaindata.md` (output `Notes/plans/probes/2026-12-13-f6c2-initialization-values/P2-record-plaindata.out`, at 2dd25611, Apple Swift 6.4.2, `swift build --target SwiftStateTree`): `@PlainData` on the initialize record and its server event doesn't compile, so D2.2's record is parked, not a model value.
+
 Rev 0:
 
-`Notes/plans/probes/2026-12-13-f6c2-initialization-values/P1-reads.sh` (output `Notes/plans/probes/2026-12-13-f6c2-initialization-values/P1-reads.out`, at 2dd25611, read-only greps on the dev Mac). It verifies every §1 claim and D4's replay list. Assumptions, each with its first check in §2: the link accessor (D1), the rebuilt context (D2.1), the record types as `@PlainData` (D2.2, compile probe P2 before Review's code round), and `failLand` reaching `flowReads` (D3).
+`Notes/plans/probes/2026-12-13-f6c2-initialization-values/P1-reads.sh` (output `Notes/plans/probes/2026-12-13-f6c2-initialization-values/P1-reads.out`, at 2dd25611, read-only greps on the dev Mac). It verifies every §1 claim and D4's replay list. Assumptions, each with its first check in §2: the link accessor (D1), the rebuilt context (D2.1), and `failLand` reaching `flowReads` (D3).
