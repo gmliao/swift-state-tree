@@ -5,6 +5,7 @@
 import Foundation
 import Testing
 @testable import SwiftStateTree
+import SwiftStateTreeTesting
 
 @StateNodeBuilder
 struct ClosedBeforeDecodeState: StateNodeProtocol {
@@ -56,21 +57,16 @@ private func makeDefinition(tick: Bool) -> LandDefinition<ClosedBeforeDecodeStat
 }
 
 /// A keeper whose land failed before the input arrives (no timing: the failure is applied before
-/// `failLandForTesting` returns).
-private func failedKeeper(tick: Bool) async throws -> LandKeeper<ClosedBeforeDecodeState> {
-    let keeper = LandKeeper<ClosedBeforeDecodeState>(
-        definition: makeDefinition(tick: tick),
-        initialState: ClosedBeforeDecodeState(),
-        autoStartLoops: false
-    )
-    await keeper.awaitInitialization()
-    await keeper.failLandForTesting(LandFailure(
+/// `failLandForTesting` returns). Built by the keeper's harness (#1319): loops off, initialized.
+private func failedKeeper(tick: Bool) async throws -> KeeperTestHarness<ClosedBeforeDecodeState> {
+    let land = try await KeeperTestHarness(makeDefinition(tick: tick), initialState: ClosedBeforeDecodeState())
+    await land.keeper.failLandForTesting(LandFailure(
         kind: .syncPlan,
         detail: "failed before the input (#1105)",
         position: LandFailurePosition(stage: .syncPhase)
     ))
-    try #require(keeper.failure != nil, "the land failed")
-    return keeper
+    try #require(land.keeper.failure != nil, "the land failed")
+    return land
 }
 
 private let p1 = PlayerID("p1")
@@ -81,7 +77,8 @@ private let s1 = SessionID("s1")
 struct ClosedLandBeforeDecodeTests {
     @Test("an action whose payload doesn't decode, on a failed land, gets landClosed", arguments: [true, false])
     func actionGetsLandClosed(tick: Bool) async throws {
-        let keeper = try await failedKeeper(tick: tick)
+        let land = try await failedKeeper(tick: tick)
+        let keeper = land.keeper
         let envelope = ActionEnvelope(
             typeIdentifier: String(describing: ClosedBeforeDecodeAction.self),
             payload: AnyCodable(WrongTypedAmount(amount: "not a number"))
@@ -94,7 +91,8 @@ struct ClosedLandBeforeDecodeTests {
 
     @Test("a client event whose payload doesn't decode, on a failed land, gets landClosed", arguments: [true, false])
     func clientEventGetsLandClosed(tick: Bool) async throws {
-        let keeper = try await failedKeeper(tick: tick)
+        let land = try await failedKeeper(tick: tick)
+        let keeper = land.keeper
         let type = AnyClientEvent(ClosedBeforeDecodeEvent(amount: 1)).type
         let event = AnyClientEvent(type: type, payload: AnyCodable(WrongTypedAmount(amount: "not a number")))
         await #expect(throws: LandInputRejection.landClosed) {
