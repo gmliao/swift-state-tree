@@ -211,6 +211,20 @@ public enum ReevaluationEngine {
         return .passedIgnoringSequence(ticks: sequenceOnlyTicks.sorted())
     }
     
+    /// The replayed snapshot as the JSON-like dictionary `StateSnapshotDiff` compares with a
+    /// recorded one, or nil when it doesn't encode. NaN and the infinities are the tokens the
+    /// export writes (`"nan"`, `"+inf"`, `"-inf"`, #1511), so a snapshot holding one compares
+    /// against an exported line instead of yielding no diff.
+    static func diffComputedState(_ snapshot: StateSnapshot) -> [String: Any]? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.nonConformingFloatEncodingStrategy = .convertToString(
+            positiveInfinity: "+inf", negativeInfinity: "-inf", nan: "nan"
+        )
+        guard let data = try? encoder.encode(snapshot) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
     /// Load recorded state JSONL into a [tickId: [String: Any]] dictionary.
     private static func loadRecordedStates(from path: String) throws -> [Int64: [String: Any]] {
         let url = URL(fileURLWithPath: path)
@@ -368,9 +382,6 @@ public enum ReevaluationEngine {
         }
         let lastTickId = landFailure.map { min(maxTickId, $0.tickId) } ?? maxTickId
         
-        let snapshotEncoder = JSONEncoder()
-        snapshotEncoder.outputFormatting = [.sortedKeys]
-        
         let exporter: ReevaluationJsonlExporter? = try exportJsonlPath.map { path in
             try ReevaluationJsonlExporter(outputPath: path, overwrite: true)
         }
@@ -419,8 +430,7 @@ public enum ReevaluationEngine {
 
                 // Field-level diff against recorded state snapshot when requested.
                 if let recordedState = recordedStatesByTick[tickId],
-                   let computedData = try? snapshotEncoder.encode(snapshot),
-                   let computedState = try? JSONSerialization.jsonObject(with: computedData) as? [String: Any]
+                   let computedState = diffComputedState(snapshot)
                 {
                     let diffs = StateSnapshotDiff.compare(recorded: recordedState, computed: computedState)
                     for d in diffs {

@@ -8,8 +8,7 @@ import Foundation
 import Testing
 @testable import SwiftStateTree
 import SwiftStateTreeTestSupport
-
-private func stepOnce<S: StateNodeProtocol>(_ keeper: LandKeeper<S>) async { await keeper.stepTickOnce() } // keeper-entry: allow a live run recorded and saved as a record, which the harness doesn't give
+@testable import SwiftStateTreeTesting
 
 @StateNodeBuilder
 struct ExportRatioState: StateNodeProtocol {
@@ -38,34 +37,22 @@ private func makeExportRatioLand(_ value: Double) -> LandDefinition<ExportRatioS
     }
 }
 
-/// A live run of the land, recorded and saved as a record (not its JSON view, which can't hold a
-/// non-finite value, #714).
+/// A live run of the land under the harness with recording on, saved as a record (not its JSON
+/// view, which can't hold a non-finite value, #714): p1 joins, two more ticks.
 private func recordExportRatioRun(_ definition: LandDefinition<ExportRatioState>) async throws -> String {
     let landID = "export-ratio:\(UUID().uuidString)"
-    let keeper = LandKeeper<ExportRatioState>( // keeper-entry: allow a live run recorded and saved as a record, which the harness doesn't give
-        definition: definition,
-        initialState: ExportRatioState(),
-        enableLiveStateHashRecording: true,
-        autoStartLoops: false,
-        landID: landID
-    )
+    let land = try await KeeperTestHarness(definition, initialState: ExportRatioState(), landID: landID, recording: true, hangBound: testHangBound)
+    try await land.join("p1", client: "a")
+    try await land.advance(ticks: 2)
+    let keeper = land.keeper
     let recorder = try #require(await keeper.getReevaluationRecorder())
     await recorder.setMetadata(ReevaluationRecordMetadata(
-        landID: landID,
-        landType: definition.id,
-        createdAt: Date(timeIntervalSince1970: 1_700_000_000),
-        metadata: [:],
-        landDefinitionID: definition.id,
-        rngSeed: DeterministicSeed.fromLandID(landID),
-        version: ReevaluationRecordVersion.current
-    ))
-    let player = PlayerID("p-1"), client = ClientID("c-p-1"), session = SessionID("s-p-1")
-    try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: player, clientID: client, sessionID: session) } // keeper-entry: allow a live run recorded and saved as a record, which the harness doesn't give
-    await stepOnce(keeper)
-    await stepOnce(keeper)
+        landID: landID, landType: definition.id, createdAt: Date(timeIntervalSince1970: 1_800_000_000), metadata: [:],
+        landDefinitionID: definition.id, rngSeed: await keeper.getRngSeed()))
     await keeper.waitForRecorderSubmissionsForTesting()
-    let path = FileManager.default.temporaryDirectory.appendingPathComponent("export-ratio-\(UUID().uuidString).sstr").path
+    let path = ReplayTestTempFiles.path("export-ratio", "sstr")
     try await recorder.save(to: path)
+    try await land.finish()
     return path
 }
 
@@ -76,7 +63,7 @@ struct ReevaluationExportNonFiniteTests {
     func replayExportsNonFinite(_ row: (Double, String)) async throws {
         let definition = makeExportRatioLand(row.0)
         let path = try await recordExportRatioRun(definition)
-        let out = FileManager.default.temporaryDirectory.appendingPathComponent("export-ratio-\(UUID().uuidString).jsonl").path
+        let out = ReplayTestTempFiles.path("export-ratio", "jsonl")
         defer {
             try? FileManager.default.removeItem(atPath: path)
             try? FileManager.default.removeItem(atPath: out)
@@ -95,5 +82,19 @@ struct ReevaluationExportNonFiniteTests {
         } else {
             #expect(text.contains("\"\(row.1)\""), "the token \(row.1) is in the export: \(text.prefix(400))")
         }
+    }
+
+    @Test("The replay-side state diff reads a snapshot holding a non-finite value, as the export's tokens (#1511)")
+    func diffReadsNonFiniteState() throws {
+        let snapshot = StateSnapshot(values: ["a": .double(.nan), "b": .double(.infinity), "c": .double(-.infinity), "d": .double(1.5)])
+        let computed = try #require(ReevaluationEngine.diffComputedState(snapshot), "a snapshot with a non-finite value encodes")
+        let values = try #require(computed["values"] as? [String: Any])
+        #expect(values["a"] as? String == "nan")
+        #expect(values["b"] as? String == "+inf")
+        #expect(values["c"] as? String == "-inf")
+        #expect(values["d"] as? Double == 1.5)
+        // Against a recorded export line that holds the same tokens, nothing differs.
+        let recorded: [String: Any] = ["values": ["a": "nan", "b": "+inf", "c": "-inf", "d": 1.5] as [String: Any]]
+        #expect(StateSnapshotDiff.compare(recorded: recorded, computed: computed).isEmpty)
     }
 }
