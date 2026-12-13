@@ -1,6 +1,6 @@
 # B3-4: the bind's fences — a registration whose connection ended (#1272) and mappings with an owner (#1274) (#546)
 
-Rev 2, plan only. **Scope shrunk to D1 and D2** (Main's decision, Review agrees): rev 1's D3 (the admission kept in the keeper's step, `bindAdmission`, the supersede's lag end as mail) moves to a B3-3d rev 2 plan, with Codex's B1–B4 on rev 1, the rebind interval and Review's question on the entry rule (§8). This PR no longer amends B3-3d. Rev 2 also folds Codex's B5 (`stop`'s stale-alive case, argued from the host's lifecycle, with probe P4) and B6 (a nil accepted generation that the transport maps).
+Rev 2, plus the code PR's amendments in §10 (MF6's pending/active split in D2, r1t's keeper entry, the ledger refusal's own counter, the differential row). **Scope shrunk to D1 and D2** (Main's decision, Review agrees): rev 1's D3 (the admission kept in the keeper's step, `bindAdmission`, the supersede's lag end as mail) moves to a B3-3d rev 2 plan, with Codex's B1–B4 on rev 1, the rebind interval and Review's question on the entry rule (§8). This PR no longer amends B3-3d. Rev 2 also folds Codex's B5 (`stop`'s stale-alive case, argued from the host's lifecycle, with probe P4) and B6 (a nil accepted generation that the transport maps).
 
 Earlier: rev 1 answered Codex's NOT GO on rev 0.1 (7 must, with P2 and P3); rev 0.1 folded Review's GO items on rev 0 (§7). Q1 answered by Main: the B3 plan's own B3-4 list becomes B3-5.
 
@@ -119,7 +119,7 @@ Rev 0.1's "a removal at :543 can't be missed" overclaimed and is withdrawn.
 ### D2. #1274: a mapping record of holds and a commit mark, per (player, session)
 
 **Change.**
-- The transport keeps, per (player, session), a record `{ holds: multiset of owner tokens, committed: Bool }`. The mapping (`playerSessions`) exists exactly while its record has a hold or is committed. That is the provenance M3 asked for: the record, not "who inserted", decides.
+- The transport keeps, per (player, session), a record `{ holds: multiset of owner tokens, committed: Bool }`. The mapping (`playerSessions`) exists exactly while its record has a hold or is committed. **Amended in §10 (MF6):** the record exists while it has a hold or is active (committed); the routable mapping in `playerSessions` exists exactly while it is active. That is the provenance M3 asked for: the record, not "who inserted", decides.
 - `mapSession` takes a hold, a per-transport counter token, and answers `(generation, owner)`.
 - `unregisterSession(_:for:owner:)` removes that token if it is outstanding; a token that isn't is a no-op. If no hold remains and the record isn't committed, the mapping and the record go.
 - `commitMapping(_:for:owner:) -> Bool` (S2) requires the token outstanding, then moves it to the commit mark. A late commit, after a cleanup or an undo, is a no-op answering `false`. It runs in the bind link right after a bind act that bound, before the link returns, as the undo runs after a refusal.
@@ -241,7 +241,28 @@ One PR, full track, after Review's GO. Commits:
 
 Mutants M-D1a–e and M-D2a–d are listed in the PR body. A mutant that may trap goes to the cloud.
 
+## 10. Amendments with the code PR
+
+**A1. MF6 (Codex on #1454 rev 4, Review's sequencing; Main's go): a hold is pending, not routable.** B3-3d maps before the keeper's CanJoin resolves, so a pair the transport can route while CanJoin may still deny would take player-targeted sends for a player who never joined. B3-3d's bind is in the keeper's step and can't await the transport, so the split goes in D2's record from the start:
+- `MappingRecord { holds, active }`. `playerSessions`, the only index a `.player` send expands (`send`, `dispatchBatch`), holds active pairs only.
+- `mapSession` takes a pending hold and writes no index entry. `commitMapping` moves the token to the active mark and inserts the pair into the index, in one segment of the transport actor.
+- An undo removes the record when no hold is left and it isn't active; it never touches the index, which holds active pairs only.
+- The disconnect's cleanup and `stop` drop every record of the session (`stop`: every record), pending or active, with the index.
+- Before: a mapped pair was routable from `mapSession` until its bind's undo. After: only from the commit. The adapter sends by session (`sendSessionFrames`), so only a direct `send(to: .player)` on the transport sees the difference. Row `refusedBindIsNeverRoutable`: a `.player` send during the hold reaches nothing; a later frame to the session arrives alone.
+- B3-3d's admission-time activation (a synchronous mark from the keeper's step) is #1454's to add.
+- r5–r7c are stated against `active` and the pending hold count (`mappingRecordForTesting`), not "the mapping exists".
+
+**A2. r1t's keeper entry.** The plan expected exactly one OnLeave from the NIO handler's disconnect after `stop`. The disconnect does reach the adapter and ends the binding. But `stop` drops the client IDs once its closes are done (WST `stop`), so that disconnect names client "disconnected", and the keeper's leave by client and session matches no entry. The same holds with no race: the control row `bindingBeforeStopControl` binds before `stop` and gets the same count. This is today's behaviour, not B3-4's. The managed host stops its transports after the lands' destroy (P4), which owns the entry. r1t pins the binding's end, `lateMappingCommits` 1, and zero leaves.
+
+**A3. The ledger refusal's counter.** A join end refused by the ledger answers nothing, as a stale end does, but counts `endedConnectionBindsRefused`, not `staleJoinAttemptsRefused`. `LandRouterJoinTimeoutTests`' #259 row counts stale refusals, and its session B's end is now refused by the ledger: B's disconnect reached the transport before its end bound. A registration refused by the ledger counts the same counter. `lateMappingCommits` lives on the transport, where `commitMapping` answers: the plan named the adapter.
+
+**A4. The differential row `disconnect-at-registration`.** It drove #1272's race: the transport removed A's connection, then A's end bound and flipped A, and the queued disconnect left the entry. Now A's end is refused at its bind: A is never registered or flipped, the end leaves the entry by its generation, and the disconnect finds no member. The row's steps check that. Its goldens change: no seed for A, and in the tickless cells B no longer sees A's join and leave patches, because the end's leave runs before any sync shows A. The goldens are recorded on the pinned image (`scripts/record-differential-goldens.sh`, the cloud). `DiffLeaveTurnTests` still finds the leave's pass as a `tick` turn.
+
+**A5. E1 in `JoinEndChainTests`** pinned main's answer (success to a closed connection). Restated: the end is refused and leaves the entry, and the forwarded disconnect leaves nothing more. Exactly one OnLeave.
+
 ## Probes
+
+Probes: none — §10 records what the code PR's rows and mutants show; their output is in the PR body.
 
 Probes: P4 — `Notes/plans/probes/2026-12-13-b3-4-bind-fences/P4-rev2-reads.sh`, output `P4-rev2-reads.out`, git grep at main 7ff9adb9, no build: `stop` delivers no disconnect and swallows close errors; a later `handleDisconnection` still reaches `onDisconnect`; the NIO handler enqueues its own; the managed host stops the transports after the lands' destroy and the abandoned lands' ticket end; the bind's ticket check comes first; a nil accepted generation maps the live connection (B5, B6; rev 2).
 
