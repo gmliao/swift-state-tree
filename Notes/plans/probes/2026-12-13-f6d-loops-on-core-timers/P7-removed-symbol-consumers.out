@@ -1,0 +1,89 @@
+# commit ffa1f7a0e303686e69fe0a7f3ed288eb943e31f8 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+== TickLoopClock: 10 files, 24 lines
+   Sources/SwiftStateTree/Runtime/LandKeeper.swift:2
+   Sources/SwiftStateTree/Runtime/LandLoopPhase.swift:3
+   Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:2
+   Tests/SwiftStateTreeTests/InTurnSyncFoldReportTests.swift:4
+   Tests/SwiftStateTreeTests/KeeperCorePathTests.swift:2
+   Tests/SwiftStateTreeTests/LandKeeperActionQueueTests.swift:3
+   Tests/SwiftStateTreeTests/LandKeeperLoopPhaseOffsetTests.swift:3
+   Tests/SwiftStateTreeTransportTests/FirstTickSleepSignal.swift:3
+   Tests/SwiftStateTreeTransportTests/TransportAdapterInTurnSyncTests.swift:1
+   Tests/SwiftStateTreeTransportTests/TransportAdapterJoinFlipTests.swift:1
+== tickLoopWake: 3 files, 5 lines
+   Sources/SwiftStateTree/Runtime/LandKeeper.swift:1
+   Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:1
+   Tests/SwiftStateTreeTests/KeeperCorePathTests.swift:3
+== startFlowLoops: 3 files, 11 lines
+   Sources/SwiftStateTree/Runtime/KeeperMachine.swift:2
+   Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:4
+   Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift:5
+== KeeperFlowLoopStart: 2 files, 6 lines
+   Sources/SwiftStateTree/Runtime/KeeperMachine.swift:4
+   Tests/SwiftStateTurnsMacrosTests/ActFreezeLintTests.swift:2
+== startLoopTasks: 3 files, 6 lines
+   Sources/SwiftStateTree/Runtime/KeeperInitializationFlow.swift:1
+   Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:4
+   Tests/SwiftStateTreeTests/LandDSLTests.swift:1
+== cancelLoops: 1 files, 4 lines
+   Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:4
+== loopTick: 1 files, 2 lines
+   Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:2
+== loopSync: 3 files, 17 lines
+   Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:5
+   Tests/SwiftStateTreeTests/InTurnSyncFoldReportTests.swift:1
+   Tests/SwiftStateTreeTransportTests/TransportAdapterJoinFlipTests.swift:11
+== noteNextTickDeadline: 4 files, 8 lines
+   Sources/SwiftStateTree/Runtime/LandKeeper.swift:3
+   Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:3
+   Tests/SwiftStateTreeTests/InTurnSyncFoldReportTests.swift:1
+   Tests/SwiftStateTreeTransportTests/FirstTickSleepSignal.swift:1
+== loopGeneration: 1 files, 5 lines
+   Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:5
+== nextTickDeadline: 4 files, 12 lines
+   Sources/SwiftStateTree/Runtime/LandKeeper+ReplayLegacy.swift:1
+   Sources/SwiftStateTree/Runtime/LandKeeper.swift:2
+   Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:7
+   Tests/SwiftStateTreeTests/KeeperCensusTests.swift:2
+== pendingFold: 4 files, 14 lines
+   Sources/SwiftStateTree/Runtime/KeeperMachine.swift:3
+   Sources/SwiftStateTree/Runtime/LandKeeper.swift:2
+   Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:7
+   Tests/SwiftStateTreeTests/KeeperCensusTests.swift:2
+== loopTasksForTesting: 4 files, 11 lines
+   Sources/SwiftStateTree/Runtime/KeeperOwner.swift:1
+   Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:1
+   Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift:1
+   Tests/SwiftStateTreeTests/KeeperCorePathTests.swift:8
+== restartLoopsForTesting: 3 files, 4 lines
+   Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:1
+   Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift:1
+   Tests/SwiftStateTreeTests/KeeperCorePathTests.swift:2
+== runLoopSyncForTesting: 2 files, 2 lines
+   Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:1
+   Tests/SwiftStateTreeTests/InTurnSyncFoldReportTests.swift:1
+== hasTickLoopForTesting: 4 files, 7 lines
+   Sources/SwiftStateTree/Runtime/KeeperOwner.swift:1
+   Sources/SwiftStateTree/Runtime/LandKeeper.swift:1
+   Tests/SwiftStateTreeTests/LandDSLTests.swift:3
+   Tests/SwiftStateTreeTransportTests/BenchmarkDiagnosticsTests.swift:2
+== hasSyncLoopForTesting: 4 files, 5 lines
+   Sources/SwiftStateTree/Runtime/KeeperOwner.swift:1
+   Sources/SwiftStateTree/Runtime/LandKeeper.swift:1
+   Tests/SwiftStateTreeTests/LandDSLTests.swift:1
+   Tests/SwiftStateTreeTransportTests/BenchmarkDiagnosticsTests.swift:2
+== startLoopsGate: 1 files, 5 lines
+   Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift:5
+== loopEpoch: 7 files, 20 lines
+   Sources/SwiftStateTree/Runtime/KeeperInitializationFlow.swift:2
+   Sources/SwiftStateTree/Runtime/KeeperMachine.swift:8
+   Sources/SwiftStateTree/Runtime/KeeperModel.swift:1
+   Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:1
+   Tests/SwiftStateTreeTests/KeeperCensusTests.swift:1
+   Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift:5
+   Tests/SwiftStateTreeTests/KeeperCorePathTests.swift:2
+== tickLoopConfiguredAt: 4 files, 8 lines
+   Sources/SwiftStateTree/Runtime/LandKeeper.swift:3
+   Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:2
+   Tests/SwiftStateTreeTests/InitAndDrainSegmentTests.swift:1
+   Tests/SwiftStateTreeTests/LandKeeperLoopPhaseOffsetTests.swift:2

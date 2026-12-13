@@ -1,0 +1,11 @@
+# commit ffa1f7a0e303686e69fe0a7f3ed288eb943e31f8 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+== every write of pendingFold on the core object
+423:        pendingFold = nil
+800:            case let .fold(fold): pendingFold = fold
+801:            case .dropFold: pendingFold = nil
+== the flush arms that write it
+800:            case let .fold(fold): pendingFold = fold
+801:            case .dropFold: pendingFold = nil
+== the tick's read: the loop takes it before the .tickDue send
+417:        let (fold, foldStart) = takePendingFold()
+421:    func takePendingFold() -> (PendingFold?, ContinuousClock.Instant?) {
