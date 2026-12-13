@@ -1,6 +1,6 @@
 # B3-3d: the keeper join's answer as one re-reading step, the void flag (#546), and #1428's choice for the join's two Tasks
 
-Rev 3, plan only (rev 2 NOT GO, Review round 2: where the admission's reads live, §2 D2c; rounds 0 and 1 NOT GO; all answered in §6). Base: main at 1c63cafc (rev 0 read d6fc92e1; #1439 merged since, so the leave flow is the only leave). Rev 1 replaced rev 0's one chain with Shape B′ (§2 D2), after an exit table showed every exit of the chain needs a leave owner that an exit hook can't be (P2 E1). Rev 2 posts the router's answer from the one place every keeper join end passes (P3 K1). **Rev 3 moves the compensation back to a mail step, plainly**: under B3 the state the admission re-reads and the bind writes is the adapter core's model, which a keeper step can read but not write (P4 H4, H5), so the bind and the leave are decided in the admission mail's step. That step is the next adapter entry's first act, so no engine seam and no adapter writer comes between (D2c).
+Rev 3a, plan only (rev 3 GO with two shoulds, folded: the admission never runs nested in an adapter step, and the admission mail goes out for every inserted entry, §2 D2c; rev 2 NOT GO, Review round 2: where the admission's reads live, §2 D2c; rounds 0 and 1 NOT GO; all answered in §6). Base: main at 1c63cafc (rev 0 read d6fc92e1; #1439 merged since, so the leave flow is the only leave). Rev 1 replaced rev 0's one chain with Shape B′ (§2 D2), after an exit table showed every exit of the chain needs a leave owner that an exit hook can't be (P2 E1). Rev 2 posts the router's answer from the one place every keeper join end passes (P3 K1). **Rev 3 moves the compensation back to a mail step, plainly**: under B3 the state the admission re-reads and the bind writes is the adapter core's model, which a keeper step can read but not write (P4 H4, H5), so the bind and the leave are decided in the admission mail's step. That step is the next adapter entry's first act, so no engine seam and no adapter writer comes between (D2c).
 Inputs:
 - `2026-12-11-b3-3-flip-and-initial-sync.md` rev 0.4 §2.4 (on #1346's branch), which this plan carries out;
 - `2026-12-10-b3-membership-on-the-core.md` rev 4: row f, §3.1 lanes, §3.3 compensation;
@@ -81,7 +81,7 @@ So D2 has two exits with no owner in the chain, covered today only by "the land 
 
 **B′ in detail:**
 - **The start** (session lane only, D1): `lane` → `run`, the commit, which records the attempt in the model (its number, the void flag clear, `joinDeadline`, see D3) and owes the keeper join. The host makes the call after the commit (rule 6): `keeper.makeJoin(..., attemptEnded:)` with the void flag. It is synchronous and returns a handle whose Task is the keeper's (P1 F3). The start awaits nothing and holds nothing past its commit, so `waitForIntake` goes. Same-session and cross-session order then rests on the attempt fence (D1, r6, r6b), not on a held lane.
-- **The answer** (rev 3, §2 D2b, D2c). Two mails, with different jobs. (1) **The admission mail**, posted in the keeper's commit step from the call that is `admitJoiningSessionInStep` today, as the B3 plan's row d already routes it (P4 H6). The in-step call itself only reads: it answers the keeper `.admitted` or `.notAdmitted` from a read of the adapter's model (P4 H4) and the void flag (H3). The mail's step, the adapter's next entry's first act, re-reads the attempt, the void flag, the session's ticket and the generation, and either binds (B3-4's writes, in an adapter step as the B3 plan has them, H7) or owes `leaveEntry(P, generation)`. (2) **The answer mail** `.joinAnswered(attempt, outcome)`, posted (no await) from the one place every end of the keeper join passes: makeJoin's task, beside its `defer { intake.fire() }` (P3 K1). Its step answers the router through the attempt's mailbox (B3-3c) and removes the attempt's record. It never binds.
+- **The answer** (rev 3, §2 D2b, D2c). Two mails, with different jobs. (1) **The admission mail**, posted in the keeper's commit step from the call that is `admitJoiningSessionInStep` today, as the B3 plan's row d already routes it (P4 H6). It is posted for **every inserted entry**, whether the read answered `.admitted` or `.notAdmitted`; a `.notAdmitted` mail is the one that owes the leave, so an entry the read refused still gets its compensation (mutant below). The in-step call itself only reads: it answers the keeper `.admitted` or `.notAdmitted` from a read of the adapter's model (P4 H4) and the void flag (H3). The mail's step, the adapter's next entry's first act, re-reads the attempt, the void flag, the session's ticket and the generation, and either binds (B3-4's writes, in an adapter step as the B3 plan has them, H7) or owes `leaveEntry(P, generation)`. (2) **The answer mail** `.joinAnswered(attempt, outcome)`, posted (no await) from the one place every end of the keeper join passes: makeJoin's task, beside its `defer { intake.fire() }` (P3 K1). Its step answers the router through the attempt's mailbox (B3-3c) and removes the attempt's record. It never binds.
 - **The answer's step** (the mail, taken before any input, P2 E5). In one segment it re-reads the attempt and answers the router: joined if the admission mail's step bound it, refused otherwise. It removes the attempt's record. An inserted entry that wasn't bound was already compensated by the admission mail's step, which the mailbox delivers first (it was posted in the keeper's commit step, before makeJoin's task posted the answer; A: the mailbox is FIFO, first check r1), so this step files nothing; the one leave helper is the admission mail's. This is CLAUDE.md's reentrancy rule as written: the result comes back as a turn input whose handler re-reads the current state.
 - **The late paths.** None: no request, so no abandon and no late result. The budget's expiry voids the attempt (`markEnded` and a wake, D2b) and leaves the router's answer to the answer's step. A keeper join that inserts anyway meets the void flag in its admission mail's step, which owes the leave (r4).
 - **The leave** runs as the keeper's leave flow, the only leave since #1439. The rows count OnLeave applications.
@@ -127,6 +127,12 @@ So the decision splits. The in-step call reads, so it answers the keeper `.admit
 
 **Why no seam returns with it.** Between the keeper's post and the mail's step, the only thing that can run on the adapter is its next entry, and that entry takes the mail first (E5). The other writers of the re-read state are adapter steps under B3: the ticket's end and the attempt's record (H2, H7). So they run after the mail's step, never between. The only writer outside the adapter core is the void flag (H3). The mail's step reads it again, and a void set in between turns an `.admitted` answer into a leave: OnJoin, then one OnLeave (r1). That is the rule CLAUDE.md states, and nothing in it is an engine seam.
 
+**The in-step read never runs inside an adapter step** (Review r3 should; P5). A `core.read` from inside the adapter core's own step traps (H4), so the admission's read needs the adapter core idle whenever a keeper step admits. An adapter step is synchronous, so the only keeper code that can run inside one is a synchronous keeper call from it, and the adapter makes three (P5 N1, all `nonisolated` on the port, N2):
+- `makeJoin`, the owed command the start's commit makes. It only creates a `Task`; the keeper join, including #1431's no-resolver join that decides in its entry (`.resolved`), runs in that task after an actor hop, never on the calling stack (N3).
+- `notePendingFailure`, which posts `.landFailure` mail and steps nothing (N4).
+- `installEntryNoticeSink`, which stores a sink at setup (N4).
+The mail step's owed `leaveEntry(P, generation)` is a command run after the step, awaited in its own task, so it doesn't step the keeper inside the adapter step either. B3-3d adds a debug assert at the admission's read (the adapter core isn't stepping) that names the cause before the read's own trap, and row r13 below.
+
 **Before B3 moves the state.** On main the admission writes actor state in-step (H1). B3-3d lands after B3-4 (§5), which moves the bind into an adapter step. The mail-step design works in both places, so the plan doesn't depend on which slice moves the attempt record.
 
 ### D3. #1428 for the join's two Tasks
@@ -166,6 +172,7 @@ This plan's additions:
 - **r11 `endCoreWithTheJoinParkedAnswersTheRouterOnce`** (Review round 1). Park the join at the `takeover` gate, then `endCore`. Expect one `.joinAnswered` (`closed`), the router answered once, and the attempt's record removed.
 - **r12 `voidWakesAJoinParkedOnATick`** (D2b's handle). A join is parked waiting for a tick; the budget voids it with `markEnded` and the wake mail. Expect it to end at the wake, without a tick, answered refused.
 - **r10 `disconnectOnTheLaneWhileTheAdmissionRunsLeavesOnce`** (Review's (c), D2). A disconnect chain owns the session lane, held at its keeper leave, when the keeper's commit step admits the join. Expect no bind and exactly one OnLeave.
+- **r13 `noResolverJoinAdmitsWithNoAdapterStepOnTheStack`** (Review r3 should, D2c). A land with no join resolvers, so the join decides in its entry (#1431's `.resolved` path). Start the join from an adapter step's owed command. Expect the admission's read to succeed (no debug assert, no trap), one OnJoin, the bind in the mail's step, and the router answered once.
 - **Census rows.** No `Task {` in `startJoinWaiter` or `makeJoinStart`. `pendingJoinStarts` is gone. The ActFreeze pin is lowered (D2).
 
 Test forms:
@@ -174,6 +181,7 @@ Test forms:
 - Mutants for review:
   - the admission mail's step binds without re-reading the ticket: r1 and r10 go red.
   - the admission mail's step ignores the void flag: r4 goes red.
+  - no admission mail on `.notAdmitted` (posted only when the read admitted): r4 goes red (no leave, OnJoin with no OnLeave), and r10 with it.
   - the answer mail is posted from the host's reply step instead of makeJoin's task: r11 goes red.
   - the timer isn't ended at the flip: r8 goes red.
   - the chain still takes `.membership`: r7 goes red.
@@ -237,6 +245,12 @@ Rev 3: `Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P4-homes.sh`, output 
 - H6: the B3 plan's row d, the admission as mail;
 - H7: the B3 plan's bind apply.
 
+Rev 3a: `Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P5-nesting.sh`, output `P5-nesting.out`, git grep at 1c63cafc, no build. It reads:
+- N1: every keeper call the adapter makes without `await` (three);
+- N2: the port marks them `nonisolated`;
+- N3: `makeJoin` creates a `Task` and runs the join in it;
+- N4: `notePendingFailure` posts mail; `installEntryNoticeSink` stores a sink.
+
 The list of tests that set `joinFlipTimeoutForTesting` is due before code (D3's assumption). It isn't load-bearing for the plan's shape.
 
 ## Pull requests
@@ -258,3 +272,7 @@ Round 1 (rev 1, NOT GO):
 
 Round 2 (rev 2, NOT GO):
 - **Must-fix (where the admission's reads live):** §2 D2c, backed by P4. A keeper step can read the adapter core's model but can't write it (H4, H5), and B3 puts the bind's writes in an adapter step (H7). So the compensation goes back to the admission mail's step (B3 row d, H6). No engine seam and no adapter writer comes between the post and that step: the mail is taken first, and the re-read state's writers are adapter steps. The one outside writer, the void flag, is read again there.
+
+Round 3 (rev 3, GO with two shoulds, folded in rev 3a):
+- **Should (nesting):** D2c's "never inside an adapter step", backed by P5: the adapter's only synchronous keeper calls are `makeJoin` (a `Task`, so #1431's no-resolver join decides off the stack), a mail post and a sink install; plus a debug assert and r13.
+- **Should (every inserted entry):** the admission mail is posted for `.admitted` and `.notAdmitted` alike, and a `.notAdmitted` one owes the leave; mutant "no mail on `.notAdmitted`" turns r4 and r10 red.
