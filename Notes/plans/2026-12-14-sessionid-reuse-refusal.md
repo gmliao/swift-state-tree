@@ -1,6 +1,6 @@
 # Plan: refuse a reused SessionID where the adapter can see it (#652)
 
-Rev 0.1, plan only, for the maintainer's approval (rev 0.1: Review-2 on rev 0, F1–F5 folded: §5 option (d), C's reach, the second ended-marker removal, the order with B3-3d and #1487, the PR cut E → G → C). Rev 0 was the first draft. Base: main at 4462551a. The source sites below were inventoried at 98b189f7, and none of the cited Transport sources changed between the two. Inputs: #652, #1040, #1159 (what is already enforced), #1499 (the rule stated in docs).
+Rev 0.2, plan only, for the maintainer's approval (rev 0.2: Review-2's n1 on rev 0.1, E's connect site is a warning like C's, s8 reworded; rev 0.1: Review-2 on rev 0, F1–F5 folded: §5 option (d), C's reach, the second ended-marker removal, the order with B3-3d and #1487, the PR cut E → G → C). Rev 0 was the first draft. Base: main at 4462551a. The source sites below were inventoried at 98b189f7, and none of the cited Transport sources changed between the two. Inputs: #652, #1040, #1159 (what is already enforced), #1499 (the rule stated in docs).
 
 Abbreviations, all under `Sources/SwiftStateTreeTransport/`:
 - **A** is `TransportAdapter.swift`;
@@ -177,7 +177,7 @@ One red row per not-refused case. Each is red at main and green with its check, 
 | s5b | N5: B's later `onDisconnect` by ID (rev 0.1, Review F1) | With (d) adopted: B was never connected, so its disconnect is a no-op for A. Not adopted: it ends A, which is pinned as the known log-only gap |
 | s6 | N6: adapter duplicate direct connect, joined | B refused; membership, client and auth stay A's |
 | s7 | N7: connect during A's held admission | B refused; A's admission completes |
-| s8 | N8: connect after A's disconnect, ID still in `endedSessions` | Refused; the ended marker stays |
+| s8 | N8: connect after A's disconnect, ID still in `endedSessions` | The connect gets a warning only: like C, it has no generation to close with until §5's (d). The refusal lands at B's admission or registration (s9, s10), and the ended marker stays (rev 0.2, Review-2 n1) |
 | s9 | N9: direct `admitJoin` / `performJoin` under an ended ID, no routed attempt | `JoinError.sessionIDReused` |
 | s10 | N10: `registerSession` under an ended ID | `.refused(.sessionIDReused)`; the ended marker stays; no ticket issued |
 | s11 | N11: registration with a known, different generation | `.refused(.sessionIDReused)`; ticket, player and mapping unchanged |
@@ -209,4 +209,4 @@ Three small PRs, in this order (rev 0.1, Review F5: E first, since it needs no �
 
 ## Probes
 
-Probes: none — a decision record built from a source inventory at 98b189f7 (unchanged at 4462551a for the cited Transport files). Rev 0.1 adds no behavioral claim beyond Review-2's cited lines (`Transport.swift:184`, R:39 and 350, W:576–579, A:3552). The design choices rest on cited lines, and the behavior of each not-refused case is the acceptance row listed for it in §7, which the PR carrying that check adds.
+Probes: none — a decision record built from a source inventory at 98b189f7 (unchanged at 4462551a for the cited Transport files). Rev 0.1 and 0.2 add no behavioral claim beyond Review-2's cited lines (`Transport.swift:184`, R:39 and 350, W:576–579, A:3552). The design choices rest on cited lines, and the behavior of each not-refused case is the acceptance row listed for it in §7, which the PR carrying that check adds.
