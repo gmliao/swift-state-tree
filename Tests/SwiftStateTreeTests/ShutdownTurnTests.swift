@@ -755,3 +755,16 @@ private func reevaluationTeardownRunsNoDestroyHandler() async throws {
     #expect(keeper.isDraining)
     #expect(await keeper.currentState().log == ["join:p1", "tick"], "a destroy handler ran on a re-evaluation keeper")
 }
+
+/// F6c-2 (Review r1 MF1 on #1441): a re-evaluation keeper never calls `initializeApply`, so the
+/// live flow's stored half stays false; `initializationApplied` is derived and says applied from
+/// the replay's own phases. A mutant that drops the phase half makes this row red.
+@Test("A re-evaluation keeper's finished initialization reads as applied (F6c-2: the flag stays derived on replay)")
+private func reevaluationInitializationReadsAsApplied() async throws {
+    let keeper = await replayKeeper(tick: true, frames: [
+        ReevaluationTickFrame(tickId: 0, actions: [], clientEvents: [], lifecycleEvents: []),
+    ])
+    await keeper.stepTickOnce() // keeper-entry: allow a re-evaluation keeper initializes before its recorded tick
+    let flags = await keeper.lifecycleFlagsForTesting()
+    #expect(flags.didInitialize && flags.initializationApplied, "\(flags)")
+}

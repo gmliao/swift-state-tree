@@ -6,68 +6,90 @@
 import Foundation
 import SwiftStateTurns
 
-/// The values between the initialization flow's links that aren't plain (F6a-1): OnInitialize's
-/// resolving (built in the begin's turn), its resolvers' result (from the owner's work before the
-/// worker), OnInitialize's outputs owed to the host (rule 6), and the initialize record's
-/// submission (made by the host step's flush, after the record gate filed its request), and the
-/// loops' start the end link owes the host (F6b). One per
-/// keeper, in `KeeperFlowReads`: the links and the owner reach it through the behavior. It
-/// goes when the links carry these as plain values (F6c).
+/// The initialization flow's parked values that aren't plain (F6c-2, plan
+/// `2026-12-13-f6c2-initialization-values.md` D2; the join's stated exception, as
+/// `parkResolverInputs`): OnInitialize's resolving (its executors, resolver context and #955
+/// cancel handle, parked by the begin link) and its resolvers' result (the owner's work before
+/// the worker, which turns it into a plain value and leaves only a resolver's error here, for the
+/// apply link); the initialize record OnInitialize's turn made, which the host stages after the
+/// entry; and that record's submission (made by the host step's flush), which the record gate's
+/// owner work takes. The plain values go through the links and the model (`KeeperInitializationProgress`,
+/// `KeeperModel.initializationOwed`, `.initializationOwesLoopStart`). One per keeper, in
+/// `KeeperFlowReads`, cleared at the instance's end and at the core's end.
 final class KeeperInitializationFlowBox: @unchecked Sendable {
     private let lock = NSLock()
     private var resolving: KeeperInitializeResolving?
     private var resolved: (result: Result<LandContext, any Error>, cancelled: Bool)?
+    private var resolverError: (any Error)?
+    private var owedRecord: ReevaluationRecordedInitialize?
     private var stagedRecord = false
-    private var owedOutputs: KeeperInitializeOwedOutputs?
     private var submission: RecorderSubmission?
-    private var owedLoopStart: UInt64?
 
     init() {}
 
-    /// The end link decided to start the loops at `epoch`: the host's commit effect, made in the
-    /// same step after the entry when the step committed (F6b, rule 6).
-    func oweLoopStart(epoch: UInt64) {
-        lock.withLock { owedLoopStart = epoch }
-    }
-
-    func takeOwedLoopStart() -> UInt64? {
-        lock.withLock {
-            defer { owedLoopStart = nil }
-            return owedLoopStart
-        }
-    }
-
-    /// The begin's resolving, for the resolvers link's worker: kept until the result's apply.
+    /// The begin's resolving, for the resolvers gate's owner work: parked until the apply.
     var pendingResolving: KeeperInitializeResolving? { lock.withLock { resolving } }
+
+    /// Tests: a resolving is parked, so a land failure has a run to cancel (#955).
+    var holdsResolving: Bool { lock.withLock { resolving != nil } }
 
     func holdResolving(_ value: KeeperInitializeResolving) {
         lock.withLock { resolving = value }
     }
 
-    /// The worker's result, set before the worker's request returns.
-    func holdResolved(_ result: Result<LandContext, any Error>, cancelled: Bool) {
-        lock.withLock { resolved = (result, cancelled) }
+    /// A land failure (#955): the parked run's cancel, whose await then returns.
+    func cancelResolvers() {
+        let cancellation = lock.withLock { resolving?.cancellation }
+        cancellation?.cancel()
     }
 
-    /// The resolvers' apply takes both: the request is over.
-    func takeResolution() -> (resolving: KeeperInitializeResolving, result: Result<LandContext, any Error>, cancelled: Bool)? {
+    /// The owner's work: the resolvers' result, set before the worker runs. Only while the run it
+    /// belongs to is still parked: a run that returns after the instance's or the core's end
+    /// cleared the box (its cancel ended it) leaves nothing behind (F6c-2 S3).
+    func holdResolved(_ result: Result<LandContext, any Error>, cancelled: Bool, for run: KeeperInitializeResolversTask) {
         lock.withLock {
-            defer { resolving = nil; resolved = nil }
-            guard let resolving, let resolved else { return nil }
-            return (resolving, resolved.result, resolved.cancelled)
+            guard resolving?.cancellation === run else { return }
+            resolved = (result, cancelled)
         }
     }
 
-    /// OnInitialize applied in a link: its turn's port calls and record are the host's, after
-    /// the entry (rule 6).
-    func oweOutputs(_ owed: KeeperInitializeOwedOutputs) {
-        lock.withLock { owedOutputs = owed }
+    /// The worker: the result as a plain value, the error (a timeout's or a throw's) parked for
+    /// the apply link. Nil when the owner work left none (it returned early).
+    func takeResolvedValue() -> KeeperInitializationResolved? {
+        lock.withLock {
+            guard let taken = resolved else { return nil }
+            resolved = nil
+            switch taken.result {
+            case let .success(ctx):
+                return KeeperInitializationResolved(outcome: .outputs(ctx.getAllResolverOutputs()), cancelled: taken.cancelled)
+            case let .failure(error):
+                resolverError = error
+                if case ResolverExecutionError.timedOut = error {
+                    return KeeperInitializationResolved(outcome: .timedOut, cancelled: taken.cancelled)
+                }
+                return KeeperInitializationResolved(outcome: .threw, cancelled: taken.cancelled)
+            }
+        }
     }
 
-    func takeOwedOutputs() -> KeeperInitializeOwedOutputs? {
+    /// The apply link: the run is over, so the resolving (and its cancel) goes; with the error a
+    /// failed run left.
+    func takeResolvingAndError() -> (resolving: KeeperInitializeResolving?, error: (any Error)?) {
         lock.withLock {
-            defer { owedOutputs = nil }
-            return owedOutputs
+            defer { resolving = nil; resolverError = nil }
+            return (resolving, resolverError)
+        }
+    }
+
+    /// OnInitialize's turn made its record: the host stages it after the entry (rule 6).
+    func parkOwedRecord(_ record: ReevaluationRecordedInitialize?) {
+        lock.withLock { owedRecord = record }
+    }
+
+    func takeOwedRecord() -> ReevaluationRecordedInitialize? {
+        lock.withLock {
+            defer { owedRecord = nil }
+            return owedRecord
         }
     }
 
@@ -85,20 +107,26 @@ final class KeeperInitializationFlowBox: @unchecked Sendable {
         }
     }
 
-    /// The record link's worker: the staged record's submission, or nil when the link carries
-    /// no record (a land without a recorder, whose finish only needs the step).
-    /// Drops every slot at the instance's end (Codex S4): a drain that ended the flow at a seam
-    /// leaves the resolvers' resolving and result, or a staged record, that no link took.
-    func clear() {
-        lock.withLock {
-            resolving = nil; resolved = nil; stagedRecord = false; owedOutputs = nil; submission = nil; owedLoopStart = nil
-        }
-    }
-
+    /// The record gate's owner work: the staged record's submission, or nil when the link
+    /// carries no record (a land without a recorder, whose finish only needs the step).
     func takeRecord() -> (submission: RecorderSubmission?, staged: Bool) {
         lock.withLock {
             defer { submission = nil; stagedRecord = false }
             return (submission, stagedRecord)
+        }
+    }
+
+    /// Tests: what is parked (F6c-2 S3's row reads it after the core's end).
+    var isEmpty: Bool {
+        lock.withLock { resolving == nil && resolved == nil && resolverError == nil && owedRecord == nil && !stagedRecord && submission == nil }
+    }
+
+    /// Drops every slot at the instance's end (Codex S4) and at the core's end (F6c-2 S3): a drain
+    /// that ended the flow at a seam leaves the resolving, its result or error, or a staged record,
+    /// that no link took; the submission's handle and result, the executors and context go with it.
+    func clear() {
+        lock.withLock {
+            resolving = nil; resolved = nil; resolverError = nil; owedRecord = nil; stagedRecord = false; submission = nil
         }
     }
 }
