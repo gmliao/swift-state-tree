@@ -215,9 +215,8 @@ let package = Package(
         .testTarget(
             name: "SwiftStateTurnsTests",
             // SwiftStateTree only for the documentation's comparison (a hand-fixed actor with
-            // GenerationTable); the turn core itself doesn't depend on it. The test support for
-            // `pollUntil`, the bounded condition poll (#1105).
-            dependencies: ["SwiftStateTurns", "SwiftStateTurnsTesting", "SwiftStateTree", "SwiftStateTreeTestSupport"],
+            // GenerationTable); the turn core itself doesn't depend on it.
+            dependencies: ["SwiftStateTurns", "SwiftStateTurnsTesting", "SwiftStateTree"],
             path: "Tests/SwiftStateTurnsTests"
         ),
         .testTarget(
