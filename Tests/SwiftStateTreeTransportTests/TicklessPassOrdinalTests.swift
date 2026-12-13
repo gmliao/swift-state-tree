@@ -376,49 +376,38 @@ struct TicklessPassOrdinalTests {
         #expect(earlier.tickHashes.keys.max() == 1)
     }
 
-    @Test("The sync stream ends at the land failure: a firstSync read before it records nothing, a later clear neither, and what came before is kept (#535)")
+    @Test("The sync stream ends at the land failure: a held join's flip after it records nothing, a later clear neither, and what came before is kept (#535)")
     func syncStreamEndsAtTheFailure() async throws {
         let f = await OrdinalFixture.make()
         try await f.join(1)
         try await f.add(1, 5)
-        let before = ReevaluationSyncStreamEntry.stream(of: try await f.frames())
-        // p1's seed, then the action's output: the last entry before the failure.
-        let lastBefore = try #require(before.last)
-        guard case .output = lastBefore else {
-            Issue.record("the last entry before the failure is not the action's output: \(lastBefore)")
-            return
-        }
 
-        // p2 joins the direct way; its standalone firstSync reads the state and is held.
+        // p2 joins in turn with its flip held: admitted, its firstSync (and its seed) not yet
+        // committed (#1333: this row held the not-in-turn path's standalone firstSync read).
         let session = SessionID("s2"), client = ClientID("c2"), player = OrdinalFixture.player(2)
+        await f.adapter.setJoinFlipHeldForTesting(true)
         await f.adapter.onConnect(sessionID: session, clientID: client)
-        let decision = try await f.keeper.join(
-            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
-            clientID: client, sessionID: session, services: LandServices()
+        let admitted = try await f.adapter.admitJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join's admission, its flip held
+            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+            clientID: client, sessionID: session, authInfo: nil,
+            joinResponse: testJoinResponseBuilder(landID: "tickless-pass-ordinal-test")
         )
-        guard case .allow = decision else {
-            Issue.record("p2's join was denied")
-            return
-        }
-        await f.adapter.registerSession(sessionID: session, clientID: client, playerID: player, authInfo: nil)
-        _ = await f.adapter.allocatePlayerSlot(accountKey: player.rawValue, for: player)
-        let afterRead = TestGate()
-        await f.adapter.installHolds(HoldRegistry.at(.initialSyncAfterRead) { await afterRead.arrive() })
-        let firstSync = Task { await f.adapter.syncStateForNewPlayer(playerID: player, sessionID: session) }
-        #expect(await afterRead.waitForArrivals(1))
-        await f.adapter.installHolds(nil)
+        #expect(admitted?.completedInTurn == true)
+        #expect(await f.adapter.isJoiningInTurn(session))
+        let before = ReevaluationSyncStreamEntry.stream(of: try await f.frames())
+        let flipsBefore = await f.adapter.inTurnJoinFlips
+        let lastBefore = try #require(before.last)
 
-        // The land fails while the read is held; its teardown is held too, so p2's ticket is
-        // still current when the firstSync resumes: only the closed gate stops it.
+        // The land fails while the flip is held; its teardown is held too, so p2's join is
+        // still current when the flip is released: only the failure stops its commit.
         let teardown = TestGate()
         await f.keeper.installHolds(HoldRegistry.at(.landFailedTeardown) { await teardown.arrive() })
         await f.keeper.failLandForTesting(LandFailure(
             kind: .syncEncode, detail: "test failure", position: LandFailurePosition(stage: .syncPhase)
         ))
-        afterRead.open()
-        await firstSync.value
-        #expect(await f.adapter.initialSyncsDroppedLandFailed == 1)
-        #expect(await f.adapter.initialSyncsDroppedStale == 0)
+        await f.adapter.setJoinFlipHeldForTesting(false)
+        await f.adapter.waitForOutboundIdleForTesting()
+        #expect(await f.adapter.inTurnJoinFlips == flipsBefore, "p2 flipped after the failure")
 
         // A disconnect after the failure: its clear is outside the stream too.
         await f.adapter.onDisconnect(sessionID: SessionID("s1"), clientID: ClientID("c1"))

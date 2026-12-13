@@ -129,37 +129,13 @@ struct HybridEventFrameGoldenTests {
         await transport.setDelegate(adapter)
         await keeper.awaitInitialization()
         await keeper.setTransport(adapter)
-        // `simulateRouterJoin`'s steps, waiting for the writer by its event instead of polling.
-        // Both joins complete at the land's first tick (#954 5c), whose body returns at once: p1
-        // arrives first, then p2, and one tick commits both.
-        var joins: [KeeperJoinHandle] = []
+        // The in-turn join (#1333: this was the keeper's join, `registerSession` and the
+        // not-in-turn `syncStateForNewPlayer`): each completes at a join tick of its own, whose
+        // body returns at once, with its JoinResponse and firstSync in the flip.
         for n in 1 ... 2 {
             let (session, client) = (SessionID("s\(n)"), ClientID("c\(n)"))
             await adapter.onConnect(sessionID: session, clientID: client)
-            let join = keeper.makeJoin(
-                session: PlayerSession(playerID: "p\(n)", deviceID: "dev-mock-p\(n)", metadata: [:]),
-                clientID: client, sessionID: session, services: LandServices(), admitThroughTransport: false)
-            joins.append(join)
-            // p1 has its place in the keeper's order before p2 begins (#1154 D3: its intake).
-            await join.waitForIntake()
-        }
-        let decisions = try await joinSteppingTicks(keeper) { [joins] in
-            var decisions: [JoinDecision] = []
-            for join in joins { decisions.append(try await join.outcome().decision) }
-            return decisions
-        }
-        for n in 1 ... 2 {
-            let (session, client) = (SessionID("s\(n)"), ClientID("c\(n)"))
-            // The join joins as the player it requested (#1309).
-            let player = PlayerID("p\(n)")
-            guard decisions[n - 1] == .allow else {
-                Issue.record("join denied")
-                return AnyCodable("join denied")
-            }
-            await adapter.registerSession(sessionID: session, clientID: client, playerID: player, authInfo: nil)
-            _ = await adapter.allocatePlayerSlot(accountKey: player.rawValue, for: player)
-            await adapter.syncStateForNewPlayer(playerID: player, sessionID: session)
-            await adapter.waitForOutboundIdleForTesting()
+            try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: PlayerID("p\(n)"), waitsByEvent: true)
         }
         for _ in 0 ..< 2 {
             await keeper.stepTickOnce()
