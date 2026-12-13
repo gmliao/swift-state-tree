@@ -298,6 +298,10 @@ So F6c becomes two PRs:
 
 ## Probes
 
+Rev 0.7, the P-d gap (Review-2's MF1 on #1438):
+
+`Notes/plans/probes/2026-12-12-f6-initialization-onto-the-flow/P-d-end-step-failure-port.md` gains a paragraph. Its log read had no ordering edge after the teardown, and mini-1 got 11/20 red at eaffd600 (`["init:applied"]`). With the `drainFinishes` wait, #1438's row passes ×20 `--no-parallel` on the dev Mac (Apple Swift 6.4.2, debug). No claim changes: the destroy handlers run, only after the waiter's answer.
+
 Rev 0.7, Review r2 on #1436 (wording only):
 
 Probes: none — no claim changed: the waiter's answer as built is `:4216`'s existing `.success(.done)`, and §3.1 is only marked as not built.

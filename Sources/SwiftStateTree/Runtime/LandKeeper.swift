@@ -1077,8 +1077,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             coreBehavior.declareJoinFlow()
             // The drain flow, the live keeper's only drain since F5c.
             coreBehavior.declareDrainFlow()
-            // The initialization flow (F6a-1), the default since F6b.
-            if KeeperInitializationPath.forNewKeepers == .flow { coreBehavior.declareInitializationFlow() }
+            // The initialization flow (F6a-1), the only path since F6c-1.
+            coreBehavior.declareInitializationFlow()
             // The leave flows (F4a), the default since F4b; `KEEPER_LEAVE_PATH=drive` keeps the drive leave.
             if KeeperLeavePath.forNewKeepers == .flow { coreBehavior.declareLeaveFlows() }
             // A join's input turn takes a record number only when it will be OnJoin's (#954
@@ -1787,7 +1787,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // The twin's joins run the join flow too, as every core's do (#954 5c, F2).
         twin.declareJoinFlow()
         twin.declareDrainFlow()
-        if KeeperInitializationPath.forNewKeepers == .flow { twin.declareInitializationFlow() }
+        twin.declareInitializationFlow()
         if KeeperLeavePath.forNewKeepers == .flow { twin.declareLeaveFlows() }
         return (twinModel, twin, store, self)
     }
@@ -3477,7 +3477,6 @@ enum KeeperInitializeRequest {
     /// Re-evaluation: OnInitialize replayed before tick 0 (legacy, until #612).
     case runReplayBeforeTickZero
     case runResolvers(KeeperInitializeResolving)
-    case submitRecord(ReevaluationTickRecord)
     /// The driver configures the loops, then runs `initializeDone`.
     case startLoops
     case done
@@ -7156,9 +7155,10 @@ extension KeeperModel {
     ) -> KeeperInitializeRequest {
         guard !side.isDraining else { return initializeEndedByDrain(behavior, &side, &outputs) }
         let output: KeeperInitializeTurnOutput
-        // Inside the initialization flow's entry (F6a-1) the turn's port calls wait for the host.
-        let defersCallOuts = flowFrameLent
-        switch initializeTurnBody(behavior, &side, &outputs, ctx: ctx, sequence: taken, defersCallOuts: defersCallOuts) {
+        // Only the initialization flow's entry applies OnInitialize (F6a-1; the only path since
+        // F6c-1): the turn's port calls wait for the host (`initializeOwedOutputs`).
+        precondition(flowFrameLent, "OnInitialize applied outside the initialization flow's entry")
+        switch initializeTurnBody(behavior, &side, &outputs, ctx: ctx, sequence: taken) {
         case let .failure(error):
             // A refusal fails the initialization, as a resolver failure with `.failLand` does:
             // nothing was written, `validate` emitted nothing, and nothing is recorded.
@@ -7176,17 +7176,14 @@ extension KeeperModel {
         // backstop (`withTurn`'s defer) can fail the land after the body (#944).
         guard behavior.reevaluationRecorder != nil else {
             initializationPhase = .finishing
-            if defersCallOuts { behavior.flowReads?.initialization.oweOutputs(KeeperInitializeOwedOutputs(ctx: ctx, sequence: taken, tickId: ctx.tickId ?? lastCommittedTickId, record: nil)) }
+            behavior.flowReads?.initialization.oweOutputs(KeeperInitializeOwedOutputs(ctx: ctx, sequence: taken, tickId: ctx.tickId ?? lastCommittedTickId, record: nil))
             return .finish
         }
         initializationPhase = .recording
         // The flow's record link waits for the record the host stages after the entry, with
         // the marker its call-outs read (`initializeOwedOutputs`).
-        if defersCallOuts {
-            behavior.flowReads?.initialization.oweOutputs(KeeperInitializeOwedOutputs(ctx: ctx, sequence: taken, tickId: ctx.tickId ?? lastCommittedTickId, record: output.record))
-            return .finish
-        }
-        return .submitRecord(initializeTickRecord(behavior, ctx: ctx, sequence: taken, output))
+        behavior.flowReads?.initialization.oweOutputs(KeeperInitializeOwedOutputs(ctx: ctx, sequence: taken, tickId: ctx.tickId ?? lastCommittedTickId, record: output.record))
+        return .finish
     }
 
     /// The initialize record's tick-0 record: OnInitialize's lifecycle item, its sync marker and
@@ -7307,9 +7304,9 @@ extension KeeperModel {
     /// The initialization flow's instance has no request in flight left, by any way out (F6a-1,
     /// plan §3.2 (b)): its end link ran (`.done`), a link failed it (`.failed`), or its links
     /// stopped before the end. Before OnInitialize applied, that was a drain (the engine's seam,
-    /// #946 and #955): the initialization ends as the drive's `initializeEndedByDrain` ends it.
+    /// #946 and #955): the initialization ends as `initializeEndedByDrain` ends it.
     /// After it applied, a failed land settled the instance at the record's or the loops' result:
-    /// it ends done with no loops, as the drive's finish does on a draining land.
+    /// it ends done with no loops.
     mutating func initializationFlowEnded(
         _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,
@@ -7383,8 +7380,7 @@ extension KeeperModel {
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
         ctx: LandContext,
-        sequence: Int64,
-        defersCallOuts: Bool
+        sequence: Int64
     ) -> Result<KeeperInitializeTurnOutput, any Error> {
         guard let entry = behavior.ops.initialize else {
             preconditionFailure("OnInitialize's turn on a land that declares none")
@@ -7403,13 +7399,12 @@ extension KeeperModel {
         let record = behavior.reevaluationRecorder == nil ? nil : makeInitializeRecord(behavior, side, sequence: sequence, tickId: tickId)
         // A flow link makes no port call (rule 6): the host makes these after the entry, in the
         // same step (`initializeOwedOutputs`, F6a-1).
-        if defersCallOuts { return .success(KeeperInitializeTurnOutput(record: record, marker: nil)) }
-        return .success(KeeperInitializeTurnOutput(record: record, marker: initializeTurnCallOuts(behavior, &side, &outputs, sequence: sequence, tickId: tickId)))
+        return .success(KeeperInitializeTurnOutput(record: record, marker: nil))
     }
 
     /// OnInitialize's turn after its state write: the sync marker, which reads the port's
-    /// witness, and the turn's events and sync request, sent through the port. Run in
-    /// OnInitialize's step on the drive, and by the host after the flow's entry (F6a-1).
+    /// witness, and the turn's events and sync request, sent through the port. Run
+    /// by the host after the initialization flow's entry (F6a-1).
     mutating func initializeTurnCallOuts(
         _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,

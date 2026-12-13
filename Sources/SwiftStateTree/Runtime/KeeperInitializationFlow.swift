@@ -1,10 +1,9 @@
 // The keeper's initialization as a flow (#1335 F6a-1; plan
 // `Notes/plans/2026-12-12-f6-initialization-onto-the-flow.md` §3): a trigger flow the host begins
-// in `.initialize`'s step. It is the default since F6b; `KEEPER_INITIALIZATION_PATH=drive` keeps the
-// drive until F6c-1 deletes it.
+// in `.initialize`'s step. The only path since F6c-1 (the default since F6b).
 //
-// Its links carry the drive's segments (`initializeBegin`, `initializeResolved`,
-// `initializeRecorded`, `initializeFinish`, `initializeDone`), which keep their phases until F6c:
+// Its links carry the model's segments (`initializeBegin`, `initializeResolved`,
+// `initializeRecorded`, `initializeFinish`, `initializeDone`), which keep their phases until F6c-2:
 // - begin: the registration backstop, the sequence take, and OnInitialize itself when it has no
 //   resolvers;
 // - resolvers: OnInitialize's resolvers (a request), then OnInitialize's turn in the result's step;
@@ -13,36 +12,13 @@
 // - end: `initializeDone`, and the loops' start owed to the host, which emits it after the
 //   committed entry so the owner starts the loop tasks in that step's flush (F6b, MF1).
 //
-// The engine's seams replace the drive's drain branches: a drain that came first refuses the
+// The engine's seams take the drain's branches: a drain that came first refuses the
 // begin (#955), and a drain during the resolvers ends the flow at their result (#946). The host
 // runs the acts owed to the initialization's end once its instance has no request in flight left
 // (`initializationFlowEndIfDue`, §3.2 (b)): it is gone, or a failed land settled it.
 
 import Foundation
 import SwiftStateTurns
-
-/// Which path a keeper's initialization takes: the initialization flow (the default since F6b) or
-/// the drive, until F6c-1 deletes it. A test and debug switch, read once at the keeper's init (`forNewKeepers`).
-package enum KeeperInitializationPath: String, Sendable {
-    case drive
-    case flow
-
-    /// What a keeper created in this task uses. Its default is the `KEEPER_INITIALIZATION_PATH`
-    /// environment variable (`drive` or `flow`), so a whole suite runs under either value.
-    @TaskLocal package static var forNewKeepers: KeeperInitializationPath = fromEnvironment
-
-    package static var fromEnvironment: KeeperInitializationPath {
-        let name = EnvHelpers.getEnvString(key: KeeperInitializationPathEnvKeys.path, defaultValue: KeeperInitializationPath.flow.rawValue)
-        guard let path = KeeperInitializationPath(rawValue: name) else {
-            fatalError("\(KeeperInitializationPathEnvKeys.path)=\(name): expected drive or flow")
-        }
-        return path
-    }
-}
-
-package enum KeeperInitializationPathEnvKeys {
-    package static let path = "KEEPER_INITIALIZATION_PATH"
-}
 
 extension KeeperBehavior {
     /// Declares the initialization flow (F6a-1). Called with the behavior's store and reads set,
@@ -122,7 +98,7 @@ extension KeeperModel {
                 return m.initializationFlowNext(behavior, request)
             }
             // Also without a record: the finish then runs in this result's step, after
-            // OnInitialize's step and its late backstop (T11), as the drive's `.finish` does.
+            // OnInitialize's step and its late backstop (T11).
             .gate(KeeperInitializationLink.record, resolving: KeeperInitializationProgress.self, yields: KeeperInitializationProgress.self,
                   run: { progress, _ in progress }) { _, _, progress, wake in
                 KeeperModel.initializationFlowGate(progress, wake, asks: .record)
@@ -169,7 +145,7 @@ extension KeeperModel {
         }
     }
 
-    /// The next link's work, from the request a drive segment returned.
+    /// The next link's work, from the request a segment returned.
     mutating func initializationFlowNext(_ behavior: KeeperBehavior, _ request: KeeperInitializeRequest) -> KeeperInitializationProgress {
         guard let box = behavior.flowReads?.initialization else { preconditionFailure("F6a-1: an initialization link with no flow box") }
         switch request {
@@ -178,8 +154,6 @@ extension KeeperModel {
         case let .runResolvers(resolving):
             box.holdResolving(resolving)
             return KeeperInitializationProgress(next: .resolve, epoch: 0)
-        case .submitRecord:
-            preconditionFailure("F6a-1: OnInitialize's record is the host's on the flow path (initializeOwedOutputs)")
         case .finish:
             // OnInitialize applied (its outputs owed to the host, which stages the record) or the
             // land has none: the record gate, whose result's step runs the finish.
