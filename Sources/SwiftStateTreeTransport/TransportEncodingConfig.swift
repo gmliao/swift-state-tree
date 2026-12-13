@@ -7,8 +7,7 @@ public enum AtomicValueEncoding: String, Sendable {
     case positional
     /// The keyed object, as before positional encoding. Kept for one release for clients that
     /// don't decode the positional form yet. The schema declares `x-stateTree.atomicEncoding:
-    /// "positional"` in both modes, so their schema hash differs from the server's: keep
-    /// `expectedSchemaHash` off while they are connected.
+    /// "positional"` in both modes, so their schema hash differs from the server's.
     case keyed
 }
 

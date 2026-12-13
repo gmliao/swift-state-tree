@@ -562,10 +562,6 @@ package actor TransportAdapter: TransportDelegate {
 
 
 
-    /// Expected schema hash for version verification.
-    /// If set, clients must provide matching schemaHash in join metadata.
-    private var expectedSchemaHash: String?
-
     /// The state-update features this adapter's frames use (`TransportEncodingConfig
     /// .stateUpdateFeatures`): a join must declare each in its metadata's `stateUpdateFeatures`,
     /// and `joinResponse` echoes them.
@@ -1099,10 +1095,6 @@ package actor TransportAdapter: TransportDelegate {
     /// Closure to create PlayerSession for guest users (when JWT validation is enabled but no token is provided).
     /// Only used when JWT validation is enabled, allowGuestMode is true, and no JWT token is provided.
     /// Default implementation uses the sessionID as playerID for deterministic guest identities.
-    /// The land authenticates players (a JWT validator or configuration is set): a session
-    /// without authenticated info is a guest and can't name a `playerID` (#209).
-    public let authenticatesPlayers: Bool
-
     public var createGuestSession: @Sendable (SessionID, ClientID) -> PlayerSession = { sessionID, clientID in
         return PlayerSession(
             playerID: sessionID.rawValue,
@@ -1132,7 +1124,7 @@ package actor TransportAdapter: TransportDelegate {
     /// every send goes through the adapter's ordered `OutboundWriter`)
     /// **Join / lifecycle**: `createGuestSession`, `onLandDestroyed`
     /// **Encoding**: Prefer `encodingConfig` (message + state encoding); otherwise use `codec`, `stateUpdateEncoder`, and optional `pathHashes` / `eventHashes` / `clientEventHashes`
-    /// **Tuning**: `enableDirtyTracking`, `syncStrategy`, `expectedSchemaHash`; `transportEnvConfig` replaces the env lookup (tests/benchmarks), except `USE_SYNC_TABLES`, which a config takes from the environment unless it sets the property
+    /// **Tuning**: `enableDirtyTracking`, `syncStrategy`; `transportEnvConfig` replaces the env lookup (tests/benchmarks), except `USE_SYNC_TABLES`, which a config takes from the environment unless it sets the property
     /// **Logging**: `logger` (optional). When provided, uses the same logger as the app (e.g. LandManager) for unified logging; when nil, creates a default colored logger. Benchmarks often pass a high log-level logger (e.g. .error) to reduce noise.
     ///
     /// Many options can be overridden at runtime via environment variables (e.g. `ENABLE_DIRTY_TRACKING`, `USE_SNAPSHOT_FOR_SYNC`).
@@ -1142,12 +1134,10 @@ package actor TransportAdapter: TransportDelegate {
         transportSendQueue: (any TransportSendQueue)? = nil,
         landID: String,
         createGuestSession: (@Sendable (SessionID, ClientID) -> PlayerSession)? = nil,
-        authenticatesPlayers: Bool = false,
         onLandDestroyed: (@Sendable () async -> Void)? = nil,
         enableDirtyTracking: Bool = true,
         syncStrategy: SyncStrategy = .delta,
         transportEnvConfig: TransportEnvConfig? = nil,
-        expectedSchemaHash: String? = nil,
         codec: any TransportCodec = JSONTransportCodec(),
         stateUpdateEncoder: any StateUpdateEncoder = JSONStateUpdateEncoder(),
         encodingConfig: TransportEncodingConfig? = nil,
@@ -1159,10 +1149,10 @@ package actor TransportAdapter: TransportDelegate {
     ) {
         self.init(
             keeper: keeper, transport: transport, transportSendQueue: transportSendQueue, landID: landID,
-            createGuestSession: createGuestSession, authenticatesPlayers: authenticatesPlayers,
+            createGuestSession: createGuestSession,
             onLandDestroyed: onLandDestroyed,
             enableDirtyTracking: enableDirtyTracking, syncStrategy: syncStrategy,
-            transportEnvConfig: transportEnvConfig, expectedSchemaHash: expectedSchemaHash, codec: codec,
+            transportEnvConfig: transportEnvConfig, codec: codec,
             stateUpdateEncoder: stateUpdateEncoder, encodingConfig: encodingConfig, pathHashes: pathHashes,
             eventHashes: eventHashes, clientEventHashes: clientEventHashes,
             suppressMissingPathHashesWarning: suppressMissingPathHashesWarning,
@@ -1180,12 +1170,10 @@ package actor TransportAdapter: TransportDelegate {
         transportSendQueue: (any TransportSendQueue)? = nil,
         landID: String,
         createGuestSession: (@Sendable (SessionID, ClientID) -> PlayerSession)? = nil,
-        authenticatesPlayers: Bool = false,
         onLandDestroyed: (@Sendable () async -> Void)? = nil,
         enableDirtyTracking: Bool = true,
         syncStrategy: SyncStrategy = .delta,
         transportEnvConfig: TransportEnvConfig? = nil,
-        expectedSchemaHash: String? = nil,
         codec: any TransportCodec = JSONTransportCodec(),
         stateUpdateEncoder: any StateUpdateEncoder = JSONStateUpdateEncoder(),
         encodingConfig: TransportEncodingConfig? = nil,
@@ -1216,7 +1204,6 @@ package actor TransportAdapter: TransportDelegate {
             mailboxCapacity: LandTurnCoreLimits.queueLimit
         )
         self.mailbox = core.mailbox
-        self.authenticatesPlayers = authenticatesPlayers
         self.transport = transport
         // A capability, read once: a custom transport's getter is user code, which the sync
         // commit's part 3 doesn't run (Review on #1246).
@@ -1337,7 +1324,6 @@ package actor TransportAdapter: TransportDelegate {
         } else {
             self.perPlayerTables = nil
         }
-        self.expectedSchemaHash = expectedSchemaHash
         self.onLandDestroyedCallback = onLandDestroyed
 
         if let createGuestSession = createGuestSession {
@@ -2897,23 +2883,8 @@ package actor TransportAdapter: TransportDelegate {
     /// naming another player is rejected before this, see `playerIDMismatch`). The deviceID and
     /// metadata keep the order join message > JWT payload > guest session.
     ///
-    /// `LandRouter`'s join prepares its session here.
-    public func preparePlayerSession(
-        sessionID: SessionID,
-        clientID: ClientID,
-        requestedPlayerID: String?,
-        deviceID: String?,
-        metadata: [String: AnyCodable]?,
-        authInfo: AuthenticatedInfo?
-    ) -> PlayerSession {
-        preparePlayerSession(
-            sessionID: sessionID, clientID: clientID, requestedPlayerID: requestedPlayerID,
-            deviceID: deviceID, metadata: metadata, authInfo: authInfo, fallsBackToCachedAuthInfo: true
-        )
-    }
-
-    /// `preparePlayerSession`, with the fallback to this adapter's cached authentication a
-    /// choice. A caller that heard the session's connect itself (the router) passes false: its
+    /// `LandRouter`'s join prepares its session here. The fallback to this adapter's cached
+    /// authentication is the caller's choice. A caller that heard the session's connect itself (the router) passes false: its
     /// `authInfo` is the session's, nil included, and the adapter's cache for the ID can still
     /// be an earlier connection's until that connection's disconnect runs here (#1159).
     func preparePlayerSession(

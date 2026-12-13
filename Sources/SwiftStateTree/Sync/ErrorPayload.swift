@@ -7,8 +7,6 @@ public enum ErrorCode: String, Codable, Sendable {
     case joinAlreadyJoined = "JOIN_ALREADY_JOINED"
     /// A join arrived while the session's previous join was still in progress (#99).
     case joinInProgress = "JOIN_IN_PROGRESS"
-    case joinLandIDMismatch = "JOIN_LAND_ID_MISMATCH"
-    case joinSchemaHashMismatch = "JOIN_SCHEMA_HASH_MISMATCH"
     /// The join metadata's `stateUpdateFeatures` lacks a state-update feature the server has on
     /// (`pathIndex`): the client couldn't decode its frames.
     case joinStateUpdateFeatureMissing = "JOIN_STATE_UPDATE_FEATURE_MISSING"

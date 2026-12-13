@@ -84,13 +84,13 @@ struct JoinPlayerIdentityTests {
         let session = SessionID("s-resolution")
         let client = ClientID("c-resolution")
 
-        let withToken = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: "p2", deviceID: nil, metadata: nil, authInfo: token)
+        let withToken = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: "p2", deviceID: nil, metadata: nil, authInfo: token, fallsBackToCachedAuthInfo: true)
         #expect(withToken.playerID == "p1")
         #expect(withToken.isGuest == false)
-        let tokenOnly = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: token)
+        let tokenOnly = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: token, fallsBackToCachedAuthInfo: true)
         #expect(tokenOnly.playerID == "p1")
         #expect(tokenOnly.isGuest == false)
-        let noToken = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: "p2", deviceID: nil, metadata: nil, authInfo: nil)
+        let noToken = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: "p2", deviceID: nil, metadata: nil, authInfo: nil, fallsBackToCachedAuthInfo: true)
         #expect(noToken.playerID == "p2")
         #expect(noToken.isGuest == false)
     }
@@ -182,8 +182,7 @@ private func authenticatingRouter() async throws -> (WebSocketTransport, LandRou
     let manager = LandManager<RouterTestState>(
         landFactory: { _ in definition },
         initialStateFactory: { _ in RouterTestState() },
-        transport: transport,
-        authenticatesPlayers: true
+        transport: transport
     )
     let router = LandRouter<RouterTestState>(
         landManager: manager,
@@ -216,19 +215,19 @@ struct JoinByNameOnTheWireTests {
         let session = SessionID("s-verified")
         let client = ClientID("c-verified")
 
-        let withToken = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: "p1", deviceID: nil, metadata: nil, authInfo: token)
+        let withToken = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: "p1", deviceID: nil, metadata: nil, authInfo: token, fallsBackToCachedAuthInfo: true)
         #expect(withToken.isVerified)
-        let tokenOnly = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: token)
+        let tokenOnly = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: token, fallsBackToCachedAuthInfo: true)
         #expect(tokenOnly.isVerified)
-        let nameOnly = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: "p2", deviceID: nil, metadata: nil, authInfo: nil)
+        let nameOnly = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: "p2", deviceID: nil, metadata: nil, authInfo: nil, fallsBackToCachedAuthInfo: true)
         #expect(!nameOnly.isVerified)
-        let guest = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil)
+        let guest = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil, fallsBackToCachedAuthInfo: true)
         #expect(guest.isGuest)
         #expect(!guest.isVerified)
         // The flag is the server's: a client can't claim it in its join's metadata.
         let claimed = await adapter.preparePlayerSession(
             sessionID: session, clientID: client, requestedPlayerID: "p2", deviceID: nil,
-            metadata: ["isVerified": AnyCodable("true"), "verified": AnyCodable("true")], authInfo: nil
+            metadata: ["isVerified": AnyCodable("true"), "verified": AnyCodable("true")], authInfo: nil, fallsBackToCachedAuthInfo: true
         )
         #expect(!claimed.isVerified)
     }
@@ -242,7 +241,7 @@ struct JoinByNameOnTheWireTests {
             keeper: keeper, transport: transport, landID: "identity-guest",
             createGuestSession: { sessionID, _ in PlayerSession(playerID: "guest-\(sessionID.rawValue)", isVerified: true) }
         )
-        let guest = await adapter.preparePlayerSession(sessionID: SessionID("s-guest"), clientID: ClientID("c-guest"), requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil)
+        let guest = await adapter.preparePlayerSession(sessionID: SessionID("s-guest"), clientID: ClientID("c-guest"), requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil, fallsBackToCachedAuthInfo: true)
         #expect(guest.playerID == "guest-s-guest")
         #expect(guest.isGuest)
         #expect(!guest.isVerified)
@@ -385,10 +384,10 @@ struct ConnectReplacesCachedAuthenticationTests {
         await adapter.onConnect(sessionID: session, clientID: ClientID("c-old"), authInfo: AuthenticatedInfo(playerID: "old"))
         await adapter.onConnect(sessionID: session, clientID: ClientID("c-new"), authInfo: nil)
 
-        let named = await adapter.preparePlayerSession(sessionID: session, clientID: ClientID("c-new"), requestedPlayerID: "new", deviceID: nil, metadata: nil, authInfo: nil)
+        let named = await adapter.preparePlayerSession(sessionID: session, clientID: ClientID("c-new"), requestedPlayerID: "new", deviceID: nil, metadata: nil, authInfo: nil, fallsBackToCachedAuthInfo: true)
         #expect(named.playerID == "new", "\(named)")
         #expect(!named.isVerified)
-        let guest = await adapter.preparePlayerSession(sessionID: session, clientID: ClientID("c-new"), requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil)
+        let guest = await adapter.preparePlayerSession(sessionID: session, clientID: ClientID("c-new"), requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil, fallsBackToCachedAuthInfo: true)
         #expect(guest.playerID != "old", "\(guest)")
         #expect(guest.isGuest)
         #expect(!guest.isVerified)
@@ -401,7 +400,7 @@ struct ConnectReplacesCachedAuthenticationTests {
         let session = SessionID("s-reused")
         await adapter.onConnect(sessionID: session, clientID: ClientID("c-old"), authInfo: AuthenticatedInfo(playerID: "old"))
         await adapter.onConnect(sessionID: session, clientID: ClientID("c-new"), authInfo: AuthenticatedInfo(playerID: "other"))
-        let prepared = await adapter.preparePlayerSession(sessionID: session, clientID: ClientID("c-new"), requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil)
+        let prepared = await adapter.preparePlayerSession(sessionID: session, clientID: ClientID("c-new"), requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil, fallsBackToCachedAuthInfo: true)
         #expect(prepared.playerID == "other")
         #expect(prepared.isVerified)
         await keeper.forceShutdown()
@@ -414,7 +413,7 @@ struct ConnectReplacesCachedAuthenticationTests {
         let (keeper, adapter) = await makeAdapter()
         let session = SessionID("s-one"), client = ClientID("c-one")
         await adapter.onConnect(sessionID: session, clientID: client, authInfo: AuthenticatedInfo(playerID: "p1"))
-        let first = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil)
+        let first = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil, fallsBackToCachedAuthInfo: true)
         #expect(first.playerID == "p1" && first.isVerified)
         let joined = try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
             playerSession: first, clientID: client, sessionID: session, authInfo: nil,
@@ -423,7 +422,7 @@ struct ConnectReplacesCachedAuthenticationTests {
         // Deliberate: the row's subject is a registration without authentication after the join
         // (the control for the router's cache below), so it registers again on purpose.
         await adapter.registerSession(sessionID: session, clientID: client, playerID: PlayerID("p1"), authInfo: nil)
-        let later = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil)
+        let later = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil, fallsBackToCachedAuthInfo: true)
         #expect(later.playerID == "p1", "\(later)")
         #expect(later.isVerified)
         await keeper.forceShutdown()
@@ -608,7 +607,7 @@ struct ReusedIDWhileTheOldDisconnectIsInFlightTests {
         let land = try #require(await manager.getLand(landID: boundID))
         let adapter = land.transportAdapter
         // Control: the adapter's cache holds the token (written at the join's registration).
-        let cached = await adapter.preparePlayerSession(sessionID: s, clientID: ClientID("c"), requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil)
+        let cached = await adapter.preparePlayerSession(sessionID: s, clientID: ClientID("c"), requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil, fallsBackToCachedAuthInfo: true)
         #expect(cached.playerID == "old" && cached.isVerified, "control: \(cached)")
         let named = await adapter.preparePlayerSession(sessionID: s, clientID: ClientID("c"), requestedPlayerID: "new", deviceID: nil, metadata: nil, authInfo: nil, fallsBackToCachedAuthInfo: false)
         #expect(named.playerID == "new" && !named.isVerified, "\(named)")
