@@ -13,6 +13,15 @@ import SwiftStateTreeTestSupport
 
 @Suite("Codex r3 on #1430: a failed land's later port, re-arm and release (#1425)", .serialized, .timeLimit(.minutes(1)))
 struct PrologueR3RowsTests {
+    /// The adapter's default config, pinned, so no environment flag reaches these rows
+    /// (scripts/check-variant-test-selection.sh).
+    private static var envConfig: TransportEnvConfig {
+        var config = TransportEnvConfig(enableDirtyTracking: true, useSnapshotForSync: true, syncStrategy: .delta, profilingConfig: nil)
+        config.useSyncTables = true
+        config.typedLeafValues = true
+        return config
+    }
+
     private static let failure = LandFailure(
         kind: .syncPlan, detail: "PR1430 R3 probe", position: LandFailurePosition(stage: .syncPhase)
     )
@@ -36,10 +45,10 @@ struct PrologueR3RowsTests {
         )
         let transport = WebSocketTransport()
         let destroyed = EventLog()
-        let a = TransportAdapter(keeper: keeper, transport: WebSocketTransport(), landID: "r3-replace")
+        let a = TransportAdapter(keeper: keeper, transport: WebSocketTransport(), landID: "r3-replace", transportEnvConfig: Self.envConfig)
         let b = TransportAdapter(
             keeper: keeper, transport: transport, landID: "r3-replace",
-            onLandDestroyed: { destroyed.append("B destroyed") }
+            onLandDestroyed: { destroyed.append("B destroyed") }, transportEnvConfig: Self.envConfig
         )
         let hold = TestGate()
         defer { hold.open() }
