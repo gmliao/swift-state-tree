@@ -1660,9 +1660,14 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // retry on this connection, and a retry admitted meanwhile must not get this
             // refusal through its writer or its encoder. So it goes to this connection's
             // generation only, JSON as for a session in the handshake.
-            guard let errorData = joinErrorData(requestID: requestID, code: .joinDenied, message: "Land is shutting down, retry the join") else { break }
+            let errorData = joinErrorData(requestID: requestID, code: .joinDenied, message: "Land is shutting down, retry the join")
             if let attemptEnd, !(await adapter.takeRouterAnswer(sessionID, attemptEnd: attemptEnd)) { break }
             await holds.at(.landClosedTaken)
+            guard let errorData else {
+                // The encoding failed: the close alone, as the final frame's fallback does.
+                await transport.closeSession(sessionID, with: .normal, generation: connectionGeneration)
+                break
+            }
             await transport.sendSessionFrames([
                 SessionFrame(data: errorData, sessionID: sessionID, connectionGeneration: connectionGeneration, kind: .text)
             ])

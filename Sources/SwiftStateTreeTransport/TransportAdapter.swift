@@ -320,14 +320,25 @@ package actor TransportAdapter: TransportDelegate {
     /// answer taken by another owner, in commit order.
     private(set) var failedCommitTakesForTesting: [SessionID] = []
 
+    /// Tests only (#546 B3-3d row r23e, abandon): for each session whose in-turn join was
+    /// abandoned with a routed attempt, whether that abandon took the owed answer.
+    private(set) var abandonTakesForTesting: [SessionID: Bool] = [:]
+
     /// Whether `sessionID`'s in-turn join is marked failed while its record stays (tests only).
     func isJoinFailedForTesting(_ sessionID: SessionID) -> Bool {
         joiningSessions[sessionID]?.inTurn?.failed == true
     }
 
-    /// Whether `sessionID`'s flip waiter has a result; nil with no waiter (tests only).
-    func flipWaiterResolvedForTesting(_ sessionID: SessionID) -> Bool? {
-        joinWaiters[sessionID].map { $0.result != nil }
+    /// `sessionID`'s flip waiter's result, described: "unresolved" before it has one; nil with
+    /// no waiter (tests only).
+    func flipWaiterResultForTesting(_ sessionID: SessionID) -> String? {
+        joinWaiters[sessionID].map { waiter in waiter.result.map { "\($0)" } ?? "unresolved" }
+    }
+
+    /// Resolves `sessionID`'s flip waiter with `error`, keeping its joining record: another
+    /// owner's half of an end inside the commit (row r23k-1). Tests only.
+    func failFlipWaiterForTesting(_ sessionID: SessionID, _ error: JoinFlipError) {
+        joinWaiters[sessionID]?.resolve(.failure(error))
     }
     #endif
 
@@ -2818,7 +2829,13 @@ package actor TransportAdapter: TransportDelegate {
         // The router answers this refusal through its ordinary error path; the abandon settles
         // the owed answer first, frameless, so it doesn't outlive the attempt (#546 B3-3d
         // §R6.2, transitional until PR 1c's cell 4b operation).
-        if let end = joining.inTurn?.attemptEnd { _ = takeRouterAnswer(sessionID, attemptEnd: end) }
+        if let end = joining.inTurn?.attemptEnd {
+            let took = takeRouterAnswer(sessionID, attemptEnd: end)
+            #if DEBUG
+            abandonTakesForTesting[sessionID] = took
+            #endif
+            _ = took
+        }
         // The join's caller gets the join's error; nobody awaits this waiter.
         joinWaiters.removeValue(forKey: sessionID)?.resolve(.failure(.disconnected))
         sessionTickets.end(joining.ticket)
