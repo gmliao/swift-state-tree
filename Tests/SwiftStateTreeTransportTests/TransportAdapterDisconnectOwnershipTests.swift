@@ -89,7 +89,8 @@ func olderSessionDisconnectKeepsPlayerState() async throws {
     // S2's flip, released after S1's disconnect, still completes: its JoinResponse and its
     // firstSync go out, so the disconnect left S2's join and its sync state in place.
     await adapter.setJoinFlipHeldForTesting(false)
-    try await adapter.awaitJoined(sessionID: s2)
+    // Bounded: a flip that never comes fails the row instead of hanging it.
+    #expect(await withinHangBound { try? await adapter.awaitJoined(sessionID: s2) }, "S2's flip never came")
     #expect(await adapter.isJoiningInTurn(s2) == false)
     #expect(await adapter.isJoined(sessionID: s2))
     #expect(await adapter.syncEngineForTesting().hasReceivedFirstSyncForTesting(player))
