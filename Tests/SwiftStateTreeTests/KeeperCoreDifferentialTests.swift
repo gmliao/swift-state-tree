@@ -174,7 +174,7 @@ final class CoreDiffArmedGate: @unchecked Sendable {
 
 /// The latest value set, read from any task.
 /// The initialization's two paths (F6a-1): a row that pins the initialization runs on both, so
-/// CI's default run covers the flow before F6b makes it the default.
+/// CI's default run keeps covering the drive until F6c-1 deletes it.
 enum CoreDiffInitPath {
     static let both: [KeeperInitializationPath] = [.drive, .flow]
 }
@@ -4392,7 +4392,9 @@ extension KeeperCoreDifferentialTests {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, onInitialize: true)
             let gate = WatermarkGate()
-            let pair = await CoreDiffPair.make(shape, "init-stale-resolution", initializes: false, before: { CoreDiffInitGates.set($0, gate) })
+            // The drive: the row drives `.initializeResolved`, a drive input (until F6c-1 deletes both).
+            let pair = await CoreDiffPair.make(shape, "init-stale-resolution", initializes: false, before: { CoreDiffInitGates.set($0, gate) },
+                                               initializationPath: .drive)
             await pair.harness.drive(.initialize)
             // The core's resolvers are held, so its phase is `.resolving(sequence:)` of this
             // request; a resolution carrying another sequence is a broken flow.
@@ -4668,7 +4670,7 @@ extension KeeperCoreDifferentialTests {
         #expect(!coreRead.holdsInitializeResolversTask, "a box was made on a failed land")
     }
 
-    @Test("MF2 probe (Codex on #1413): a land with no OnInitialize that failed before its initialization ends it the same on both paths: phase, the early and late waiters' answers, and the log")
+    @Test("MF2 (Codex on #1413; provisional, the maintainer's call): a land with no OnInitialize that failed before its initialization ends it .abandonedByDrain, and its early and late waiters get LandInitializationError, as with OnInitialize; the drive answered success until F6c-1 deletes it")
     func landFailureBeforeTheInitializationWithoutOnInitialize() async throws {
         func run(_ path: KeeperInitializationPath) async -> [String] {
             let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false)
@@ -4699,13 +4701,14 @@ extension KeeperCoreDifferentialTests {
             return ["phase \(read.model.initializationPhase)", "early \(describe(earlyResult))", "late \(describe(lateResult))",
                     "log \((read.model.state as! CoreDiffState).log)"]
         }
-        let drive = await run(.drive)
+        // The flow's answer, the default since F6b: the land failed before it initialized, so
+        // the initialization didn't happen (plan §4.2, MF2; provisional until the maintainer's call).
         let flow = await run(.flow)
-        // The drive answers success, the flow LandInitializationError: the maintainer's decision
-        // before the flip (plan §4.2, MF2).
-        withKnownIssue("MF2: the drive and the flow answer a failed land with no OnInitialize differently (plan §4.2)") {
-            #expect(flow == drive, "flow \(flow) vs drive \(drive)")
-        }
+        #expect(flow == ["phase abandonedByDrain", "early failure LandInitializationError", "late failure LandInitializationError", "log []"],
+                "flow \(flow)")
+        // The drive's answer, the difference the flip accepts: success, as if it had initialized.
+        let drive = await run(.drive)
+        #expect(drive == ["phase done", "early success done", "late success done", "log []"], "drive \(drive)")
     }
 
     @Test("A land failure that steps between the core's .initialize and its perform's start through the box starts no resolver: the box answers CancellationError, and the drain ends the initialization with the land's failure (Review r3 on #996)")
