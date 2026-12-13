@@ -87,8 +87,8 @@ private struct JoinEndChainFixture {
         Task { [adapter, player, session, client] in
             try await adapter.admitJoin(
                 playerSession: PlayerSession(playerID: player.rawValue), clientID: client, sessionID: session,
-                authInfo: nil, connectionGeneration: 1
-            )
+                authInfo: nil, connectionGeneration: 1,
+                joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound))
         }
     }
 }

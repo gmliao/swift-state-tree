@@ -151,6 +151,8 @@ func testQueuedTargetedEventDroppedAfterDuplicateLoginKick() async throws {
         encodingConfig: encodingConfig
     )
     await transport.setDelegate(adapter)
+    // A host binds the keeper to its adapter (#1333: the in-turn join needs it).
+    await keeper.setTransport(adapter)
 
     let sessionA = SessionID("sess-a")
     let clientA = ClientID("cli-a")

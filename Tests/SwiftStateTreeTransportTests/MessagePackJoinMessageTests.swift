@@ -121,6 +121,8 @@ func testTransportAdapterHandlesClientSDKJoin() async throws {
     )
     
     await transport.setDelegate(adapter)
+    // A host binds the keeper to its adapter (#1333: the in-turn join needs it).
+    await keeper.setTransport(adapter)
     
     // Create a recording connection to capture responses
     let sessionID = SessionID("test-session")

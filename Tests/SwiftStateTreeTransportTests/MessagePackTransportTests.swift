@@ -169,6 +169,8 @@ func testMessagePackTransportAdapterJoin() async throws {
         encodingConfig: encodingConfig
     )
     await transport.setDelegate(adapter)
+    // A host binds the keeper to its adapter (#1333: the in-turn join needs it).
+    await keeper.setTransport(adapter)
 
     let sessionID = SessionID("session-1")
     let connection = RecordingWebSocketConnection()
