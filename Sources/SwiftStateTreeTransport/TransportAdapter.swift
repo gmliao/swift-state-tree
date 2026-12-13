@@ -2987,6 +2987,8 @@ package actor TransportAdapter: TransportDelegate {
     /// refused (nil), having done nothing, if its deadline's wake is delivered before the order
     /// is handed to it. A hand-off that comes first wins, even past the deadline (release
     /// first, as a registration's `deadline:`).
+    ///
+    /// `sessionID` is never reused across connections: a host or transport passes a fresh ID for every connection, also after the old one is fully gone (the contract, #652).
     public func admitJoin(
         playerSession: PlayerSession,
         clientID: ClientID,
