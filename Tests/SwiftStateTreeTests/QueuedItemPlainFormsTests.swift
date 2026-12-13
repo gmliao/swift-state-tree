@@ -95,7 +95,7 @@ private func makePlainFormsLand(_ order: PlainFormsOrder = .declared) -> LandDef
 private let plainFormsLandID = "plain-forms:local"
 
 private func tempPath(_ ext: String) -> String {
-    FileManager.default.temporaryDirectory.appendingPathComponent("plain-forms-\(UUID().uuidString).\(ext)").path
+    ReplayTestTempFiles.path("plain-forms", ext)
 }
 
 /// Records one `PlainFormsSecond` action live on the declared land, and returns the keeper, the

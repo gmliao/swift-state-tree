@@ -146,7 +146,7 @@ enum ResolverReplayForm: String, CaseIterable, Sendable, CustomTestStringConvert
 }
 
 private func tempPath(_ ext: String) -> String {
-    FileManager.default.temporaryDirectory.appendingPathComponent("resolver-replay-\(UUID().uuidString).\(ext)").path
+    ReplayTestTempFiles.path("resolver-replay", ext)
 }
 
 /// Runs the action live with recording on, steps one tick, saves the record and returns its path
