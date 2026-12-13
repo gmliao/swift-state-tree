@@ -71,6 +71,6 @@ struct InSegmentAndReadingTests {
         #expect(atFlush.allSatisfy { !$0 })
         let inReadAtFlush = await actor.readingInReadAtFlush
         #expect(inReadAtFlush.count == atFlush.count)
-        #expect(inReadAtFlush.allSatisfy { $0 }, "a read opened inside flush is a read")
+        #expect(inReadAtFlush.allSatisfy { $0 }, "a read nested in a read opened inside flush is a read")
     }
 }
