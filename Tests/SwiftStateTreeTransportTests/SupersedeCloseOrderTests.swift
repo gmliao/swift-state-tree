@@ -63,7 +63,7 @@ private actor HeldSendConnection: WebSocketConnection {
 }
 
 /// A land, its adapter and a `WebSocketTransport` whose sessions the test connects. The
-/// transport has no delegate: the test registers each session with the adapter itself.
+/// transport has no delegate: the test joins each session through the adapter itself.
 private struct SupersedeFixture {
     let keeper: LandKeeper<RegisterSessionTestState>
     let adapter: TransportAdapter
@@ -82,21 +82,20 @@ private struct SupersedeFixture {
         await keeper.setTransport(adapter)
     }
 
-    /// Connects `session`, joins it in the keeper as the player and registers it with its
-    /// connection's generation; returns the generation once the writer is idle and, with
+    /// Connects `session` and joins it through the adapter as the player, with its connection's
+    /// generation (the in-turn join); returns the generation once the writer is idle and, with
     /// `flushes`, every transport queue has sent what it held (a held send never does).
     @discardableResult
     func join(_ session: SessionID, _ client: ClientID, _ connection: HeldSendConnection, flushes: Bool = true) async throws -> UInt64 {
         _ = await transport.handleConnection(sessionID: session, connection: connection, authInfo: nil)
         let generation = try #require(await transport.connectionGeneration(for: session))
-        _ = try await keeper.join(
-            session: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true),
-            clientID: client, sessionID: session, services: LandServices()
-        )
         await adapter.onConnect(sessionID: session, clientID: client)
-        await adapter.registerSession(
-            sessionID: session, clientID: client, playerID: player, authInfo: nil, connectionGeneration: generation
-        )
+        // The in-turn join, as the router makes it (#1333: this was the keeper's join and the registration).
+        let joined = try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join
+            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:], isVerified: true), clientID: client, sessionID: session, authInfo: nil,
+            connectionGeneration: generation, joinResponse: testJoinResponseBuilder(landID: "supersede-close-order")
+        ))
+        #expect(joined.completedInTurn, "the join took the not-in-turn path")
         await adapter.waitForOutboundIdleForTesting()
         if flushes { await transport.flushSessionQueues() }
         return generation
@@ -253,12 +252,13 @@ struct SupersedeCloseOrderTests {
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
         for (session, client, generation) in [(a, ca, UInt64(5)), (a2, ca2, UInt64(6))] {
-            _ = try await keeper.join(
-                session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true),
-                clientID: client, sessionID: session, services: LandServices()
-            )
             await adapter.onConnect(sessionID: session, clientID: client)
-            await adapter.registerSession(sessionID: session, clientID: client, playerID: PlayerID("p1"), authInfo: nil, connectionGeneration: generation)
+            // The in-turn join, as the router makes it (#1333: this was the keeper's join and the registration).
+            let joined = try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join
+                playerSession: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true), clientID: client, sessionID: session, authInfo: nil,
+                connectionGeneration: generation, joinResponse: testJoinResponseBuilder(landID: "supersede-close-order")
+            ))
+            #expect(joined.completedInTurn, "the join took the not-in-turn path")
         }
         #expect(await transport.closeSignal.waitForArrivals(1))
         await adapter.waitForOutboundIdleForTesting()
@@ -304,12 +304,13 @@ struct SupersedeCloseOrderTests {
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
         func join(_ session: SessionID, _ client: ClientID, generation: UInt64) async throws {
-            _ = try await keeper.join(
-                session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true),
-                clientID: client, sessionID: session, services: LandServices()
-            )
             await adapter.onConnect(sessionID: session, clientID: client)
-            await adapter.registerSession(sessionID: session, clientID: client, playerID: PlayerID("p1"), authInfo: nil, connectionGeneration: generation)
+            // The in-turn join, as the router makes it (#1333: this was the keeper's join and the registration).
+            let joined = try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join
+                playerSession: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true), clientID: client, sessionID: session, authInfo: nil,
+                connectionGeneration: generation, joinResponse: testJoinResponseBuilder(landID: "supersede-close-order")
+            ))
+            #expect(joined.completedInTurn, "the join took the not-in-turn path")
         }
         try await join(a, ca, generation: 5)
         await adapter.waitForOutboundIdleForTesting()
@@ -418,9 +419,13 @@ struct SupersedeCloseOrderTests {
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
         let session = PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true)
-        _ = try await keeper.join(session: session, clientID: ca, sessionID: a, services: LandServices())
         await adapter.onConnect(sessionID: a, clientID: ca)
-        await adapter.registerSession(sessionID: a, clientID: ca, playerID: PlayerID("p1"), authInfo: nil, connectionGeneration: 5)
+        // The in-turn join, as the router makes it (#1333: this was the keeper's join and the registration).
+        let joined = try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join
+            playerSession: session, clientID: ca, sessionID: a, authInfo: nil,
+            connectionGeneration: 5, joinResponse: testJoinResponseBuilder(landID: "supersede-close-order")
+        ))
+        #expect(joined.completedInTurn, "the join took the not-in-turn path")
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [a])
 
         do {
@@ -474,25 +479,30 @@ struct SupersedeCloseOrderTests {
         let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "supersede-close-order")
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
-        for (index, (session, client, generation)) in [(a, ca, UInt64(5)), (a2, ca2, UInt64(6))].enumerated() {
-            if index == 1 {
-                // Nothing more can be written: the writer refuses the close element. Finished
-                // before the second join: its kick retires the old session (#1097 step 6).
-                let writer = await adapter.outboundWriter
-                #expect(await writer.finish(timeout: .seconds(10)))
-                #expect(writer.isFinished)
-            }
-            _ = try await keeper.join(
-                session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true),
-                clientID: client, sessionID: session, services: LandServices()
-            )
-            await adapter.onConnect(sessionID: session, clientID: client)
-            await adapter.registerSession(sessionID: session, clientID: client, playerID: PlayerID("p1"), authInfo: nil, connectionGeneration: generation)
-        }
+        let first = try await joinInTurn(adapter, a, ca, generation: 5)
+        #expect(first.completedInTurn, "the join took the not-in-turn path")
+        // Nothing more can be written: the writer refuses the close element. Finished before the
+        // second join: its kick retires the old session (#1097 step 6).
+        let writer = await adapter.outboundWriter
+        #expect(await writer.finish(timeout: .seconds(10)))
+        #expect(writer.isFinished)
+        // The second join's admission supersedes the old session. Its own flip has no writer
+        // to send through, so it isn't awaited: the land's shutdown below answers it.
+        let second = Task { try await joinInTurn(adapter, a2, ca2, generation: 6) }
         #expect(await transport.closeSignal.waitForArrivals(1))
         #expect(await transport.closes == ["a@5:\(SessionClose.Code.superseded)"])
         #expect(await transport.orderedCloses.isEmpty)
         await keeper.forceShutdown()
+        _ = await second.result
+    }
+
+    private func joinInTurn(_ adapter: TransportAdapter, _ session: SessionID, _ client: ClientID, generation: UInt64) async throws -> TransportAdapter.JoinResult {
+        await adapter.onConnect(sessionID: session, clientID: client)
+        // The in-turn join, as the router makes it (#1333: this was the keeper's join and the registration).
+        return try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join
+            playerSession: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true), clientID: client, sessionID: session, authInfo: nil,
+            connectionGeneration: generation, joinResponse: testJoinResponseBuilder(landID: "supersede-close-order")
+        ))
     }
 }
 

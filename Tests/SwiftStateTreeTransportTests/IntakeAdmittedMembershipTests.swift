@@ -713,17 +713,18 @@ struct IntakeAdmittedMembershipTests {
 
     // Fails first on main too (the old frame is applied: 107); kept beside the guards it extends.
     @Test(
-        "T6r: after a same-ID rejoin and a re-registration in the window, the old frame isn't applied and a new one is",
+        "T6r: after a same-ID rejoin in the window, the old frame isn't applied and a new one is",
         arguments: IntakeFenceInput.allCases
     )
     func reregistrationAfterRejoin(_ input: IntakeFenceInput) async throws {
         let f = await IntakeFenceFixture()
-        try await f.hostJoin()
+        try await f.libraryJoin()
         defer { f.resumeOnExit() }
         let sender = try await f.sendHeldInFreeze(input, amount: 7)
         try await f.keeperLeave()
-        try await f.keeperJoin()
-        await f.adapter.registerSession(sessionID: f.session, clientID: f.client, playerID: f.player, authInfo: nil)
+        // The rejoin in the window is the in-turn join of the same session and player (#1333:
+        // this was the keeper's join and a re-registration).
+        try await f.libraryJoin()
         await f.release(sender)
         // The re-registered membership's own frame, after the window.
         try await f.send(input, amount: 100).value

@@ -305,7 +305,7 @@
 2 keeper-init Tests/SwiftStateTreeTransportTests/RowAddressingAdapterTests.swift
 3 keeper-tick Tests/SwiftStateTreeTransportTests/RowAddressingAdapterTests.swift
 6 keeper-init Tests/SwiftStateTreeTransportTests/SupersedeCloseOrderTests.swift
-6 keeper-join Tests/SwiftStateTreeTransportTests/SupersedeCloseOrderTests.swift
+1 keeper-join Tests/SwiftStateTreeTransportTests/SupersedeCloseOrderTests.swift
 1 keeper-join Tests/SwiftStateTreeTransportTests/SyncDeferredLeaveSyncTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/SyncLagCloseDecidedLogTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/SyncLagReplayTests.swift

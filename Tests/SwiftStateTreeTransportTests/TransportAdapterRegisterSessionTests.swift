@@ -1046,9 +1046,15 @@ struct AdapterLeaveChainTests {
         let f = await RegisterSessionFixture()
         let s3 = SessionID("s3"), c3 = ClientID("c3"), p2 = PlayerID("p2"), p3 = PlayerID("p3")
         try await f.libraryJoin(s2, c2, as: p2)
-        // s1's replacement: connection 2 under the ID, registered for the player.
-        try await f.keeperJoin(s1, c1, as: player)
-        await f.register(s1, c1, as: player, generation: 2)
+        // s1's replacement: connection 2 under the ID, joined in turn as the player (#1333: this
+        // was the keeper's join and the registration).
+        await f.adapter.onConnect(sessionID: s1, clientID: c1)
+        let replacement = try #require(try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join
+            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+            clientID: c1, sessionID: s1, authInfo: nil, connectionGeneration: 2,
+            joinResponse: RegisterSessionFixture.joinResponse
+        ))
+        #expect(replacement.completedInTurn)
         try await f.libraryJoin(s3, c3, as: p3)
         let leaveGate = TestGate()
         await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.leave, arrival: 1) { await leaveGate.arrive() }.hook)

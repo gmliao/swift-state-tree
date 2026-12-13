@@ -521,11 +521,11 @@ struct PerPlayerSyncTablesScenarioTests {
         }
     }
 
-    /// #531: a player's later sessions get no per-player change. Two sessions of one player
-    /// coexist only through a direct `registerSession`; the router supersedes the older one.
-    /// Which of the two sessions is the player's first recipient follows the recipient order,
-    /// which isn't the same across adapters, so the configurations are compared by count.
-    @Test("A player's second session: one session gets the per-player patches, the other none (known bug, #531)", arguments: dirtyIdentityEncodings.map(\.0))
+    /// #531's state: of a player's two sessions, one gets the player's per-player change and the
+    /// other none. With the session policy fixed at `.replaceOld`, that is a takeover's outcome:
+    /// the second session's in-turn join supersedes the first, and the change goes to the newer
+    /// session only (#1333: the row used a direct `registerSession` of the second session).
+    @Test("A player's second session takes over: only the newer session gets the per-player patches", arguments: dirtyIdentityEncodings.map(\.0))
     func secondSessionPin(encodingName: String) async throws {
         let encoding = try #require(dirtyIdentityEncodings.first { $0.0 == encodingName }?.1)
         let second = SessionID("s-p1-second")
@@ -537,18 +537,19 @@ struct PerPlayerSyncTablesScenarioTests {
             let label = "\(encodingName), tables \(config.tables), per-player tables \(config.perPlayerTables)"
             try await run.join("p1")
             try await run.join("p2")
-            await run.adapter.onConnect(sessionID: second, clientID: ClientID("c-p1-second"))
-            await run.adapter.registerSession(sessionID: second, clientID: ClientID("c-p1-second"), playerID: PlayerID("p1"), authInfo: nil)
-            await run.awaitIdle()
+            // The second session joins as p1 in turn, a takeover (#1333: this was a direct
+            // registration of the second session).
+            try await run.join("p1", suffix: "-second")
             await run.sync()
             let before = await run.transport.sent.count
             // A per-player-only change of p1.
-            try await run.step("p1", mark: 1)
+            try await run.step("p1", suffix: "-second", mark: 1)
             await run.sync()
             let after = await run.transport.sent.dropFirst(before)
             let toFirst = after.filter { $0.target == "session(s-p1)" }.count
             let toSecond = after.filter { $0.target == "session(\(second.rawValue))" }.count
             #expect(toFirst + toSecond == 1 && min(toFirst, toSecond) == 0, "\(label): #531, one session gets p1's change: \(toFirst), \(toSecond)")
+            #expect(toSecond == 1, "\(label): the newer session didn't get p1's change")
             #expect(!after.contains { $0.target == "session(s-p2)" }, "\(label): p2 gets nothing")
             run.finish()
         }

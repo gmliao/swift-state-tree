@@ -102,7 +102,7 @@ func olderSessionDisconnectKeepsPlayerState() async throws {
     #expect(await adapter.syncEngineForTesting().hasReceivedFirstSyncForTesting(player) == false)
 }
 
-@Test("A registration issued while the disconnect awaits keeper.leave waits for it: the player's state is cleared, then S2 is registered")
+@Test("A join issued while the disconnect awaits keeper.leave waits for it: the player's state is cleared, then S2 joins")
 func sessionRegisteredDuringLeaveWaitsForIt() async throws {
     let (adapter, keeper) = await makeAdapter()
     let player = PlayerID("p1")
@@ -118,26 +118,23 @@ func sessionRegisteredDuringLeaveWaitsForIt() async throws {
     #expect(await leaveGate.waitForArrivals(1))
     #expect(await adapter.membershipSessionIDs(for: player).isEmpty)
 
-    // During the hold, the host registers S2 for P. Registrations run in the membership queue
-    // (#531), so it waits for the disconnect.
-    await adapter.onConnect(sessionID: s2, clientID: c2)
+    // During the hold, S2 joins as P, in turn (#1333: this was the host's registration). Its
+    // start runs in the membership queue (#531), so it waits for the disconnect.
     let queued = TestGate()
     queued.open()
     await adapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
-    let registration = Task {
-        await adapter.registerSession(sessionID: s2, clientID: c2, playerID: player, authInfo: nil)
-    }
-    #expect(await queued.waitForArrivals(1), "the registration is queued behind the held disconnect")
+    let second = Task { try await join(adapter, session: s2, client: c2, player: player) }
+    #expect(await queued.waitForArrivals(1), "the join is queued behind the held disconnect")
     #expect(await adapter.membershipSessionIDs(for: player).isEmpty)
+    #expect(await keeper.playerCount() == 1, "control: the keeper's leave hasn't applied")
 
     leaveGate.open()
     await disconnect.value
-    await registration.value
-
-    // The disconnect ended P's last session and cleared its state; S2 was registered after.
-    #expect(await adapter.getPlayerSlot(for: player) == nil)
-    #expect(await adapter.syncEngineForTesting().hasReceivedFirstSyncForTesting(player) == false)
+    // The disconnect ended P's last session and cleared its state; S2 joined after, with its
+    // own firstSync.
+    #expect(try await second.value.completedInTurn)
     #expect(await adapter.membershipSessionIDs(for: player) == [s2])
+    #expect(await adapter.syncEngineForTesting().hasReceivedFirstSyncForTesting(player))
 }
 
 @Test("A player's only session clears the player's state on disconnect")
