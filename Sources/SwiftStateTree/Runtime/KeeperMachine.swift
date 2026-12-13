@@ -195,8 +195,8 @@ enum KeeperInput: Sendable {
     /// stepped: a queued input isn't withdrawn by its key's end) steps nothing.
     case tickDue(loop: TurnInstant? = nil)
     /// A sync is due outside the loops (tests), with fixed readings: the tick's next deadline
-    /// (nil without one). `now` nil: the step reads the core's clock after the sync handler, as
-    /// `runSync` does (Review r1 on #1074, L4). The loops' own sync runs in `.loopsDue`.
+    /// (nil without one). `now` nil: the step reads the core's clock (`turn.now`) after the sync
+    /// handler. The loops' own sync runs in `.loopsDue`.
     case syncDue(now: TurnInstant?, tickDeadline: TurnInstant?)
     /// The loops' timer fired at `at` (F6d, D4): the sync due by then runs first, then the tick
     /// due by then is queued as its own `.tickDue`, so a tick and a sync due at one instant run
@@ -2856,6 +2856,8 @@ extension KeeperModel {
             nextSync: syncInterval.map { now + behavior.loopPhaseOffset(interval: $0) + $0 },
             tickInFlight: nil
         )
+        // A restart's new schedule starts without the old one's fold, as `endLoops` leaves it.
+        loopFold = nil
         loopsStartedAt = now
         armLoops(&turn)
     }
@@ -3197,9 +3199,13 @@ extension KeeperModel {
             if stepPrologue(behavior, store, &turn) { return }
         }
         guard let transport = store.withSide({ side in side.storedSyncsInTurn ? side.attachedTransport : nil }) else { return }
-        // Read after the sync handler, as `runSync` reads it: a slow handler moves time toward
-        // the tick (Review r1 on #1074, L4). The core's clock reads once per batch: the first
-        // read in this batch is the one after the handler unless an earlier step read it.
+        // Read after the sync handler, as `runSync` read it (Review r1 on #1074, L4). The core's
+        // clock is read once per batch (`Turn.now`), so this is the batch's first read only when
+        // no step before it read the clock. A fire's step (`.loopsDue`) reads none before the
+        // sync: nothing in the prologue or the schedule's check reads it, and `at` is the timer's
+        // instant, not a reading. So a slow handler still moves this reading toward the tick.
+        // A batch that read the clock earlier (a manual `.syncDue` behind another step) serves
+        // that earlier instant.
         let now = fixedNow ?? (store.testHooks.syncNowForTesting.map { TurnInstant($0()) }) ?? turn.now
         // The coincident-sync rule, as in `runSync`: a tick due within the window takes the sync.
         // A fold already pending keeps its deadline (`foldSyncIntoTick`).

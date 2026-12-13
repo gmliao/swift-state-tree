@@ -384,6 +384,9 @@ struct CoreDiffShape: Sendable, CustomStringConvertible {
     /// OnInitialize with a resolver (tickless, no destroy timer): it logs "init:<value>", then
     /// fires the land's `CoreDiffHandlerReentry` hook (the keeper's T11 shape, when registered).
     var onInitialize = false
+    /// With `onInitialize`: a `StateSync` too, so the land has a loop that the initialization's
+    /// end starts (F6d: a land without one starts nothing to count).
+    var onInitializeSyncs = false
     /// OnInitialize in two stages whose `validate` throws (Review on #966, MF2 (b)), after it
     /// fires the land's `CoreDiffHandlerReentry` hook (when registered).
     var initializeRefuses = false
@@ -493,6 +496,14 @@ func coreDiffDefinition(_ shape: CoreDiffShape) -> LandDefinition<CoreDiffState>
             Lifetime {
                 StateSync(every: .seconds(3600)) { _, ctx in CoreDiffHandlerReentry.fire(ctx.landID) }
             }
+        } else if shape.onInitialize && shape.onInitializeSyncs {
+            Lifetime {
+                OnInitialize().prepare { _, ctx in CoreDiffInitResolver(landID: ctx.landID) } apply: { state, output, ctx in
+                    state.log.append("init:\(output?.value ?? -1)")
+                    CoreDiffHandlerReentry.fire(ctx.landID)
+                }
+                StateSync(every: .seconds(3600)) { _, _ in }
+            }
         } else if shape.onInitialize {
             Lifetime {
                 OnInitialize().prepare { _, ctx in CoreDiffInitResolver(landID: ctx.landID) } apply: { state, output, ctx in
@@ -537,15 +548,11 @@ final class CoreDiffHooks: LiveLandTurnsTestHooks, @unchecked Sendable {
     private let lock = NSLock()
     private var flushedStore: [KeeperOutput] = []
     private var inputsSeenStore: [String] = []
-    private var armedFlushStore: (input: KeeperInput, query: KeeperQuery)?
-    private var flushQueryAnswersStore: [(answer: KeeperAnswer, pendingAtQuery: [Int64], tickAtQuery: Int64)] = []
     /// Every output flushed, in order.
     var flushed: [KeeperOutput] { lock.withLock { flushedStore } }
     /// Every input sent and every effect result, by route name, so a case can check that no
     /// deferred input reached the machine.
     var inputsSeen: [String] { lock.withLock { inputsSeenStore } }
-    /// §16 item 5: what the armed flush-time query saw.
-    var flushQueryAnswers: [(answer: KeeperAnswer, pendingAtQuery: [Int64], tickAtQuery: Int64)] { lock.withLock { flushQueryAnswersStore } }
     /// When set, every record hand-off waits here before it runs (released: passes).
     let recordGate: WatermarkGate?
     /// The next record hand-off after `arm` waits here (the freeze cases' held work).
@@ -622,17 +629,6 @@ final class CoreDiffHooks: LiveLandTurnsTestHooks, @unchecked Sendable {
     func noteInitializeRecord(hasSubmission: Bool) { recordHandOffs.append(hasSubmission ? "awaiting the hand-off" : "no submission") }
     func noteInitializeResolvedOffered() { resolvedOffers.append("offered") }
     func noteFollowUpWake(_ id: UInt64) { followUpWakes.append("wake \(id)") }
-
-    func armFlush(send input: KeeperInput, thenAsk query: KeeperQuery) { lock.withLock { armedFlushStore = (input, query) } }
-    func afterFlush(_ turns: isolated LiveLandTurns) {
-        guard let (input, question) = lock.withLock({ () -> (input: KeeperInput, query: KeeperQuery)? in defer { armedFlushStore = nil }; return armedFlushStore }) else { return }
-        // The core's flush: a send is queued behind this flush, and a query is answered in place,
-        // as its own step (TurnActor.swift's flush rules).
-        turns.sendNoted(input)
-        let answer = turns.query(question)
-        let model = turns.core.read { copy $0 }
-        lock.withLock { flushQueryAnswersStore.append((answer, model.pendingItems.map(\.sequence), model.lastCommittedTickId)) }
-    }
 }
 
 extension LiveLandTurns {
@@ -672,12 +668,6 @@ extension LiveLandTurns {
     nonisolated var followUpWakes: EventLog { diff.followUpWakes }
     var flushed: [KeeperOutput] { diff.flushed }
     var inputsSeen: [String] { diff.inputsSeen }
-    var flushQueryAnswers: [(answer: KeeperAnswer, pendingAtQuery: [Int64], tickAtQuery: Int64)] { diff.flushQueryAnswers }
-
-    /// §16 item 5: the next flush sends `input`, then asks `query`.
-    func armFlush(send input: KeeperInput, thenAsk query: KeeperQuery) {
-        diff.armFlush(send: input, thenAsk: query)
-    }
 
     /// Binds the side store to this actor and starts `.land` (as the owner's initialization
     /// will, K2-2), unless `startsLand` is false.
@@ -4462,6 +4452,7 @@ extension KeeperCoreDifferentialTests {
     func owedInitializationValuesAreTakenOnce(settles: Bool) async throws {
         var shape = CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false, onInitialize: true)
         shape.appliesWithDestroyHandlers = false
+        shape.onInitializeSyncs = true
         let pair = await CoreDiffPair.make(shape, "init-owed-once:\(settles)", initializes: false, records: true, autoStartLoops: true)
         let core = pair.harness
         if settles {
@@ -4487,7 +4478,9 @@ extension KeeperCoreDifferentialTests {
         #expect(read.model.initializationOwed == nil && !read.model.initializationOwesLoopStart, "owed after the end")
         #expect(read.initializationParkedIsEmpty, "parked after the end")
         #expect(pair.harness.recordHandOffs.events.count == (settles ? 0 : 1), "record hand-offs: \(pair.harness.recordHandOffs.events)")
-        #expect(pair.harness.diff.loopStarts.value == (settles ? 0 : 1), "loop starts \(pair.harness.diff.loopStarts.value)")
+        // The loops' start (F6d: the end's step sets the schedule; the land's sync is its loop).
+        let loopsStarted = await pair.harness.loopsStartedForTesting
+        #expect(loopsStarted == !settles, "loops started: \(loopsStarted)")
     }
 
     @Test("A land failure while OnInitialize's resolver is held, with the deadlines off, answers every initialization waiter with the land's failure before the resolver returns, whether the resolver honours cancellation or ignores it: the cancel reaches the resolver, the box is gone, and the group counts as abandoned, not timed out, until it ends (#955)", arguments: [false, true])

@@ -33,9 +33,6 @@ protocol LiveLandTurnsTestHooks: AnyObject, Sendable {
     func noteInitializeResolvedOffered()
     /// A sync follow-up's wake returned.
     func noteFollowUpWake(_ id: UInt64)
-    /// Called at the end of each flush, on the actor, after the owner work: a test's armed
-    /// flush-time send and query (§16 item 5) runs here.
-    func afterFlush(_ turns: isolated LiveLandTurns)
 }
 
 /// A land's turn-core limits, shared by the keeper's core (`LiveLandTurns`) and its adapter's
@@ -665,7 +662,6 @@ actor LiveLandTurns: TurnActor {
                 sendNoted(.drainStart)
             }
         }
-        hooks?.afterFlush(self)
     }
 
     private static func resolve(
