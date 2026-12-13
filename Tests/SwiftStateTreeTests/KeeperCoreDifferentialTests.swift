@@ -4154,6 +4154,9 @@ extension KeeperCoreDifferentialTests {
         await pair.harness.setProbe(nil)
         #expect(posted.value == 1, "the end link's probe ran \(posted.value) times")
         #expect(pair.harness.diff.loopStarts.value == 0, "loop starts after a failure settled the end's step: \(pair.harness.diff.loopStarts.value); stepped \(pair.harness.diff.steppedEvents.events)")
+        // The teardown runs the destroy handlers in the drain's own work, after the waiter's
+        // answer: read the log once the drain finished (Codex 1 on #1438).
+        guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the failure's teardown never finished"); return }
         let model = await pair.harness.differentialRead().model
         let log = model.diffState.log
         #expect(log.contains("init:applied") && log.contains("finalize"), "the teardown skipped the destroy handlers of an applied initialization: \(log)")
@@ -4163,10 +4166,10 @@ extension KeeperCoreDifferentialTests {
 
     /// F6's pre-row for the record window (#1335 §5; plan `2026-12-12-f6-initialization-onto-the-flow.md`
     /// §3.1, "the initialization's waiters"): a land failure while the initialize record is held.
-    /// Pins today's drive: the record isn't cut, the phase still ends `.done`, and the waiter gets
-    /// success (its later calls are refused). F6 under (A) answers it from the teardown instead,
-    /// and this row flips there.
-    @Test("F6 pre-row: a land failure while the initialize record is held ends the phase .done without loops, and today the initialization's waiter is answered success")
+    /// The record isn't cut, the phase still ends `.done`, and the waiter gets success (its later
+    /// calls are refused): the answer as built, which the maintainer kept (2026-12-13; §3.1's
+    /// teardown-answers change not taken, the same line as MF2).
+    @Test("F6 pre-row: a land failure while the initialize record is held ends the phase .done without loops, and the initialization's waiter is answered success (kept as built, 2026-12-13)")
     func landFailureDuringInitializeRecordAnswersTheWaiter() async throws {
         let shape = CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false, onInitialize: true)
         let pair = await CoreDiffPair.make(shape, "init-failure-record", initializes: false, records: true, autoStartLoops: true)
@@ -4401,6 +4404,7 @@ extension KeeperCoreDifferentialTests {
         pair.harness.armedRecordGate.arm(coreHold)
         await pair.harness.drive(.initialize)
         guard await coreHold.waitUntilEntered("the core's initialize record") else { return }
+        #expect(await pair.harness.differentialRead().model.initializationPhase == .recording, "not held at the record")
         // A drain now (a stop or a failure's teardown): the flag, then `.drainStart`.
         await pair.harness.markDraining(cause: .forceShutdown)
         await pair.harness.drive(.drainStart)

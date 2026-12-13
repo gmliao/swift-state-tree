@@ -586,7 +586,9 @@ struct InitAndDrainSegmentTests {
         #expect(keeper.failure?.kind == .keeperReentry)
         await keeper.waitForRecorderSubmissionsForTesting()
         let frames = await (try #require(await keeper.getReevaluationRecorder())).getAllFrames()
-        #expect(frames.contains { $0.initialize != nil }, "the record is gone: \(initFramesSummary(frames))")
+        // The frames as the drive recorded them before F6c-1 deleted it (Review-2 S1 on #1438).
+        let seen = initFramesSummary(frames)
+        #expect(seen == ["tick 0 init=seq 0 events 0 hash 57d82113601def3f lifecycle=[\"initialize\"]"], "\(seen)")
     }
 
     /// The settled-step route (Review on #1413, line comment at the `settled` guard): OnInitialize
@@ -607,7 +609,11 @@ struct InitAndDrainSegmentTests {
         // case the row is for (Review on #1413).
         #expect(keeper.failure != nil, "the step didn't settle on the posted failure")
         let frames = await (try #require(await keeper.getReevaluationRecorder())).getAllFrames()
-        #expect(frames.contains { $0.initialize != nil }, "the record is gone: \(initFramesSummary(frames))")
+        // The frames and the state as the drive left them before F6c-1 deleted it (Review-2 S1
+        // on #1438), read once the failure's drain ended: its destroy handlers write the log.
+        await keeper.waitUntilDrained()
+        let seen = initFramesSummary(frames) + ["log \(await keeper.currentState().log)"]
+        #expect(seen == ["tick 0 init=seq 0 events 0 hash 57d82113601def3f lifecycle=[\"initialize\"]", "log [\"init:1\", \"destroyWhenEmpty\", \"finalize:7\"]"], "\(seen)")
     }
 
     private func initFramesSummary(_ frames: [ReevaluationTickFrame]) -> [String] {
