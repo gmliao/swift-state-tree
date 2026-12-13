@@ -4019,6 +4019,9 @@ extension KeeperModel {
         // as before. Then it decodes with the descriptor's type, as its handler did at apply, and
         // holds a failure as `.failed`: the event is recorded and dropped at apply, with no error
         // to the client, as before (#700 K1b-1, F11).
+        // A closed land refuses before the payload is read: its `landClosed` wins over a payload
+        // error (#1105).
+        try side.rejectIfLandClosed()
         func recordedBytes() throws -> RecordedPayloadBytes? {
             do {
                 return behavior.recordsInputs ? try RecordedPayloadBytes(of: event.source) : nil
@@ -4047,7 +4050,6 @@ extension KeeperModel {
             payload = KeeperModel.decodeWithDescriptorType(descriptor, recorded?.appliedSource ?? event.source)
         }
 
-        try side.rejectIfLandClosed()
         // Tests read the ticket each intake saw (#1055); the argument isn't built without a probe.
         side.probe?("intake-ticket \(ticket)")
         try rejectSenderIfSuperseded(behavior, playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: ticket, input: event.type, probe: side.probe)
@@ -4488,6 +4490,9 @@ extension KeeperModel {
             throw LandError.actionNotRegistered
         }
 
+        // A closed land refuses before the payload is read: its `landClosed` wins over a payload
+        // error (#1105).
+        try side.rejectIfLandClosed()
         // Decoded once, here (#521): the apply step runs this value. The source refuses what
         // today's round trip refuses in the whole tree first, so nothing is refused at apply.
         let source = envelope.source
@@ -4502,8 +4507,8 @@ extension KeeperModel {
 
         // Intake segment: the sender check, the sequence and the ticket (the sender's entry
         // generation). After the resolvers' await, only `deliverResolvedAction` runs, which
-        // validates the ticket against the current state and appends the input.
-        try side.rejectIfLandClosed()
+        // validates the ticket against the current state and appends the input. The land-closed
+        // check ran before the decode, above.
         // Tests read the ticket each intake saw (#1055); the argument isn't built without a probe.
         side.probe?("intake-ticket \(sender)")
         try rejectSenderIfSuperseded(behavior, playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: sender, input: typeIdentifier, probe: side.probe)
