@@ -326,13 +326,10 @@ enum BenchmarkRunner {
                 deviceID: "device-\(roomIndex)-\(playerIndex)",
                 metadata: [:]
             )
-            _ = try? await keeper.stepTicks(until: { try await adapter.performJoin(
-                playerSession: playerSession,
-                clientID: clientID,
-                sessionID: sessionID,
-                authInfo: nil as AuthenticatedInfo?,
-                joinResponse: benchmarkJoinResponse(landID: landID.stringValue)
-            ) })
+            await benchmarkJoin(
+                keeper: keeper, adapter: adapter, landID: landID.stringValue,
+                playerSession: playerSession, clientID: clientID, sessionID: sessionID
+            )
         }
         
         // Initial sync
@@ -506,7 +503,11 @@ enum BenchmarkRunner {
                 pathHashes: pathHashes,
                 logger: benchmarkLogger
             )
-            
+            // Bound, so each join completes in a turn (#1333): unbound, the join falls back and
+            // the room's sessions get nothing.
+            await keeper.setTransport(adapter.keeperTransport)
+            await transport.setDelegate(adapter.transportDelegate)
+
             rooms.append(HeroDefenseRoomContext(
                 landID: landID,
                 keeper: keeper,
@@ -528,13 +529,10 @@ enum BenchmarkRunner {
                     deviceID: "device-\(roomIndex)-\(playerIndex)",
                     metadata: [:]
                 )
-                _ = try? await room.keeper.stepTicks(until: { try await room.adapter.performJoin(
-                    playerSession: playerSession,
-                    clientID: clientID,
-                    sessionID: sessionID,
-                    authInfo: nil as AuthenticatedInfo?,
-                    joinResponse: benchmarkJoinResponse(landID: room.landID.stringValue)
-                ) })
+                await benchmarkJoin(
+                    keeper: room.keeper, adapter: room.adapter, landID: room.landID.stringValue,
+                    playerSession: playerSession, clientID: clientID, sessionID: sessionID
+                )
             }
         }
         
@@ -700,7 +698,11 @@ enum BenchmarkRunner {
                 pathHashes: pathHashes,
                 logger: benchmarkLogger
             )
-            
+            // Bound, so each join completes in a turn (#1333): unbound, the join falls back and
+            // the room's sessions get nothing.
+            await keeper.setTransport(adapter.keeperTransport)
+            await transport.setDelegate(adapter.transportDelegate)
+
             rooms.append(HeroDefenseRoomContext(
                 landID: landID,
                 keeper: keeper,
@@ -722,13 +724,10 @@ enum BenchmarkRunner {
                     deviceID: "device-\(roomIndex)-\(playerIndex)",
                     metadata: [:]
                 )
-                _ = try? await room.keeper.stepTicks(until: { try await room.adapter.performJoin(
-                    playerSession: playerSession,
-                    clientID: clientID,
-                    sessionID: sessionID,
-                    authInfo: nil as AuthenticatedInfo?,
-                    joinResponse: benchmarkJoinResponse(landID: room.landID.stringValue)
-                ) })
+                await benchmarkJoin(
+                    keeper: room.keeper, adapter: room.adapter, landID: room.landID.stringValue,
+                    playerSession: playerSession, clientID: clientID, sessionID: sessionID
+                )
             }
         }
         
@@ -917,13 +916,10 @@ enum BenchmarkRunner {
                 deviceID: "device-\(roomIndex)-\(playerIndex)",
                 metadata: [:]
             )
-            _ = try? await keeper.stepTicks(until: { try await adapter.performJoin(
-                playerSession: playerSession,
-                clientID: clientID,
-                sessionID: sessionID,
-                authInfo: nil as AuthenticatedInfo?,
-                joinResponse: benchmarkJoinResponse(landID: landID.stringValue)
-            ) })
+            await benchmarkJoin(
+                keeper: keeper, adapter: adapter, landID: landID.stringValue,
+                playerSession: playerSession, clientID: clientID, sessionID: sessionID
+            )
         }
         
         // Fail loudly if the land's join policy rejected any player
@@ -1149,13 +1145,10 @@ enum BenchmarkRunner {
             deviceID: "device-\(index)",
             metadata: [:]
         )
-        _ = try? await keeper.stepTicks(until: { try await adapter.performJoin(
-            playerSession: playerSession,
-            clientID: clientID,
-            sessionID: sessionID,
-            authInfo: nil as AuthenticatedInfo?,
-            joinResponse: benchmarkJoinResponse(landID: "benchmark-land")
-        ) })
+        await benchmarkJoin(
+            keeper: keeper, adapter: adapter, landID: "benchmark-land",
+            playerSession: playerSession, clientID: clientID, sessionID: sessionID
+        )
     }
 
     // Initial sync

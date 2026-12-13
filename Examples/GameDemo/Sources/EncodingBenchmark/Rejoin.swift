@@ -10,7 +10,8 @@
 // join's flip, so the joiner's full view is sent outside the timed span, and the measured
 // iteration's sync carries the populated room's diff only. Until #1333 PR C-0 the firstSync was the
 // standalone one (`syncStateForNewPlayer`), sent inside the timed span: numbers from before that
-// aren't comparable.
+// aren't comparable; the run's bytes also include each rejoin's JoinResponse now (rooms x
+// iterations / k frames more).
 
 import Foundation
 @_spi(Testing) import SwiftStateTree
@@ -77,15 +78,10 @@ struct RejoiningPlayer {
         let playerSession = PlayerSession(playerID: "room\(roomIndex)-player-0", deviceID: "device-\(roomIndex)-0", metadata: [:])
         // Outside the timed span: the loops are off, so the join's tick is stepped here (#954 5c).
         let (clientID, sessionID) = (clientID, sessionID)
-        guard let result = try? await room.keeper.stepTicks(until: { try await room.adapter.performJoin(
-            playerSession: playerSession,
-            clientID: clientID,
-            sessionID: sessionID,
-            authInfo: nil as AuthenticatedInfo?,
-            joinResponse: benchmarkJoinResponse(landID: room.landID.stringValue)
-        ) }), result.completedInTurn else {
-            fail("room \(roomIndex): rejoin \(rejoins) was refused or didn't complete in a turn")
-        }
+        let result = await benchmarkJoin(
+            keeper: room.keeper, adapter: room.adapter, landID: room.landID.stringValue,
+            playerSession: playerSession, clientID: clientID, sessionID: sessionID
+        )
         let players = await room.keeper.playerCount()
         guard players == playersPerRoom else {
             fail("room \(roomIndex): \(players)/\(playersPerRoom) players after rejoin \(rejoins)")

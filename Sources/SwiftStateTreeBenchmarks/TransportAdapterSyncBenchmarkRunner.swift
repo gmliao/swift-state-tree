@@ -265,12 +265,9 @@ struct TransportAdapterSyncBenchmarkRunner: BenchmarkRunner {
                 deviceID: "device-\(index)",
                 metadata: [:]
             )
-            _ = try? await adapter.performJoin(
-                playerSession: playerSession,
-                clientID: clientID,
-                sessionID: sessionID,
-                authInfo: nil as AuthenticatedInfo?,
-                joinResponse: benchmarkJoinResponse(landID: "benchmark-land")
+            await benchmarkJoin(
+                adapter: adapter, landID: "benchmark-land",
+                playerSession: playerSession, clientID: clientID, sessionID: sessionID
             )
         }
 

@@ -791,13 +791,13 @@ enum ArgumentParser {
                               Recorded as resolverAction in each result's config.
       --rejoin-every <k>      Hero-defense: every k-th measured iteration, player 0 of each room
                               leaves and joins again with a new session. The leave and the
-                              admission run before the timed span; the joiner's standalone
-                              firstSync (syncStateForNewPlayer), a full view of the populated
-                              room, runs inside it, before the room's sync. Serial runs only
+                              join run before the timed span; the join completes in a turn, so
+                              its JoinResponse and firstSync (a full view of the populated room)
+                              go out in the join's flip, outside the span. Serial runs only
                               (--parallel false), rooms joined directly; not with
                               --active-players, --inputs-from-wire, --capture-views or
                               --baseline. The result's rejoin records every and done (the
-                              firstSyncs sent); the run fails unless done = rooms x
+                              rejoins' firstSyncs); the run fails unless done = rooms x
                               (iterations / k).
       --message-encoding <e>  json, opcode-json-array or messagepack: the run's message encoding
                               (events, action responses, client frames) in place of the
