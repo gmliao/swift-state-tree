@@ -75,7 +75,7 @@ struct E2EStateSnapshotDiffTests {
             landType: "hero-defense",
             createdAt: Date(timeIntervalSince1970: 1_700_000_000),
             metadata: [:],
-            rngSeed: DeterministicSeed.fromLandID(landID),
+            rngSeed: await keeper.getRngSeed(),
             version: ReevaluationRecordVersion.current
         ))
 
@@ -185,7 +185,7 @@ struct E2EStateSnapshotDiffTests {
             createdAt: Date(timeIntervalSince1970: 1_700_000_000),
             metadata: [:],
             landDefinitionID: definition.id,
-            rngSeed: DeterministicSeed.fromLandID(landID),
+            rngSeed: await keeper.getRngSeed(),
             version: ReevaluationRecordVersion.current
         ))
 
@@ -277,7 +277,7 @@ struct E2EStateSnapshotDiffTests {
             landType: "hero-defense",
             createdAt: Date(timeIntervalSince1970: 1_700_000_000),
             metadata: [:],
-            rngSeed: DeterministicSeed.fromLandID(landID),
+            rngSeed: await keeper.getRngSeed(),
             version: ReevaluationRecordVersion.current
         ))
 
