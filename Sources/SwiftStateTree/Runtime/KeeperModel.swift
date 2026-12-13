@@ -334,8 +334,8 @@ struct KeeperBehavior: Sendable {
     /// The initialization flow's index in `flowDefinitions` (F6a-1), on a live keeper (a
     /// re-evaluation keeper declares none, #612).
     var initializationFlowIndex: Int?
-    /// The leave flows' indices in `flowDefinitions` (F4a), on a live keeper whose leave path is
-    /// `.flow` (`KeeperLeavePath`): `leave` (a caller's) and `takeoverLeave` (no caller).
+    /// The leave flows' indices in `flowDefinitions` (F4a), on a live keeper (every live keeper
+    /// since F4c): `leave` (a caller's) and `takeoverLeave` (no caller).
     var leaveFlowIndex: Int?
     var takeoverLeaveFlowIndex: Int?
 }

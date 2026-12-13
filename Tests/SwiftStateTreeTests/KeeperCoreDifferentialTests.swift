@@ -802,15 +802,15 @@ extension LiveLandTurns {
         }
     }
 
-    /// The step a leave's OnLeave resolvers end in, by the keeper's leave path (#1335 F4a): the
-    /// leave flow's resolve result, a `flowStep` (the default since F4b), or the drive's `leaveStepped`. Take the mark
-    /// before the resolvers are released; `waitForLeaveResolversStepped` waits for one more.
+    /// The step a leave's OnLeave resolvers end in: the leave flow's resolve result, a `flowStep`
+    /// (#1335 F4a). Take the mark before the resolvers are released; `waitForLeaveResolversStepped`
+    /// waits for one more.
     func leaveResolversStepMark() -> (name: String, count: Int) {
-        let name = KeeperLeavePath.forNewKeepers == .drive ? "leaveStepped" : "flowStep"
+        let name = "flowStep"
         return (name, diff.steppedEvents.events.filter { $0 == name }.count)
     }
 
-    /// Waits until the leave's resolvers' result has stepped, on either leave path.
+    /// Waits until the leave's resolvers' result has stepped.
     func waitForLeaveResolversStepped(after mark: (name: String, count: Int), sourceLocation: SourceLocation = #_sourceLocation) async -> Bool {
         await waitForInputs(named: mark.name, count: mark.count + 1, sourceLocation: sourceLocation)
     }
