@@ -427,6 +427,10 @@ final class OutboundWriter: @unchecked Sendable {
         return continuation
     }
 
+    /// The last `finish`'s timeout Task (tests: cancelled once the drain won, #110).
+    private let finishTimer = OutboundTimerBox()
+    var finishTimerForTesting: Task<Void, Never>? { finishTimer.task }
+
     /// Stops accepting frames, lets the consumer hand the queued ones to the transport and waits
     /// for that up to `timeout`. Returns within about `timeout` even when the transport never
     /// returns: the wait races the consumer against a deadline in unstructured tasks (a task
@@ -437,17 +441,22 @@ final class OutboundWriter: @unchecked Sendable {
         takeContinuation()?.finish()
 
         let consumer = self.consumer
+        let timer = OutboundTimerBox()
         let drained = await withCheckedContinuation { (result: CheckedContinuation<Bool, Never>) in
             let once = OutboundResumeOnce(result)
             Task {
                 await consumer.value
                 once.resume(true)
             }
-            Task {
+            timer.task = Task {
                 try? await safeTaskSleep(for: timeout)
                 once.resume(false)
             }
         }
+        // The drain won: its timeout's sleep goes now, not after the timeout (#110). Without
+        // this, every teardown left a sleeper that woke `timeout` later, aligned across lands.
+        if drained { timer.task?.cancel() }
+        finishTimer.task = timer.task
         if !drained {
             consumer.cancel()
             let backlog = counters.backlog
@@ -459,6 +468,16 @@ final class OutboundWriter: @unchecked Sendable {
             ])
         }
         return drained
+    }
+}
+
+/// The finish's timeout Task, set inside the continuation's body and read after it.
+final class OutboundTimerBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Task<Void, Never>?
+    var task: Task<Void, Never>? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
     }
 }
 

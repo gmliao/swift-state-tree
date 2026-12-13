@@ -228,3 +228,64 @@ describe('connection lifecycle (#143)', () => {
     })
   })
 })
+
+/** A binary frame (a port that leaves binaryType as 'blob' delivers one as a Blob) whose bytes are read only when the test releases them. */
+class HeldBlob extends Blob {
+  private releaseRead: (() => void) | null = null
+  readonly readStarted: Promise<void>
+  /** Resolves once the bytes are read, so the test can wait for the runtime's next step by event. */
+  readonly readEnded: Promise<void>
+  private markStarted!: () => void
+  private markEnded!: () => void
+  constructor(text: string) {
+    super([text])
+    this.readStarted = new Promise<void>((resolve) => { this.markStarted = resolve })
+    this.readEnded = new Promise<void>((resolve) => { this.markEnded = resolve })
+  }
+  override async arrayBuffer(): Promise<ArrayBuffer> {
+    this.markStarted()
+    await new Promise<void>((release) => { this.releaseRead = release })
+    const bytes = await super.arrayBuffer()
+    this.markEnded()
+    return bytes
+  }
+  release(): void {
+    this.releaseRead?.()
+  }
+}
+
+describe('a binary frame still being read when its socket is dropped (#190)', () => {
+  beforeEach(() => {
+    factory = new FakeFactory()
+    registerWebSocketFactory(factory)
+  })
+
+  it('is dropped after disconnect(), not decoded against the cleared key maps', async () => {
+    const runtime = makeRuntime()
+    const socket = await connectOpen(runtime, 1)
+    const blob = new HeldBlob(undefinedSlotFrame)
+    socket.onmessage?.({ type: 'message', data: blob as unknown as ArrayBuffer }) // a port that leaves binaryType as 'blob' delivers a Blob; the port's type names string or ArrayBuffer (#1488)
+    await blob.readStarted
+    runtime.disconnect()
+    blob.release()
+    await blob.readEnded
+    // The runtime's check and decode run in the continuation after the read: one macrotask later
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(runtime.decodeErrorStats()).toMatchObject({ beforeLeave: 0, afterLeave: 0 })
+  })
+
+  it('is dropped after a reconnect, not decoded against the next connection', async () => {
+    const runtime = makeRuntime()
+    const first = await connectOpen(runtime, 1)
+    const blob = new HeldBlob(undefinedSlotFrame)
+    first.onmessage?.({ type: 'message', data: blob as unknown as ArrayBuffer }) // a port that leaves binaryType as 'blob' delivers a Blob; the port's type names string or ArrayBuffer (#1488)
+    await blob.readStarted
+    runtime.disconnect()
+    await connectOpen(runtime, 2)
+    blob.release()
+    await blob.readEnded
+    // The runtime's check and decode run in the continuation after the read: one macrotask later
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(runtime.decodeErrorStats()).toMatchObject({ beforeLeave: 0, afterLeave: 0 })
+  })
+})

@@ -8,6 +8,7 @@ import Foundation
 import Testing
 @testable import SwiftStateTree
 @testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
 
 private actor SilentConnection: WebSocketConnection {
     func send(_ data: Data, kind: WebSocketFrameKind) async throws {}
@@ -120,6 +121,57 @@ struct TransportSessionCloseTests {
         let confirmedExpiry = try #require(expiries.all.count == 2 ? expiries.all[1].1 : nil)
         await confirmedExpiry()
         #expect(await transport.unconfirmedServerClosesForTesting == 1, "the confirmed close isn't counted")
+    }
+
+    /// #110: with the default schedule, a confirmed server close cancels its expiry Task at once,
+    /// instead of leaving it to wake at its deadline and find nothing.
+    @Test("A confirmed server close cancels its expiry Task (#110)")
+    func confirmedCloseCancelsItsExpiry() async throws {
+        let transport = WebSocketTransport()
+        await transport.setServerCloseConfirmTimeout(.seconds(3600))
+        let session = SessionID("close-confirm-cancels")
+        await transport.handleConnection(sessionID: session, connection: SilentConnection())
+        await transport.closeSession(session)
+        let expiry = try #require(await transport.serverCloseExpiryForTesting(session), "the close armed no expiry")
+        #expect(!expiry.isCancelled)
+        await transport.handleDisconnection(sessionID: session)  // the server's own callback
+        #expect(await transport.serverCloseExpiryForTesting(session) == nil, "the confirmed close still holds its expiry")
+        #expect(expiry.isCancelled, "the confirmed close's expiry is still armed")
+        #expect(await withinHangBound { await expiry.value }, "the expiry Task didn't end")
+        #expect(await transport.unconfirmedServerClosesForTesting == 0)
+    }
+
+    /// #1485 review (M1): an expiry that woke for a close that was then confirmed, while the
+    /// session reconnected and was closed again, leaves the newer close's expiry alone: the
+    /// newer confirm still cancels it.
+    @Test("A late expiry of an earlier close leaves a re-close's expiry in place for its confirm")
+    func lateExpiryLeavesTheReclose() async throws {
+        let transport = WebSocketTransport()
+        let hold = TestGate()
+        defer { hold.open() }
+        await transport.setServerCloseExpiryHoldForTesting { await hold.arrive() }
+        let session = SessionID("close-reclose")
+        // The first close's expiry wakes at once and is held before it hops back.
+        await transport.setServerCloseConfirmTimeout(.zero)
+        await transport.handleConnection(sessionID: session, connection: SilentConnection())
+        await transport.closeSession(session)
+        let first = try #require(await transport.serverCloseExpiryForTesting(session))
+        try #require(await hold.waitForArrivals(1), "the first expiry never woke")
+        // Confirmed, reconnected and closed again: the re-close's expiry sleeps.
+        await transport.handleDisconnection(sessionID: session)
+        await transport.setServerCloseConfirmTimeout(.seconds(3600))
+        await transport.handleConnection(sessionID: session, connection: SilentConnection())
+        await transport.closeSession(session)
+        let second = try #require(await transport.serverCloseExpiryForTesting(session))
+        // The first expiry goes on: it must not take the re-close's entry or its pending close.
+        hold.open()
+        #expect(await withinHangBound { await first.value })
+        #expect(await transport.serverCloseExpiryForTesting(session) != nil, "the late expiry removed the re-close's expiry")
+        #expect(await transport.pendingServerClosedSessionCount() == 1, "the late expiry forgot the re-close")
+        #expect(await transport.unconfirmedServerClosesForTesting == 0)
+        await transport.handleDisconnection(sessionID: session)
+        #expect(second.isCancelled, "the re-close's confirm didn't cancel its expiry")
+        #expect(await transport.serverCloseExpiryForTesting(session) == nil)
     }
 
     @Test("A close with a grace past the confirm timeout: confirmed by its callback, one disconnect, nothing expired (#339)")

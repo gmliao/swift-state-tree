@@ -449,7 +449,7 @@ export class StateTreeRuntime {
     socket.onmessage = (event) => {
       // A late frame from a dropped socket would be decoded against the next connection's key maps
       if (!isCurrent()) return
-      void this.handleMessage(event.data)
+      void this.handleMessage(event.data, isCurrent)
     }
   }
 
@@ -603,7 +603,12 @@ export class StateTreeRuntime {
    * Handle incoming WebSocket message
    * Routes messages to appropriate View based on landID
    */
-  private async handleMessage(data: unknown): Promise<void> {
+  /**
+   * `isCurrent` is the delivering socket's check (#143). A Blob is read asynchronously, and the
+   * socket can be dropped or replaced while it is read: the frame is then dropped, not decoded
+   * against key maps that `disconnect()` cleared or the next connection owns (#190).
+   */
+  private async handleMessage(data: unknown, isCurrent: () => boolean): Promise<void> {
     if (this.strictClosed) {
       this.decodeErrors.droppedAfterStrictClose += 1
       return
@@ -633,6 +638,7 @@ export class StateTreeRuntime {
       } else if (typeof Blob !== 'undefined' && data instanceof Blob) {
         messageSize = data.size
         const arrayBuffer = await data.arrayBuffer()
+        if (!isCurrent()) return
         // MessagePack binary data - decode directly
         decoded = decodeMessage(arrayBuffer, this.transportEncoding, this.decodeMaps())
       } else {
@@ -759,7 +765,8 @@ export class StateTreeRuntime {
    * Messages that failed to decode (for example `Dynamic key slot N used before definition`).
    * `beforeLeave` counts errors before `disconnect()`; `afterLeave` counts errors after it, when
    * frames received before it are decoded against cleared key maps (#190). Frames that arrive
-   * on the dropped socket afterwards are ignored, not decoded (#143).
+   * on the dropped socket afterwards, and a Blob frame still being read when it is dropped, are
+   * ignored, not decoded (#143, #190).
    */
   decodeErrorStats(): DecodeErrorStats {
     return { ...this.decodeErrors, samples: [...this.decodeErrors.samples] }
