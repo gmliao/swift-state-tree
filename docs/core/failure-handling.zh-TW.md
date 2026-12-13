@@ -88,6 +88,7 @@ event 編碼失敗是值本身的問題，與接收者無關：每個 event 在�
 | 寫入狀態後才拋出錯誤的 input handler | 不會發生：`HandleAction`、`HandleEvent`、`HandleServerInput`、`OnJoin` 與 `OnLeave` 的 body 都不會拋出錯誤，因此沒有輸入會留下部分寫入（#87）。輸入以其 `validate` 回傳 `.refuse(error)` 來拒絕，此時什麼都還沒寫入；它單獨失敗，之後的輸入繼續，並被記錄為 rejected（[Runtime](runtime.zh-TW.md#input-與-turn)）。Lifecycle handler 寫入後同樣不會拋出錯誤：`OnFinalize` 與 `OnDestroyWhenEmpty` 接受不會拋出錯誤的 body，`OnInitialize` 接受這樣的 body，或一個 `validate` 與一個 `apply` | 已符合（#586、#593） |
 | `CanJoin` 檢查了其他輸入會改變的狀態的 join | 不會過時：`CanJoin` 在套用這次 join 的 turn 裡執行，`OnJoin` 也在同一個 turn 執行，因此檢查讀到的就是 join 要套用上去的狀態；被拒絕的 join 不改變任何東西（[Land DSL](land-dsl.zh-TW.md#join-檢查)）。`MaxPlayers` 在插入玩家時檢查，並計入等待中的 joiner | 現況（#588） |
 | payload 無法解碼的 client event | 在接收時拒絕，不進佇列也不記錄；client 收到 `EVENT_INVALID_PAYLOAD`（`LandKeeper.swift:2992`、`TransportAdapter.swift:2610`）。重播的則仍由其 handler 丟棄，直到重播改為事先解碼整批輸入（#521） | 已符合（#537） |
+| land 在 join 結束前被拆除的 join | join 沒有結果，也不送 join response：`admitJoin` 與 `performJoin` 拋出 `JoinFlipError.landClosed`，因為 adapter 的拆除（`endSessionTicketsForTeardown`）以它讓每個仍在等待 flip 的 join 失敗，而 join 的結尾讀到這個失敗，不登記該 session。經由 router 時，client 收到 `JOIN_DENIED`，訊息為 "Land is shutting down, retry the join"，與 keeper 以 `JoinError.landShuttingDown` 拒絕的 join 相同（land 在 join 期間開始銷毀，或其前一個實例尚未銷毀完成：之後的 join 會得到同一 ID 的新實例）。伺服器不關閉連線，client 可以重試 | 已符合 |
 
 ### land 因失敗結束時
 
