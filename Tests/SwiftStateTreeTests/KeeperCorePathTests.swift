@@ -2143,7 +2143,7 @@ struct KeeperCoreLoopTests {
     /// records a failure at the hang bound.
     private func until(_ what: String, _ core: LiveLandTurns, sourceLocation: SourceLocation = #_sourceLocation, _ condition: @escaping @Sendable (borrowing KeeperModel) -> Bool) async {
         let reached = await withinHangBound {
-            while !(await core.readModelForTesting(condition)) { await Task.yield() }
+            while !(await core.readModelForTesting(condition)) { await Task.yield() } // wall-clock: reads the core's model between its jobs after the test stepped the clock; no time passes, bounded by the hang bound
         }
         if !reached { Issue.record("\(what) never held", sourceLocation: sourceLocation) }
     }
@@ -2409,7 +2409,7 @@ struct KeeperCoreLoopTests {
         let clock = ManualTickClock()
         let box = LoopTickFailureBox()
         let keeper = KeeperTurnClock.$forNewKeepers.withValue(clock) {
-            LandKeeper<RoutingPinState>(definition: loopFailingTickLand(box), initialState: RoutingPinState(),
+            LandKeeper<RoutingPinState>(definition: loopFailingTickLand(box), initialState: RoutingPinState(), // keeper-entry: allow n4's land, whose loop tick fails it, on the bound manual clock
                                         enableLoopPhaseOffset: false, landID: "core-loops-failing-\(UUID().uuidString)")
         }
         let failure = LandFailure(kind: .syncPlan, detail: "n4", position: LandFailurePosition(stage: .syncPhase))
@@ -2454,7 +2454,7 @@ struct KeeperCoreLoopTests {
         let core = try #require(keeper.liveTurns)
         _ = try #require(await clock.nextSleep(), "no first deadline")
         let before = try #require(await core.loopScheduleForTesting())
-        await keeper.stepTickOnce()
+        await keeper.stepTickOnce() // keeper-entry: allow n3's manual tick between the loops' instants, beside the running loops
         #expect(await keeper.debugLastCommittedTickId() == 0, "the manual tick ran")
         #expect(await core.loopScheduleForTesting() == before)
         await boundedWait("the shutdown") { await keeper.forceShutdown() }

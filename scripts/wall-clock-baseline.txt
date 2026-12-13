@@ -16,7 +16,6 @@ Tests/SwiftStateTreeTestingTests/KeeperTestHarnessTests.swift bare-sleep 1
 Tests/SwiftStateTreeTests/AsyncResolverConsistencyTests.swift bare-sleep 2
 Tests/SwiftStateTreeTests/AsyncResolverReplayTests.swift bare-sleep 1
 Tests/SwiftStateTreeTests/AtomicPatternIndexAdapterTests.swift bare-sleep 1
-Tests/SwiftStateTreeTests/InTurnSyncFoldReportTests.swift bare-sleep 2
 Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift bare-sleep 2
 Tests/SwiftStateTreeTests/LandDSLTests.swift bare-sleep 2
 Tests/SwiftStateTreeTests/LandFailureTests.swift bare-sleep 1
@@ -26,7 +25,6 @@ Tests/SwiftStateTreeTests/ResolverFeasibilityTests.swift bare-sleep 2
 Tests/SwiftStateTreeTests/SafeTaskSleepForTests.swift bare-sleep 3
 Tests/SwiftStateTreeTests/SafeTaskSleepUntilTests.swift bare-sleep 6
 Tests/SwiftStateTreeTransportTests/DrainsFixtureKeepersTrait.swift helper-poll 1
-Tests/SwiftStateTreeTransportTests/FirstTickSleepSignal.swift bare-sleep 2
 Tests/SwiftStateTreeTransportTests/JoinPendingInboundTests.swift bare-sleep 1
 Tests/SwiftStateTreeTransportTests/JoinPendingInboundTests.swift helper-poll 2
 Tests/SwiftStateTreeTransportTests/JoinPlayerIdentityTests.swift poll-helper 1

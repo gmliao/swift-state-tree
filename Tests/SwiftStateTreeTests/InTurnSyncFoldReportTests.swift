@@ -501,7 +501,7 @@ struct InTurnSyncFoldReportTests {
         // The freeze's own step drops the held fold (Review r2 on #1092), before any tick.
         #expect(await turns.loopFoldForTesting() == nil, "the freeze kept the fold")
         // A frozen tick is answered on the core and reports nothing.
-        await keeper.stepTickOnce()
+        await keeper.stepTickOnce() // keeper-entry: allow a tick on the frozen keeper, answered on the core
         #expect(transport.folds.isEmpty, "a fold was reported while frozen: \(transport.folds)")
         await keeper.debugResume(generation: 1)
         // After the resume: a new fold, counted. A fold the freeze kept would make this sync
@@ -563,7 +563,7 @@ struct InTurnSyncFoldReportTests {
         let foldedBefore = await keeper.foldedSyncs
         clock.advance(to: deadline)
         // The fire's step moved the sync to its next instant.
-        try #require(await withinHangBound { while await core.loopScheduleForTesting()?.nextSync == deadline { await Task.yield() } }, "the loops never fired")
+        try #require(await withinHangBound { while await core.loopScheduleForTesting()?.nextSync == deadline { await Task.yield() } }, "the loops never fired") // wall-clock: reads the core's model between its jobs after the test stepped the clock; no time passes, bounded by the hang bound
         #expect(handlerRan.isSet, "the sync handler ran in the step")
         #expect(await keeper.foldedSyncs == foldedBefore + 1, "the sync read its clock after the handler and folded")
         // Bounded (Review r2 on #1074).
