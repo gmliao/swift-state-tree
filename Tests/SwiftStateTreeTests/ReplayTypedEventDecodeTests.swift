@@ -398,11 +398,14 @@ struct ReplayTypedEventDecodeTests {
         #expect(fileError?.code == .fileReadNoSuchFile, "\(String(describing: fileError))")
     }
 
-    @Test("A server event payload that doesn't encode is a mismatch in the replay comparison, not equal to another (A6)")
+    @Test("An emitted payload that has no record form is a mismatch, not read as its raw value (A6)")
     func unencodablePayloadIsAMismatch() {
-        // Nested past the record form's depth (`CanonicalMessagePack.maxDepth`), so it doesn't
-        // encode: before A6 both sides compared as empty data, so equal. (A NaN used to be this
-        // payload; it encodes now, #714, and has its own rows below.)
+        // The emitted payload is nested past the record form's depth (`CanonicalMessagePack.maxDepth`),
+        // so `recordForm` throws on it, while the same tree as the recorded side encodes (the
+        // JSON encoder reads far deeper). That is the reachable A6 case: the comparison must not fall
+        // back to the emitted raw payload, which would equal the recorded one. It does not pin the
+        // other A6 case, two unencodable payloads compared as empty data: only the emitted side
+        // fails here. (A NaN used to be this payload; it encodes now, #714, and has its own rows below.)
         var deep: Any = 1
         for _ in 0..<(CanonicalMessagePack.maxDepth + 10) { deep = [deep] }
         let event = ReevaluationRecordedServerEvent(
