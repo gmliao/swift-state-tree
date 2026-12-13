@@ -316,7 +316,8 @@ struct SyncStreamProducerTests {
         let ticksAtJoin = await f.keeper.currentState().ticks
         await f.keeper.stepTickOnce()
         await f.adapter.setJoinFlipHeldForTesting(false)
-        _ = try #require(try await joinSteppingTicksOnTickLand(keeper) { try await join.value })
+        let joined = try #require(try await joinSteppingTicksOnTickLand(keeper) { try await join.value })
+        #expect(joined.completedInTurn, "the join took the not-in-turn path")
         let seed = try #require(markers(try await f.stream()).first { $0.kind == .seed })
         #expect(seed.observedTickId == Int64(ticksAtJoin))
         #expect(seed.viewHash == CanonicalPatchList([StatePatch(path: "/ticks", operation: .set(.int(ticksAtJoin + 1)))]).hash)

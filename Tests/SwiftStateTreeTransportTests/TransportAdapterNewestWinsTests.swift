@@ -198,7 +198,10 @@ private struct NewestWinsFixture {
             authInfo: nil,
             joinResponse: testJoinResponseBuilder(landID: "newest-wins")
         )
-        return try #require(result)
+        let joined = try #require(result)
+        // Loud, not silent: a join that fell back to the not-in-turn path would still answer.
+        #expect(joined.completedInTurn, "the join took the not-in-turn path")
+        return joined
     }
 
     /// A bump action sent by the client of `session`.

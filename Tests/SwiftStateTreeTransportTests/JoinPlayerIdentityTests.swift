@@ -466,6 +466,9 @@ struct ConnectReplacesCachedAuthenticationTests {
         let definition = Land("identity-cache", using: RouterTestState.self) { Rules {} }
         let keeper = LandKeeper<RouterTestState>(definition: definition, initialState: RouterTestState())
         let adapter = TransportAdapter(keeper: keeper, transport: WebSocketTransport(), landID: "identity-cache")
+        // Bound as a host binds it: without the keeper's binding a join with a JoinResponse
+        // builder silently takes the not-in-turn path (#1333).
+        await keeper.setTransport(adapter)
         return (keeper, adapter)
     }
 

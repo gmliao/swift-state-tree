@@ -180,7 +180,10 @@ private func registrationSignal(_ fixture: Fixture) async -> TestGate {
 private func flip(_ fixture: Fixture, _ join: JoinTask) async throws -> TransportAdapter.JoinResult {
     await fixture.adapter.setJoinFlipHeldForTesting(false)
     let result = try await joinSteppingTicksOnTickLand(fixture.keeper) { try await join.value }
-    return try #require(result)
+    let joined = try #require(result)
+    // Loud, not silent: a join that fell back to the not-in-turn path would still answer.
+    #expect(joined.completedInTurn, "the join took the not-in-turn path")
+    return joined
 }
 
 @Suite("Joining at admission (#69)")
