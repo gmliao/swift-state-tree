@@ -1,12 +1,12 @@
 // The keeper's leave as flows (#1335 F4a; plan `Notes/plans/2026-12-12-f4-leave-onto-the-flow.md`
 // §3.2, rev 3): `leave`, a leave call, and `takeoverLeave`, the leave a join's intake began. Behind
-// `KeeperLeavePath` until F4b flips its default; F4c deletes the drive leave and the selector.
+// `KeeperLeavePath`, whose default is the flow since F4b; F4c deletes the drive leave and the selector.
 
 import Foundation
 import SwiftStateTurns
 
-/// Which path a keeper's leave takes: the drive leave (`leaveDrive`, the default until F4b), or
-/// the leave flows. A test and debug switch, read once at the keeper's init (`forNewKeepers`).
+/// Which path a keeper's leave takes: the drive leave (`leaveDrive`), or the leave flows (the
+/// default since F4b). A test and debug switch, read once at the keeper's init (`forNewKeepers`).
 /// Its own type, not F5's drain selector: F4c deletes it with the drive leave.
 package enum KeeperLeavePath: String, Sendable {
     case drive
@@ -17,7 +17,7 @@ package enum KeeperLeavePath: String, Sendable {
     @TaskLocal package static var forNewKeepers: KeeperLeavePath = fromEnvironment
 
     package static var fromEnvironment: KeeperLeavePath {
-        let name = EnvHelpers.getEnvString(key: KeeperLeavePathEnvKeys.path, defaultValue: KeeperLeavePath.drive.rawValue)
+        let name = EnvHelpers.getEnvString(key: KeeperLeavePathEnvKeys.path, defaultValue: KeeperLeavePath.flow.rawValue)
         guard let path = KeeperLeavePath(rawValue: name) else {
             fatalError("\(KeeperLeavePathEnvKeys.path)=\(name): expected drive or flow")
         }

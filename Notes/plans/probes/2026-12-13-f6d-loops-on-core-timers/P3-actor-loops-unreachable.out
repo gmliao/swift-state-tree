@@ -1,0 +1,17 @@
+# commit ffa1f7a0e303686e69fe0a7f3ed288eb943e31f8 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+== who calls configureLoops() (the actor keeper's), outside its definition
+Sources/SwiftStateTree/Runtime/LandKeeper+ReplayLegacy.swift:210:                configureLoops()
+== the precondition: a keeper that isn't live has no transport and no loops
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:908:        precondition(mode == .live || (transport == nil && !autoStartLoops),
+== who writes tickTask / syncTask (Task creation or nil)
+Sources/SwiftStateTree/Runtime/LandKeeper+ReplayLegacy.swift:552:            tickTask = nil
+Sources/SwiftStateTree/Runtime/LandKeeper+ReplayLegacy.swift:567:                tickTask = nil
+Sources/SwiftStateTree/Runtime/LandKeeper+ReplayLegacy.swift:993:        tickTask = nil
+Sources/SwiftStateTree/Runtime/LandKeeper+ReplayLegacy.swift:995:        syncTask = nil
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:2496:        tickTask = Task { [weak self] in
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:2974:        syncTask = Task { [weak self] in
+== initializeFinish: with autoStartLoops false it answers .done, never .startLoops
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:7275:        guard behavior.config.autoStartLoops, !side.isDraining else {
+Sources/SwiftStateTree/Runtime/LandKeeper.swift-7276-            initializeDone(behavior, &side, &outputs, tickLoopConfigured: false, syncLoopConfigured: false)
+Sources/SwiftStateTree/Runtime/LandKeeper.swift-7277-            return .done
+Sources/SwiftStateTree/Runtime/LandKeeper.swift-7278-        }

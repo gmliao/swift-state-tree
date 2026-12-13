@@ -1,0 +1,5 @@
+# P2: can `ReevaluationRecordedInitialize` be `@PlainData`? (F6c-2 plan, D2.2)
+
+This is a scratch patch at 2dd25611 and was not committed. It adds `@PlainData` above `public struct ReevaluationRecordedInitialize: Codable, Sendable` (`Sources/SwiftStateTree/Runtime/ReevaluationSyncStream.swift:426`) and above `public struct ReevaluationRecordedServerEvent: Codable, Sendable` (`Sources/SwiftStateTree/Runtime/ActionRecorder.swift:1120`), the type of its `serverEvents`. It then runs `swift build --target SwiftStateTree` on the dev Mac (Apple Swift 6.4.2, debug) and reverts both files. Output: `P2-record-plaindata.out`, with ANSI codes stripped and the lines sorted and deduplicated.
+
+Result: it doesn't compile. Two fields of `ReevaluationRecordedServerEvent` fail the macro's per-field check (expansion lines 10 and 11, both expanded at the struct's end, `ActionRecorder.swift:1144`). The struct stores `kind`, `sequence`, `tickId` and `typeIdentifier` (`String`/`Int64`), plus `payload: AnyCodable` and `target: ReevaluationEventTargetRecord`. The two non-plain fields are among the last two. Which expansion line names which field was not read.
