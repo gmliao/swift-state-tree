@@ -404,9 +404,9 @@ struct BindFenceJoinEndTests {
 
     /// r1t on the join's end: the join's bind is made on a live read, then `stop` removes the
     /// connection before the commit (held at `.registrationBound`). The commit is counted late.
-    /// The binding's owner is the disconnect `stop` delivers (#1460): it queues on the session's
-    /// lane behind the held join, ends the binding and leaves the keeper's entry once. The NIO
-    /// handler's disconnect after `stop` is the same connection's, a no-op.
+    /// The binding's owner is the disconnect `stop` delivers (#1460): it runs after the join has
+    /// ended, ends the binding and leaves the keeper's entry once. The NIO handler's disconnect
+    /// after `stop` is the same connection's, a no-op.
     @Test("r1t on the join's end: a bind before stop is committed late, and stop's disconnect ends it once")
     func joinEndBindBeforeStopIsEndedByStopsDisconnect() async throws {
         let f = await BindFenceFixture()
@@ -419,7 +419,7 @@ struct BindFenceJoinEndTests {
         let join = f.join(generation: 1)
         try #require(await gate.waitForArrivals(1), "the join's end never bound")
         // `stop` removes the connection, then awaits its close (held): the join commits after
-        // the removal. The disconnect `stop` delivers after the close queues behind it.
+        // the removal and ends; the disconnect `stop` delivers after the close runs after that.
         let stop = Task { await f.transport.stop(closingWith: nil) }
         try #require(await closeGate.waitForArrivals(1), "stop never reached its close")
         gate.open()
