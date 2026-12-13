@@ -1,9 +1,10 @@
 import SwiftStateTurns
+import SwiftStateTreeTestSupport
 import Testing
 
 /// The core's timer task doesn't keep a released actor alive; an effect's task does, until its
 /// result has been handled.
-@Suite("Turn core: the actor's lifetime", .timeLimit(.minutes(1)))
+@Suite("Turn core: the actor's lifetime", .timeLimit(.minutes(2)))
 struct LifetimeTests {
     @Test("A periodic timer doesn't keep a released actor alive; the core's end cancels its sleep")
     func timerDoesNotRetain() async {
@@ -39,12 +40,11 @@ struct LifetimeTests {
         // The effect is in flight: its task holds the actor.
         #expect(released != nil)
         f.open("c3")
-        // Once the result is handled, nothing holds the actor (a condition, not a delay: each
-        // yield lets the effect's task run its next step).
-        for _ in 0 ..< 10_000 where released != nil {
-            await Task.yield() // wall-clock: not time: yields until the effect's task lets the actor go and the weak reference clears
-        }
-        #expect(released == nil)
+        // Once the result is handled, nothing holds the actor. No event reports the release, so
+        // poll it, bounded by `testHangBound`: a yield count can run out on a loaded runner
+        // before the effect's task is scheduled (#1105).
+        // wall-clock: no event reports the weak reference clearing; a 60 s hang guard, not a deadline
+        #expect(await pollUntil { released == nil })
         await f.reach("cancelled deadline 9")
     }
 }
