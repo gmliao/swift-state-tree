@@ -1041,8 +1041,14 @@ actor Mailboxd: TurnActor {
     }
 }
 EOF
-  local markers
-  markers="$(awk 'NF { print $1, $2; exit }' <<<"$ALLOW_MARKERS")"
+  # The fixture's marked file is a row named here, not whichever row comes first: the order of
+  # ALLOW_MARKERS carries no meaning (#1289). Its row needs the fixture's 4 markers or more.
+  local markers fixture_row='Tests/SwiftStateTurnsTests/Support/DemoActor.swift'
+  markers="$(awk -v p="$fixture_row" '$1 == p { print $1, $2; exit }' <<<"$ALLOW_MARKERS")"
+  if [ -z "$markers" ] || [ "${markers##* }" -lt 4 ]; then
+    echo "self-test: ALLOW_MARKERS needs a row for $fixture_row listing 4 markers or more" >&2
+    return 1
+  fi
   {
     echo 'actor Replacing: TurnActor {'
     echo '    var core = makeCore() // lint-allow: turns-let-core: shows a replaced core is ignored'
@@ -1533,6 +1539,15 @@ SplitTable.swift:3: [table-key] the key type SplitKey keys 2 GenerationTable dec
   grep -q -F "lower FACADE_EXCEPTIONS" <<<"$out" || { echo "self-test: no 'lower FACADE_EXCEPTIONS' in:"; echo "$out"; return 1; }
   task_ratchet_test || return 1
   task_spellings_test || return 1
+  # The verdict doesn't depend on the order of ALLOW_MARKERS' rows (#1289): the whole self-test
+  # again, with the rows reversed. Skipped inside that rerun.
+  if [ -z "${LINT_ORDER_RERUN:-}" ]; then
+    local reversed
+    reversed="$(awk 'NF { row[++n] = $0 } END { for (i = n; i >= 1; i--) print row[i] }' <<<"$ALLOW_MARKERS")"
+    [ "$reversed" != "$(sed '/^$/d' <<<"$ALLOW_MARKERS")" ] || { echo "self-test: the reversed ALLOW_MARKERS equals the original"; return 1; }
+    out="$(LINT_ORDER_RERUN=1 ALLOW_MARKERS="$reversed" self_test 2>&1)" \
+      || { echo "self-test: the verdict depends on the order of ALLOW_MARKERS:"; echo "$out"; return 1; }
+  fi
   echo "lint-turns: self-test passed"
 }
 
