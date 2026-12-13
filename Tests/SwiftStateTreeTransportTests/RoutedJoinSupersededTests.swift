@@ -640,3 +640,43 @@ struct StandaloneJoinSupersededTests {
         #expect(gate.arrivalCount == 0, "the adapter's join reached its OnJoin resolvers")
     }
 }
+
+@Suite("A routed join superseded at its flip (#1346 S2)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+struct RoutedJoinSupersededAtFlipTests {
+    /// Admitted in turn, its flip held; a direct join supersedes it. The adapter's supersede
+    /// closes the session with 4017 before the router's flip answer runs, so the JOIN_DENIED
+    /// the router then sends is dropped (main d6fc92e1 and #1346 alike). Known issue: the
+    /// documented answer (docs/core/failure-handling.md) is JOIN_DENIED, then 4017.
+    @Test("A flip-stage supersede's JOIN_DENIED is the session's last frame, before the 4017 close")
+    func flipStageSupersedeOrder() async throws {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        let admitted = TestGate(), failed = TestGate()
+        admitted.open()
+        defer { failed.open() }
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.afterAdmit, arrival: 1) { await admitted.arrive() }
+            .on(.flipFailed, arrival: 1) { await failed.arrive() }
+            .hook)
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        guard await admitted.waitForArrivals(1) else { Issue.record("the routed join was never admitted"); return }
+        guard await h.directJoin() else { return }
+        guard await failed.waitForArrivals(1) else { Issue.record("the router never answered the flip's failure: \(await connection.events)"); return }
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        #expect(closed, "the supersede didn't close the session")
+        failed.open()
+        let answered = await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }
+        #expect(answered, "the router's flip answer didn't end")
+        let events = await connection.events
+        withKnownIssue("#1346 S2: the supersede's 4017 close goes out before the router's JOIN_DENIED, which is dropped") {
+            #expect(events == supersededAnswer, "\(events)")
+        }
+        await adapter.setJoinFlipHeldForTesting(false)
+    }
+}

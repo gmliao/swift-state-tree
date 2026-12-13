@@ -1180,6 +1180,9 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // no-op. With this attempt's connection generation: a later connection that
             // admitted under the same ID keeps its membership (#945).
             await adapter.onDisconnect(sessionID: sessionID, clientID: clientID, generation: connectionGeneration)
+            // The stale attempt arms no flip answer, so nothing else forgets its flip waiter,
+            // which the disconnect resolved (#1346 S1).
+            if let admissionEnd { await adapter.forgetFlipWaiter(sessionID, attemptEnd: admissionEnd) }
             return
         }
 
@@ -1633,9 +1636,11 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             // The client is gone.
             break
         case .superseded:
-            // A newer join of the player replaced this session. The error settles this
-            // client's pending join before the supersede closes its connection.
-            // For the connection that joined (#941): a later one under the ID doesn't get it.
+            // A newer join of the player replaced this session. For the connection that joined
+            // (#941): a later one under the ID doesn't get it. Known issue (#1346 S2,
+            // `RoutedJoinSupersededAtFlipTests`): at the flip stage the adapter's supersede has
+            // already closed the connection with 4017 when this runs, so the error is dropped
+            // and the client gets only the close.
             await sendJoinError(requestID: requestID, sessionID: sessionID, refusing: nil, code: .joinDenied, message: "Join superseded by a newer join of the player", generation: connectionGeneration)
         case .landClosed:
             await sendJoinError(requestID: requestID, sessionID: sessionID, refusing: nil, code: .joinDenied, message: "Land is shutting down, retry the join", generation: connectionGeneration)
@@ -1685,6 +1690,12 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     /// disconnect.
     func hasHandshakePhase(_ sessionID: SessionID) -> Bool {
         sessionHandshakePhase[sessionID] != nil
+    }
+
+    /// Whether the session's handshake phase is `.joined` (tests).
+    func isJoinedPhaseForTesting(_ sessionID: SessionID) -> Bool {
+        if case .joined = sessionHandshakePhase[sessionID] { return true }
+        return false
     }
 
     /// A frame over the pre-join limit (`HandshakeFrameLimit`): the session is refused, with

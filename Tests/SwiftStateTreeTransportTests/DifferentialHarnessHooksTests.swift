@@ -181,8 +181,8 @@ struct DifferentialHarnessHooksTests {
         try await h.join(session, player: "p1")
         #expect(await flipped.waitForArrivals(1), "the flip wait resumed and is held")
 
-        // Held inside the flip's answer (`flipEnded`, #546 B3-3c): its wait is still counted, so the waiter below registers and
-        // can't return before the gate opens.
+        // Held inside the flip's answer (`flipEnded`, #546 B3-3c): its wait is still counted, so
+        // the waiter below registers and can't return before the gate opens.
         #expect(await h.router.pendingFlipWaitCountForTesting() == 1)
         let registered = TestGate()
         let ended = Task { await h.router.waitForNoPendingFlipForTesting { await registered.arrive() } }

@@ -191,6 +191,8 @@ final class JoinAttemptEnd: @unchecked Sendable {
     /// already (the waiter resolved between the admission's return and this call).
     func armFlipEnd(_ answer: @escaping @Sendable (Result<Void, JoinFlipError>) -> Void) {
         let ended: Result<Void, JoinFlipError>? = lock.withLock {
+            // One answer per attempt: a second arm would drop the first one's answer.
+            assert(onFlipEnd == nil, "the flip's answer is armed twice")
             if let flipOutcome { return flipOutcome }
             onFlipEnd = answer
             return nil
