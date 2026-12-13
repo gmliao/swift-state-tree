@@ -205,9 +205,9 @@ private struct RoutedSupersedeHarness {
     /// The routed join of p1, sent from its own task: the transport handles the frame through
     /// the router's join, which parks at the held resolver. `ended` is arrived at once the
     /// router's handling returns.
-    func startRoutedJoin(_ session: SessionID, ended: TestGate, playerID: String = "p1") throws -> Task<Void, Never> {
+    func startRoutedJoin(_ session: SessionID, ended: TestGate, playerID: String = "p1", instance: String = "one") throws -> Task<Void, Never> {
         let join = try JSONEncoder().encode(TransportMessage.join(
-            requestID: "join-1", landType: "routed-supersede", landInstanceId: "one",
+            requestID: "join-1", landType: "routed-supersede", landInstanceId: instance,
             playerID: playerID, deviceID: nil, metadata: StateUpdateFeature.joinMetadata
         ))
         let transport = self.transport
@@ -752,6 +752,11 @@ struct RoutedJoinSupersededAtFlipTests {
     }
 }
 
+// DEBUG only from here: these rows drive the adapter's test seams (commit seams, the writer-input
+// recorder, the writer-drop and supersede seams), which release builds don't compile; CI's
+// turns-release job builds this target in release.
+#if DEBUG
+
 /// #1451: a routed in-turn join whose flip already failed (timeout, or inbound overflow) and that
 /// is then superseded before the router's failure answer goes out. Through the router the
 /// session's last frame is `JOIN_DENIED`, then the 4017 close (docs/core/failure-handling.md),
@@ -936,13 +941,25 @@ struct RoutedJoinSupersededInCommitTests {
         let cJoin = try h.startRoutedJoin(c, ended: cEnded, playerID: "p2")
         defer { cJoin.cancel() }
         guard await admitted.waitForArrivals(2) else { Issue.record("C was never admitted"); return ([], []) }
+        // The joins' `sessionJoined` lines, and a frame A sent while joining (deferred to its flip).
+        let joinedLines = Mutex<[String]>([])
+        await adapter.attachLifecycleLog(LandLifecycleLog(write: { line in joinedLines.withLock { $0.append(line) } }), instance: 1)
+        if mode == .failedTake {
+            let frame = try JSONEncoder().encode(TransportMessage.action(
+                requestID: "a-deferred",
+                action: ActionEnvelope(typeIdentifier: "RoutedSupersedeAction", payload: AnyCodable("a"))
+            ))
+            await h.transport.handleIncomingMessage(sessionID: a, data: frame)
+        }
         await adapter.setCommitSeamForTesting(.afterPlan) { adapter in
             switch mode {
             case .failedTake:
                 // Another owner took A's answer; A's joining record stays, so the loop's guard
                 // passes and the failed take is what stops A's flip.
+                // It also resolves A's waiter (superseded), as a supersede does.
                 guard let owed = adapter.routerAnswerOwed[a] else { return }
                 _ = adapter.takeRouterAnswer(a, attemptEnd: owed)
+                adapter.failFlipWaiterForTesting(a, .superseded)
             case .supersede, .supersedeEvicted:
                 adapter.supersedeForTesting(a, of: PlayerID("p1"))
                 if mode == .supersedeEvicted {
@@ -952,11 +969,8 @@ struct RoutedJoinSupersededInCommitTests {
             }
         }
         await adapter.setJoinFlipHeldForTesting(false)
-        // A failed take leaves A's waiter for its own owner (here, none): only C's answer ends.
-        if mode != .failedTake {
-            #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "the flips' answers didn't end")
-        }
-        #expect(await withinHangBound { await cConnection.waitFor { $0.contains("joinResponse") } }, "C never flipped")
+        #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "the flips' answers didn't end")
+        #expect(await withinHangBound { await cConnection.waitFor { $0.contains("joinResponse") && $0.contains("frame") } }, "C never flipped: no JoinResponse and firstSync")
         let handed = await adapter.outboundInputForTesting?[a] ?? []
         if mode == .failedTake {
             #expect(handed.isEmpty, "A's frames handed to the writer: \(handed.count)")
@@ -966,8 +980,12 @@ struct RoutedJoinSupersededInCommitTests {
             #expect(await adapter.isJoinFailedForTesting(a), "A's join isn't marked failed")
             #expect(await adapter.inTurnJoinFlips == 1, "only C's flip counts")
             #expect(await adapter.syncLagUnackedCountForTesting(a) == nil, "A is lag-tracked")
-            #expect(await adapter.inboundAfterFlip[a] == nil, "A has an inbound drain")
-            #expect(await adapter.flipWaiterResolvedForTesting(a) == false, "the commit resolved A's waiter")
+            #expect(await adapter.inboundAfterFlip[a] == nil, "A has an inbound drain for its deferred frame")
+            let aWaiter = await adapter.flipWaiterResultForTesting(a)
+            #expect(aWaiter == nil || aWaiter?.contains("superseded") == true, "A's waiter: \(String(describing: aWaiter))")
+            let lines = joinedLines.withLock { $0 }
+            #expect(!lines.contains { $0.contains("\"\(a.rawValue)\"") }, "A's join was logged: \(lines)")
+            #expect(lines.contains { $0.contains("\"\(c.rawValue)\"") }, "control: C's join is logged: \(lines)")
             return (await aConnection.events, await cConnection.events)
         }
         #expect(await withinHangBound { await aConnection.waitFor { $0.contains { $0.hasPrefix("close:") } } }, "A wasn't closed")
@@ -1274,6 +1292,9 @@ struct RouterExitSettlesTheObligationTests {
         let routed = try h.startRoutedJoin(session, ended: routedEnded)
         defer { routed.cancel() }
         guard await admitted.waitForArrivals(1) else { Issue.record("the routed join was never admitted"); return }
+        // The handler returned (its flip wait counted), so its stale-admission cleanup can't be
+        // what settles the answer.
+        #expect(await withinHangBound { await routedEnded.waitForArrivals(1) }, "the routed join's handling didn't return")
         #expect(await adapter.routerAnswerOwed[session] != nil, "no answer owed for a waiter-backed attempt")
         switch exit {
         case .success:
@@ -1332,6 +1353,7 @@ struct RoutedJoinCloseTakesTheAnswerTests {
         let routed = try h.startRoutedJoin(session, ended: routedEnded)
         defer { routed.cancel() }
         guard await admitted.waitForArrivals(1) else { Issue.record("the routed join was never admitted"); return }
+        #expect(await withinHangBound { await routedEnded.waitForArrivals(1) }, "the routed join's handling didn't return")
         #expect(await adapter.routerAnswerOwed[session] != nil, "control: an answer is owed")
         switch close {
         case .landFailure:
@@ -1436,11 +1458,19 @@ struct RoutedJoinRefusedAfterAdmissionTests {
         outcome.open()
         ended.open()
         await routed.value
+        if expiry {
+            let before = await connection.events
+            #expect(before.isEmpty, "the handler answered a join it left to the timer: \(before)")
+        }
         answered.open()
         #expect(await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("error:") } } }, "the refusal was never answered")
         let events = await connection.events
+        // The positive control: the abandon found the attempt's answer owed and took it, so the
+        // obligation existed before the refusal and wasn't settled by anything else first.
+        let abandonTook = await adapter.abandonTakesForTesting[session]
+        #expect(abandonTook == true, "the abandon didn't take an owed answer: \(String(describing: abandonTook))")
         #expect(await adapter.routerAnswerOwed[session] == nil, "the owed answer outlived the refused attempt")
-        #expect(events.filter { $0.hasPrefix("error:") }.count == 1, "\(events)")
+        #expect(events.filter { $0.hasPrefix("error:") } == ["error:\(ErrorCode.joinDenied.rawValue):landClosed"], "the keeper's refusal, mapped: \(events)")
         await h.transport.handleDisconnection(sessionID: session)
         await h.router.waitForDisconnectForwardsForTesting()
         #expect(await adapter.routerAnswerOwed[session] == nil)
@@ -1460,6 +1490,69 @@ struct RoutedJoinRefusedAfterAdmissionTests {
 /// 0), so the row holds the window without one.
 @Suite("A landClosed refusal after a retry on the same connection (#546 B3-3d)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
 struct RoutedJoinLandClosedRetryTests {
+    /// The reconnect variant (Review): while A's refusal is held after its take, a new connection
+    /// takes over the ID with a new generation and joins B. A real `.landClosed` comes from A's
+    /// land's teardown, which denies any join of that land, so B joins another instance of the
+    /// type and completes. A's refusal goes to A's generation, which the transport drops: B's
+    /// connection never gets it. Sent through the current phase (the old `sendJoinError`), it
+    /// would go out through B's land's writer.
+    @Test("landClosed-reconnect: A's refusal, held after its take, never reaches B's connection under the same ID")
+    func landClosedRefusalSkipsTheReconnectedSession() async throws {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        await adapter.recordOutboundInputForTesting()
+        await adapter.setJoinFlipHeldForTesting(true)
+        let admitted = TestGate(), taken = TestGate(), handled = TestGate()
+        admitted.open()
+        handled.open()
+        defer { taken.open() }
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.afterAdmit) { await admitted.arrive() }
+            .on(.landClosedTaken, arrival: 1) { await taken.arrive() }
+            .on(.flipFailureHandled, arrival: 1) { await handled.arrive() }
+            .hook)
+        let (session, aConnection, gate) = await h.connect()
+        gate.open()
+        let aEnded = TestGate()
+        defer { aEnded.open() }
+        let aJoin = try h.startRoutedJoin(session, ended: aEnded)
+        defer { aJoin.cancel() }
+        guard await admitted.waitForArrivals(1) else { Issue.record("A was never admitted"); return }
+        // A's land starts its teardown: A's flip ends `.landClosed`. B joins another land.
+        await adapter.endSessionTicketsForTeardown()
+        guard await taken.waitForArrivals(1) else { Issue.record("A's landClosed refusal never took its answer: \(await aConnection.events)"); return }
+        // A's connection goes; a new one takes the ID (A's ended entry churned out) and joins.
+        await h.transport.handleDisconnection(sessionID: session)
+        await h.router.waitForDisconnectForwardsForTesting()
+        await adapter.setEndedSessionCapacityForTesting(1)
+        await adapter.insertEndedSessionForTesting(SessionID("s-evicts-a"))
+        let bConnection = RoutedSupersedeConnection()
+        await h.transport.handleConnection(sessionID: session, connection: bConnection, authInfo: nil)
+        let bEnded = TestGate()
+        defer { bEnded.open() }
+        let bJoin = try h.startRoutedJoin(session, ended: bEnded, playerID: "p3", instance: "two")
+        defer { bJoin.cancel() }
+        guard await admitted.waitForArrivals(2, within: .seconds(10)) else {
+            Issue.record("B was never admitted: B \(await bConnection.events)")
+            return
+        }
+        // B's handler returned: the router recorded B's admission (the hold above is before it).
+        #expect(await withinHangBound { await bEnded.waitForArrivals(1) }, "B's handling didn't return")
+        let bBefore = await bConnection.events
+        let bBound = await h.router.getBoundLandID(for: session)
+        #expect(bBefore == ["joinResponse", "frame"] && bBound != nil,
+                "control: B joined another land on this ID, so the current phase would route through B's writer: \(bBefore)")
+        taken.open()
+        #expect(await withinHangBound { await aEnded.waitForArrivals(1) }, "A's handling didn't end")
+        #expect(await withinHangBound { await handled.waitForArrivals(1) }, "A's flip answer didn't end")
+        let bEvents = await bConnection.events
+        #expect(!bEvents.contains { $0.contains("Land is shutting down") }, "A's refusal reached B's connection: \(bEvents)")
+        let handed = await adapter.outboundInputForTesting?[session] ?? []
+        #expect(!handed.compactMap(errorText).contains { $0.contains("Land is shutting down") }, "A's refusal went through B's writer")
+        #expect(await h.router.getBoundLandID(for: session) != nil, "A's refusal unbound B")
+        await adapter.setJoinFlipHeldForTesting(false)
+    }
+
     @Test("landClosed-direct: A's refusal, held after its take, reaches A's connection directly, once")
     func landClosedRefusalIsFixedBeforeItsHop() async throws {
         let h = try await RoutedSupersedeHarness.make()
@@ -1494,3 +1587,5 @@ struct RoutedJoinLandClosedRetryTests {
         await adapter.setJoinFlipHeldForTesting(false)
     }
 }
+
+#endif
