@@ -99,78 +99,10 @@ func testClientSDKMessagePackJoinFormatWithUIntOpcode() throws {
     #expect(joinPayload.playerID == playerID)
 }
 
-@Test("TransportAdapter can handle client SDK MessagePack Join")
-func testTransportAdapterHandlesClientSDKJoin() async throws {
-    let definition = Land("test-land", using: MPJoinTestState.self) {
-        Rules { }
-    }
-    let keeper = LandKeeper<MPJoinTestState>(definition: definition, initialState: MPJoinTestState())
-    let transport = WebSocketTransport()
-    
-    let encodingConfig = TransportEncodingConfig(
-        message: .messagepack,
-        stateUpdate: .opcodeJsonArray
-    )
-    
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "test-land",
-        enableLegacyJoin: true,
-        encodingConfig: encodingConfig
-    )
-    
-    await transport.setDelegate(adapter)
-    // A host binds the keeper to its adapter (#1333: the in-turn join needs it).
-    await keeper.setTransport(adapter)
-    
-    // Create a recording connection to capture responses
-    let sessionID = SessionID("test-session")
-    let connection = RecordingWebSocketConnection()
-    await transport.handleConnection(sessionID: sessionID, connection: connection)
-    
-    // Build Join message exactly as JS SDK would
-    let requestID = "join-test"
-    let array: [MessagePackValue] = [
-        .int(104),                      // join opcode
-        .string(requestID),
-        .string("test-land"),
-        .nil,                           // landInstanceId
-        .string("test-player"),
-        .nil,                           // deviceID
-        .nil                            // metadata
-    ]
-    
-    let joinData = try pack(.array(array))
-    
-    // Send to adapter
-    await transport.handleIncomingMessage(sessionID: sessionID, data: joinData)
-    await adapter.waitForOutboundIdleForTesting()
-    
-    // Check that we got a response
-    // The writer's drain means the frames reached the transport. WebSocketTransport then
-    // hands them to the connection from its own per-session task, so wait for that too.
-    let messages = await waitForRecordedMessages(connection)
-    let responseData = try #require(messages.first, "Expected at least one response message")
-    let unpacked = try unpack(responseData)
-    
-    guard case .array(let responseArray) = unpacked,
-          responseArray.count >= 3,
-          case .int(let opcode) = responseArray[0],
-          opcode == 105 else {  // 105 = joinResponse
-        Issue.record("Expected MessagePack joinResponse array with opcode 105")
-        return
-    }
-    
-    // Extract success field (index 2)
-    guard case .int(let successInt) = responseArray[2] else {
-        Issue.record("Expected success field at index 2")
-        return
-    }
-    
-    #expect(successInt == 1, "Join should succeed")
-    print("✅ TransportAdapter successfully handled client SDK MessagePack Join")
-}
+// "TransportAdapter can handle client SDK MessagePack Join" retired with the adapter's join frame (#1333 PR C, D1): a client's join goes
+// through the router, which takes a JSON join only. LandRouterTests' "Handshake phase rejects
+// MessagePack format" and "JSON join succeeds in messagepack mode" cover the join in a
+// MessagePack land.
 
 // Helper actor for recording sent messages
 private actor RecordingWebSocketConnection: WebSocketConnection {

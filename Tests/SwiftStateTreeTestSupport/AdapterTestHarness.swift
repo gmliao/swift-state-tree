@@ -78,7 +78,7 @@ package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
         let options = adapterOptions
         let adapter = TransportAdapter(
             keeper: land.keeper, transport: transport, landID: landID,
-            enableLegacyJoin: options.enableLegacyJoin, transportEnvConfig: transportEnvConfig,
+            transportEnvConfig: transportEnvConfig,
             stateUpdateEncoder: options.stateUpdateEncoder ?? JSONStateUpdateEncoder(),
             encodingConfig: options.encodingConfig, pathHashes: options.pathHashes,
             suppressMissingPathHashesWarning: options.suppressMissingPathHashesWarning,
@@ -145,7 +145,6 @@ package struct AdapterTestOptions: Sendable {
     package var pathHashes: [String: UInt32]?
     package var suppressMissingPathHashesWarning: Bool
     package var stateUpdateEncoder: (any StateUpdateEncoder)?
-    package var enableLegacyJoin: Bool
     package var joinsThroughRouter: Bool
     package var clock: any TurnClock
 
@@ -154,7 +153,6 @@ package struct AdapterTestOptions: Sendable {
         pathHashes: [String: UInt32]? = nil,
         suppressMissingPathHashesWarning: Bool = false,
         stateUpdateEncoder: (any StateUpdateEncoder)? = nil,
-        enableLegacyJoin: Bool = false,
         joinsThroughRouter: Bool = false,
         clock: any TurnClock = SystemTurnClock()
     ) {
@@ -162,7 +160,6 @@ package struct AdapterTestOptions: Sendable {
         self.pathHashes = pathHashes
         self.suppressMissingPathHashesWarning = suppressMissingPathHashesWarning
         self.stateUpdateEncoder = stateUpdateEncoder
-        self.enableLegacyJoin = enableLegacyJoin
         self.joinsThroughRouter = joinsThroughRouter
         self.clock = clock
     }

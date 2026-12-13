@@ -27,7 +27,6 @@ Tests/SwiftStateTreeTests/SafeTaskSleepUntilTests.swift bare-sleep 6
 Tests/SwiftStateTreeTransportTests/DrainsFixtureKeepersTrait.swift helper-poll 1
 Tests/SwiftStateTreeTransportTests/JoinPendingInboundTests.swift bare-sleep 1
 Tests/SwiftStateTreeTransportTests/JoinPendingInboundTests.swift helper-poll 2
-Tests/SwiftStateTreeTransportTests/JoinPlayerIdentityTests.swift poll-helper 1
 Tests/SwiftStateTreeTransportTests/LandKeeperInputTurnTests.swift bare-sleep 3
 Tests/SwiftStateTreeTransportTests/LandReleaseTests.swift helper-poll 8
 Tests/SwiftStateTreeTransportTests/LandRouterJoinAttemptTests.swift bare-sleep 1

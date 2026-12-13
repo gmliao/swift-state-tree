@@ -140,26 +140,16 @@ func testQueuedTargetedEventDroppedAfterDuplicateLoginKick() async throws {
         }
         Rules { }
     }
-    let transport = MembershipRecordingTransport()
-    let keeper = LandKeeper<MembershipTestState>(definition: definition, initialState: MembershipTestState())
     let encodingConfig = TransportEncodingConfig(message: .messagepack, stateUpdate: .opcodeMessagePack)
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "membership-test",
-        enableLegacyJoin: true,
-        encodingConfig: encodingConfig
-    )
-    await transport.setDelegate(adapter)
-    // A host binds the keeper to its adapter (#1333: the in-turn join needs it).
-    await keeper.setTransport(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone). The
+    // router's join frame is JSON; the land's frames after it are MessagePack.
+    let h = try await RouterJoinHarness.make(definition, initialState: { MembershipTestState() }, transportEncoding: encodingConfig)
+    let adapter = h.adapter
 
     let sessionA = SessionID("sess-a")
     let clientA = ClientID("cli-a")
     let player = PlayerID("p1")
-    let messageEncoder = MessagePackTransportMessageEncoder()
-
-    await adapter.onConnect(sessionID: sessionA, clientID: clientA)
+    let connectionA = await h.connect(sessionA, clientID: clientA)
     let joinA = TransportMessage.join(
         requestID: "join-a",
         landType: "membership-test",
@@ -168,9 +158,9 @@ func testQueuedTargetedEventDroppedAfterDuplicateLoginKick() async throws {
         deviceID: nil,
         metadata: nil
     )
-    await adapter.onMessage(try messageEncoder.encode(joinA), from: sessionA)
+    await h.send(try JSONEncoder().encode(joinA), from: sessionA)
     #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
-    await transport.clear()
+    let sentToABefore = await connectionA.frames.count
 
     await adapter.sendEvent(
         AnyServerEvent(MembershipMessageEvent(message: "stale-before-kick")),
@@ -179,7 +169,7 @@ func testQueuedTargetedEventDroppedAfterDuplicateLoginKick() async throws {
 
     let sessionB = SessionID("sess-b")
     let clientB = ClientID("cli-b")
-    await adapter.onConnect(sessionID: sessionB, clientID: clientB)
+    let connectionB = await h.connect(sessionB, clientID: clientB)
     let joinB = TransportMessage.join(
         requestID: "join-b",
         landType: "membership-test",
@@ -188,7 +178,7 @@ func testQueuedTargetedEventDroppedAfterDuplicateLoginKick() async throws {
         deviceID: nil,
         metadata: nil
     )
-    await adapter.onMessage(try messageEncoder.encode(joinB), from: sessionB)
+    await h.send(try JSONEncoder().encode(joinB), from: sessionB)
     #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
 
     // Verify lifecycle state
@@ -206,16 +196,16 @@ func testQueuedTargetedEventDroppedAfterDuplicateLoginKick() async throws {
     #expect(!isConnectedA, "Session A should be disconnected")
 
     // Verify stale payload does not appear after duplicate-login kick path.
-    let postJoinFrames = await transport.recordedFrames()
+    let postJoinFrames = await Array(connectionA.frames.dropFirst(sentToABefore)) + connectionB.frames
     var staleSeen = false
     for frame in postJoinFrames {
-        if frameContainsString(frame.data, "stale-before-kick") {
+        if frameContainsString(frame, "stale-before-kick") {
             staleSeen = true
         }
     }
     #expect(!staleSeen, "Stale targeted event should not be delivered after duplicate login kick")
 
-    await transport.clear()
+    let sentToBBefore = await connectionB.frames.count
     await adapter.sendEvent(
         AnyServerEvent(MembershipMessageEvent(message: "fresh-after-kick")),
         to: SwiftStateTree.EventTarget.player(player)
@@ -224,23 +214,15 @@ func testQueuedTargetedEventDroppedAfterDuplicateLoginKick() async throws {
     await adapter.syncNow()
     #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
 
-    let frames = await transport.recordedFrames()
+    // Session B's frames since: the active target's.
+    let frames = await Array(connectionB.frames.dropFirst(sentToBBefore))
     #expect(!frames.isEmpty, "Expected outbound messages after sync")
 
     var containsFreshForActiveTarget = false
     var containsStale = false
     for frame in frames {
-        if frameContainsString(frame.data, "stale-before-kick") { containsStale = true }
-        if frameContainsString(frame.data, "fresh-after-kick") {
-            switch frame.target {
-            case .player(let pid) where pid == player:
-                containsFreshForActiveTarget = true
-            case .session(let sid) where sid == sessionB:
-                containsFreshForActiveTarget = true
-            default:
-                break
-            }
-        }
+        if frameContainsString(frame, "stale-before-kick") { containsStale = true }
+        if frameContainsString(frame, "fresh-after-kick") { containsFreshForActiveTarget = true }
     }
 
     #expect(!containsStale, "Stale targeted event should not be delivered after duplicate login kick")

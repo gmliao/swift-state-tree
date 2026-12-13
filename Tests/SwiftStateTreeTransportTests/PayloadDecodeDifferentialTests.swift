@@ -439,7 +439,7 @@ struct PayloadDecodeDifferentialTests {
     @Test("A JSON frame's payload carries an AnyCodable source: today's round trip, unchanged",
           arguments: [TransportEncoding.json, .opcodeJsonArray])
     func jsonEncodingsUseTodaysPath(encoding: TransportEncoding) throws {
-        let pipeline = MessageDecodingPipeline(codec: encoding.makeCodec(), opcodeDecoder: OpcodeTransportMessageDecoder(), enableLegacyJoin: false)
+        let pipeline = MessageDecodingPipeline(codec: encoding.makeCodec(), opcodeDecoder: OpcodeTransportMessageDecoder())
         for frame in T5Seeds.frames where frame.encoding.rawValue == encoding.rawValue {
             let message = try pipeline.decode(Data(frame.bytes))
             let source: (any PayloadDecodingSource)? = switch message.payload {

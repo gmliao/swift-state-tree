@@ -49,22 +49,15 @@ func testGuestSessionCreation() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<GuestModeTestState>(definition: definition, initialState: GuestModeTestState())
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "guest-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { GuestModeTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     let sessionID = SessionID("sess-guest-1")
     let clientID = ClientID("cli-1")
 
     // Act: Connect without JWT payload (guest mode)
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID, authInfo: nil)
+    await h.connect(sessionID, clientID: clientID, authInfo: nil)
 
     // Act: Send join request (without playerID, should use guest session)
     let joinRequest = TransportMessage.join(
@@ -75,7 +68,7 @@ func testGuestSessionCreation() async throws {
         metadata: nil
     )
     let joinData = try JSONEncoder().encode(joinRequest)
-    await adapter.onMessage(joinData, from: sessionID)
+    await h.send(joinData, from: sessionID)
 
 
     // Assert: Guest session should be created
@@ -114,35 +107,27 @@ func testCustomGuestSession() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<GuestModeTestState>(definition: definition, initialState: GuestModeTestState())
-
     let customGuestSessionCalled = ManagedAtomic(false)
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "guest-test",
-        createGuestSession: { sessionID, clientID in
-            customGuestSessionCalled.store(true, ordering: .relaxed)
-            return PlayerSession(
-                playerID: "custom-guest-\(sessionID.rawValue.prefix(4))",
-                deviceID: clientID.rawValue,
-                metadata: [
-                    "isGuest": "true",
-                    "custom": "true"
-                ]
-            )
-        },
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone); the
+    // land manager hands the closure to the land's adapter, as a host's does.
+    let h = try await RouterJoinHarness.make(definition, initialState: { GuestModeTestState() }, createGuestSession: { sessionID, clientID in
+        customGuestSessionCalled.store(true, ordering: .relaxed)
+        return PlayerSession(
+            playerID: "custom-guest-\(sessionID.rawValue.prefix(4))",
+            deviceID: clientID.rawValue,
+            metadata: [
+                "isGuest": "true",
+                "custom": "true"
+            ]
+        )
+    })
+    let keeper = h.keeper, adapter = h.adapter
 
     let sessionID = SessionID("sess-guest-2")
     let clientID = ClientID("cli-2")
 
     // Act: Connect without JWT payload
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID, authInfo: nil)
+    await h.connect(sessionID, clientID: clientID, authInfo: nil)
 
     // Act: Send join request
     let joinRequest = TransportMessage.join(
@@ -153,7 +138,7 @@ func testCustomGuestSession() async throws {
         metadata: nil
     )
     let joinData = try JSONEncoder().encode(joinRequest)
-    await adapter.onMessage(joinData, from: sessionID)
+    await h.send(joinData, from: sessionID)
 
 
     // Assert: Custom guest session should be used
@@ -189,16 +174,9 @@ func testJWTPayloadOverridesGuestSession() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<GuestModeTestState>(definition: definition, initialState: GuestModeTestState())
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "guest-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { GuestModeTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     let sessionID = SessionID("sess-jwt-1")
     let clientID = ClientID("cli-1")
@@ -209,7 +187,7 @@ func testJWTPayloadOverridesGuestSession() async throws {
         deviceID: "device-jwt-456",
         metadata: ["username": "alice"]
     )
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID, authInfo: authInfo)
+    await h.connect(sessionID, clientID: clientID, authInfo: authInfo)
 
     // Act: Send join request (without playerID, should use JWT payload, not guest session)
     let joinRequest = TransportMessage.join(
@@ -220,7 +198,7 @@ func testJWTPayloadOverridesGuestSession() async throws {
         metadata: nil
     )
     let joinData = try JSONEncoder().encode(joinRequest)
-    await adapter.onMessage(joinData, from: sessionID)
+    await h.send(joinData, from: sessionID)
 
 
     // Assert: Should use JWT payload, not guest session
@@ -258,22 +236,15 @@ func testJoinMessageOverridesAll() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<GuestModeTestState>(definition: definition, initialState: GuestModeTestState())
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "guest-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { GuestModeTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     let sessionID = SessionID("sess-override-1")
     let clientID = ClientID("cli-1")
 
     // Act: Connect without JWT payload (would normally be guest)
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID, authInfo: nil)
+    await h.connect(sessionID, clientID: clientID, authInfo: nil)
 
     // Act: Send join request WITH playerID (should override guest session)
     let joinRequest = TransportMessage.join(
@@ -284,7 +255,7 @@ func testJoinMessageOverridesAll() async throws {
         metadata: ["override": AnyCodable("true")]
     )
     let joinData = try JSONEncoder().encode(joinRequest)
-    await adapter.onMessage(joinData, from: sessionID)
+    await h.send(joinData, from: sessionID)
 
 
     // Assert: Should use join message values, not guest session
@@ -321,23 +292,16 @@ func testMultipleGuestSessions() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<GuestModeTestState>(definition: definition, initialState: GuestModeTestState())
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "guest-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { GuestModeTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     // Act: Connect and join multiple guests
     for i in 1...3 {
         let sessionID = SessionID("sess-guest-\(i)")
         let clientID = ClientID("cli-\(i)")
 
-        await adapter.onConnect(sessionID: sessionID, clientID: clientID, authInfo: nil)
+        await h.connect(sessionID, clientID: clientID, authInfo: nil)
 
         let joinRequest = TransportMessage.join(
             requestID: "join-\(i)",
@@ -348,7 +312,7 @@ func testMultipleGuestSessions() async throws {
             metadata: nil
         )
         let joinData = try JSONEncoder().encode(joinRequest)
-        await adapter.onMessage(joinData, from: sessionID)
+        await h.send(joinData, from: sessionID)
     }
 
 

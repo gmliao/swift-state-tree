@@ -34,26 +34,16 @@ func testJoinWithCustomPlayerID() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<EdgeCasesTestState>(
-        definition: definition,
-        initialState: EdgeCasesTestState()
-    )
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "edge-cases-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { EdgeCasesTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     let session1 = SessionID("sess-1")
     let client1 = ClientID("cli-1")
     let customPlayerID = "custom-player-123"
 
     // Act: Connect and join with custom playerID
-    await adapter.onConnect(sessionID: session1, clientID: client1)
+    await h.connect(session1, clientID: client1)
     let joinRequest = TransportMessage.join(
         requestID: "join-1",
         landType: "edge-cases-test",
@@ -63,7 +53,7 @@ func testJoinWithCustomPlayerID() async throws {
         metadata: nil
     )
     let joinData = try JSONEncoder().encode(joinRequest)
-    await adapter.onMessage(joinData, from: session1)
+    await h.send(joinData, from: session1)
 
     // Assert: Should be joined with custom playerID
     let joined = await adapter.isJoined(sessionID: session1)
@@ -92,26 +82,16 @@ func testJoinWithDeviceID() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<EdgeCasesTestState>(
-        definition: definition,
-        initialState: EdgeCasesTestState()
-    )
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "edge-cases-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { EdgeCasesTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     let session1 = SessionID("sess-1")
     let client1 = ClientID("cli-1")
     let deviceID = "device-abc-123"
 
     // Act: Connect and join with deviceID
-    await adapter.onConnect(sessionID: session1, clientID: client1)
+    await h.connect(session1, clientID: client1)
     let joinRequest = TransportMessage.join(
         requestID: "join-1",
         landType: "edge-cases-test",
@@ -121,7 +101,7 @@ func testJoinWithDeviceID() async throws {
         metadata: nil
     )
     let joinData = try JSONEncoder().encode(joinRequest)
-    await adapter.onMessage(joinData, from: session1)
+    await h.send(joinData, from: session1)
 
     // Assert: Should be joined (deviceID is accepted even if not stored in state)
     let joined = await adapter.isJoined(sessionID: session1)
@@ -147,19 +127,9 @@ func testJoinWithMetadata() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<EdgeCasesTestState>(
-        definition: definition,
-        initialState: EdgeCasesTestState()
-    )
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "edge-cases-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { EdgeCasesTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     let session1 = SessionID("sess-1")
     let client1 = ClientID("cli-1")
@@ -170,7 +140,7 @@ func testJoinWithMetadata() async throws {
     ]
 
     // Act: Connect and join with metadata
-    await adapter.onConnect(sessionID: session1, clientID: client1)
+    await h.connect(session1, clientID: client1)
     let joinRequest = TransportMessage.join(
         requestID: "join-1",
         landType: "edge-cases-test",
@@ -180,7 +150,7 @@ func testJoinWithMetadata() async throws {
         metadata: metadata
     )
     let joinData = try JSONEncoder().encode(joinRequest)
-    await adapter.onMessage(joinData, from: session1)
+    await h.send(joinData, from: session1)
 
     // Assert: Should be joined (metadata is accepted even if not stored in state)
     let joined = await adapter.isJoined(sessionID: session1)
@@ -206,19 +176,9 @@ func testJoinRequestWithoutConnection() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<EdgeCasesTestState>(
-        definition: definition,
-        initialState: EdgeCasesTestState()
-    )
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "edge-cases-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { EdgeCasesTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     let session1 = SessionID("sess-1")
 
@@ -232,7 +192,7 @@ func testJoinRequestWithoutConnection() async throws {
         metadata: nil
     )
     let joinData = try JSONEncoder().encode(joinRequest)
-    await adapter.onMessage(joinData, from: session1)
+    await h.send(joinData, from: session1)
 
     // Assert: Should not be joined
     let joined = await adapter.isJoined(sessionID: session1)
@@ -258,25 +218,15 @@ func testJoinWithEmptyMetadata() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<EdgeCasesTestState>(
-        definition: definition,
-        initialState: EdgeCasesTestState()
-    )
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "edge-cases-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { EdgeCasesTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     let session1 = SessionID("sess-1")
     let client1 = ClientID("cli-1")
 
     // Act: Connect and join with empty metadata
-    await adapter.onConnect(sessionID: session1, clientID: client1)
+    await h.connect(session1, clientID: client1)
     let joinRequest = TransportMessage.join(
         requestID: "join-1",
         landType: "edge-cases-test",
@@ -286,7 +236,7 @@ func testJoinWithEmptyMetadata() async throws {
         metadata: [:]
     )
     let joinData = try JSONEncoder().encode(joinRequest)
-    await adapter.onMessage(joinData, from: session1)
+    await h.send(joinData, from: session1)
 
     // Assert: Should be joined
     let joined = await adapter.isJoined(sessionID: session1)

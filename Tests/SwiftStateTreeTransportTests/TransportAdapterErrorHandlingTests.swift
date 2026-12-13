@@ -43,19 +43,9 @@ func testJoinFailureRollback() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<ErrorHandlingTestState>(
-        definition: definition,
-        initialState: ErrorHandlingTestState()
-    )
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "error-handling-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { ErrorHandlingTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     let session1 = SessionID("sess-1")
     let session2 = SessionID("sess-2")
@@ -63,7 +53,7 @@ func testJoinFailureRollback() async throws {
     let client2 = ClientID("cli-2")
 
     // Act: Join first player (should succeed)
-    await adapter.onConnect(sessionID: session1, clientID: client1)
+    await h.connect(session1, clientID: client1)
     let joinRequest1 = TransportMessage.join(
         requestID: "join-1",
         landType: "error-handling-test",
@@ -73,10 +63,10 @@ func testJoinFailureRollback() async throws {
         metadata: nil
     )
     let joinData1 = try JSONEncoder().encode(joinRequest1)
-    await adapter.onMessage(joinData1, from: session1)
+    await h.send(joinData1, from: session1)
 
     // Act: Join second player (should succeed)
-    await adapter.onConnect(sessionID: session2, clientID: client2)
+    await h.connect(session2, clientID: client2)
     let joinRequest2 = TransportMessage.join(
         requestID: "join-2",
         landType: "error-handling-test",
@@ -86,12 +76,12 @@ func testJoinFailureRollback() async throws {
         metadata: nil
     )
     let joinData2 = try JSONEncoder().encode(joinRequest2)
-    await adapter.onMessage(joinData2, from: session2)
+    await h.send(joinData2, from: session2)
 
     // Act: Try to join third player (should be denied)
     let session3 = SessionID("sess-3")
     let client3 = ClientID("cli-3")
-    await adapter.onConnect(sessionID: session3, clientID: client3)
+    await h.connect(session3, clientID: client3)
     let joinRequest3 = TransportMessage.join(
         requestID: "join-3",
         landType: "error-handling-test",
@@ -101,7 +91,7 @@ func testJoinFailureRollback() async throws {
         metadata: nil
     )
     let joinData3 = try JSONEncoder().encode(joinRequest3)
-    await adapter.onMessage(joinData3, from: session3)
+    await h.send(joinData3, from: session3)
 
     // Assert: Third session should not be joined
     let joined3 = await adapter.isJoined(sessionID: session3)
@@ -132,25 +122,15 @@ func testDuplicateJoinRequest() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<ErrorHandlingTestState>(
-        definition: definition,
-        initialState: ErrorHandlingTestState()
-    )
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "error-handling-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { ErrorHandlingTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     let session1 = SessionID("sess-1")
     let client1 = ClientID("cli-1")
 
     // Act: Connect and join
-    await adapter.onConnect(sessionID: session1, clientID: client1)
+    await h.connect(session1, clientID: client1)
     let joinRequest1 = TransportMessage.join(
         requestID: "join-1",
         landType: "error-handling-test",
@@ -160,7 +140,7 @@ func testDuplicateJoinRequest() async throws {
         metadata: nil
     )
     let joinData1 = try JSONEncoder().encode(joinRequest1)
-    await adapter.onMessage(joinData1, from: session1)
+    await h.send(joinData1, from: session1)
 
     // Act: Try to join again (duplicate)
     let joinRequest2 = TransportMessage.join(
@@ -172,7 +152,7 @@ func testDuplicateJoinRequest() async throws {
         metadata: nil
     )
     let joinData2 = try JSONEncoder().encode(joinRequest2)
-    await adapter.onMessage(joinData2, from: session1)
+    await h.send(joinData2, from: session1)
 
     // Assert: Should still be joined (only once)
     let joined1 = await adapter.isJoined(sessionID: session1)
@@ -201,25 +181,15 @@ func testJoinAfterDisconnect() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<ErrorHandlingTestState>(
-        definition: definition,
-        initialState: ErrorHandlingTestState()
-    )
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "error-handling-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { ErrorHandlingTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     let session1 = SessionID("sess-1")
     let client1 = ClientID("cli-1")
 
     // Act: Connect, join, disconnect
-    await adapter.onConnect(sessionID: session1, clientID: client1)
+    await h.connect(session1, clientID: client1)
     let joinRequest1 = TransportMessage.join(
         requestID: "join-1",
         landType: "error-handling-test",
@@ -229,21 +199,24 @@ func testJoinAfterDisconnect() async throws {
         metadata: nil
     )
     let joinData1 = try JSONEncoder().encode(joinRequest1)
-    await adapter.onMessage(joinData1, from: session1)
+    await h.send(joinData1, from: session1)
 
     // Verify joined
     let joined1Before = await adapter.isJoined(sessionID: session1)
     #expect(joined1Before, "Session 1 should be joined")
 
     // Disconnect
-    await adapter.onDisconnect(sessionID: session1, clientID: client1)
+    await h.disconnect(session1)
 
     // Verify not joined
     let joined1After = await adapter.isJoined(sessionID: session1)
     #expect(!joined1After, "Session 1 should not be joined after disconnect")
 
     // Act: Reconnect and rejoin
-    await adapter.onConnect(sessionID: session1, clientID: client1)
+    // A new connection gets a new session ID: the adapter refuses a join on an ID an ended
+    // connection used (#1159).
+    let session1Rejoin = SessionID("sess-1-rejoin")
+    await h.connect(session1Rejoin, clientID: client1)
     let joinRequest2 = TransportMessage.join(
         requestID: "join-2",
         landType: "error-handling-test",
@@ -253,70 +226,20 @@ func testJoinAfterDisconnect() async throws {
         metadata: nil
     )
     let joinData2 = try JSONEncoder().encode(joinRequest2)
-    await adapter.onMessage(joinData2, from: session1)
+    await h.send(joinData2, from: session1Rejoin)
 
     // Assert: Should be joined again
-    let joined1Rejoin = await adapter.isJoined(sessionID: session1)
+    let joined1Rejoin = await adapter.isJoined(sessionID: session1Rejoin)
     #expect(joined1Rejoin, "Session 1 should be joined after rejoin")
 
     // Assert: State should have the player
     let state = await keeper.currentState()
-    let playerID = PlayerID(session1.rawValue)
+    let playerID = PlayerID(session1Rejoin.rawValue)
     #expect(state.players[playerID] == "Joined", "Player should be in state after rejoin")
 }
 
-@Test("Join request with mismatched landID is rejected")
-func testJoinRequestWithMismatchedLandID() async throws {
-    // Arrange
-    let definition = Land(
-        "error-handling-test",
-        using: ErrorHandlingTestState.self
-    ) {
-        Rules {
-            OnJoin { state, ctx in
-                state.players[ctx.playerID] = "Joined"
-            }
-        }
-    }
-
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<ErrorHandlingTestState>(
-        definition: definition,
-        initialState: ErrorHandlingTestState()
-    )
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "error-handling-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
-
-    let session1 = SessionID("sess-1")
-    let client1 = ClientID("cli-1")
-
-    // Act: Connect
-    await adapter.onConnect(sessionID: session1, clientID: client1)
-
-    // Act: Try to join with wrong landID
-    let joinRequest = TransportMessage.join(
-        requestID: "join-1",
-        landType: "wrong-land-id",
-            landInstanceId: nil,
-        playerID: nil,
-        deviceID: nil,
-        metadata: nil
-    )
-    let joinData = try JSONEncoder().encode(joinRequest)
-    await adapter.onMessage(joinData, from: session1)
-
-    // Assert: Should not be joined
-    let joined1 = await adapter.isJoined(sessionID: session1)
-    #expect(!joined1, "Session 1 should not be joined with wrong landID")
-
-    // Assert: State should be empty
-    let state = await keeper.currentState()
-    #expect(state.players.isEmpty, "State should be empty")
-}
+// "Join request with mismatched landID is rejected" retired with the adapter's join frame (#1333 PR C, D1):
+// the router routes a join by its land type, so a join naming another land never reaches this
+// land's adapter; LandRouterTests' "Join non-existent instance returns error when
+// allowAutoCreateOnJoin is false" covers a join the router can't route.
 

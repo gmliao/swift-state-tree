@@ -107,7 +107,7 @@ struct ChainReport: CustomStringConvertible {
 enum ClientFrameChain {
     /// The frame decoders a frame of `encoding` reaches.
     static func decoders(_ encoding: FrameEncoding) -> [String] {
-        (encoding == .messagepack ? [] : ["handshake"]) + ["router", "pipeline", "pipeline-legacy-join"]
+        (encoding == .messagepack ? [] : ["handshake"]) + ["router", "pipeline"]
     }
 
     /// Every decode a frame of `encoding` reaches, ending in the payload decode and the join
@@ -156,9 +156,7 @@ enum ClientFrameChain {
             return message
         }
         await Task.yield()
-        stage("pipeline") { try ClientFrameTargets.pipeline(encoding, legacyJoin: false).decode(data) }
-        await Task.yield()
-        stage("pipeline-legacy-join") { try ClientFrameTargets.pipeline(encoding, legacyJoin: true).decode(data) }
+        stage("pipeline") { try ClientFrameTargets.pipeline(encoding).decode(data) }
         return report
     }
 
@@ -265,7 +263,7 @@ struct ClientFrameDepthTests {
                 // The handshake reads only a frame that starts with `[` or `{`; this one it
                 // refuses unparsed.
                 #expect(report.refused["handshake"] == "no message", "\(context): \(report)")
-                let parsing = ["router", "pipeline", "pipeline-legacy-join"]
+                let parsing = ["router", "pipeline"]
                 if depth <= Self.limit {
                     #expect(report.succeeded == parsing.flatMap { [$0, "\($0)/payload"] }, "\(context): \(report)")
                 } else {
@@ -293,7 +291,7 @@ struct ClientFrameDepthTests {
         let report = await Task.detached { await ClientFrameChain.run(data, encoding: encoding) }.value
         let context = "\(encoding) \(textEncoding)"
         #expect(report.succeeded.isEmpty, "\(context): \(report)")
-        for name in ["router", "pipeline", "pipeline-legacy-join"] {
+        for name in ["router", "pipeline"] {
             let error = report.refused[name] ?? "none"
             #expect(error.contains("Not UTF-8 JSON"), "\(context) \(name): \(error)")
         }
@@ -396,7 +394,7 @@ struct ClientFrameDepthTests {
             data = Data(bytes)
         }
         let start = ContinuousClock.now
-        let message = try ClientFrameTargets.pipeline(encoding, legacyJoin: false).decode(data)
+        let message = try ClientFrameTargets.pipeline(encoding).decode(data)
         guard case .action(let action) = message.payload else {
             Issue.record("not an action")
             return

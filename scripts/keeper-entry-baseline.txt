@@ -265,7 +265,7 @@
 1 keeper-leave Tests/SwiftStateTreeTransportTests/IntakeAdmittedMembershipTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/JoinEndChainTests.swift
 1 keeper-join Tests/SwiftStateTreeTransportTests/JoinEndChainTests.swift
-4 keeper-init Tests/SwiftStateTreeTransportTests/JoinPlayerIdentityTests.swift
+2 keeper-init Tests/SwiftStateTreeTransportTests/JoinPlayerIdentityTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/LandKeeperInputTurnTests.swift
 1 keeper-leave Tests/SwiftStateTreeTransportTests/LandKeeperInputTurnTests.swift
 1 adapter-join Tests/SwiftStateTreeTransportTests/LandLifecycleLogTests.swift
@@ -277,8 +277,6 @@
 3 keeper-join Tests/SwiftStateTreeTransportTests/LandReleaseTests.swift
 1 keeper-leave Tests/SwiftStateTreeTransportTests/LandReleaseTests.swift
 1 keeper-tick Tests/SwiftStateTreeTransportTests/LandRouterJoinTimeoutTests.swift
-1 keeper-init Tests/SwiftStateTreeTransportTests/MessagePackJoinMessageTests.swift
-1 keeper-init Tests/SwiftStateTreeTransportTests/MessagePackTransportTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/NFCPlayerIDJoinTests.swift
 2 keeper-tick Tests/SwiftStateTreeTransportTests/PackDepthTests.swift
 1 keeper-tick Tests/SwiftStateTreeTransportTests/PathIndexTests.swift
@@ -298,8 +296,7 @@
 1 keeper-init Tests/SwiftStateTreeTransportTests/RecordedPayloadReplayTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/RecorderReleaseTests.swift
 2 keeper-init Tests/SwiftStateTreeTransportTests/ReservedSystemIDJoinTests.swift
-1 keeper-init Tests/SwiftStateTreeTransportTests/RoutedJoinSupersededTests.swift
-8 keeper-join Tests/SwiftStateTreeTransportTests/RoutedJoinSupersededTests.swift
+5 keeper-join Tests/SwiftStateTreeTransportTests/RoutedJoinSupersededTests.swift
 1 keeper-leave Tests/SwiftStateTreeTransportTests/RoutedJoinSupersededTests.swift
 1 adapter-join Tests/SwiftStateTreeTransportTests/RowAddressingAdapterTests.swift
 2 keeper-init Tests/SwiftStateTreeTransportTests/RowAddressingAdapterTests.swift
@@ -330,20 +327,12 @@
 2 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterBroadcastOnlySyncTests.swift
 4 keeper-join Tests/SwiftStateTreeTransportTests/TransportAdapterBroadcastOnlySyncTests.swift
 2 keeper-leave Tests/SwiftStateTreeTransportTests/TransportAdapterBroadcastOnlySyncTests.swift
-5 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterConcurrencyTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterCrossLandBroadcastTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterDisconnectOwnershipTests.swift
-5 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterEdgeCasesTests.swift
-3 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterEndToEndTests.swift
-4 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterErrorHandlingTests.swift
-5 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterGuestModeTests.swift
 5 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterInTurnSyncTests.swift
 7 keeper-tick Tests/SwiftStateTreeTransportTests/TransportAdapterInTurnSyncTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterInitialSnapshotTests.swift
-3 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterInitialSyncOrderingTests.swift
-1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterInitialSyncTests.swift
-4 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterJWTErrorHandlingTests.swift
 1 adapter-join Tests/SwiftStateTreeTransportTests/TransportAdapterJoinFlipTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterJoinFlipTests.swift
 1 keeper-tick Tests/SwiftStateTreeTransportTests/TransportAdapterJoinFlipTests.swift
@@ -353,7 +342,7 @@
 2 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterJoinTests.swift
 1 adapter-join Tests/SwiftStateTreeTransportTests/TransportAdapterJoiningAdmissionTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterJoiningAdmissionTests.swift
-2 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterMembershipTests.swift
+1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterMembershipTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterNewestWinsTests.swift
 2 keeper-join Tests/SwiftStateTreeTransportTests/TransportAdapterNewestWinsTests.swift
 2 keeper-leave Tests/SwiftStateTreeTransportTests/TransportAdapterNewestWinsTests.swift
@@ -365,8 +354,8 @@
 2 keeper-join Tests/SwiftStateTreeTransportTests/TransportAdapterRegisterSessionTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterRequestedSyncTurnTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterSkipConvergenceTests.swift
-5 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterStateManagementTests.swift
-4 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterStateTransitionTests.swift
+2 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterStateManagementTests.swift
+1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterStateTransitionTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterSyncBackPressureTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterSyncLagTests.swift
 1 adapter-join Tests/SwiftStateTreeTransportTests/TransportAdapterSyncPhaseTests.swift
@@ -377,6 +366,5 @@
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportProfilerSyncCountersTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportSessionCloseTests.swift
 1 keeper-join Tests/SwiftStateTreeTransportTests/TransportTestHelpers.swift
-3 keeper-init Tests/SwiftStateTreeTransportTests/TransportTests.swift
 1 keeper-tick Tests/SwiftStateTreeTransportTests/UntypedEventPayloadTests.swift
 1 keeper-init Tests/SwiftStateTurnsMacrosTests/ModelHoldsLintTests.swift

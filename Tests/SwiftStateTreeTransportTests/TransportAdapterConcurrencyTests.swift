@@ -64,26 +64,16 @@ func testMultipleSessionsJoinInRapidSuccession() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<ConcurrencyTestState>(
-        definition: definition,
-        initialState: ConcurrencyTestState()
-    )
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "concurrency-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { ConcurrencyTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     // Act: Connect and join multiple sessions in rapid succession
     let sessions = (1...5).map { SessionID("sess-\($0)") }
     let clients = (1...5).map { ClientID("cli-\($0)") }
 
     for (session, client) in zip(sessions, clients) {
-        await adapter.onConnect(sessionID: session, clientID: client)
+        await h.connect(session, clientID: client)
     }
 
     // Join all sessions rapidly (not truly concurrent, but rapid succession)
@@ -98,7 +88,7 @@ func testMultipleSessionsJoinInRapidSuccession() async throws {
         )
         let joinData = try JSONEncoder().encode(joinRequest)
         // The legacy join is handled inside `onMessage`: it returns once the join is done.
-        await adapter.onMessage(joinData, from: session)
+        await h.send(joinData, from: session)
     }
 
     // Assert: All sessions should be joined
@@ -146,19 +136,9 @@ func testDuplicatePlayerIDKicksOldSession() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<ConcurrencyTestState>(
-        definition: definition,
-        initialState: ConcurrencyTestState()
-    )
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "concurrency-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { ConcurrencyTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     let sharedPlayerID = "shared-player"
     let session1 = SessionID("sess-1")
@@ -167,8 +147,8 @@ func testDuplicatePlayerIDKicksOldSession() async throws {
     let client2 = ClientID("cli-2")
 
     // Act: Connect both sessions
-    await adapter.onConnect(sessionID: session1, clientID: client1)
-    await adapter.onConnect(sessionID: session2, clientID: client2)
+    await h.connect(session1, clientID: client1)
+    await h.connect(session2, clientID: client2)
 
     // Act: Join first session with playerID
     let joinRequest1 = TransportMessage.join(
@@ -180,7 +160,7 @@ func testDuplicatePlayerIDKicksOldSession() async throws {
         metadata: nil
     )
     let joinData1 = try JSONEncoder().encode(joinRequest1)
-    await adapter.onMessage(joinData1, from: session1)
+    await h.send(joinData1, from: session1)
 
     // Assert: First session should be joined
     let joined1 = await adapter.isJoined(sessionID: session1)
@@ -196,7 +176,7 @@ func testDuplicatePlayerIDKicksOldSession() async throws {
         metadata: nil
     )
     let joinData2 = try JSONEncoder().encode(joinRequest2)
-    await adapter.onMessage(joinData2, from: session2)
+    await h.send(joinData2, from: session2)
 
     // Assert: First session should be kicked (not joined)
     let joined1After = await adapter.isJoined(sessionID: session1)
@@ -251,27 +231,18 @@ func testRapidConnectDisconnect() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<ConcurrencyTestState>(
-        definition: definition,
-        initialState: ConcurrencyTestState()
-    )
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "concurrency-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { ConcurrencyTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     // Act: Rapidly connect, join, disconnect, reconnect, rejoin
-    let session1 = SessionID("sess-1")
     let client1 = ClientID("cli-1")
 
     for iteration in 1...3 {
-        // Connect
-        await adapter.onConnect(sessionID: session1, clientID: client1)
+        // A new connection gets a new session ID: the adapter refuses a join on an ID an ended
+        // connection used (#1159).
+        let session1 = SessionID("sess-1-\(iteration)")
+        await h.connect(session1, clientID: client1)
 
         // Join
         let joinRequest = TransportMessage.join(
@@ -283,7 +254,7 @@ func testRapidConnectDisconnect() async throws {
             metadata: nil
         )
         let joinData = try JSONEncoder().encode(joinRequest)
-        await adapter.onMessage(joinData, from: session1)
+        await h.send(joinData, from: session1)
 
         // Verify joined
         let joined = await adapter.isJoined(sessionID: session1)
@@ -291,7 +262,7 @@ func testRapidConnectDisconnect() async throws {
 
         // Disconnect
         // `onDisconnect` returns once the membership queue has run the leave.
-        await adapter.onDisconnect(sessionID: session1, clientID: client1)
+        await h.disconnect(session1)
 
         // Verify not joined
         let notJoined = await adapter.isJoined(sessionID: session1)
@@ -338,19 +309,9 @@ func testJoinDuringLeave() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<ConcurrencyTestState>(
-        definition: definition,
-        initialState: ConcurrencyTestState()
-    )
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "concurrency-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { ConcurrencyTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     let playerID = "player-1"
     let session1 = SessionID("sess-1")
@@ -359,7 +320,7 @@ func testJoinDuringLeave() async throws {
     let client2 = ClientID("cli-2")
 
     // Act: Connect and join first session
-    await adapter.onConnect(sessionID: session1, clientID: client1)
+    await h.connect(session1, clientID: client1)
     let joinRequest1 = TransportMessage.join(
         requestID: "join-1",
         landType: "concurrency-test",
@@ -368,16 +329,16 @@ func testJoinDuringLeave() async throws {
         metadata: nil
     )
     let joinData1 = try JSONEncoder().encode(joinRequest1)
-    await adapter.onMessage(joinData1, from: session1)
+    await h.send(joinData1, from: session1)
 
     // Act: Start leave, then immediately try to join with same playerID
     // Since LandKeeper is an actor, operations are serialized, so leave will complete before join
     let leaveTask = Task {
-        await adapter.onDisconnect(sessionID: session1, clientID: client1)
+        await h.disconnect(session1)
     }
 
     // Immediately try to join with same playerID (should wait for leave to complete)
-    await adapter.onConnect(sessionID: session2, clientID: client2)
+    await h.connect(session2, clientID: client2)
     let joinRequest2 = TransportMessage.join(
         requestID: "join-2",
         landType: "concurrency-test",
@@ -387,7 +348,7 @@ func testJoinDuringLeave() async throws {
         metadata: nil
     )
     let joinData2 = try JSONEncoder().encode(joinRequest2)
-    await adapter.onMessage(joinData2, from: session2)
+    await h.send(joinData2, from: session2)
 
     await leaveTask.value
 
@@ -433,28 +394,19 @@ func testRapidLeaveAndJoin() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<ConcurrencyTestState>(
-        definition: definition,
-        initialState: ConcurrencyTestState()
-    )
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "concurrency-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { ConcurrencyTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     let playerID = "player-1"
-    let session = SessionID("sess-1")
     let client = ClientID("cli-1")
 
     // Act: Rapidly leave and join multiple times
     for iteration in 1...3 {
-        // Connect
-        await adapter.onConnect(sessionID: session, clientID: client)
+        // A new connection gets a new session ID: the adapter refuses a join on an ID an ended
+        // connection used (#1159).
+        let session = SessionID("sess-1-\(iteration)")
+        await h.connect(session, clientID: client)
 
         // Join
         let joinRequest = TransportMessage.join(
@@ -466,7 +418,7 @@ func testRapidLeaveAndJoin() async throws {
             metadata: nil
         )
         let joinData = try JSONEncoder().encode(joinRequest)
-        await adapter.onMessage(joinData, from: session)
+        await h.send(joinData, from: session)
 
         // Verify joined
         let joined = await adapter.isJoined(sessionID: session)
@@ -474,7 +426,7 @@ func testRapidLeaveAndJoin() async throws {
 
         // Disconnect
         // `onDisconnect` returns once the membership queue has run the leave.
-        await adapter.onDisconnect(sessionID: session, clientID: client)
+        await h.disconnect(session)
 
         // Verify not joined
         let notJoined = await adapter.isJoined(sessionID: session)

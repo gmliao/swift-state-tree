@@ -215,8 +215,8 @@ private struct NewestWinsFixture {
     }
 }
 
-private func makeFixture(legacyJoin: Bool = false) async -> NewestWinsFixture {
-    let definition = Land("newest-wins", using: NewestWinsTestState.self) {
+private func newestWinsDefinition() -> LandDefinition<NewestWinsTestState> {
+    Land("newest-wins", using: NewestWinsTestState.self) {
         AccessControl { UnverifiedTakeover() }  // these tests take over by name, without a token (#1097 step 6)
         Rules {
             OnJoin(resolvers: NewestWinsJoinResolver.self) { state, _, _ in
@@ -236,6 +236,10 @@ private func makeFixture(legacyJoin: Bool = false) async -> NewestWinsFixture {
             }
         }
     }
+}
+
+private func makeFixture() async -> NewestWinsFixture {
+    let definition = newestWinsDefinition()
     let transport = NewestWinsTransport()
     let keeper = LandKeeper(
         definition: definition,
@@ -245,8 +249,7 @@ private func makeFixture(legacyJoin: Bool = false) async -> NewestWinsFixture {
     let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
-        landID: "newest-wins",
-        enableLegacyJoin: legacyJoin
+        landID: "newest-wins"
     )
     await transport.setDelegate(adapter)
     await keeper.setTransport(adapter)
@@ -393,30 +396,24 @@ struct TransportAdapterNewestWinsTests {
         #expect(await f.keeper.currentState().bumps == 0)
     }
 
-    @Test("Legacy join: the second join supersedes the first, OnLeave runs once")
-    func legacyJoinSupersedes() async throws {
-        let f = await makeFixture(legacyJoin: true)
+    @Test("Router join: the second join supersedes the first, OnLeave runs once")
+    func routerJoinSupersedes() async throws {
+        // Through the router (#1333 PR C, D1: this row was the adapter's own join frame).
+        let h = try await RouterJoinHarness.make(newestWinsDefinition(), initialState: { NewestWinsTestState() })
+        var connections: [RouterJoinConnection] = []
         for (session, client) in [(s1, c1), (s2, c2)] {
-            await f.connect(session, client)
-            let join = TransportMessage.join(
-                requestID: "join-\(session.rawValue)",
-                landType: "newest-wins",
-                landInstanceId: nil,
-                playerID: player.rawValue,
-                deviceID: "dev",
-                metadata: nil
-            )
-            await f.adapter.onMessage(try JSONEncoder().encode(join), from: session)
-            let joiner = session
-            #expect(await f.transport.wait { $0.kinds(for: joiner).contains("firstSync") }, "the joiner's first sync went out")
+            connections.append(await h.connect(session, clientID: client))
+            try await h.join(session, requestID: "join-\(session.rawValue)", playerID: player.rawValue, deviceID: "dev")
+            // The router's handler returns after the join's flip: its JoinResponse and firstSync went out.
+            #expect(await h.adapter.isJoined(sessionID: session), "\(session) didn't join")
         }
-        #expect(await f.adapter.membershipSessionIDs(for: player) == [s2])
-        let kicked = s1
-        #expect(await f.transport.wait { $0.closed == [kicked] }, "the superseded session is closed")
-        #expect(await f.transport.closes.map(\.close) == [supersededClose], "the legacy join closes the old session with 4017 too")
-        let state = await f.keeper.currentState()
+        #expect(await h.adapter.membershipSessionIDs(for: player) == [s2])
+        #expect(await connections[0].waitUntilClosed(), "the superseded session is closed")
+        #expect(await connections[0].closeCodes == [supersededClose.code], "the old session is closed with 4017")
+        #expect(await connections[1].closeCodes.isEmpty)
+        let state = await h.keeper.currentState()
         #expect(state.joins == 2 && state.leaves == 1)
-        #expect(await f.keeper.playerCount() == 1)
+        #expect(await h.keeper.playerCount() == 1)
     }
 
     @Test("Direct-caller intake is unchanged: a join then sends, an absent player, the system player")

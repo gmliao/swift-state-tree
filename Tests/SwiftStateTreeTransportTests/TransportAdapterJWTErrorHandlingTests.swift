@@ -31,22 +31,15 @@ func testJoinFailsWithoutAuthInfoWhenRequired() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<JWTErrorTestState>(definition: definition, initialState: JWTErrorTestState())
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "jwt-error-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { JWTErrorTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     let sessionID = SessionID("sess-1")
     let clientID = ClientID("cli-1")
 
     // Act: Connect without authInfo (simulating guest mode or no JWT)
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID, authInfo: nil)
+    await h.connect(sessionID, clientID: clientID, authInfo: nil)
 
     // Act: Send join request
     let joinRequest = TransportMessage.join(
@@ -57,7 +50,7 @@ func testJoinFailsWithoutAuthInfoWhenRequired() async throws {
         metadata: nil
     )
     let joinData = try JSONEncoder().encode(joinRequest)
-    await adapter.onMessage(joinData, from: sessionID)
+    await h.send(joinData, from: sessionID)
 
 
     // Assert: Should use guest session (not fail)
@@ -84,16 +77,9 @@ func testJWTPayloadClearedOnDisconnectWithReconnect() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<JWTErrorTestState>(definition: definition, initialState: JWTErrorTestState())
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "jwt-error-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { JWTErrorTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     let sessionID = SessionID("sess-1")
     let clientID = ClientID("cli-1")
@@ -104,13 +90,13 @@ func testJWTPayloadClearedOnDisconnectWithReconnect() async throws {
         deviceID: "device-456",
         metadata: ["username": "alice"]
     )
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID, authInfo: authInfo)
+    await h.connect(sessionID, clientID: clientID, authInfo: authInfo)
 
     // Act: Disconnect
-    await adapter.onDisconnect(sessionID: sessionID, clientID: clientID)
+    await h.disconnect(sessionID)
 
     // Act: Reconnect without JWT payload
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID, authInfo: nil)
+    await h.connect(sessionID, clientID: clientID, authInfo: nil)
 
     // Act: Send join request
     let joinRequest = TransportMessage.join(
@@ -121,7 +107,7 @@ func testJWTPayloadClearedOnDisconnectWithReconnect() async throws {
         metadata: nil
     )
     let joinData = try JSONEncoder().encode(joinRequest)
-    await adapter.onMessage(joinData, from: sessionID)
+    await h.send(joinData, from: sessionID)
 
 
     // Assert: Should use guest session (JWT payload was cleared)
@@ -133,57 +119,10 @@ func testJWTPayloadClearedOnDisconnectWithReconnect() async throws {
     #expect(state.players[guestPlayerID] != nil, "Should have one guest player after reconnection")
 }
 
-@Test("Join request with mismatched landID is rejected (JWT suite)")
-func testJoinRequestMismatchedLandIDInJWTErrorSuite() async throws {
-    // Arrange
-    let definition = Land(
-        "jwt-error-test",
-        using: JWTErrorTestState.self
-    ) {
-        Rules {
-            OnJoin { state, ctx in
-                state.players[ctx.playerID] = "Joined"
-            }
-        }
-    }
-
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<JWTErrorTestState>(definition: definition, initialState: JWTErrorTestState())
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "jwt-error-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
-
-    let sessionID = SessionID("sess-1")
-    let clientID = ClientID("cli-1")
-
-    // Act: Connect
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID, authInfo: nil)
-
-    // Act: Send join request with wrong landID
-    let joinRequest = TransportMessage.join(
-        requestID: "join-1",
-        landType: "wrong-land-id",
-        landInstanceId: nil,  // Mismatched
-        playerID: nil,
-        deviceID: nil,
-        metadata: nil
-    )
-    let joinData = try JSONEncoder().encode(joinRequest)
-    await adapter.onMessage(joinData, from: sessionID)
-
-
-    // Assert: Should not be joined
-    let joined = await adapter.isJoined(sessionID: sessionID)
-    #expect(joined == false, "Join should fail with mismatched landID")
-
-    let state = await keeper.currentState()
-    #expect(state.players.isEmpty, "No players should be in state after failed join")
-}
+// "Join request with mismatched landID is rejected (JWT suite)" retired with the adapter's join frame (#1333 PR C, D1):
+// the router routes a join by its land type, so a join naming another land never reaches this
+// land's adapter; LandRouterTests' "Join non-existent instance returns error when
+// allowAutoCreateOnJoin is false" covers a join the router can't route.
 
 @Test("Multiple join requests from same session are rejected")
 func testDuplicateJoinRequests() async throws {
@@ -199,22 +138,15 @@ func testDuplicateJoinRequests() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<JWTErrorTestState>(definition: definition, initialState: JWTErrorTestState())
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "jwt-error-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { JWTErrorTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     let sessionID = SessionID("sess-1")
     let clientID = ClientID("cli-1")
 
     // Act: Connect
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID, authInfo: nil)
+    await h.connect(sessionID, clientID: clientID, authInfo: nil)
 
     // Act: Send first join request
     let joinRequest1 = TransportMessage.join(
@@ -225,7 +157,7 @@ func testDuplicateJoinRequests() async throws {
         metadata: nil
     )
     let joinData1 = try JSONEncoder().encode(joinRequest1)
-    await adapter.onMessage(joinData1, from: sessionID)
+    await h.send(joinData1, from: sessionID)
 
 
     // Act: Send second join request (duplicate)
@@ -237,7 +169,7 @@ func testDuplicateJoinRequests() async throws {
         metadata: nil
     )
     let joinData2 = try JSONEncoder().encode(joinRequest2)
-    await adapter.onMessage(joinData2, from: sessionID)
+    await h.send(joinData2, from: sessionID)
 
 
     // Assert: Should only have one player (first join succeeded, second rejected)

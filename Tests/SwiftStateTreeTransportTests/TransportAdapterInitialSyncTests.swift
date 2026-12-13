@@ -196,21 +196,14 @@ func testTwoPlayersJoinAndSync_DoesNotCrash() async throws {
             }
         }
     }
-    let transport = RecordingTransport()
-    let keeper = LandKeeper(definition: definition, initialState: InitialSyncTestState())
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "two-player-sync",
-        enableLegacyJoin: true
-    )
-    await transport.setDelegate(adapter)
-    await keeper.setTransport(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { InitialSyncTestState() })
+    let adapter = h.adapter
 
     let session1 = SessionID("s1")
     let session2 = SessionID("s2")
-    await adapter.onConnect(sessionID: session1, clientID: ClientID("c1"))
-    await adapter.onConnect(sessionID: session2, clientID: ClientID("c2"))
+    let connection1 = await h.connect(session1, clientID: ClientID("c1"))
+    let connection2 = await h.connect(session2, clientID: ClientID("c2"))
 
     let join1 = TransportMessage.join(
         requestID: "r1",
@@ -228,14 +221,16 @@ func testTwoPlayersJoinAndSync_DoesNotCrash() async throws {
         deviceID: "d2",
         metadata: nil
     )
-    await adapter.onMessage(try JSONEncoder().encode(join1), from: session1)
+    await h.send(try JSONEncoder().encode(join1), from: session1)
     await adapter.waitForOutboundIdleForTesting()
-    await adapter.onMessage(try JSONEncoder().encode(join2), from: session2)
+    await h.send(try JSONEncoder().encode(join2), from: session2)
     await adapter.waitForOutboundIdleForTesting()
 
     await adapter.syncNow()
     await adapter.waitForOutboundIdleForTesting()
 
-    let messages = await transport.recordedMessages()
-    #expect(!messages.isEmpty, "Should have sent messages")
+    #expect(await adapter.isJoined(sessionID: session1))
+    #expect(await adapter.isJoined(sessionID: session2))
+    #expect(await !connection1.frames.isEmpty, "Should have sent messages")
+    #expect(await !connection2.frames.isEmpty, "Should have sent messages")
 }
