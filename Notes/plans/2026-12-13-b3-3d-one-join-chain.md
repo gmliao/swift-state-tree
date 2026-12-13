@@ -137,7 +137,7 @@ B3-4 didn't close #1328: #1459 deliberately left the move of the bind into the a
 
 **Rows** (#1328's acceptance 1 and 3):
 - **r32**: a tick land's builder join. Expect its JoinResponse, seed and firstSync in the commit tick's own sync pass (its stream index), and no `.requestJoinSyncTurn` stepped for it (`joinSyncTurnsRun` unchanged).
-- **r32b**: the hold at `joinSyncRequested`, in both orders (acceptance 1). Expect byte-identical outputs.
+- **r32b**: the case the commit's pass didn't flip: a held flip, or a registration after the commit. It holds the ordered `.requestJoinSyncTurn` against the tick's sync phase, in both orders, and expects byte-identical outputs. (An in-step-registered join makes no sync request, so holding `joinSyncRequested` there holds nothing; for it acceptance 1 holds by construction, through r32 and M-R16.4.)
 - **r32c**: a recorded join tick replays with a passed sync-output verdict (acceptance 3).
 
 Mutant M-R16.4: the follow-up still requests a sync turn for an in-step-registered join. r32 goes red, with `joinSyncTurnsRun` one higher.
@@ -1223,6 +1223,8 @@ Rev 3: `Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P4-homes.sh`, output 
 - r29c and r23h count take attempts (zero, one, a duplicate);
 - r29c-a1, a2 and b split the authorization from the delivery. In a2, nothing goes to g2, and there is one generation-addressed authorization. The expiry's win comes before the router's removal, and a missing-queue variant is kept;
 - the prose at the plan's §R6.12 rows and the counted refusal's text get Codex's wording edits, plus its six nits (mini-2 `~/sst-runs/codex-1454-rev15/findings.md`).
+
+Probes: none — rev 16.2's r32b retarget (Review's should) rewords a row; it states no new behaviour.
 
 Probes: none — rev 16.2's §R16.2.4 (#1328) is a read of main 7fd4aa16 (TA:657, 2451, 3564; Flows:505–507) and mini-3's relayed probe on #1328 (×5). The one order it doesn't prove, the in-step admission before the tick's sync phase, is named as 1c's first probe.
 
