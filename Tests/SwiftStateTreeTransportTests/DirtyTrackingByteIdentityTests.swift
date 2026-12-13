@@ -148,14 +148,6 @@ struct DirtyIdentityRun {
         await keeper.waitForInFlightWorkForTesting()
     }
 
-    /// `join(n)` on the not-in-turn join: legacy path, removed with it in PR C (#1333).
-    func joinNotInTurn(_ n: Int) async throws {
-        let session = SessionID("s\(n)"), client = ClientID("c\(n)")
-        await adapter.onConnect(sessionID: session, clientID: client)
-        try await simulateRouterJoinNotInTurn(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: PlayerID("p\(n)"))
-        await keeper.waitForInFlightWorkForTesting()
-    }
-
     func leave(_ n: Int) async {
         await adapter.onDisconnect(sessionID: SessionID("s\(n)"), clientID: ClientID("c\(n)"))
         await keeper.waitForInFlightWorkForTesting()
