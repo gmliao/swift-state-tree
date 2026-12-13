@@ -652,12 +652,16 @@ struct RoutedJoinSupersededAtFlipTests {
         let h = try await RoutedSupersedeHarness.make()
         let adapter = h.container.transportAdapter
         await adapter.setJoinFlipHeldForTesting(true)
-        let admitted = TestGate(), failed = TestGate()
+        let admitted = TestGate(), failed = TestGate(), disconnect = TestGate()
         admitted.open()
-        defer { failed.open() }
+        defer { failed.open(); disconnect.open() }
+        // The transport's report of the 4017 close is held at the router's disconnect entry,
+        // before it removes the session: otherwise it can end the attempt first, and the flip's
+        // answer never reaches `.flipFailed` (Review-2 on #1346).
         await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
             .on(.afterAdmit, arrival: 1) { await admitted.arrive() }
             .on(.flipFailed, arrival: 1) { await failed.arrive() }
+            .on(.disconnectEntry, arrival: 1) { await disconnect.arrive() }
             .hook)
         let (session, connection, gate) = await h.connect()
         gate.open()
@@ -668,11 +672,14 @@ struct RoutedJoinSupersededAtFlipTests {
         guard await admitted.waitForArrivals(1) else { Issue.record("the routed join was never admitted"); return }
         guard await h.directJoin() else { return }
         guard await failed.waitForArrivals(1) else { Issue.record("the router never answered the flip's failure: \(await connection.events)"); return }
-        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
-        #expect(closed, "the supersede didn't close the session")
         failed.open()
         let answered = await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }
         #expect(answered, "the router's flip answer didn't end")
+        // The connection's 4017 close goes out after the transport's report returns, so it is
+        // waited for only once the report is released.
+        disconnect.open()
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        #expect(closed, "the supersede didn't close the session")
         let events = await connection.events
         withKnownIssue("#1443: the supersede's 4017 close goes out before the router's JOIN_DENIED, which is dropped") {
             #expect(events == supersededAnswer, "\(events)")
