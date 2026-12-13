@@ -195,6 +195,11 @@ package struct KeeperTurnSide {
     /// The drain flow's port (F5a, #698), captured by its begin, or by the land's failure for a
     /// failure start: its notice and `notify` links tell it.
     var teardownPort: (any LandKeeperTransport)?
+    /// The port the land's failure closed (`failLand`, #698): the failure's teardown captures
+    /// it, not the one attached when the teardown starts (#1425: an attach whose prologue failed
+    /// the land binds its port in between). Nil when the failure found no port, and once the
+    /// teardown takes it or the drain ends: a port kept past the land's end retains its transport.
+    var failureClosedPort: (any LandKeeperTransport)?
     /// The drain flow's one detached generator (F5a), made by its begin: the destroy handlers
     /// and AfterFinalize continue one sequence.
     var teardownRandom: DeterministicRngService?

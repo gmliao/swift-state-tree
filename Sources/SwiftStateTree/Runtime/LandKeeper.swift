@@ -5499,6 +5499,9 @@ extension KeeperModel {
         endAllLeavesInFlight(&side)
         // A keeper never attached reaches the adapter bound by its first sync request (#546 L2a).
         let transport = side.attachedTransport ?? side.sharedBoundRequester.port
+        // #698: the port this failure closes is the teardown's, whatever a later step binds
+        // (an attach whose prologue failed the land binds its port after this, #1425).
+        side.failureClosedPort = transport
         // The output gate closes in the mark: no new state or event frame from here (§3.2 step 4).
         // The sentinel already closed it for a re-entry when it is the same gate; a second close
         // outside the sentinel's guard could nest a re-entry through a misbehaving port.

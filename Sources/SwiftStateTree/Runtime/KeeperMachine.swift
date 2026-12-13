@@ -973,7 +973,11 @@ extension KeeperModel {
                 // Tests: a failure posted here is the kick wait's step's prologue's to take.
                 store.withSide { side in side.probe?("resume-kick-registration") }
                 // The resume's kick wait (see `resumeStep`), on the side through the step frame.
-                stepRunningOnFailure(behavior, store, &turn) { _, side, _ in side.coreInputReplies.waits[kick] = .serverInputKick }
+                // Nil: the step's prologue failed the land and dropped the held inputs, so no
+                // turn will answer the wait; the kick's work ends here (Codex r2 F5 on #1430).
+                if stepUnlessFailed(behavior, store, &turn, { _, side, _ in side.coreInputReplies.waits[kick] = .serverInputKick }) == nil {
+                    store.withSide { side in debugEndWork(&side) }
+                }
             }
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         // The initialization's flow (K2-2 commit 1a). Each step switches over every phase: the
@@ -1452,7 +1456,12 @@ extension KeeperModel {
         // A firing ignored for a join in flight starts over, with the full delay, once the
         // last attempt has ended without a player (#954 5c). A committed join inserted its player: nothing is armed.
         if ended > 0, store.withSide({ $0.destroyFiringIgnored }) {
-            stepUnlessFailed(behavior, store, &turn) { m, side, outputs in m.rearmDestroyAfterIgnoredFiring(behavior, &side, &outputs) }
+            // Nil: the re-arm's prologue failed the land (a failure posted while the rows were
+            // pruned, Codex r2 F3 on #1430), after this step requested its teardown above: request
+            // it now, or the land never tears down.
+            if stepUnlessFailed(behavior, store, &turn, { m, side, outputs in m.rearmDestroyAfterIgnoredFiring(behavior, &side, &outputs) }) == nil {
+                startFailureTeardownIfNeeded(behavior, store, &turn)
+            }
         }
         answerDroppedCoreInputWaits(behavior, store, &turn)
         let closesIntake = makeStagedSyncFollowUps(behavior, store, &turn)
@@ -1469,6 +1478,9 @@ extension KeeperModel {
         // The attached gate's copy agrees with the port (plan §14.2): a writer that bypassed
         // `attachedTransport` would leave a refusal during a step closing the wrong gate.
         assert(store.withSide { $0.attachedGateMatches }, "KeeperModel: the attached gate's copy differs from the attached transport")
+        // Every failure a step's prologue applied has its teardown requested by the step's end
+        // (Codex r2 F3 on #1430): a failed land with no drain requested never tears down.
+        assert(drainRequested || store.withSide { $0.failure == nil }, "#1425: a step ended on a failed land with no teardown requested")
         // Tests only: the close comes last, after the step's cancels, requests and freeze replies.
         if closesIntake { turn.close() }
     }
@@ -3063,16 +3075,22 @@ extension KeeperModel {
     /// destroy handlers on the initialization's failure (Review r3 on #969).
     mutating func startFailureTeardownIfNeeded(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
         guard !drainRequested else { return }
-        guard let (failure, port) = store.withSide({ side in side.failure.map { ($0, side.attachedTransport ?? side.sharedBoundRequester.port) } }) else { return }
+        guard let (failure, port) = store.withSide({ side in side.failure.map { ($0, side.failureClosedPort ?? side.attachedTransport ?? side.sharedBoundRequester.port) } }) else { return }
         drainRequested = true
         store.withSide { $0.sharedDrainFlag.noteDrainRequested() }
         // The drain flow tells the port itself, in its notice link (F5a).
         teardownStartsOnFailure = true
         // #698 on a failure start (Codex on #1362): the port `failLand` closed is the teardown's,
-        // captured here. A `setTransport` in the owner's window
+        // recorded there (`failureClosedPort`, #1425: a step may bind another port between the
+        // failure and this capture, an attach whose prologue failed the land). A `setTransport` in the owner's window
         // before the begin (`.landFailedTeardown`, `.drainStart`, an owed tick record) binds a
         // later port, which `notify` tells too; it doesn't take the failed port's notices.
-        store.withSide { $0.teardownPort = port }
+        // The record moves to the teardown, which drops it at the drain's end: the side keeps no
+        // port past the land's end.
+        store.withSide { side in
+            side.teardownPort = port
+            side.failureClosedPort = nil
+        }
         turn.emit(.failureTeardown, for: .land)
     }
 
@@ -3088,6 +3106,9 @@ extension KeeperModel {
     ) -> PendingFold? {
         // The only sync while frozen is the settle cycle run by the transport.
         guard !debugFrozen else { return nil }
+        // A failed land (the entry's prologue, or earlier) runs no StateSync and folds nothing
+        // (Codex r2 F4 on #1430): the prologue after the handler only sees a failure it applies.
+        guard store.withSide({ side in side.failure }) == nil else { return nil }
         if let handler = behavior.ops.sync {
             // The handler runs outside any frame: a refusal from a callback in it ends the land
             // here, before the sync-only turn below reads the failure (Review r1 on #997, MF1).

@@ -129,9 +129,9 @@ enum ModelHoldsLint {
         "withFlowFrameOnFailure": "a flow engine entry in the turn frame, entered on a land its prologue failed; its seams read the failure (#1425 M1)",
         "withFlowFrameAfterPrologue": "the flow frame's core after the prologue (#954 plan §7.5): moves the side into the flow's frame for the entry",
         "runEntryEndingFailedStep": "an entry not ended by `handle`'s epilogue (#1425 M2): its prologue, its route, then `endOfStep` once if a prologue failed the land",
-        "handleWaitEndedRoute": "`handleWaitEnded`'s route inside `runEntryEndingFailedStep` (#1425 M2): reads the box from the behavior, the wait's end as steps",
+        "handleWaitEndedRoute": "a barrier wait that ended without a release (#953), the route `handleWaitEnded` runs inside `runEntryEndingFailedStep` (#1425 M2): reads the box from the behavior; the join's reservation and token end as a step",
         "stepAfterPrologue": "the turn frame behind every step helper (#1425 M1): the prologue, then, unless it failed the land and the helper skips, `stepCore` with the turn's failure take lent to the body (#1335 F5-0)",
-        "stepCore": "the turn frame with no failure take (#1425): borrows the side for the body, the flush and the late re-entry; only the step helpers call it",
+        "stepCore": "the turn frame with no failure take (#1425): borrows the side for the body, the flush and the late re-entry; only the step helpers call it, and the backstop (`failureMailBackstop`), whose step is the failure's own",
         "stepPrologue": "every step's prologue (#1425): takes the failure mail and fails the land on a noted failure, through the backstop's own step",
         "entryPrologue": "the prologue at a machine entry that reaches the store only on some routes (#1425): reads the box from the behavior and passes it to `stepPrologue`",
         "failureMailBackstop": "a step's tail (#1335 F5-0): a failure this step's take noted, applied as a step, from stepEpilogue, outside any body",
@@ -173,10 +173,8 @@ enum ModelHoldsLint {
         "stopBegin": "the stop's first segment: the drain check and the freeze's end as steps, its waits on the model",
         "stopStartsDrain": "the forced stop on an empty land: the drain flag, the releases and the owner's drain start as a step",
         "tearDownAfterFailedInitialization": "the failed initialization's teardown in the step that failed it: the clears and the drain start as a step",
-        "handleWaitEnded": "a barrier wait that ended without a release: the join's reservation and token end as a step (#953)",
         "admitStop": "a stop after the initialization: answered at once once its flight returned, else joined, and the first begins it as a step (MF1, MF4)",
-        "handleAbandoned": "a sync follow-up's request abandoned (K2-2 commit 3c): its slot or binding and its work end as a step",
-        "handleAbandonedRoute": "`handleAbandoned`'s route inside `runEntryEndingFailedStep` (#1425 M2): reads the box from the behavior, the follow-up's end as a step",
+        "handleAbandonedRoute": "a sync follow-up's request abandoned (K2-2 commit 3c), the route `handleAbandoned` runs inside `runEntryEndingFailedStep` (#1425 M2): reads the box from the behavior; the slot or binding and the work end as a step",
         "makeStagedSyncFollowUps": "a step's staged follow-ups made as requests at its end (K2-2 commit 3c): the side read and written as steps",
         "stepEpilogue": "a step's tail (#953 W7): endOfStep, the stepped-input hook and the debug mirror, at handle's end and in handleWaitEnded for a freeze's timeout, both frame members, outside any body",
         "parkPlainWait": "a plain wait's park, called only bare (never as m.) from frame members (handle, admitStop, tickDueStep, ticklessTickStep), so outside any body; reaches the side only through answerEndedPlainWait (#953)",
@@ -1793,7 +1791,7 @@ struct ModelHoldsLintTests {
         // renamed one can't leave a stale exception.
         let frame = Set(report.holders.filter { $0.path == ModelHoldsLint.sideStoreFramePath && !$0.name.contains(" body in ") }.map(\.name))
         #expect(Set(ModelHoldsLint.sideStoreFrame.keys).isSubset(of: frame), "frame members missing: \(Set(ModelHoldsLint.sideStoreFrame.keys).subtracting(frame).sorted())")
-        #expect(ModelHoldsLint.sideStoreFrame.count == 72, "the side-store frame: \(ModelHoldsLint.sideStoreFrame.keys.sorted())")
+        #expect(ModelHoldsLint.sideStoreFrame.count == 70, "the side-store frame: \(ModelHoldsLint.sideStoreFrame.keys.sorted())")
         #expect(report.holders.contains { $0.path == drivers && $0.name == "tickStart" },
                 "holders in \(drivers): \(report.holders.filter { $0.path == drivers }.map(\.name))")
         // Each family of closure holders is found: every member that gives a closure the model
