@@ -1011,3 +1011,59 @@ struct RoutedJoinGateClosedAtCommitTests {
     }
 }
 
+
+/// B3-3d plan §R6.2 row r23f (rev 8): attempt A's flip-failure answer is held at `.flipFailed`
+/// while a supersede answers A (JOIN_DENIED, 4017), `endedSessions` churns past A, and a new
+/// connection under the same session ID starts attempt B, admitted with its flip held. Release
+/// A's answer. Expect B's attempt intact (still joining, in the router and the adapter) and zero
+/// frames and zero closes on B's connection from A's late answer.
+@Suite("An old attempt's late answer after its session ID came back (#546 B3-3d r23f)", .timeLimit(.minutes(1)), .resolverDeadlinesOff)
+struct RoutedJoinLateAnswerAfterReconnectTests {
+    @Test("r23f: A's late failure answer sends nothing to B's connection, and B stays joining")
+    func lateAnswerLeavesTheNewerAttemptAlone() async throws {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        let admitted = TestGate(), held = TestGate()
+        admitted.open()
+        defer { held.open() }
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.afterAdmit) { await admitted.arrive() }
+            .on(.flipFailed, arrival: 1) { await held.arrive() }
+            .hook)
+        let (session, aConnection, gate) = await h.connect()
+        gate.open()
+        let aEnded = TestGate()
+        defer { aEnded.open() }
+        let aJoin = try h.startRoutedJoin(session, ended: aEnded)
+        defer { aJoin.cancel() }
+        guard await admitted.waitForArrivals(1) else { Issue.record("A was never admitted"); return }
+        guard let fire = await adapter.flipTimeoutForTesting(session) else { Issue.record("no flip waiter for A"); return }
+        await fire()
+        guard await held.waitForArrivals(1) else { Issue.record("A's answer never reached .flipFailed"); return }
+        guard await h.directJoin() else { return }
+        #expect(await withinHangBound { await aConnection.waitFor { $0.contains { $0.hasPrefix("close:") } } }, "A wasn't closed")
+        // The server's callback for the 4017 close: the transport holds a server-closed ID until it.
+        await h.transport.handleDisconnection(sessionID: session)
+        // Churn `endedSessions` past A, then a new connection under A's ID joins as another player.
+        await adapter.setEndedSessionCapacityForTesting(1)
+        await adapter.insertEndedSessionForTesting(SessionID("s-evicts-a"))
+        let bConnection = RoutedSupersedeConnection()
+        await h.transport.handleConnection(sessionID: session, connection: bConnection, authInfo: nil)
+        let bEnded = TestGate()
+        defer { bEnded.open() }
+        let bJoin = try h.startRoutedJoin(session, ended: bEnded, playerID: "p3")
+        defer { bJoin.cancel() }
+        guard await admitted.waitForArrivals(2, within: .seconds(5)) else {
+            Issue.record("B was never admitted: B \(await bConnection.events), router joining \(await h.router.isJoining(session)), adapter joining \(await adapter.isJoining(session))")
+            return
+        }
+        held.open()
+        #expect(await withinHangBound { await aEnded.waitForArrivals(1) }, "A's handling didn't end")
+        let bEvents = await bConnection.events
+        #expect(bEvents.isEmpty, "A's late answer reached B's connection: \(bEvents)")
+        #expect(await h.router.isJoinPending(session), "B's attempt was ended by A's late answer")
+        #expect(await adapter.isJoining(session), "B's joining record was torn down by A's late answer")
+        await adapter.setJoinFlipHeldForTesting(false)
+    }
+}
