@@ -26,7 +26,8 @@
 #               like a shared fixture's method. Two passes: the helpers are collected first, so a
 #               call above the declaration, or in a file sorted before it, counts. `pollUntil`
 #               keeps its own rule. Direct calls only: a function that calls a helper isn't a
-#               helper itself.
+#               helper itself. A `@Test` function is never a helper (#1105): nothing calls it, and
+#               its name would make an unrelated `.name(` (an enum case) count.
 #               A test-support helper in the library's `Sources/` counts in every test file: a
 #               name in SOURCE_TEST_HELPERS, collected from `Sources/` like a test helper. A
 #               listed name that no longer polls there fails, so the list can't go stale. Other
@@ -106,7 +107,7 @@ scan_files() {
     function has_marker(comment) { return comment ~ /^\/\/[ \t]*wall-clock:[ \t]*[^ \t]/ }
     # The `not-a-poll` form of the marker, with a non-empty reason.
     function has_notapoll(comment) { return comment ~ /^\/\/[ \t]*wall-clock:[ \t]*not-a-poll:[ \t]*[^ \t]/ }
-    FNR == 1 { depth = 0; nloops = 0; prevMark = 0; prevNP = 0; inML = 0; nfuncs = 0 }
+    FNR == 1 { depth = 0; nloops = 0; prevMark = 0; prevNP = 0; inML = 0; nfuncs = 0; pendingTest = 0 }
     {
       raw = $0
       # A multi-line `"""` literal: its lines are string, not code. Keep the code before an
@@ -130,11 +131,15 @@ scan_files() {
       isLoop = (code ~ /(^|[^A-Za-z0-9_.])(while|repeat)([^A-Za-z0-9_]|$)/) || (code ~ /(^|[^A-Za-z0-9_.])for[ \t].*[ \t]in[ \t]/)
       # A function declaration: its body is open while the depth stays above the line`s depth. A
       # declaration without a body (a protocol requirement) goes when its enclosing scope closes.
+      # A `@Test` attribute, on this line or on the lines above (its arguments can span lines),
+      # belongs to the next declaration: a `@Test` function is never a polling helper (#1105).
+      if (code ~ /(^|[^A-Za-z0-9_])@Test([^A-Za-z0-9_]|$)/) pendingTest = 1
       if (match(code, /(^|[^A-Za-z0-9_])func[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
         decl = substr(code, RSTART, RLENGTH); sub(/^.*func[ \t]+/, "", decl)
         nfuncs++; funcName[nfuncs] = decl; funcDepth[nfuncs] = depth; funcOpened[nfuncs] = 0; funcLine[nfuncs] = FNR
         funcPrivate[nfuncs] = (code ~ /(^|[^A-Za-z0-9_])(private|fileprivate)[ \t]/)
-      }
+        funcTest[nfuncs] = pendingTest; pendingTest = 0
+      } else if (code ~ /(^|[^A-Za-z0-9_])(struct|class|enum|actor|extension|var|let|init)([^A-Za-z0-9_]|$)/) pendingTest = 0
       rule = ""
       if (code ~ /(^|[^A-Za-z0-9_.])pollUntil[ \t]*[({]/ && code !~ /func[ \t]+pollUntil/) rule = "poll-helper"
       else if (mode == "scan" && calls_helper(code)) rule = "helper-poll"
@@ -148,7 +153,7 @@ scan_files() {
         # the loop, not every call to it. The innermost open function polls, one whose body
         # opens on this line included; `pollUntil` has its own rule.
         for (i = nfuncs; i > 0 && !funcOpened[i] && !(funcLine[i] == FNR && code ~ /\{/); i--) ;
-        if ((rule == "sleep-poll" || rule == "poll-helper") && !notapoll && !inNotAPoll && i > 0 && funcName[i] != "pollUntil" && !((FILENAME, funcName[i]) in seen)) {
+        if ((rule == "sleep-poll" || rule == "poll-helper") && !notapoll && !inNotAPoll && i > 0 && !funcTest[i] && funcName[i] != "pollUntil" && !((FILENAME, funcName[i]) in seen)) {
           seen[FILENAME, funcName[i]] = 1
           print FILENAME "\t" funcName[i] "\t" (funcPrivate[i] ? "file" : "target")
         }
@@ -387,6 +392,21 @@ func emptyReason() async throws {
 }
 func emptyReasonUser() async throws { try await emptyReason() }
 SWIFT
+  # A `@Test` function is never a helper (#1105): its body may poll, but nothing calls it, and
+  # its name (`room`) would make an unrelated `.room(` (an enum case) count as a helper poll.
+  cat > "$tmp/t/Tests/A/TestRow.swift" <<'SWIFT'
+@Test("a row whose body polls")
+func room() async {
+    // wall-clock: no event to await
+    #expect(await pollUntil { done })
+}
+@Test func seat() async { while busy { try? await Task.sleep(for: .seconds(1)) } }
+enum Key {
+    case room(Int)
+    case seat(Int)
+}
+func usesCases() { _ = Key.room(1); _ = Key.seat(2) }
+SWIFT
   # A non-private helper counts in every file of its target, not in another target.
   cat > "$tmp/t/Tests/A/Shared.swift" <<'SWIFT'
 struct Fixture {
@@ -447,6 +467,7 @@ Tests/A/Polls.swift:23: [clock-poll] while Date() < end { } // wall-clock:
 Tests/A/Polls.swift:27: [bare-sleep] try await Task.sleep(for: .milliseconds(5))
 Tests/A/Polls.swift:29: [poll-helper] try #require(await pollUntil { done })
 Tests/A/Shared.swift:3: [sleep-poll] while !held { try await Task.sleep(for: .milliseconds(1)) }
+Tests/A/TestRow.swift:6: [sleep-poll] @Test func seat() async { while busy { try? await Task.sleep(for: .seconds(1)) } }
 OUT
 )
   out=$(scan "$tmp/t")
@@ -458,7 +479,7 @@ OUT
   # The baseline as written passes.
   write_baseline "$tmp/t" > /dev/null
   set +e; out=$(lint "$tmp/t" ""); status=$?; set -e
-  if [[ $status -ne 0 || "$out" != "lint-wall-clock-tests: 29 hit(s), 29 in the baseline" ]]; then
+  if [[ $status -ne 0 || "$out" != "lint-wall-clock-tests: 30 hit(s), 30 in the baseline" ]]; then
     echo "lint-wall-clock-tests self-test FAILED: at the baseline (exit $status)"; echo "$out"
     return 1
   fi
