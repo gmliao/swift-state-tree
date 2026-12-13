@@ -48,13 +48,13 @@ struct TickProbeTests {
             )
             let player = PlayerID("p1"), client = ClientID("c1"), session = SessionID(fixed: "s1")
             try await keeper.stepTicks(until: { try await keeper.join(playerID: player, clientID: client, sessionID: session) })
-            await keeper.stepTickOnce()
+            await stepOnce(keeper)
             for tag in ["a", "b"] {
                 let action = CallServiceAction(tag: tag, outcome: CallServiceOutcome.succeed)
                 let envelope = ActionEnvelope(typeIdentifier: String(describing: CallServiceAction.self), payload: AnyCodable(action))
                 _ = try await keeper.handleActionEnvelope(envelope, playerID: player, clientID: client, sessionID: session)
             }
-            for _ in 0..<4 { await keeper.stepTickOnce() }
+            for _ in 0..<4 { await stepOnce(keeper) }
             return await keeper.currentState()
         }
         let recorder = TickProbeRecorder()

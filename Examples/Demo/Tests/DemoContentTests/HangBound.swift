@@ -9,6 +9,7 @@
 // can't import them. This is the same idea, kept small and local to this package.
 
 import Foundation
+import SwiftStateTree
 import Testing
 
 /// How long a wait may take before a test reports it hung. A wait that is going to end does so
@@ -101,4 +102,10 @@ func boundedWait(
         Issue.record(Comment(rawValue: "\(error)"), sourceLocation: sourceLocation)
         return false
     }
+}
+
+/// One manual tick step of `keeper`, under the hang bound: a keeper that never finishes the step
+/// is recorded as an issue naming it (the test goes on) instead of holding the job.
+func stepOnce<State: StateNodeProtocol>(_ keeper: LandKeeper<State>, sourceLocation: SourceLocation = #_sourceLocation) async {
+    await boundedWait("keeper.stepTickOnce()", sourceLocation: sourceLocation) { await keeper.stepTickOnce() }
 }

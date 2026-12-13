@@ -122,7 +122,7 @@ private struct FrameIdentityRun<State: StateNodeProtocol> {
     }
 
     func tick() async {
-        await keeper.stepTickOnce()
+        await stepOnce(keeper)
         await settle()
     }
 

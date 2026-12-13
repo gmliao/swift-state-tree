@@ -152,14 +152,14 @@ struct ResolverTestLandTests {
         await #expect(throws: (any Error).self) { _ = try await send(failing) }
         let late = CallServiceAction(tag: "late", delayMs: 5, deadlineMs: 0, outcome: CallServiceOutcome.succeed)
         await #expect(throws: (any Error).self) { _ = try await send(late) }
-        await keeper.stepTickOnce()
+        await stepOnce(keeper)
         var state = await keeper.currentState()
         #expect(state.applied == 0 && state.lastTag == "" && state.lastResult == "")
 
         // The action is applied in a turn; step ticks until it is.
         let pending = Task { try await send(CallServiceAction(tag: "ok", outcome: CallServiceOutcome.succeed)) }
         for _ in 0..<200 where await keeper.currentState().applied == 0 {
-            await keeper.stepTickOnce()
+            await stepOnce(keeper)
             // wall-clock: no event is reachable from this package (the keeper's wait for the action job,
             // `waitForActionJobs`, is `package` access), so the loop steps ticks until the action is applied;
             // a cooperative yield between steps, bounded by its iteration count and never by time.
@@ -187,9 +187,9 @@ struct ResolverTestLandTests {
 
         let ok = keeper(join: 0, leave: 0)
         try await ok.stepTicks(until: { try await ok.join(playerID: p, clientID: c, sessionID: s) })
-        await ok.stepTickOnce()
+        await stepOnce(ok)
         try await boundedCall("ok's leave") { try await ok.leave(playerID: p, clientID: c) }
-        await ok.stepTickOnce()
+        await stepOnce(ok)
         let okState = await ok.currentState()
         #expect(okState.joins == 1 && okState.leaves == 1)
 
@@ -205,19 +205,19 @@ struct ResolverTestLandTests {
         } catch {
             #expect("\(error)" == fixture["joinFailed"])
         }
-        await failingJoin.stepTickOnce()
+        await stepOnce(failingJoin)
         #expect(await failingJoin.currentState().joins == 0)
 
         let failingLeave = keeper(join: 0, leave: 1)
         try await failingLeave.stepTicks(until: { try await failingLeave.join(playerID: p, clientID: c, sessionID: s) })
-        await failingLeave.stepTickOnce()
+        await stepOnce(failingLeave)
         try? await boundedCall("failingLeave's leave") { try await failingLeave.leave(playerID: p, clientID: c) }
-        await failingLeave.stepTickOnce()
+        await stepOnce(failingLeave)
         let leaveState = await failingLeave.currentState()
         #expect(leaveState.joins == 1 && leaveState.leaves == 0)
         // The player is gone anyway: a new join is a first join again.
         try await failingLeave.stepTicks(until: { try await failingLeave.join(playerID: p, clientID: c, sessionID: SessionID(fixed: "s2")) })
-        await failingLeave.stepTickOnce()
+        await stepOnce(failingLeave)
         #expect(await failingLeave.currentState().joins == 2)
     }
 
