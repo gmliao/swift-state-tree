@@ -19,6 +19,10 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// `admitJoin` with the keeper's outcome in hand, before the join's end is queued on the
     /// membership queue (#1097, I1): the join inserted or failed, and the adapter hasn't acted.
     case keeperJoinOutcome
+    /// `admitJoin`'s completion, after the keeper's outcome arrived and before the adapter marks
+    /// it returned (#546 B3-3d 1c, r29f): the join admitted (or refused), its outcome not yet
+    /// published to the attempt.
+    case keeperJoinOutcomeBeforeReturn
     /// The delayed follow-up of a dropped initial sync (#564), before its `syncNow()`, so a test
     /// decides when that cycle runs instead of racing its 100 ms delay.
     case failedPlanFollowUp
@@ -3346,6 +3350,7 @@ package actor TransportAdapter: TransportDelegate {
         let completion = Task { () async throws -> JoinResult? in
             let ended: Result<KeeperJoinOutcome, any Error>
             do { ended = .success(try await handle.outcome()) } catch { ended = .failure(error) }
+            await self.holds.at(.keeperJoinOutcomeBeforeReturn)
             // On the adapter, in the segment that resumes with the keeper's answer.
             self.joinAttempts[sessionID]?.keeperReturned = true
             await self.holds.at(.keeperJoinOutcome)

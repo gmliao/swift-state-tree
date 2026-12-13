@@ -1549,6 +1549,10 @@ extension TakeoverRetiresOldSessionTests {
         // end item is held.
         load.open()
         try #require(await outcome.waitForArrivals(1))
+        // r29d (#546 B3-3d 1c, rev 12–13): the outcome is published to the attempt before the
+        // budget's expiry reads it. Red until the completion advances the stage.
+        let stage = await adapter.joinAttemptStage(id)
+        #expect(stage == .outcomeReceived, "the stage at the hold: \(String(describing: stage))")
         // The budget ends now.
         expiry.open()
         try #require(await returned.waitForArrivals(1), "the budget's timer didn't leave the answer to the handler")

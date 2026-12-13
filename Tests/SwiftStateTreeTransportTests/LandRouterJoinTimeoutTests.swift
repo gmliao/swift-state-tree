@@ -625,6 +625,43 @@ struct LandRouterJoinTimeoutTests {
         #expect(h.metrics.snapshot.values.allSatisfy { $0 == 0 })
     }
 
+    /// r29f (#546 B3-3d 1c; plan "One lifecycle the budget reads", rev 13, Codex M2): the
+    /// budget expires after the admission, before the keeper's outcome is published to the
+    /// attempt (the completion held between `outcome()` and its return mark). The expiry
+    /// neither cancels nor marks, and the real outcome reaches the router. The lifecycle's
+    /// stage at the hold is `admitted` (rev 14): red until the admission advances the stage.
+    @Test("r29f: a budget that expires after the admission, before the outcome's publication, leaves the join to its handler")
+    func expiryAfterAdmissionBeforeOutcome() async throws {
+        let h = try await TimeoutHarness.make(budget: short)
+        await h.adapter.setJoinFlipLimitsForTesting(timeout: generous, budget: nil)
+        let timer = TestGate(), completion = TestGate(), left = TestGate()
+        defer { timer.open(); completion.open(); left.open() }
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.joinBudgetExpired, arrival: 1) { await timer.arrive() }
+            .on(.joinBudgetLeftToHandler, arrival: 1) { await left.arrive() }.hook)
+        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.keeperJoinOutcomeBeforeReturn, arrival: 1) { await completion.arrive() }.hook)
+        let session = SessionID("s-r29f")
+        let connection = await h.connect(session)
+
+        let join = try h.startJoin(session, player: "p1")
+        #expect(await completion.waitForArrivals(1), "the keeper's outcome never arrived")
+        let stage = await h.adapter.joinAttemptStage(session)
+        #expect(stage == .admitted, "the stage at the hold: \(String(describing: stage))")
+        #expect(await timer.waitForArrivals(1))
+        timer.open()
+        #expect(await left.waitForArrivals(1), "the expiry didn't leave the admitted join to its handler")
+        left.open()
+        #expect(await !h.adapter.isJoinAttemptEnded(session), "the expiry marked an admitted join ended")
+
+        completion.open()
+        await join.value
+        #expect(await connection.waitForJoinResponse(), "the real outcome reaches the router")
+        #expect(await connection.errors.isEmpty)
+        #expect(await h.players == ["p1"])
+        #expect(h.metrics.snapshot.values.allSatisfy { $0 == 0 }, "no timeout counted")
+    }
+
     @Test("A budget that runs out after the router's admission does nothing: the join completes")
     func admittedInTimeIsLeftAlone() async throws {
         let h = try await TimeoutHarness.make(budget: short)
