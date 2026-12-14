@@ -1,0 +1,48 @@
+# commit 2089e50286d828f03d31274524cbe71752dbbefd · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+== the adapter core's flows (A1-A12, A24, A25 done)
+252:    private static func repair(followUpDelay: Duration, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowTrigger, Bool> {
+272:    private static func lagSync(holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowTrigger, UInt64> {
+304:    static func flipTimeout(holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
+334:    static func disconnect(keeper: any AdapterKeeperPort, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
+375:    static func register(
+447:    static func joinEnd(keeper: any AdapterKeeperPort, transport: any Transport, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
+529:    static func joinStart(holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
+53:        case membershipTeardown
+159:        case lane(UInt64)
+== the membership queue is gone (A1): enqueueMembership / membershipTurn hits
+0
+== A11: the flip timeout's sleep is still a Task that submits the chain (B3-3d, #1428)
+2354:        waiter.timeout = Task { [weak self] in
+2356:            await adapter.runFlipTimeout(sessionID: sessionID, ticket: ticket)
+== A13: onConnect writes by ID (owned by #652's plan)
+70:        sessionToClient[sessionID] = clientID
+78:        sessionToClient[sessionID] = clientID
+== A15/A16: the inbound drain is still a Task with a ticket
+691:    private func startInboundDrain(_ sessionID: SessionID, ticket: SessionTicket) {
+697:         let task = Task {
+== A17: routing from actor code, stamped
+3917:            await routingTable.route(transportMsg, from: sessionID, admittedAs: admitted, to: self)
+== A18: the action answers' ticket, and the client event's error reply
+613:    private var actionResponseTickets = GenerationTable<ActionResponseKey>()
+4128:                        await holds.at(.clientEventErrorReply)
+== A20: the legacy join is gone (#1487): enableLegacyJoin hits
+0
+== A21-A23: the not-in-turn initial sync is deprecated, its callers (#1333 removes them)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7059:        await syncStateForNewPlayerNotInTurn(playerID: playerID, sessionID: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapterBenchmarkHandle.swift:129:        await adapter.syncStateForNewPlayerNotInTurn(playerID: playerID, sessionID: sessionID)
+Sources/SwiftStateTreeTransport/LandRouter.swift:1272:            await adapter.syncStateForNewPlayerNotInTurn(playerID: joinResult.playerID, sessionID: joinResult.sessionID)
+== A26/A27: the writer is a locked FIFO class; closes after the decision are Tasks that call the transport only
+180:final class OutboundWriter: @unchecked Sendable {
+2100:            await transport.closeSession(sessionID, with: close, generation: generation)
+5241:            await transport.closeSession(sessionID, with: close, generation: generation)
+== A28: the writer-drain wait is a keeper-core worker (the sync follow-up), not adapter actor code
+447:            case .writerDrain:
+== A29: the debug freeze's settle Task and auto-resume Task with tickets
+7520:            debugFreezeState.settleTask = Task { try await self.debugSettle(generation: generation, ticket: ticket) }
+7840:        debugFreezeState.autoResumeTask = Task { [weak self] in
+== A30: the land failure's closes, from the keeper's port call (actor code)
+123:    public func landDidFail(_ failure: LandFailure) async {
+125:        await closeSessionsForLandFailure(failure)
+5176:    func closeSessionsForLandFailure(_ failure: LandFailure) async {
+== A32: the land's destruction: writer finish, then the callback, once
+131:    public func onLandDestroyed() async {

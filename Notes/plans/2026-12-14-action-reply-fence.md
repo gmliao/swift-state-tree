@@ -1,164 +1,190 @@
-# Plan: the owner of the action reply's stale-session fence (#1312, B2 row A18)
+# Plan: the adapter's remaining actor paths onto its core (#1312, B2 rows A15–A18, A29, A30)
 
-Rev 0.1, plan only. Rev 0.1 folds in Review's GO on rev 0 (aa2f01ae3): the should on q1's shape and its mutant M5; the nits on who ends the ticket, the in-flight reuse order and the `CLAUDE.md` line. Rev 0 was the first draft. Base: main at 95d81b1d. Inputs:
-- #1312;
-- the B2 inventory (`2026-12-09-b2-adapter-chains.md`, row A18, class W) and its §1 answer;
-- B3-2's out-of-scope note (`2026-12-11-b3-2-join-chains.md:104`);
-- the SessionID reuse plan (`2026-12-14-sessionid-reuse-refusal.md`, #652);
-- the B3-3d plan's PR 1c (`2026-12-13-b3-3d-one-join-chain.md`, § Pull requests).
+Rev 1, plan only. Base: main at 2089e502.
 
-**TA** is `Sources/SwiftStateTreeTransport/TransportAdapter.swift`. The line numbers are main's at 95d81b1d (P1, P3).
+**Rev 1 replaces rev 0.1.** The maintainer decided **move, not (b)** ([#1312, latest comment](https://github.com/gmliao/swift-state-tree/issues/1312)). The adapter's remaining actor-code paths go onto the adapter's core in one planned pass:
+- action and client-event dispatch, with their replies and the pending-action tracking (A18);
+- the other B2 inventory rows still outside the core: land-failure closes, the in-turn sync's writer-drain wait, the debug freeze, and any row the audit finds open.
 
-## 1. Decision
+The pass comes after B3-3d PR 1c and the attach-once change (#1522), and before `AdapterMachine`'s sub-structs.
 
-**Recommendation: (b).** Keep the ticket as the owner, and write down why in a comment at the table (rev 0.1: no `CLAUDE.md` line; the rule already prescribes this shape outside turns, and a per-site entry there would go stale). Revisit it as (a) only when an action's dispatch itself moves onto the adapter's core.
+What carries over and what is dropped:
+- Rev 0.1's fence (`ActionAnswerFence`: a ticket plus the connection generation) is dropped. The move removes the ticket.
+- The reuse finding from #1531's review is not patched separately.
+- Rev 0.1's rows q1 and q2 carry over as acceptance rows (§6).
+- Rev 0's and 0.1's reading of the answer paths (their §2–§4, probes P1–P4) still describes today. This rev keeps only what the move needs.
 
-Reasons:
+## 1. Audit: the B2 inventory at main 2089e502 (P5)
 
-1. **The fence guards a send, not a state change.**
-   - The answer's only adapter-side writes after the await are:
-     - the enqueue, made under `ifCurrent` in the same segment;
-     - the bookkeeping of `actionResponseTasks`, made under `isCurrent` in the same segment.
-   - Both write in one synchronous segment, with no await between the check and the act. That is the shape `CLAUDE.md`'s rule prescribes outside turns: "a `GenerationTable` ticket captured before the `await` and checked with `ifCurrent` … in the same segment as the act".
-   - Verified by P1: the checks are at TA:7173, 7193, 7326 and 7433, and each enqueue sits inside its `ifCurrent` (TA:7327, 7434).
-2. **B2 already answered this class.** Its §1 found about 54 "who wins" sites. It put them on the existing tools (ticket, epoch, generation), not on lanes or chains. A18 is one of them. (a) would be the first W row moved onto a chain, without the reason that moved the M rows: a queue held across a resolver.
-3. **(a) costs the hot path.**
-   - Every action would become a flow instance on the adapter's core, with a submit and a result input.
-   - Today an action is a direct `keeper.submitAction` from the inbound chain (TA:7092).
-   - The cost is unmeasured. Under the A/B rule it would need a measurement-host run before merge, as a Question, or after it. That buys no behavior: the behavior is correct today (#1312: "a tracking item, not a bug").
-4. **(a) does pay off once an action's dispatch is a core input.** At that point the answer step is the flow's own last link, and the ticket goes away for free. B3-2 put inbound dispatch out of its scope. Whichever slice moves `handlePlayerMessage` onto the core takes A18 with it; §6 records that trigger.
+The B2 plan (`Notes/plans/2026-12-09-b2-adapter-chains.md`) has rows A1–A32. Its line cites are from its own base; P5 re-reads each row's mechanism at 2089e502.
 
-## 2. What an action's await spans (P1)
+How to read the Status column:
+- **done:** the row runs as a flow or an input of the adapter's core;
+- **in flight:** an open plan or PR owns the row;
+- **stays outside:** the row is not moved, and §2.2 says why.
 
-| Path | From the ticket's capture (TA:7082) | Awaits before the answer |
+| Row | What | Status | Where |
+|---|---|---|---|
+| A1 | the land's membership queue | done | B3-1 #1262 (session lanes, `.lane(UInt64)`); B3-2c-2 #1325 deleted `enqueueMembership` (P5: 0 hits) |
+| A2 | disconnect vs a join in flight | done | B3-1b #1267, the `disconnect` flow (`TransportAdapter+Flows.swift:334`) |
+| A3 | the join's intake holds the queue | done | B3-2 #1320, `joinStart` (:529) |
+| A4 | the disconnect's leave across OnLeave | done | #1267, the `disconnect` flow's keeper leave request |
+| A5 | the join's end vs admission | done | #1320, `joinEnd` (:447) |
+| A6 | `entrySession`, then admit | done | #1320 |
+| A7 | a closed admission's `leaveEntry` | done | #1320 |
+| A8 | `registerSession`s | done | B3-1 #1269, `register` (:375) |
+| A9 | the register's `entrySession` read | done | #1269, fenced by the keeper's entry notices |
+| A10 | the transport's registration, then `connectionGenerations` | done | #1269; B3-4 #1459, the bind's liveness ledger |
+| A11 | the flip timeout | **in flight** | The chain is on the core: B3-2c-1 #1324, `flipTimeout` (:304). Its sleep is still a `Task` that submits it (TA:2354–2356). B3-3d PR 1c moves the join budget's lifecycle |
+| A12 | the router's join budget vs admission | **in flight** | B3-3d PR 1b (#1497, merged) gave the answer one owner; 1c moves the budget's lifecycle |
+| A13 | `onConnect` vs an older queued disconnect | open, **owned by #652** | `MembershipCoordinator.swift:70, 78` write by ID. Unreachable while NIO mints fresh IDs (B3 G7). #652's C, E and G steps own it |
+| A14 | inbound frame N vs N+1 | stays outside | NIO's per-connection `InboundTaskChain` (§3) |
+| A15, A16 | frames deferred during an in-turn join, and their drain | **open** | `inboundAfterFlip`. `startInboundDrain` (TA:691) runs a `Task` (TA:697) with a drain ticket. B3-3 rev 0.4 left inbound for "the routing-onto-core slice", which is this plan |
+| A17 | a frame's admitted stamp vs a leave and rejoin during routing | **open** | `routingTable.route(…, admittedAs:)` runs from actor code (TA:3917), stamped and ticketed |
+| A18 | a pending action's answer vs disconnect and reconnect | **open** | `actionResponseTickets` (TA:613). The client event's error reply sits behind a membership stamp (TA:4128) |
+| A19 | the answer order of two pending actions | decided, no change | B2 decided no FIFO between answers; the core keeps that (§2.1) |
+| A20 | the legacy join's JoinResponse before the first sync | done (removed) | #1487 removed the legacy join (P5: `enableLegacyJoin` 0 hits) |
+| A21–A23 | the not-in-turn initial sync | **retired by #1333** (open) | Three callers remain: TA:7059, `TransportAdapterBenchmarkHandle.swift:129` and `LandRouter.swift:1272`. #1333's step 3 removes them. Not moved here |
+| A24 | the behind-commit repair | done | B2-1 #1229, the `repair` flow (:252) |
+| A25 | the lag timer | done | B2-2 #1236: the `lagSync` flow (:272) and the `lagTimer` key |
+| A26 | a close behind queued frames | stays outside | The decision is made in a core step, or in the land-failure close (A30). The close itself is a transport call in a `Task` (TA:2100, 5241), made after the session's state was ended in that segment |
+| A27 | all outbound frames through one FIFO writer | stays outside | `OutboundWriter` (`OutboundWriter.swift:180`) is a locked class. Its enqueue is synchronous, with no await in the producer |
+| A28 | the in-turn sync waits for the writer to drain | **done, on the keeper's core** (correction) | The wait is the keeper core's sync follow-up worker (`LiveLandTurns.swift:447`, `.writerDrain`). Its result comes back as `.syncFollowUpDue`. The adapter's `waitForWriterDrainForInTurnSync` is a port method the worker awaits, and it changes no adapter state |
+| A29 | the debug freeze: settle vs release, refreeze and auto-resume | **open** | `debugFreezeTickets`, a settle `Task` (TA:7520) and an auto-resume `Task` (TA:7840) |
+| A30 | the land-failure closes vs sessions | **open** | `landDidFail` (`+LandKeeperTransport.swift:123`) calls `closeSessionsForLandFailure` (TA:5176). That is actor code: it ends each session's state, then awaits a task group of closes |
+| A31 | the teardown vs registration, initial sync and drain | done | B3-1 #1262, `membershipTeardown`. Its drain half moves with A15 and A16 |
+| A32 | the land's destruction: the writer's finish, then the callback | stays outside | `onLandDestroyed` (`+LandKeeperTransport.swift:131`) runs once, after the keeper's end. Only A30 could race it, and the keeper orders A30 first |
+
+**Where the code corrects the guess:**
+- **A26 and A27 don't move.** The writer is a synchronous FIFO. There is no await between a producer's decision and its enqueue, and the core's step already enqueues from inside the step.
+- **A28 is already a core request**, on the keeper's core (K2-2 commit 3c). Its adapter half is a port with no state.
+- **A11 and A12 are in flight** in B3-3d PR 1c, not open here.
+- **A15–A17 are open.**
+- **A20 is done.**
+- **A21–A23 are retired by #1333**, not moved.
+- **A13 belongs to #652.**
+
+**The open rows this plan moves:** A15, A16, A17, A18 (with the client event's error reply), A29 and A30.
+
+## 2. The target shape on the adapter's core
+
+Every open row takes the same shape:
+- **An inbound frame is an input** on its session's lane: `.inbound(SessionID, connectionGeneration, frame)`. `handleIncomingMessage` decodes the frame, then `sendAndWait`s the input. The reply comes when the frame is **accepted** (§3).
+- **Keeper calls are requests** made from the step's outbox. Their results come back as inputs to the flow instance that made them. The step that receives a result re-reads the session's state; nothing carries a ticket.
+- **Replies are emitted from the step that decided them.** The reply's enqueue to the writer is an output of that step.
+- **A session's key ending abandons its requests.** M1 adds a key per connection's session, `.session(SessionID)`:
+  - a frame's flow instance belongs to that key while it waits;
+  - it is started by the session's admission and ended by its disconnect, the teardown or a close;
+  - ending it abandons the instance and its pending requests;
+  - a late result is dropped by the core (`handleLateResult`) before any body runs, so no ticket compare is needed.
+
+### 2.1 Each open row
+
+| Row | Target | What goes |
 |---|---|---|
-| Completed (the ACK: `submitAction` returned `.completed`) | `handleActionRequest` | `keeper.submitAction` (TA:7092), then `recordProfiling` (TA:7115) |
-| Pending (resolvers on a tick land) | `handleActionRequest` → `trackActionResponse` | `submitAction`. Then, in the tracked Task: `keeper.awaitActionResult` (TA:7158), the hop into `finishActionResponse` (TA:7162), the test hold `.actionResponse` (TA:7191) and `recordProfiling` (TA:7202) |
-| Error (thrown by `submitAction`, or the pending job's failure) | either of the above | the same awaits as its path |
+| A18, action | Flow `action`. Link `submit` makes the request `keeper.submitAction`. On `.completed` or an error, the answer is emitted in that result's step. On `.pending(sequence)`, link `await` makes the request `keeper.awaitActionResult`, and the answer is emitted in its result's step. The instance belongs to `.session(sessionID)` | `actionResponseTickets`; `actionResponseTasks`; the untracked task (TA:7155); `actionResponsesFinished*`, whose idle wait becomes the core's idle barrier |
+| A18, event | Flow `clientEvent`. Link `submit` makes the request `keeper.handleClientEvent`. On an error, the error reply is emitted in its result's step | the membership-stamp re-read at TA:4128 and its hold point. The stamp check becomes the key's liveness |
+| A19 | Unchanged. Two pending actions are two instances, and each answer is emitted in its own result's step, in the keeper's result order | nothing |
+| A15, A16 | The deferral becomes the session lane. A frame that arrives while the session's join holds the lane parks there, in arrival order, bounded by today's limit (`deferredInboundLimit`, TA:711; overflow still closes, TA:3810). The flip's step releases the lane, and the parked frames run in order | `inboundAfterFlip`; `startInboundDrain` and its `Task`; `inboundDrainsRunning`; the drain token |
+| A17 | The routing (`routingTable.route`) runs in the frame's first link, inside the step, with the session's membership read in that same step. A leave and rejoin can't interleave with it: all three are chains on the same lane | `InboundSender`'s stamp and ticket for frames from the core. The router-facing `admittedAs:` stamp stays for the router's own sends |
+| A29 | Key `.debugFreeze`. A freeze is a step that starts the key and makes the settle a request. Release, refreeze and auto-resume are inputs, and auto-resume is a timer on the key. A refreeze supersedes the key, so a late settle result and a superseded auto-resume are dropped | `debugFreezeTickets`, `settleTask`, `autoResumeTask` |
+| A30 | `landDidFail` becomes an input, `.landFailed(failure)`. Its step ends every session's key, which abandons their frames' requests, and emits the closes as outputs. The keeper's call returns once the input is accepted | the actor loop in `closeSessionsForLandFailure`; its per-session state writes move into the step |
 
-After the answer, `submitNotedFailure` (TA:7125, 7136, 7212, 7223) awaits only on an encode failure. The output gate is already closed in the send's segment, so nothing after that await sends.
+### 2.2 Rows that don't move, and why
 
-## 3. Every path that sends an answer (P1)
+- **A14:** NIO's chain is the outer order, and it stays (§3).
+- **A26, A27:** the writer is a synchronous FIFO. A producer's enqueue is one call with no await, made inside the step that decided it. Moving the writer onto the core would add a hop per frame and remove no interleaving.
+- **A28:** already a request on the keeper's core. The adapter's port holds no state.
+- **A32:** runs once, after the keeper's end. The only row it could interleave with is A30, which the keeper orders before it.
+- **A11, A12, A13, A21–A23:** owned by B3-3d 1c (A11, A12), #652 (A13) and #1333 (A21–A23).
 
-| Answer | Helper | Fence, in the enqueue's segment |
-|---|---|---|
-| ACK / completed response | `sendActionResponse` from TA:7117 | `ifCurrent(ticket)`, TA:7326 |
-| Pending job's response | `sendActionResponse` from TA:7204 | `isCurrent` at TA:7193 (also guards the task bookkeeping), then `ifCurrent` at TA:7326 again after the `recordProfiling` await |
-| Error reply, either path | `handleActionError` from TA:7128 / 7215 | `ifCurrent(ticket)`, TA:7433 |
-| Pending task never tracked (disconnect during `submitAction`) | `trackActionResponse` | `isCurrent` at TA:7173: the Task is cancelled; it still reads the job's slot, then finds the ticket stale at TA:7193 |
+## 3. Ordering: A14 under the core
 
-Two replies are not action answers, and are not part of A18:
-- the decode error, TA:3941: before any route call, with no handler await;
-- the client event's error reply, TA:4148: fenced by the membership stamp (#1039, TA:4128–4129, P3).
+**Today (P6):**
+- NIO's `InboundTaskChain` awaits the previous operation before running the next (`InboundTaskChain.swift:23–24`).
+- Each operation awaits `handleIncomingMessage` (`WebSocketSessionHandler.swift:574`).
+- For an action, `handleIncomingMessage` returns after `keeper.submitAction` (TA:7092), which assigns the keeper's sequence. The wait for the answer is a separate task.
+- For an event, it returns after `keeper.handleClientEvent` (TA:4072).
+- So the keeper sees each connection's frames in arrival order.
+- A frame deferred during a join returns at once: it is queued in `inboundAfterFlip`, and the drain keeps the order.
 
-That second difference is deliberate, and this plan doesn't change it:
-- an action's answer belongs to the **connection**. Rev 0.1: the ticket is ended only by `endSessionOwnState` (TA:1574–1596), and both its callers are connection-scoped. They are the disconnect (`disconnectDetach`, TA:1652) and a join's end that finds its connection closed (`joinEndUndoClosed`, TA:3696, #1097 I1). P4 lists them;
-- an event's error reply belongs to the **membership**: a same-connection rejoin drops it.
+**On the core, three things keep the order:**
+1. **NIO's chain is unchanged.** The `.inbound` input's reply comes when the frame is accepted:
+   - either its `submit` link's result has stepped (the keeper took the intake and assigned the sequence), as today;
+   - or the frame has parked on its session's lane behind a chain, as today's deferral returns at once.
 
-Row q1 (§5) pins the action side.
+   The next frame isn't decoded until that reply.
+2. **The lane is FIFO.** A frame that arrives after the flip, while earlier frames are still parked, parks behind them. Frames arrive in NIO order and park in that order, so the keeper's intake order is the arrival order, the deferral included.
+3. **The lane orders a frame against the session's membership chains** (join, leave, disconnect, register), which today the stamp guards.
 
-## 4. SessionID reuse after a disconnect
+The pending answer's `await` link is not on the lane: it waits on its instance's own request. A slow answer therefore doesn't block the next frame, as today.
 
-**Today:**
-- The disconnect's `endSessionOwnState` ends the session's ticket and cancels its tracked tasks (TA:1594–1595, P3; reached from `disconnectDetach`, TA:1652).
-- A later connection under the same ID issues a fresh ticket at its first action (TA:7082, `ticket(for:) ?? issue`), **once the old connection's disconnect has run**. In that order, no answer captured under the old ticket is sent.
-- **Rev 0.1 (Review's nit): the in-flight order the SessionID contract excludes.**
-  1. The old connection's action is pending under ticket T.
-  2. The old connection closes, and a new connection under the same ID registers before the old disconnect's item runs.
-  3. That item then reaches `disconnectDetach`, finds `connectionGenerations[sessionID]` ≠ its generation, and returns before `endSessionOwnState` (TA:1622, #911; P4). T is never ended.
-  4. The new connection's first action takes T, and the old job's answer is sent to the new connection.
+**Row o1 pins this:**
+- frames 1..N from one connection, with a hold on the keeper's submit;
+- the keeper's intake order is 1..N;
+- an answer pending at the keeper doesn't block frame N+1;
+- frames that arrive during a held join, and the one that arrives right after the flip, reach the keeper in arrival order.
 
-  `handleConnection`'s contract requires a fresh ID per connection: the NIO server mints one per upgrade, and #652's C and E refuse a held ID at connect. So this is a reuse the contract excludes, not a gap in the stock path. (b)'s PR closes it cheaply anyway, so the answer belongs to the connection, not to the ID. The send captures `connectionGenerations[sessionID]` with the ticket at TA:7082, and compares it inside the same `ifCurrent` closure (TA:7326, 7433). A different generation drops the answer as a stale ticket would. Row q2 pins it.
-- A frame admitted under the old membership and routed after the disconnect never reaches `handleActionRequest`. Its stamp check drops it first (TA:3986, #1039).
+## 4. Hot path
 
-**Under (a):** the answer would be the flow's last link, and the fence would be the flow's key generation, ended by the same `endSessionOwnState`. Two consequences:
-- **The same guarantee, through a different object.** The link must still compare a value captured at the request: the flow's generation, or `sessionTickets`' ticket. A plain re-read of "is this session connected" is not enough, because a reused ID reads as connected. So (a) doesn't remove the generation; it moves it.
-- **The re-read must be the connection, not the membership.** Re-reading the membership stamp would drop answers across a same-connection rejoin, which today are delivered (row q1).
+Actions and events are the busiest path.
 
-**With #652 (`2026-12-14-sessionid-reuse-refusal.md`, open):** its C and E refuse a reused ID at the adapter's connect while the ID is held or retained in `endedSessions`. The reconnect in the rows below then stops being reachable through the stock path while the ID is retained. The ticket still covers an ID evicted from `endedSessions` (that plan's N13) and a direct caller of `onConnect`. So #652 doesn't make A18 removable, under (a) or (b).
+**What the move adds per frame:**
+- one `sendAndWait` into the core. It runs on the adapter's own executor, where `handleIncomingMessage` already runs, so there is no executor hop.
+- one step for the intake, and one for each result;
+- one request through the core's `perform` (`TransportAdapter+TurnActor.swift:11`, `@concurrent`), where today the code calls `await keeper.submitAction` directly. **This is the one added hop per keeper call, and the cost to watch.**
+- one flow-instance record per frame, removed at its end.
 
-## 5. Rows that pin it
+**What it removes:**
+- the ticket's issue and `ifCurrent` per answer;
+- the untracked task per pending action;
+- the stamp re-read on the event's error reply.
 
-Existing rows (P2), all in `TransportAdapterActionJobTests.swift`:
+**Measurement:**
+- a 7600X A/B after merge, on the merged SHA, not a gate (the A/B rule);
+- `ServerLoadTest` (release) on the action-heavy and event-heavy scenarios, plus the ws-loadtest report;
+- a regression opens an issue.
 
-| Row | Covers |
-|---|---|
-| :260 "A disconnect with held actions: nothing is sent…" | pending, the disconnect's rejection, error replies dropped |
-| :283 "An old connection's pending answer, held until the SessionID reconnected with a new pending action, is dropped" | pending answer across a reuse; hold `.actionResponse` |
-| :325 "A disconnect while submitAction returns a pending job…" | TA:7173's untracked task |
-| :347 "An ACK or an intake error held on its way back from the keeper across a disconnect and a reconnect is dropped" (×2) | completed and error answers across a reuse; hold `.actionSubmitted` |
+If the hop shows up, the fallback is to make the keeper's intake a synchronous request, since both run on the shared executor. That is decided from the numbers, not before.
 
-New, in (b)'s PR:
-- **q1, assumption until its run (rev 0.1: Review's shape).** On the ACK path:
-  1. Submit an action whose answer is `.completed` (`AdapterJobPlainAction`).
-  2. Hold it on its way back at the keeper's `.actionSubmitted`, the hold :347 uses.
-  3. Run a keeper-only leave and a rejoin on the same connection: no `onDisconnect`, no `onConnect`.
-  4. Release the hold.
+## 5. Pull requests
 
-  The ACK is delivered. The ACK path isolates the fence's subject. A pending job across a keeper-only leave can come back as an error, because the leave may end or refuse the player's job, and then the row would test the keeper's job rule instead. q1 pins the connection, not the membership, as the fence's subject, which is §3's difference from the event reply. If q1 is red on its first run, today's behavior differs from what this plan reads, and the plan comes back for a revision before any comment is written.
-- **The pending-response path across a same-connection rejoin has no row**, today or here, for the reason above. Its answer is the keeper's job rule's, and the fence adds nothing there that :283 doesn't pin.
-- **q2, assumption until its run (rev 0.1):** §4's in-flight order. A pending answer under the old connection's generation, then a registration under a new generation before the old disconnect's item runs: the old answer isn't sent to the new connection. If the adapter's direct API can't produce the order without a transport, q2 is written against the generation compare alone, and the PR says so.
+They come after B3-3d PR 1c and #1522 merge, and before the `AdapterMachine` sub-structs. Each opens after its base merges.
 
-Mutants for (b)'s PR. They are listed for the cloud, not run here, so each "goes red" is an **assumption** until its run:
+1. **M1: inbound as an input (A15–A17).**
+   - Adds the `.inbound` input on the session lane, routing in the step, the deferral as the lane, and the `.session(SessionID)` key.
+   - Removes `inboundAfterFlip` and the drain `Task`.
+   - Rows: o1, and B3-3's inbound rows.
+2. **M2: actions and events (A18, A19).**
+   - Adds the `action` and `clientEvent` flows, with answers emitted from the step.
+   - Removes `actionResponseTickets` and its tasks, and the event reply's stamp re-read.
+   - Rows: **acceptance rows q1 and q2** (§6), plus today's A18 rows.
+3. **M3: the land failure's closes (A30).** `.landFailed` as an input. Row a1.
+4. **M4: the debug freeze (A29).** The `.debugFreeze` key. It comes last because it is debug-only. Row f1.
 
-| Mutant | Expected red row |
-|---|---|
-| M1: delete TA:1594 (`actionResponseTickets.end`) | :283; :347 ×2 |
-| M2: TA:7326's `ifCurrent` → unconditional enqueue | :347 (`false`); :283 |
-| M3: TA:7433's `ifCurrent` → unconditional enqueue | :347 (`true`, the unregistered action's error) |
-| M4: TA:7082 always `issue`s a new ticket. A fresh issue doesn't end the old one, so this mutant should **survive** | none, and that's expected: it shows the fence is ended only by the disconnect, not by a new request |
-| M5 (rev 0.1): the ticket ended on a membership change. The adapter actor sees no keeper-only leave synchronously (the leave reaches the adapter's core only as `.entryRemoved` mail), so the mutant ends `actionResponseTickets` at the same-connection rejoin's in-turn admission, next to its `registerPlayer`: a membership-scoped fence | q1 (it tells connection from membership) |
-| M6 (rev 0.1): the generation compare inside `ifCurrent` removed | q2 |
+Each PR's mutants are listed in its body for the cloud, not run here.
 
-## 6. B3-3d PR 1c next door
+## 6. Acceptance rows
 
-1c (Code-1) edits the disconnect segment of `endSessionOwnState` (TA:1574–1596; called from `disconnectDetach` and `joinEndUndoClosed`, P4). That segment is:
-- `routerAnswerOwed.removeValue` (TA:1581), from 1b;
-- `failInTurnJoin` (TA:1582);
-- the attempt lifecycle's cancel setter, which the B3-3d plan moves to `JoinAttemptEnd.markEnded()`.
+**q1 and q2** carry over from rev 0.1. Their intent is unchanged:
+- **q1.** An ACK is held on its way back at `.actionSubmitted`. Meanwhile, the same connection runs a keeper-only leave and a rejoin, with no `onDisconnect` and no `onConnect`. The ACK is delivered. On the core this pins the key that abandons requests: it is the connection's session, not the membership. A keeper-only leave doesn't end `.session(sessionID)`.
+- **q2.** A new connection takes an old connection's `SessionID` before the old disconnect has run. The old connection's pending answer isn't sent. On the core, the new registration supersedes `.session(sessionID)` with the new connection generation, which abandons the old instance. If #652's G step refuses the new registration first, q2 becomes a G row.
 
-It also edits `AdapterMachine`'s inputs (the owed command and the answer step). A18's lines (TA:1594–1595) sit in the same function, a dozen lines below.
+**New rows:**
+- **o1:** the order (§3).
+- **a1:** a land failure ends a frame's pending request; no answer is sent after the 4016 close.
+- **f1:** a refreeze drops the first settle's late result.
 
-- **Under (b):** the change is a comment at TA:608–613 and a test row. It doesn't touch `endSessionOwnState`'s body or `AdapterMachine`, so it can land before, during or after 1c. A rebase over 1c is at most a context shift.
-- **Under (a):** the action flow would add an input to `AdapterMachine`, which P3 shows has none for actions today, and an end in `endSessionOwnState`. Both are 1c's files and segment. (a) would therefore wait until 1c merged, and sit behind it.
+## 7. Overlap with B3-3d PR 1c and #1522, by meaning
 
-**The trigger for (a):** a plan that moves `handlePlayerMessage` (TA:3977) onto the adapter's core. That plan owns A18 and names this section.
+- **1c** owns the join attempt's lifecycle: `JoinAttemptEnd.markEnded`, the keeper's mail wake, `routerAnswerOwed`, and `failInTurnJoin` in `endSessionOwnState`'s disconnect segment. 1c's join chain holds and releases the session lane. M1's deferral depends on that release point (the flip's step), so M1 rebases on 1c and re-reads where the lane is released.
+- **#1522** attaches a keeper's transport once. A30's `landDidFail` and A28's writer-drain wait are port calls on that attached transport. With attach-once there is one adapter per keeper, so M3's `.landFailed` input has one target, and no port identity is compared.
+- **Neither touches** the action path, the event path or the freeze.
 
 ## Probes
 
-- `Notes/plans/probes/2026-12-14-action-reply-fence/P1-answer-sites.sh` (`.out`):
-  - every `actionResponseTickets` site;
-  - every await between the capture and the answer;
-  - the two guarded enqueues;
-  - the disconnect's end;
-  - the frame's stamp check.
+- `Notes/plans/probes/2026-12-14-action-reply-fence/P1-answer-sites.sh` through `P4-connection-scope.sh` (`.out`), rev 0 and 0.1: today's answer sites and fences. They still describe today.
+- `Notes/plans/probes/2026-12-14-action-reply-fence/P5-a-table-audit.sh` (`.out`), rev 1, at 2089e502: each A-row's mechanism. Answers §1.
+- `Notes/plans/probes/2026-12-14-action-reply-fence/P6-order-and-hot-path.sh` (`.out`), rev 1, at 2089e502: NIO's per-connection chain, and the awaits an action and an event take on the adapter. Answers §3 and §4.
 
-  Answers §2, §3 and the first half of §4.
-- `Notes/plans/probes/2026-12-14-action-reply-fence/P2-pinning-rows.sh` (`.out`): the four existing rows (five cases), their hold points, and the other files that read the fence's test diagnostics. Answers §5's table.
-- `Notes/plans/probes/2026-12-14-action-reply-fence/P3-neighbours.sh` (`.out`):
-  - `endSessionOwnState`'s disconnect segment, 1c's neighbourhood (TA:1580–1596);
-  - `AdapterMachine` has no action input today;
-  - the client event reply's membership fence.
-
-  Answers §3's second table and §6.
-
-- `Notes/plans/probes/2026-12-14-action-reply-fence/P4-connection-scope.sh` (`.out`), rev 0.1:
-  - `endSessionOwnState` and its two callers;
-  - the disconnect's older-connection return (TA:1622) that skips it;
-  - where `connectionGenerations` is written;
-  - the keeper hold `.actionSubmitted` that q1 uses.
-
-  Answers §3's rev 0.1 line, §4's in-flight order and §6's function name.
-
-The behavioral claims are **assumptions**, each with the step that settles it: q1 and q2 are checked by their first runs in (b)'s PR, and M1–M6 by the cloud's mutant run. No build ran for this plan (plan only, by dispatch).
-
-## Pull requests
-
-- **One PR, "Document the action reply's fence as a ticket on purpose, and pin its connection subject (#1312)".** It carries:
-  - the comment at TA:608–613;
-  - the generation compare inside the answer's `ifCurrent` (§4, rev 0.1);
-  - rows q1 and q2;
-  - mutants M1–M6 listed for the cloud.
-
-  It closes #1312. It needs no trade-off or A/B.
-- (a) has no PR here. The plan that moves inbound dispatch onto the adapter's core carries it (§6).
+The design's behavioral claims are **assumptions**. They are settled by their PRs' rows (o1, q1, q2, a1, f1) and by the post-merge A/B. No build ran for this plan (plan only, by dispatch).
