@@ -834,6 +834,10 @@ struct LandRouterJoinTimeoutTests {
     func routerReadsTheTaskLocalBudget() async throws {
         let h = try await TimeoutHarness.make(budget: short)
         await h.router.setJoinTimeoutForTesting(nil)
+        // The read itself: without the variable the environment's budget is 12 s by default, which
+        // a held join would also reach, so the timeout below alone doesn't tell the reads apart.
+        let budget = await JoinTimeoutConfig.$budgetOverrideForTesting.withValue(.milliseconds(1)) { await h.router.joinBudget }
+        #expect(budget == .milliseconds(1), "the router's budget isn't the task-local override: \(String(describing: budget))")
         let (timer, gate) = await holdTimer(h, andRouterAt: .beforeAdmit)
         defer { timer.open(); gate.open() }
         let session = SessionID("s-task-local-router")
@@ -859,6 +863,12 @@ struct LandRouterJoinTimeoutTests {
     func adapterFallbackReadsTheTaskLocalBudget() async throws {
         let h = try await TimeoutHarness.make(budget: short)
         await h.router.setJoinTimeoutForTesting(.zero)
+        // The read itself, as in the router's control: the fallback deadline is 1 ms from now.
+        let now = ContinuousClock.now
+        let deadline = JoinTimeoutConfig.$budgetOverrideForTesting.withValue(.milliseconds(1)) {
+            TransportAdapter.flipDeadline(joinDeadline: nil, now: now)
+        }
+        #expect(deadline == now + .milliseconds(1), "the flip-wait fallback isn't the task-local override")
         let adapter = h.adapter
         await adapter.setJoinFlipHeldForTesting(true)
         let session = SessionID("s-task-local-flip")

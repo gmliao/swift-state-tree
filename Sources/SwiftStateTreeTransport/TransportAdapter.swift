@@ -2344,12 +2344,18 @@ package actor TransportAdapter: TransportDelegate {
         return true
     }
 
+    /// A flip waiter's deadline: the router's, or, for a join admitted without one, the join
+    /// budget in effect from now (`JoinTimeoutConfig.currentBudget`, #1536). Nil: none.
+    static func flipDeadline(joinDeadline: ContinuousClock.Instant?, now: ContinuousClock.Instant = .now) -> ContinuousClock.Instant? {
+        joinDeadline ?? JoinTimeoutConfig.currentBudget.map { now + $0 }
+    }
+
     private func startJoinWaiter(sessionID: SessionID, ticket: SessionTicket, joinDeadline: ContinuousClock.Instant?, attemptEnd: JoinAttemptEnd?) {
         joinWaiters[sessionID]?.resolve(.failure(.superseded))
         let waiter = JoinWaiter(ticket: ticket, attemptEnd: attemptEnd)
         joinWaiters[sessionID] = waiter
         if let attemptEnd { routerAnswerOwed[sessionID] = attemptEnd }
-        let deadline = joinDeadline ?? JoinTimeoutConfig.currentBudget.map { ContinuousClock.now + $0 }
+        let deadline = Self.flipDeadline(joinDeadline: joinDeadline)
         guard let timeout = Self.joinFlipTimeout(override: joinFlipTimeoutForTesting, deadline: deadline) else { return }
         waiter.timeout = Task { [weak self] in
             guard (try? await safeTaskSleep(for: timeout)) != nil, let adapter = self else { return }
