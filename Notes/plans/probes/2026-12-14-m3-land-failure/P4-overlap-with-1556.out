@@ -1,0 +1,48 @@
+# commit bf4d4d79791eac34d480e35fcd42b0c796bccec7 · GNU bash, version 5.2.21(1)-release (x86_64-pc-msys)
+# bash Notes/plans/probes/2026-12-14-m3-land-failure/P4-overlap-with-1556.sh
+== files #1556 touches on the failure path (diff against main, names only)
+ .../SwiftStateTree/Runtime/AdapterKeeperPort.swift |  10 +-
+ .../SwiftStateTree/Runtime/KeeperDrainFlow.swift   |  31 +--
+ Sources/SwiftStateTree/Runtime/KeeperMachine.swift | 228 +++++++++++----------
+ Sources/SwiftStateTree/Runtime/KeeperModel.swift   |  59 +++---
+ Sources/SwiftStateTree/Runtime/KeeperOwner.swift   |  64 ++++--
+ .../SwiftStateTree/Runtime/KeeperSideStore.swift   |   2 -
+ .../SwiftStateTree/Runtime/KeeperTurnSide.swift    |  38 ++--
+ .../Runtime/LandKeeper+ReplayLegacy.swift          |   7 +-
+ Sources/SwiftStateTree/Runtime/LandKeeper.swift    | 202 +++++++++---------
+ .../Runtime/LandKeeperTransport.swift              |  16 +-
+ Sources/SwiftStateTree/Runtime/LiveLandTurns.swift |   6 +-
+ .../SwiftStateTree/Runtime/TransportAttach.swift   |  22 ++
+ 12 files changed, 376 insertions(+), 309 deletions(-)
+== landDidFail, failureClosedPort and teardownPort at main
+origin/main:Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:86:                FlowAsk(progress, payload: frame.side.teardownPort)
+origin/main:Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:88:                if let failure = progress.failure { await port?.landDidFail(failure) }
+origin/main:Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:135:                frame.side.teardownPort = nil
+origin/main:Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:136:                frame.side.failureClosedPort = nil
+origin/main:Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:169:            frame.side.teardownPort = frame.side.attachedTransport ?? frame.side.sharedBoundRequester
+origin/main:Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:290:        let captured = side.teardownPort
+origin/main:Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1727:        store.withSide { $0.failureClosedPort = nil }
+origin/main:Sources/SwiftStateTree/Runtime/KeeperMachine.swift:2465:           KeeperModel.drainFlowIsAnotherPort(port, than: side.failureClosedPort ?? side.teardownPort)
+origin/main:Sources/SwiftStateTree/Runtime/KeeperMachine.swift:3251:        guard let (failure, port) = store.withSide({ side in side.failure.map { ($0, side.failureClose
+origin/main:Sources/SwiftStateTree/Runtime/KeeperMachine.swift:3259:        // recorded there (`failureClosedPort`, #1425: a step may bind another port between the
+origin/main:Sources/SwiftStateTree/Runtime/KeeperMachine.swift:3266:            side.teardownPort = port
+origin/main:Sources/SwiftStateTree/Runtime/KeeperMachine.swift:3267:            side.failureClosedPort = nil
+origin/main:Sources/SwiftStateTree/Runtime/KeeperTurnSide.swift:193:    var teardownPort: (any LandKeeperTransport)?
+origin/main:Sources/SwiftStateTree/Runtime/KeeperTurnSide.swift:198:    var failureClosedPort: (any LandKeeperTransport)?
+origin/main:Sources/SwiftStateTree/Runtime/LandKeeper.swift:5524:        side.failureClosedPort = transport
+origin/main:Sources/SwiftStateTree/Runtime/LandKeeperTransport.swift:66:    func landDidFail(_ failure: LandFailure) async
+origin/main:Sources/SwiftStateTree/Runtime/LandKeeperTransport.swift:402:    public func landDidFail(_ failure: LandFailure) async {}
+origin/main:Sources/SwiftStateTree/Runtime/LandKeeperTransport.swift:519:    func landDidFail(_ failure: LandFailure) async { drop("landDidFail") }
+== the same at #1556's head
+471499d4be4707860098278a9900c65486779d7d:Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:85:                FlowAsk(progress, payload: frame.side.teardownPort)
+471499d4be4707860098278a9900c65486779d7d:Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:87:                if let failure = progress.failure { await port?.landDidFa
+471499d4be4707860098278a9900c65486779d7d:Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:133:                frame.side.teardownPort = nil
+471499d4be4707860098278a9900c65486779d7d:Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:166:            frame.side.teardownPort = frame.side.attachedTransport
+471499d4be4707860098278a9900c65486779d7d:Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:286:        KeeperDrainNotifyPayload(captured: side.teardownPort)
+471499d4be4707860098278a9900c65486779d7d:Sources/SwiftStateTree/Runtime/KeeperMachine.swift:3290:        store.withSide { side in side.teardownPort = port }
+471499d4be4707860098278a9900c65486779d7d:Sources/SwiftStateTree/Runtime/KeeperTurnSide.swift:197:    var teardownPort: (any LandKeeperTransport)?
+471499d4be4707860098278a9900c65486779d7d:Sources/SwiftStateTree/Runtime/LandKeeperTransport.swift:66:    func landDidFail(_ failure: LandFailure) async
+471499d4be4707860098278a9900c65486779d7d:Sources/SwiftStateTree/Runtime/LandKeeperTransport.swift:409:    public func landDidFail(_ failure: LandFailure) async {}
+471499d4be4707860098278a9900c65486779d7d:Sources/SwiftStateTree/Runtime/LandKeeperTransport.swift:529:    func landDidFail(_ failure: LandFailure) async { drop("landDidFa
+== does #1556 touch the adapter's landDidFail or closeSessionsForLandFailure?
+no

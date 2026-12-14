@@ -1,0 +1,13 @@
+# commit d7f5bbddef6a72e8e80501880b462ee8050b26ff · Swift version 6.4.3 (swift-6.4.3-RELEASE), the pinned swift:6.4.3-noble container (Linux x86_64), tree synced from that commit
+# bash Notes/plans/probes/2026-12-14-m3-land-failure/P3-held-close-vs-destroy.sh (the m3-a..m3-i lines; m3-r is P6's)
+swift test --skip-build --filter ProbeM3HeldClose|ProbeM3RouterForward rc=0
+PROBE m3-a logWhileHeld=["close-start"] logAfter=["close-start", "close-end", "finalize"] closes=[4016]
+PROBE m3-b logWhileHeld=[] closeStartedWhileHeld=0 closesWhileHeld=[] logAfter=["hook-end", "finalize"] closes=[] closeStartsAfterDrain=0
+PROBE m3-c closeStartedBeforeHookReturned=0 logWhileCloseHeld=["hook-end", "close-start"] logAfter=["hook-end", "close-start", "close-end", "finalize"] closes=[4016]
+PROBE m3-d teardownEnds before=0 afterManual=1 afterDrain=2 logWhileHeld=["close-start"] logAfter=["close-start", "close-end", "finalize"] closes=[4016]
+PROBE m3-e lateSessionClosedByFallback=true firstCloses=[4016] lateCloses=[4016]
+PROBE m3-f connectedWhileHeld=false logWhileHeld=["close-start"] logAfter=["close-start", "close-end", "finalize"] closes=[4016]
+PROBE m3-g log=["finalize"] closeStarted=0 teardownEnds=1
+PROBE m3-h closes=[4016] closeStarts=1
+PROBE m3-i closes=[4010] closeStarts=1 log=["close-start", "close-end", "finalize"]
+✔ Test run with 10 tests in 2 suites passed after 0.016 seconds.

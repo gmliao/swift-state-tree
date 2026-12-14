@@ -1,0 +1,80 @@
+# commit 719e7dccd6673e70179913a60c093e78d9c35972 · GNU bash, version 5.2.21(1)-release (x86_64-pc-msys)
+# bash Notes/plans/probes/2026-12-14-m3-land-failure/P1-reachability-census.sh
+== callers of landDidFail in Sources (a call, not a declaration)
+Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:88:                if let failure = progress.failure { await port?.landDidFail(failure) }
+== the declarations
+Sources/SwiftStateTree/Runtime/LandKeeperTransport.swift:66:    func landDidFail(_ failure: LandFailure) async
+Sources/SwiftStateTree/Runtime/LandKeeperTransport.swift:402:    public func landDidFail(_ failure: LandFailure) async {}
+Sources/SwiftStateTree/Runtime/LandKeeperTransport.swift:519:    func landDidFail(_ failure: LandFailure) async { drop("landDidFail") }
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:123:    public func landDidFail(_ failure: LandFailure) async {
+== the hook: every write
+Sources/SwiftStateTreeTransport/LandManager.swift:651:            await transportAdapter.setLandFailureHook { [landID, epoch] in await stop(landID, epoch) }
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:124:        if let landFailureHook, await landFailureHook() { return }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1114:    private(set) var landFailureHook: (@Sendable () async -> Bool)?
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1117:    package func setLandFailureHook(_ hook: @escaping @Sendable () async -> Bool) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1118:        landFailureHook = hook
+== LandManager's installation (the only production setter)
+            eventHashes: eventHashes,
+            clientEventHashes: clientEventHashes,
+            logger: logger,
+            // With a shared transport the router owns its delegate and every join.
+            joinsThroughRouter: sharedTransport != nil
+        )
+        if let syncLagPolicy {
+            await transportAdapter.setSyncLagPolicy(syncLagPolicy)
+        }
+        if let stop = landFailureStop.current {
+            // This instance's epoch, captured now: the stop detaches only this instance.
+            await transportAdapter.setLandFailureHook { [landID, epoch] in await stop(landID, epoch) }
+        }
+        
+        // Configure record metadata (deterministic re-evaluation). After the adapter exists: the
+        // sync stream is recorded only when the keeper's transport runs the phase in turn.
+== every TransportAdapter( construction in Sources, Examples and Benchmarks
+Sources/KeeperStepBench/AdapterStepDriver.swift:25:    let adapter = TransportAdapter(keeper: keeper, transport: WebSocketTransport(), landID: "adapter-step-bench")
+Sources/SwiftStateTreeBenchmarks/TransportAdapterConcurrentStabilityBenchmarkRunner.swift:140:        let adapter = TransportAdapter(
+Sources/SwiftStateTreeBenchmarks/TransportAdapterSyncBenchmarkRunner.swift:244:        let adapter = TransportAdapter(
+Sources/SwiftStateTreeTransport/LandManager.swift:627:        let transportAdapter = TransportAdapter(
+Sources/SwiftStateTreeTransport/LandRouter.swift:863:                await forwardToTransportAdapter(message: message, sessionID: sessionID, transportMsg: transportMsg, frame: frame)
+Sources/SwiftStateTreeTransport/TransportAdapterBenchmarkHandle.swift:34:        adapter = TransportAdapter(
+Examples/Demo/Tests/DemoContentTests/SyncTablesFrameIdentityTests.swift:62:        adapter = TransportAdapter(
+Examples/GameDemo/Tests/SyncTablesFrameIdentityTests.swift:77:        adapter = TransportAdapter(
+== the host's hook: its installation closure (a gone server answers false) and every answer of stopForFailure (the whole function)
+125:         landManager.landFailureStop.set { [weak landManager, weak landRouter] landID, epoch in
+126:             guard let landManager, let landRouter else { return false }
+127:             return await Self.stopForFailure(
+128:                 landID: landID, epoch: epoch, landManager: landManager, landRouter: landRouter,
+129:                 stops: stops, timeout: stopTimeout, logger: logger
+130:             )
+131:         }
+301:             return true
+318:                 return true
+320:             if detachedEpoch == epoch { return true }
+322:             if flight.epoch == epoch { return false }
+326:                 return false
+== the stop's close code is the land's cause as of each close request (4016 on a failed land)
+253:            keeper.destructionCause == .failed ? .landFailed : .landStopped
+== a host shutdown closes with 1001, not 4016
+433:        await transport.stop(closingWith: .goingAway)
+== zero calls: the guards before the notice (a drain already requested; an ordinary drain the land failed during)
+3176:        guard !drainRequested else { return }
+3250:        guard !drainRequested else { return }
+220:    var teardownStartsOnFailure: Bool = false
+== the port the failure teardown captures (main): failureClosedPort ?? attachedTransport ?? sharedBoundRequester.port
+3251:        guard let (failure, port) = store.withSide({ side in side.failure.map { ($0, side.failureClosedPort ?? side.attachedTransport ?? side.sharedBoundRequester.port) } }) else { return }
+== the public registration API's callers in Sources and Examples (none besides tests)
+none
+== the keeper's only call: the drain flow's failureNotice link
+88:                if let failure = progress.failure { await port?.landDidFail(failure) }
+== the abandoned-destroy path that reaches the adapter's teardown without the keeper
+Sources/SwiftStateTreeNIO/NIOLandServer.swift:425:            await adapter.endSessionTicketsForTeardown()
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:132:        endSessionTicketsForTeardown()
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2163:    package func endSessionTicketsForTeardown() {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2167:        coreSend("endSessionTicketsForTeardown", .membershipTeardown)
+== tests that call closeSessionsForLandFailure directly (the direct branch's callers besides landDidFail)
+Tests/SwiftStateTreeTransportTests/SupersedeCloseOrderTests.swift:650:        await f.adapter.closeSessionsForLandFailure(
+Tests/SwiftStateTreeTransportTests/TakeoverRetiresOldSessionTests.swift:680:        await adapter.closeSessionsForLandFailure(LandFailure(kind: .syncP
+Tests/SwiftStateTreeTransportTests/TakeoverRetiresOldSessionTests.swift:895:            await adapter.closeSessionsForLandFailure(
+Tests/SwiftStateTreeTransportTests/TakeoverRetiresOldSessionTests.swift:1447:        await adapter.closeSessionsForLandFailure(Self.landFailure)
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:125:        await closeSessionsForLandFailure(failure)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5153:    func closeSessionsForLandFailure(_ failure: LandFailure) async {
