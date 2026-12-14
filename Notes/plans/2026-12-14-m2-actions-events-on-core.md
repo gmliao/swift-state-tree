@@ -2,9 +2,23 @@
 
 Rev 1 (draft), plan only. Base: main at b768e95c.
 
-**Rev 1** folds in Review's GO notes on rev 0 (f855eb575):
+**Rev 1** (WIP: P4's run is pending) folds in two reviews of rev 0 (f855eb575).
+
+From Review's GO notes:
 - should: what the intake's caller gets when `.actionSubmitted` never steps (§2.6);
 - nit: a nil captured generation is never dropped (§2.3).
+
+From the Codex track (5 must, 4 should, 1 nit):
+- M1: the answer's key is started explicitly; a refused request gets exactly one consume; the key ends on completion (§2.1);
+- M2: a pre-cancelled worker still reads first; a `.waiting` entry's terminal owner is the key's end, not a result that may never step (§2.1);
+- M3: the intake's caller is owned (§2.1);
+- M4: the session-end bridges (§2.4);
+- M5: executable probes P4 (Probes);
+- S1: the counter stays pending-only (§2.5);
+- S2: o1 through the real chain, both ways (§4);
+- S3: f1 extended (§4);
+- S4: x1 asserts the application state and a read count (§4);
+- N1: q2's assertions (§4).
 
 This is M2 of the move plan (`2026-12-14-action-reply-fence.md`, #1531, rev 2.1). That plan details M1 (the inbound drain) and outlines M2 with its open questions, taken from the Codex track on #1531 rev 1:
 - M3: the pending sequence's consumer, exactly once;
@@ -52,24 +66,50 @@ An action is two pieces of work with different owners. Each is a machine-level r
 
 **The intake: `turn.run(.actionSubmit(token, …))`, untracked and never cancelled** (`Turn.swift:205–207`, P1).
 - Today the actor awaits `submitAction` whatever happens to the session meanwhile. So an intake that started runs to its end, as today: an action sent just before a disconnect is submitted, as today.
-- Its result comes back as a control input, `.actionSubmitted(token, result)`.
+- Its result comes back as a control input, `.actionSubmitted(token, result)`, with no caller.
 - The intake holds no lane and no key, so a disconnect, leave or register of that session never waits behind a held intake (initialization, freeze, tickless turn). Row d1 pins it.
+- **The change in cancellation** (Codex M3). Today a caller's cancel reaches the keeper's intake: the `cancelled` flag read at the intake, and a tickless land's flag set in `onCancel` (`KeeperOwner.swift:305–323`). Untracked work is never cancelled, so a cancelled inbound task no longer reaches the intake. The connection's end is what ends the answer (§2.4). Row k1 pins it.
 
-**The answer's wait: `turn.request(.actionAwait(token, sequence), for: .actionAnswer(token))`, a tracked request on a host key of its own.**
-- The connection's end ends the key. The core cancels the work of an abandoned request (`TurnActor.swift:25`, P1). The keeper's `awaitActionResult` then cancels the job in its `onCancel`, and its call, which ignores cancellation, still reads the slot. So the disconnect cancels the job, as today, and the slot is read once.
-- `perform` returns nil for a cancelled await (the core's contract), and a late real result goes to `handleLateResult`, which drops it.
+**The intake's caller is owned** (Codex M3). `handleActionRequest` calls `sendAndWait(.actionIntake(…), cancellation: .ignoresCancel)`.
+- `.actionIntake` is a **normal** input (`.normal(waitsFor: nil, belongsTo: nil)`), not `.control` (the adapter's default, AdapterMachine:239–243). So a closed core refuses it with `TurnError`, handled in §2.6.
+- Its step stores the caller (`turn.input`) in the entry. The untracked result's step replies to that stored caller, exactly once:
+  - on `.completed`, an error or `.pending`;
+  - if the entry was ended meanwhile, with the ended answer.
+- The teardown's step answers a still-held caller first (§2.6) and marks it answered, so the later result doesn't reply again.
+- P4's m2-c and m2-d probe the two paths: a reply from a run's result, and a held caller that `endAll` leaves to the machine.
+
+**The answer's wait: a tracked request on a host key of its own** (Codex M1).
+- The step that handles `.pending(sequence)` calls `turn.start(.actionAnswer(token))` and checks that it returned true. It then calls `turn.request(.actionAwait(token, sequence), for: .actionAnswer(token))` and checks that the result isn't nil.
+- **If either is refused** (after `endAll`, P4 m2-a), that step issues exactly one `turn.run(.actionConsume(sequence))` instead.
+- The key is **ended when the answer's result steps**. The result closes the request but not its key (`TurnActor.swift:514–520`), so the step ends the key itself.
+- The connection's end also ends the key (§2.4). The core cancels the work of an abandoned request (`TurnActor.swift:25`, P1).
+
+**`perform`'s `.actionAwait` reads first, always** (Codex M2).
+- A worker can already be cancelled when `perform` starts: a request abandoned in its own step still launches, pre-cancelled (P4 m2-b; `AbandonedWorkerCancellationTests.abandonedBeforeTheLaunch`). So `perform` never returns early: it calls `keeper.awaitActionResult(sequence)` first in every case.
+- For a cancelled caller, the keeper's `onCancel` cancels the job at once, and the call, which ignores cancellation, reads the slot (`KeeperOwner.swift:332–346`). The point that is safe to cancel at is after the read.
+- After the read, a cancelled worker bumps the finished counter (§2.5) and returns nil, the core's contract for a cancelled `perform`. A live one returns `.actionAwaited(token, result)`.
+
+**A `.waiting` entry's terminal owner is the key's end, not its result** (Codex M2). A cancelled worker's nil never steps (P4 m2-b). So:
+- the step that ends `.actionAnswer(token)` (the connection's end, §2.4) removes the entry;
+- a late real result goes to `handleLateResult`, which finds no entry and drops it.
 
 **The token's table on the model.** `pendingActions[token]` holds:
 - the session, its connection generation (§2.3), the request ID and the action type;
+- the stored intake caller, until it is answered;
 - the state: `.submitting`, then `.waiting(sequence)`;
 - `ended: Bool`.
 
-**Exactly once.** A sequence is read by exactly one keeper call, issued in exactly one step: the step that handles `.actionSubmitted(token, .pending(sequence))`.
-- If the entry isn't ended, that step issues `.actionAwait` on `.actionAnswer(token)`.
-- If the entry was ended while the intake ran (the connection's end marks it, §2.4), the step issues `turn.run(.actionConsume(sequence))`. Its `perform` starts the keeper's read in a child task, cancels the task at once and awaits it. That is today's TA:7173–7174 pattern: the job is cancelled and the slot is read.
-- No other step issues a read for that sequence, so the slot can't be read twice. Every `.pending` result reaches that step, as a control input from untracked work, so a read can't be missed.
+**Exactly once.** A sequence is read by exactly one keeper call, issued in exactly one step: the step that handles `.actionSubmitted(token, .pending(sequence))`. That step issues one of two calls:
+- `.actionAwait` on its started key, when the entry isn't ended and both the start and the request are accepted;
+- otherwise `turn.run(.actionConsume(sequence))`. Its `perform` starts the keeper's read in a child task, cancels the task at once, awaits it and bumps the counter. That is today's TA:7173–7174 pattern: the job is cancelled and the slot is read.
 
-Row x1 extends `disconnectDuringSubmitReturn`: the disconnect lands between the intake's return and its result's step, and `slots: 0, started: 1` holds. Row x2 checks the same during the answer's wait.
+No other step issues a read for that sequence, so the slot can't be read twice. Every `.pending` result reaches that step: it is a control input from untracked work, which steps even after `endAll` (`Turn.swift:115–117`). So no read is missed.
+
+Rows:
+- **x1** extends `disconnectDuringSubmitReturn`: the disconnect lands between the intake's return and its result's step.
+- **x2** checks the same during the answer's wait.
+- **x3**: a pre-cancelled `.actionAwait` (its key ended in the step that issued it).
+- **x4**: an answer requested after the core's `endAll` takes the consume.
 
 ### 2.2 The steps
 
@@ -102,7 +142,27 @@ Row x1 extends `disconnectDuringSubmitReturn`: the disconnect lands between the 
 
 ### 2.4 The connection's end
 
-The disconnect's step (B3-1b's `disconnect` flow), and the other ends of a session's state (a close, the land-failure close, the teardown), mark every entry of that session and generation `ended`. In the same step they end each `.actionAnswer(token)` key for entries in `.waiting`. A disconnect with no generation (the router's leave-and-close) ends all the session's entries, as today's ID-only end does.
+**Every end of a session's state is a bridge** (rev 1, Codex M4). Today only `endSessionOwnState` ends the answers. Each place below calls `send(.actionSessionEnded(sessionID, generation))` in the segment that ends the session's state. That is a synchronous submit, and `TurnActor.send`'s contract orders it (#1531 §2.2). The bridges:
+
+| Bridge | Where | Today ends the answers? |
+|---|---|---|
+| the disconnect, and the join end's undo of a closed connection | `endSessionOwnState` (TA:1574–1595), called from the disconnect and from `joinEndUndoClosed` (TA:3692–3696) | yes |
+| a final frame and close (an overflow, a refused join) | `sendFinalFrameAndClose` (`TransportAdapter+Outbound.swift:132`) | no: only a later disconnect does |
+| the lag close | `endAndCloseSession` (TA:5216) | no |
+| the land failure's direct close | `closeSessionsForLandFailure` (TA:5176), per session, before its await | no |
+| the teardown | `endSessionTicketsForTeardown` (TA:2177), for every session | no |
+
+`.actionSessionEnded`'s step does three things:
+- it marks every entry of that session ended, for that generation, or for every generation if it is nil (the router's leave-and-close, as today's ID-only end);
+- it ends each `.actionAnswer(token)` key of a `.waiting` entry, and removes those entries (§2.1's terminal owner);
+- the teardown's bridge also answers every held intake caller (§2.6).
+
+**What changes for a close without a disconnect:** its pending answers end at the close's decision instead of at a later disconnect. Nothing could reach the session after that decision anyway: `endedSessions` drops its frames.
+
+Rows, each for an entry in `.submitting` and in `.waiting`:
+- **b1**: a close without a disconnect;
+- **b2**: a land failure on its own, with no host;
+- **b3**: the land's destruction.
 
 This replaces `actionResponseTickets`, `actionResponseTasks`, `trackActionResponse` and `finishActionResponse`.
 
@@ -110,15 +170,20 @@ This replaces `actionResponseTickets`, `actionResponseTasks`, `trackActionRespon
 
 - **A14.** `handlePlayerMessage` returns at the intake's result, so NIO's chain decodes frame N+1 only after frame N's intake, as today. The routing table's async call (S3) sits before the intake and is unchanged: N is routed and taken in before N+1 is decoded.
 - **A19.** Answers of two pending actions are emitted in the order their results step. No order between them is promised (B2 plan:47, Codex S5).
-- **The counter.** The model counts finished answers (sent or dropped) in the steps of §2.2. The test wait becomes a core wait on that count. It is not the core's idle barrier (Codex S6): a dropped answer counts, and work with nothing in flight doesn't.
+- **The counter stays pending-only** (rev 1, Codex S1). Today `noteActionResponseFinished` counts only pending answers, after their read (TA:7191–7193, 7228–7234), and tests wait on absolute counts (`TransportAdapterActionJobTests:312–318`). M2 keeps that meaning: one count per `.pending` sequence, after its slot was read, whether the answer was sent or dropped. A `.waiting` entry's read can end in a cancelled worker whose nil never steps (§2.1), so the counter can't live only on the model. It becomes a nonisolated, lock-protected test counter with today's waiter API. It is bumped by `.actionAwaited`'s step for a live answer, and by `perform` after the read for a cancelled `.actionAwait` or an `.actionConsume`. It is not the core's idle barrier (Codex S6).
 
 ### 2.6 When `.actionSubmitted` never steps for its caller (rev 1, Review's should)
 
 - **The caller's policy is `.ignoresCancel`.** Today `handleActionRequest` awaits the submit to its end, so a cancelled inbound task doesn't withdraw an intake that already started.
 - **The adapter's teardown with `.submitting` entries.**
-  - `TurnActor`'s contract (`TurnActor.swift:9–10`): a `sendAndWait` still waiting when the core is released is a bug, so the adopter answers its callers first. The teardown's step therefore replies to every `.submitting` entry's caller with `.landClosed` and marks the entry ended, before `endAll`.
+  - `TurnActor`'s contract (`TurnActor.swift:9–10`): a `sendAndWait` still waiting when the core is released is a bug, so the adopter answers its callers first. The teardown's bridge (§2.4) therefore replies to every `.submitting` entry's caller with `.landClosed`, marks the caller answered and the entry ended.
+  - At this base the teardown doesn't call the adapter core's `endAll` (Codex M4; only `sessionTickets.endAll`, TA:2179). Rev 0's "before `endAll`" was wrong.
   - The intake's work keeps running: an effect's task keeps the actor alive until its result has been handled (`TurnActor.swift:6–7`).
-  - A late `.pending` still gets its consume. It doesn't rely on a step after `endAll` being able to start work. Instead, `perform`'s `.actionSubmit` settles the read itself: when the submit returns `.pending(sequence)` and the adapter's core has ended (a nonisolated flag that `endAll` sets), it runs `.actionConsume`'s read inline before it returns. That is the core's rule for work that changes something outside: it settles before returning. **Assumption**, row t1: an adapter torn down with a held intake answers the caller at the teardown, and the late `.pending` leaves `slots: 0`.
+  - A late `.pending` still gets its consume, from its own step:
+    - the result is a control input from untracked work, which steps even after an `endAll` (`Turn.swift:115–117`);
+    - its entry is ended, so the step issues `.actionConsume` through `run`, which `endAll` doesn't refuse;
+    - if a later change adds an `endAll` and the entry somehow isn't ended, the refused start or request takes the same consume (§2.1, P4 m2-a).
+  - **Row t1:** an adapter torn down with a held intake answers the caller at the teardown, and the late `.pending` leaves `slots: 0`.
 - **A refused intake** (the adapter's core is closed, so `sendAndWait` throws `TurnError`). `handleActionRequest` answers the client in that catch segment with the error frame today's refused intake gives (`LandInputRejection.landClosed`, the same `handleActionError` mapping). If the writer has already finished, the frame is dropped, as any frame is today after destruction. Events: no reply, as today for a closed land's queued event. Row t2.
 
 ## 3. Hot path (S4)
@@ -148,14 +213,18 @@ Each row is red first where today's code allows. Each is an **assumption** until
 
 | Row | What it pins |
 |---|---|
-| x1 | `disconnectDuringSubmitReturn`, extended: the disconnect lands between the intake's return and its result's step. `slots: 0, started: 1`, and nothing is sent |
-| x2 | A disconnect while the answer waits: the job is cancelled, its slot is read once, and nothing is sent |
+| x1 | `disconnectDuringSubmitReturn`, extended: the disconnect lands between the intake's return and its result's step. `slots: 0, started: 1`, and nothing is sent. Rev 1 (Codex S4) adds two checks, because cancellation can't undo an action already applied: the test land's state shows the action **not applied**, and a test count of the keeper's slot reads for that sequence is **exactly 1** (the count is added if the keeper has none) |
+| x2 | A disconnect while the answer waits: the job is cancelled, its slot is read once (the read count), the action isn't applied (the land's state), and nothing is sent |
+| x3 | A pre-cancelled `.actionAwait` (its key ended in the step that issued it): the read happens before the nil, and the read count is 1 (rev 1, Codex M2) |
+| x4 | An answer requested after the core's `endAll`: the start or the request is refused, and the one consume reads the slot (rev 1, Codex M1) |
+| k1 | A cancelled inbound task doesn't cancel an intake that started: the action is submitted, as today's awaited submit (rev 1, Codex M3) |
+| b1–b3 | §2.4's bridges: a close without a disconnect, a land failure on its own, and the destruction, each with an entry in `.submitting` and in `.waiting` (rev 1, Codex M4) |
 | d1 | A disconnect while the intake is held, by a freeze and by a held initialization: the disconnect runs at once, and the intake's eventual result sends nothing |
 | q1 | An ACK held at `.actionSubmitted` across a same-connection keeper-only leave and rejoin is delivered |
-| q2 | A pending answer under generation 1, a registration under generation 2 before the old disconnect: the answer isn't delivered to generation 2 (the transport's drop) |
+| q2 | A pending answer under generation 1, a registration under generation 2 before the old disconnect: the answer isn't delivered to generation 2. Rev 1 (Codex N1) asserts the mechanism: the answer's `SessionFrame` carried generation 1 (`noteOutboundInputForTesting`, TA+Outbound:167–174), and the transport's stale-generation drop counter rose by one (`framesDroppedStaleGeneration`, WebSocketTransport:955–964) |
 | e1 | An event's error reply across a leave and a rejoin as another player is dropped (today's #1039 row, on the core) |
-| o1 | Frames N and N+1 from one connection reach the keeper's intake in order; a pending answer doesn't block N+1 |
-| f1 | An answer that doesn't encode fails the land, through `.landFailureNoted` (today's #691 rows, on the core) |
+| o1 | Through the real per-connection chain (`InboundTaskChain`, `WebSocketSessionHandler.swift:568–579`), both ways (rev 1, Codex S2): (a) N held in its submit blocks N+1's intake; (b) N `.pending` with its answer held lets N+1's intake in |
+| f1 | An answer that doesn't encode fails the land, through `.landFailureNoted` (today's #691 rows, on the core). Rev 1 (Codex S3) extends it: the output gate is closed before the caller resumes; the wake reaches a keeper with no turn due; the first failure wins over a second; both encoders (the answer's and the error reply's). `.landFailureNoted` is a control input, so it steps after a close and after an `endAll` (`TurnActor.swift:399–406, 429–435`). The intake no longer waits for `submitNotedFailure`: the wake is untracked work |
 | c1 | The counter counts a dropped answer |
 | t1 | The adapter torn down with an intake held: the caller is answered `.landClosed` at the teardown, and the late `.pending` is consumed (`slots: 0`) (rev 1) |
 | t2 | An action after the adapter's core closed: the client gets today's `landClosed` error frame, or nothing once the writer finished (rev 1) |
@@ -165,7 +234,10 @@ Each row is red first where today's code allows. Each is an **assumption** until
 - the key's end at the disconnect removed: x2 goes red (the job is applied, or answered);
 - the captured generation replaced by the current one at the flush: q2 goes red;
 - the membership guard removed from the event's reply: e1 goes red;
-- the reply to the intake's caller moved to `.actionIntake`'s step: o1 goes red.
+- the reply to the intake's caller moved to `.actionIntake`'s step: o1(a) goes red;
+- `.actionAwait`'s `perform` returning nil before the read when cancelled: x3 goes red (read count 0);
+- the refused request's consume removed: x4 goes red;
+- one bridge's `send` removed (each in turn): its b-row goes red.
 
 ## 5. Replay
 
