@@ -34,12 +34,17 @@ struct JoinBudgetFormsTests {
         try await JoinTimeoutConfig.$budgetOverrideForTesting.withValue(.milliseconds(1)) {
             let land = try await AdapterTestHarness(joinBudgetFormsLand("budget-adapter-form"), initialState: JoinBudgetFormsState())
             await land.adapter.setJoinFlipHeldForTesting(true)
+            // The join's end reaches `.keeperJoinReturned` after its admission recorded the join, and
+            // before the session is registered with the transport: an open gate observes the arrival.
+            let returned = TestGate()
+            returned.open()
+            await land.adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await returned.arrive() })
             let call = land.begin(join: "p1", session: "s1")
             let adapter = land.adapter
-            let admitted = await withinHangBound {
-                while !(await adapter.isJoining(SessionID("s1"))) { await Task.yield() } // wall-clock: the admission records the join in a step with no event the test can await; a hang-bounded yield loop
-            }
-            #expect(admitted, "the join wasn't admitted")
+            let admitted = await returned.waitForArrivals(1, within: .seconds(10))
+            #expect(admitted, "the join never returned from the keeper admitted")
+            #expect(await adapter.isJoining(SessionID("s1")), "the join isn't recorded at the event")
+            await adapter.installHolds(nil)
             try await Task.sleep(for: armedTimerWindow) // wall-clock: gives a 1 ms flip timer, if armed, time to fire; a passing run arms none
             #expect(await land.adapter.inTurnJoinFailures[.timeout] == nil, "the held join was timed out: the form's budget isn't off")
             await land.adapter.setJoinFlipHeldForTesting(false)
@@ -60,11 +65,14 @@ struct JoinBudgetFormsTests {
             let landID = try #require(try await routed.join("p1", session: "s1"), "the first routed join wasn't bound")
             let adapter = try #require(await routed.manager.getLand(landID: landID)).transportAdapter
             await adapter.setJoinFlipHeldForTesting(true)
+            let returned = TestGate()
+            returned.open()
+            await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await returned.arrive() })
             let call = try await routed.begin(join: "p2", session: "s2", instance: landID.instanceId)
-            let admitted = await withinHangBound {
-                while !(await adapter.isJoining(SessionID("s2"))) { await Task.yield() } // wall-clock: the admission records the join in a step with no event the test can await; a hang-bounded yield loop
-            }
-            #expect(admitted, "the second join wasn't admitted")
+            let admitted = await returned.waitForArrivals(1, within: .seconds(10))
+            #expect(admitted, "the second join never returned from the keeper admitted")
+            #expect(await adapter.isJoining(SessionID("s2")), "the second join isn't recorded at the event")
+            await adapter.installHolds(nil)
             try await Task.sleep(for: armedTimerWindow) // wall-clock: gives a 1 ms flip timer, if armed, time to fire; a passing run arms none
             #expect(await adapter.inTurnJoinFailures[.timeout] == nil, "the held routed join was timed out: the form's budget isn't off")
             await adapter.setJoinFlipHeldForTesting(false)
