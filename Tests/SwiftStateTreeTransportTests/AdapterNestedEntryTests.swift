@@ -71,7 +71,7 @@ struct AdapterBackgroundWaitBoundTests {
         await land.adapter.installHolds(HoldRegistry.at(.failedPlanFollowUp) { await gate.arrive() })
         await land.adapter.beginBackgroundSyncForTesting()
         // The repair's worker is held past its delay: a background sync is live.
-        #expect(await gate.waitForArrivals(1), "the repair never reached its hold")
+        #expect(await gate.waitForArrivals(1, within: .seconds(10)), "the repair never reached its hold")
 
         #expect(await land.adapter.waitForSyncQuiescenceForTesting(timeout: .milliseconds(200)) == false,
                 "the wait returned true while a repair was held")
@@ -79,7 +79,7 @@ struct AdapterBackgroundWaitBoundTests {
         #expect(await land.adapter.waiterCountForTesting(.backgroundIdle) == 0)
 
         gate.open()
-        await land.adapter.waitForBackgroundSyncsForTesting()
+        #expect(await withinHangBound { await land.adapter.waitForBackgroundSyncsForTesting() }, "the background sync never finished")
         #expect(await land.adapter.hasLiveBackgroundSyncs == false, "the repair flow didn't retire")
         await land.adapter.installHolds(nil)
     }
@@ -91,7 +91,7 @@ struct AdapterBackgroundWaitBoundTests {
         let gate = TestGate()
         await land.adapter.installHolds(HoldRegistry.at(.failedPlanFollowUp) { await gate.arrive() })
         await land.adapter.beginBackgroundSyncForTesting()
-        #expect(await gate.waitForArrivals(1), "the repair never reached its hold")
+        #expect(await gate.waitForArrivals(1, within: .seconds(10)), "the repair never reached its hold")
 
         let adapter = land.adapter
         // Its deadline is far past the race's bound: only the cancel can end it in time.
@@ -107,7 +107,7 @@ struct AdapterBackgroundWaitBoundTests {
         #expect(await land.adapter.waiterCountForTesting(.backgroundIdle) == 0)
 
         gate.open()
-        await land.adapter.waitForBackgroundSyncsForTesting()
+        #expect(await withinHangBound { await land.adapter.waitForBackgroundSyncsForTesting() }, "the background sync never finished")
         await land.adapter.installHolds(nil)
     }
 }
@@ -123,7 +123,7 @@ struct AdapterEndedLagSyncWaitTests {
         // The current epoch: a request of an older one begins nothing (`staleEpochBeginsNothing`).
         let epoch = await land.adapter.syncLagTimerEpochForTesting
         await land.adapter.beginBackgroundSyncForTesting(lagEpoch: epoch)
-        #expect(await gate.waitForArrivals(1), "the lag sync never reached its hold")
+        #expect(await gate.waitForArrivals(1, within: .seconds(10)), "the lag sync never reached its hold")
         // A named end (`.endLagSyncs`): the record goes, the worker is still out.
         await land.adapter.stopSyncLagTimer()
         #expect(await land.adapter.hasLiveBackgroundSyncs, "the ended worker no longer counts as background work")
@@ -132,7 +132,7 @@ struct AdapterEndedLagSyncWaitTests {
         gate.open()
         await land.adapter.waitForSyncLagTimerSyncsForTesting(epoch: epoch)
         #expect(await land.adapter.lagSyncLive(epoch: epoch) == false)
-        await land.adapter.waitForBackgroundSyncsForTesting()
+        #expect(await withinHangBound { await land.adapter.waitForBackgroundSyncsForTesting() }, "the background sync never finished")
         #expect(await land.adapter.hasLiveBackgroundSyncs == false)
         await land.adapter.installHolds(nil)
     }
@@ -149,7 +149,7 @@ struct AdapterEndedLagSyncWaitTests {
         await land.adapter.beginBackgroundSyncForTesting(lagEpoch: old)
         #expect(await land.adapter.hasLiveBackgroundSyncs == false, "a stale epoch's request began a flow")
         #expect(await land.adapter.lagSyncLive(epoch: old) == false)
-        await land.adapter.waitForBackgroundSyncsForTesting()
+        #expect(await withinHangBound { await land.adapter.waitForBackgroundSyncsForTesting() }, "the background sync never finished")
         await land.adapter.installHolds(nil)
     }
 }

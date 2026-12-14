@@ -124,6 +124,18 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
         core.core.read { ($0.membership.rejoinReservations.values.reduce(0) { $0 + $1.count }, $0.membership.joinAttempts.count) }
     }
 
+    /// The keeper's flow engine's late-result tables as they are now (#1355): the closed requests
+    /// still waiting for their worker's late result (`retiring`), and the late results that
+    /// matched none (`lateUnmatched`).
+    func flowLateTables() async -> (retiring: Int, lateUnmatched: Int) {
+        guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a live keeper runs its flows on its core") }
+        return await Self.flowLateTables(core)
+    }
+
+    private static func flowLateTables(_ core: isolated LiveLandTurns) -> (retiring: Int, lateUnmatched: Int) {
+        core.core.read { ($0.flows.retiring.count, $0.flows.lateUnmatched) }
+    }
+
     /// #1278 F-b: the join's answer the keeper gives for `error`, a framework answer at the
     /// labelled link (nil: no place) in `phase`; nil when the keeper passes `error` through.
     func joinLandEndAnswer(failed: Bool, at label: String?, _ phase: FlowPlace.Phase) -> (any Error)? {
