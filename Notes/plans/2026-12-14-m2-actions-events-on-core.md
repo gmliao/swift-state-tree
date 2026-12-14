@@ -1,6 +1,6 @@
 # Plan: actions and client events on the adapter's core (#1312 M2, B2 rows A18, A19)
 
-Rev 2.2, plan only. Base: main at b768e95c. Line references added in rev 2.2 are at main a0a69800, the branch's merge.
+Rev 2.2.1, plan only. Base: main at b768e95c. Rev 2.2.1 replaces §2.4.1's rule (Codex's confirm on 06ee091e2: M2 GO, M1 still a must). Line references added in rev 2.2 are at main a0a69800, the branch's merge.
 
 **Rev 2.2, the last prose round.** It folds in the Codex delta on rev 2.1 (72422dd84): 3 must, 3 should and 2 nit. Review had no must or should, and verified P4-b's barrier as valid.
 
@@ -254,13 +254,31 @@ It then creates a fresh entry whose `.pending` lives on with no disconnect. Neit
 
 Events have the same gap.
 
-**The rule.** The model keeps `connectionEnds[sessionID]`: the last generation a bridge ended for that session, or `.all` for a nil-generation end.
-- **Written** by `.actionSessionEnded`'s step, for every bridge, the same-connection refusals, the overflow and the ceiling included. `.actionTeardown`'s flag covers the teardown.
-- **Read** by `.actionIntake`'s and `.eventIntake`'s steps. An intake whose captured generation is ended (equal to the recorded one, or any generation under `.all`) is refused at once:
-  - its caller is answered `.ended`, and nothing is sent: the connection is gone;
-  - no entry is created, and no submit runs.
-- **Durable.** The record isn't evicted. It is replaced only when a registration of that session **with a newer generation** binds: the register chain's commit sends `.actionSessionRegistered(sessionID, generation)`, which drops an older record. A nil-generation re-registration clears an `.all` record too. That reuse is outside `handleConnection`'s contract, and #652 owns it.
-- **q1 holds.** A keeper-only leave and rejoin on the same connection runs no bridge, writes no record, and the frame's generation is the live one.
+**The rule** (rev 2.2.1: Main's candidate, checked against the code; it replaces rev 2.2's `connectionEnds`, which Codex's confirm found unsound and unbounded). No ended generation is remembered.
+
+**An intake is admitted iff the frame's captured generation equals the session's current registered generation, and that registration isn't ended.**
+
+**The facts it rests on** (P7):
+- **Generations only increase.** `WebSocketTransport` mints each connection's generation from one counter, `lastConnectionGeneration += 1` (WebSocketTransport:549–550), so a session's later connection always has a larger generation.
+- **The current one is stored.** `connectionGenerations[sessionID]` is written at the registration's commit and at the in-turn bind (TA:2019, 3633–3635). It is removed by the disconnect's `endSessionOwnState` and by the supersede (TA:1563, 2618).
+
+**Where it is checked.** The intake's step can't read actor state, so the check runs in actor code: in `handleActionRequest`, and in the event path, in the segment that calls `sendAndWait(.actionIntake …)`. `sendAndWait` submits synchronously inside that segment, before its first suspension (`TurnActor.swift:58–67`). So the check and the submit are one segment:
+- a bridge that ran earlier has already changed what the check reads;
+- a bridge that runs later is ordered behind the intake's input by `send`'s FIFO, and sweeps the entry the intake created.
+
+**What "ended" is.** `endedRegistrations: Set<SessionID>` on the actor.
+- **Inserted** by every bridge that ends a session's state without removing its registration: the same-connection refusals, the post-join overflow, the writer-ceiling close, a final frame and close, the lag close, and the land failure's direct close.
+- **Removed** whenever `connectionGenerations[sessionID]` is written or removed, that is, when a new registration binds or the connection ends.
+- So it is **bounded by live registrations**, and there is nothing to reclaim: a session ID that never registers again leaves nothing behind once its connection ends.
+
+**What follows:**
+- **An older captured generation is always refused.** After a newer registration, the current generation is larger, so the old one doesn't equal it. A frame parked at `.inboundRouteCall` can't outlive its generation (Codex's confirm, row a6).
+- **q1 holds.** A keeper-only leave and rejoin on the same connection changes neither the generation nor the flag.
+- **A newer generation's own frames are admitted.**
+
+**Nil generations.** A transport that passes none (#240's defaults) gives a nil captured generation and no `connectionGenerations` entry. For those, the rule falls back to "the session is still registered here (`membershipCoordinator` knows its client) and not ended". A nil-generation `SessionID` reuse is outside `handleConnection`'s contract and is #652's.
+
+**A refused intake.** Its caller sends nothing (the connection is gone), creates no entry and runs no submit.
 
 **Rows:**
 - **a1:** a frame held at `.inboundRouteCall` across a same-connection refusal (b6a's order), with no disconnect: refused at its intake; no entry, no submit, no read.
@@ -268,6 +286,7 @@ Events have the same gap.
 - **a3:** the same across a writer-ceiling close.
 - **a4:** the same for an event.
 - **a5:** q1's order with a hold at `.inboundRouteCall`: delivered.
+- **a6** (rev 2.2.1): a frame of generation 1 held at `.inboundRouteCall` across generation 1's disconnect and generation 2's registration of the same `SessionID`: refused at its intake. Generation 2's own frame is admitted. After generation 2's disconnect, `endedRegistrations` and `connectionGenerations` hold nothing for the session.
 
 With this rule, the guarantee no longer rests on `endedSessions` (Codex S3).
 
@@ -367,7 +386,7 @@ Each row is red first where today's code allows. Each is an **assumption** until
 | t3, t4 | §2.6's teardown transition: an intake held across the teardown is refused; a repeated teardown answers nothing twice (rev 2) |
 | t5 | An action and an event, each held in its intake across the teardown, separately and with two teardowns. Expected: no second keeper submit; one completion each; exactly one wire reply for the action (the `landClosed` frame, from the sweep's flush) and none for the event; both tables empty. Rev 2.2 adds a forced encode failure of the action's late immediate result: the gate closes, and no frame and no second reply are sent (rev 2.1 and rev 2.2) |
 | t6 | A real destroy (`onLandDestroyed`) with an open writer and an action held in its intake. Expected: the `landClosed` frame is in the writer before `finish` and reaches the transport. In a variant whose connection already ended, no frame is sent and the caller gets `.swept` (rev 2.2, Codex M2) |
-| a1–a5 | §2.4.1's admission rule. Expected: a frame held at `.inboundRouteCall` across a same-connection refusal, a post-join overflow or a writer-ceiling close, or as an event, is refused at its intake, with no entry, no submit and no read. q1's order with the same hold is delivered (rev 2.2, Codex M1) |
+| a1–a6 | §2.4.1's admission rule. Expected: a frame held at `.inboundRouteCall` across a same-connection refusal, a post-join overflow or a writer-ceiling close, or as an event, is refused at its intake, with no entry, no submit and no read. q1's order with the same hold is delivered. An old-generation frame parked across a newer registration is refused, and nothing is left for the session after its last disconnect (a6) (rev 2.2 and rev 2.2.1, Codex M1) |
 | b6a–c | A refused re-registration. Expected: on the same connection, with an action waiting, its entry ends, its job is cancelled and its slot is read once (a); under another generation, the live entry is untouched (b); with a nil generation, it ends by ID (c) (rev 2.1) |
 | b7 | A post-join inbound overflow whose error frame fails to encode, with an action outstanding and no disconnect. Rev 2.2 (Codex M3) faults **the overflow encoder itself**: a new test hook on the overflow path's encode (TA:3776–3794), since `errorReplyEncodingFaultForTesting` reaches only the action-error encoder (TA:7397–7403). Expected: a detached close, no final frame, no disconnect, the entry ended, and its slot read once. The bridge sends the **current** generation (`closeGeneration(of:)`, the one the success path's `sendFinalFrameAndClose` resolves), not nil (Codex S1). On the success path, two bridges send the same generation. That is intended and idempotent: the second finds nothing to sweep. A variant asserts no extra read or reply (rev 2.1 and rev 2.2) |
 | f1b | A bridge between the submit and its completion, then a forced encode failure of the ended entry's immediate answer, for both encoders. Expected: the gate closes and the land fails; no frame is sent (rev 2.1) |
@@ -455,6 +474,10 @@ Both matched in all four tests, but m2-b's nil case wasn't proven by either. Exe
   - the event intake's rejection sends no frame;
   - NIO's inbound chain never cancels.
 
+- `Notes/plans/probes/2026-12-14-m2-actions-events/P7-generations.sh` (`.out`), rev 2.2.1, at a0a69800. Answers §2.4.1's rule:
+  - the transport's one generation counter;
+  - where `connectionGenerations` is written and removed;
+  - `sendAndWait`'s synchronous submit.
 - `Notes/plans/probes/2026-12-14-m2-actions-events/P6-admission-and-destroy.sh` (`.out`), rev 2.2, at a0a69800. Answers §2.4.1, §2.6's sweep and row b7:
   - the `.inboundRouteCall` park after the capture;
   - the same-connection refusals;
@@ -462,7 +485,7 @@ Both matched in all four tests, but m2-b's nil case wasn't proven by either. Exe
   - the action-error encoder's fault hook, which the overflow path doesn't reach;
   - the destroy's teardown before the writer's `finish`.
 
-P1–P3, P5 and P6 are source probes, and P4 is executable. The design's remaining behavioral claims are **assumptions**, settled by §4's rows and mutants. No build ran on the dev Mac for this plan: P4 ran on the cloud worker.
+P1–P3 and P5–P7 are source probes, and P4 is executable. The design's remaining behavioral claims are **assumptions**, settled by §4's rows and mutants. No build ran on the dev Mac for this plan: P4 ran on the cloud worker.
 
 ## Pull requests
 
