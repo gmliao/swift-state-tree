@@ -2,7 +2,7 @@
 
 Rev 1 (draft), plan only. Base: main at b768e95c.
 
-**Rev 1** (WIP: P4's run is pending) folds in two reviews of rev 0 (f855eb575).
+**Rev 1** folds in two reviews of rev 0 (f855eb575).
 
 From Review's GO notes:
 - should: what the intake's caller gets when `.actionSubmitted` never steps (§2.6);
@@ -275,13 +275,13 @@ Under the replay lens (#612; #1531 §5's table), M2 adds no in-step cross-actor 
   - `perform`;
   - today's awaits.
 
-- `Notes/plans/probes/2026-12-14-m2-actions-events/P4-core-contracts.sh` (`.swift`), rev 1 (Codex r0 M5): **P4 written; run pending (cloud).** Executable probes of the turn core's contracts (a throwaway suite, `ProbeM2CoreContracts`, in `SwiftStateTurnsTests`):
-  - m2-a: after `endAll`, `start` returns false and `request` returns nil;
-  - m2-b: a request ended in its own step launches a pre-cancelled worker; a real result steps late, a nil doesn't step;
-  - m2-c: a held caller is answered from a run's result;
-  - m2-d: `endAll` leaves a held caller to the machine.
+- `Notes/plans/probes/2026-12-14-m2-actions-events/P4-core-contracts.sh` (`.swift`), rev 1 (Codex r0 M5): **run at 0d0e9bd1f on the cloud worker (x86_64 Linux, Swift 6.4.3); all four tests passed, each matching the plan's reading.** Executable probes of the turn core's contracts (a throwaway suite, `ProbeM2CoreContracts`, in `SwiftStateTurnsTests`):
+  - m2-a: after `endAll`, `start` returns false and `request` returns nil (`start(k)=false request=nil`). This answers §2.1's refusal and its consume, and row x4;
+  - m2-b: a request ended in its own step launches a pre-cancelled worker (`enteredCancelled=true`, both cases). A real result steps late (`late r`); a nil doesn't step (no `late n`). This answers §2.1's read-first rule and the `.waiting` entry's terminal owner, and row x3;
+  - m2-c: a held caller is answered from a run's result (`success(7)`). This answers §2.1's stored caller;
+  - m2-d: `endAll` leaves a held caller to the machine (`endAll held=true`), and a later control input still answers it (`success(9)`). This answers §2.6.
 
-P1–P3 are source probes. The behavioral claims are **assumptions**, settled by §4's rows and mutants. No build ran for this plan (plan only, by dispatch).
+P1–P3 are source probes, and P4 ran (above). The design's remaining behavioral claims are **assumptions**, settled by §4's rows and mutants. No build ran on the dev Mac for this plan: P4 ran on the cloud worker.
 
 ## Pull requests
 
