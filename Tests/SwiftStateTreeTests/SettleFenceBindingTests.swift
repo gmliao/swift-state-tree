@@ -47,16 +47,12 @@ struct SettleFenceBindingTests {
         generation: 1, deadline: ContinuousClock.now + .seconds(3600)
     )
 
-    @Test("A port that runs in turn but isn't a settle port is refused and leaves no binding")
-    func nonSettlePortLeavesNoBinding() async {
+    @Test("#1522 R9's settle arm: a frozen keeper never attached refuses a settle, with or without an attachment presented")
+    func neverAttachedKeeperRefusesTheSettle() async {
         let keeper = await Self.frozenNeverAttachedKeeper()
-        // Both ports live to the end: the keeper holds its requester weakly, so a released port
-        // would drop a stale binding by itself.
-        let notSettle = RoutingPinPort(), settle = SettlePortFake()
-        guard case .refused(.notCurrent) = await keeper.settleTurn(via: notSettle, fence: Self.fence) else {
-            Issue.record("a port that isn't a settle port settled"); return
+        #expect(await keeper.attachmentForTesting == nil, "nothing attached: no attachment")
+        guard case .refused(.notCurrent) = await keeper.settleTurn(attachment: nil, fence: Self.fence) else {
+            Issue.record("an unattached keeper settled"); return
         }
-        #expect(isSettled(await keeper.settleTurn(via: settle, fence: Self.fence)))
-        withExtendedLifetime(notSettle) {}
     }
 }

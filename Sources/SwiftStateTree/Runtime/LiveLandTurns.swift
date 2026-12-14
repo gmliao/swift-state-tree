@@ -368,7 +368,7 @@ actor LiveLandTurns: TurnActor, DomainMember {
     /// the actor path either (`setTransport`, the debug reads, the sync queries, the waits), so
     /// none of them orders the initialization ahead of a later `setTransport`.
     ///
-    /// The init's transport goes through `.setTransport`'s step, as a later attach does: its
+    /// The init's transport goes through `.attachTransport`'s step, as a later attach does: its
     /// witness and fold flag are read by the step's `callOut`, whose guard refuses a witness
     /// that re-enters the keeper (Review MF1 on #1037), and never inside a side borrow.
     func bindOwned() {
@@ -376,9 +376,9 @@ actor LiveLandTurns: TurnActor, DomainMember {
         ownedBind = true
         store.bind(to: self)
         sendNoted(.startLand)
-        // After `.startLand`, as a facade `setTransport` lands after it.
+        // After `.startLand`, as a facade attach lands after it.
         if let owner = ownerKeeper, let transport = store.withSide({ $0.attachedTransport }) {
-            sendNoted(.setTransport(transport, owner: owner))
+            sendNoted(.attachTransport(transport, owner: owner))
         }
     }
 

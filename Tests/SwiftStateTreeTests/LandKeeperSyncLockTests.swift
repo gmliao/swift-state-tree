@@ -112,7 +112,7 @@ private final class DirtyFlagsPhaseSpy: LandKeeperTransport, @unchecked Sendable
 
 /// One sync-only turn through `spy`, which must commit.
 private func syncOnce<S: StateNodeProtocol>(_ keeper: LandKeeper<S>, via spy: DirtyFlagsPhaseSpy) async {
-    let result = await keeper.syncTurnNow(via: spy, reason: .syncNow)
+    let result = await keeper.syncTurnNow(attachment: keeper.attachmentForTesting, reason: .syncNow)
     #expect(result == .committed(clearDirtyFlags: spy.clearDirtyFlags))
 }
 

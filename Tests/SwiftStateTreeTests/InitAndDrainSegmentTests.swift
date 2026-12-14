@@ -790,7 +790,7 @@ struct InitAndDrainSegmentTests {
         #expect(await keeper.transportForTesting is ReleasedLandTransport)
     }
 
-    @Test("T8: a transport attached during onLandDestroyed is replaced by the released stand-in and never told the land was destroyed")
+    @Test("T8 (#1522): a transport attached during onLandDestroyed is refused .landEnded and never told the land was destroyed")
     func attachDuringOnLandDestroyed() async throws {
         let (landID, gate) = segmentLandID("destroyed")
         defer { gate.release() }
@@ -802,8 +802,9 @@ struct InitAndDrainSegmentTests {
 
         #expect(await keeper.lifecycleFlagsForTesting().destructionFinished == false)
         let late = SegmentTransport()
-        await keeper.setTransport(late)
-        #expect((await keeper.transportForTesting as AnyObject?) === late, "attached: the destruction hasn't finished")
+        let refused = await keeper.attachTransport(late)
+        guard case .failure(.landEnded) = refused else { Issue.record("the late attach: \(refused)"); return }
+        #expect((await keeper.transportForTesting as AnyObject?) === transport, "the refused attach changed nothing")
 
         gate.release()
         await drain.value
@@ -813,30 +814,6 @@ struct InitAndDrainSegmentTests {
         #expect(await keeper.transportForTesting is ReleasedLandTransport, "the destruction wins")
         #expect(late.destroyedCount == 0, "the late transport never hears of the destruction (#698)")
         #expect(transport.destroyedCount == 1)
-    }
-
-    @Test("T8b: a keeper with no transport tells its bound requester, which stays bound until onLandDestroyed returns")
-    func boundRequesterClearedAfterOnLandDestroyed() async throws {
-        let (landID, gate) = segmentLandID("destroyed")
-        defer { gate.release() }
-        let keeper = makeSegmentKeeper(tick: false, landID: landID)
-        await keeper.awaitInitialization()
-        let port = SegmentTransport(gate: gate)
-        _ = await keeper.syncTurnNow(via: port, reason: .syncNow)
-        #expect(await keeper.lifecycleFlagsForTesting().hasBoundRequester, "the sync request bound the port")
-
-        let drain = Task { await keeper.forceShutdown() }
-        guard await gate.waitUntilEntered("the bound port's onLandDestroyed") else { return }
-        let held = await keeper.lifecycleFlagsForTesting()
-        #expect(held.destructionFinished == false)
-        #expect(held.hasBoundRequester)
-
-        gate.release()
-        await drain.value
-        let done = await keeper.lifecycleFlagsForTesting()
-        #expect(done.destructionFinished)
-        #expect(done.hasBoundRequester == false)
-        #expect(port.destroyedCount == 1)
     }
 
 }
@@ -1056,8 +1033,8 @@ extension InitAndDrainSegmentTests {
 
     /// #698 with no port at the drain's start (Codex nit on #1362): the begin captures none, and
     /// a transport attached while OnFinalize's resolver is held is the later port, told once.
-    @Test("F5a (#698): a transport attached during a drain that began with none hears onLandDestroyed once")
-    func transportAttachedDuringAPortlessDrainHears() async throws {
+    @Test("F5a (#698; #1522 §5.1): a transport attached during a drain that began with none is refused .landEnded and hears nothing")
+    func transportAttachedDuringAPortlessDrainIsRefused() async throws {
         let (landID, gate) = segmentLandID("fin")
         defer { gate.release() }
         let late = DrainFlowTransport()
@@ -1065,59 +1042,11 @@ extension InitAndDrainSegmentTests {
         await keeper.awaitInitialization()
         let stop = Task { await keeper.forceShutdown() }
         guard await gate.waitUntilEntered("OnFinalize's resolver") else { return }
-        await keeper.setTransport(late)
+        let refused = await keeper.attachTransport(late)
+        guard case .failure(.landEnded) = refused else { Issue.record("the attach during the drain: \(refused)"); return }
         gate.release()
         guard await valueWithinHangBound(stop) != nil else { Issue.record("the stop never returned"); return }
-        #expect(late.destroyedCount == 1, "the transport attached during the drain never heard of the end")
+        #expect(late.destroyedCount == 0, "the refused transport heard of the end")
         #expect(late.failedCount == 0)
-    }
-
-    /// #698: a `setTransport` while the failed land's teardown runs binds another transport.
-    /// The drive tells only the one bound at its notice, so the closed one never runs its
-    /// destroy cleanup; the flow tells the port its begin captured and the later one, once each.
-    @Test("F5a (#698): a transport bound during the teardown hears onLandDestroyed, and so does the one the teardown began with")
-    func transportReboundDuringTheTeardownBothHear() async throws {
-        let (landID, gate) = segmentLandID("fin")
-        defer { gate.release() }
-        let first = DrainFlowTransport()
-        let second = DrainFlowTransport()
-        let keeper = makeSegmentKeeper(tick: true, landID: landID, transport: first)
-        await keeper.awaitInitialization()
-        await keeper.failLandForTesting(drainFlowFailure)
-        guard await gate.waitUntilEntered("OnFinalize's resolver") else { return }
-        await keeper.setTransport(second)
-        gate.release()
-        await keeper.waitUntilDrained()
-        #expect(first.failedCount == 1)
-        #expect(first.destroyedCount == 1, "the transport the teardown began with never heard of the end")
-        #expect(second.destroyedCount == 1)
-    }
-    /// #698 for a failure start (Codex on #1362): `failLand` closed the port bound at the
-    /// failure, and a `setTransport` in the owner's window before the teardown begins (the
-    /// `.landFailedTeardown` hold, `.drainStart`) binds another. The failed port still hears
-    /// `landDidFail` and `onLandDestroyed`, as on the drive; the later one hears the end.
-    @Test("F5a (#698): a transport bound before a failure's teardown begins doesn't take the failed port's notices")
-    func transportReboundBeforeTheFailureTeardownBegins() async throws {
-        let (landID, gate) = segmentLandID("rebind")
-        defer { gate.release() }
-        let first = DrainFlowTransport()
-        let second = DrainFlowTransport()
-        let keeper = makeSegmentKeeper(tick: true, landID: landID, transport: first)
-        await keeper.awaitInitialization()
-        let teardown = TestGate()
-        defer { teardown.open() }
-        await keeper.installHolds { point in
-            guard point == .landFailedTeardown else { return }
-            await teardown.arrive()
-        }
-        await keeper.failLandForTesting(drainFlowFailure)
-        guard await teardown.waitForArrivals(1) else { Issue.record("the teardown never reached its hold"); return }
-        await keeper.setTransport(second)
-        teardown.open()
-        await keeper.waitUntilDrained()
-        #expect(first.failedCount == 1, "the failed port never heard landDidFail")
-        #expect(first.destroyedCount == 1, "the failed port never heard of the end")
-        #expect(second.failedCount == 0, "the later port heard the failure")
-        #expect(second.destroyedCount == 1)
     }
 }

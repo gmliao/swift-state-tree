@@ -1024,14 +1024,13 @@ extension LandKeeper {
                 // The destruction's last call to the transport, `onLandDestroyed`, then this
                 // instance drops its link to it. The transport (the adapter) holds this keeper,
                 // so the link is a reference cycle: kept, it would keep the keeper, its state and
-                // the adapter alive after the land is gone (#346). A keeper never attached tells
-                // the adapter bound by its first sync request (#546 L2a).
-                await (transport ?? boundSyncRequester)?.onLandDestroyed()
+                // the adapter alive after the land is gone (#346).
+                await transport?.onLandDestroyed()
                 withTurn { m, side, outputs in m.drainFinished(behavior, &side, &outputs) }
                 // With no await since the turn: the released stand-in, then the detach, at depth
                 // zero (a body's `setTransport` is refused).
                 releasedTransport = ReleasedLandTransport(landID: behavior.config.actualLandID ?? definition.id, logger: behavior.logger)
-                setTransport(nil)
+                applyTransport(nil)
                 return
             }
         }

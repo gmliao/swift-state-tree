@@ -1,5 +1,5 @@
 // Codex r3 on #1430 (#1425), as rows from a worker's probes at 51772ba6: a port bound to a
-// failed land gets its gate closed (1a: the failure applied in the attach's step; 1b: in an
+// failed land is refused since #1522 (1a: the failure applied in the attach's step; 1b: in an
 // earlier step), a re-arm whose late re-entry failed the land requests the teardown (3(i)), and a
 // failure the takeover waits' release takes into the flow engine is applied and torn down in the
 // same step (3(ii)). 1b and 3(ii) are red on main 4b3fde4f too: pre-existing, fixed here.
@@ -26,12 +26,12 @@ struct PrologueR3RowsTests {
         kind: .syncPlan, detail: "PR1430 R3 probe", position: LandFailurePosition(stage: .syncPhase)
     )
 
-    @Test("a port attached in the step whose prologue failed the land: its gate closed, no frame before its end")
+    @Test("a port attached in the step whose prologue failed the land is refused (#1522): A's gate closed once, B asked nothing and told nothing")
     func replacementInFailureStep() async throws {
         try await checkReplacement(failureInEarlierStep: false)
     }
 
-    @Test("a port attached after a step failed the land: its gate closed, no frame before its end")
+    @Test("a port attached after a step failed the land is refused (#1522): A's gate closed once, B asked nothing and told nothing")
     func replacementAfterFailureStep() async throws {
         try await checkReplacement(failureInEarlierStep: true)
     }
@@ -43,45 +43,24 @@ struct PrologueR3RowsTests {
             definition: Land("r3-replace", using: PrologueState.self) { Rules {} },
             initialState: PrologueState(), autoStartLoops: false
         )
-        let transport = WebSocketTransport()
-        let destroyed = EventLog()
-        let a = TransportAdapter(keeper: keeper, transport: WebSocketTransport(), landID: "r3-replace", transportEnvConfig: Self.envConfig)
-        let b = TransportAdapter(
-            keeper: keeper, transport: transport, landID: "r3-replace",
-            onLandDestroyed: { destroyed.append("B destroyed") }, transportEnvConfig: Self.envConfig
+        let aDestroyed = EventLog(), bDestroyed = EventLog()
+        let a = TransportAdapter(
+            keeper: keeper, transport: WebSocketTransport(), landID: "r3-replace",
+            onLandDestroyed: { aDestroyed.append("A destroyed") }, transportEnvConfig: Self.envConfig
         )
-        let hold = TestGate()
-        defer { hold.open() }
-        await keeper.installHolds(HoldRegistry.at(.landFailedTeardown) { await hold.arrive() })
-        await keeper.setTransport(a)
+        let b = TransportAdapter(
+            keeper: keeper, transport: WebSocketTransport(), landID: "r3-replace",
+            onLandDestroyed: { bDestroyed.append("B destroyed") }, transportEnvConfig: Self.envConfig
+        )
+        _ = await keeper.attachTransport(a)
         await keeper.awaitInitialization()
-        let connection = RecordingConnection()
-        let session = SessionID("replacement-recipient")
-        try #require(await transport.handleConnection(sessionID: session, connection: connection) == .accepted)
-
         let core = try #require(keeper.liveTurns)
         try await Self.attach(b, to: core, keeper: keeper, failureInEarlierStep: failureInEarlierStep)
-        try #require(await hold.waitForArrivals(1), "Teardown never reached its hold")
-        try #require(a.outputGate.isClosed)
-        try #require(destroyed.events.isEmpty)
-        #expect(b.outputGate.isClosed, "B must receive closeOutputs", sourceLocation: sourceLocation)
-
-        let event = AnyServerEvent(SILogged(entry: "probe", length: 5))
-        let eventFrame = try JSONEncoder().encode(TransportMessage.event(event: .fromServer(event: event)))
-        let otherFrame = Data("probe frame".utf8)
-        await b.enqueueOutbound(eventFrame, kind: .text, toSessions: [session])
-        await b.enqueueOutbound(otherFrame, kind: .binary, toSessions: [session])
-        await b.waitForOutboundIdleForTesting()
-        await transport.flushSessionQueues()
-        let delivered = await connection.frames
-        try #require(destroyed.events.isEmpty)
-        #expect(!delivered.contains(eventFrame), "B sent the server event before destruction", sourceLocation: sourceLocation)
-        #expect(!delivered.contains(otherFrame), "B sent the other frame before destruction", sourceLocation: sourceLocation)
-
-        hold.open()
         try #require(await withinHangBound { await keeper.waitUntilDrained() }, "The land did not drain")
-        #expect(destroyed.events == ["B destroyed"])
-        await transport.closeSession(session)
+        #expect(a.outputGate.isClosed, "A's gate closed by the failure", sourceLocation: sourceLocation)
+        #expect(!b.outputGate.isClosed, "B was asked nothing", sourceLocation: sourceLocation)
+        #expect(aDestroyed.events == ["A destroyed"], "A hears the end once", sourceLocation: sourceLocation)
+        #expect(bDestroyed.events.isEmpty, "B hears nothing", sourceLocation: sourceLocation)
     }
 
     private static func attach(
@@ -93,7 +72,7 @@ struct PrologueR3RowsTests {
         try #require((keeper.failure != nil) == failureInEarlierStep)
         core.setTransport(b)
         try #require(keeper.failure?.detail == failure.detail)
-        try #require(core.store.withSide { $0.attachedTransport as? TransportAdapter === b })
+        try #require(core.store.withSide { ($0.attachedTransport as? TransportAdapter) !== b }, "B was refused")
     }
 
     @Test("a re-arm whose late re-entry failed the land: the step requests the teardown")

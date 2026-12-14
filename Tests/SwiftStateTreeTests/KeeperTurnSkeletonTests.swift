@@ -235,9 +235,9 @@ final class TurnSkeletonReenteringTransport: LandKeeperSettlePort, @unchecked Se
         keeper.assumeIsolated { keeper in // lint-allow: turns-isolated: the synchronous callback the sentinel refuses
             switch entry {
             case .phaseRequestingSyncTurn:
-                _ = keeper.syncTurnNow(via: self, reason: .syncNow)
+                _ = keeper.syncTurnNow(attachment: nil, reason: .syncNow) // refused in the step before any attachment is read
             case .nestedSettle:
-                _ = keeper.settleTurn(via: self, fence: turnSkeletonSettleFence)
+                _ = keeper.settleTurn(attachment: nil, fence: turnSkeletonSettleFence)
             case .phaseOnDrainingLand:
                 keeper.setDrainFlagInBodyForTesting(cause: .forceShutdown)
                 keeper.submitSyncStream([outputDraft(99)])
@@ -455,7 +455,7 @@ struct KeeperTurnSkeletonTests {
         await keeper.setInTurnProbeForTesting { probes.add($0) }
 
         // An otherwise idle land: this turn is the only step it takes.
-        let result = await keeper.syncTurnNow(via: transport, reason: .syncNow)
+        let result = await keeper.syncTurnNow(attachment: keeper.attachmentForTesting, reason: .syncNow)
 
         guard case let .landFailed(reported) = result else {
             Issue.record("the turn returned \(result), not .landFailed")
@@ -502,7 +502,7 @@ struct KeeperTurnSkeletonTests {
         let (keeper, transport, tracker) = await attachedKeeper(.phaseOnDrainingLand)
         let counterBefore = await keeper.syncStreamCounterForTesting()
 
-        let result = await keeper.syncTurnNow(via: transport, reason: .syncNow)
+        let result = await keeper.syncTurnNow(attachment: keeper.attachmentForTesting, reason: .syncNow)
 
         guard case let .landFailed(reported) = result else {
             Issue.record("the turn returned \(result), not .landFailed")
@@ -522,21 +522,23 @@ struct KeeperTurnSkeletonTests {
         #expect(await keeper.lateReentriesAppliedForTesting == 0)
     }
 
-    @Test("An attach during a turn body is refused: the bound requester stays the gate, closed once, and the land ends")
+    @Test("An attach during a turn body is refused: the attached port stays the gate, closed once, and the land ends")
     func attachDuringABodyIsRefused() async throws {
         let keeper = makeKeeper(recording: false)
         let port = TurnSkeletonAttachingTransport()
         port.bind(keeper)
 
-        // Never attached: the request binds `port`, which the sentinel then closes.
-        let result = await keeper.syncTurnNow(via: port, reason: .syncNow)
+        // #1522: attached first (an unattached keeper refuses the request); the sentinel then
+        // closes it.
+        _ = await keeper.attachTransport(port)
+        let result = await keeper.syncTurnNow(attachment: keeper.attachmentForTesting, reason: .syncNow)
 
         guard case let .landFailed(reported) = result else {
             Issue.record("the turn returned \(result), not .landFailed")
             return
         }
         #expect(reported.kind == .keeperReentry)
-        // Both re-entries refused; the gate they reach is the bound requester, closed once (a
+        // Both re-entries refused; the gate they reach is the attached port, closed once (a
         // second refusal and `failLand` skip the gate already closed).
         #expect(await keeper.reentryViolationsForTesting == 2)
         #expect(port.closeCount == 1)
@@ -553,7 +555,7 @@ struct KeeperTurnSkeletonTests {
         tracker.startTraceForTesting()
         let counterBefore = await keeper.syncStreamCounterForTesting()
 
-        let result = await keeper.syncTurnNow(via: transport, reason: .syncNow)
+        let result = await keeper.syncTurnNow(attachment: keeper.attachmentForTesting, reason: .syncNow)
 
         #expect(result == .landFailed(TurnSkeletonFailingPhaseTransport.failure))
         let expected = ["sync-output", "sync-output", "terminal", "endTurn"]
@@ -586,7 +588,7 @@ struct KeeperTurnSkeletonTests {
         #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(10)))
         transport.armSettleCheck()
 
-        let outcome = await keeper.settleTurn(via: transport, fence: turnSkeletonSettleFence)
+        let outcome = await keeper.settleTurn(attachment: keeper.attachmentForTesting, fence: turnSkeletonSettleFence)
 
         guard case .failed(let reported) = outcome else {
             Issue.record("expected the settle to end the land, got \(outcome)")
@@ -802,7 +804,7 @@ struct KeeperTurnSkeletonTests {
             let (keeper, transport, tracker) = await attachedKeeper(.nthCallInBody)
             await keeper.awaitInitialization()
             transport.armNthCallInBody(n)
-            let result = await keeper.syncTurnNow(via: transport, reason: .syncNow)
+            let result = await keeper.syncTurnNow(attachment: keeper.attachmentForTesting, reason: .syncNow)
             guard transport.reenteredAtNth else {
                 #expect(keeper.failure == nil, "past the last call (\(n)): \(result)")
                 break
@@ -840,7 +842,7 @@ struct KeeperTurnSkeletonTests {
             let check = TestGate()
             await keeper.installHolds { point in if point == .landFailureCheck { await check.arrive() } }
             keeper.notePendingFailure(noted)
-            let result = await keeper.syncTurnNow(via: transport, reason: .syncNow)
+            let result = await keeper.syncTurnNow(attachment: keeper.attachmentForTesting, reason: .syncNow)
             #expect(result == .landFailed(noted))
             check.open()
         }
@@ -864,7 +866,7 @@ struct KeeperTurnSkeletonTests {
             await keeper.awaitInitialization()
             #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(10)))
             transport.armNthCallInBody(n)
-            let outcome = await keeper.settleTurn(via: transport, fence: turnSkeletonSettleFence)
+            let outcome = await keeper.settleTurn(attachment: keeper.attachmentForTesting, fence: turnSkeletonSettleFence)
             guard transport.reenteredAtNth else {
                 #expect(keeper.failure == nil, "past the last call (\(n)): \(outcome)")
                 break
@@ -897,7 +899,7 @@ struct KeeperTurnSkeletonTests {
         let tracker = await keeper.recorderSubmissionsForTesting
         tracker.startTraceForTesting()
 
-        let result = await keeper.syncTurnNow(via: transport, reason: .syncNow)
+        let result = await keeper.syncTurnNow(attachment: keeper.attachmentForTesting, reason: .syncNow)
 
         #expect(result == .failed)
         let failure = try #require(keeper.failure)
@@ -927,7 +929,7 @@ struct KeeperTurnSkeletonTests {
     func noReentryCommits() async throws {
         let (keeper, transport, tracker) = await attachedKeeper(.nowhere)
 
-        #expect(await keeper.syncTurnNow(via: transport, reason: .syncNow) == .committed(clearDirtyFlags: false))
+        #expect(await keeper.syncTurnNow(attachment: keeper.attachmentForTesting, reason: .syncNow) == .committed(clearDirtyFlags: false))
         #expect(keeper.failure == nil)
         #expect(transport.closeCount == 0)
         #expect(await keeper.reentryViolationsForTesting == 0)
@@ -939,7 +941,7 @@ struct KeeperTurnSkeletonTests {
         // The positive case of the re-entry test's `joinSyncTurnsScheduledForTesting == 0`.
         let (keeper, transport, _) = await attachedKeeper(.nowhere, joinsWait: true)
 
-        #expect(await keeper.syncTurnNow(via: transport, reason: .syncNow) == .committed(clearDirtyFlags: false))
+        #expect(await keeper.syncTurnNow(attachment: keeper.attachmentForTesting, reason: .syncNow) == .committed(clearDirtyFlags: false))
         // The follow-up may already have asked again (and found none), so at least once.
         #expect(transport.joinsAskedCount >= 1)
         #expect(await keeper.joinSyncTurnsScheduledForTesting == 1)

@@ -142,3 +142,13 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
 
 /// Row c (#1269): the keeper installs this adapter's entry notice sink when it binds the adapter.
 extension TransportAdapter: KeeperEntryNoticeSinkOwner {}
+
+// MARK: - The keeper's attachment (#1522 §3.4)
+
+extension TransportAdapter: KeeperAttachedPort {
+    /// Called by the keeper's attach step, on the shared executor: the attachment this adapter
+    /// presents with each sync request from now on.
+    package nonisolated func keeperAttached(_ attachment: KeeperAttachment) {
+        assumeIsolated { $0.keeperAttachment = attachment }
+    }
+}

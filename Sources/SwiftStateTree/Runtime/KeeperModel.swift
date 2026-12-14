@@ -94,10 +94,12 @@ struct KeeperModel: FlowHost {
     var alignmentViolations: Int = 0
 
     // Sync bindings and sync output.
-    /// Bumped when the binding changes (`setTransport` with a transport, or the first requester
-    /// bound): a follow-up or a delayed request armed under an older binding is stale, so
-    /// A → B → A doesn't make an old request from A current again.
+    /// Bumped when the binding changes (the attach, and a detach, #1522): a follow-up or a
+    /// delayed request armed under an older binding is stale.
     var syncBinding: KeeperSyncBinding = KeeperSyncBinding()
+    /// This keeper's attachment provenance (Codex M1 on #1556): every attachment it issues
+    /// carries it, and a request is accepted only with it. A core twin takes its own.
+    var attachmentProvenance: UInt64 = KeeperAttachment.issueProvenance()
     /// Interim (#700, #702): the follow-up slots below (this retry, the join-sync turn, the
     /// after-turn request) each keep the binding ticket they were armed under, and each job
     /// checks and retires only its own. That is TurnCore's request-per-key shape (#700), with the
@@ -199,10 +201,12 @@ struct KeeperModel: FlowHost {
     /// and before it ends a freeze: a tick land starts no tick from then on (#382), and every drain
     /// caller answered from then on answers `.closed` (#730, `debugDrainOutcome`).
     var shutdownRequested: Bool = false
-    /// Whether a transport was ever attached: from the init's `transport:` argument or
-    /// `setTransport`. A keeper that never had one accepts sync requests from the first adapter
-    /// that asks (`bindSyncRequester`), and only from it.
-    var hasHeldTransport: Bool = false
+    /// Whether the keeper's one attach happened (#1522): set by the `.attachTransport` step only,
+    /// the init's own step included, and never cleared (a detach leaves it set). A later attach
+    /// finds it set and is refused `.alreadyAttached`.
+    var transportAttachConsumed: Bool = false
+    /// Attaches refused (#1522 §3.2): `.alreadyAttached` and `.landEnded` alike. Tests.
+    var transportAttachesRefused: Int = 0
     /// Set when the drain starts the destroy handlers; `applyPendingItem` applies nothing after.
     var destroyHandlersStarted: Bool = false
     /// The drain flow's begin is owed to the tick in flight (F5a): its record's step begins the
@@ -405,19 +409,14 @@ final class KeeperReentrySentinel: @unchecked Sendable {
     var closingGateForReentry = false
     /// Whether the sentinel closed a gate (none is attached on a land without a transport).
     var reentryGateClosed = false
-    /// The gate the sentinel closed, when it is a class instance (`gateObject`), held weakly, so
-    /// `failLand` skips only that gate's second close: a transport attached after the sentinel
-    /// closed the bound requester still gets its close, and a freed gate's address reused by a
-    /// new transport can't match it.
-    weak var reentryClosedGate: AnyObject?
     /// Refused re-entries the backstop applied (tests).
     var lateReentriesApplied = 0
     /// How many refused re-entries a `callOut` applied in its own call (tests: a bare port call's
     /// refusal is applied by a later mailbox check or the backstop instead, and isn't counted).
     var reentriesAppliedInCall = 0
     /// Tests (the differential's twin, which shares its source keeper's sentinel): the twin's
-    /// transport, the gate a refusal on the source's facade closes while the twin steps.
-    var twinGateForTesting: (any LandKeeperTransport)?
+    /// attached gate box, which a refusal on the source's facade closes while the twin steps.
+    var twinGateForTesting: KeeperAttachedGate?
 
     init() {}
 
@@ -436,25 +435,39 @@ final class KeeperReentrySentinel: @unchecked Sendable {
         return reported
     }
 
-    /// Closes `gate` for `reported`, unless the sentinel is closing a gate now (a close that
-    /// calls back) or already closed this one: a gate the sentinel closed isn't closed again by
-    /// a further refusal in the turn. The check needs class identity: a value-type port, or a
-    /// close that re-enters during `failLand`'s own close, can close the gate twice.
-    func closeGate(_ gate: (any LandKeeperTransport)?, for reported: LandFailure) {
-        guard let gate, !closingGateForReentry,
-              !(Self.gateObject(gate).map { $0 === reentryClosedGate } ?? false) else { return }
+    /// Closes the attached gate for `reported` (#1522 I6: a caller that is the attached gate by
+    /// construction, or presents the keeper's current attachment), once: the box's
+    /// `closedForReentry` flag skips a further close in the turn, and `failLand`'s. Skipped too
+    /// while the sentinel is closing a gate now (a close that calls back).
+    func closeAttachedGate(_ box: KeeperAttachedGate?, for reported: LandFailure) {
+        guard let box, let gate = box.port, !box.closedForReentry, !closingGateForReentry else { return }
+        closingGateForReentry = true
+        defer { closingGateForReentry = false }
+        box.closedForReentry = true
+        gate.closeOutputs(for: reported)
+        reentryGateClosed = true
+    }
+
+    /// Closes a caller's own gate for `reported` (#1522 I6): a caller that isn't the attached
+    /// gate (an unattached adapter of this keeper). No dedupe, and the attached box's flag is
+    /// left alone: such a gate is set-once itself (`LandOutputGate`). Skipped only while the
+    /// sentinel is closing a gate now.
+    func closeGate(_ gate: any LandKeeperTransport, for reported: LandFailure) {
+        guard !closingGateForReentry else { return }
         closingGateForReentry = true
         defer { closingGateForReentry = false }
         gate.closeOutputs(for: reported)
         reentryGateClosed = true
-        reentryClosedGate = Self.gateObject(gate)
     }
 
-    /// A gate as an object when it is a class instance. A value-type gate has no identity, so it
-    /// is closed again by `failLand`, as before the skip.
-    static func gateObject(_ gate: any LandKeeperTransport) -> AnyObject? {
-        guard type(of: gate) is AnyObject.Type else { return nil }
-        return gate as AnyObject
+    /// The refusal of a caller that names its gate and its attachment (#1522 I6): the attached
+    /// gate's rule when the attachment is the box's current one, else the caller's own gate.
+    func closeCallerGate(_ gate: any LandKeeperTransport, attachment: KeeperAttachment?, box: KeeperAttachedGate, for reported: LandFailure) {
+        if let attachment, box.port != nil, box.attachment == attachment {
+            closeAttachedGate(box, for: reported)
+        } else {
+            closeGate(gate, for: reported)
+        }
     }
 }
 

@@ -76,7 +76,7 @@ struct PrologueFailedStepTests {
         let keeper = LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false, transport: port) // keeper-entry: allow the row drives the raw keeper's core, ports or hooks at a chosen point (#1425)
         await keeper.awaitInitialization()
         box.set { [weak keeper] failure in keeper?.notePendingFailure(failure) }
-        _ = await keeper.syncTurnNow(via: port, reason: .syncNow)
+        _ = await keeper.syncTurnNow(attachment: keeper.attachmentForTesting, reason: .syncNow)
         #expect(keeper.failure?.detail == "posted first")
     }
 
@@ -149,8 +149,9 @@ struct PrologueFailedStepTests {
         #expect(keeper.failure?.detail == "settle mail", "the land's failure is unchanged")
     }
 
-    /// Finding 6: the attach binds the port (the teardown's `landDidFail` needs it) but calls it no more.
-    @Test("an attach on a land its step failed calls no port")
+    /// Finding 6, under #1522: an attach whose prologue fails the land is refused `.landEnded`;
+    /// the port is never bound, so it hears nothing, the teardown's notices included.
+    @Test("an attach on a land its step failed is refused and calls no port")
     func attachDoesNotProbePortAfterEntryAppliedFailure() async throws {
         let definition = Land("review-attach", using: PrologueState.self) { Rules {} }
         let keeper = LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false) // keeper-entry: allow the row drives the raw keeper's core, ports or hooks at a chosen point (#1425)
@@ -161,18 +162,15 @@ struct PrologueFailedStepTests {
         await postAndAttach(core, keeper, port)
         #expect(keeper.failure?.detail == "attach mail")
         #expect(calls.events.isEmpty, "attach called a port after failing the land: \(calls.events)")
-        // The attach still binds the port: the failure's teardown closes through it (the teardown
-        // port is the attached transport), and nothing else goes out on it, no state or event frame.
         try #require(await withinHangBound { await keeper.waitUntilDrained() }, "the land never drained")
-        #expect(calls.events.contains("landDidFail"), "the teardown's close reached the attached port: \(calls.events)")
-        #expect(Set(calls.events).isSubset(of: ["landDidFail", "onLandDestroyed"]), "\(calls.events)")
+        #expect(calls.events.isEmpty, "the refused port heard the teardown: \(calls.events)")
+        #expect(await keeper.transportAttachForTesting.refused == 1)
     }
 
     /// Codex r2 F2 (#698's rule): the attach's entry prologue fails the land with port A
-    /// attached and closes A's gate; the attach then binds B, or detaches. A, the port the
-    /// failure closed, is the teardown's: it hears the failure and the destruction. B, bound to
-    /// a failed land, has its gate closed in the attach's step, before anything else reaches it,
-    /// and hears the end only (Codex r3 on #1430).
+    /// attached and closes A's gate; the attach of B is then refused (#1522), or the detach is a
+    /// no-op. A, the port the failure closed, is the teardown's: it hears the failure and the
+    /// destruction. B is asked nothing.
     @Test("the port a failure closed at an attach's prologue is told the failure and the end", arguments: [false, true])
     func attachAfterPrologueFailureTellsTheClosedPort(detach: Bool) async throws {
         let definition = Land("review-attach-old-port", using: PrologueState.self) { Rules {} }
@@ -188,15 +186,13 @@ struct PrologueFailedStepTests {
         #expect(oldCalls.events.filter { $0 == "landDidFail" }.count == 1, "the closed port's notices: \(oldCalls.events)")
         #expect(oldCalls.events.filter { $0 == "onLandDestroyed" }.count == 1, "the closed port's notices: \(oldCalls.events)")
         #expect(!newCalls.events.contains("landDidFail"), "the port bound after the failure took its notice: \(newCalls.events)")
-        if !detach {
-            #expect(newCalls.events == ["closeOutputs", "onLandDestroyed"], "the port bound after the failure: its gate closed first, then the end: \(newCalls.events)")
-        }
+        #expect(newCalls.events.isEmpty, "the refused port was asked nothing: \(newCalls.events)")
     }
 }
 
 private func postAndSettle(_ core: isolated LiveLandTurns, _ keeper: LandKeeper<PrologueState>, _ port: CensusTransport) -> KeeperSettleTurnOutcome {
     keeper.notePendingFailure(censusFailure("settle mail"))
-    return core.settleTurn(via: port, fence: KeeperSettleFence(generation: 1, deadline: .now.advanced(by: .seconds(1))))
+    return core.settleTurn(attachment: core.attachmentForTesting(), fence: KeeperSettleFence(generation: 1, deadline: .now.advanced(by: .seconds(1))))
 }
 
 /// A port that logs every call, its gate's close included.

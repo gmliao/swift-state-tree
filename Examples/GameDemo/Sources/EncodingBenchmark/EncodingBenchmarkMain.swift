@@ -157,7 +157,7 @@ func runMultiRoomBenchmarkLand<State: StateNodeProtocol>(
             suppressMissingPathHashesWarning: !format.usesPathHash,
             logger: benchmarkLogger
         )
-        await keeper.setTransport(adapter.keeperTransport)
+        _ = await keeper.attachTransport(adapter.keeperTransport)
         await transport.setDelegate(adapter.transportDelegate)
         if let recorder = await keeper.getReevaluationRecorder() {
             // As LandManager sets it, with a fixed creation date and this run's land knobs.
@@ -518,7 +518,7 @@ func runMultiRoomBenchmark(
             logger: benchmarkLogger
         )
         
-        await keeper.setTransport(adapter.keeperTransport)
+        _ = await keeper.attachTransport(adapter.keeperTransport)
         await transport.setDelegate(adapter.transportDelegate)
         
         // Connect players to room
@@ -926,7 +926,7 @@ func runBenchmark(
         logger: benchmarkLogger
     )
     
-    await keeper.setTransport(adapter.keeperTransport)
+    _ = await keeper.attachTransport(adapter.keeperTransport)
     await mockTransport.setDelegate(adapter.transportDelegate)
 
     // Connect players

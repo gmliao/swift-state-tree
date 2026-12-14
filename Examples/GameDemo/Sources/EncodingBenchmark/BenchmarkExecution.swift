@@ -311,7 +311,7 @@ enum BenchmarkRunner {
             suppressMissingPathHashesWarning: !format.usesPathHash,
             logger: benchmarkLogger
         )
-        await keeper.setTransport(adapter.keeperTransport)
+        _ = await keeper.attachTransport(adapter.keeperTransport)
         await transport.setDelegate(adapter.transportDelegate)
         
         // Connect players to room
@@ -505,7 +505,7 @@ enum BenchmarkRunner {
             )
             // Bound, so each join completes in a turn (#1333): unbound, the join falls back and
             // the room's sessions get nothing.
-            await keeper.setTransport(adapter.keeperTransport)
+            _ = await keeper.attachTransport(adapter.keeperTransport)
             await transport.setDelegate(adapter.transportDelegate)
 
             rooms.append(HeroDefenseRoomContext(
@@ -700,7 +700,7 @@ enum BenchmarkRunner {
             )
             // Bound, so each join completes in a turn (#1333): unbound, the join falls back and
             // the room's sessions get nothing.
-            await keeper.setTransport(adapter.keeperTransport)
+            _ = await keeper.attachTransport(adapter.keeperTransport)
             await transport.setDelegate(adapter.transportDelegate)
 
             rooms.append(HeroDefenseRoomContext(
@@ -901,7 +901,7 @@ enum BenchmarkRunner {
             logger: benchmarkLogger
         )
         
-        await keeper.setTransport(adapter.keeperTransport)
+        _ = await keeper.attachTransport(adapter.keeperTransport)
         await transport.setDelegate(adapter.transportDelegate)
         
         // Connect players to room
@@ -1130,7 +1130,7 @@ enum BenchmarkRunner {
             logger: benchmarkLogger
         )
     
-    await keeper.setTransport(adapter.keeperTransport)
+    _ = await keeper.attachTransport(adapter.keeperTransport)
     await mockTransport.setDelegate(adapter.transportDelegate)
 
     // Connect players

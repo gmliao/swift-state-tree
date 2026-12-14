@@ -36,18 +36,18 @@ package protocol AdapterKeeperPort: LandKeeperProtocol {
 
     // MARK: The turn
 
-    /// `LandKeeper.settleTurn(via:fence:)`, with the state erased.
-    func settleTurnErased(via port: any LandKeeperTransport, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome
+    /// `LandKeeper.settleTurn(attachment:fence:)`, with the state erased.
+    func settleTurnErased(attachment: KeeperAttachment?, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome
     /// `LandKeeper.currentStateLocated()`, with the state erased. `LandKeeper` answers a read
     /// refused during a step with its empty state, as the typed method does, so the state is
     /// never nil from it.
     func currentStateLocatedErased() -> (state: (any StateNodeProtocol)?, position: SyncReadPosition, recordsSyncStream: Bool)
-    func syncTurnNow(via port: any LandKeeperTransport, reason: SyncTurnReason, ticket: SyncTurnTicket?) -> InTurnSyncResult
-    func syncTurnTicket(via port: any LandKeeperTransport) -> SyncTurnTicket?
+    func syncTurnNow(attachment: KeeperAttachment?, reason: SyncTurnReason, ticket: SyncTurnTicket?) -> InTurnSyncResult
+    func syncTurnTicket(attachment: KeeperAttachment?) -> SyncTurnTicket?
     /// The adapter refused a call into its own core that would nest in the core's work
     /// (#546 B2-1): counted and reported as a re-entry, so the land ends; `gate`, the refusing
     /// adapter, is closed now. Called inside `assumeIsolated`.
-    func refuseNestedQuery(through entry: String, closing gate: any LandKeeperTransport)
+    func refuseNestedQuery(through entry: String, closing gate: any LandKeeperTransport, attachment: KeeperAttachment?)
     func requestJoinSyncTurn() async
 
     // MARK: Membership

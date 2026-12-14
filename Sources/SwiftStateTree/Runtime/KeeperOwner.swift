@@ -33,8 +33,7 @@ extension LiveLandTurns {
     /// Whether this call is made while a core step runs, and if so its refusal, as the keeper's
     /// `noteReentry` without the mailbox: it counts the refusal and sets the sentinel's failure
     /// value, then closes the current gate unless the sentinel closed it already. The gate is
-    /// read from the side's two boxes, `attachedGate.port ?? boundRequester.port`, so nothing
-    /// borrows the side, which the step holds. The step's `callOut` sees the count move, answers
+    /// read from the side's box, `attachedGate.port`, so nothing borrows the side, which the step holds. The step's `callOut` sees the count move, answers
     /// its call `.refused` and fails the land in that step. Every port call a core step makes
     /// goes through `callOut`, the two sync queries' witnesses included (Review r1 on #997,
     /// MF1). A callback from user code outside any frame (the sync handler, a payload's
@@ -52,7 +51,8 @@ extension LiveLandTurns {
         // during a twin's body is refused here as well, and closes the twin's gate.
         guard core.isStepping || sentinel.bodyDepth > 0 else { return false }
         let reported = sentinel.noteRefusal(through: entry)
-        sentinel.closeGate(store.attachedGate.port ?? store.boundRequester.port ?? sentinel.twinGateForTesting, for: reported)
+        // The attached gate by construction (#1522 I6), or in tests the twin's own box.
+        sentinel.closeAttachedGate(store.attachedGate.port != nil ? store.attachedGate : sentinel.twinGateForTesting, for: reported)
         return true
     }
 
@@ -61,52 +61,73 @@ extension LiveLandTurns {
     /// `gate` (the refusing adapter) closed. Returns the failure, and whether the refusal landed
     /// in a running step, read in this same synchronous call: that step fails on the sentinel's
     /// cause, so the caller posts no mail for it (#1335 F5-0, plan §3.1 (c)).
-    func refuseNestedQuery(through entry: String, closing gate: any LandKeeperTransport) -> (failure: LandFailure, inStep: Bool) {
+    func refuseNestedQuery(through entry: String, closing gate: any LandKeeperTransport, attachment: KeeperAttachment?) -> (failure: LandFailure, inStep: Bool) {
         let inStep = core.isStepping || sentinel.bodyDepth > 0
         let reported = sentinel.noteRefusal(through: entry)
-        sentinel.closeGate(gate, for: reported)
+        sentinel.closeCallerGate(gate, attachment: attachment, box: store.attachedGate, for: reported)
         return (reported, inStep)
     }
 
-    /// `LandKeeper.setTransport(_:)`: the `.setTransport` input, which steps now when no step
-    /// or batch runs.
+    /// The deprecated `LandKeeper.setTransport(_:)`: a port sends `.attachTransport`, nil sends
+    /// `.detachTransport`, each without a reply, stepping now when no step or batch runs. It stays
+    /// synchronous, so a call from a port callback inside a step is refused here (#1522 §3.2).
     func setTransport(_ transport: (any LandKeeperTransport)?) {
         guard !refusesDuringStep("setTransport") else { return }
         guard let owner = ownerKeeper else { return }
-        sendNoted(.setTransport(transport, owner: owner))
+        if let transport {
+            sendNoted(.attachTransport(transport, owner: owner))
+        } else {
+            sendNoted(.detachTransport)
+        }
     }
 
-    /// `LandKeeper.syncTurnNow(via:reason:ticket:)`: the `.syncTurnNow` query. Refused during a
+    /// `LandKeeper.attachTransport(_:)`: the `.attachTransport` input, awaited for its step's
+    /// answer (#1522 §3.1). A released keeper answers `.landEnded`.
+    func attachTransport(_ transport: any LandKeeperTransport) async -> Result<Void, TransportAttachRefusal> {
+        guard let owner = ownerKeeper else { return .failure(.landEnded) }
+        guard case let .transportAttach(refused)? = try? await callNoted(.attachTransport(transport, owner: owner), cancellation: .ignoresCancel) else {
+            return .failure(.landEnded)
+        }
+        if let refused { return .failure(refused) }
+        return .success(())
+    }
+
+    /// `LandKeeper.detachTransport()`: the `.detachTransport` input, awaited for its step.
+    func detachTransport() async {
+        guard ownerKeeper != nil else { return }
+        _ = try? await callNoted(.detachTransport, cancellation: .ignoresCancel)
+    }
+
+    /// `LandKeeper.syncTurnNow(attachment:reason:ticket:)`: the `.syncTurnNow` query. Refused during a
     /// step, it answers `.skipped`, as the keeper's nested call does.
-    func syncTurnNow(via port: any LandKeeperTransport, reason: SyncTurnReason, ticket: SyncTurnTicket? = nil) -> InTurnSyncResult {
+    func syncTurnNow(attachment: KeeperAttachment?, reason: SyncTurnReason, ticket: SyncTurnTicket? = nil) -> InTurnSyncResult {
         guard !refusesDuringStep("syncTurnNow") else { return .skipped }
         // A released keeper (plan rev 4): the closed answer, as after the drain.
         guard let owner = ownerKeeper else { return .skipped }
-        guard case let .syncTurn(result) = query(.syncTurnNow(port: port, owner: owner, reason: reason, ticket: ticket)) else {
+        guard case let .syncTurn(result) = query(.syncTurnNow(attachment: attachment, owner: owner, reason: reason, ticket: ticket)) else {
             preconditionFailure("LiveLandTurns: .syncTurnNow answers .syncTurn")
         }
         return result
     }
 
-    /// `LandKeeper.syncTurnTicket(via:)`: the `.syncTurnTicket` query. Refused during a step, it
-    /// answers nil and binds nothing: a binding made then would change the requester under the
-    /// step.
-    func syncTurnTicket(via port: any LandKeeperTransport) -> SyncTurnTicket? {
+    /// `LandKeeper.syncTurnTicket(attachment:)`: the `.syncTurnTicket` query. Refused during a step, it
+    /// answers nil.
+    func syncTurnTicket(attachment: KeeperAttachment?) -> SyncTurnTicket? {
         guard !refusesDuringStep("syncTurnTicket") else { return nil }
         guard let owner = ownerKeeper else { return nil }
-        guard case let .syncTurnTicket(ticket) = query(.syncTurnTicket(port: port, owner: owner)) else {
+        guard case let .syncTurnTicket(ticket) = query(.syncTurnTicket(attachment: attachment, owner: owner)) else {
             preconditionFailure("LiveLandTurns: .syncTurnTicket answers .syncTurnTicket")
         }
         return ticket
     }
 
-    /// `LandKeeper.settleTurn(via:fence:)`: the `.settle` query. Refused during a step, it
+    /// `LandKeeper.settleTurn(attachment:fence:)`: the `.settle` query. Refused during a step, it
     /// answers `.closed` with the land's failure now, as the keeper's refused settle does (the
     /// step applies the refusal's failure after the call returns).
-    func settleTurn(via port: any LandKeeperTransport, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome {
+    func settleTurn(attachment: KeeperAttachment?, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome {
         guard !refusesDuringStep("settleTurn") else { return .closed(store.drainFlag.failure) }
         guard let owner = ownerKeeper else { return .closed(store.drainFlag.failure) }
-        guard case let .settle(outcome) = query(.settle(port: port, owner: owner, generation: fence.generation, deadline: fence.deadline)) else {
+        guard case let .settle(outcome) = query(.settle(attachment: attachment, owner: owner, generation: fence.generation, deadline: fence.deadline)) else {
             preconditionFailure("LiveLandTurns: .settle answers .settle")
         }
         return outcome
@@ -518,6 +539,14 @@ extension LiveLandTurns {
     /// `LandKeeper.transportForTesting`: the core side's attached transport (after the
     /// destruction, its released stand-in).
     func attachedTransportForTesting() -> (any LandKeeperTransport)? { store.withSide { $0.attachedTransport } }
+
+    /// Tests (#1522 §3.4 point 4): the keeper's current attachment, as `keeperAttached` handed it
+    /// to the attached port; nil with nothing attached (or the released stand-in). A test port
+    /// that doesn't adopt `KeeperAttachedPort` is handed nothing, so its rows present this one.
+    func attachmentForTesting() -> KeeperAttachment? {
+        guard let port = store.withSide({ $0.attachedTransport }), !(port is ReleasedLandTransport) else { return nil }
+        return core.read { KeeperAttachment(ticket: $0.syncBinding.current, provenance: $0.attachmentProvenance) }
+    }
 
     /// `LandKeeper.hasTickLoopForTesting` / `hasSyncLoopForTesting`: the loops' schedule.
     func hasLoopsForTesting() -> (tick: Bool, sync: Bool) {

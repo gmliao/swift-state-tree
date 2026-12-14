@@ -450,42 +450,19 @@ struct AdapterEntryNoticeSinkTests {
     /// r2 MF2: the sink follows the keeper's binding. A → B → A: B's attach replaces A's sink, and
     /// A's re-attach makes it current again under a new generation, so A registers; a read A
     /// took while B was bound refuses.
-    @Test("A registration follows the keeper's binding across a rebind (A, then B, then A)")
-    func registrationFollowsKeeperBindingAcrossARebind() async throws {
+    @Test("A refused attach leaves the registration with the keeper's one binding (#1522 §5.1)")
+    func refusedAttachLeavesTheRegistration() async throws {
         let f = await LateRegistrationFixture()
         let b = TransportAdapter(keeper: f.keeper, transport: WebSocketTransport(), landID: "late-registration")
         await f.connect(s1)
         try await f.keeperJoin(s1, c1, as: player)
-        await f.keeper.setTransport(b)
-        #expect(f.adapter.entryNoticeSink.phase == .replaced)
-        #expect(b.entryNoticeSink.phase == .live)
-        #expect(f.keeper.entryNoticeSinkReplacements == 1)
-        #expect(await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1) == .refused(.entryReplaced))
-        await f.keeper.setTransport(f.adapter)
+        let refused = await f.keeper.attachTransport(b)
+        guard case .failure(.alreadyAttached) = refused else { Issue.record("B's attach: \(refused)"); return }
         #expect(f.adapter.entryNoticeSink.phase == .live)
-        #expect(b.entryNoticeSink.phase == .replaced)
+        #expect(b.entryNoticeSink.phase == .unbound)
+        #expect(f.keeper.entryNoticeSinkReplacements == 0)
         #expect(await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1) == .registered)
         #expect(await f.adapter.membershipSessionIDs(for: player) == [s1])
-    }
-
-    /// r2 MF2: a registration whose read was taken before a rebind refuses, even when the keeper
-    /// is back on its adapter by the bind (the generation moved twice).
-    @Test("A read taken before A → B → A refuses at its bind")
-    func readBeforeARebindRefuses() async throws {
-        let f = await LateRegistrationFixture()
-        let b = TransportAdapter(keeper: f.keeper, transport: WebSocketTransport(), landID: "late-registration")
-        await f.connect(s1)
-        try await f.keeperJoin(s1, c1, as: player)
-        let gate = await f.holdAfterRead()
-        defer { gate.open() }
-        let registration = Task {
-            await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1)
-        }
-        #expect(await gate.waitForArrivals(1))
-        await f.keeper.setTransport(b)
-        await f.keeper.setTransport(f.adapter)
-        gate.open()
-        #expect(await registration.value == .refused(.entryReplaced))
     }
 
     /// r2 MF2 (r1 MF4): a notice the full mailbox refused may have been the retirement of the
@@ -533,28 +510,11 @@ struct AdapterEntryNoticeSinkTests {
         #expect(await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1) == .refused(.entryReplaced))
     }
 
-    /// r3 MF: the land's clear survives a rebind: A → B → A after the clear installs A terminal,
-    /// so A's fresh registration refuses.
-    @Test("A land's clear survives a rebind: the re-bound adapter's sink is terminal")
-    func shutdownClearSurvivesARebind() async throws {
-        let f = await LateRegistrationFixture()
-        let b = TransportAdapter(keeper: f.keeper, transport: WebSocketTransport(), landID: "late-registration")
-        await f.connect(s1)
-        try await f.keeperJoin(s1, c1, as: player)
-        await f.keeper.markDrainingForTesting(cause: .forceShutdown)
-        await f.keeper.setTransport(b)
-        await f.keeper.setTransport(f.adapter)
-        #expect(f.adapter.entryNoticeSink.phase == .terminal)
-        #expect(f.adapter.entryNoticeSink.ticket == nil)
-        #expect(b.entryNoticeSink.phase == .terminal)
-        #expect(await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1) == .refused(.entryReplaced))
-    }
-
-    /// r3 S: the first requester's bind hands the notices over. A's sink was installed at init on
-    /// a keeper never attached; B's first sync request binds B as the keeper's requester, which
-    /// installs B's sink, and a read A took before it refuses.
-    @Test("The first requester's bind installs its sink, and an older adapter's held read refuses")
-    func firstRequesterBindHandsTheSinkOver() async throws {
+    /// r3 S, under #1522: the keeper's one attach hands the notices over. A's sink was installed
+    /// at init on a keeper never attached; attaching B installs B's sink, and a read A took
+    /// before it refuses. A, never attached, holds no attachment: its sync request is refused.
+    @Test("The one attach installs its sink, and an older adapter's held read refuses; the unattached adapter's request is refused")
+    func attachHandsTheSinkOver() async throws {
         let f = await LateRegistrationFixture(attach: false)
         let b = TransportAdapter(keeper: f.keeper, transport: WebSocketTransport(), landID: "late-registration")
         #expect(f.adapter.entryNoticeSink.phase == .live)
@@ -567,10 +527,11 @@ struct AdapterEntryNoticeSinkTests {
             await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1)
         }
         #expect(await gate.waitForArrivals(1))
-        _ = await b.syncNowReportingOutcome()
-        #expect(b.entryNoticeSink.phase == .live, "B's first request didn't install its sink")
+        _ = await f.keeper.attachTransport(b)
+        #expect(b.entryNoticeSink.phase == .live, "B's attach didn't install its sink")
         #expect(f.adapter.entryNoticeSink.phase == .replaced)
         gate.open()
         #expect(await registration.value == .refused(.entryReplaced))
+        #expect(await f.adapter.syncNowReportingOutcome() == .skipped, "A holds no attachment")
     }
 }

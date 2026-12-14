@@ -227,11 +227,15 @@ private func makeJoinFlowKeeper(_ shape: JoinFlowLandShape = JoinFlowLandShape()
 }
 
 /// A port whose next admission re-enters the keeper, which the re-entry sentinel refuses (case 2).
-private final class JoinFlowReentryTransport: LandKeeperTransport, @unchecked Sendable {
+private final class JoinFlowReentryTransport: KeeperAttachedPort, @unchecked Sendable {
     private let lock = NSLock()
     private weak var reentryKeeper: LandKeeper<JoinFlowState>?
     private weak var failingKeeper: LandKeeper<JoinFlowState>?
     private weak var nestedQueryKeeper: LandKeeper<JoinFlowState>?
+    /// The attachment the keeper handed this port (#1522), presented by its nested refusal as
+    /// the adapter's is: the attached port refuses.
+    private var attachment: KeeperAttachment?
+    func keeperAttached(_ attachment: KeeperAttachment) { lock.withLock { self.attachment = attachment } }
     /// What the admission answers.
     var admission: JoinAdmission = .admitted
     private var consumed: [Int64] = []
@@ -250,7 +254,8 @@ private final class JoinFlowReentryTransport: LandKeeperTransport, @unchecked Se
             keeper.assumeIsolated { $0.submitSyncStream([]) } // lint-allow: turns-isolated: the admission's re-entry the sentinel refuses
         }
         if let keeper = lock.withLock({ () -> LandKeeper<JoinFlowState>? in defer { nestedQueryKeeper = nil }; return nestedQueryKeeper }) {
-            keeper.assumeIsolated { $0.refuseNestedQuery(through: "JoinFlowReentryTransport.nested", closing: self) } // lint-allow: turns-isolated: the in-step refusal under test
+            let attachment = lock.withLock { self.attachment }
+            keeper.assumeIsolated { $0.refuseNestedQuery(through: "JoinFlowReentryTransport.nested", closing: self, attachment: attachment) } // lint-allow: turns-isolated: the in-step refusal under test
         }
         if let keeper = lock.withLock({ () -> LandKeeper<JoinFlowState>? in defer { failingKeeper = nil }; return failingKeeper }) {
             keeper.notePendingFailure(LandFailure(kind: .syncPlan, detail: "join-flow case 3", position: LandFailurePosition(stage: .syncPhase)))

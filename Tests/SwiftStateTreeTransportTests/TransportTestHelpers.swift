@@ -6,12 +6,11 @@ import Testing
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
 import SwiftStateTreeTestSupport
 
-/// Binds `keeper` to `adapter` as a host does: only when its transport isn't this adapter
-/// already. A repeat `setTransport` isn't a no-op: it rebinds, which cancels the keeper's
-/// writer-drain retries and makes earlier sync tickets stale, and a host never does it.
+/// Attaches `adapter` to `keeper` as a host does. A keeper's transport is attached once
+/// (#1522): a later call (a second join of the same fixture) is refused `.alreadyAttached` and
+/// changes nothing, so no identity check is needed here.
 func bindKeeperOnce<State: StateNodeProtocol>(_ keeper: LandKeeper<State>, to adapter: TransportAdapter) async {
-    if let bound = await keeper.transportForTesting, (bound as AnyObject) === adapter { return }
-    await keeper.setTransport(adapter)
+    _ = await keeper.attachTransport(adapter)
 }
 
 /// The router's join, without the router: the adapter's in-turn join (#69) with a JoinResponse

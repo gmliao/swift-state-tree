@@ -81,7 +81,7 @@ public protocol LandKeeperTransport: Sendable {
     ///
     /// The answer must not change while the transport stays attached (the adapter's is fixed
     /// by identity). A live keeper asks it in these places only:
-    /// - At the attach, before the core's step (`init(transport:)`, `setTransport(_:)`): `false`
+    /// - At the attach, before the core's step (`init(transport:)`, `attachTransport(_:)`): `false`
     ///   there stops the process, because a live keeper syncs only in its turns (#546 L2d).
     /// - In the attach's step, once: the core keeps the answer for its stored binding (K2-2
     ///   commit 3), and its tick, input and sync-only turns read that, so an answer that changed
@@ -350,7 +350,7 @@ package protocol LandKeeperSettlePort: LandKeeperTransport {
     ) -> InTurnSyncOutput
 }
 
-/// Why a sync-only turn was requested (`LandKeeper.syncTurnNow(via:reason:ticket:)`): for
+/// Why a sync-only turn was requested (`LandKeeper.syncTurnNow(attachment:reason:ticket:)`): for
 /// diagnostics and tests; no handling depends on it.
 @PlainData
 package enum SyncTurnReason: Hashable, Sendable {
@@ -364,7 +364,7 @@ package enum SyncTurnReason: Hashable, Sendable {
     case behindCommitRepair
     /// The freeze's resume, for the syncs it deferred.
     case resume
-    /// The debug freeze settle (`LandKeeper.settleTurn(via:fence:)`, #546 L2d-1).
+    /// The debug freeze settle (`LandKeeper.settleTurn(attachment:fence:)`, #546 L2d-1).
     case settle
 }
 

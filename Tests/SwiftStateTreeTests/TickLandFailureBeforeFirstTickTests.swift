@@ -141,7 +141,7 @@ struct TickLandFailureBeforeFirstTickTests {
             try #require(await keeper.debugFreeze(generation: 1, timeout: .seconds(10)))
             transport.armNthCallInBody(1, keeper: keeper, joinsWait: false)
             let outcome = await keeper.settleTurn(
-                via: transport,
+                attachment: keeper.attachmentForTesting,
                 fence: KeeperSettleFence(generation: 1, deadline: .now + .seconds(10))
             )
             guard case .failed = outcome else {
