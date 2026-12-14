@@ -3,7 +3,7 @@
 Rev 2.1, plan only. Base: main at b768e95c.
 
 **Rev 2.1** folds in Review's round and the Codex delta on rev 2 (166d888bb):
-- **Codex M1: P4-b's barrier.** A request ended in its own step never gets a worker handle, so rev 2's handle count was no barrier. m2-b now holds "db" until its worker returns, and a `.behind` input that waits on "db" steps only after the completion ran. The rerun is pending (Probes).
+- **Codex M1: P4-b's barrier.** A request ended in its own step never gets a worker handle, so rev 2's handle count was no barrier. m2-b now holds "db" until its worker returns, and a `.behind` input that waits on "db" steps only after the completion ran. Rerun at 7e8a31e6: all four tests match (Probes).
 - **Codex M2: a same-connection registration refusal is a bridge.** Both refusal sites send it under `!isAnotherConnection`. Row b6 is split into three cases (§2.4).
 - **Codex M3: the post-join inbound overflow is a bridge at its decision**, whether its error frame encodes or not. New row b7 (§2.4).
 - **Codex S1: replay.** The caller-cancelled box isn't a keeper input; it is marked as a #612 dependency. `.landFailure` and `.landFailureSubmitted` are told apart (§5).
@@ -380,7 +380,7 @@ Under the replay lens (#612; #1531 §5's table), M2 adds no in-step cross-actor 
   - `perform`;
   - today's awaits.
 
-- `Notes/plans/probes/2026-12-14-m2-actions-events/P4-core-contracts.sh` (`.swift`), rev 1 (Codex r0 M5). Rev 2 (Codex r1 M4) gave m2-b a barrier on the worker's handle. Rev 2.1 (Codex r2 M1) found it invalid: a request ended in its own step never gets a handle, so the count is 0 throughout. m2-b now holds "db" until its worker returns. `complete` retires that hold, so `.behind`, which waits on "db", steps only after the completion ran, in both cases. **Rerun pending.**
+- `Notes/plans/probes/2026-12-14-m2-actions-events/P4-core-contracts.sh` (`.swift`), rev 1 (Codex r0 M5). Rev 2 (Codex r1 M4) gave m2-b a barrier on the worker's handle. Rev 2.1 (Codex r2 M1) found it invalid: a request ended in its own step never gets a handle, so the count is 0 throughout. m2-b now holds "db" until its worker returns. `complete` retires that hold, so `.behind`, which waits on "db", steps only after the completion ran, in both cases. **Rerun at 7e8a31e6 on a macOS arm64 dev machine (Apple Swift 6.4.2, the dev toolchain, not the pinned 6.4.3): all four passed.** In both m2-b cases, `completed=true` and the log ends at `behind`. The nil case has no `late n`; the real case has `late r` before `behind r`. So a nil completion doesn't step, now with a barrier that proves it.
 
 The earlier runs are superseded by that change:
 - at 12f65bb05, on a macOS arm64 dev machine (Swift 6.4.2);
