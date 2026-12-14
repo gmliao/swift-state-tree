@@ -184,7 +184,8 @@ extension AdapterMachine {
                 turn.reply(to: caller, .success(true))
                 return
             }
-            ended.awaiting = max(0, ended.awaiting - 1)
+            assert(ended.awaiting > 0, "a freeze caller's second entry wasn't counted")
+            ended.awaiting -= 1
             freezeEnded[generation] = ended
             if ended.resuming {
                 parkFreezeCaller(caller, on: .freezeResumed(generation), payload: Self.resumeCallerPayload, &turn)
@@ -280,7 +281,8 @@ extension AdapterMachine {
     private mutating func awaitSettled(_ generation: UInt64, _ turn: inout Turn<AdapterMachine>) {
         guard let caller = turn.input else { return }
         if var record = freeze, record.generation == generation {
-            record.awaiting = max(0, record.awaiting - 1)
+            assert(record.awaiting > 0, "a freeze caller's second entry wasn't counted")
+            record.awaiting -= 1
             freeze = record
             if record.settled != nil {
                 turn.reply(to: caller, .success(true))
@@ -294,7 +296,8 @@ extension AdapterMachine {
             turn.reply(to: caller, .failure(FreezeOutcome.released))
             return
         }
-        ended.awaiting = max(0, ended.awaiting - 1)
+        assert(ended.awaiting > 0, "a freeze caller's second entry wasn't counted")
+        ended.awaiting -= 1
         freezeEnded[generation] = ended
         if ended.bySettle, ended.resuming {
             parkFreezeCaller(caller, on: .freezeResumed(generation), payload: Self.failedCallerPayload, &turn)
