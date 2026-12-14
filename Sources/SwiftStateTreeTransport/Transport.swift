@@ -222,6 +222,12 @@ public enum EventTarget: Sendable {
     case session(SessionID)
     
     /// Send to a specific player (could be multiple sessions).
+    ///
+    /// A transport routes it through its own player map, where a session is mapped once its
+    /// join commits the mapping. A joiner flips (gets its JoinResponse, seed and first sync) in
+    /// its commit tick, before that commit (#546 B3-3d 1c-2b, #1328), so a transport-level
+    /// player send reaches it only after the commit. The adapter's own frames don't wait: it
+    /// expands a player target through its membership and sends to sessions.
     case player(PlayerID)
     
     /// Broadcast to all connected clients.

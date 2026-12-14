@@ -372,6 +372,9 @@ extension TakeoverRetiresOldSessionTests {
         await keeper.setTransport(adapter)
         await adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil) // about order: no wall-clock flip deadline
         await keeper.awaitInitialization()
+        // The flip held (#546 B3-3d 1c-2b): the first join flips in its OnJoin turn otherwise,
+        // and this row retires it before its flip.
+        await adapter.setJoinFlipHeldForTesting(true)
         let old = SessionID("first"), replacement = SessionID("held-replacement-\(UUID().uuidString)")
         let atRecord = TestGate(), atLoad = RetireHeldLoads.gate(for: replacement)
         defer { atRecord.open(); atLoad.open() }
@@ -613,13 +616,16 @@ extension TakeoverRetiresOldSessionTests {
         let id = SessionID("teardown"), client = ClientID("c"), player = PlayerID("p")
         let returned = TestGate()
         defer { returned.open() }
+        // The flip held (#546 B3-3d 1c-2b): the admission's step registers the join, so only a
+        // held flip keeps it admitted and unflipped when the teardown comes.
+        await adapter.setJoinFlipHeldForTesting(true)
         await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await returned.arrive() })
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client,
                                         sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }, joinAttempt: 1)
         }
         try #require(await returned.waitForArrivals(1))
-        try #require(await adapter.admittedNotRegisteredForTesting(id))
+        try #require(await adapter.isJoining(id), "control: the held flip keeps the join unflipped")
         await adapter.endSessionTicketsForTeardown()
         try #require(await adapter.sessionTicketForTesting(id) == nil)
         returned.open()
@@ -630,7 +636,6 @@ extension TakeoverRetiresOldSessionTests {
         case .failure(let error): #expect(error as? JoinFlipError == .landClosed, "\(error)")
         }
         #expect(await transport.playerSessionsForTesting(player).isEmpty)
-        #expect(await !adapter.isInTurnJoinRegisteredForTesting(id), "the transportRegistered bit must describe a real registration")
         #expect(await !adapter.joinEndStateForTesting(id).waiter, "the end item read the waiter's failure and left the waiter behind")
         await keeper.forceShutdown()
     }
@@ -694,6 +699,9 @@ extension TakeoverRetiresOldSessionTests {
         let (keeper, adapter, transport) = await direct()
         let id = SessionID("final-frame-\(point)"), player = PlayerID("p"), returned = TestGate()
         defer { returned.open() }
+        // The flip held (#546 B3-3d 1c-2b): the admission's step registers the join, so only a
+        // held flip keeps it unflipped when the close comes, the order this row tests.
+        await adapter.setJoinFlipHeldForTesting(true)
         await adapter.installHolds(HoldRegistry.at(point) { await returned.arrive() })
         // The router's mark for the attempt, as the router passes it.
         let attemptEnd = JoinAttemptEnd()
@@ -857,6 +865,9 @@ extension TakeoverRetiresOldSessionTests {
         await adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil) // about order: no wall-clock flip deadline
         await keeper.awaitInitialization()
         let id = SessionID("ceiling")
+        // The flip held (#546 B3-3d 1c-2b): the admission's step registers the join, so only a
+        // held flip keeps it unflipped when the close comes, the order this row tests.
+        await adapter.setJoinFlipHeldForTesting(true)
         await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await returned.arrive() })
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: ClientID("c"),
@@ -883,6 +894,9 @@ extension TakeoverRetiresOldSessionTests {
         let id = SessionID("before-end"), player = PlayerID("p"), atRecord = TestGate()
         defer { atRecord.open() }
         await transport.handleConnection(sessionID: id, connection: RetireConnection("joiner", EventLog()))
+        // The flip held (#546 B3-3d 1c-2b): the tickless join flips in its OnJoin turn's sync
+        // phase otherwise, before the teardown this row puts first.
+        await adapter.setJoinFlipHeldForTesting(true)
         await keeper.installHolds(HoldRegistry.at(.turnRecord) { await atRecord.arrive() })
         let join = Task {
             // The tickless keeper awaits its actual OnJoin record before the adapter can reach
@@ -918,6 +932,9 @@ extension TakeoverRetiresOldSessionTests {
             // Leave an old tombstone under an ID with no registered generation.
             await adapter.onDisconnect(sessionID: id, clientID: client)
         }
+        // The flip held (#546 B3-3d 1c-2b): only a held flip keeps the in-step-registered join
+        // admitted and unflipped when the close comes.
+        await adapter.setJoinFlipHeldForTesting(true)
         await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await gate.arrive() })
         let stepper = joinTickStepper(keeper, session: id)
         let join = Task {
@@ -928,7 +945,7 @@ extension TakeoverRetiresOldSessionTests {
         // On the join flow the tick land's join commits at a tick nobody steps: step it.
         try await stepper?.step()
         try #require(await gate.waitForArrivals(1))
-        try #require(await adapter.admittedNotRegisteredForTesting(id))
+        try #require(await adapter.isJoining(id), "control: the held flip keeps the join unflipped")
         switch site {
         case "failure":
             // Exercise the adapter fallback, not the real keeper drain.
@@ -992,6 +1009,9 @@ extension TakeoverRetiresOldSessionTests {
         let id = SessionID("registration"), player = PlayerID("p"), gate = TestGate()
         defer { gate.open() }
         await transport.handleConnection(sessionID: id, connection: RetireConnection("new", EventLog()))
+        // The flip held (#546 B3-3d 1c-2b): the admission's step registers the join, so only a
+        // held flip keeps it unflipped while the end's bind runs; the teardown then comes first.
+        await adapter.setJoinFlipHeldForTesting(true)
         await adapter.installHolds(HoldRegistry.at(.registrationGeneration) { await gate.arrive() })
         let stepper = joinTickStepper(keeper, session: id)
         let join = Task {
@@ -1058,6 +1078,9 @@ extension TakeoverRetiresOldSessionTests {
             }, initialState: RouterTestState(), metadata: [:]
         )
         let adapter = container.transportAdapter
+        // The flip held (#546 B3-3d 1c-2b): the teardown comes before the flip, as it did when
+        // the registration came after the admission's step.
+        await adapter.setJoinFlipHeldForTesting(true)
         let original = JoinErrorConnection(), replacement = JoinErrorConnection()
         await transport.handleConnection(sessionID: id, connection: original, authInfo: retireToken)
         let generation = try #require(await transport.connectionGeneration(for: id))
@@ -1361,6 +1384,10 @@ extension TakeoverRetiresOldSessionTests {
         defer { outcome.open() }
         await adapter.onConnect(sessionID: newer, clientID: ClientID("c2"))
         await adapter.onConnect(sessionID: older, clientID: ClientID("c1"))
+        // The flip held (#546 B3-3d 1c-2b): the admission's step registers the join, so only a
+        // held flip keeps it unflipped between its admission and its end, the window this row
+        // tests.
+        await adapter.setJoinFlipHeldForTesting(true)
         await adapter.installHolds(HoldRegistry().on(.keeperJoinOutcome, arrival: 1) { await outcome.arrive() }.hook)
         let newerJoin = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: ClientID("c2"), sessionID: newer,
@@ -1403,6 +1430,10 @@ extension TakeoverRetiresOldSessionTests {
         let land = try #require(await manager.getLand(landID: landID))
         let adapter = land.transportAdapter, outcome = TestGate()
         defer { outcome.open() }
+        // The flip held (#546 B3-3d 1c-2b): the admission's step registers the join, so only a
+        // held flip keeps it unflipped between its admission and its end, the window this row
+        // tests.
+        await adapter.setJoinFlipHeldForTesting(true)
         await adapter.installHolds(HoldRegistry().on(.keeperJoinOutcome, arrival: 1) { await outcome.arrive() }.hook)
         // The first session's disconnect (its 4017 close causes it) is held at the router's
         // entry, before it removes the session, until the first join's handler has returned:
@@ -1415,6 +1446,9 @@ extension TakeoverRetiresOldSessionTests {
         let firstJoin = Task { await transport.handleIncomingMessage(sessionID: first, data: retireJoin("join-first")) }
         try #require(await outcome.waitForArrivals(1))
         try #require(await adapter.membershipSessionIDs(for: PlayerID("p1")) == [first])
+        // The hold lifted without a sync turn: the second join's step retires the first before
+        // its sync phase, which then flips only the second.
+        await adapter.setJoinFlipHeldForTesting(false, requestingSync: false)
         await transport.handleConnection(sessionID: second, connection: RetireConnection("second", log), authInfo: retireToken)
         await transport.handleIncomingMessage(sessionID: second, data: retireJoin("join-second"))
         try #require(await log.waitFor("second join ok"), "\(log.events)")
@@ -1556,6 +1590,9 @@ extension TakeoverRetiresOldSessionTests {
         let land = try #require(await manager.getLand(landID: landID))
         let adapter = land.transportAdapter, outcome = TestGate(), forwarding = TestGate()
         defer { outcome.open(); forwarding.open() }
+        // The flip held (#546 B3-3d 1c-2b): the close comes between the admission and the flip.
+        // After a flip the close answers nothing more (`JoinFlipBeforeCommitTests`).
+        await adapter.setJoinFlipHeldForTesting(true)
         await adapter.installHolds(HoldRegistry().on(.keeperJoinOutcome, arrival: 1) { await outcome.arrive() }.hook)
         // The close's disconnect is held at the router's entry, before it removes the session,
         // until the join's handler has returned.
@@ -1691,7 +1728,9 @@ extension TakeoverRetiresOldSessionTests {
         await joinA.value
         await joinB.value
         await joinC.value
-        #expect(await adapter.staleJoinAttemptsRefused == 1, "A's end ran before A's disconnect")
+        // A flipped in its step (#546 B3-3d 1c-2b), and its disconnect ran before its end: the
+        // end answers nothing, uncounted. An end that ran before the disconnect would bind A.
+        #expect(await adapter.staleJoinAttemptsRefused == 0, "A's flipped join was counted stale")
         #expect(await adapter.membershipSessionIDs(for: PlayerID("pa")).isEmpty)
         #expect(await land.keeper.entrySession(for: PlayerID("pa")) == nil)
         #expect(await adapter.membershipSessionIDs(for: PlayerID("pb")) == [b])

@@ -638,6 +638,9 @@ struct B3MembershipGapTests {
         holds.on(.registrationGeneration, arrival: 1) { await gate.arrive() }
         await f.adapter.installHolds(holds.hook)
         await f.adapter.onConnect(sessionID: s1, clientID: c1)
+        // The flip held (#546 B3-3d 1c-2b): the admission's step registers the join, so only a
+        // held flip keeps it unflipped while the end's bind runs; the teardown then comes first.
+        await f.adapter.setJoinFlipHeldForTesting(true)
         let join = Task {
             try await f.adapter.performJoin(
                 playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),

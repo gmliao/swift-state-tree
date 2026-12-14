@@ -1162,7 +1162,7 @@ struct SyncOutputVerifierTests {
         await f.tick()      // a failed land runs no further tick
         let ticks = try await f.stream().compactMap { if case .output(let o) = $0, o.turnKind == .tick { return o } else { return nil } }
         // The join's tick (in-turn, #1333) and the one before the failure; no later tick.
-        #expect(verifierShape(try await f.stream()) == ["tick@0", "syncOnly@0", "seed", "tick@1"], "only the tick before the failure committed sync output")
+        #expect(verifierShape(try await f.stream()) == ["tick@0", "seed", "tick@1"], "only the tick before the failure committed sync output")
         #expect(ticks.count == 2)
     }
 
@@ -1211,7 +1211,7 @@ struct SyncOutputVerifierTests {
         // Each tick's event to nobody, listed by that tick's output. The in-turn join's tick
         // records an output of its own, which lists that tick's event (#1333).
         let all = try await f.stream()
-        #expect(verifierShape(all) == ["tick@0", "syncOnly@0", "seed", "tick@1", "tick@2"])
+        #expect(verifierShape(all) == ["tick@0", "seed", "tick@1", "tick@2"])
         let joinTick = all.compactMap { if case .output(let o) = $0 { return o } else { return nil } }.first
         #expect(joinTick?.eventsNotQueued?.count == 1, "the join's tick's event to nobody")
         #expect(outputs.map { $0.eventsNotQueued?.count } == [1, 1], "each tick's event to nobody")
@@ -1331,15 +1331,16 @@ struct SyncOutputVerifierTests {
             if case .output(let o) = $0, o.turnKind == .tick, let id = o.observedTickId, own.contains(id) { return o } else { return nil }
         }
         try #require(ticks.count == 3)
-        #expect(verifierShape(try await f.stream()) == ["tick@0", "syncOnly@0", "seed", "tick@1", "tick@2", "tick@3"])
+        #expect(verifierShape(try await f.stream()) == ["tick@0", "seed", "tick@1", "tick@2", "tick@3"])
         let unmerged = ticks.map { $0.eventsNotMerged ?? ReevaluationUnmergedEvents() }
         #expect(unmerged.map { $0.all.count } == [0, 3, 0])
         #expect(unmerged[1].sentAlone.count == 3 && unmerged[1].lost.isEmpty)
         #expect(ticks[1].eventsNotQueued == nil, "an event to nobody that did not encode is not merged either")
         let sync = try await f.replay().syncOutput
         #expect(sync.verdict == .partial, "\(sync.summary)")
-        // Two more than the test's ticks: the in-turn join's tick and flip outputs compare too (#1333).
-        #expect(sync.events.compared == 4)
+        // One more than the test's ticks: the in-turn join's tick output compares too (#1333); its
+        // flip runs in that tick's pass since #546 B3-3d 1c-2b, with no sync-only output.
+        #expect(sync.events.compared == 3)
         #expect(sync.events.unverifiable == 1)
         #expect(sync.eventsAfterLastOutput == 0)
         #expect((sync.eventsLost, sync.eventsSentAlone) == (0, 3))
@@ -1363,7 +1364,7 @@ struct SyncOutputVerifierTests {
         #expect(f.adapter.outputGate.isClosed, "\(encoding)")
         let ticks = try await f.stream().compactMap { if case .output(let o) = $0, o.turnKind == .tick { return o } else { return nil } }
         // The join's tick (in-turn, #1333) and the test's first; the failing tick commits nothing.
-        #expect(verifierShape(try await f.stream()) == ["tick@0", "syncOnly@0", "seed", "tick@1"], "\(encoding): the failing tick commits no sync output")
+        #expect(verifierShape(try await f.stream()) == ["tick@0", "seed", "tick@1"], "\(encoding): the failing tick commits no sync output")
         #expect(ticks.count == 2)
     }
 
@@ -1638,8 +1639,10 @@ struct SyncOutputVerifierOldDropTests {
         // Player 2: compared on all three. Player 2's join commits at a tick of its own (#954
         // 5c), before player 2 flips: its output compares player 1 once more.
         // One more than before #1333: the in-turn joins' own outputs (above) add a comparison.
-        #expect(verifierShape(try await f.stream()) == ["tick@0", "syncOnly@0", "seed", "tick@1", "syncOnly@1", "seed", "tick@2", "tick@3", "tick@4"])
-        #expect(sync.perPlayer.compared == 6)
+        // Since #546 B3-3d 1c-2b each join flips in its tick's pass, so no sync-only output
+        // follows a join's tick, and player 1 is compared once less (6 → 5).
+        #expect(verifierShape(try await f.stream()) == ["tick@0", "seed", "tick@1", "seed", "tick@2", "tick@3", "tick@4"])
+        #expect(sync.perPlayer.compared == 5)
         #expect(sync.perPlayer.unverifiable == 2)
         #expect(sync.unverifiedOutputs.map(\.playerID) == [player1, player1])
         #expect(sync.unverifiedOutputs.allSatisfy { $0.reason.contains("encodeDropScopes") || $0.reason.contains("diverged") })

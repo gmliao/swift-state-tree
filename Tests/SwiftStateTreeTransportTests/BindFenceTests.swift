@@ -464,7 +464,10 @@ struct BindFenceJoinEndTests {
         await f.transport.send(Data("marker".utf8), to: .session(f.session))
         try #require(await received.marker.waitForArrivals(1), "the marker never arrived")
         let frames = await received.frames
-        #expect(frames == [Data("marker".utf8)], "a pending mapping took a player send: \(frames)")
+        // The joiner flipped in its join's step (#546 B3-3d 1c-2b): its JoinResponse and first
+        // sync are session frames, already sent. No player send reached it.
+        #expect(!frames.contains(Data("to-player".utf8)), "a pending mapping took a player send: \(frames.count) frames")
+        #expect(frames.last == Data("marker".utf8))
         gate.open()
         #expect(try await join.value?.completedInTurn == true)
         #expect(await f.transport.playerSessionsForTesting(f.player) == [f.session], "the committed mapping isn't routable")
@@ -494,7 +497,11 @@ struct BindFenceJoinEndTests {
         #expect((try? await join.result.get())??.playerID == nil, "the bind didn't refuse")
         await f.transport.sendBatch([(Data("after".utf8), .player(f.player))])
         let frames = await received.frames
-        #expect(frames == [Data("marker".utf8)], "a pending or refused mapping took a player send: \(frames)")
+        // The joiner's own flip frames are session frames (#546 B3-3d 1c-2b); no player send
+        // reached it, pending or refused.
+        let playerSends = [Data("to-player".utf8), Data("to-player-batch".utf8), Data("after".utf8)]
+        #expect(!frames.contains(where: playerSends.contains), "a pending or refused mapping took a player send: \(frames.count) frames")
+        #expect(frames.contains(Data("marker".utf8)))
         #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player) == nil, "the refused hold leaked")
         await delegate.forward()
     }

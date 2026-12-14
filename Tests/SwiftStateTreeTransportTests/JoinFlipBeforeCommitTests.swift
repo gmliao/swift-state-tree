@@ -1,0 +1,248 @@
+// #546 B3-3d 1c-2b, plan `Notes/plans/2026-12-13-b3-3d-one-join-chain.md` D2d (corrected) and
+// §R16.2.4 (#1328): a join registered in its admission's step flips in its commit tick, before
+// the join end's bind commits the start's mapping hold. The joiner then has its JoinResponse,
+// seed and first sync, which the adapter sends to its session; a transport-level player send
+// reaches it only once the hold is committed (B3-4 MF6). Both sides of that commit are pinned.
+
+import Foundation
+import Testing
+@testable import SwiftStateTree
+@testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
+import SwiftStateTurnsTesting
+
+@StateNodeBuilder
+struct FlipBeforeCommitState: StateNodeProtocol {
+    @Sync(.broadcast)
+    var joins: Int = 0
+}
+
+private actor FlipBeforeCommitFrames {
+    private(set) var frames: [Data] = []
+    let marker = TestGate()
+    /// Arrives once, at the connection's second frame (the first sync after a JoinResponse).
+    let second = TestGate()
+    func note(_ data: Data) {
+        frames.append(data)
+        if frames.count == 2 { Task { await second.arrive() } }
+        if data == Data("marker".utf8) { Task { await marker.arrive() } }
+    }
+}
+
+private struct FlipBeforeCommitConnection: WebSocketConnection {
+    let received: FlipBeforeCommitFrames
+    func send(_ data: Data, kind: WebSocketFrameKind) async throws { await received.note(data) }
+    func close() async throws {}
+}
+
+@Suite("#546 B3-3d 1c-2b: a joiner flips in its commit tick, before its mapping commits", .timeLimit(.minutes(2)))
+struct JoinFlipBeforeCommitTests {
+    /// The held row: a tick land's join, its end held at `.registrationBound` (the bind's act
+    /// ran, its worker hasn't committed the hold).
+    /// - Before the commit: the joiner flipped in its commit tick (no joining record, its frames
+    ///   sent to its session), and a transport-level `.player` send misses it.
+    /// - After the commit: the same send reaches it.
+    /// Mutant M-2b-route: the flip's frames routed by player instead of session; the joiner
+    /// then gets nothing before the commit.
+    /// Also r32 (§R16.2.4, #1328's acceptance 1): the join's frames come from its commit tick's
+    /// own pass, and no join sync turn runs for it. Mutant M-R16.4: the bind still requests a
+    /// sync turn for an in-step-registered join; `joinSyncTurnsForTesting` goes one higher.
+    @Test("A tick land's joiner has its join frames before its mapping commits; a transport player send reaches it only after")
+    func joinerFlipsBeforeTheCommit() async throws {
+        let definition = Land("flip-before-commit", using: FlipBeforeCommitState.self) {
+            Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+            Rules {
+                OnJoin { state, _ in state.joins += 1 }
+            }
+        }
+        let keeper = LandKeeper(definition: definition, initialState: FlipBeforeCommitState(), autoStartLoops: false) // keeper-entry: allow a real WebSocketTransport connection and its mapping hold, which the harness doesn't wire
+        let transport = WebSocketTransport()
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "flip-before-commit")
+        await transport.setDelegate(adapter)
+        await keeper.setTransport(adapter)
+        await keeper.awaitInitialization()
+        let session = SessionID("s1"), player = PlayerID("p1")
+        let received = FlipBeforeCommitFrames()
+        _ = await transport.handleConnection(sessionID: session, connection: FlipBeforeCommitConnection(received: received))
+        let generation = try #require(await transport.connectionGeneration(for: session))
+        let bound = TestGate()
+        defer { bound.open() }
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBound, arrival: 1) { await bound.arrive() }.hook)
+        let replied = HarnessGate()
+        keeper.testPort.attach(KeeperHarnessSeams(joinReplied: { if $0 == session { replied.open() } }))
+        let landID = await adapter.landIDForOutbound
+        let syncTurnsBefore = await keeper.joinSyncTurnsForTesting
+        let join = Task {
+            try await adapter.performJoin( // keeper-entry: allow the join through the real WebSocketTransport, whose mapping hold this row reads
+                playerSession: PlayerSession(playerID: player.rawValue), clientID: ClientID("c1"), sessionID: session,
+                authInfo: nil, connectionGeneration: generation, joinResponse: testJoinResponseBuilder(landID: landID))
+        }
+        // The commit tick: stepped until the keeper replied to the join.
+        for _ in 0 ..< 8 where !replied.isOpen {
+            _ = await keeper.testPort.settle(within: testHangBound)
+            if replied.isOpen { break }
+            await keeper.stepTickOnce() // keeper-entry: allow steps the commit tick by hand, against the transport's mapping hold
+        }
+        try #require(await bound.waitForArrivals(1, within: testHangBound), "the join's end never reached its commit")
+
+        // Before the commit.
+        #expect(await !adapter.isJoining(session), "the joiner didn't flip in its commit tick")
+        #expect(await transport.mappingRecordForTesting(session, for: player).map { $0.holds == 1 && !$0.active } == true, "control: the hold is still pending")
+        await adapter.waitForOutboundIdleForTesting()
+        // The transport's writer hands frames to the connection on its own task: wait for the
+        // first sync after the JoinResponse to land.
+        _ = await received.second.waitForArrivals(1)
+        let joinFrames = await received.frames
+        let slot = try #require(await adapter.getPlayerSlot(for: player))
+        let response = try #require(testJoinResponseBuilder(landID: landID)(player, slot))
+        #expect(joinFrames.contains(response), "the joiner had no JoinResponse before its mapping committed: \(joinFrames.count) frames")
+        #expect(joinFrames.count > 1, "the joiner had no first sync after its JoinResponse")
+        await transport.send(Data("to-player-before".utf8), to: .player(player))
+        await transport.send(Data("marker".utf8), to: .session(session))
+        try #require(await received.marker.waitForArrivals(1, within: testHangBound), "the marker never arrived")
+        #expect(await !received.frames.contains(Data("to-player-before".utf8)), "a pending hold took a player send")
+
+        // After the commit.
+        bound.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        #expect(try await join.value?.playerID == player)
+        #expect(await transport.mappingRecordForTesting(session, for: player).map { $0.holds == 0 && $0.active } == true)
+        await transport.send(Data("to-player-after".utf8), to: .player(player))
+        await transport.send(Data("marker".utf8), to: .session(session))
+        try #require(await received.marker.waitForArrivals(2, within: testHangBound), "the second marker never arrived")
+        #expect(await received.frames.contains(Data("to-player-after".utf8)), "the committed mapping didn't route a player send")
+        // r32: no join sync turn ran for the join its commit tick flipped.
+        await keeper.waitForInputDrainIdleForTesting()
+        #expect(await keeper.joinSyncTurnsForTesting == syncTurnsBefore, "a join sync turn ran for a join its commit tick flipped")
+        await keeper.forceShutdown()
+    }
+}
+
+/// The ender of a join that flipped before its end ran (#546 B3-3d 1c-2b).
+enum FlippedThenEndedBy: String, Sendable, CustomTestStringConvertible {
+    case teardown, finalFrameClose
+    var testDescription: String { rawValue }
+}
+
+extension JoinFlipBeforeCommitTests {
+    /// A join that flipped in its commit tick and then ended before its end ran answers nothing,
+    /// uncounted: the flip already answered, and the ender owns the connection's answer. The
+    /// other order (the ending before the flip) answers the cause; its rows hold the flip
+    /// (`TakeoverRetiresOldSessionTests`: `teardownDuringRegistration` for the land's closing,
+    /// `aRetiredSessionIsNotAdmittedAgainByItsReturningJoin` for the supersede).
+    @Test("A join that flipped, then ended before its end ran, answers nothing and isn't counted stale", arguments: [FlippedThenEndedBy.teardown, .finalFrameClose])
+    func flippedThenEndedAnswersNothing(_ ender: FlippedThenEndedBy) async throws {
+        let definition = Land("flipped-then-ended", using: FlipBeforeCommitState.self) {
+            Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+            Rules { OnJoin { state, _ in state.joins += 1 } }
+        }
+        let keeper = LandKeeper(definition: definition, initialState: FlipBeforeCommitState(), autoStartLoops: false) // keeper-entry: allow a real WebSocketTransport connection and its mapping hold, which the harness doesn't wire
+        let transport = WebSocketTransport()
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "flipped-then-ended")
+        await transport.setDelegate(adapter)
+        await keeper.setTransport(adapter)
+        await keeper.awaitInitialization()
+        let session = SessionID("s1"), player = PlayerID("p1")
+        let received = FlipBeforeCommitFrames()
+        _ = await transport.handleConnection(sessionID: session, connection: FlipBeforeCommitConnection(received: received))
+        let generation = try #require(await transport.connectionGeneration(for: session))
+        let outcome = TestGate()
+        defer { outcome.open() }
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.keeperJoinOutcome, arrival: 1) { await outcome.arrive() }.hook)
+        let replied = HarnessGate()
+        keeper.testPort.attach(KeeperHarnessSeams(joinReplied: { if $0 == session { replied.open() } }))
+        let landID = await adapter.landIDForOutbound
+        let join = Task {
+            try await adapter.admitJoin(
+                playerSession: PlayerSession(playerID: player.rawValue), clientID: ClientID("c1"), sessionID: session,
+                authInfo: nil, connectionGeneration: generation, joinResponse: testJoinResponseBuilder(landID: landID), joinAttempt: 1)
+        }
+        for _ in 0 ..< 8 where !replied.isOpen {
+            _ = await keeper.testPort.settle(within: testHangBound)
+            if replied.isOpen { break }
+            await keeper.stepTickOnce() // keeper-entry: allow steps the commit tick by hand, against the transport's mapping hold
+        }
+        try #require(await outcome.waitForArrivals(1, within: testHangBound), "the keeper's outcome never reached the adapter")
+        try #require(await !adapter.isJoining(session), "control: the join flipped in its commit tick")
+        let staleBefore = await adapter.staleJoinAttemptsRefused
+        switch ender {
+        case .teardown:
+            await adapter.endSessionTicketsForTeardown()
+        case .finalFrameClose:
+            await adapter.sendFinalFrameAndClose(Data(), kind: .text, to: session, generation: generation)
+        }
+        outcome.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        #expect(try await join.value == nil, "the end answered a join its ender had ended")
+        #expect(await adapter.staleJoinAttemptsRefused == staleBefore, "the flipped join was counted stale against its connection")
+        #expect(await transport.mappingHoldsTaken == 1)
+        #expect(await transport.mappingHoldsSettled + transport.redundantMappingUndos == 1, "the start's hold wasn't settled once")
+        #expect(await transport.lateMappingCommits == 0)
+        await keeper.forceShutdown()
+    }
+}
+
+extension JoinFlipBeforeCommitTests {
+    /// r32b (§R16.2.4): a join its commit tick's pass didn't flip (here a held flip) keeps its
+    /// end's ordered sync request. Held at `.joinSyncRequested` with the flip's hold lifted, the
+    /// request's turn and the next tick's sync phase run in both orders; whichever flips the
+    /// joiner, its frames are byte-identical.
+    @Test("A held flip's sync request and the next tick's sync phase, in either order, give the joiner the same bytes (r32b)")
+    func heldFlipRequestOrderGivesTheSameBytes() async throws {
+        let requestFirst = try await heldFlipFrames(requestFirst: true)
+        let tickFirst = try await heldFlipFrames(requestFirst: false)
+        #expect(requestFirst.count >= 2, "the joiner got its JoinResponse and first sync")
+        #expect(requestFirst == tickFirst, "the order changed the joiner's bytes")
+    }
+
+    private func heldFlipFrames(requestFirst: Bool) async throws -> [Data] {
+        let definition = Land("held-flip-order", using: FlipBeforeCommitState.self) {
+            Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+            Rules { OnJoin { state, _ in state.joins += 1 } }
+        }
+        let keeper = LandKeeper(definition: definition, initialState: FlipBeforeCommitState(), autoStartLoops: false) // keeper-entry: allow a real WebSocketTransport connection and its mapping hold, which the harness doesn't wire
+        let transport = WebSocketTransport()
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "held-flip-order")
+        await transport.setDelegate(adapter)
+        await keeper.setTransport(adapter)
+        await keeper.awaitInitialization()
+        let session = SessionID("s1"), player = PlayerID("p1")
+        let received = FlipBeforeCommitFrames()
+        _ = await transport.handleConnection(sessionID: session, connection: FlipBeforeCommitConnection(received: received))
+        let generation = try #require(await transport.connectionGeneration(for: session))
+        await adapter.setJoinFlipHeldForTesting(true)
+        let requested = TestGate()
+        defer { requested.open() }
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinSyncRequested, arrival: 1) { await requested.arrive() }.hook)
+        let landID = await adapter.landIDForOutbound
+        let join = Task {
+            try await adapter.admitJoin(
+                playerSession: PlayerSession(playerID: player.rawValue), clientID: ClientID("c1"), sessionID: session,
+                authInfo: nil, connectionGeneration: generation, joinResponse: testJoinResponseBuilder(landID: landID), joinAttempt: 1)
+        }
+        defer { join.cancel() }
+        for _ in 0 ..< 8 where requested.arrivalCount == 0 {
+            _ = await keeper.testPort.settle(within: testHangBound)
+            if requested.arrivalCount > 0 { break }
+            await keeper.stepTickOnce() // keeper-entry: allow steps the commit tick by hand, against the transport's mapping hold
+        }
+        try #require(await requested.waitForArrivals(1), "the held join's end never requested its sync turn")
+        try #require(await adapter.isJoining(session), "control: the held join hadn't flipped")
+        await adapter.setJoinFlipHeldForTesting(false, requestingSync: false)
+        if requestFirst {
+            requested.open()
+            try #require(await withinHangBound { _ = await join.result }, "the request's turn never flipped the join")
+            await keeper.stepTickOnce() // keeper-entry: allow steps the commit tick by hand, against the transport's mapping hold
+        } else {
+            await keeper.stepTickOnce() // keeper-entry: allow steps the commit tick by hand, against the transport's mapping hold
+            #expect(await !adapter.isJoining(session), "the tick's sync phase didn't flip the join")
+            requested.open()
+            try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        }
+        await adapter.waitForOutboundIdleForTesting()
+        _ = await received.second.waitForArrivals(1)
+        let frames = await received.frames
+        await keeper.forceShutdown()
+        return frames
+    }
+}
