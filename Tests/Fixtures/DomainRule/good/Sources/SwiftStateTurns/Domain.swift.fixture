@@ -1,0 +1,8 @@
+public protocol DomainMember: Actor { nonisolated var domain: TurnDomain { get } }
+protocol CoreLanded: DomainMember {}
+extension DomainMember {
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { domain.unownedExecutor }
+}
+actor InCore: DomainMember {
+    nonisolated var domain: TurnDomain { shared }
+}

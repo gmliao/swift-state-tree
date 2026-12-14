@@ -2,7 +2,7 @@
 # The turn core's rules that the compiler can't check (Notes/plans/2026-11-18-swift-state-turns-core.md §7).
 #
 # The authoritative check is the Swift Testing lints on SwiftSyntax's tree: PlainDataLintTests
-# (plain-data) and TurnRulesLintTests (let-core, let-mailbox, machine-file, isolated,
+# (plain-data) and TurnRulesLintTests (let-core, let-mailbox, domain, machine-file, isolated,
 # unchecked-state, table-key, the allow markers and the two lists below), under
 # Tests/SwiftStateTurnsMacrosTests/. This script stays as a fast pre-filter for the pre-push
 # checks (no build): it reads lines, so an unclosed block comment holding
@@ -27,6 +27,31 @@
 #                TurnKeyLintTests.swift (outside Sources/SwiftStateTurns: no hand-written TurnKey
 #                conformance or _turnKeyCheck, no TurnKeyCheck, no alias of TurnKey; #1169). A
 #                key's == and hash are the macro's members. It has no `lint-allow` marker.
+#   domain       a type that conforms to DomainMember (in its declaration, in an extension in any
+#                file, or through a protocol that refines it, to any depth) declares `let domain`
+#                as a member of its declaration outside any `#if` (a binding that holds in one
+#                configuration only is none), no other `domain` (a `var` or a computed property,
+#                in the type, in any extension of it, or in an extension of DomainMember or of a
+#                refining protocol), and no `unownedExecutor`: the conformance supplies it, so a
+#                member can't take another executor than its domain's (#1533). The conformance
+#                itself is on the actor's own declaration: one written in an extension is a
+#                finding, since a retroactive one can give an actor declared elsewhere (another
+#                module, which no lint reads) a domain nothing here checked. `static` members
+#                don't count; escaped identifiers are their names. No lint-allow marker covers
+#                it. The files of the core targets are exempt: they declare the protocol and its
+#                default. This script is a best-effort pre-push check; the SwiftSyntax reader
+#                (TurnRulesLintTests) is the gate, and what this one misses is marked `swift-only`
+#                in Tests/Fixtures/DomainRule/bad/expected.txt, which --self-test reads: the script
+#                must report exactly the other expectations and silence on the good fixtures.
+#                Limits of both: a refinement through a `where Self: DomainMember` clause, a
+#                conformance through a typealias and one in another module (or `@retroactive`)
+#                aren't seen, and an actor of another module can return the right stored `domain`
+#                and declare its own executor: only the run-time check of PR 4's handles catches
+#                that. Limits of this script alone: an extended type's name split by white space or
+#                a comment (`extension Box . A`) reads as `Box`; a type opened on another
+#                declaration's line (`enum E { actor A: … }`), a member opened on an extension's
+#                header line, and the members after a nested conformer's body aren't read; a block
+#                comment is blank only when it opens and ends outside a string.
 #   let-core     a type that conforms to TurnActor (in its declaration or in an extension, in any
 #                file) declares `let core` as a member of its declaration, and no `var core`
 #                member anywhere (the protocol can't require a stored `let`).
@@ -133,6 +158,7 @@ ISOLATED_BOUNDARIES='
 Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift 7 the keeper calls the adapter inside its turn (the settle phase, and the in-step admission and the in-step retirement of a turn core included), on their shared executor
 Sources/SwiftStateTreeTransport/TransportAdapter.swift 6 the adapter submits sync streams into its keeper, a flow worker act (B2-1) asks its keeper for a sync ticket and a sync turn, and a nested entry into its core is refused through its keeper, on their shared executor
 Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift 16 the adapter flow access (D64, B2-1) calls the adapter inside a worker act, which runs on the adapter (B3-1b adds the detach and the clear of the leave chain, the register chain adds its check and its bind, and the join end chain (#546 B3-2a) adds its decide, admit, bind, closed undo, player clear, leave-failure log and finish, and the join start chain (#546 B3-2b) its one act, and the flip timeout chain (#546 B3-2c) its one act, the interim fenced acts on the adapter state until the state moves into the model), and the nested-entry probe (tests, debug) calls it from a step
+Tests/SwiftStateTurnsTests/DomainMemberTests.swift 3 the members of one domain share its executor, so the test crosses between them synchronously in both directions, with a TurnActor too (#1533 PR 2)
 Tests/SwiftStateTurnsTests/Support/FlowProbeActor.swift 1 the probe flow access (D64) reads the actor model inside a worker act, which runs on the actor
 Sources/SwiftStateTree/Runtime/KeeperOwner.swift 1 the synchronous keeper entries forward to its core on the executor they share (4d-5)
 '
@@ -261,6 +287,12 @@ strip() {  # path
         print path "\t" NR "\t" allow "\t"
         next
       }
+      # A block comment that spans lines is blank until its `*/`; the rest of that line is code.
+      if (incomment) {
+        k = index(line, "*/")
+        if (k == 0) { print path "\t" NR "\t" allow "\t"; next }
+        line = substr(line, k + 2); incomment = 0
+      }
       out = ""; i = 1; n = length(line)
       while (i <= n) {
         c = substr(line, i, 1)
@@ -273,12 +305,14 @@ strip() {  # path
         if (substr(line, i, 2) == "//") break
         if (substr(line, i, 2) == "/*") {
           j = index(substr(line, i + 2), "*/")
-          if (j == 0) break
+          if (j == 0) { incomment = 1; break }
           # A space, so a comment between two tokens can not glue them into one.
           out = out " "; i = i + 2 + j + 1; continue
         }
         out = out c; i++
       }
+      # An escaped identifier (`unownedExecutor`) is its name: the backticks go.
+      gsub(/`/, "", out)
       print path "\t" NR "\t" allow "\t" out
     }' "$1"
 }
@@ -368,10 +402,51 @@ lint() {  # root
       }
       return d
     }
-    FNR == 1 { pass++ }
+    # domain: the protocols that refine DomainMember (to any depth) and the names that conform to
+    # it or to one of them, from the headers pass 1 stored.
+    function resolveDomain(   i, q, grew, hit) {
+      dproto["DomainMember"] = 1
+      while (1) {
+        grew = 0
+        for (i = 1; i <= pn; i++) {
+          if (pName[i] in dproto) continue
+          hit = 0
+          for (q in dproto) if (word(pList[i], q)) hit = 1
+          if (hit) { dproto[pName[i]] = 1; grew = 1 }
+        }
+        if (!grew) break
+      }
+      for (i = 1; i <= cn; i++) {
+        hit = 0
+        for (q in dproto) if (word(cList[i], q)) hit = 1
+        if (!hit) continue
+        dmember[cName[i]] = 1
+        if (cKind[i] == "extension") { dqual[cFull[i]] = 1; dretro[i] = 1 }
+        else ddecl[cName[i]] = 1
+      }
+    }
+    # domain: one member (the text before its first brace) of a DomainMember type'"'"'s declaration
+    # or extension. A static or class member is not the conformance'"'"'s binding; a `let domain`
+    # under `#if` (dIf > 0) holds in one configuration only.
+    function domMember(path, n, member, kind, loc) {
+      if (member ~ /(^|[^A-Za-z0-9_])(static|class)[ \t]/) return
+      if (member ~ /(^|[^A-Za-z0-9_])let[ \t]+domain([^A-Za-z0-9_]|$)/) {
+        if (kind != "extension" && dIf == 0) dhasLet[loc] = 1
+      } else if (member ~ /(^|[^A-Za-z0-9_])var[ \t]+domain([^A-Za-z0-9_]|$)/)
+        print path ":" n ": [domain] a DomainMember'"'"'s domain is a stored let, not a var or a computed property"
+      if (member ~ /(^|[^A-Za-z0-9_])(var|let)[ \t]+unownedExecutor([^A-Za-z0-9_]|$)/)
+        print path ":" n ": [domain] a DomainMember takes its executor from the conformance: it declares no unownedExecutor"
+    }
+    FNR == 1 { pass++; if (pass == 2) resolveDomain() }
     # Pass 1: the headers.
     pass == 1 {
       path = $1; n = $2; allow = $3; kind = $4; name = $5; text = rest(6)
+      # A refinement may be declared in the core; a conformance outside it counts.
+      if (kind == "protocol") { pn++; pName[pn] = last(name); pList[pn] = conformances(text) }
+      else if (kind != "typealias" && !core(path)) {
+        cn++; cName[cn] = last(name); cFull[cn] = name; cKind[cn] = kind; cList[cn] = conformances(text)
+        cPath[cn] = path; cLine[cn] = n
+      }
       if (core(path)) next
       if (kind == "typealias") next
       list = conformances(text)
@@ -393,7 +468,7 @@ lint() {  # root
     # Pass 3: the corpus, line by line, with brace depth per file.
     pass == 3 {
       path = $1; n = $2; allow = $3; code = rest(4)
-      if (path != lastPath) { depth = 0; body = 0; pendingName = ""; lastPath = path }
+      if (path != lastPath) { depth = 0; body = 0; pendingName = ""; dbody = 0; dpName = ""; dcont = ""; dIf = 0; lastPath = path }
       if (allow == "!bad") {
         print path ":" n ": [allow] a lint-allow marker names a rule (" RULES ") and a reason of at least ten characters"
       } else if (allow == "!two") {
@@ -426,6 +501,33 @@ lint() {  # root
                    (member !~ /nonisolated[ \t]+let[ \t]+mailbox/ || member ~ /let[ \t]+mailbox[^=]*=/))
             print path ":" n ": [let-mailbox] a TurnActor'"'"'s mailbox is a nonisolated let, with no initial value"
         }
+        # domain: a member of a DomainMember type'"'"'s declaration or extension.
+        if (dbody > 0 && depth == dbody) {
+          if (code ~ /^[ \t]*#if/) dIf++
+          else if (code ~ /^[ \t]*#endif/) dIf--
+          member = code; sub(/\{.*/, "", member)
+          # A declaration split after `var` or `let` is read with its next line.
+          if (dcont != "") { member = dcont " " member; dcont = "" }
+          if (member ~ /(^|[^A-Za-z0-9_])(var|let)[ \t]*$/) dcont = member
+          else domMember(path, n, member, dBodyKind, dBodyLoc)
+        }
+        # The first type keyword on the line: a type nested on another declaration'"'"'s line is
+        # not read (pass 1 sees one header per line), a listed limit.
+        if (match(code, /(^|[^A-Za-z0-9_@.])(actor|extension)[ \t]+[A-Za-z_][A-Za-z0-9_.]*/)) {
+          ddecl_s = substr(code, RSTART, RLENGTH)
+          dn = split(ddecl_s, dwords, /[ \t]+/)
+          dparts[1] = dwords[dn - 1]; dparts[2] = dwords[dn]
+          dc = 0
+          if (dparts[1] == "actor" && (last(dparts[2]) in dmember)) dc = 1
+          if (dparts[1] == "extension") {
+            if (last(dparts[2]) in dproto) dc = 1
+            else if (last(dparts[2]) in dmember) {
+              dc = 1
+              if (index(dparts[2], ".") > 0 && !(dparts[2] in dqual) && !(last(dparts[2]) in ddecl)) dc = 0
+            }
+          }
+          if (dc) { dpName = last(dparts[2]); dpKind = dparts[1]; dpLine = n }
+        }
         if (match(code, /(^|[^A-Za-z0-9_@.])(struct|class|actor|extension)[ \t]+[A-Za-z_][A-Za-z0-9_.]*/)) {
           decl = substr(code, RSTART, RLENGTH); sub(/^[^A-Za-z]/, "", decl)
           split(decl, parts, /[ \t]+/)
@@ -441,6 +543,21 @@ lint() {  # root
       }
       before = depth
       depth += braces(code)
+      if (dpName != "" && index(code, "{") > 0) {
+        dbody = before + 1; dBodyKind = dpKind; dBodyLoc = path ":" dpLine; dpName = ""; dIf = 0; dcont = ""
+        if (dBodyKind != "extension") dprimary[dBodyLoc] = 1
+        if (depth < dbody) {
+          # The type opens and closes on this line: its members are between the braces.
+          dbody = 0
+          inner = code; sub(/^[^{]*\{/, "", inner); sub(/\}[^}]*$/, "", inner)
+          # Only the members'"'"' own `;` split them: what is inside a nested brace is not a member.
+          while (match(inner, /\{[^{}]*\}/)) inner = substr(inner, 1, RSTART - 1) "~" substr(inner, RSTART + RLENGTH)
+          np = split(inner, pieces, ";")
+          for (pi = 1; pi <= np; pi++) { m = pieces[pi]; sub(/\{.*/, "", m); domMember(path, n, m, dBodyKind, dBodyLoc) }
+        }
+      } else if (dbody > 0 && depth < dbody) {
+        dbody = 0
+      }
       if (pendingName != "" && index(code, "{") > 0) {
         # The body opens on this line: its members are one level below the brace.
         body = before + 1; bodyName = pendingName; bodyKind = pendingKind; pendingName = ""
@@ -459,6 +576,13 @@ lint() {  # root
         if (!(loc in hasLet) && !(loc in markedVar))
           print loc ": [let-core] a TurnActor declares '"'"'let core'"'"' as a member"
       }
+      # Each primary declaration of a DomainMember name needs its own `let domain`.
+      for (loc in dprimary) {
+        if (!(loc in dhasLet))
+          print loc ": [domain] a DomainMember declares '"'"'let domain'"'"' as a stored member, outside any #if"
+      }
+      for (i in dretro)
+        print cPath[i] ":" cLine[i] ": [domain] a DomainMember conformance is on the actor'"'"'s own declaration, not in an extension: a retroactive one can give an actor declared elsewhere a domain this lint never read"
       # Allow markers and assumeIsolated calls, against their lists.
       split(ENVIRON["LINT_MARKERS"], rows, "\n")
       for (i in rows) { split(rows[i], f, " "); if (f[1] != "") listedMarkers[f[1]] = f[2] }
@@ -571,6 +695,9 @@ hint_for() {  # rule, finding line
     let-core)
       HINT_WHY="a TurnActor's core is fixed for its life; a var or a missing let lets another core take its turns."
       HINT_INSTEAD="declare \`let core\` as a member of the actor's declaration (Notes/plans/2026-11-18-swift-state-turns-core.md §7)." ;;
+    domain)
+      HINT_WHY="a member's executor is its domain's, taken once at construction; a var, a computed domain or an executor of its own lets it run on another executor than the actors it shares isolation with (#1533)."
+      HINT_INSTEAD="declare \`let domain\` as a member of the actor's declaration and take \`unownedExecutor\` from the conformance (Notes/plans/2026-12-14-turn-execution-domain.md)." ;;
     let-mailbox)
       HINT_WHY="the mailbox is the core's own queue; any other value lets mail skip the core (#725)."
       HINT_INSTEAD="declare \`nonisolated let mailbox\` with no initial value and assign it \`core.mailbox\` in init (plan §7)." ;;
@@ -936,6 +1063,44 @@ facade_rule() {  # heads corpus
     }' "$1" "$2"
 }
 
+# The fixture files of a directory (names ending in `.fixture`) copied under `dir` as the paths they
+# stand for, and removed again.
+copy_fixtures() {  # source dir, target dir
+  local src="$1" dst="$2" f rel
+  [ -d "$src" ] || { echo "self-test: no fixtures at $src" >&2; return 1; }
+  while IFS= read -r f; do
+    rel="${f#"$src"/}"; rel="${rel%.fixture}"
+    mkdir -p "$dst/$(dirname "$rel")"
+    cp "$f" "$dst/$rel"
+  done < <(find "$src" -name '*.fixture' | sort)
+}
+remove_fixtures() {  # source dir, target dir
+  local src="$1" dst="$2" f rel
+  while IFS= read -r f; do
+    rel="${f#"$src"/}"; rel="${rel%.fixture}"
+    rm -f "$dst/$rel"
+  done < <(find "$src" -name '*.fixture' | sort)
+}
+# The findings the shared domain fixtures want, as `path:line: [domain] <start of the message>`.
+domain_wants() {  # expected.txt
+  local loc kind rest start n=0
+  while read -r loc kind rest; do
+    case "$loc" in ''|'#'*) continue ;; esac
+    # A finding only the SwiftSyntax reader makes: the shell must not make it (the count check
+    # fails if it does), so a fixed limit shows up here instead of passing silently.
+    [ "$rest" = "swift-only" ] && continue
+    case "$kind" in
+      declares) start="[domain] a DomainMember declares" ;;
+      stored) start="[domain] a DomainMember's domain is a stored let" ;;
+      executor) start="[domain] a DomainMember takes its executor" ;;
+      retroactive) start="[domain] a DomainMember conformance is on" ;;
+      *) echo "self-test: unknown kind '$kind' in $1" >&2; return 1 ;;
+    esac
+    echo "$loc: $start"; n=$((n + 1))
+  done < "$1"
+  [ "$n" -gt 20 ] || { echo "self-test: only $n findings in $1" >&2; return 1; }
+}
+
 self_test() {
   local dir out
   # The other fixtures' tasks (a machine file's, say) are not the ratchet's business.
@@ -1041,6 +1206,9 @@ actor Mailboxd: TurnActor {
     }
 }
 EOF
+  # The domain rule's fixtures are files shared with TurnRulesLintDomainTests: the good ones here.
+  local domain_fixtures="${LINT_TURNS_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/Tests/Fixtures/DomainRule"
+  copy_fixtures "$domain_fixtures/good" "$dir" || return 1
   # The fixture's marked file is a row named here, not whichever row comes first: the order of
   # ALLOW_MARKERS carries no meaning (#1289). Its row needs the fixture's 4 markers or more.
   local markers fixture_row='Tests/SwiftStateTurnsTests/Support/DemoActor.swift'
@@ -1264,6 +1432,8 @@ EOF
   cat > "$dir/Sources/App/BadConformance.swift" <<'EOF'
 extension Elsewhere: TurnActor {}
 EOF
+  # The bad ones: every finding of expected.txt (read with the good ones) is wanted, in the line's own words.
+  copy_fixtures "$domain_fixtures/bad" "$dir" || return 1
   cat > "$dir/Sources/App/BadFacade.swift" <<'EOF'
 enum KeeperOwner { case live(LiveTurns), replay(ReplayOwner) }
 actor LandKeeper {
@@ -1424,7 +1594,8 @@ public final class TurnCore<M: TurnMachine> {
 }
 EOF
   out="$(lint "$dir" 2>&1)" && { echo "self-test: the failing fixture passed"; return 1; }
-  local want wants
+  local want wants domain_want_lines
+  domain_want_lines="$(domain_wants "$domain_fixtures/bad/expected.txt")" || return 1
   wants='Bad.swift:3: [let-core] a TurnActor declares
 Bad.swift:4: [let-core] a TurnActor'"'"'s core is a stored let
 Bad.swift:15: [let-core] a TurnActor declares
@@ -1496,6 +1667,7 @@ SameLine.swift:1: [table-key] the key type LineKey keys 3 GenerationTable declar
 SameLine.swift:1: [table-key] the key type LineKey keys 3 GenerationTable declarations
 SplitTable.swift:1: [table-key] the key type SplitKey keys 2 GenerationTable declarations
 SplitTable.swift:3: [table-key] the key type SplitKey keys 2 GenerationTable declarations'
+  wants="$wants"$'\n'"$domain_want_lines"
   while IFS= read -r want; do
     if ! grep -q -F -- "$want" <<<"$out"; then
       echo "self-test: missing '$want' in:"; echo "$out"; return 1
@@ -1527,6 +1699,7 @@ SplitTable.swift:3: [table-key] the key type SplitKey keys 2 GenerationTable dec
      "$dir/Sources/App/SplitSignature.swift" "$dir/Sources/App/TurnClosure.swift" \
      "$dir/Sources/App/BadFacade.swift" \
      "$dir/Sources/App/Calls.swift" "$dir/Tests/Marked.swift"
+  remove_fixtures "$domain_fixtures/bad" "$dir"
   mv "$dir/GoodTurnCore.swift" "$dir/Sources/SwiftStateTurns/TurnCore.swift"
   local first
   first="$(awk 'NF { print $1; exit }' <<<"$ISOLATED_BOUNDARIES")"

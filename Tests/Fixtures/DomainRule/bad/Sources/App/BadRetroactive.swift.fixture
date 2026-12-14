@@ -1,0 +1,12 @@
+actor Late {
+    var domain: TurnDomain
+}
+extension Late: DomainMember {}
+actor Spread {
+    let domain: TurnDomain
+}
+extension Spread: DomainMember {}
+extension External: DomainMember {}
+extension Elsewhere.Late {
+    var domain: Int { 0 }
+}

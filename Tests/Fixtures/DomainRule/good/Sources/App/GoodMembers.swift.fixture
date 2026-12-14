@@ -1,0 +1,43 @@
+actor Keeper: DomainMember {
+    nonisolated let domain: TurnDomain
+    init(domain: TurnDomain) { self.domain = domain }
+    func local() { var domain = self.domain; domain = self.domain; _ = domain }
+    func nested() { func unownedExecutor() {} }
+}
+protocol GoodLanded: DomainMember {}
+actor Refined: GoodLanded {
+    let domain = TurnDomain()
+}
+actor OneLine: DomainMember { let domain = TurnDomain() }
+actor OneLinePlus: DomainMember { let domain: TurnDomain; var count = 0 }
+actor Escaped: DomainMember {
+    let `domain`: TurnDomain
+}
+actor Statics: DomainMember {
+    let domain: TurnDomain
+    static var domain = 0
+    static var unownedExecutor: Int { 0 }
+}
+enum Inner {
+    actor Nested: DomainMember {
+        let domain: TurnDomain
+    }
+}
+actor Quiet: DomainMember {
+    let domain: TurnDomain
+    // var domain: TurnDomain
+    /* var unownedExecutor: Int */
+    let text = "var domain: TurnDomain; var unownedExecutor: Int"
+}
+// Not members: no DomainMember in sight.
+struct Namesake { var domain: Int; var unownedExecutor: Int }
+class Plain { var domain: Int = 0 }
+actor Flat { var domain: Int = 0; var unownedExecutor: Int = 0 }
+actor Commented: DomainMember {
+    let domain: TurnDomain
+    /*
+     nonisolated var unownedExecutor: UnownedSerialExecutor { x }
+     var domain: Int
+     */
+}
+actor LocalLetOnly: DomainMember { let domain: TurnDomain; func f() { let a = 1; let unownedExecutor = 2; _ = a + unownedExecutor } }
