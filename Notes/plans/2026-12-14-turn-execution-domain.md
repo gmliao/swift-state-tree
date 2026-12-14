@@ -181,6 +181,8 @@ Replay is out of scope here. The declaration gives #612 a place to hook, because
 
 All ran against `2089e502` + this branch, `swiftc -swift-version 6` in the pinned Linux dev container (Swift 6.4.3, x86_64 Linux, debug); each `.out` records the output. The marked probes are full compiles rerun by CI (`scripts/rerun-plan-probes.sh`, checked here in the same container: 14 passed, the evidence probes included). P1b, P2 and P11 are run per case with flags, include expected compile failures or traps, and carry no marker, so CI does not rerun them. The toy domain's prelude is one file's text inserted into P1, P2, P8, P11 and P17 (diff them; each adds only its own actors). `-typecheck` is never used for a region-isolation claim.
 
+Rev 6 changed the pull-request cut, the input list and PR 3's representation, and no probe: its probe comments were reworded and the whole set rerun, `Notes/plans/probes/2026-12-14-turn-execution-domain/P1-declared-calls.swift` and every probe below, with `scripts/rerun-plan-probes.sh` in the pinned container (14 passed, 0 failed).
+
 **The declaration's probes (this plan's gate):**
 - `Notes/plans/probes/2026-12-14-turn-execution-domain/P1-declared-calls.swift`: `ask`, `tell` and `run` between two members, compared with the bare call from the same initial state: values, effect order and final state identical.
 - `Notes/plans/probes/2026-12-14-turn-execution-domain/P1b-capture-rules.swift`: which `assumeIsolated` captures Swift 6 accepts.
