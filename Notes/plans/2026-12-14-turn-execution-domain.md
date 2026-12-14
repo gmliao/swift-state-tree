@@ -145,6 +145,7 @@ Each is a failing test first; they are stated, not argued, in this plan:
 4. **Rows 14 to 30 (V)**: `AdapterAccess` and `forwardSync` get an isolated caller (or stay bare and allowlisted); `forwardSync` keeps `bindOwned()` before the body.
 5. **Plain data**: the request and answer types pass the `PlainData` check, not just `Sendable & Equatable`.
 6. **The out-of-step reads and `closeOutputs`** stay nonisolated and allowlisted, with the tests that the attach and `init` paths still do not trap.
+7. **The executor check** (found reviewing PR 2, #1554): the `domain` lint reads this package only, so an actor of another module can return the right stored `domain` and declare an executor of its own. The handle's construction validates the callee's executor itself, not only `callee.domain === caller.domain`, and stops the process there with the same fatal message. Test: such a member (a retroactive or external-style conformer with its own `unownedExecutor`) is refused when the handle is made; mutant: the check reduced to the domain comparison.
 
 The bridge between PR 3 and PR 4: until the adapter is a `DomainMember` and the port is concrete, every keeper-to-adapter call stays a port-protocol requirement with its `assumeIsolated` (counted), and the boundary is executor identity.
 
@@ -182,6 +183,8 @@ Replay is out of scope here. The declaration gives #612 a place to hook, because
 All ran against `2089e502` + this branch, `swiftc -swift-version 6` in the pinned Linux dev container (Swift 6.4.3, x86_64 Linux, debug); each `.out` records the output. The marked probes are full compiles rerun by CI (`scripts/rerun-plan-probes.sh`, checked here in the same container: 14 passed, the evidence probes included). P1b, P2 and P11 are run per case with flags, include expected compile failures or traps, and carry no marker, so CI does not rerun them. The toy domain's prelude is one file's text inserted into P1, P2, P8, P11 and P17 (diff them; each adds only its own actors). `-typecheck` is never used for a region-isolation claim.
 
 Rev 6 changed the pull-request cut, the input list and PR 3's representation, and no probe: its probe comments were reworded and the whole set rerun, `Notes/plans/probes/2026-12-14-turn-execution-domain/P1-declared-calls.swift` and every probe below, with `scripts/rerun-plan-probes.sh` in the pinned container (14 passed, 0 failed).
+
+Rev 6.2 adds one input to PR 4's list (the executor check) and changes no probe. Probes: none — a stated test for PR 4, no claim a probe backs.
 
 **The declaration's probes (this plan's gate):**
 - `Notes/plans/probes/2026-12-14-turn-execution-domain/P1-declared-calls.swift`: `ask`, `tell` and `run` between two members, compared with the bare call from the same initial state: values, effect order and final state identical.
