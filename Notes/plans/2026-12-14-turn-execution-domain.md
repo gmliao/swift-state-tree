@@ -184,7 +184,9 @@ All ran against `2089e502` + this branch, `swiftc -swift-version 6` in the pinne
 
 Rev 6 changed the pull-request cut, the input list and PR 3's representation, and no probe: its probe comments were reworded and the whole set rerun, `Notes/plans/probes/2026-12-14-turn-execution-domain/P1-declared-calls.swift` and every probe below, with `scripts/rerun-plan-probes.sh` in the pinned container (14 passed, 0 failed).
 
-Rev 6.2 adds one input to PR 4's list (the executor check) and changes no probe. Probes: none — a stated test for PR 4, no claim a probe backs.
+Rev 6.2 adds one input to PR 4's list (the executor check) and changes no probe.
+
+Probes: none — rev 6.2 states a test for PR 4 and no claim a probe backs; no probe was run or changed.
 
 **The declaration's probes (this plan's gate):**
 - `Notes/plans/probes/2026-12-14-turn-execution-domain/P1-declared-calls.swift`: `ask`, `tell` and `run` between two members, compared with the bare call from the same initial state: values, effect order and final state identical.
