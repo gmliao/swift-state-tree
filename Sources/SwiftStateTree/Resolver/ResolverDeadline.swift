@@ -66,12 +66,6 @@ public enum ResolverDeadline {
     /// deadline (#448).
     @TaskLocal package static var beforeResultDeliveryForTesting: (@Sendable () async -> Void)?
 
-    /// Tests only: the deadline's wait, in place of sleeping for the deadline (#1348). The timer
-    /// fires when it returns, so a test fires the deadline at a point it chooses (a `TestGate`
-    /// opened inside a hold), with no real time passing. Its argument is the deadline; a timer
-    /// cancelled while it waits (the group settled first) doesn't fire.
-    @TaskLocal package static var deadlineWaitForTesting: (@Sendable (Duration) async -> Void)?
-
     /// Tests only: awaited by the deadline's timer once the deadline has passed, before it reads
     /// which resolvers are still running (#448).
     @TaskLocal package static var deadlinePassedForTesting: (@Sendable () async -> Void)?

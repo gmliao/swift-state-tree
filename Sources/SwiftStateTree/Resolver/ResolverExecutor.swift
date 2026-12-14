@@ -181,12 +181,7 @@ public enum ResolverExecutor {
                 guard let deadline else { return }
                 let timer = Task {
                     // A cancelled sleep: the group settled first.
-                    if let wait = ResolverDeadline.deadlineWaitForTesting {
-                        await wait(deadline)
-                        guard !Task.isCancelled else { return }
-                    } else {
-                        guard (try? await safeTaskSleep(for: deadline)) != nil else { return }
-                    }
+                    guard (try? await safeTaskSleep(for: deadline)) != nil else { return }
                     await ResolverDeadline.deadlinePassedForTesting?()
                     let stillRunning = race.stillRunning
                     guard !stillRunning.isEmpty else {

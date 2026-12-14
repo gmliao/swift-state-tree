@@ -248,11 +248,11 @@ struct RejoinHoldsPlaceTests {
         try await land.finish()
     }
 
-    /// #1348: the deadline fires at a point the row chooses, with no real time passing. Its wait
-    /// is a gate (`ResolverDeadline.deadlineWaitForTesting`) under an hour-long deadline, so only
-    /// the row's open fires it: after the takeover's join parked behind its kick, while the kick's
-    /// OnLeave resolver is still held. The leave applies with the timeout (#1326) and the rejoin
-    /// is admitted before the resolver is released.
+    /// #1348: the deadline fires at a point the row chooses. Under a 1 ms deadline its timer
+    /// parks at `ResolverDeadline.deadlinePassedForTesting`, after the deadline and before it reads
+    /// which resolvers still run, so only the row's open fires it: after the takeover's join
+    /// parked behind its kick, while the kick's OnLeave resolver is still held. The leave applies
+    /// with the timeout (#1326) and the rejoin is admitted before the resolver is released.
     @Test("the resolver deadline fires after the takeover's join parked, before the resolver is released (#1348)")
     func deadlineFiresInsideTheKickHold() async throws {
         let (keeper, box) = try await makeFullKeeper()
@@ -260,18 +260,18 @@ struct RejoinHoldsPlaceTests {
         let metrics = ResolverDeadlineMetrics()
         defer { box.gate.open(); deadline.open() }
         let rejoin = Task {
-            try await ResolverDeadline.$overrideForTesting.withValue(.seconds(3600)) {
+            try await ResolverDeadline.$overrideForTesting.withValue(.milliseconds(1)) {
                 try await ResolverDeadline.$metricsForTesting.withValue(metrics) {
-                    try await ResolverDeadline.$deadlineWaitForTesting.withValue({ _ in await deadline.arrive() }) {
+                    try await ResolverDeadline.$deadlinePassedForTesting.withValue({ await deadline.arrive() }) {
                         try await joinWhileKickHeld(keeper, "p1", client: "p1-b")
                     }
                 }
             }
         }
         #expect(await box.gate.waitForArrivals(1), "the kick is held in OnLeave's resolver")
-        // Without the seam the deadline sleeps for its hour: fail at the bound, not hang.
+        // A timer that never reaches the gate: fail at the bound, not hang.
         guard await deadline.waitForArrivals(1) else {
-            Issue.record("the kick's resolver group never began its deadline's wait")
+            Issue.record("the kick's deadline never reached its gate")
             rejoin.cancel()
             return
         }
