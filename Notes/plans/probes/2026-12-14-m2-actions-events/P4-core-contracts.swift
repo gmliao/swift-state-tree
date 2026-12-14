@@ -119,6 +119,9 @@ actor ProbeM2Actor: TurnActor {
 
     var log: [String] { core.read { $0.log } }
     var steps: Int { core.read { $0.steps } }
+    /// The core's worker handles: a worker's handle leaves when its completion has run on the
+    /// actor (`complete`), which is after `perform` returned and after a late input stepped.
+    var workers: Int { core.workersForTesting }
 }
 
 @Suite("ProbeM2CoreContracts", .timeLimit(.minutes(1)))
@@ -142,11 +145,15 @@ struct ProbeM2CoreContracts {
         await a.send(.requestThenEnd(label, returnsNil: returnsNil))
         let entered = await f.reach("entered \(label) cancelled=true")
         let returned = await f.reach("returned \(label) cancelled=true released=false")
-        // A later control input orders the read after any step the worker's return caused.
+        // Rev 1.1 (Codex r1 M4): "returned" opens before `perform` returns, so it isn't a
+        // completion barrier. The worker's handle leaves only once its completion ran on the
+        // actor (a late result stepped there, a nil retired), so wait for that, then order the
+        // read after it with a control input.
+        let completed = await pollWithinTurnHangBound { await a.workers == 0 }
         await a.send(.replyHeld(0))
         let log = await a.log
-        print("PROBE m2-b returnsNil=\(returnsNil) enteredCancelled=\(entered) returned=\(returned) log=\(log)")
-        #expect(entered && returned)
+        print("PROBE m2-b returnsNil=\(returnsNil) enteredCancelled=\(entered) returned=\(returned) completed=\(completed) log=\(log)")
+        #expect(entered && returned && completed)
         #expect(log.contains("late \(label)") == !returnsNil)
     }
 
