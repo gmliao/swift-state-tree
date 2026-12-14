@@ -784,11 +784,12 @@ struct LandRouterTests {
         await joinFlipped(router)
         
         // Verify join succeeded
-        let boundID = await router.getBoundLandID(for: sessionID)
-        #expect(boundID != nil, "Join should succeed")
+        // `#require`, not a force unwrap: a join that never bound fails the row instead of
+        // killing the test process (#1536).
+        let boundID = try #require(await router.getBoundLandID(for: sessionID), "Join should succeed")
         
         // Get the land and verify player joined with correct ID
-        if let container = await landManager.getLand(landID: boundID!) {
+        if let container = await landManager.getLand(landID: boundID) {
             let state = await container.keeper.currentState()
             let playerID = PlayerID("test-player-123")
             #expect(state.players[playerID] == "Joined", "Player should be joined with the requested playerID")
