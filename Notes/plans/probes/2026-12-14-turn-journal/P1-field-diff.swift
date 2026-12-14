@@ -48,8 +48,8 @@ func mirrorChangedFields<T>(_ old: T, _ new: T) -> [String] {
         print("equal sets, generated reports:", Model.changedFields(x, y))
         print("equal sets, set == :", x.ended == y.ended)
         print("equal sets, mirror reports:", mirrorChangedFields(x, y))
-        // A Dictionary whose value type has no Equatable conformance: the generated form needs
-        // the conformance to compile; reflection compiles without it, by description only.
+        // A nested value is described field by field: reflection compares descriptions, the
+        // generated form compares with the type's own `==` (here `Joining` is Equatable).
         print("description of a nested value:", String(describing: Joining(player: "p", slot: nil)))
     }
 }
