@@ -6,7 +6,7 @@
 // declares another domain's executor. The same-domain check at construction does not catch
 // OMITTED or WRONG (they share the `domain` value); a lint on `unownedExecutor` declarations does.
 //
-// ---- prelude: a toy execution domain, declaration only (identical in P1, P2, P8, P11) ----
+// ---- prelude: a toy execution domain, declaration only (the same text in P1, P2, P8, P11 and P17) ----
 // An actor `DomainHost` owns the serial executor and nothing else: no stepping set, no refusal, no
 // journal. Members borrow its executor. `tell` and `ask` are typed labels on a synchronous call:
 // the wrapper runs the body exactly as `assumeIsolated` would, in the same order, and carries

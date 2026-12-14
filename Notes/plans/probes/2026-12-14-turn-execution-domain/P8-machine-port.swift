@@ -6,7 +6,7 @@
 // checked at run time by the `assumeIsolated` it makes, exactly as today. Called off the domain's
 // executor it traps (`-D TRAP`: the run is in P11's `.out`).
 //
-// ---- prelude: a toy execution domain, declaration only (identical in P1, P2, P8, P11) ----
+// ---- prelude: a toy execution domain, declaration only (the same text in P1, P2, P8, P11 and P17) ----
 // An actor `DomainHost` owns the serial executor and nothing else: no stepping set, no refusal, no
 // journal. Members borrow its executor. `tell` and `ask` are typed labels on a synchronous call:
 // the wrapper runs the body exactly as `assumeIsolated` would, in the same order, and carries

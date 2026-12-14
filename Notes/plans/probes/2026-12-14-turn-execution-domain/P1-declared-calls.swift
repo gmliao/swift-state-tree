@@ -4,7 +4,7 @@
 // no `nonisolated(unsafe)` and no `unowned(unsafe)`? Is the wrapper a pure label (same effects,
 // same order as the bare call)? Are operation ids and the plain-data comparison what the plan says?
 //
-// ---- prelude: a toy execution domain, declaration only (identical in P1, P2, P8, P11) ----
+// ---- prelude: a toy execution domain, declaration only (the same text in P1, P2, P8, P11 and P17) ----
 // An actor `DomainHost` owns the serial executor and nothing else: no stepping set, no refusal, no
 // journal. Members borrow its executor. `tell` and `ask` are typed labels on a synchronous call:
 // the wrapper runs the body exactly as `assumeIsolated` would, in the same order, and carries
@@ -100,7 +100,7 @@ actor Adapter: DomainMember {
     nonisolated let domain: DomainHost
     nonisolated var unownedExecutor: UnownedSerialExecutor { domain.unownedExecutor }
     init(domain: DomainHost) { self.domain = domain }
-    /// The same four calls written declared and written bare, each on a fresh keeper.
+    /// The same three calls written declared and written bare, each on a fresh keeper.
     func declared(keeper: Keeper) -> [String] {
         let near = Near(keeper, from: self)
         var seen: [String] = []
