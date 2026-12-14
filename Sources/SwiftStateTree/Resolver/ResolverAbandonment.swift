@@ -118,6 +118,13 @@ package final class ResolverAbandonment: @unchecked Sendable {
         return .ended
     }
 
+    /// The kind the abandonment counted, once `noteBegan` decided it: the kind the log line
+    /// names, so it matches the gauge that moved (a merged join group counts as `.canJoin` or
+    /// `.onJoin`, not as its declared kind).
+    var countedKindForLog: Kind? {
+        lock.withLock { countedKind }
+    }
+
     /// Abandoned and still running.
     package var isRunning: Bool {
         lock.withLock { state == .abandoned }

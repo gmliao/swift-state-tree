@@ -166,6 +166,7 @@ public enum ResolverExecutor {
         let metrics = ResolverDeadline.metrics
         // Read here: the cancellation handler runs in the canceller's context, not this task's.
         let groupEnded = ResolverDeadline.abandonedGroupEndedForTesting
+        let leakLogger = ResolverDeadline.leakLoggerForTesting ?? Self.leakLogger
         let race = ResolverDeadlineRace(names: executors.map(extractResolverName))
         let work = Task {
             try await runGroup(executors: executors, resolverContext: resolverContext, landContext: landContext, race: race)
@@ -199,7 +200,7 @@ public enum ResolverExecutor {
                         abandonment.noteBegan(stillRunning: stillRunning)
                     }) else { return }
                     work.cancel()
-                    logLeak(abandonment, stillRunning: stillRunning, reason: "its deadline (\(deadline)) passed")
+                    logLeak(leakLogger, abandonment, stillRunning: stillRunning, reason: "its deadline (\(deadline)) passed")
                     // The abandoned gauges come down when the group's task ends, which a
                     // resolver that ignores cancellation may never let happen.
                     _ = await work.result
@@ -219,7 +220,7 @@ public enum ResolverExecutor {
             })
             work.cancel()
             guard won else { return }
-            logLeak(abandonment, stillRunning: stillRunning, reason: "its caller was cancelled")
+            logLeak(leakLogger, abandonment, stillRunning: stillRunning, reason: "its caller was cancelled")
             // Created after `settle` returned, so the end can't be counted before the begin.
             Task {
                 _ = await work.result
@@ -235,11 +236,13 @@ public enum ResolverExecutor {
     /// group's kind and the resolvers' names. Swift cancellation is cooperative, so a resolver
     /// that ignores it keeps running, with its external effects; the per-kind `abandoned*` gauges
     /// count the group until its task ends. Logged outside every abandonment lock.
-    private static func logLeak(_ abandonment: ResolverAbandonment, stillRunning: [String], reason: String) {
-        leakLogger.warning(
-            "Resolver group abandoned while still running: \(stillRunning.joined(separator: ", ")) (\(abandonment.kind?.rawValue ?? "unowned")); \(reason). A resolver must honour cancellation (await cancellation-aware APIs, check Task.isCancelled).",
+    private static func logLeak(_ logger: Logger, _ abandonment: ResolverAbandonment, stillRunning: [String], reason: String) {
+        // The counted kind, as the gauge moved, not the declared one (a merged join group).
+        let kind = abandonment.countedKindForLog?.rawValue ?? "unowned"
+        logger.warning(
+            "Resolver group abandoned while still running: \(stillRunning.joined(separator: ", ")) (\(kind)); \(reason). A resolver must honour cancellation (await cancellation-aware APIs, check Task.isCancelled).",
             metadata: [
-                "kind": .string(abandonment.kind?.rawValue ?? "unowned"),
+                "kind": .string(kind),
                 "resolvers": .string(stillRunning.joined(separator: ",")),
             ]
         )
