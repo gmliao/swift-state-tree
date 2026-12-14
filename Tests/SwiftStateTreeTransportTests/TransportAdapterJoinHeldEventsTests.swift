@@ -390,7 +390,7 @@ private func joinMember(_ fixture: Fixture) async throws {
 // The time limit backs the hang bounds: a wait a bound doesn't cover ends the case, not the
 // test process (the main CI hang after #954 5c).
 @Suite(
-    "Join holds targeted events until its firstSync (#69)", .timeLimit(.minutes(2))
+    "Join holds targeted events until its firstSync (#69)", .joinBudgetOff, .timeLimit(.minutes(2))
 )
 struct TransportAdapterJoinHeldEventsTests {
     @Test("OnJoin's .session and .player events reach the joiner after its firstSync, in order", arguments: HeldEncoding.allCases)

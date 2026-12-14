@@ -684,7 +684,7 @@ private final class VerifierSwitch: @unchecked Sendable {
     func set(_ value: Bool) { lock.lock(); on = value; lock.unlock() }
 }
 
-@Suite("Sync-output verifier", .timeLimit(.minutes(2)), .drainsFixtureKeepers)
+@Suite("Sync-output verifier", .joinBudgetOff, .timeLimit(.minutes(2)), .drainsFixtureKeepers)
 struct SyncOutputVerifierTests {
     @Test(
         "A deterministic run passes: every scope compared, nothing unverifiable",
@@ -1506,7 +1506,7 @@ private func replacingSync(
     )
 }
 
-@Suite("Sync output verifier: drops in records made before #535 PR 2a", .timeLimit(.minutes(2)), .drainsFixtureKeepers)
+@Suite("Sync output verifier: drops in records made before #535 PR 2a", .joinBudgetOff, .timeLimit(.minutes(2)), .drainsFixtureKeepers)
 struct SyncOutputVerifierOldDropTests {
     private func tickOutputs(_ f: VerifierFixture) async throws -> [ReevaluationRecordedSyncOutput] {
         try await f.stream().compactMap { if case .output(let o) = $0, o.turnKind == .tick { return o } else { return nil } }

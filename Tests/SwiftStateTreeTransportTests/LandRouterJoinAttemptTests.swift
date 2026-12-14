@@ -250,7 +250,7 @@ private struct AttemptHarness {
     }
 }
 
-@Suite("LandRouter: one join attempt at a time, no ghost join (#97, #99)")
+@Suite("LandRouter: one join attempt at a time, no ghost join (#97, #99)", .joinBudgetOff)
 struct LandRouterJoinAttemptTests {
     @Test("A second join during the first is answered JOIN_IN_PROGRESS; the first completes alone")
     func secondJoinInProgress() async throws {

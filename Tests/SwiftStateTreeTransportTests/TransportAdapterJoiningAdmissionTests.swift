@@ -186,7 +186,7 @@ private func flip(_ fixture: Fixture, _ join: JoinTask) async throws -> Transpor
     return joined
 }
 
-@Suite("Joining at admission (#69)")
+@Suite("Joining at admission (#69)", .joinBudgetOff)
 struct TransportAdapterJoiningAdmissionTests {
     @Test(
         "A joining session gets no sync frame and no group event before its initial sync",

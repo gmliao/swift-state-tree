@@ -169,7 +169,7 @@ private func ticksPatch(_ value: Int) -> UInt64 {
     CanonicalPatchList([StatePatch(path: "/ticks", operation: .set(.int(value)))]).hash
 }
 
-@Suite("Sync stream producer (record format 2.1)", .timeLimit(.minutes(2)))
+@Suite("Sync stream producer (record format 2.1)", .joinBudgetOff, .timeLimit(.minutes(2)))
 struct SyncStreamProducerTests {
     @Test("A join records a seed, each tick turn an output with the broadcast diff's hash", arguments: InTurnEncoding.allCases)
     func seedThenTickOutputs(encoding: InTurnEncoding) async throws {
@@ -467,7 +467,7 @@ extension SyncStreamFixture where S == SyncStreamDropState {
     }
 }
 
-@Suite("Sync stream producer: drops, legacy cycles, order", .timeLimit(.minutes(2)))
+@Suite("Sync stream producer: drops, legacy cycles, order", .joinBudgetOff, .timeLimit(.minutes(2)))
 struct SyncStreamProducerDropTests {
     enum DropCase: String, CaseIterable, CustomTestStringConvertible {
         /// A broadcast field whose extraction throws (#535 rows 1, 3).

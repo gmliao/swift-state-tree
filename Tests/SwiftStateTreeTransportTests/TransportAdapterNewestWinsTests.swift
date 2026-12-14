@@ -260,7 +260,7 @@ private func makeFixture() async -> NewestWinsFixture {
 /// out, so the test doesn't read the constant it checks.
 private let supersededClose = SessionClose(code: 4017, reason: "logged in elsewhere", closeGrace: .milliseconds(500))
 
-@Suite("One session per player, newest wins (#92)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
+@Suite("One session per player, newest wins (#92)", .joinBudgetOff, .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct TransportAdapterNewestWinsTests {
     let player = PlayerID("p1")
     let s1 = SessionID("s1"), c1 = ClientID("c1")

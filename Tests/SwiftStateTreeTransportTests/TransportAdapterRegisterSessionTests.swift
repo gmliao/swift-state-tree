@@ -776,7 +776,7 @@ struct B3JoinStartsOrderTests {
 }
 
 /// #1262's review round (Review 6278187004, astra high): the lanes' places and the fencing token.
-@Suite("#546 B3-1: lane places and the teardown's fencing token", .timeLimit(.minutes(2)))
+@Suite("#546 B3-1: lane places and the teardown's fencing token", .joinBudgetOff, .timeLimit(.minutes(2)))
 struct B3LanePlacesTests {
     let player = PlayerID("p1")
     let s1 = SessionID("s1"), c1 = ClientID("c1")

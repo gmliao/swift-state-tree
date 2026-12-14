@@ -83,7 +83,7 @@ struct HybridGoldenCell: Sendable, CustomStringConvertible {
     }
 }
 
-@Suite("Hybrid event frames: the raw frames and eventsNotMerged before D10 (#521 PR 1b-2a)", .serialized)
+@Suite("Hybrid event frames: the raw frames and eventsNotMerged before D10 (#521 PR 1b-2a)", .joinBudgetOff, .serialized)
 struct HybridEventFrameGoldenTests {
     static var fixturePath: String {
         URL(fileURLWithPath: #filePath)

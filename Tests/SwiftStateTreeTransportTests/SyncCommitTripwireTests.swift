@@ -20,7 +20,7 @@ private final class Seen: @unchecked Sendable {
 /// Whether the trapping cases run here: set on the Linux runner (`SST_SYNC_COMMIT_TRAPS=1`).
 private let runsTraps = ProcessInfo.processInfo.environment["SST_SYNC_COMMIT_TRAPS"] == "1"
 
-@Suite("#546 B2-D9: the sync commit's part 3 runs under the engine's commit flag", .timeLimit(.minutes(2)))
+@Suite("#546 B2-D9: the sync commit's part 3 runs under the engine's commit flag", .joinBudgetOff, .timeLimit(.minutes(2)))
 struct SyncCommitTripwireTests {
     @Test("part 3 runs with the flag set, and the flag is clear once the commit returns")
     func partThreeIsCommitting() async throws {

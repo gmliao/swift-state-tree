@@ -171,7 +171,7 @@ private func replayMatchesLive(_ run: KeyNormalizationRun) async throws {
     )
 }
 
-@Suite("A payload key in another Unicode normalization replays as it applied live (guards #806's class)", .timeLimit(.minutes(2)))
+@Suite("A payload key in another Unicode normalization replays as it applied live (guards #806's class)", .joinBudgetOff, .timeLimit(.minutes(2)))
 struct RecordKeyNormalizationTests {
     static let encodings: [TransportEncoding] = [.json, .opcodeJsonArray, .messagepack]
 

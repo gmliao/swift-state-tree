@@ -361,7 +361,7 @@ private func resumeLand(_ fixture: Fixture, _ freeze: DebugFreezeResponse, sourc
 }
 
 @Suite(
-    "Join completes in a turn (#69)"
+    "Join completes in a turn (#69)", .joinBudgetOff
 )
 struct TransportAdapterJoinFlipTests {
     @Test("Tickless land: the join returns after its flip; JoinResponse, then a firstSync with OnJoin applied")
