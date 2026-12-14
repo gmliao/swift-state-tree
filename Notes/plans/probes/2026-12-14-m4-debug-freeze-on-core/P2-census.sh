@@ -13,7 +13,10 @@ for s in "debugFreeze()" "debugProjection(playerID" "debugResume(freezeToken" "i
   echo "   test files: $(grep -rln --include="*.swift" -F "$s" Tests | wc -l | tr -d ' ')"
 done
 echo "== the writers of each field (line: field)"
-grep -n "debugFreezeState\.[a-zA-Z]* *\(=\|+=\|-=\|&+=\)" "$TA" | sed -E 's/^([0-9]+):.*debugFreezeState\.([a-zA-Z]+).*/\1: \2/'
+# Assignments only: `=` not followed by `=`, and the compound ones (Codex S1 on #1565: `==` excluded).
+grep -nE "debugFreezeState\.[a-zA-Z]+(\??\.[a-zA-Z]+)? *(=[^=]|\+=|-=|&\+=)" "$TA" | sed -E 's/^([0-9]+):.*debugFreezeState\.([a-zA-Z]+).*/\1: \2/'
+echo "== test readers of the actor's freeze state (Codex S1 on #1565)"
+grep -rn --include="*.swift" "debugFreezeState\." Tests | sed -E 's/^([^:]+):([0-9]+):.*debugFreezeState\.([a-zA-Z]+).*/\1:\2: \3/'
 echo "== the ticket's issue, checks and end"
 grep -n "debugFreezeTickets\.\(issue\|isCurrent\|ifCurrent\|end\)" "$TA" | sed -E 's/^([0-9]+):.*debugFreezeTickets\.([a-zA-Z]+).*/\1: \2/'
 echo "== the two Tasks the actor keeps (settle, auto-resume)"

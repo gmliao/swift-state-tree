@@ -1,0 +1,4 @@
+# commit c1c33428ffc4f975760c4dac898118a5ccb7344e · Apple Swift version 6.4.3 · macOS arm64, debug; seams per probe/1565-codex-r0 · `swift test --filter probe1565`, lines of probe1565M2
+◇ Test probe1565M2() started.
+✘ Test probe1565M2() recorded an issue at TransportAdapterDebugFreezeTests.swift:1109:5: Expectation failed: returned.arrivalCount == 1
+✘ Test probe1565M2() failed after 0.029 seconds with 1 issue.

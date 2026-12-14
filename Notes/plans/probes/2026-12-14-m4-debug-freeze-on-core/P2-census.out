@@ -1,4 +1,4 @@
-# commit 18fafb1931aa185b7ce4925a7fa62f15f3a0139d · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+# commit ba1efb325797ad84db23733512af5b4111b489a5 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
 == the freeze's state: one struct and one ticket table on the actor
 1056:    var debugFreezeState = DebugFreezeState()
 1061:    var debugFreezeTickets = GenerationTable<DebugFreezeKey>()
@@ -32,22 +32,16 @@ Sources/SwiftStateTree/Runtime/LandKeeper.swift:1467:        if let liveTurns { 
    (no production caller)
    test files: 4
 == the writers of each field (line: field)
-7530: count
 7531: generation
 7532: token
 7533: settled
 7536: settleTask
 7538: count
-7553: count
 7554: count
-7555: count
-7562: count
 7603: count
-7604: count
 7619: autoResumeTimeout
 7624: settleDeadline
 7630: deferredSyncNow
-7635: count
 7699: deferredSyncNow
 7700: settled
 7798: count
@@ -56,12 +50,34 @@ Sources/SwiftStateTree/Runtime/LandKeeper.swift:1467:        if let liveTurns { 
 7803: settleTask
 7804: settled
 7808: deferredSyncNow
-7813: count
 7814: deferredSyncNow
-7831: count
 7853: autoResumeGeneration
 7856: autoResumeTask
-7869: autoResumeGeneration
+== test readers of the actor's freeze state (Codex S1 on #1565)
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:423: autoResumeTask
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:449: autoResumeTask
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:528: autoResumeTask
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:555: generation
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:620: autoResumeTask
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:748: settled
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:773: settled
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:801: autoResumeTask
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:850: deferredSyncNow
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:878: autoResumeTask
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:886: settled
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:893: settled
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:919: autoResumeTask
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:928: settled
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:936: settled
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:999: settled
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:1014: generation
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:1040: generation
+Tests/SwiftStateTreeTransportTests/TransportAdapterJoinFlipTests.swift:926: deferredSyncNow
+Tests/SwiftStateTreeTransportTests/TransportAdapterJoinFlipTests.swift:945: deferredSyncNow
+Tests/SwiftStateTreeTransportTests/TransportAdapterPendingEventsAcrossCyclesTests.swift:718: deferredSyncNow
+Tests/SwiftStateTreeTransportTests/TransportAdapterSyncBackPressureTests.swift:336: token
+Tests/SwiftStateTreeTransportTests/TransportAdapterRequestedSyncTurnTests.swift:239: deferredSyncNow
+Tests/SwiftStateTreeTransportTests/TransportAdapterRequestedSyncTurnTests.swift:247: deferredSyncNow
 == the ticket's issue, checks and end
 7535: issue
 7650: isCurrent
