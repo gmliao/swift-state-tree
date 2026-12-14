@@ -1,6 +1,6 @@
 # B3-3d: the keeper join's answer as one re-reading step, the void flag (#546), and #1428's choice for the join's two Tasks
 
-**Rev 16.1, plan only** (Review on the PR 1 body draft: PR 1 splits into 1a, 1b and 1c, each with its rows, mutants and hook sites; see § Pull requests. Rev 16.1 also amends §R6.10 for #1498 and adds a note to §R6.9). **Rev 16, plan only** (Review's must on rev 15; Codex astra low on rev 15: GO with shoulds, the quick ones folded and the rest carried to PR 1, listed in §R16). **Rev 15** (Codex astra low on rev 14: one must, the same as Review's should 1, and shoulds; P16 still covers it; §R15 marks). **Rev 14.1** (Review's two text shoulds on rev 14). **Rev 14** (Codex astra low on rev 13: one must, shoulds; P16 at main 7d5f04d7; §R14 marks). **Rev 13.1** (Review's nit on rev 13). **Rev 13** (Codex astra low on rev 12: M1, M2, rev 11's B2 downgraded, shoulds and a nit; P15 at main 7d5f04d7; §R13 marks). **Rev 12.1** (Review's must and nit on rev 12). **Rev 12** (Review's must and nit on rev 11; Codex astra low on rev 11, M1–M2 and shoulds; mini-2's r25c/d table; P14 at main 7d5f04d7; §R12 marks). **Rev 11** (Codex astra low on rev 10, M1–M3 musts, shoulds and nits; P13 at main 7d5f04d7 reads M2 and M3; §R11 marks in the answer table). **Rev 10.1** (Review GO on rev 10, two shoulds and a nit). **Rev 10** (Codex astra low on rev 9, B1–B3 musts and shoulds; Review's pointers; P12 at main 7d5f04d7; §R10 marks in the answer table). **Rev 9.1** (Review's must, should and nit on rev 9). **Rev 9** (Review GO on rev 8, its two shoulds and nit; Codex astra low on rev 8, M1–M3 musts, shoulds and nits; P11 at main 7d5f04d7 reads M1, M2a and M3; §R9 marks). **Rev 8.1** (Review's rev 8 shoulds, folded into rev 9). **Rev 8** (§R8 marks: Codex astra low on rev 7, B1–B3, B5 and B7 musts, B4, B6 and B8 shoulds, nits; each must mapped against rev 7.1, and B3 probed, as Main asked; P10 at main 0649db09). **Rev 7.1** (Review GO on rev 7 with three shoulds and a nit, folded here, not carried to PR 1: they change the plan's text). **Rev 7** (§R7: Codex astra low on rev 6, M1–M5 and its shoulds, and Review's delta on rev 6, three shoulds and a nit; probe P9 at main bb78ea2d, plus mini-1's M3b probe; #1469's check cited from #1470). §R7 amends §R6 in place where it says so. **Rev 6** (§R6: Review round 0 on rev 5, NOT GO, three musts and three shoulds; Codex astra low on rev 5, B1–B7 and B8–B10; #1451 and #1469 folded; probe P8 at main b3b3c4f9, which also checks Codex's B1, B4, B6a, B6c and B7b: all five held). §R6 overrides §R5 where they differ. **Rev 5** (§R5; Review round 0 on rev 4: NOT GO, one must and four shoulds; Codex astra low on rev 4: MF1–MF11 and five shoulds; the prior-art note on re-armable wakes). §R5 overrides §R4 where they differ, and says where. D0 is its own PR (#1466, plan #1463 rev 1.1), so §R4 D0's API and rows c1–c7 are replaced by #1466's. Probe P7 is at main 4cb8e094.
+**Rev 16.3, plan only** (#1508's cloud round: the credits retire at two sites, `drainEnded` and `LandKeeper.deinit`; `drainFinished` no longer retires; §R16.2.2). **Rev 16.2, plan only** (after #1508 and #1497, Review's four amendments; §R16.2): one standing failure credit per reporter kind, v7 and v9 restated, `LandKeeper.deinit` as the third retirement site, 1c's carry-over from #1497, and #1328 in 1c (§R16.2.4). **Rev 16.1, plan only** (Review on the PR 1 body draft: PR 1 splits into 1a, 1b and 1c, each with its rows, mutants and hook sites; see § Pull requests. Rev 16.1 also amends §R6.10 for #1498 and adds a note to §R6.9). **Rev 16, plan only** (Review's must on rev 15; Codex astra low on rev 15: GO with shoulds, the quick ones folded and the rest carried to PR 1, listed in §R16). **Rev 15** (Codex astra low on rev 14: one must, the same as Review's should 1, and shoulds; P16 still covers it; §R15 marks). **Rev 14.1** (Review's two text shoulds on rev 14). **Rev 14** (Codex astra low on rev 13: one must, shoulds; P16 at main 7d5f04d7; §R14 marks). **Rev 13.1** (Review's nit on rev 13). **Rev 13** (Codex astra low on rev 12: M1, M2, rev 11's B2 downgraded, shoulds and a nit; P15 at main 7d5f04d7; §R13 marks). **Rev 12.1** (Review's must and nit on rev 12). **Rev 12** (Review's must and nit on rev 11; Codex astra low on rev 11, M1–M2 and shoulds; mini-2's r25c/d table; P14 at main 7d5f04d7; §R12 marks). **Rev 11** (Codex astra low on rev 10, M1–M3 musts, shoulds and nits; P13 at main 7d5f04d7 reads M2 and M3; §R11 marks in the answer table). **Rev 10.1** (Review GO on rev 10, two shoulds and a nit). **Rev 10** (Codex astra low on rev 9, B1–B3 musts and shoulds; Review's pointers; P12 at main 7d5f04d7; §R10 marks in the answer table). **Rev 9.1** (Review's must, should and nit on rev 9). **Rev 9** (Review GO on rev 8, its two shoulds and nit; Codex astra low on rev 8, M1–M3 musts, shoulds and nits; P11 at main 7d5f04d7 reads M1, M2a and M3; §R9 marks). **Rev 8.1** (Review's rev 8 shoulds, folded into rev 9). **Rev 8** (§R8 marks: Codex astra low on rev 7, B1–B3, B5 and B7 musts, B4, B6 and B8 shoulds, nits; each must mapped against rev 7.1, and B3 probed, as Main asked; P10 at main 0649db09). **Rev 7.1** (Review GO on rev 7 with three shoulds and a nit, folded here, not carried to PR 1: they change the plan's text). **Rev 7** (§R7: Codex astra low on rev 6, M1–M5 and its shoulds, and Review's delta on rev 6, three shoulds and a nit; probe P9 at main bb78ea2d, plus mini-1's M3b probe; #1469's check cited from #1470). §R7 amends §R6 in place where it says so. **Rev 6** (§R6: Review round 0 on rev 5, NOT GO, three musts and three shoulds; Codex astra low on rev 5, B1–B7 and B8–B10; #1451 and #1469 folded; probe P8 at main b3b3c4f9, which also checks Codex's B1, B4, B6a, B6c and B7b: all five held). §R6 overrides §R5 where they differ. **Rev 5** (§R5; Review round 0 on rev 4: NOT GO, one must and four shoulds; Codex astra low on rev 4: MF1–MF11 and five shoulds; the prior-art note on re-armable wakes). §R5 overrides §R4 where they differ, and says where. D0 is its own PR (#1466, plan #1463 rev 1.1), so §R4 D0's API and rows c1–c7 are replaced by #1466's. Probe P7 is at main 4cb8e094.
 
 Rev 4, plan only: Main's "B3-3d rev 2". It answers what moved here from the B3-4 plan (#1450 rev 2):
 - Codex's B1–B4 on #1450 rev 1, and its rebind should;
@@ -52,9 +52,104 @@ callerCancellation?.isSet || attemptEnded?()
 
 So B3-3d's keeper-side change is small. The flag and its reads are in the join flow since F1/F2. Past the commit, the admission is the adapter's in-step `isLive` check (TA:2639, P1 F5), and it refuses a voided attempt. What is left: the keeper's one answer notice (D2), and on the adapter's side one step that binds or files the compensation, and the two Tasks.
 
+## R16.2 Rev 16.2 amendments (after #1508 and #1497)
+
+These amend §R5.3, §R6.1, §R6.10 and PR 1c in place where those sections point here. §R16.2.4 adds #1328 to 1c. Where this section and an older one differ, this one holds.
+
+### R16.2.1 One standing failure credit per reporter kind (§R5.3, §R6.10; #1508)
+
+Rev 16.1 had one first-failure credit, claimed by the first reporter of either kind, whose mail was always the immediate kind. #1508 found two faults with it.
+- **The immediate kind breaks a submit's sequencing.** A winning submit stopped being sequenced as an input behind queued work. Five pinned contract rows went red: TicklessPassOrdinalTests' "queued behind an action" and "queued between two actions", ClosedGatePendingFailureTests :521/:541, "A failure applied as an input inside a tick…", and LandFailureTests :371.
+- **A shared credit with the kind kept loses a note** (Codex on #1508 r2, Review agreed). Suppose a submit claims first and 8 ordinary submits fill the mailbox. A later note is then refused. The final check takes only sequenced submits, so the step can commit despite the note.
+
+**The rule now:**
+- **Credits.** Each reporter kind has its own standing credit, armed in `.startLand`'s step: `notePendingFailure` has the note credit and `submitLandFailure` the submit credit. The failure credits are one-shot, so the keeper reserves at most three credits: the void, the note and the submit. `LandTurnCoreLimits.mailCreditLimit` is 3.
+- **The claim.** The first reporter of a kind claims that kind's credit. It posts `.landFailureClaimed(failure, kind)` while it holds `KeeperCredits`' lock, so the claimant is the first cause among its kind (§R6.10's publication point, per kind). A later report of the same kind posts ordinary mail. A refusal of that mail is harmless, because the kind's claimed mail already fails the land or stops the commit.
+- **Across kinds the order is today's.** A note, applied by the next step's prologue, can win over an earlier submit still queued behind an input.
+- **A claimed submit** is queued behind `.land`, in both consumers, as `.landFailureSubmitted` is.
+- **A claimed note** is noted in both consumers.
+  - `handleMail` also runs #1501's check (`.landFailureCheck`, once per land).
+  - The in-step take also queues the `.landFailure` input (§R6.10, rev 16.1).
+- **Retirement** (§R6.1) drops all three credits. They are moved out under the lock and dropped after it, because a drop may release the core's last strong reference. The lock order is unchanged.
+
+**Rows, restated** (#1508):
+- **v7, mixed kinds at saturation with a join's commit pending.** Two cases:
+  - **Claimant `.submit`** (replaces rev 16.1's text, which expected the note refused): a submit claims, 8 more submits fill the ordinary slots, and a note claims the note credit. The note is credited, not refused. It stops the commit and is the cause.
+  - **Claimant `.note`**: a note claims, the first submit claims, 8 more submits fill the slots, and a second note is refused. The claimed note stops the commit.
+  
+  The consumers are pinned, and they are deterministic by construction:
+  - The edge wake is held, so the join's completion entry is the first taker.
+  - An entry takes mail under a fresh budget of `mailbox.capacity` (8), in FIFO order (TurnActor.swift:145, :296).
+  - With a note claimant, both claims are within the budget. With a submit claimant, the note is the tenth mail, so the join step's final check takes it in the same entry.
+- **v8, per kind** (1 or 9 reports): the land fails with the claimant's cause. A submit-only variant fills the mailbox first; there the claimed submit is accepted and taken as a submit.
+- **v9, per kind**: reporters of one kind. A submit's reporter runs on the keeper's actor, which serializes two submits, so for that kind the row runs the reporter's body (claim, else the ordinary post) on dedicated threads.
+- **r25d, per kind and per order**: a claim contending with `retire()` on the lock, each order forced by holds. The cause is exactly the reporter's.
+- **A mixed-kind row**: a claimed submit queued behind a held action, then a note. The note's cause wins, which is today's contract.
+
+**Mutants:**
+- a single shared failure credit: v7, submit claimant;
+- the note credit posting as a submit: v7, v8;
+- the submit credit posting as a note: v7, the mixed-kind row, and the pinned contract rows;
+- M-V3 (a claimed note only notes): v8;
+- M-V5 (the post after the unlock): v9.
+
+### R16.2.2 The third retirement site: `LandKeeper.deinit` (§R6.1; #1508)
+
+§R6.1's path table covers every path that ends a *started keeper through a destruction*. A keeper let go without a destruction has none, and its stored credits hold its core through their wakes, so its core was never freed. Three KeeperCorePath rows went red on that: the 4e S2 drop with the loops asleep, the drop with a long timer armed, and the drop while a follow-up chain runs.
+
+So `LandKeeper.deinit` also retires, and it is idempotent with `drainEnded`'s retirement. After a retirement, a void's setter falls back to the `.joinCallerCancelled` input. An ended core refuses it. A core that outlives its keeper, the deinit case, steps it, and its scan wakes a flagged join.
+
+A parked join can't outlive its keeper today. The core's `joinReportingAdmission` has one caller, `LandKeeper.joinReportingAdmission`, an actor method that holds the keeper while it awaits.
+
+| Site | Path | Row |
+|---|---|---|
+| `drainEnded` (via `drainFlowEndIfDone`) | every destruction: a destroy, a land failure's teardown, a host shutdown, an abandoned destroy once it returns, a teardown link that failed before the drain's `end` | r25, r25b, r25c, r25e (M-R7.1) |
+| `LandKeeper.deinit` | a keeper let go without a destruction | the three KeeperCorePath drop rows |
+
+**Rev 16.3 (#1508 at 4762ce7fc): the retirement sites are `drainEnded` and `LandKeeper.deinit`; `drainFinished` no longer retires.** Every live drain ends in `drainFlowEndIfDone`, which calls `drainFinished` when the destruction hasn't finished and then `drainEnded` (KeeperMachine:2117); it runs after every drain flow step and after the drain's begin. So `drainEnded` (KeeperMachine:1966, the retire at :1972) is the one destruction site, and `drainFinished` (LandKeeper:6974) keeps only a comment pointing at it. With one site, a row that pins it pins the only one: M-R7.1 becomes "no retirement in `drainEnded`", and r25, r25b and r25e should go red under it (expected; #1508's cloud mutant job checks it). M-R25B is moot. Where §R6.1, §R7 and §R16.2 name `drainFinished` as a retirement site, read `drainEnded`.
+
+r25b, an abandoned destroy (GracefulShutdownTests): the credits stay armed and `ended` unset until the hung destroy returns. Then the drain's end retires them in `drainEnded` and the keeper is released.
+
+### R16.2.3 1c's carry-over from #1497 (cell 4b)
+
+#1497 found two cases where the stale return's take is the only defense against a second answer:
+1. **the router's non-in-turn registration**;
+2. **a later join refused before admission**, whose live record carries the newer generation.
+
+Cell 4b's ordered operation (§R6.2, rev 11) must cover both. 1c's row for 4b (r23j or a variant) includes at least one of them as a case. Otherwise 1c shows both unreachable, cites the reason, and drops them.
+
+The plan's order called `markJoinAttemptClosed` before the take. The code takes first (#1497: four callers). So M-R15.1 is equivalent at #1497's head, and the plan-order variant M-R15.1b is killed by three rows: JOIN_EVENT_OVERFLOW, r30 and r23f-identity. If 1c's cell 4b operation changes that order, 1c re-derives the killing row before it claims the kill.
+
+### R16.2.4 #1328 falls out of the in-step bind, with one more piece
+
+**What #1328 is.** On a tick land, a joiner's seed and first sync come from a later sync pass, not from its commit tick's own pass.
+- A joiner flips when its OnJoin input was consumed and it is registered with the transport (`isReadyToFlip`, TA:657 at main 7fd4aa16). The consumed mark is already written in the step (TA:2451).
+- The registration, `transportRegistered`, is written in the join-end flow's bind link, after the keeper's answer (TA:3564). That link's follow-up then asks for a sync-only turn (`requestJoinSyncTurn`, TransportAdapter+Flows.swift:505–507), whose position depends on scheduling.
+
+B3-4 didn't close #1328: #1459 deliberately left the move of the bind into the admission (its rev 1 D3) to B3-3d.
+
+**What 1c does.** D2d step 4 moves the registration writes into the keeper's in-step admission. So a joiner admitted at its commit tick is ready inside that step, and the tick's own sync phase flips it, with its seed marker before its first output, in the commit tick's pass.
+
+1c also changes the follow-up:
+- A join registered in its admission's segment asks for no sync turn.
+- The request stays only for a join the commit's pass didn't flip: a tickless land's join, a held flip, or a registration after the commit. It becomes an ordered turn input (`.requestJoinSyncTurn` queued behind `.land`, not an async call), so the intake decides its position.
+
+**Probe before code.** 1c's plan delta first checks the order: on a tick land, the join's in-step admission runs before the tick's sync phase, in the same commit step, and that phase reads the joiner's readiness there. If it doesn't, the delta says what orders them before r32 is written.
+
+**Rows** (#1328's acceptance 1 and 3):
+- **r32**: a tick land's builder join. Expect its JoinResponse, seed and firstSync in the commit tick's own sync pass (its stream index), and no `.requestJoinSyncTurn` stepped for it (`joinSyncTurnsRun` unchanged).
+- **r32b**: the case the commit's pass didn't flip: a held flip, or a registration after the commit. It holds the ordered `.requestJoinSyncTurn` against the tick's sync phase, in both orders, and expects byte-identical outputs. (An in-step-registered join makes no sync request, so holding `joinSyncRequested` there holds nothing; for it acceptance 1 holds by construction, through r32 and M-R16.4.)
+- **r32c**: a recorded join tick replays with a passed sync-output verdict (acceptance 3).
+
+Mutant M-R16.4: the follow-up still requests a sync turn for an in-step-registered join. r32 goes red, with `joinSyncTurnsRun` one higher.
+
+**Not a 1c row: #1328's acceptance 2.** Dropping `DiffRunner.stepTheJoinsTick`'s wait, and checking that differential goldens recorded in five processes agree, is a harness follow-up right after 1c. #1328 closes with 1c if that follow-up lands with it; otherwise it closes with the follow-up.
+
 ## R6. Rev 6 decisions (Review round 0 on rev 5; #1451; #1469)
 
 ### R6.1 The keeper's two stored credits: the teardown that breaks the cycle (Review must 1)
+
+**Rev 16.2:** three credits now (the void, the note and the submit, §R16.2.1), and a third retirement site, `LandKeeper.deinit` (§R16.2.2).
 
 §R5.3 stores two of the keeper's own unspent credits on the keeper: the void's standing credit (`Mutex<VoidWake>.credit`, re-armed after every take, so nearly always unspent) and the first-failure credit. Under D0 each holds the keeper strongly through its wake, so the keeper is never freed: the self-stored cycle D0 leaves to its adopter.
 
@@ -382,6 +477,8 @@ Mutant M-V4: the consumer clears and re-arms but queues no input. v1 goes red, b
 
 ### R6.10 The first failure must be applied, not only observed (Codex B2)
 
+**Rev 16.2:** one credit per reporter kind, and the claimed mail keeps its kind (§R16.2.1). Where this section says "the first-failure credit", read "the reporter's kind's credit".
+
 Today's `.landFailure` **mail** only notes, and only the `.landFailure` **input** runs `landFailureBody` (LandKeeper:394–403, 2910–2916). So a claim that guarantees only the note can leave an idle, tickless keeper whose 8 slots are full noted but never failed.
 
 **Rev 6.** The first-failure credit posts `.landFailureClaimed(failure)`. Both consumers note it (`notedFailure.note`, observation) and queue the `.landFailure` input behind `.land` (application), as `.landFailureSubmitted` does today (P8 B1). A refused later submission no longer matters, because the claimed mail carries the application.
@@ -632,6 +729,8 @@ The adapter's `mailCreditLimit` is `LandTurnCoreLimits.queueLimit` (1024, P7 T7)
 
 ### R5.3 The keeper's void wake: a standing credit, re-armed before clear (Review should 1, Codex MF3, prior art)
 
+**Rev 16.2:** the first failure's half is replaced by §R16.2.1: one credit per reporter kind, `mailCreditLimit: 3`, the claimed mail keeps its kind, and v7 and v9 are restated there.
+
 **Option A (chosen):** a D0 standing credit. It reuses the recorded, ordered mail path. Option B, an atomic flag plus an edge wake with no mail, is smaller but:
 - isn't recorded, so a replay would have to re-derive the voids;
 - adds a second wake path beside `mailboxWakeScheduled`;
@@ -669,7 +768,7 @@ During a replay the recorded `.joinVoided` comes from the record, and the standi
 - v4: a void after the scan, before the re-arm. The order forbids that interval; mutant M-V1, clear before re-arm, loses that void;
 - v5: the keeper's 8 ordinary slots full: the void still lands;
 - v6: a tickless land with no other input: the void's mail alone yields a scanning step;
-- v7: mixed failure kinds at saturation: a submit claims the credit, then the ring fills, then a note is refused; the final flow check still fails the commit.
+- v7: mixed failure kinds at saturation: a submit claims the credit, then the ring fills, then a note is refused; the final flow check still fails the commit. (Rev 16.2: restated in §R16.2.1. With a submit claimant, the note is credited, not refused.)
 
 Mutants:
 - M-V1: clear before re-arm. v4 goes red.
@@ -1126,6 +1225,16 @@ Rev 3: `Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P4-homes.sh`, output 
 - r29c-a1, a2 and b split the authorization from the delivery. In a2, nothing goes to g2, and there is one generation-addressed authorization. The expiry's win comes before the router's removal, and a missing-queue variant is kept;
 - the prose at the plan's §R6.12 rows and the counted refusal's text get Codex's wording edits, plus its six nits (mini-2 `~/sst-runs/codex-1454-rev15/findings.md`).
 
+Probes: none — rev 16.3 records #1508's head 4762ce7fc: the retirement moved to `drainEnded` alone (KeeperMachine:1966–1972, `drainFlowEndIfDone` at :2117), read at that commit; its mutant evidence is #1508's cloud job, not this plan.
+
+Probes: none — rev 16.2's r32b retarget (Review's should) rewords a row; it states no new behaviour.
+
+Probes: none — rev 16.2's §R16.2.4 (#1328) is a read of main 7fd4aa16 (TA:657, 2451, 3564; Flows:505–507) and mini-3's relayed probe on #1328 (×5). The one order it doesn't prove, the in-step admission before the tick's sync phase, is named as 1c's first probe.
+
+Probes: none — rev 16.2's fold of Review's GO-round should and nits rewords §R16.2.2's fallback, §R16.2.3's M-R15.1 order (Review's wording, citing #1497's rows) and the PR 1a line; it states no new behaviour.
+
+Probes: none — rev 16.2 records what #1508 (r1–r4) and #1497 established in code and rows: the per-kind credits and their rows and mutants are #1508's (head 324192ca1, local macOS debug runs in its body), the deinit retirement is #1508's KeeperCorePath and r25b evidence, and the cell-4b carry-over is #1497's review finding; 1c's row for cell 4b (§R16.2.3) checks it.
+
 Probes: none — rev 16.1's second fold (Review's delta on #1500) rewrites §R6.10's amendment and §R6.9's note for #1498's agreed shape B2; its sites (TurnActor:472–546) are Review's read at main.
 
 Probes: none — rev 16.1's fold of Review on #1500 reads the plan's own rows (:545–547) and mutant lines, and P17's sites at main 9d537e5e; #1498's shape (B2, the check effect) is Review's, Main's and Code-1's agreed design, from Code-1's fix in progress.
@@ -1258,8 +1367,8 @@ The list of tests that set `joinFlipTimeoutForTesting` is due before code (D3's 
     - the writer's ceiling through `outboundWriterMaxBytes` (TransportEnvConfig:45), and a seam for the lag close.
 
     Draft #1497.
-  - **PR 1a, the keeper's credits (§R5.3, §R6.1, §R6.9, §R6.10), after PR 0 (#1466, merged) and #1498.** The standing void credit, both consumers queueing `.joinCallerCancelled`, the first-failure claim, and the retirement in `drainFinished`/`drainEnded`. Keeper only: rows post the void through a test setter. Rows: v1–v9, r25, r25b–e. Mutants: M-V1–M-V5, M-R6.1, M-R7.1. #1498 (an idle tickless keeper notes a mailed failure and never applies it) lands first with v8 as its red row, in the shape §R6.10's amendment states (the in-step take queues; `handleMail` runs #1498's check effect); v8 is then a pin here, and §R6.10's claim adds the credit on top. New hooks: v1's and v2's holds in the forwarded `.joinCallerCancelled` handler's flag collection; the setter held after its unlock, before its post (r25c); v9's hold inside the claim's critical section and its hold right before B's `lock()`, B on a dedicated thread; a failing teardown link for r25e. Counts come from PR 0's `creditCountsForTesting`.
-  - **PR 1c, the owed command, the answer step and the lifecycle: everything else, after 1a and 1b.** Rows r1–r22c (with r14b, r15b, r16b–d, r17b–e, r21, r22, r22b, r22c), r12 and r12b-2, r23j and its variants (r23j-expiry, r23j-expiry-close, r23j-over-budget), r26a–h, r27, r28, r29 and r29c–g, r31, r31b, x1–x3. r23e's cases for the exits 1c creates also land here: the expiry's arms (`timedOut` at `mapping`, `.cancelled` at `keeperStarted`), the answer step's modes, and the pre-waiter terminal form. Mutants: rev 4's, mapped M-D2d-a → r16; M-D2d-b → r19; M-D2e-a → r17b and r17; M-D2e-b → r16; M-D2e-c → r17; M-E0 → r20 (§R4, P17); and M-R5a–c, M-R6, M-R6.3a–d, M-R7.3 (killed by r30, a row 1b brings), M-R7.4, M-R8.2, M-R8.3, M-R9.1, M-R9.3, M-R10.2, M-R11.2, M-R12.3, M-R13.1, M-R14.1. Each live mutant is in exactly one PR's list; the withdrawn ones (M-R6.1b, M-R6.6, M-R7.6, M-R12.2) are in none, and M-D0a–b were PR 0's. New hooks: task holds after `keeperStarted` before `makeJoin` (r29e), after `outcome()` published `outcomeReceived` (r29d) and after the admission (r29f). r29g's hold between `removeSession` and the forwarded disconnect is the existing `.disconnectForwarding`: it sits in the forward's Task (LR:398), after `removeSession` (LR:415) ran in the removal's segment and before `adapter.onDisconnect` (LR:399).
+  - **PR 1a, the keeper's credits (§R5.3, §R6.1, §R6.9, §R6.10), after PR 0 (#1466, merged) and #1498.** Rev 16.2: the failure credits are per kind (§R16.2.1), with the per-kind mutants listed there; r25b's mutant is M-R25B. The standing void credit, both consumers queueing `.joinCallerCancelled`, the first-failure claim, and the retirement in `drainFinished`/`drainEnded`. Keeper only: rows post the void through a test setter. Rows: v1–v9, r25, r25b–e. Mutants: M-V1–M-V5, M-R6.1, M-R7.1. #1498 (an idle tickless keeper notes a mailed failure and never applies it) lands first with v8 as its red row, in the shape §R6.10's amendment states (the in-step take queues; `handleMail` runs #1498's check effect); v8 is then a pin here, and §R6.10's claim adds the credit on top. New hooks: v1's and v2's holds in the forwarded `.joinCallerCancelled` handler's flag collection; the setter held after its unlock, before its post (r25c); v9's hold inside the claim's critical section and its hold right before B's `lock()`, B on a dedicated thread; a failing teardown link for r25e. Counts come from PR 0's `creditCountsForTesting`.
+  - **PR 1c, the owed command, the answer step and the lifecycle: everything else, after 1a and 1b.** Rev 16.2: also #1497's carry-over for cell 4b (§R16.2.3), and #1328 (§R16.2.4: r32, r32b, r32c, M-R16.4, its probe first). Rows r1–r22c (with r14b, r15b, r16b–d, r17b–e, r21, r22, r22b, r22c), r12 and r12b-2, r23j and its variants (r23j-expiry, r23j-expiry-close, r23j-over-budget), r26a–h, r27, r28, r29 and r29c–g, r31, r31b, x1–x3. r23e's cases for the exits 1c creates also land here: the expiry's arms (`timedOut` at `mapping`, `.cancelled` at `keeperStarted`), the answer step's modes, and the pre-waiter terminal form. Mutants: rev 4's, mapped M-D2d-a → r16; M-D2d-b → r19; M-D2e-a → r17b and r17; M-D2e-b → r16; M-D2e-c → r17; M-E0 → r20 (§R4, P17); and M-R5a–c, M-R6, M-R6.3a–d, M-R7.3 (killed by r30, a row 1b brings), M-R7.4, M-R8.2, M-R8.3, M-R9.1, M-R9.3, M-R10.2, M-R11.2, M-R12.3, M-R13.1, M-R14.1. Each live mutant is in exactly one PR's list; the withdrawn ones (M-R6.1b, M-R6.6, M-R7.6, M-R12.2) are in none, and M-D0a–b were PR 0's. New hooks: task holds after `keeperStarted` before `makeJoin` (r29e), after `outcome()` published `outcomeReceived` (r29d) and after the admission (r29f). r29g's hold between `removeSession` and the forwarded disconnect is the existing `.disconnectForwarding`: it sits in the forward's Task (LR:398), after `removeSession` (LR:415) ran in the removal's segment and before `adapter.onDisconnect` (LR:399).
 - **PR 1 (B3-3d), after #1333's steps 2-3, B3-4's code (#1459, merged) and PR 0; split by rev 16.1 above.** Rev 5 adds:
   - rows x1–x3, r21, v1–v7, r16b–d, r15b, r17c–e, r22, r22b and r14b, with r12 and r20 extended;
   - mutants M-V1–3, M-R5a–c and M-R6.
@@ -1278,6 +1387,10 @@ The list of tests that set `joinFlipTimeoutForTesting` is due before code (D3's 
 | Should 3: the lag query runs other flushes | §R6.6: the three re-reads; r12b, M-R6.6 |
 | Codex M2 criterion | §R6.8 |
 | #1469 (Main's decision) | §R6.7; r27 |
+| **Rev 16.2:** #1508: the immediate kind broke a submit's sequencing; a shared credit lost a note | §R16.2.1: one credit per reporter kind, the mail keeps its kind; v7 (submit claimant), v8 and v9 per kind |
+| #1508: a keeper dropped without a destruction held its core | §R16.2.2: `LandKeeper.deinit` retires; r25b |
+| #1328 (Main, Review): the joiner's first sync from a later pass | §R16.2.4: the in-step bind readies it in the commit tick; the follow-up's sync request dropped for it, ordered otherwise; r32–r32c, M-R16.4; acceptance 2 a follow-up |
+| #1497: two cases where the stale return's take is the only defense | §R16.2.3: 1c's 4b row covers one, or shows both unreachable; M-R15.1 re-derived |
 | **Rev 7:** Codex M1: the drop on a bypassable link | §R6.1: `drainFinished`/`drainEnded`, idempotent, one mutex; r25c–e, M-R7.1 (P9 M1 held) |
 | Codex M2: the mark's lifetime | §R6.2: an obligation keyed by attempt, settled once at every exit; r23e–f, M-R7.2 |
 | Codex M3: F∧W, W-only frame | §R6.3: row 4a keeps today's shape (mini-1's M3b probe: today's frame reaches the wire); r26a–e, r30, r30b, M-R7.3 |
