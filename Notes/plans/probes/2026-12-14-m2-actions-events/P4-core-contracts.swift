@@ -14,8 +14,12 @@ struct ProbeM2Machine {
         case endAll
         /// `start(key)` then `request(.work)` under it; logs what each returned.
         case startAndRequest(String, returnsNil: Bool)
-        /// Requests `.work` under `key`, then ends `key` in the same step.
+        /// Requests `.work` under `key`, holding "db" until its worker returns, then ends `key`
+        /// in the same step.
         case requestThenEnd(String, returnsNil: Bool)
+        /// Waits behind the "db" hold, then logs "behind `label`": it steps only once the held
+        /// request's worker has returned and its completion ran (the hold is retired there).
+        case behind(String)
         /// Ends `key`.
         case end(String)
         /// Holds its caller (a `sendAndWait`): stores the caller, no reply.
@@ -48,6 +52,7 @@ struct ProbeM2Machine {
     func inputPolicy(for input: Input) -> InputPolicy<Key> {
         switch input {
         case .hold: .normal(waitsFor: nil, belongsTo: nil)
+        case .behind: .normal(waitsFor: "db", belongsTo: nil)
         default: .control
         }
     }
@@ -64,7 +69,7 @@ struct ProbeM2Machine {
             log.append("start(\(key))=\(started) request=\(id == nil ? "nil" : "id")")
         case let .requestThenEnd(key, returnsNil):
             _ = turn.start(key)
-            let id = turn.request(.work(key, returnsNil: returnsNil), for: key)
+            let id = turn.request(.work(key, returnsNil: returnsNil), for: key, holding: .untilWorkerReturns("db", deadline: .seconds(60)))
             turn.end(key)
             log.append("requestThenEnd(\(key)) request=\(id == nil ? "nil" : "id")")
         case let .end(key):
@@ -82,6 +87,8 @@ struct ProbeM2Machine {
             }
         case let .runThenReply(value):
             turn.run(.reply(value))
+        case let .behind(label):
+            log.append("behind \(label)")
         case let .result(label):
             log.append("result \(label)")
         }
@@ -119,9 +126,7 @@ actor ProbeM2Actor: TurnActor {
 
     var log: [String] { core.read { $0.log } }
     var steps: Int { core.read { $0.steps } }
-    /// The core's worker handles: a worker's handle leaves when its completion has run on the
-    /// actor (`complete`), which is after `perform` returned and after a late input stepped.
-    var workers: Int { core.workersForTesting }
+
 }
 
 @Suite("ProbeM2CoreContracts", .timeLimit(.minutes(1)))
@@ -145,16 +150,18 @@ struct ProbeM2CoreContracts {
         await a.send(.requestThenEnd(label, returnsNil: returnsNil))
         let entered = await f.reach("entered \(label) cancelled=true")
         let returned = await f.reach("returned \(label) cancelled=true released=false")
-        // Rev 1.1 (Codex r1 M4): "returned" opens before `perform` returns, so it isn't a
-        // completion barrier. The worker's handle leaves only once its completion ran on the
-        // actor (a late result stepped there, a nil retired), so wait for that, then order the
-        // read after it with a control input.
-        let completed = await pollWithinTurnHangBound { await a.workers == 0 }
-        await a.send(.replyHeld(0))
+        // Rev 2.1 (Codex r2 M1): a request ended in its own step never gets a worker handle, so
+        // the handle count isn't a barrier. The request holds "db" until its worker returns, and
+        // `complete` retires that hold (before stepping a late result), so `.behind`, which waits
+        // on "db", steps only after the completion ran, in both cases.
+        await a.send(.behind(label))
+        let completed = await pollWithinTurnHangBound { await a.log.contains("behind \(label)") }
         let log = await a.log
         print("PROBE m2-b returnsNil=\(returnsNil) enteredCancelled=\(entered) returned=\(returned) completed=\(completed) log=\(log)")
         #expect(entered && returned && completed)
         #expect(log.contains("late \(label)") == !returnsNil)
+        // A late result steps in the completion, before the hold's waiter.
+        if !returnsNil { #expect(log.firstIndex(of: "late \(label)")! < log.firstIndex(of: "behind \(label)")!) }
     }
 
     @Test("PROBE m2-c: a held caller is answered from a later control input, also from a run's result")

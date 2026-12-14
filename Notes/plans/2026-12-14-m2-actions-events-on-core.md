@@ -1,6 +1,19 @@
 # Plan: actions and client events on the adapter's core (#1312 M2, B2 rows A18, A19)
 
-Rev 2, plan only. Base: main at b768e95c.
+Rev 2.1, plan only. Base: main at b768e95c.
+
+**Rev 2.1** folds in Review's round and the Codex delta on rev 2 (166d888bb):
+- **Codex M1: P4-b's barrier.** A request ended in its own step never gets a worker handle, so rev 2's handle count was no barrier. m2-b now holds "db" until its worker returns, and a `.behind` input that waits on "db" steps only after the completion ran. The rerun is pending (Probes).
+- **Codex M2: a same-connection registration refusal is a bridge.** Both refusal sites send it under `!isAnotherConnection`. Row b6 is split into three cases (§2.4).
+- **Codex M3: the post-join inbound overflow is a bridge at its decision**, whether its error frame encodes or not. New row b7 (§2.4).
+- **Codex S1: replay.** The caller-cancelled box isn't a keeper input; it is marked as a #612 dependency. `.landFailure` and `.landFailureSubmitted` are told apart (§5).
+- **Codex S2: the teardown's reply to a held action.** It is today's `landClosed` error frame, with the entry's generation and the encoder's failure handling. A14's exception is stated. New row t5 (§2.6).
+- **Codex S3: an ended `.submitting` entry's immediate answer** is still encoded, then dropped, so an encode failure still ends the land, as today. New row f1b (§2.2).
+- **Review's should: no host name** in the plan or the `.out`.
+- **Nits:** P4's location; the hot-path note; the excluded direct closes (§2.4).
+- The branch is merged with main, which fixes the README conflict.
+
+Rev 2 is described below.
 
 **Rev 2** folds in the Codex delta on rev 1 (4 must, 4 should, 2 nit) and Review's round on rev 1 (d00b86021):
 - **Codex M1 and Review's M1: the fallback's remover.** The step that ends a `.pending` or `.submitting` entry without an answer key takes the entry and removes it. It replies only to a caller still outstanding, and its consume carries no model entry. x1, x4 and t1 assert zero entries (§2.1, §2.2).
@@ -140,7 +153,8 @@ Rows:
    It then `sendAndWait`s `.actionIntake(token, frame data, sender ticket, connection generation)`. The reply comes in the step that handles `.actionSubmitted`, so `handlePlayerMessage` returns after the keeper's intake, as it does today after `submitAction` (A14, §3).
 2. **`.actionIntake`'s step** records the entry and runs `.actionSubmit`.
 3. **`.actionSubmitted(token, result)`'s step:**
-   - **`.completed(outcome)` or an error:** if the entry isn't ended, it emits the output `.actionAnswer(entry, result)`. Either way it removes the entry and replies to the intake's caller if that caller is still outstanding. Nothing is counted: the counter counts reads only (§2.5).
+   - **`.completed(outcome)` or an error:** it emits the output `.actionAnswer(entry, result)`, flagged `ended` when the entry was ended. It removes the entry, and replies to the intake's caller if that caller is still outstanding. Nothing is counted: the counter counts reads only (§2.5).
+   - **An ended entry's answer is still encoded** (rev 2.1, Codex S3). Today a stale immediate answer or error is encoded before its ticket is checked, and an encode failure still ends the land (TA:7117–7137, 7373–7380). M2 keeps that: the flush of an `ended` answer encodes it, then drops it instead of enqueueing. An encode failure closes the gate and fails the land, as for a live answer. Row f1b pins it: a bridge between the submit and its completion, then a forced encode failure, for both encoders (the answer's and the error reply's).
    - **`.pending(sequence)`:** it issues the read, or its fallback (§2.1), and replies to the caller if that caller is still outstanding.
 4. **`.actionAwaited(token, result)`'s step:** emits `.actionAnswer` if the entry isn't ended, ends the key and removes the entry. The read was already counted in `perform`.
 5. **The flush of `.actionAnswer`** (actor code, synchronous) encodes the answer and enqueues it, stamped with the **entry's** connection generation, not the current one (§2.3). An encoding failure closes the gate and notes the failure in that segment, as today. The keeper's wake, today awaited, becomes `send(.landFailureNoted(failure))`. That input's step runs `turn.run(.submitLandFailure(failure))`, so no await sits in the flush (Codex M9's encode-failure row).
@@ -179,7 +193,20 @@ Rows:
 | the writer-ceiling close (rev 2) | the outbound ceiling's loop over `addressed` sessions (`TransportAdapter+Outbound.swift:102–110`), whose close is by ID, so the connection can stay open on a transport that can't close | no |
 | the teardown | `endSessionTicketsForTeardown` (TA:2177): the persistent `.actionTeardown`, not a per-session bridge (§2.6) | no |
 
-**The registration refusals aren't bridges** (rev 2, audited, P5). Each refusal (TA:1781, 1933) ends only the connection the registration was made for, and leaves a live other connection alone (`isAnotherConnection`). That connection was never bound, so no frame of it was admitted under a membership stamp, and it has no entry. **Assumption**, row b6: a refused re-registration on a connection with a pending action leaves that action's entry to its own connection's end.
+**The registration refusals on the same connection are bridges** (rev 2.1, Codex M2; rev 2 had wrongly excluded them).
+- Both refusal sites (TA:1781, 1933) insert the session into `endedSessions` when `!isAnotherConnection(sessionID, generation: acceptedConnectionGeneration)`. That includes a re-registration on an already-bound connection, which can have an action waiting.
+- With no disconnect delivered, the answer's key would stay live, and the cancel would never reach the job.
+- So both sites send `.actionSessionEnded(sessionID, acceptedConnectionGeneration)` under the same condition. A refusal for another connection sends nothing, which leaves the live connection alone.
+
+**The post-join inbound overflow is a bridge at its decision** (rev 2.1, Codex M3). A flipped session over its bound behind its drain is closed, and that decision is terminal (TA:3802–3824):
+- if its error frame encodes, it goes through `sendFinalFrameAndClose`, which is already a bridge;
+- if it doesn't, the close is `closeSessionDetached(sessionID, generation: nil)`, which bypasses every bridge and never inserts into `endedSessions`.
+
+So the bridge's `send` goes at the decision, before the encoding: an answer drained earlier and still `.pending` ends either way. After M1 this decision is the ingress's step 4 (#1531 §2.3).
+
+**Direct closes that aren't bridges** (rev 2.1 nit, each with its reason):
+- **The join budget's close** (TA:2440–2446). It runs only when the session has no membership (`membershipCoordinator.playerID(for:) == nil`, TA:2431), so no frame of it was admitted and it has no entry.
+- **The first sync's stale-ticket return** (TA:6886–6904). It closes nothing new: the session's state was already ended by its own end (a disconnect or a supersede), which is a bridge. **Assumption**, settled by b1 and b4 with an initial sync in flight.
 
 `.actionSessionEnded`'s step does two things:
 - it marks every action and event entry of that session ended, for that generation, or for every generation if it is nil (the router's leave-and-close, as today's ID-only end). A `.submitting` entry is removed later, by its result's step (§2.1);
@@ -193,7 +220,11 @@ Rows, each for an entry in `.submitting` and in `.waiting`:
 - **b3**: the land's destruction;
 - **b4** (rev 2): a supersede;
 - **b5** (rev 2): a writer-ceiling close, on a transport that keeps the connection open;
-- **b6** (rev 2): a refused re-registration (the assumption above).
+- **b6** (rev 2.1, split): a refused re-registration:
+  - **b6a:** on the same connection, with an action waiting: its entry ends, its job is cancelled and its slot is read once;
+  - **b6b:** under another generation: the live connection's entry is untouched;
+  - **b6c:** with a nil generation: ends by ID, as the refusal's close does;
+- **b7** (rev 2.1): a post-join inbound overflow whose error frame is forced not to encode (`errorReplyEncodingFaultForTesting`), with an action outstanding and no disconnect: its entry ends.
 
 This replaces `actionResponseTickets`, `actionResponseTasks`, `trackActionResponse` and `finishActionResponse`.
 
@@ -217,10 +248,21 @@ This replaces `actionResponseTickets`, `actionResponseTasks`, `trackActionRespon
   - ends every `.actionAnswer` key and removes the `.waiting` entries;
   - answers each held intake caller once with `.landClosed` and marks it answered, so the entry's later result doesn't reply again.
 - **Later intakes are refused.** Once the flag is set, `.actionIntake`'s and `.eventIntake`'s steps reply `.landClosed` at once and run nothing. An action gets today's `landClosed` error frame through `handleActionError`'s mapping; an event gets nothing.
+- **What a held action's caller sends at the sweep** (rev 2.1, Codex S2). The caller is answered `.landClosed`, and `handleActionRequest` sends today's `landClosed` error frame through `handleActionError`'s mapping:
+  - stamped with the entry's original generation;
+  - with that path's encode-failure handling: the gate closes and the land's failure is noted.
+
+  The entry's later result is then dropped: the caller was already answered, and the entry is ended. So there is one wire reply, never two. An event's caller gets nothing, as today.
+- **A14's exception** (rev 2.1, Codex S2). Answering a held caller at the sweep resumes it before its intake has finished. NIO's chain may then decode frame N+1 while N's intake still runs at the keeper. N+1 can't overtake N at the keeper, because N+1's intake step finds the flag set and is refused without a submit.
 - **A repeated teardown is a no-op.** Nothing is left to sweep, and no caller is answered twice.
 - **Rows:**
   - **t3:** an action held between its routing and its intake (a hold before `sendAndWait`) across the teardown is refused at its intake;
-  - **t4:** a repeated teardown answers no caller twice and leaves no entry.
+  - **t4:** a repeated teardown answers no caller twice and leaves no entry;
+  - **t5** (rev 2.1, Codex S2): an action and an event, each held in its intake across the teardown, run separately, and again with two teardowns. Each row checks:
+    - no second keeper submit;
+    - one completion per intake;
+    - exactly one wire reply for the action (the `landClosed` frame) and none for the event;
+    - both tables empty at the end.
 
   P4's m2-d probes only the core's rule that a held caller is the machine's to answer. The teardown doesn't call `endAll`; it is this transition that answers.
 
@@ -248,7 +290,7 @@ Per action, compared with today's `await keeper.submitAction`, M2 adds:
 - the reply to the caller;
 - the answer's flush.
 
-A pending action adds one tracked request and its step.
+A pending action adds one tracked request and its step. Rev 2.1 (nit): that request still launches a task (the core's worker), so the per-action task stays; it moves from the actor's tracked task to the core's worker.
 
 It removes:
 - the ticket's issue and `ifCurrent`;
@@ -306,8 +348,8 @@ Under the replay lens (#612; #1531 §5's table), M2 adds no in-step cross-actor 
 
 **Which keeper entry records each winning decision** (rev 2, Codex S4; `LandKeeper.swift:398–405`). These are **assumptions**, checked against #612's replay table when M2's PR runs:
 - **An uncancelled intake:** the keeper's action intake (`.admitAction` on a tick land, `.action` on a tickless one) records it with `cancelled: false`, since untracked work is never cancelled. A replay reads the same flag.
-- **A cancel vs a commit:** the job's end is the keeper's own input (its job's completion, or its cancelled box), and the keeper records whichever stepped first. A replay reproduces the outcome from that record, not from the adapter's timing.
-- **The note vs its wake:** `notePendingFailure` is the keeper's synchronous note, and `submitLandFailure` is its input entry. The failure the keeper records is the first one noted, whichever wake steps.
+- **A cancel vs a commit** (rev 2.1, Codex S1: corrected). The caller-cancelled box isn't a keeper input. `awaitActionResult`'s `onCancel` sets it (`KeeperOwner.swift:340–347`), and the keeper reads it when the job's resolver result steps (KM:247, 941; LK:5060). A successful resolver result with the box set is a rejection. A replay that records only the result can't reproduce that. **Dependency on #612:** the replay must record the box's observation at that step, or the job's final outcome. M2 adds no new path to this decision: today's disconnect sets the same box through the task's cancel. Replay is out of M2's scope.
+- **The note vs its wake** (rev 2.1, Codex S1: the two kinds of mail). `notePendingFailure` posts the keeper's `.landFailure` mail and claims the note credit (LK:399–410). `submitLandFailure` posts `.landFailureSubmitted` and claims the submit credit (LK:2924–2931). Both are mail that the keeper's mailbox records when it takes them. The first failure wins on either kind, so the order of the note and its wake doesn't change the recorded failure.
 
 ## 6. Overlap
 
@@ -338,7 +380,13 @@ Under the replay lens (#612; #1531 §5's table), M2 adds no in-step cross-actor 
   - `perform`;
   - today's awaits.
 
-- `Notes/plans/probes/2026-12-14-m2-actions-events/P4-core-contracts.sh` (`.swift`), rev 1 (Codex r0 M5). Rev 2 (Codex r1 M4) gives m2-b a real completion barrier: the worker's handle leaves only after its completion ran on the actor. **Rerun at 12f65bb05 on a macOS arm64 dev machine (Swift 6.4.2)**, the dev toolchain, not the pinned 6.4.3. P4's source is identical at 8bc440d35. All four passed, and m2-b now reports `completed=true` before its read. The earlier run at 0d0e9bd1f (cloud, Swift 6.4.3, before the barrier fix) also matched in all four. Executable probes of the turn core's contracts (a throwaway suite, `ProbeM2CoreContracts`, in `SwiftStateTurnsTests`):
+- `Notes/plans/probes/2026-12-14-m2-actions-events/P4-core-contracts.sh` (`.swift`), rev 1 (Codex r0 M5). Rev 2 (Codex r1 M4) gave m2-b a barrier on the worker's handle. Rev 2.1 (Codex r2 M1) found it invalid: a request ended in its own step never gets a handle, so the count is 0 throughout. m2-b now holds "db" until its worker returns. `complete` retires that hold, so `.behind`, which waits on "db", steps only after the completion ran, in both cases. **Rerun pending.**
+
+The earlier runs are superseded by that change:
+- at 12f65bb05, on a macOS arm64 dev machine (Swift 6.4.2);
+- at 0d0e9bd1f, on the cloud (Swift 6.4.3).
+
+Both matched in all four tests, but m2-b's nil case wasn't proven by either. Executable probes of the turn core's contracts (a throwaway suite, `ProbeM2CoreContracts`, in `SwiftStateTurnsTests`):
   - m2-a: after `endAll`, `start` returns false and `request` returns nil (`start(k)=false request=nil`). This answers §2.1's refusal and its consume, and row x4;
   - m2-b: a request ended in its own step launches a pre-cancelled worker (`enteredCancelled=true`, both cases). A real result steps late (`late r`); a nil doesn't step (no `late n`). This answers §2.1's read-first rule and the `.waiting` entry's terminal owner, and row x3;
   - m2-c: a held caller is answered from a run's result (`success(7)`). This answers §2.1's stored caller;
