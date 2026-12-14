@@ -46,8 +46,8 @@ F1 is the only behavior change. F2 deletes code that F1 left unused on the defau
    - `KeeperResolverRunKind.onJoin` has no join run left to hold on `.flow`. F2 deletes it with the drive, after F1 rewrites its callers (the R rows that hold `.onJoin`).
    - The hold must not change what an unheld run does: no extra step, no extra input turn.
 2. **The default.** `KeeperJoinPath.fromEnvironment` returns `.flow` when the variable is unset. `.drive` stays selectable.
-3. **The `.flow`-red rows.** Mini-1's full `.flow` sweep is the list. Every red row is fixed in F1, or classified with its reason: deleted in F2 with a premise line, or moved to an R rewrite. A time limit is a failure until a case proves it's environmental (CLAUDE.md: mutants and cases fail on an expectation, never on a time limit). One row is open as of rev 0.1: `TakeoverRetiresOldSessionTests` under `.flow` (time limits at :461, :712, :932, :1003, :1092, :1097, :1150, :1177, :1215, :1291 on the dev Mac at 12b115e6). It waits for mini-1's answer at 2418c529 before any bisect.
-4. **The inventory** (mini-3's read-only inventory at 2418c529, 36 rows):
+3. **The `.flow`-red rows.** A worker's full `.flow` sweep is the list. Every red row is fixed in F1, or classified with its reason: deleted in F2 with a premise line, or moved to an R rewrite. A time limit is a failure until a case proves it's environmental (CLAUDE.md: mutants and cases fail on an expectation, never on a time limit). One row is open as of rev 0.1: `TakeoverRetiresOldSessionTests` under `.flow` (time limits at :461, :712, :932, :1003, :1092, :1097, :1150, :1177, :1215, :1291 on the dev Mac at 12b115e6). It waits for a worker's answer at 2418c529 before any bisect.
+4. **The inventory** (a worker's read-only inventory at 2418c529, 36 rows):
    - R, 3 rows and 12 tests, rewritten in F1:
      - `KeeperFlowFrameTests`: a helper pins `.drive` for 10 tests, and its park needs a key that nothing releases on `.flow`;
      - one row in `KeeperCoreDifferentialTests`;
@@ -112,7 +112,7 @@ Other groups seen in the model (a later list, not this plan): sync binding and f
 
 ## 7. Tests
 
-- F1: the full `swift test` on mini-1 at F1's head, with `.flow` as the default. The touched suites on the dev Mac. A run of the suites with `KEEPER_JOIN_PATH=drive`, to show that the old path still passes while it exists.
+- F1: the full `swift test` on a Mac mini at F1's head, with `.flow` as the default. The touched suites on the dev Mac. A run of the suites with `KEEPER_JOIN_PATH=drive`, to show that the old path still passes while it exists.
 - F1, seam (a): a harness-built `.flow` land parks a join in its resolvers on `.canJoin`, releases it, and the join completes with one OnJoin. Red first with the wrap removed.
 - F2: the same suites with the switch gone. The R0 rows run once each, not twice.
 

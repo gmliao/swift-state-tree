@@ -8,7 +8,7 @@ Rev 2 replaces rev 1's core-level routing (option C). Review on rev 1 found two 
 
 Rev 2 keeps the routing inside each host's `handle`, as one shared call (§3).
 
-## 1. What exists (read at origin/main 8919214e; mac-mini-3's wrapper list at 9c9d3f5e)
+## 1. What exists (read at origin/main 8919214e; a worker's wrapper list at 9c9d3f5e)
 
 `FlowHost` (`Sources/SwiftStateTurns/Flow.swift:1086`) asks each host for three builders. The engine uses them, and they stay:
 - `flowResumeInput(_:)`;

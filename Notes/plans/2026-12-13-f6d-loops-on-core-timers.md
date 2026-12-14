@@ -2,7 +2,7 @@
 
 Rev 1.1, plan only (rev 1 GO with a test-only nit: a restart while a loop tick is in flight, D5; rev 0 NOT GO, Review on #1440: MF1, S1–S5, two nits; answered in §6). Base: main at ffa1f7a0. F6d lands after F6c-1 (#1438): both edit the harness's loop-start gate (`startLoopsGate`), F6c-1 first.
 Claims are marked (V) verified, by a probe or the cited line read at ffa1f7a0, or (A) assumption, with its first check.
-Input: the F6d premise inventory (7600x-windows, 2026-12-13; its corrections and its 14 open questions are answered below by number, Q1–Q14), plan `2026-11-22-keeper-on-turncore.md` §3.9 and §3.10, plan `2026-12-12-f6-initialization-onto-the-flow.md` (the F6d row), plan `2026-11-21-turns-shared-deadline-timer.md`, and #1428 (host resources, a design input for #546 B3).
+Input: the F6d premise inventory (a worker, 2026-12-13; its corrections and its 14 open questions are answered below by number, Q1–Q14), plan `2026-11-22-keeper-on-turncore.md` §3.9 and §3.10, plan `2026-12-12-f6-initialization-onto-the-flow.md` (the F6d row), plan `2026-11-21-turns-shared-deadline-timer.md`, and #1428 (host resources, a design input for #546 B3).
 
 ## 1. Today
 

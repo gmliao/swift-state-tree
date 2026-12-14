@@ -6,6 +6,6 @@ and calls it after `endOfStep` in `stepEpilogue` (every input's step) and in the
 violation it prints one line, `SUBMODEL-INVARIANT land=<id> route=<input> I<n> …`, to stderr,
 and the run goes on.
 
-Run: on mac-mini-1, debug, the full suite: `swift build --build-tests`, then
+Run: on a Mac mini, debug, the full suite: `swift build --build-tests`, then
 `swift test --skip-build > full.log 2>&1`; then `grep SUBMODEL-INVARIANT full.log`. No compile
 fixes were needed. The `.out` file holds the run's summary as reported, not the raw log.

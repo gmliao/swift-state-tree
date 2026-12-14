@@ -99,7 +99,7 @@ files: Notes/plans/2026-12-03-k2-2-4d-5-cutover.md
 runs on E: Swift Build & Test / Windows / Differential harness / E2E: completed cancelled, prs=[]
 ```
 
-In a scratch worktree in sst-dev64: E, then a merge of `origin/main`, then H with one `Notes/` file:
+In a scratch worktree in a Linux container: E, then a merge of `origin/main`, then H with one `Notes/` file:
 ```
 ancestor E of H: yes
 merges in E..H: 1

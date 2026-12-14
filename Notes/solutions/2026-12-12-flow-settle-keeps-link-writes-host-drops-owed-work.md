@@ -23,7 +23,7 @@ related:
 
 ## Problem
 
-Rule 6 keeps port calls out of link bodies: a link that needs one leaves the work owed to the host (a field, a box, a phase), and the host makes the call after the entry, in the same step. On #1413 (the keeper's initialization as a flow) the host's step after the entry made OnInitialize's port calls and staged its record even when the land had failed in that step: by OnInitialize's late backstop (T11), or by a fail-stop that refused the link's commit (Review S1, mac-mini-3's G1 (b), (c)). mac-mini-3's scan found the same class in the join takeover (#1414): a takeover acting after its intake step settled on a failed land.
+Rule 6 keeps port calls out of link bodies: a link that needs one leaves the work owed to the host (a field, a box, a phase), and the host makes the call after the entry, in the same step. On #1413 (the keeper's initialization as a flow) the host's step after the entry made OnInitialize's port calls and staged its record even when the land had failed in that step: by OnInitialize's late backstop (T11), or by a fail-stop that refused the link's commit (Review S1, a worker's G1 (b), (c)). A worker's scan found the same class in the join takeover (#1414): a takeover acting after its intake step settled on a failed land.
 
 ## Root cause
 

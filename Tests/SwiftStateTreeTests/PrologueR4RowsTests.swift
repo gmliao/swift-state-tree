@@ -1,4 +1,4 @@
-// Codex r4 on #1430 (#1425), as rows from mac-mini-2's probes at caadbba4: the step-end check on a
+// Codex r4 on #1430 (#1425), as rows from a worker's probes at caadbba4: the step-end check on a
 // land whose drain cause is set (a recorded shutdown), on an ended core, and a failure a flow's
 // deadline takes into the engine on an idle keeper. Each traps at the step end's assert, or leaves
 // the land failed with no teardown, without its fix.

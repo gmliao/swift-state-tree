@@ -878,7 +878,7 @@ struct ReplaySequenceWatermarkTests {
     }
 
     /// Captured after the record ends, before K1b-5's move (#700); the move must not change it.
-    /// Re-captured for the join flow (#954 5c, 7600X at 0cb47f88): a tick land's join commits at
+    /// Re-captured for the join flow (#954 5c, the measurement host at 0cb47f88): a tick land's join commits at
     /// its own tick, so the first frame is now p1's join tick and p2's join has a frame of its
     /// own before its action; each frame's watermarks still sit between the input handlers'
     /// events and the tick handler's. The test replays this record with no mismatch.

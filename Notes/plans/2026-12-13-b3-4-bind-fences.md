@@ -202,7 +202,7 @@ Codex on rev 1 (gpt-6.3-astra, effort low, read-only; unprobed at the time) and 
 - **B6 (should):** a nil accepted generation that the transport maps. D1 reads the ledger for `acceptedByTransport ?? acceptedGeneration` and keeps the both-unknown case. Rows r2b and r2c, mutant M-D1e. r2b keeps the ledger the only failing predicate, as Codex's r11 note asked.
 
 **Moved to B3-3d's rev 2 plan, not answered here:**
-- B1: a full mailbox refuses a post; admission mail, `.joinAnswered` and `.sessionLagEnded` are obligations. Main's input: mini-2's mailbox-overflow inventory and a reserved channel as its own core step.
+- B1: a full mailbox refuses a post; admission mail, `.joinAnswered` and `.sessionLagEnded` are obligations. Main's input: a worker's mailbox-overflow inventory and a reserved channel as its own core step.
 - B2: `abandonJoining` isn't the closed-connection undo.
 - B3: the ticket and the attempt have two owners.
 - B4: B3-3d removes the worker that acquires and settles the transport mapping.

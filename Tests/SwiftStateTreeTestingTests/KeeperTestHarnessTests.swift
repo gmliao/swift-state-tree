@@ -504,7 +504,7 @@ struct KeeperTestHarnessTests {
 
     /// A join the keeper answered, but whose call doesn't return (here the test's own closure
     /// parks after the keeper's answer), fails the stepper named within its answer bound, instead
-    /// of parking the test past its time limit (#614; mini-1's serial hang at ActionJobTests).
+    /// of parking the test past its time limit (#614; a worker's serial hang at ActionJobTests).
     @Test("joinSteppingTicksOnTickLand: a join that doesn't return after the keeper answered it throws, named, within the answer bound")
     func joinSteppingTicksBoundsTheAnswer() async throws {
         let (land, _, _) = try await rig(tick: true)
@@ -1027,7 +1027,7 @@ struct KeeperTestHarnessTests {
     /// phase runs on it, and the land's end tells it. The land still settles with it attached (a
     /// transport whose work the settle didn't see would hang the join's reply). The harness's join
     /// is the keeper's own, not an adapter's: no in-step admission is asked of the transport
-    /// (mini-1 at 629de7b3, both join paths), so the row doesn't read one.
+    /// (a worker at 629de7b3, both join paths), so the row doesn't read one.
     @Test("a harness built with a transport settles with it attached, runs a tick land's sync phase on it and tells it the land's end", arguments: [false, true])
     func transportOption(tick: Bool) async throws {
         let transport = HarnessCountingTransport()

@@ -62,7 +62,7 @@ Both are closed. Neither shipped the spike's prerequisite pieces: no per-attempt
 
 ## 4. PR 2's census: every reader of the counters and the count-keyed settle
 
-At `e8aeb23d`. mac-mini-3's census matches it: 3 counters; 16 `settle(joinsBegun:)` callers, 2 of them in Sources. Each reader gets a named replacement:
+At `e8aeb23d`. A worker's census matches it: 3 counters; 16 `settle(joinsBegun:)` callers, 2 of them in Sources. Each reader gets a named replacement:
 
 | Reader | Where | Replacement |
 |---|---|---|

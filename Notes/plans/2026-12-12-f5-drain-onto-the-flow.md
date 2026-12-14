@@ -8,7 +8,7 @@ Status: rev 0.4, with F5c's code (§3.3's "F5c, as done"). Rev 0.3 came with F5b
 
 It comes after #1238 (merged as plan #1344, code in #1347): the drain flow's events route through `flowRoute`. It is independent of F4's maintainer items.
 
-## 1. What exists (read at origin/main c978ccb4; mac-mini-3's inventory at a22ab5fb)
+## 1. What exists (read at origin/main c978ccb4; a worker's inventory at a22ab5fb)
 
 **How a drain starts.** A live keeper's drain is already a chain of core steps with effects, driven by hand:
 - `.shutdown` (KeeperMachine.swift ~:1226), from `LandKeeper.forceShutdown` and `KeeperOwner.forceShutdown` (single flight);
@@ -167,7 +167,7 @@ The links:
   - the drive's effects;
   - their census rows and the drive-only tests.
 
-**Rev 0.3 note (with F5b's code): two of F5c's premises above were wrong.** mac-mini-3's deletion inventory (read only, at the F5a head 854aa173) corrected them.
+**Rev 0.3 note (with F5b's code): two of F5c's premises above were wrong.** A worker's deletion inventory (read only, at the F5a head 854aa173) corrected them.
 1. **`KeeperDrainRequest` stays.** The reevaluation keeper's actor drain consumes it too: LandKeeper+ReplayLegacy.swift ~:1005-1030 (`destroyHandlerResolved` ~:1015, `drainFinished` ~:1030), which is #612's. Its producers are LandKeeper.swift ~:6757, :6780, :6812, :6876 and :6895. F5c deletes only the core's mapping: `drainDrive` (KeeperMachine.swift ~:2088) and its callers (~:1167, :1177, :1185, :2704). Moving the reevaluation drain is #612's job.
 2. **`drainPhase` stays, with fewer cases.** The flow and the logic both paths share read it:
    - the flow: `drainEnded` sets `.finished` (~:2014), the begin sets `.flow` (~:2066), and the tick wait sets `.waitingForTick` (~:2054);
@@ -253,7 +253,7 @@ F5-0 is independent of #1347 and F5-core. F5a needs #1347 and F5-core merged.
 
 ## 6. Tests
 
-Mac-mini-3's teardown trace (at eedc7bd8) names the rows that pin today's teardown.
+A worker's teardown trace (at eedc7bd8) names the rows that pin today's teardown.
 
 **F5-core**, on `FlowProbeMachine`:
 - half 1: a `.everySeam` flow commits its next link after a request result during the drain, and a begin-only flow exits there with `onDrain` (P1a);
@@ -300,7 +300,7 @@ Rev 0.4 note (F5c):
 Probes: none — a deletion: the drain flow's rows from F5a and F5b are the evidence, and F5c's build and the KeeperCore, InitAndDrain and JoinFlow suites run on the one path left.
 
 Rev 0.3 note (F5b):
-Probes: none — read code at the F5a head, mac-mini-3's read-only deletion inventory (854aa173) and Code-3's flip inventory (`git grep`). The flip's own evidence is the full `KEEPER_DRAIN_PATH=flow swift test` on macOS at 854aa173 (all green) and F5b's CI run.
+Probes: none — read code at the F5a head, a worker's read-only deletion inventory (854aa173) and Code-3's flip inventory (`git grep`). The flip's own evidence is the full `KEEPER_DRAIN_PATH=flow swift test` on macOS at 854aa173 (all green) and F5b's CI run.
 
 Rev 0.2 fold-in (Codex on #1352, MF3 and S4):
 Probes: none — wording only, read from F5-core's code (`flowEndAll` answers the settled instances; `recordedAfterWalk` skips the final check).
@@ -324,5 +324,5 @@ Rev 0.1 fold-in:
 Probes: none — wording only. The two rows it adds, a failure during an ordinary drain and a teardown step not counted as settled, are F5-core's and F5a's red-first rows. The lines it cites (`startFailureTeardownIfNeeded` returns on `drainRequested`; `withFlowFrame` appends outputs only when the step didn't settle) were read at 2361ec60.
 
 - **Read, not probed**:
-  - the half-2 premise's port calls and destroy-handler gate (§3.0; mac-mini-3's teardown trace at eedc7bd8 agrees);
+  - the half-2 premise's port calls and destroy-handler gate (§3.0; a worker's teardown trace at eedc7bd8 agrees);
   - #698's two reads (§1).
