@@ -229,8 +229,10 @@ struct JoinEndChainTests {
         await f.adapter.endSessionTicketsForTeardown()
         outcome.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        // The join flipped in its OnJoin turn before the teardown (#546 B3-3d 1c-2b): its end
+        // answers the flip's success, completed in turn, never a denial (Codex M1 on #1564).
         if case .success(let answered) = await join.result {
-            #expect(answered == nil, "a join whose ticket the teardown ended was answered: \(String(describing: answered))")
+            #expect(answered?.completedInTurn == true, "a flipped join's end answered \(String(describing: answered))")
         }
         let state = await f.keeper.currentState()
         #expect(state.joins == 1)

@@ -55,19 +55,24 @@ struct JoinFlipBeforeCommitTests {
                 OnJoin { state, _ in state.joins += 1 }
             }
         }
-        let keeper = LandKeeper(definition: definition, initialState: FlipBeforeCommitState(), autoStartLoops: false) // keeper-entry: allow a real WebSocketTransport connection and its mapping hold, which the harness doesn't wire
         let transport = WebSocketTransport()
-        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "flip-before-commit")
-        await transport.setDelegate(adapter)
-        await keeper.setTransport(adapter)
-        await keeper.awaitInitialization()
+        let harness = try await AdapterTestHarness(definition, initialState: FlipBeforeCommitState(), transport: transport, landID: "flip-before-commit")
+        let keeper = harness.land.keeper, adapter = harness.adapter
         let session = SessionID("s1"), player = PlayerID("p1")
         let received = FlipBeforeCommitFrames()
         _ = await transport.handleConnection(sessionID: session, connection: FlipBeforeCommitConnection(received: received))
         let generation = try #require(await transport.connectionGeneration(for: session))
         let bound = TestGate()
         defer { bound.open() }
-        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBound, arrival: 1) { await bound.arrive() }.hook)
+        // r32's request half (mini's M-R16.4 survivor on #1564): the join's end asks for no sync
+        // turn. The keeper drops a request with no join awaiting it, so the count is read at the
+        // adapter's request site; open, so an arrival blocks nothing.
+        let requested = TestGate()
+        requested.open()
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.registrationBound, arrival: 1) { await bound.arrive() }
+            .on(.joinSyncRequested) { await requested.arrive() }
+            .hook)
         let replied = HarnessGate()
         keeper.testPort.attach(KeeperHarnessSeams(joinReplied: { if $0 == session { replied.open() } }))
         let landID = await adapter.landIDForOutbound
@@ -114,6 +119,7 @@ struct JoinFlipBeforeCommitTests {
         // r32: no join sync turn ran for the join its commit tick flipped.
         await keeper.waitForInputDrainIdleForTesting()
         #expect(await keeper.joinSyncTurnsForTesting == syncTurnsBefore, "a join sync turn ran for a join its commit tick flipped")
+        #expect(requested.arrivalCount == 0, "the end of a join its commit tick flipped requested a sync turn")
         await keeper.forceShutdown()
     }
 }
@@ -130,18 +136,15 @@ extension JoinFlipBeforeCommitTests {
     /// other order (the ending before the flip) answers the cause; its rows hold the flip
     /// (`TakeoverRetiresOldSessionTests`: `teardownDuringRegistration` for the land's closing,
     /// `aRetiredSessionIsNotAdmittedAgainByItsReturningJoin` for the supersede).
-    @Test("A join that flipped, then ended before its end ran, answers nothing and isn't counted stale", arguments: [FlippedThenEndedBy.teardown, .finalFrameClose])
+    @Test("A join that flipped, then ended before its end ran, answers the flip's success and isn't counted stale", arguments: [FlippedThenEndedBy.teardown, .finalFrameClose])
     func flippedThenEndedAnswersNothing(_ ender: FlippedThenEndedBy) async throws {
         let definition = Land("flipped-then-ended", using: FlipBeforeCommitState.self) {
             Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
             Rules { OnJoin { state, _ in state.joins += 1 } }
         }
-        let keeper = LandKeeper(definition: definition, initialState: FlipBeforeCommitState(), autoStartLoops: false) // keeper-entry: allow a real WebSocketTransport connection and its mapping hold, which the harness doesn't wire
         let transport = WebSocketTransport()
-        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "flipped-then-ended")
-        await transport.setDelegate(adapter)
-        await keeper.setTransport(adapter)
-        await keeper.awaitInitialization()
+        let harness = try await AdapterTestHarness(definition, initialState: FlipBeforeCommitState(), transport: transport, landID: "flipped-then-ended")
+        let keeper = harness.land.keeper, adapter = harness.adapter
         let session = SessionID("s1"), player = PlayerID("p1")
         let received = FlipBeforeCommitFrames()
         _ = await transport.handleConnection(sessionID: session, connection: FlipBeforeCommitConnection(received: received))
@@ -173,7 +176,10 @@ extension JoinFlipBeforeCommitTests {
         }
         outcome.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
-        #expect(try await join.value == nil, "the end answered a join its ender had ended")
+        // The flip's own success, completed in turn (Codex M1 on #1564): nil reads as a denial at
+        // the router. The router's in-turn path then reads the flip's outcome.
+        let answered = try await join.value
+        #expect(answered?.completedInTurn == true && answered?.playerID == player, "the end didn't answer the flip's success: \(String(describing: answered))")
         #expect(await adapter.staleJoinAttemptsRefused == staleBefore, "the flipped join was counted stale against its connection")
         #expect(await transport.mappingHoldsTaken == 1)
         #expect(await transport.mappingHoldsSettled + transport.redundantMappingUndos == 1, "the start's hold wasn't settled once")
@@ -200,12 +206,9 @@ extension JoinFlipBeforeCommitTests {
             Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
             Rules { OnJoin { state, _ in state.joins += 1 } }
         }
-        let keeper = LandKeeper(definition: definition, initialState: FlipBeforeCommitState(), autoStartLoops: false) // keeper-entry: allow a real WebSocketTransport connection and its mapping hold, which the harness doesn't wire
         let transport = WebSocketTransport()
-        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "held-flip-order")
-        await transport.setDelegate(adapter)
-        await keeper.setTransport(adapter)
-        await keeper.awaitInitialization()
+        let harness = try await AdapterTestHarness(definition, initialState: FlipBeforeCommitState(), transport: transport, landID: "held-flip-order")
+        let keeper = harness.land.keeper, adapter = harness.adapter
         let session = SessionID("s1"), player = PlayerID("p1")
         let received = FlipBeforeCommitFrames()
         _ = await transport.handleConnection(sessionID: session, connection: FlipBeforeCommitConnection(received: received))

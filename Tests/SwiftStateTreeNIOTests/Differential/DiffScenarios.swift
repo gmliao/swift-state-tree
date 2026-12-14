@@ -308,6 +308,11 @@ let diffScenarios: [DiffScenario] = [
             .flushOutbound,
             .bumpUnsynced("A", requestID: "bump-a", amount: 1),
             .connect("B", session: "s-b"),
+            // B's flip held (#546 B3-3d 1c-2b): the admission's step registers B, which would
+            // flip in that step's own sync phase, before the writer is held. Held, B is ready and
+            // unflipped, and its end requests the sync turn this scenario holds; the hold is
+            // lifted once the writer is held, so only the deferred phase's retry flips B.
+            .check("hold B's flip") { run in await run.adapter.setJoinFlipHeldForTesting(true) },
             .arm(.adapter(.keeperJoinReturned)),
             .arm(.adapter(.joinSyncRequested)),
             .startJoin("B", player: "pb"),
@@ -318,6 +323,7 @@ let diffScenarios: [DiffScenario] = [
             .reach(.adapter(.joinSyncRequested)),
             .check("hold the writer") { run in
                 await run.adapter.setWriterBackPressureOverrideForTesting { true }
+                await run.adapter.setJoinFlipHeldForTesting(false, requestingSync: false)
             },
             .check("the sync's phase defers") { run in
                 let backlog = await run.adapter.syncSkipCounts().outboundBacklog
@@ -373,12 +379,22 @@ let diffScenarios: [DiffScenario] = [
     // with every sync output verified (`DiffRun.replayRecord`), so the live order is free.
     DiffScenario(
         name: "join-sync-request-after-cycle",
-        cells: .all,
+        // Tickless cells only (#546 B3-3d 1c-2b): a tick land's join flips in its commit tick and
+        // requests no sync turn, so this scenario's premise doesn't exist there (it passed on a
+        // tick cell only by timing). The held request against the tick is the adapter's r32b
+        // (`JoinFlipBeforeCommitTests`, byte-identical in both orders); a tick join's client
+        // bytes stay pinned by the other tick-cell scenarios (`two-players` among them).
+        cells: DiffCellRule(syncModes: DiffSyncMode.allCases, landKinds: [.tickless]),
         steps: witnessJoins + [
             .connect("A", session: "s-a"),
+            // A's flip held (#546 B3-3d 1c-2b): a join its admission's step flips asks for no
+            // sync turn, so only a held flip reaches the request this scenario orders against the
+            // cycle. The hold is lifted at the request, without a sync turn of its own.
+            .check("hold A's flip") { run in await run.adapter.setJoinFlipHeldForTesting(true) },
             .arm(.adapter(.joinSyncRequested)),
             .startJoin("A", player: "pa"),
             .reach(.adapter(.joinSyncRequested)),
+            .check("lift A's flip hold") { run in await run.adapter.setJoinFlipHeldForTesting(false, requestingSync: false) },
             .tick,
             .release(.adapter(.joinSyncRequested)),
             .awaitJoin("A"),

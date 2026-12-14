@@ -911,6 +911,12 @@ package actor TransportAdapter: TransportDelegate {
         /// 1c-2b): the join end's bind doesn't make them again, and the join may have flipped
         /// before its end runs.
         var boundInStep = false
+        /// Whether the in-step bind cleared the session's ended mark (`endedSessions`), so its
+        /// undo restores it.
+        var clearedEndedMark = false
+        /// The session's connection generation before the in-step bind wrote its own (a rejoin
+        /// of the same player keeps its registration's), restored by the undo.
+        var replacedConnectionGeneration: UInt64?
         /// The join flipped before its end ran (1c-2b): its slot at the flip. The router had its
         /// answer at the flip, so an end that then finds the session ended (a disconnect, a
         /// teardown, a supersede, a retirement) answers nothing, never the stale refusal; the
@@ -2884,33 +2890,44 @@ package actor TransportAdapter: TransportDelegate {
     /// join's registration, which makes it ready to flip once its OnJoin is consumed.
     private func bindAdmissionInStep(_ record: JoinAttemptRecord, sessionID: SessionID, clientID: ClientID) {
         membershipCoordinator.registerClient(sessionID: sessionID, clientID: clientID)
+        let clearedEndedMark = endedSessions.contains(sessionID)
         endedSessions.remove(sessionID)
+        joinAttempts[sessionID]?.replacedConnectionGeneration = connectionGenerations[sessionID]
         if record.transportAsked {
             if let generation = record.mappedGeneration { connectionGenerations[sessionID] = generation }
         } else if let generation = record.connectionGeneration {
             connectionGenerations[sessionID] = generation
         }
         joinAttempts[sessionID]?.boundInStep = true
+        joinAttempts[sessionID]?.clearedEndedMark = clearedEndedMark
         joiningSessions[sessionID]?.inTurn?.transportRegistered = true
     }
 
     /// The end of a join that flipped and then ended before its end ran (1c-2b): it answers
-    /// nothing, uncounted. The flip already answered the router, and the session's ender (its
-    /// disconnect, the teardown's close, the supersede's close) answers the connection; the
-    /// stale refusal would count the join against a connection that had joined.
-    private func answerFlippedJoinEnd(_ key: UInt64) {
-        answerJoinEnd(key, .success(nil))
+    /// the flip's own success, completed in turn, as every flipped join's end does. The flip
+    /// already sent the JoinResponse; the router's in-turn path then reads the flip's recorded
+    /// outcome and forgets its waiter, and the session's ender (its disconnect, the teardown,
+    /// the supersede's close) answers the connection. Not `nil`, which the router reads as a
+    /// denial and counts (Codex M1 on #1564), and which would leave the flip's waiter (M2).
+    private func answerFlippedJoinEnd(_ key: UInt64, sessionID: SessionID, playerID: PlayerID, slot: Int32) {
+        var result = JoinResult(playerID: playerID, sessionID: sessionID, playerSlot: slot)
+        result.completedInTurn = true
+        answerJoinEnd(key, .success(result))
     }
 
-    /// Undoes what `bindAdmissionInStep` wrote for an admission its end found ended (a teardown,
-    /// a retirement whose writer leaves the session's own state, a ticket gone): the connection
-    /// generation it wrote, if still that one. A disconnect clears it on its own.
+    /// Undoes what `bindAdmissionInStep` wrote, on every exit after the in-step admission that
+    /// doesn't bind (Review should 1, Codex M3 on #1564): an admission its end found ended (a
+    /// teardown, a retirement whose writer leaves the session's own state, a ticket gone) and
+    /// a keeper join that failed after the admission. The connection generation it wrote, if
+    /// still that one, goes back to what it replaced; the ended mark it cleared comes back. A
+    /// disconnect clears both on its own.
     private func undoBindInStep(_ record: JoinAttemptRecord, sessionID: SessionID) {
         guard record.boundInStep else { return }
         let written = record.transportAsked ? record.mappedGeneration : record.connectionGeneration
         if let written, connectionGenerations[sessionID] == written {
-            connectionGenerations.removeValue(forKey: sessionID)
+            connectionGenerations[sessionID] = record.replacedConnectionGeneration
         }
+        if record.clearedEndedMark { endedSessions.insert(sessionID) }
     }
 
     /// Undoes an admission whose join then failed (the keeper's join threw after admitting):
@@ -3531,6 +3548,11 @@ package actor TransportAdapter: TransportDelegate {
                 "error": .string(String(describing: error)),
             ])
         }
+        // A named exception to the turn rule (Codex S3 on #1564), until 1c-2c replaces this end
+        // with the credited `.joinAnswered`: the rendezvous below is read and removed after the
+        // await, outside a turn. It is keyed by this end's own `key` (minted above, never reused),
+        // so nothing else can have written it; the fallback's record removal is guarded by the
+        // same key (`finishJoinRecord(_:endKey:)`).
         let pending = pendingJoinEnds.removeValue(forKey: key)
         // A chain that ended before its last act left the record: removed here, as the end
         // item's exit removed it. No such exit is reachable today: the end's begin is a normal
@@ -3609,6 +3631,9 @@ package actor TransportAdapter: TransportDelegate {
             if case .admitted = record.state {
                 memberJoinAttempts.removeValue(forKey: sessionID)
                 abandonJoining(sessionID: sessionID)
+                // The in-step bind's writes too (Review should 1 on #1564): a write moved into a
+                // step that can still fail after it is undone on every later failure exit.
+                undoBindInStep(record, sessionID: sessionID)
                 // When the admission already ended (the session's disconnect), `abandonJoining`
                 // finds no `.joining` mark and returns; the waiter that end resolved is still
                 // kept, and nothing else would remove it.
@@ -3687,7 +3712,7 @@ package actor TransportAdapter: TransportDelegate {
                 memberJoinAttempts.removeValue(forKey: sessionID)
                 undoBindInStep(record, sessionID: sessionID)
                 plan.leaveGeneration = entryGeneration
-                answerFlippedJoinEnd(key)
+                answerFlippedJoinEnd(key, sessionID: sessionID, playerID: plan.playerID, slot: slot)
                 return plan
             }
             guard let joining = joiningSessions[sessionID], memberUnderEntry else {
@@ -3783,9 +3808,9 @@ package actor TransportAdapter: TransportDelegate {
             // generation (Review 6291879680 S): no disconnect follows a teardown.
             memberJoinAttempts.removeValue(forKey: sessionID)
             if let record = joinAttempts[sessionID] { undoBindInStep(record, sessionID: sessionID) }
-            if joinAttempts[sessionID]?.flippedSlot != nil {
+            if let slot = joinAttempts[sessionID]?.flippedSlot {
                 // Flipped, then ended before the bind (see `flippedSlot`).
-                answerFlippedJoinEnd(key)
+                answerFlippedJoinEnd(key, sessionID: sessionID, playerID: plan.playerID, slot: slot)
             } else if let failure = takeEndedAdmissionFailure(sessionID) {
                 answerJoinEnd(key, .failure(failure))
             } else {
@@ -3799,9 +3824,9 @@ package actor TransportAdapter: TransportDelegate {
         if joinAttempts[sessionID]?.closed == true {
             // Read before the undo, which ends the session's own state. A waiter with no result
             // yet (a close with no failure) is left to the undo, which resolves it.
-            if joinAttempts[sessionID]?.flippedSlot != nil {
+            if let slot = joinAttempts[sessionID]?.flippedSlot {
                 // Flipped, then closed before the bind (see `flippedSlot`): the flip answered.
-                answerFlippedJoinEnd(key)
+                answerFlippedJoinEnd(key, sessionID: sessionID, playerID: plan.playerID, slot: slot)
             } else if let failure = takeEndedAdmissionFailure(sessionID) {
                 answerJoinEnd(key, .failure(failure))
             } else {
