@@ -261,7 +261,10 @@ actor LiveLandTurns: TurnActor, DomainMember {
         store.ownerReleased = { ownerBox.isReleased }
         // The keeper's domain: given by a keeper that builds this core in its init (it isn't
         // initialized yet), else the owner's.
-        guard let domain = domain ?? owner?.domain else { preconditionFailure("LiveLandTurns: a turn domain or an owner") }
+        let givenDomain = domain
+        guard let domain = givenDomain ?? owner?.domain else { preconditionFailure("LiveLandTurns: a turn domain or an owner") }
+        // Given both, they are one: a core on another executor than its keeper's is no core of it.
+        if let givenDomain, let owned = owner?.domain { precondition(givenDomain === owned, "LiveLandTurns: the owner's domain is the core's") }
         self.domain = domain
         self.store = store
         self.keeperBehavior = behavior

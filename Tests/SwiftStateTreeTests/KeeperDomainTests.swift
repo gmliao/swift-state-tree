@@ -64,6 +64,31 @@ struct KeeperDomainTests {
         #expect(one.domain !== other.domain)
     }
 
+    @Test("A core built with an owner and a domain takes them as one: another land's domain stops the process")
+    func ownerAndDomainAreOne() async {
+        let keeper = makeKeeper()
+        let twin = await keeper.coreTwinForTesting()
+        let same = LiveLandTurns(model: twin.model, behavior: twin.behavior, store: twin.store, owner: twin.owner, domain: keeper.domain)
+        #expect(same.domain === keeper.domain)
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let one = makeKeeper(), other = makeKeeper()
+            let twin = await one.coreTwinForTesting()
+            _ = LiveLandTurns(model: twin.model, behavior: twin.behavior, store: twin.store, owner: twin.owner, domain: other.domain)
+        }
+        let stderr = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(stderr.contains("the owner's domain is the core's"), "\(stderr)")
+    }
+
+    @Test("A keeper of another land does not share the executor: assumeIsolated refuses it")
+    func otherKeeperRefused() async {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
+            let one = makeKeeper(), other = makeKeeper()
+            _ = await cross(from: one, to: other)
+        }
+        let stderr = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(stderr.contains("Incorrect actor executor assumption"), "\(stderr)")
+    }
+
     @Test("An actor of another land's domain does not share the executor: assumeIsolated refuses it")
     func otherDomainRefused() async {
         let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
