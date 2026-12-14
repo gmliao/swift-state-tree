@@ -1,0 +1,16 @@
+# commit 95d81b1d75811293a412a3e26d134ae05107d442 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+260:    @Test("A disconnect with held actions: nothing is sent to the session, no task stays tracked, the keeper's slots are read")
+283:    @Test("An old connection's pending answer, held until the SessionID reconnected with a new pending action, is dropped")
+325:    @Test("A disconnect while submitAction returns a pending job: no task is tracked, nothing is sent, the slot is read")
+347:    @Test("An ACK or an intake error held on its way back from the keeper across a disconnect and a reconnect is dropped", arguments: [false, true])
+== hold points used
+290:        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.actionResponse, arrival: 1) {
+331:        await f.keeper.installHolds(HoldRegistry.at(.actionSubmitted) { await submitted.arrive() })
+352:        await f.keeper.installHolds(HoldRegistry.at(.actionSubmitted) { await submitted.arrive() })
+== other test files that read the fence's diagnostics
+Tests/SwiftStateTreeNIOTests/Differential/DiffRunner.swift
+Tests/SwiftStateTreeTransportTests/ActionJobReplayOrderTests.swift
+Tests/SwiftStateTreeTransportTests/ClosedGatePendingFailureTests.swift
+Tests/SwiftStateTreeTransportTests/DifferentialHarnessHooksTests.swift
+Tests/SwiftStateTreeTransportTests/JoinPendingInboundTests.swift
+Tests/SwiftStateTreeTransportTests/TransportAdapterActionJobTests.swift

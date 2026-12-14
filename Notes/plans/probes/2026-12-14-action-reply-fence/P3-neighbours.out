@@ -1,0 +1,24 @@
+# commit 95d81b1d75811293a412a3e26d134ae05107d442 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+1580:         // The disconnect owns the router's answer it ends, with no frame (#546 B3-3d §R6.2).
+1581:         routerAnswerOwed.removeValue(forKey: sessionID)
+1582:         failInTurnJoin(sessionID: sessionID, reason: .disconnected, removeRecord: true)
+1583:         joiningSessions.removeValue(forKey: sessionID)
+1584:         // A drain in progress stops at its next step (its ticket ends below); what it still
+1585:         // holds is dropped now.
+1586:         if let drain = inboundAfterFlip.removeValue(forKey: sessionID) {
+1587:             inboundDroppedForJoiningSessions += drain.frames.count
+1588:         }
+1589:         inboundClosedSessions.remove(sessionID)
+1590:         sessionTickets.end(SessionLifeKey(sessionID))
+1591:         _ = lagQuery("endSyncLag", .lagEnd(sessionID))
+1592:         // Pending action responses: nothing is sent to the closed session. Cancelling a task
+1593:         // cancels its job (its caller stopped waiting); the task still reads the job's slot.
+1594:         actionResponseTickets.end(ActionResponseKey(sessionID))
+1595:         actionResponseTasks.removeValue(forKey: sessionID)?.values.forEach { $0.cancel() }
+1596:     }
+1597: 
+== the adapter core's inputs today (AdapterMachine): none carries an action
+0
+== the client event's error reply: fenced by the membership stamp, not a connection ticket (#1039)
+4128:                        await holds.at(.clientEventErrorReply)
+4129-                        guard membershipCoordinator.currentMembershipStamp(for: sessionID) == admitted.stamp else {
