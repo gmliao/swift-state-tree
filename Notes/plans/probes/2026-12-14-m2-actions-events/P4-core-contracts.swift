@@ -42,8 +42,8 @@ struct ProbeM2Machine {
     typealias Answer = Int
 
     var log: [String] = []
-    var held: InputID?
-    var steps = 0
+    var held: InputID? = nil
+    var steps: Int = 0
 
     func inputPolicy(for input: Input) -> InputPolicy<Key> {
         switch input {
@@ -158,8 +158,9 @@ struct ProbeM2CoreContracts {
         _ = await pollWithinTurnHangBound { await a.log.contains("hold caller=true") }
         await a.send(.runThenReply(7))
         let value = await raceHangBound(waiting)
-        print("PROBE m2-c value=\(String(describing: value)) log=\(await a.log)")
-        if case let .success(v) = value { #expect(v == 7) } else { Issue.record("the held caller wasn't answered") }
+        let log = await a.log
+        print("PROBE m2-c value=\(String(describing: value)) log=\(log)")
+        if case let .success(v)? = value { #expect(v == 7) } else { Issue.record("the held caller wasn't answered") }
     }
 
     @Test("PROBE m2-d: endAll doesn't answer a caller the machine holds; the machine must")
@@ -172,7 +173,8 @@ struct ProbeM2CoreContracts {
         // After endAll, a control input still steps and can answer the held caller.
         await a.send(.replyHeld(9))
         let value = await raceHangBound(waiting)
-        print("PROBE m2-d value=\(String(describing: value)) log=\(await a.log)")
-        if case let .success(v) = value { #expect(v == 9) } else { Issue.record("the held caller wasn't answered after endAll") }
+        let log = await a.log
+        print("PROBE m2-d value=\(String(describing: value)) log=\(log)")
+        if case let .success(v)? = value { #expect(v == 9) } else { Issue.record("the held caller wasn't answered after endAll") }
     }
 }
