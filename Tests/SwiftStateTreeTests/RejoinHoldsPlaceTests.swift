@@ -248,6 +248,45 @@ struct RejoinHoldsPlaceTests {
         try await land.finish()
     }
 
+    /// #1348: the deadline fires at a point the row chooses. Under a 1 ms deadline its timer
+    /// parks at `ResolverDeadline.deadlinePassedForTesting`, after the deadline and before it reads
+    /// which resolvers still run, so only the row's open fires it: after the takeover's join
+    /// parked behind its kick, while the kick's OnLeave resolver is still held. The leave applies
+    /// with the timeout (#1326) and the rejoin is admitted before the resolver is released.
+    @Test("the resolver deadline fires after the takeover's join parked, before the resolver is released (#1348)")
+    func deadlineFiresInsideTheKickHold() async throws {
+        let (keeper, box) = try await makeFullKeeper()
+        let deadline = TestGate()
+        let metrics = ResolverDeadlineMetrics()
+        defer { box.gate.open(); deadline.open() }
+        let rejoin = Task {
+            try await ResolverDeadline.$overrideForTesting.withValue(.milliseconds(1)) {
+                try await ResolverDeadline.$metricsForTesting.withValue(metrics) {
+                    try await ResolverDeadline.$deadlinePassedForTesting.withValue({ await deadline.arrive() }) {
+                        try await joinWhileKickHeld(keeper, "p1", client: "p1-b")
+                    }
+                }
+            }
+        }
+        #expect(await box.gate.waitForArrivals(1), "the kick is held in OnLeave's resolver")
+        // A timer that never reaches the gate: fail at the bound, not hang.
+        guard await deadline.waitForArrivals(1) else {
+            Issue.record("the kick's deadline never reached its gate")
+            rejoin.cancel()
+            return
+        }
+        // Parked: the old entry is gone, the rejoin hasn't inserted, and no deadline has fired.
+        #expect(await keeper.playerCount() == 1)
+        #expect(metrics.snapshot.timeouts == 0)
+        deadline.open()
+        #expect(try await rejoin.value == .admitted, "the rejoin wasn't admitted after the kick's leave timed out")
+        #expect(metrics.snapshot.timeouts == 1)
+        #expect(metrics.snapshot.onLeaveResolverFailures == 1, "the kick's leave didn't apply with the timeout")
+        #expect(await keeper.playerCount() == 2)
+        await keeper.stepTickOnce() // keeper-entry: allow the raw rows step the keeper themselves
+        #expect(await keeper.currentState().log == ["join:p1:p1-a", "join:p2:p2-a", "join:p1:p1-b"])
+    }
+
     /// The core's version of `secondLoginKeepsItsHold` (K2-3): the second login waits behind the
     /// first one's kick (the core's leave-end barrier, not a `.join` hold, which the core takes
     /// before the checks), and the first login's join fails when the kick returns.
