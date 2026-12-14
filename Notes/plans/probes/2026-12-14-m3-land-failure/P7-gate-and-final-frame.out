@@ -1,4 +1,4 @@
-# commit 719e7dccd6673e70179913a60c093e78d9c35972 · GNU bash, version 5.2.21(1)-release (x86_64-pc-msys)
+# commit 6c6d808d57c39394d067452249c479a6438ece97 · GNU bash, version 5.2.21(1)-release (x86_64-pc-msys)
 # bash Notes/plans/probes/2026-12-14-m3-land-failure/P7-gate-and-final-frame.sh
 == enqueueFrames: the gate is read first
 32:     /// Once the land's output gate has closed, every frame is dropped here and counted
@@ -51,28 +51,28 @@
 165:     }
 166: 
 == a join's admission is refused by the join record's closed mark, not by endedSessions or the gate
-2676:    func markJoinAttemptClosed(_ sessionID: SessionID, generation: UInt64?) {
-2677-        guard var record = joinAttempts[sessionID], !record.closed else { return }
-2678-        if let generation, let own = record.connectionGeneration, own != generation { return }
-2679-        record.closed = true
-2680-        joinAttempts[sessionID] = record
-2681-        if record.state == .started { record.handle?.cancel() }
-2682-    }
-2683-
-2684-    /// The connection generation a close of the session carries: the registered one, or, for
+2700:     func markJoinAttemptClosed(_ sessionID: SessionID, generation: UInt64?) {
+2701:         guard var record = joinAttempts[sessionID], !record.closed else { return }
+2702:         if let generation, let own = record.connectionGeneration, own != generation { return }
+2703:         record.closed = true
+2704:         joinAttempts[sessionID] = record
+2705:         if record.state == .started { record.handle?.cancel() }
+2706:     }
+2707: 
+2708:     /// The connection generation a close of the session carries: the registered one, or, for
 == registerBind clears endedSessions for the session it binds
-2017:        endedSessions.remove(sessionID)
-3637:        endedSessions.remove(sessionID)
+2024:        endedSessions.remove(sessionID)
+3676:        endedSessions.remove(sessionID)
 == endedSessions is bounded (4096) and evicts
 372:    init(capacity: Int = 4096) {
 == readers of the gate
 Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:41:        guard !outputGate.isClosed else {
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:4419:                    guard !outputGate.isClosed else { continue }
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:4460:            guard !outputGate.isClosed else { return true }
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:5262:        if let failure = outputGate.failure {
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:5769:        if let failure = outputGate.failure {
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:5910:        if !outputGate.isClosed {
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:6906:        guard !outputGate.isClosed else {
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:7645:                throw outputGate.failure ?? LandInputRejection.landClosed
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:7658:            if let failure = keeper.failure ?? outputGate.failure { return .fail
-Sources/SwiftStateTreeTransport/TransportAdapter.swift:7722:        guard !outputGate.isClosed, !outboundWriter.isFinished else { return .re
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4458:                    guard !outputGate.isClosed else { continue }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4499:            guard !outputGate.isClosed else { return true }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5301:        if let failure = outputGate.failure {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5808:        if let failure = outputGate.failure {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5949:        if !outputGate.isClosed {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:6945:        guard !outputGate.isClosed else {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7684:                throw outputGate.failure ?? LandInputRejection.landClosed
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7697:            if let failure = keeper.failure ?? outputGate.failure { return .fail
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7761:        guard !outputGate.isClosed, !outboundWriter.isFinished else { return .re

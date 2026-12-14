@@ -10,7 +10,7 @@ awk 'NR>=32 && NR<=44 { print NR": "$0 }' "$OB"
 echo "== sendFinalFrameAndClose: refused by endedSessions, not by the gate; it enqueues directly"
 awk 'NR>=132 && NR<=166 { print NR": "$0 }' "$OB"
 echo "== a join's admission is refused by the join record's closed mark, not by endedSessions or the gate"
-grep -n "func markJoinAttemptClosed" -A8 "$TA" | head -12
+awk '/func markJoinAttemptClosed/ {f=1} f {print NR": "$0; if (++n==9) exit}' "$TA"
 echo "== registerBind clears endedSessions for the session it binds"
 grep -n "endedSessions.remove(sessionID)" "$TA"
 echo "== endedSessions is bounded (4096) and evicts"
