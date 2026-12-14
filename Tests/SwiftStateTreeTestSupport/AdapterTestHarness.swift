@@ -13,7 +13,7 @@
 import Foundation
 import SwiftStateTree
 import SwiftStateTreeTesting
-import SwiftStateTreeTransport
+@testable import SwiftStateTreeTransport
 import SwiftStateTurnsTesting
 
 package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
@@ -57,7 +57,8 @@ package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
     /// builds the adapter itself, over its own keeper, transport, land ID and config, so no
     /// environment variable reaches it (`scripts/check-variant-test-selection.sh`); a test sets
     /// only the extras (`AdapterTestOptions`). `configure` runs on the adapter before the
-    /// attachment, for the settings a test sets there (a freeze deadline, say).
+    /// attachment, for the settings a test sets there (a freeze deadline, say, or a flip
+    /// timeout: the harness turns the join budget off before it, #1319 §3.2).
     package init(
         _ definition: LandDefinition<State>,
         initialState: State,
@@ -84,6 +85,11 @@ package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
             suppressMissingPathHashesWarning: options.suppressMissingPathHashesWarning,
             joinsThroughRouter: options.joinsThroughRouter, clock: options.clock)
         await Self.setDelegate(adapter, on: transport)
+        // The join budget off (#1319 §3.2, #1543): no flip timeout, whatever `JOIN_TIMEOUT_MS`
+        // or the test-scoped override says, so a loaded runner never fails a join on the
+        // wall-clock budget. A row about the budget sets its own limits in `configure`, which
+        // runs after this.
+        await adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil)
         await configure(adapter)
         await land.keeper.setTransport(adapter)
         self.land = land
