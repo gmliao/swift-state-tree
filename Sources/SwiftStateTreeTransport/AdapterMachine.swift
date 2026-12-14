@@ -75,6 +75,9 @@ package struct AdapterMachine: FlowHost {
         /// Tests: answers once span `generation`'s resume chain ended (or at once), counting no
         /// caller's second entry.
         case freezeAwaitResumedForTesting(generation: UInt64)
+        /// Tests: answers once a freeze caller waits on `key` (at once when one does): the
+        /// event a row waits for instead of polling the waiter count.
+        case freezeAwaitParkedForTesting(BarrierKey)
         /// Sets the freeze's durations; the next admission reads them (plan §2.1, Codex M5).
         case setFreezeDurations(autoResume: Duration?, settleDeadline: Duration?)
         /// Tests: answers once no flow is live (`.backgroundIdle`).
@@ -204,6 +207,9 @@ package struct AdapterMachine: FlowHost {
         case freezeSettled(UInt64)
         /// The callers waiting for span `generation`'s resume chain to end.
         case freezeResumed(UInt64)
+        /// Tests: the callers waiting for a freeze caller to park on `.freezeSettled(g)`
+        /// (`resumed` false) or `.freezeResumed(g)` (true).
+        case freezeParkProbe(UInt64, resumed: Bool)
     }
 
     /// A wait's answer: `true` once its condition holds.
@@ -296,7 +302,7 @@ package struct AdapterMachine: FlowHost {
     package func inputPolicy(for input: Input) -> InputPolicy<Key> {
         switch input {
         case .awaitIdle, .awaitLagSyncRetired, .membership, .disconnect, .register,
-             .freezeAwaitSettled, .freezeAwaitResumed, .freezeAwaitResumedForTesting: .normal(waitsFor: nil, belongsTo: nil)
+             .freezeAwaitSettled, .freezeAwaitResumed, .freezeAwaitResumedForTesting, .freezeAwaitParkedForTesting: .normal(waitsFor: nil, belongsTo: nil)
         default: .control
         }
     }
@@ -343,7 +349,7 @@ package struct AdapterMachine: FlowHost {
         case .endQueuedJoinStart(let key):
             endQueuedJoinStart(itemKey: key, &turn)
         case .freezeAwaitSettled, .freezeAwaitResumed, .freezeSettleResult, .freezeAutoResume, .freezeResumeStart,
-             .freezeKeeperResumed, .freezeResumeSynced, .freezeJoinSynced, .setFreezeDurations, .freezeAwaitResumedForTesting:
+             .freezeKeeperResumed, .freezeResumeSynced, .freezeJoinSynced, .setFreezeDurations, .freezeAwaitResumedForTesting, .freezeAwaitParkedForTesting:
             handleFreeze(input, &turn)
         case .awaitIdle:
             park(on: .backgroundIdle, &turn)
@@ -414,7 +420,7 @@ package struct AdapterMachine: FlowHost {
         case .lagSyncRetired(let epoch): !liveEpochs.contains(epoch)
         // A lane's waiter is released only by its handoff (`drainLanes`); a freeze waiter only
         // by the freeze's own steps.
-        case .lane, .freezeSettled, .freezeResumed: false
+        case .lane, .freezeSettled, .freezeResumed, .freezeParkProbe: false
         }
     }
 

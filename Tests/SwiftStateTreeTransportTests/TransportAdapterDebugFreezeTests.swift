@@ -1055,13 +1055,17 @@ struct TransportAdapterDebugFreezeTests {
         let f = try await Fixture()
         let between = TestGate()
         defer { between.open() }
-        await f.adapter.installHolds(HoldRegistry.at(.freezeBetweenEntries) { await between.arrive() })
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.freezeBetweenEntries, arrival: 1) { await between.arrive() }
+            .hook)
         try await f.makeDirty()
 
         let adapter = f.adapter
         let freeze = Task { try await adapter.debugFreeze() }
         try #require(await between.waitForArrivals(1), "the caller didn't reach its second entry")
-        #expect(await pollUntil { await adapter.freezeForTesting()?.settled != nil }, "the settle didn't succeed")
+        // A second reference waits for the settle: its return is the success's event.
+        let reference = try await f.adapter.debugFreeze()
+        #expect(reference.reused)
         between.open()
         // A wait that only parked would miss the success: bounded, so a lost wakeup is red.
         let answered = await withinHangBound { _ = try? await freeze.value }
@@ -1072,6 +1076,7 @@ struct TransportAdapterDebugFreezeTests {
         #expect(await f.adapter.freezeForTesting()?.awaiting == 0, "the second entry didn't take its count")
         await f.adapter.installHolds(nil)
         _ = await f.adapter.debugResume(freezeToken: response.freezeToken)
+        _ = await f.adapter.debugResume(freezeToken: reference.freezeToken)
     }
 
     @Test("f0: a caller held between its entries after the settle failed gets the failure after the chain ends, not released")
@@ -1095,8 +1100,9 @@ struct TransportAdapterDebugFreezeTests {
         ))
         #expect(await f.keeper.waitForFailureForTesting())
         settle.open()
-        #expect(await pollUntil { await adapter.isDebugFrozen() == false }, "the failed settle didn't release the span")
+        // Returns at the failed span's chain end.
         await f.adapter.waitForFreezeResumeForTesting(generation: generation)
+        #expect(await adapter.isDebugFrozen() == false, "the failed settle didn't release the span")
         between.open()
 
         await expectLandFailure(.syncEncode) { try await freeze.value }
@@ -1153,7 +1159,7 @@ struct TransportAdapterDebugFreezeTests {
         #expect(await f.adapter.freezeForTesting()?.generation == failed + 1)
 
         between.open()
-        #expect(await pollUntil { await adapter.waiterCountForTesting(.freezeResumed(failed)) == 1 },
+        #expect(await withinHangBound { _ = await adapter.waitForFreezeParkedForTesting(on: .freezeResumed(failed)) },
                 "the caller wasn't parked on its own span's chain")
         keeperResume.open()
         await #expect(throws: DebugFreezeError.settleTimedOut) { try await first.value }
@@ -1193,7 +1199,7 @@ struct TransportAdapterDebugFreezeTests {
         guard olderEnded else { return }
         #expect(await resume.value == DebugResumeResponse(freezeCount: 0, resumed: true))
         between.open()
-        #expect(await pollUntil { await adapter.waiterCountForTesting(.freezeResumed(newerGeneration)) == 1 },
+        #expect(await withinHangBound { _ = await adapter.waitForFreezeParkedForTesting(on: .freezeResumed(newerGeneration)) },
                 "the newer caller was answered before its own chain ended")
 
         newerResume.open()
@@ -1202,6 +1208,37 @@ struct TransportAdapterDebugFreezeTests {
     }
 
     // MARK: f0b (#1312 M4 §2.2, Codex M2 on #1565): the last resume returns after the chain's end
+
+    @Test("f0b: a last resume held between its entries while a refreeze admits a newer span parks until its own chain ends")
+    func f0bResumeCallerAcrossARefreeze() async throws {
+        let f = try await Fixture()
+        let between = TestGate(), keeperResume = TestGate()
+        defer { between.open(); keeperResume.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.resumeBetweenEntries, arrival: 1) { await between.arrive() }
+            .on(.freezeKeeperResume, arrival: 1) { await keeperResume.arrive() }
+            .hook)
+        let adapter = f.adapter
+        let older = try await f.adapter.debugFreeze()
+        let olderGeneration = await f.adapter.lastFreezeGenerationForTesting()
+        let resume = Task { await adapter.debugResume(freezeToken: older.freezeToken) }
+        try #require(await between.waitForArrivals(1), "the resume didn't reach its second entry")
+        try #require(await keeperResume.waitForArrivals(1), "the chain didn't reach its keeper resume")
+
+        let newer = try await f.adapter.debugFreeze()
+        between.open()
+        #expect(await withinHangBound { _ = await adapter.waitForFreezeParkedForTesting(on: .freezeResumed(olderGeneration)) },
+                "the resume's second entry didn't park on its own chain")
+
+        // The chain's keeper resume finds the newer span live: the chain ends there.
+        keeperResume.open()
+        #expect(await resume.value == DebugResumeResponse(freezeCount: 0, resumed: true))
+        #expect(await f.adapter.isDebugFrozen(), "the older chain released the newer span")
+        #expect(await f.keeper.isDebugFrozen(), "the older keeper resume thawed the newer freeze (§2.9)")
+        await f.adapter.installHolds(nil)
+        _ = await f.adapter.debugResume(freezeToken: newer.freezeToken)
+        #expect(await f.keeper.isDebugFrozen() == false)
+    }
 
     @Test("f0b: the last debugResume returns only once the keeper resumed")
     func f0bResumeReturnsAfterTheChain() async throws {

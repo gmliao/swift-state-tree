@@ -239,6 +239,20 @@ extension AdapterMachine {
             } else {
                 turn.reply(to: caller, .success(true))
             }
+        case .freezeAwaitParkedForTesting(let key):
+            guard let caller = turn.input else { return }
+            guard let probe = Self.parkProbe(for: key) else {
+                turn.reply(to: caller, .success(false))
+                return
+            }
+            if turn.waiterCount(on: key) > 0 {
+                turn.reply(to: caller, .success(true))
+            } else {
+                switch turn.wait(caller, on: probe, holding: .host(Self.resumeCallerPayload)) {
+                case .waiting: break
+                case .refused, .expired: turn.reply(to: caller, .failure(CancellationError()))
+                }
+            }
         case .setFreezeDurations(let autoResume, let settleDeadline):
             if let autoResume { freezeAutoResumeTimeout = autoResume }
             if let settleDeadline { freezeSettleDeadline = settleDeadline }
@@ -317,8 +331,21 @@ extension AdapterMachine {
 
     private mutating func parkFreezeCaller(_ caller: InputID, on key: BarrierKey, payload: Int, _ turn: inout Turn<AdapterMachine>) {
         switch turn.wait(caller, on: key, holding: .host(payload)) {
-        case .waiting: break
+        case .waiting:
+            // Tests waiting for this park (`.freezeAwaitParkedForTesting`).
+            guard let probe = Self.parkProbe(for: key) else { return }
+            for wait in flowHostRelease(where: { $0 == probe }, &turn) {
+                turn.reply(to: wait.caller, .success(true))
+            }
         case .refused, .expired: turn.reply(to: caller, .failure(CancellationError()))
+        }
+    }
+
+    private static func parkProbe(for key: BarrierKey) -> BarrierKey? {
+        switch key {
+        case .freezeSettled(let generation): .freezeParkProbe(generation, resumed: false)
+        case .freezeResumed(let generation): .freezeParkProbe(generation, resumed: true)
+        default: nil
         }
     }
 
