@@ -7737,17 +7737,6 @@ extension TransportAdapter {
         core.read { $0.freeze }
     }
 
-    /// Tests: the last span's generation (held or released).
-    func lastFreezeGenerationForTesting() -> UInt64 {
-        core.read { $0.freezeGeneration }
-    }
-
-    /// Tests: the held span's settled copy.
-    func freezeSettledForTesting() -> FreezeSettled? {
-        guard let record = freezeForTesting() else { return nil }
-        return flowBehavior.freezeSlots.settledCopy(generation: record.generation)
-    }
-
     /// Tests: whether `count` freeze callers parked on `key` (at once when they have).
     func waitForFreezeParkedForTesting(on key: AdapterMachine.BarrierKey, count: Int = 1) async -> Bool {
         (try? await sendAndWait(.freezeAwaitParkedForTesting(key, count: count), cancellation: .cancelsCall)) ?? false

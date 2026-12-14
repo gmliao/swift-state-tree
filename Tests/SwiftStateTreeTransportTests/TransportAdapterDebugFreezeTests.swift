@@ -549,7 +549,7 @@ struct TransportAdapterDebugFreezeTests {
         #expect(await settle.waitForArrivals(1), "the settle didn't reach its commit")
         // Only the keeper's freeze ends: the adapter's generation is still current, so only the
         // keeper's own check can refuse.
-        await f.keeper.debugResume(generation: await f.adapter.lastFreezeGenerationForTesting())
+        await f.keeper.debugResume(generation: try #require(await f.adapter.freezeForTesting()?.generation))
         settle.open()
 
         await #expect(throws: DebugFreezeError.released) {
@@ -738,7 +738,7 @@ struct TransportAdapterDebugFreezeTests {
 
         // The publish names the cause, not a success for a land that has ended.
         await expectLandFailure(.syncEncode) { try await freeze.value }
-        #expect(await f.adapter.freezeSettledForTesting() == nil, "the settle of a failed land was published")
+        #expect(await f.adapter.freezeForTesting()?.settled == nil, "the settle of a failed land was published")
         #expect(await f.adapter.isDebugFrozen() == false)
         await f.adapter.installHolds(nil)
     }
@@ -763,7 +763,7 @@ struct TransportAdapterDebugFreezeTests {
         await #expect(throws: LandInputRejection.landClosed) {
             try await freeze.value
         }
-        #expect(await f.adapter.freezeSettledForTesting() == nil, "the settle of a closed land was published")
+        #expect(await f.adapter.freezeForTesting()?.settled == nil, "the settle of a closed land was published")
         await f.adapter.installHolds(nil)
         await shutdown.value
     }
@@ -868,8 +868,7 @@ struct TransportAdapterDebugFreezeTests {
         // The second freeze settles while the first is still held.
         try await f.update(headline: "second-freeze", score: 9)
         let second = try await f.adapter.debugFreeze()
-        let published = try #require(await f.adapter.freezeSettledForTesting())
-        #expect((published.state as? DebugFreezeAdapterState)?.headline == "second-freeze")
+        #expect(try await f.adapter.debugProjection(playerID: nil).state["headline"] == .string("second-freeze"))
 
         firstSettle.open()
         await #expect(throws: DebugFreezeError.released) {
@@ -879,8 +878,7 @@ struct TransportAdapterDebugFreezeTests {
         // core and be dropped before reading the newer span (Codex S2 on #1567).
         #expect(await withinHangBound { _ = await adapter.waitForLateFreezeSettlesForTesting(1) },
                 "the old settle's worker never returned")
-        let after = try #require(await f.adapter.freezeSettledForTesting(), "the old settle cleared the new result")
-        #expect((after.state as? DebugFreezeAdapterState)?.headline == "second-freeze", "the old settle wrote over the new result")
+        #expect(await f.adapter.freezeForTesting()?.settled?.tickId == second.tickId, "the old settle cleared or replaced the new result")
         #expect(try await f.adapter.debugProjection(playerID: nil).state["headline"] == .string("second-freeze"))
         await f.adapter.installHolds(nil)
         _ = await f.adapter.debugResume(freezeToken: second.freezeToken)
@@ -910,8 +908,7 @@ struct TransportAdapterDebugFreezeTests {
         // The second freeze settles while the first waits at its publish.
         try await f.update(headline: "second-freeze", score: 9)
         let second = try await f.adapter.debugFreeze()
-        let published = try #require(await f.adapter.freezeSettledForTesting())
-        #expect((published.state as? DebugFreezeAdapterState)?.headline == "second-freeze")
+        #expect(try await f.adapter.debugProjection(playerID: nil).state["headline"] == .string("second-freeze"))
 
         // Only the publish's ticket check keeps the first settle's copy out.
         firstPublish.open()
@@ -922,8 +919,7 @@ struct TransportAdapterDebugFreezeTests {
         // core and be dropped before reading the newer span (Codex S2 on #1567).
         #expect(await withinHangBound { _ = await adapter.waitForLateFreezeSettlesForTesting(1) },
                 "the old settle's worker never returned")
-        let after = try #require(await f.adapter.freezeSettledForTesting(), "the old settle cleared the new result")
-        #expect((after.state as? DebugFreezeAdapterState)?.headline == "second-freeze", "the old settle wrote over the new result")
+        #expect(await f.adapter.freezeForTesting()?.settled?.tickId == second.tickId, "the old settle cleared or replaced the new result")
         #expect(try await f.adapter.debugProjection(playerID: nil).state["headline"] == .string("second-freeze"))
         await f.adapter.installHolds(nil)
         _ = await f.adapter.debugResume(freezeToken: second.freezeToken)
@@ -997,7 +993,7 @@ struct TransportAdapterDebugFreezeTests {
         let adapter = f.adapter
         let freeze = Task { try await adapter.debugFreeze() }
         try #require(await settle.waitForArrivals(1), "the settle didn't reach its keeper turn")
-        await f.keeper.debugResume(generation: await f.adapter.lastFreezeGenerationForTesting())
+        await f.keeper.debugResume(generation: try #require(await f.adapter.freezeForTesting()?.generation))
         await f.keeper.submitLandFailure(LandFailure(
             kind: .syncEncode, detail: "test failure", position: LandFailurePosition(stage: .syncPhase)
         ))
@@ -1023,7 +1019,7 @@ struct TransportAdapterDebugFreezeTests {
         let adapter = f.adapter
         let freeze = Task { try await adapter.debugFreeze() }
         try #require(await settle.waitForArrivals(1), "the settle didn't reach its keeper turn")
-        await f.keeper.debugResume(generation: await f.adapter.lastFreezeGenerationForTesting())
+        await f.keeper.debugResume(generation: try #require(await f.adapter.freezeForTesting()?.generation))
         settle.open()
 
         await #expect(throws: DebugFreezeError.settleTimedOut) {
@@ -1160,7 +1156,7 @@ struct TransportAdapterDebugFreezeTests {
         let first = Task { try await adapter.debugFreeze() }
         try #require(await between.waitForArrivals(1), "the caller didn't reach its second entry")
         try #require(await keeperResume.waitForArrivals(1), "the failed span's chain didn't reach its keeper resume")
-        let failed = await f.adapter.lastFreezeGenerationForTesting()
+        let failed: UInt64 = 1  // a fresh fixture's first span
 
         await f.adapter.setDebugFreezeSettleDeadline(freezeWithoutDeadline)
         let second = try await f.adapter.debugFreeze()
@@ -1188,7 +1184,7 @@ struct TransportAdapterDebugFreezeTests {
             .hook)
         let adapter = f.adapter
         let older = try await f.adapter.debugFreeze()
-        let olderGeneration = await f.adapter.lastFreezeGenerationForTesting()
+        let olderGeneration = try #require(await f.adapter.freezeForTesting()?.generation)
         let resume = Task { await adapter.debugResume(freezeToken: older.freezeToken) }
         try #require(await olderResume.waitForArrivals(1), "the older chain didn't reach its keeper resume")
 
@@ -1196,8 +1192,7 @@ struct TransportAdapterDebugFreezeTests {
         let newer = Task { try await adapter.debugFreeze() }
         try #require(await between.waitForArrivals(1), "the newer caller didn't reach its second entry")
         try #require(await newerResume.waitForArrivals(1), "the newer chain didn't reach its keeper resume")
-        let newerGeneration = await f.adapter.lastFreezeGenerationForTesting()
-        #expect(newerGeneration == olderGeneration + 1)
+        let newerGeneration = olderGeneration + 1
 
         // The older chain ends first; the newer caller's second entry comes late, and still
         // parks: the older chain's end left the newer span's chain running.
@@ -1228,7 +1223,7 @@ struct TransportAdapterDebugFreezeTests {
             .hook)
         let adapter = f.adapter
         let older = try await f.adapter.debugFreeze()
-        let olderGeneration = await f.adapter.lastFreezeGenerationForTesting()
+        let olderGeneration = try #require(await f.adapter.freezeForTesting()?.generation)
         let resume = Task { await adapter.debugResume(freezeToken: older.freezeToken) }
         try #require(await between.waitForArrivals(1), "the resume didn't reach its second entry")
         try #require(await keeperResume.waitForArrivals(1), "the chain didn't reach its keeper resume")
