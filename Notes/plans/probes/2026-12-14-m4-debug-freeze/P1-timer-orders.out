@@ -1,0 +1,7 @@
+# commit 18fafb1931aa185b7ce4925a7fa62f15f3a0139d · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1) · macOS arm64, run twice, PROBE lines sorted
+✔ Test run with 3 tests in 1 suite passed.
+PROBE m4-p1-a at5=[] at9=["tick 1 at 9"] stale=1
+PROBE m4-p1-b closer=end log=["tick 2 at 7"] settled=true stale=1 wakes=2
+PROBE m4-p1-b closer=replace log=["tick 2 at 7"] settled=true stale=1 wakes=2
+PROBE m4-p1-b closer=supersede log=["tick 2 at 7"] settled=true stale=1 wakes=2
+PROBE m4-p1-c abandoned=["abandoned 1 keyEnded at 0"] completed=1 stale=1 settled=true
