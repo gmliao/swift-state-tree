@@ -76,7 +76,7 @@ private struct ValueCountingPort: LandKeeperTransport, @unchecked Sendable {
 }
 
 /// R11: a port whose `keeperAttached` stores the attachment, then calls back into the keeper.
-private final class ReenteringAttachPort: LandKeeperTransport, @unchecked Sendable {
+private final class ReenteringAttachPort: KeeperAttachedPort, @unchecked Sendable {
     private let lock = NSLock()
     private var stored: KeeperAttachment?
     weak var keeper: LandKeeper<AttachOnceState>?
@@ -210,6 +210,12 @@ struct TransportAttachOnceTests {
         let state = await keeper.transportAttachForTesting
         #expect(state.consumed && state.refused == 1, "\(state)")
         #expect((await keeper.transportForTesting as AnyObject?) === first)
+        // The init's attachment is current: a request presenting it runs on the init's port
+        // (Codex S2 on #1556).
+        let attachment = try #require(await keeper.attachmentForTesting, "the init's step issued an attachment")
+        let phasesBefore = first.phaseCount
+        #expect(await keeper.syncTurnNow(attachment: attachment, reason: .syncNow) == .committed(clearDirtyFlags: true))
+        #expect(first.phaseCount == phasesBefore + 1)
     }
 
     @Test("R6: the deprecated setTransport attaches, detaches with nil, and a second attach through it is refused")
@@ -231,12 +237,22 @@ struct TransportAttachOnceTests {
         let keeper = makeAttachKeeper("r11")
         let port = ReenteringAttachPort()
         port.keeper = keeper
+        // The failure's teardown is held, so the reads below see the side before the drain's
+        // end installs the released stand-in (Codex S1 on #1556).
+        let teardown = TestGate()
+        defer { teardown.open() }
+        await keeper.installHolds { point in
+            guard point == .landFailedTeardown else { return }
+            await teardown.arrive()
+        }
         #expect(await refusal(keeper.attachTransport(port)) == .landEnded)
         #expect(keeper.failure?.kind == .keeperReentry, "\(String(describing: keeper.failure))")
-        #expect(await keeper.transportForTesting == nil, "the port isn't committed")
+        try #require(await teardown.waitForArrivals(1), "the teardown never reached its hold")
+        #expect(await keeper.transportForTesting == nil, "the port was never installed")
         #expect(await keeper.transportAttachForTesting.consumed == false, "the attach isn't consumed")
         let stored = try #require(port.storedAttachment, "keeperAttached ran")
         #expect(await keeper.syncTurnNow(attachment: stored, reason: .syncNow) == .skipped, "the stored attachment is refused")
+        teardown.open()
         try #require(await withinHangBound { await keeper.waitUntilDrained() }, "the land did not drain")
     }
 
@@ -281,6 +297,105 @@ struct TransportAttachOnceTests {
         try #require(await withinHangBound { await keeper.waitUntilDrained() }, "the land did not drain")
         let closes = valuePort ? structPort.closeCount : classPort.closeCount
         #expect(closes == 1, "closed exactly once: \(closes)")
+    }
+
+    @Test("Codex M1 on #1556: another keeper's attachment is refused by the three sync queries, even when the two keepers issued their attachments in the same order")
+    func foreignAttachmentRefusedByTheQueries() async throws {
+        let k1 = makeAttachKeeper("m1-k1"), k2 = makeAttachKeeper("m1-k2")
+        let a = AttachCountingPort(), b = AttachCountingPort()
+        #expect(await refusal(k1.attachTransport(a)) == nil)
+        #expect(await refusal(k2.attachTransport(b)) == nil)
+        await k1.awaitInitialization()
+        await k2.awaitInitialization()
+        let foreign = try #require(await k1.attachmentForTesting)
+        #expect(await k2.attachmentForTesting != foreign, "the two keepers' attachments are distinct")
+        let phasesBefore = b.phaseCount
+        #expect(await k2.syncTurnTicket(attachment: foreign) == nil, "K1's attachment got a K2 ticket")
+        #expect(await k2.syncTurnNow(attachment: foreign, reason: .syncNow) == .skipped, "K1's attachment ran a K2 turn")
+        #expect(await k2.debugFreeze(generation: 1, timeout: .seconds(10)))
+        guard case .refused(.notCurrent) = await k2.settleTurn(attachment: foreign, fence: KeeperSettleFence(generation: 1, deadline: .now + .seconds(3600))) else {
+            Issue.record("K1's attachment settled K2"); return
+        }
+        #expect(b.phaseCount == phasesBefore, "no K2 phase ran for K1's attachment")
+    }
+
+    @Test("Codex M1 on #1556 (I6): another keeper's attachment presented to a nested refusal closes the caller's own gate, not the receiving keeper's attached gate")
+    func foreignAttachmentInANestedRefusal() async throws {
+        let k1 = makeAttachKeeper("m1-i6-k1"), k2 = makeAttachKeeper("m1-i6-k2")
+        let a = AttachCountingPort(), b = AttachCountingPort(), caller = AttachCountingPort()
+        #expect(await refusal(k1.attachTransport(a)) == nil)
+        #expect(await refusal(k2.attachTransport(b)) == nil)
+        await k2.awaitInitialization()
+        let foreign = try #require(await k1.attachmentForTesting)
+        b.armPhaseCallback { [weak k2] in
+            k2?.assumeIsolated { $0.refuseNestedQuery(through: "M1.nested", closing: caller, attachment: foreign) } // lint-allow: turns-isolated: Codex M1's foreign attachment in a nested refusal from the attached port's phase, which the keeper refuses
+        }
+        _ = await k2.syncTurnNow(attachment: k2.attachmentForTesting, reason: .syncNow)
+        try #require(await withinHangBound { await k2.waitUntilDrained() }, "the land did not drain")
+        #expect(caller.closeCount == 1, "the caller's own gate closed: \(caller.closeCount)")
+        #expect(b.closeCount == 1, "K2's attached gate closed once, by the failure: \(b.closeCount)")
+    }
+
+    @Test("Codex M2 on #1556 (MA5): a detach whose own prologue fails the land is a no-op: the failure's teardown, captured in that step, still tells A")
+    func detachInTheFailingStepKeepsThePort() async throws {
+        let keeper = makeAttachKeeper("m2")
+        let a = AttachCountingPort()
+        #expect(await refusal(keeper.attachTransport(a)) == nil)
+        await keeper.awaitInitialization()
+        // Posted to the mailbox, taken by the next step's prologue: the detach's.
+        keeper.notePendingFailure(attachFailure)
+        await keeper.detachTransport()
+        try #require(await withinHangBound { await keeper.waitUntilDrained() }, "the land did not drain")
+        #expect(a.closeCount == 1, "A's gate closed by the failure: \(a.closeCount)")
+        #expect(a.destroyedCount == 1, "A hears the end: \(a.destroyedCount)")
+    }
+
+    @Test("Codex M2 on #1556: a detach on a draining land is a no-op: the port stays attached")
+    func detachOnADrainingLandKeepsThePort() async throws {
+        let keeper = makeAttachKeeper("m2-draining")
+        let a = AttachCountingPort()
+        #expect(await refusal(keeper.attachTransport(a)) == nil)
+        await keeper.awaitInitialization()
+        await keeper.markDrainingForTesting(cause: .forceShutdown)
+        await keeper.detachTransport()
+        #expect((await keeper.transportForTesting as AnyObject?) === a, "the detach on a draining land changed nothing")
+    }
+
+    @Test("Review on #1556 (MA5): a detach between forceShutdown's flag and the drain's begin is a no-op: the begin captures A, and A hears the end once")
+    func detachBeforeTheDrainBeginKeepsThePort() async throws {
+        let keeper = makeAttachKeeper("ma5-shutdown")
+        let a = AttachCountingPort()
+        #expect(await refusal(keeper.attachTransport(a)) == nil)
+        await keeper.awaitInitialization()
+        let drainStart = WatermarkGate()
+        defer { drainStart.release() }
+        await keeper.installHolds(holdsDrainStart: true) { point in
+            if point == .drainStart { await drainStart.enterAndWait() }
+        }
+        let shutdown = Task { await keeper.forceShutdown() }
+        // The shutdown turn set the flag; the drain's begin, which captures the port, is held.
+        guard await drainStart.waitUntilEntered("the drain after the shutdown turn starts") else { return }
+        await keeper.detachTransport()
+        drainStart.release()
+        guard case .finished = await raceDeadline(.seconds(10), { await shutdown.value }) else {
+            Issue.record("the stop never returned"); return
+        }
+        #expect(a.destroyedCount == 1, "A hears the end: \(a.destroyedCount)")
+    }
+
+    @Test("Review on #1556: a detach on a destroyed land is a no-op: the released stand-in stays")
+    func detachOnADestroyedLandKeepsTheStandIn() async throws {
+        let keeper = makeAttachKeeper("destroyed")
+        let a = AttachCountingPort()
+        #expect(await refusal(keeper.attachTransport(a)) == nil)
+        await keeper.awaitInitialization()
+        await keeper.forceShutdown()
+        let before = await keeper.transportForTesting
+        await keeper.detachTransport()
+        let after = await keeper.transportForTesting
+        #expect(before is ReleasedLandTransport, "control: the drain's end installed the stand-in: \(String(describing: before))")
+        #expect(after is ReleasedLandTransport, "the detach on a destroyed land changed nothing: \(String(describing: after))")
+        #expect(a.destroyedCount == 1)
     }
 
     @Test("R7: a detach on a failed land is a no-op: the teardown still tells A")

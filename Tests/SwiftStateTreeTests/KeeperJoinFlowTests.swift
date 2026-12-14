@@ -227,7 +227,7 @@ private func makeJoinFlowKeeper(_ shape: JoinFlowLandShape = JoinFlowLandShape()
 }
 
 /// A port whose next admission re-enters the keeper, which the re-entry sentinel refuses (case 2).
-private final class JoinFlowReentryTransport: LandKeeperTransport, @unchecked Sendable {
+private final class JoinFlowReentryTransport: KeeperAttachedPort, @unchecked Sendable {
     private let lock = NSLock()
     private weak var reentryKeeper: LandKeeper<JoinFlowState>?
     private weak var failingKeeper: LandKeeper<JoinFlowState>?

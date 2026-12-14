@@ -1518,7 +1518,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// The fence, in order; a failing check returns without a phase or a state change: the land
     /// is live and neither failed nor drains (`.closed`), the deadline (`.timedOut`), the
     /// frozen generation (`.released`), `port` runs in-turn here, is this keeper's sync port (the
-    /// attached transport or, never attached, its bound requester, as `acceptsSyncTurn`) and is a
+    /// attached transport, for the holder of its attachment, #1522) and is a
     /// settle port (`.refused(.notCurrent)`).
     ///
     /// The settle's own bookkeeping, not a requested turn's: it doesn't consume the pending
@@ -1813,6 +1813,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // `keeperAttached`); one built without has the bit clear, and attaches through its step.
         twinModel.transportAttachConsumed = twinTransport != nil
         if twinTransport != nil { twinModel.syncBinding.rebind() }
+        // The twin is its own keeper: its attachments aren't its source's (Codex M1 on #1556).
+        twinModel.attachmentProvenance = KeeperAttachment.issueProvenance()
         twinModel.transportRecordsFolds = twinTransport?.recordsInTurnSyncFolds ?? false
         var side = KeeperTurnSide(
             submissions: ReevaluationSubmissionTracker(),
@@ -1847,7 +1849,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         if twinTransport != nil {
             behavior.reentrySentinel.twinGateForTesting = side.sharedAttachedGate
             // The attachment the twin issued at build (#1522 §3.1), beside its port.
-            side.sharedAttachedGate.attachment = KeeperAttachment(ticket: twinModel.syncBinding.current)
+            side.sharedAttachedGate.attachment = KeeperAttachment(ticket: twinModel.syncBinding.current, provenance: twinModel.attachmentProvenance)
         }
         let store = KeeperSideStore(side: side)
         var twin = behavior
@@ -2824,7 +2826,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// as one, so the land ends. Inside a keeper step the step's `callOut` sees the count move
     /// and fails the land there; outside one the pending failure is taken at the next step
     /// boundary. `gate`, the refusing adapter, closes now either way, also before the keeper is
-    /// attached or a requester bound.
+    /// attached.
     package func refuseNestedQuery(through entry: String, closing gate: any LandKeeperTransport, attachment: KeeperAttachment?) {
         if let liveTurns {
             let refusal = forwardSync(to: liveTurns) { $0.refuseNestedQuery(through: entry, closing: gate, attachment: attachment) }
@@ -2850,9 +2852,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     package func syncTurnTicket(attachment: KeeperAttachment?) -> SyncTurnTicket? {
         // The core path (4d-5 step 3a): the facade twin answers.
         if let liveTurns { return forwardSync(to: liveTurns) { $0.syncTurnTicket(attachment: attachment) } }
-        // A failed or draining land binds no late requester (it would get `onLandDestroyed` without
-        // its outputs closed); the job would reject the request anyway.
-        // A re-evaluation keeper binds no requester: its sync phases are replayed (K2-3).
+        // A re-evaluation keeper takes no transport, so it issues no attachment: its sync phases
+        // are replayed (K2-3).
         return nil
     }
 

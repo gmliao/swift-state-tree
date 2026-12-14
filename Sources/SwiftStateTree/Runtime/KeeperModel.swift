@@ -94,10 +94,12 @@ struct KeeperModel: FlowHost {
     var alignmentViolations: Int = 0
 
     // Sync bindings and sync output.
-    /// Bumped when the binding changes (`setTransport` with a transport, or the first requester
-    /// bound): a follow-up or a delayed request armed under an older binding is stale, so
-    /// A → B → A doesn't make an old request from A current again.
+    /// Bumped when the binding changes (the attach, and a detach, #1522): a follow-up or a
+    /// delayed request armed under an older binding is stale.
     var syncBinding: KeeperSyncBinding = KeeperSyncBinding()
+    /// This keeper's attachment provenance (Codex M1 on #1556): every attachment it issues
+    /// carries it, and a request is accepted only with it. A core twin takes its own.
+    var attachmentProvenance: UInt64 = KeeperAttachment.issueProvenance()
     /// Interim (#700, #702): the follow-up slots below (this retry, the join-sync turn, the
     /// after-turn request) each keep the binding ticket they were armed under, and each job
     /// checks and retires only its own. That is TurnCore's request-per-key shape (#700), with the

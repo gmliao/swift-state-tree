@@ -2376,9 +2376,8 @@ extension KeeperModel {
     }
 
     /// The keeper's `acceptsSyncTurn(through:)` for a follow-up on a core: a live land, not failed
-    /// or draining, the port this keeper syncs through (`bindSyncRequester`) and the binding
-    /// current. The witness: for the attached port, the stored binding; a bound requester (never
-    /// attached) passed its witness when `.syncTurnNow` bound it, and the answer is fixed.
+    /// or draining, a port attached, and the binding current (#1522 I3). The witness: the stored
+    /// binding the attach step wrote.
     mutating func acceptsCoreFollowUp(_ behavior: KeeperBehavior, _ side: KeeperTurnSide, _ followUp: SyncTurnFollowUp) -> Bool {
         guard behavior.config.mode == .live, side.failure == nil, !side.isDraining else { return false }
         // #1522 I3: the binding alone. A follow-up was staged on the attached port under the
@@ -2391,7 +2390,8 @@ extension KeeperModel {
     /// the keeper's current attachment; nil otherwise (no attachment, a retired one, or nothing
     /// attached), which the request answers as "not this keeper's port".
     func attachedPort(_ side: KeeperTurnSide, presenting attachment: KeeperAttachment?) -> (any LandKeeperTransport)? {
-        guard let attachment, syncBinding.isCurrent(attachment.ticket) else { return nil }
+        // The whole token (Codex M1 on #1556): this keeper's provenance, and a current ticket.
+        guard let attachment, attachment.provenance == attachmentProvenance, syncBinding.isCurrent(attachment.ticket) else { return nil }
         guard let port = side.attachedTransport, !(port is ReleasedLandTransport) else { return nil }
         return port
     }
@@ -2447,7 +2447,7 @@ extension KeeperModel {
             switch callOut(behavior, &side, &outputs, { _, _ in port.runsSyncPhaseInTurn(of: owner) }) {
             case .refused:
                 enqueueTicklessTurnEnd(behavior, side, since: mark)
-                return .landEnded
+                return refuseAttach(behavior, .landEnded)
             case let .answered(read):
                 answer = read
             }
@@ -2460,7 +2460,7 @@ extension KeeperModel {
             switch callOut(behavior, &side, &outputs, { _, _ in port.recordsInTurnSyncFolds }) {
             case .refused:
                 enqueueTicklessTurnEnd(behavior, side, since: mark)
-                return .landEnded
+                return refuseAttach(behavior, .landEnded)
             case let .answered(read):
                 folds = read
             }
@@ -2470,11 +2470,13 @@ extension KeeperModel {
         // this step: nothing is committed, and the generation issued is inert, as every request
         // on a failed land is refused before its attachment is read.
         syncBinding.rebind()
-        let attachment = KeeperAttachment(ticket: syncBinding.current)
-        let markBeforeAttachment = recorderSubmissionCount
-        if case .refused = callOut(behavior, &side, &outputs, { _, _ in port.keeperAttached(attachment) }) {
-            enqueueTicklessTurnEnd(behavior, side, since: markBeforeAttachment)
-            return .landEnded
+        let attachment = KeeperAttachment(ticket: syncBinding.current, provenance: attachmentProvenance)
+        if let attachedPort = port as? any KeeperAttachedPort {
+            let markBeforeAttachment = recorderSubmissionCount
+            if case .refused = callOut(behavior, &side, &outputs, { _, _ in attachedPort.keeperAttached(attachment) }) {
+                enqueueTicklessTurnEnd(behavior, side, since: markBeforeAttachment)
+                return refuseAttach(behavior, .landEnded)
+            }
         }
         side.attachedTransport = port
         side.sharedAttachedGate.attachment = attachment

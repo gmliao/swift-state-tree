@@ -254,6 +254,7 @@ enum KeeperCensus {
             "model.syncCounters.foldedSyncs": .model,
             "model.transportAttachConsumed": .model,
             "model.transportAttachesRefused": .model,
+            "model.attachmentProvenance": .model,
             "model.inFlightRecordResults": .model,
             "model.inFlightRecordSequences": .model,
             "model.syncCounters.inTurnDeferredTurns": .model,

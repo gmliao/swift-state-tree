@@ -111,8 +111,7 @@ extension LiveLandTurns {
     }
 
     /// `LandKeeper.syncTurnTicket(attachment:)`: the `.syncTurnTicket` query. Refused during a step, it
-    /// answers nil and binds nothing: a binding made then would change the requester under the
-    /// step.
+    /// answers nil.
     func syncTurnTicket(attachment: KeeperAttachment?) -> SyncTurnTicket? {
         guard !refusesDuringStep("syncTurnTicket") else { return nil }
         guard let owner = ownerKeeper else { return nil }
@@ -546,7 +545,7 @@ extension LiveLandTurns {
     /// takes the default no-op `keeperAttached`, so its rows present this one.
     func attachmentForTesting() -> KeeperAttachment? {
         guard let port = store.withSide({ $0.attachedTransport }), !(port is ReleasedLandTransport) else { return nil }
-        return core.read { KeeperAttachment(ticket: $0.syncBinding.current) }
+        return core.read { KeeperAttachment(ticket: $0.syncBinding.current, provenance: $0.attachmentProvenance) }
     }
 
     /// `LandKeeper.hasTickLoopForTesting` / `hasSyncLoopForTesting`: the loops' schedule.
