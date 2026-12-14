@@ -114,10 +114,11 @@ private func refusal(_ answer: Result<Void, TransportAttachRefusal>) -> Transpor
     return nil
 }
 
-private func makeAttachKeeper(_ name: String, transport: (any LandKeeperTransport)? = nil) -> LandKeeper<AttachOnceState> {
+/// `recording`: a recorder is installed (a tickless land's turn records, Codex S1 on #1556).
+private func makeAttachKeeper(_ name: String, transport: (any LandKeeperTransport)? = nil, recording: Bool = false) -> LandKeeper<AttachOnceState> {
     LandKeeper( // keeper-entry: allow the attach rows drive the keeper's own attach entry before any wiring
         definition: Land("attach-once-\(name)", using: AttachOnceState.self) { Rules {} },
-        initialState: AttachOnceState(), autoStartLoops: false, transport: transport
+        initialState: AttachOnceState(), enableLiveStateHashRecording: recording, autoStartLoops: false, transport: transport
     )
 }
 
@@ -218,6 +219,17 @@ struct TransportAttachOnceTests {
         #expect(first.phaseCount == phasesBefore + 1)
     }
 
+    @Test("R4b (MA15): a keeper whose initialization is deferred, so the attach is the first entry: it binds the owner first, so the init's attach step runs ahead of it and the later attach is refused")
+    func attachAsTheFirstEntryBindsFirst() async throws {
+        let first = AttachCountingPort(), later = AttachCountingPort()
+        // No eager start task: nothing binds the core before the attach does (Review on #1556).
+        let keeper = LandKeeperTesting.$defersInitialization.withValue(true) { makeAttachKeeper("r4b", transport: first) }
+        #expect(await refusal(keeper.attachTransport(later)) == .alreadyAttached)
+        #expect(later.witnessCount == 0)
+        #expect(first.witnessCount == 2, "the init's check and its step asked the witness: \(first.witnessCount)")
+        #expect((await keeper.transportForTesting as AnyObject?) === first)
+    }
+
     @Test("R6: the deprecated setTransport attaches, detaches with nil, and a second attach through it is refused")
     func forwarder() async throws {
         let keeper = makeAttachKeeper("r6")
@@ -234,7 +246,9 @@ struct TransportAttachOnceTests {
 
     @Test("R11: a port whose keeperAttached re-enters the keeper: the attach answers .landEnded, the land ends with .keeperReentry, nothing is committed, and the stored attachment is refused")
     func refusedKeeperAttached() async throws {
-        let keeper = makeAttachKeeper("r11")
+        let keeper = makeAttachKeeper("r11", recording: true)
+        let tracker = await keeper.recorderSubmissionsForTesting
+        tracker.startTraceForTesting()
         let port = ReenteringAttachPort()
         port.keeper = keeper
         // The failure's teardown is held, so the reads below see the side before the drain's
@@ -248,6 +262,10 @@ struct TransportAttachOnceTests {
         #expect(await refusal(keeper.attachTransport(port)) == .landEnded)
         #expect(keeper.failure?.kind == .keeperReentry, "\(String(describing: keeper.failure))")
         try #require(await teardown.waitForArrivals(1), "the teardown never reached its hold")
+        // The refused callback ends the tickless land's turn record once, after the failure's.
+        let trace = tracker.traceForTesting
+        #expect(Array(trace.suffix(2)) == ["terminal", "endTurn"] && trace.filter { $0 == "endTurn" }.count == 1,
+                "the failure's record, then one turn end: \(trace)")
         #expect(await keeper.transportForTesting == nil, "the port was never installed")
         #expect(await keeper.transportAttachForTesting.consumed == false, "the attach isn't consumed")
         let stored = try #require(port.storedAttachment, "keeperAttached ran")

@@ -542,7 +542,7 @@ extension LiveLandTurns {
 
     /// Tests (#1522 §3.4 point 4): the keeper's current attachment, as `keeperAttached` handed it
     /// to the attached port; nil with nothing attached (or the released stand-in). A test port
-    /// takes the default no-op `keeperAttached`, so its rows present this one.
+    /// that doesn't adopt `KeeperAttachedPort` is handed nothing, so its rows present this one.
     func attachmentForTesting() -> KeeperAttachment? {
         guard let port = store.withSide({ $0.attachedTransport }), !(port is ReleasedLandTransport) else { return nil }
         return core.read { KeeperAttachment(ticket: $0.syncBinding.current, provenance: $0.attachmentProvenance) }

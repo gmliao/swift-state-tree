@@ -284,7 +284,7 @@ The reentry row (an attach from a port call inside a step ends the land with `.k
 - **MA5:** a detach on an ended land clears the port. R7 goes red, which shows D3's deletion needs §3.3.
 - **MA6:** the witness checked before the refusal. R1 goes red (B asked once).
 - **MA7:** a request with no attachment accepted when the keeper has a port (today's bound-requester fallback). R9's second-adapter arm goes red.
-- **MA8:** the detach keeps the attachment current. R5 goes red.
+- **MA8:** the detach keeps the attachment current. The differential row `detachRetiresTheBinding` (suite KeeperCoreSetTransportTests, KeeperCoreDifferentialTests:4755) goes red; R5 alone doesn't see it, as an unattached keeper skips the request anyway (implementation note, Codex S3 on #1556).
 - **MA9:** LandManager sets the delegate on `.landEnded`. R8 goes red.
 - **MA10:** the attach-once check before the ended check. R3 and T8 go red (`.alreadyAttached`, not `.landEnded`).
 - **MA11:** the box flag set on every sentinel close, whatever the caller's attachment. R10 goes red (A's gate never closed).
@@ -308,6 +308,7 @@ A solutions entry goes with commit 2: "a stage's upstream is attached once; iden
 
 - **P1, attach census at 7fd4aa16:** `Notes/plans/probes/attach-transport-once/P1-census.md`, output in `Notes/plans/probes/attach-transport-once/P1-census.out`.
 - The §4 proofs are reads of the cited lines at 7fd4aa16. The rows R2, R3 and R7 check them in the PR, and MA2, MA3 and MA5 check the rows.
+- Probes: none — implementation note on #1556: MA8's killer corrected from the mutant run on the measurement host (a test-row name, no design claim).
 - Probes: none — rev 0.3 is reads at 7fd4aa16, cited inline: `noteReentry` (LK:2610–2619), the core twin's build (LK:1740–1790), the early init reads (LK:926–928, LK:1102–1103), `forwardSync` (KeeperOwner:785–797), KeeperJoinFlowTests:240–256, the output gate (LandOutputGate:1–22), `gateObject` (KeeperModel:453–458), the differential rows (KeeperCoreDifferentialTests:2300–2338, 5512–5530, 5615–5646), and LandManager:608–616.
 - Probes: none — rev 0.2 is reads at 7fd4aa16, cited inline: the sentinel's gate close (TA:4526, KeeperOwner:50–67, LK:2768–2790, KeeperModel:438–451, LK:5505–5520), the init transport and its attach step (KeeperTurnSide:322–329, LK:920–927, LiveLandTurns:360–383, KM:2370–2431), `setTransport` (LK:250–266), the follow-up wake and staging (LiveLandTurns:436–450, LK:5858–5912, KM:2328–2340), `createLand`'s guard and `buildLand`'s wiring (LandManager:488–512, :696–730), T8 (InitAndDrainSegmentTests:793–816), KeeperTurnSkeletonTests:398–410, and the keeper-level census, `git grep -c -E "(syncTurnNow|syncTurnTicket|settleTurn)\(via:" 7fd4aa16 -- Tests` (SwiftStateTreeTests: 61 lines in 8 files). Rev 0.2's one assumption, the adapter's gate keeping its first close, is a citation in rev 0.3 (LandOutputGate:4–21).
 - Probes: none — rev 0.1 is reads at 7fd4aa16, cited inline: the identity sites I1–I6, the settle's drain gate (LK:7649), the adapter's request sites (TA:4594–8212), LandManager:700–720, the unattached fixtures' `@Test` names.

@@ -37,7 +37,8 @@ package struct KeeperAttachment: Sendable, Equatable {
     /// takes its own).
     package static func issueProvenance() -> UInt64 {
         provenances.withLock { next in
-            next &+= 1
+            // Checked: a provenance is never reused (Codex on #1556).
+            next += 1
             return next
         }
     }
