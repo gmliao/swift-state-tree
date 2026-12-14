@@ -527,7 +527,7 @@ public enum ReevaluationEngine {
         return true
     }
 
-    /// `payload` with every finite integral `Double` of 1e16 or more that fits an `Int` or a `UInt64`
+    /// `payload` with every finite integral `Double` of 2^53 or more that fits an `Int` or a `UInt64`
     /// as that integer (#1540). The comparison encoder writes such a `Double` as `1e+17`, while a
     /// record's JSON view is text that `JSONDecoder` reads back as an integer where one fits
     /// (`Int` below 2^63, `UInt64` up to 2^64), which the encoder writes as digits. Both sides go
@@ -542,7 +542,7 @@ public enum ReevaluationEngine {
         switch value {
         case is Int, is UInt64, is Bool: return value
         case let double as Double:
-            guard double.isFinite, abs(double) >= 1e16, double == double.rounded(.towardZero) else { return value }
+            guard double.isFinite, abs(double) >= 9_007_199_254_740_992.0, double == double.rounded(.towardZero) else { return value }
             if double >= -9_223_372_036_854_775_808.0, double < 9_223_372_036_854_775_808.0 { return Int(double) }
             if double >= 0, double < 18_446_744_073_709_551_616.0 { return UInt64(double) }
             return value

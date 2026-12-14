@@ -163,13 +163,13 @@ struct VerifierRecordCodecTests {
         #expect(initializeFailed(result) == (form == .jsonView), "\(form): \(result.initialize)")
     }
 
-    /// The JSON view's integer read (#628's Review, #1540): an integral `Double` of 1e16 or more is
+    /// The JSON view's integer read (#628's Review, #1540): an integral `Double` of 2^53 or more is
     /// read back by `JSONDecoder` as an integer (an `Int` below 2^63, a `UInt64` up to 2^64), so the
     /// record's tree holds digits where the emitted `Double` writes `1e+19`. The comparison puts
     /// both sides' large integral `Double`s in that integer form, so both record forms match; a
     /// `Double` past `UInt64` (1e30) stays a `Double` on both.
-    @Test("An integral Double of 1e16 or more matches on a saved record and on its JSON view (#1540)",
-          arguments: VerifierRecordForm.allCases, [1e16, 1e17, -1e17, 9.2e18, 1e19, 1.8e19, 1e30, -1e30])
+    @Test("An integral Double of 2^53 or more matches on a saved record and on its JSON view (#1540)",
+          arguments: VerifierRecordForm.allCases, [9_007_199_254_740_990.0, 9.0e15, 9.1e15, 9_007_199_254_740_994.0, 1e16, 1e17, -1e17, -9.1e15, 9.2e18, 1e19, 1.8e19, 1e30, -1e30])
     func largeIntegralDouble(form: VerifierRecordForm, value: Double) async throws {
         let result = try await verify(live: [VerifierBigDoubleEvent(big: value)], form: form)
         #expect(result.serverEventMismatches.isEmpty, "\(form) \(value): \(result.serverEventMismatches.map(\.tickId))")
