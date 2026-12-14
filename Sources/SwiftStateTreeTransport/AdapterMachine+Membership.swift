@@ -41,12 +41,13 @@ package struct MembershipItem: FlowValue, Equatable {
     package var flipTimeout: Bool = false
     /// A disconnect's client.
     package var clientID: ClientID? = nil
-    /// A disconnect's connection generation; nil acts by ID. A registration's accepted one.
+    /// A disconnect's connection generation; nil acts by ID. A registration's and a join
+    /// start's accepted one (a start maps it, #546 B3-3d 1c-2a).
     package var generation: UInt64? = nil
     /// A registration (#546 B3-1): the register chain, for `playerID`, `clientID` and
     /// `generation`. Its auth info and ticket stay on the actor, by the item's `key`.
     package var register: Bool = false
-    /// A registration's player.
+    /// A registration's player, a join start's requested one (it maps it), and a join end's.
     package var playerID: PlayerID? = nil
     /// A registration's wait budget, from its caller's deadline (#1291): taken by the actor at
     /// the send, in nanoseconds; nil waits for its lanes with no bound.
@@ -109,6 +110,18 @@ package struct RegisterPlan: FlowValue, Equatable {
         self.transportAsked = false
         self.noticeTicket = nil
     }
+}
+
+/// The transport's answer to a join start's map, carried to the act that starts the keeper's
+/// join (#546 B3-3d D2d, 1c-2a).
+package enum JoinStartMapping: Sendable, Equatable {
+    /// The transport doesn't map sessions: the bind reads the registration, as before.
+    case notAsked
+    /// Nothing mapped: no keeper join runs when the ledger says the accepted connection ended;
+    /// with nothing known, the join goes on unmapped.
+    case unmapped
+    /// Mapped at `generation`, under the hold `owner`, which the join's end settles.
+    case held(generation: UInt64, owner: UInt64)
 }
 
 /// A join end's way through its chain (#546 B3-2a, plan §2.2), decided by its `decide` link

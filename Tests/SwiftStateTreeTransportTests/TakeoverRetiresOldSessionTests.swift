@@ -907,9 +907,13 @@ extension TakeoverRetiresOldSessionTests {
 
     @Test("A close outside the membership queue after the keeper's admission: the join's end undoes the admission and leaves its entry", arguments: ["failure", "final-ended"])
     func stateTwoClose(site: String) async throws {
-        let (keeper, adapter, _) = await direct(recording: true, tick: true)
+        let (keeper, adapter, transport) = await direct(recording: true, tick: true)
         let id = SessionID("" + site), player = PlayerID("p"), client = ClientID("c"), gate = TestGate()
         defer { gate.open() }
+        // A live connection on the transport: the start maps it before the keeper's join, and a
+        // start whose connection the transport's ledger says ended runs none (#546 B3-3d 1c-2a).
+        await transport.handleConnection(sessionID: id, connection: RetireConnection(site, EventLog()))
+        let generation = try #require(await transport.connectionGeneration(for: id))
         if site == "final-ended" {
             // Leave an old tombstone under an ID with no registered generation.
             await adapter.onDisconnect(sessionID: id, clientID: client)
@@ -918,7 +922,7 @@ extension TakeoverRetiresOldSessionTests {
         let stepper = joinTickStepper(keeper, session: id)
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client,
-                                        sessionID: id, authInfo: nil, connectionGeneration: 42,
+                                        sessionID: id, authInfo: nil, connectionGeneration: generation,
                                         joinResponse: { _, _ in Data() }, joinAttempt: site == "final-ended" ? nil : 1)
         }
         // On the join flow the tick land's join commits at a tick nobody steps: step it.
@@ -931,7 +935,7 @@ extension TakeoverRetiresOldSessionTests {
             await adapter.closeSessionsForLandFailure(
                 LandFailure(kind: .syncPlan, detail: "review", position: .init(tickId: 0, stage: .syncPhase)))
         default:
-            await adapter.sendFinalFrameAndClose(Data(), kind: .text, to: id, generation: 42)
+            await adapter.sendFinalFrameAndClose(Data(), kind: .text, to: id, generation: generation)
         }
         #expect(await adapter.joinEndStateForTesting(id).ended)
         gate.open()
@@ -1500,9 +1504,16 @@ extension TakeoverRetiresOldSessionTests {
     /// what the adapter does with one.
     @Test("An older connection's late disconnect doesn't end a later connection once the join record between them isn't live")
     func olderDisconnectAfterTheRecordLeft() async throws {
-        let (keeper, adapter, _) = await direct()
+        let (keeper, adapter, transport) = await direct()
         let id = SessionID("older-late"), client = ClientID("c"), outcome = TestGate()
         defer { outcome.open() }
+        // Connection 2 is the transport's live one: the start maps it before the keeper's join
+        // (#546 B3-3d 1c-2a). The transport has no delegate here, so the adapter hears only the
+        // calls below.
+        await transport.handleConnection(sessionID: id, connection: RetireConnection("first", EventLog()))
+        await transport.handleDisconnection(sessionID: id)
+        await transport.handleConnection(sessionID: id, connection: RetireConnection("second", EventLog()))
+        try #require(await transport.connectionGeneration(for: id) == 2)
         await adapter.onConnect(sessionID: id, clientID: client)
         await adapter.installHolds(HoldRegistry().on(.keeperJoinOutcome, arrival: 1) { await outcome.arrive() }.hook)
         // Connection 2's join, held before its end item; connection 1 never joined.

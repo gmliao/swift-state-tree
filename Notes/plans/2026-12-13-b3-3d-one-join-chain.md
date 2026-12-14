@@ -1181,6 +1181,8 @@ B3-3d needs #1333, B3-4's code (the ledger read at step 2 of D2d, the hold token
 
 ## Probes
 
+Probes: none — the 1c-2 PR cut (2026-12-14) is a schedule; its claims are checked by 1c-2a's rows and mutants in the PR, not by a probe.
+
 `Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P1-reads.sh`, output `P1-reads.out`, run with git grep at d6fc92e1, with no build. It reads:
 - F1: the lanes a join takes, the land lane's doc and the B3 plan's lane rule, and the engine's six hold-release sites, all at exits;
 - F2: the split at the intake and the completion Task;
@@ -1369,6 +1371,28 @@ The list of tests that set `joinFlipTimeoutForTesting` is due before code (D3's 
     Draft #1497.
   - **PR 1a, the keeper's credits (§R5.3, §R6.1, §R6.9, §R6.10), after PR 0 (#1466, merged) and #1498.** Rev 16.2: the failure credits are per kind (§R16.2.1), with the per-kind mutants listed there; r25b's mutant is M-R25B. The standing void credit, both consumers queueing `.joinCallerCancelled`, the first-failure claim, and the retirement in `drainFinished`/`drainEnded`. Keeper only: rows post the void through a test setter. Rows: v1–v9, r25, r25b–e. Mutants: M-V1–M-V5, M-R6.1, M-R7.1. #1498 (an idle tickless keeper notes a mailed failure and never applies it) lands first with v8 as its red row, in the shape §R6.10's amendment states (the in-step take queues; `handleMail` runs #1498's check effect); v8 is then a pin here, and §R6.10's claim adds the credit on top. New hooks: v1's and v2's holds in the forwarded `.joinCallerCancelled` handler's flag collection; the setter held after its unlock, before its post (r25c); v9's hold inside the claim's critical section and its hold right before B's `lock()`, B on a dedicated thread; a failing teardown link for r25e. Counts come from PR 0's `creditCountsForTesting`.
   - **PR 1c, the owed command, the answer step and the lifecycle: everything else, after 1a and 1b.** Rev 16.2: also #1497's carry-over for cell 4b (§R16.2.3), and #1328 (§R16.2.4: r32, r32b, r32c, M-R16.4, its probe first). Rows r1–r22c (with r14b, r15b, r16b–d, r17b–e, r21, r22, r22b, r22c), r12 and r12b-2, r23j and its variants (r23j-expiry, r23j-expiry-close, r23j-over-budget), r26a–h, r27, r28, r29 and r29c–g, r31, r31b, x1–x3. r23e's cases for the exits 1c creates also land here: the expiry's arms (`timedOut` at `mapping`, `.cancelled` at `keeperStarted`), the answer step's modes, and the pre-waiter terminal form. Mutants: rev 4's, mapped M-D2d-a → r16; M-D2d-b → r19; M-D2e-a → r17b and r17; M-D2e-b → r16; M-D2e-c → r17; M-E0 → r20 (§R4, P17); and M-R5a–c, M-R6, M-R6.3a–d, M-R7.3 (killed by r30, a row 1b brings), M-R7.4, M-R8.2, M-R8.3, M-R9.1, M-R9.3, M-R10.2, M-R11.2, M-R12.3, M-R13.1, M-R14.1. Each live mutant is in exactly one PR's list; the withdrawn ones (M-R6.1b, M-R6.6, M-R7.6, M-R12.2) are in none, and M-D0a–b were PR 0's. New hooks: task holds after `keeperStarted` before `makeJoin` (r29e), after `outcome()` published `outcomeReceived` (r29d) and after the admission (r29f). r29g's hold between `removeSession` and the forwarded disconnect is the existing `.disconnectForwarding`: it sits in the forward's Task (LR:398), after `removeSession` (LR:415) ran in the removal's segment and before `adapter.onDisconnect` (LR:399).
+  - **PR cut: 1c-1, then 1c-2a…2d (2026-12-14).** 1c-1 (#1541) wired the join attempt lifecycle onto today's path. The rest of 1c ships as four slices, in order, each green alone with its rows and mutants, and each with the full track. No slice adds code that a later one deletes. An interim shape is named in its PR's body as "interim, removed by 2x", kept thin, and pinned by a row.
+    - **1c-2a, the mapping before the keeper join (D2d's mapping, §R6.12's map step).**
+      - The start maps the session, then starts the keeper's join with the mapped generation.
+      - An unmapped connection starts no keeper join.
+      - Both admissions (the keeper's step and the join end's own) read B3-4's ledger for the generation the start mapped, through one helper.
+      - The end chain loses its transport link. Its bind commits the start's hold, and every other end undoes it.
+      - The mapped generation rides on the attempt's record, not on `KeeperJoinCall`. One attempt per session at a time (the start's check) makes the record the join's, and the admission already reads it. It is never the session's current generation. The keeper's call would add a parameter to `admitJoiningSessionInStep` and its fifty conformers, for the same value.
+      - Interim, removed by 2d: the map runs in the start link's worker, whose acts are fenced by the start's epoch (G1). This is because the start still holds its lanes until the keeper's intake. 2d moves the map into the owed command, together with the release of the lanes.
+      - Rows r19, r19b, and r18 for the ends 2a has: a start fenced after its map, an end after the session's disconnect, a bind.
+      - Mutants:
+        - M-D2d-b, in this shape the unmapped start going on to the keeper's join;
+        - M-R8.3, the ledger read naming the adapter's session generation instead of the carried one.
+    - **1c-2b, the bind's writes in the in-step admission (D2d step 4) and #1328 (§R16.2.4).**
+      - Rows r12, r12b-2, r32, r32b, r32c, and 1c-1's carried row: an end after the decision (the fallback admits, then the attempt ends, then the forwarded disconnect).
+      - Mutants M-D2d-a and M-R16.4.
+    - **1c-2c, the credited `.joinAnswered` (§R5.1, §R5.2, §R5.4, §R6.3, §R6.11, D2e).** It replaces the completion task and the end chain, and settles the hold in the answer's step.
+      - Rows r1–r11, r14–r17e, r20, r21, r22–r22c, r26a–h, r27, r28, r29, r29c–e, r29g, r31, r31b, x1–x3, and r18 over the rest of D2b's table.
+      - Mutants M-D2e-a–c, M-R6.3a–c, M-R14.1, M-R5a–c, M-R6.
+      - 1c-1's carried counter cost: lazy from the harness, or accepted in writing.
+    - **1c-2d, the lanes (D1).** The start holds nothing past its commit, and `waitForIntake` goes. The map moves into the owed command.
+      - Rows r6, r6b.
+      - Mutants: D1's.
 - **PR 1 (B3-3d), after #1333's steps 2-3, B3-4's code (#1459, merged) and PR 0; split by rev 16.1 above.** Rev 5 adds:
   - rows x1–x3, r21, v1–v7, r16b–d, r15b, r17c–e, r22, r22b and r14b, with r12 and r20 extended;
   - mutants M-V1–3, M-R5a–c and M-R6.

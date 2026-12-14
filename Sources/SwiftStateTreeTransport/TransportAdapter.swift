@@ -91,6 +91,12 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// A registration's chain, after the transport's answer and before its bind (#546 B3-1, row
     /// e): a takeover here raises row c's marks, so the bind refuses and undoes the mapping.
     case registrationTransportAnswered
+    /// A join's start, before it asks the transport to map the session (#546 B3-3d 1c-2a): the
+    /// mapping comes before the keeper's join.
+    case joinMapRequested
+    /// A join's start, after the transport's answer to its map and before the act that starts
+    /// the keeper's join.
+    case joinMapAnswered
     /// A registration's or join end's chain, after a bind act that bound and before the
     /// transport's `commitMapping` (#546 B3-4 r1t): a `stop` here removes the connection after
     /// the bind's ledger read, so the commit finds its hold gone.
@@ -889,6 +895,16 @@ package actor TransportAdapter: TransportDelegate {
         var endKey: UInt64? = nil
         /// A close outside the membership queue ended this connection.
         var closed = false
+        /// Whether the start asked the transport to map the session (a `WebSocketTransport`).
+        var transportAsked = false
+        /// The connection generation the transport mapped at the start, before the keeper's join
+        /// (#546 B3-3d D2d, 1c-2a); nil when it wasn't asked. The admission's ledger read names
+        /// it, never the session's current generation (§R6.12, "the mapped generation's
+        /// carrier"). It rides on the record, which is the join's: one attempt per session.
+        var mappedGeneration: UInt64? = nil
+        /// The owner token of the start's hold on the mapping (#1274): committed after a bind
+        /// that bound, undone on every other end.
+        var mappingOwner: UInt64? = nil
 
         /// Counted by the stale checks and the slot, and admitted by the keeper: neither left
         /// nor closed.
@@ -2043,6 +2059,21 @@ package actor TransportAdapter: TransportDelegate {
         return transport.isLiveConnection(sessionID, generation: generation) == false
     }
 
+    /// Admissions refused in the keeper's step because the transport's ledger said the
+    /// connection the start mapped had ended (#546 B3-3d D2d step 2). Diagnostics.
+    package private(set) var endedConnectionAdmissionsRefused = 0
+
+    /// Join starts that started no keeper join because the transport mapped nothing and its
+    /// ledger said the accepted connection ended (#546 B3-3d D2d, 1c-2a). Diagnostics.
+    package private(set) var joinStartsUnmapped = 0
+
+    /// The ledger read an admission makes (#546 B3-3d D2d step 2): the connection of the
+    /// generation the start mapped, carried on the attempt's record. Without a mapping (a
+    /// transport that doesn't map), nothing is known, and the bind reads the registration.
+    func mappedConnectionEnded(_ record: JoinAttemptRecord, of sessionID: SessionID) -> Bool {
+        connectionEnded(record.mappedGeneration, of: sessionID)
+    }
+
     /// Registrations refused because the keeper's entry for the player named another session
     /// or client (#531).
     private(set) var staleRegistrationRefusals = 0
@@ -2810,6 +2841,12 @@ package actor TransportAdapter: TransportDelegate {
         // Only a live attempt that hasn't been admitted: one whose connection left or was closed
         // is answered `.notAdmitted`, and its join's end leaves the entry.
         guard let expected = joinAttempts[sessionID], expected.state == .started, expected.isLive else { return .notAdmitted }
+        // B3-4's ledger read for the mapped generation (#546 B3-3d D2d step 2, 1c-2a): the
+        // connection the start mapped ended, or the ID connected again since.
+        if mappedConnectionEnded(expected, of: sessionID) {
+            endedConnectionAdmissionsRefused += 1
+            return .notAdmitted
+        }
         // `keeperStarted → admitted` under the attempt end's lock (#546 B3-3d 1c, rev 13): false
         // once any ender ended the attempt, so the ended check and the move are one step.
         if let attemptEnd = expected.attemptEnd, !attemptEnd.advance(to: .admitted) { return .notAdmitted }
@@ -3177,6 +3214,9 @@ package actor TransportAdapter: TransportDelegate {
         defer { pendingJoinStarts.removeValue(forKey: key) }
         var item = MembershipItem(session: sessionID, joinStart: true, joinEnd: false)
         item.key = key
+        // What the start's worker maps before the keeper's join (#546 B3-3d 1c-2a).
+        item.playerID = PlayerID(playerSession.playerID)
+        item.generation = connectionGeneration
         item.waitBudgetNanoseconds = waitBudget
         if let attemptEnd {
             // #1295: from this check to the begin's submit in `sendAndWait` is one segment (no
@@ -3239,7 +3279,7 @@ package actor TransportAdapter: TransportDelegate {
     /// record, the keeper's join and the attempt's completion. The act is fenced by the start's
     /// epoch, so a teardown before it refuses it. Nil: refused here, as a stale attempt. Otherwise
     /// the keeper join's handle, whose intake the worker awaits.
-    func joinStartAct(_ item: MembershipItem) -> KeeperJoinHandle? {
+    func joinStartAct(_ item: MembershipItem, mapped: JoinStartMapping) -> KeeperJoinHandle? {
         guard let key = item.key, let request = pendingJoinStarts[key] else { return nil }
         let sessionID = item.session
         let playerSession = request.playerSession, clientID = request.clientID, authInfo = request.authInfo
@@ -3248,7 +3288,7 @@ package actor TransportAdapter: TransportDelegate {
         guard let handle = makeJoinStart(
             sessionID: sessionID, playerSession: playerSession, clientID: clientID, authInfo: authInfo,
             connectionGeneration: connectionGeneration, joinResponse: joinResponse, joinAttempt: joinAttempt,
-            joinDeadline: joinDeadline, attemptEnd: attemptEnd, key: key
+            joinDeadline: joinDeadline, attemptEnd: attemptEnd, mapped: mapped, key: key
         ) else {
             pendingJoinStarts[key]?.refusedByCheck = true
             return nil
@@ -3266,6 +3306,7 @@ package actor TransportAdapter: TransportDelegate {
         joinAttempt: UInt64?,
         joinDeadline: ContinuousClock.Instant?,
         attemptEnd: JoinAttemptEnd?,
+        mapped: JoinStartMapping,
         key: UInt64
     ) -> KeeperJoinHandle? {
         // A router join that is stale here, in the membership queue's order, isn't admitted:
@@ -3274,6 +3315,14 @@ package actor TransportAdapter: TransportDelegate {
         // the budget's timeout ended (#242).
         if attemptEnd?.isEnded == true {
             staleJoinAttemptsRefused += 1
+            return nil
+        }
+        // The transport mapped nothing, and its ledger says the accepted connection ended (#546
+        // B3-3d D2d, 1c-2a): no keeper join runs for it. Nothing reaches the connection, as at
+        // a bind whose connection the transport removed. With nothing known (no accepted
+        // generation), the join goes on unmapped, as the bind did before (BindFence r2c).
+        if case .unmapped = mapped, connectionEnded(connectionGeneration, of: sessionID) {
+            joinStartsUnmapped += 1
             return nil
         }
         // The ID is still a member here by an earlier connection: that connection's disconnect
@@ -3344,11 +3393,22 @@ package actor TransportAdapter: TransportDelegate {
             attemptEnded: attemptEnded,
             inserted: inserted
         )
-        joinAttempts[sessionID] = JoinAttemptRecord(
+        var record = JoinAttemptRecord(
             handle: handle, authInfo: authInfo, joinResponse: joinResponse, joinDeadline: joinDeadline,
             attempt: joinAttempt, attemptEnd: attemptEnd, connectionGeneration: connectionGeneration,
             requestedPlayer: PlayerID(playerSession.playerID)
         )
+        switch mapped {
+        case .notAsked:
+            break
+        case .unmapped:
+            record.transportAsked = true
+        case .held(let generation, let owner):
+            record.transportAsked = true
+            record.mappedGeneration = generation
+            record.mappingOwner = owner
+        }
+        joinAttempts[sessionID] = record
         // The attempt's completion, owned by the adapter: the wait for the keeper's outcome,
         // outside the queue (nothing of the adapter is read or written there), then the end
         // item. It runs to its end whatever becomes of the join's caller or of the land.
@@ -3457,6 +3517,11 @@ package actor TransportAdapter: TransportDelegate {
         }
         plan.playerID = record.requestedPlayer
         plan.acceptedGeneration = record.connectionGeneration
+        // The start's mapping (#546 B3-3d 1c-2a), taken before the keeper's join: the bind
+        // commits it or undoes it, and every end that doesn't reach the bind undoes it.
+        plan.transportAsked = record.transportAsked
+        plan.acceptedByTransport = record.mappedGeneration
+        plan.mappingOwner = record.mappingOwner
         let outcome: KeeperJoinOutcome
         switch pending.ended {
         case .success(let value):
@@ -3573,6 +3638,15 @@ package actor TransportAdapter: TransportDelegate {
             memberJoinAttempts.removeValue(forKey: sessionID)
             if joinAttempts[sessionID]?.mayBeAdmitted == false { plan.leaveGeneration = entryGeneration }
             refuseJoinEndAsStale(plan.key)
+            return plan
+        }
+        // The ledger read the keeper's step made (D2d step 2), again here: a join whose in-step
+        // admission it refused reaches this admission too. Counted once, by the keeper's step.
+        if let record = joinAttempts[sessionID], mappedConnectionEnded(record, of: sessionID) {
+            memberJoinAttempts.removeValue(forKey: sessionID)
+            plan.leaveGeneration = entryGeneration
+            // No answer reaches a connection the transport removed, as at the bind.
+            answerJoinEnd(plan.key, .success(nil))
             return plan
         }
         let authInfo = joinAttempts[sessionID]?.authInfo
