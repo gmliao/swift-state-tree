@@ -1,6 +1,10 @@
 # Plan: actions and client events on the adapter's core (#1312 M2, B2 rows A18, A19)
 
-Rev 0, plan only. Base: main at b768e95c.
+Rev 1 (draft), plan only. Base: main at b768e95c.
+
+**Rev 1** folds in Review's GO notes on rev 0 (f855eb575):
+- should: what the intake's caller gets when `.actionSubmitted` never steps (§2.6);
+- nit: a nil captured generation is never dropped (§2.3).
 
 This is M2 of the move plan (`2026-12-14-action-reply-fence.md`, #1531, rev 2.1). That plan details M1 (the inbound drain) and outlines M2 with its open questions, taken from the Codex track on #1531 rev 1:
 - M3: the pending sequence's consumer, exactly once;
@@ -92,6 +96,7 @@ Row x1 extends `disconnectDuringSubmitReturn`: the disconnect lands between the 
   - **Where it is captured:** in `dispatchInbound`'s segment, where the frame's `InboundSender` stamp and ticket are built today (TA:3901–3917). `InboundSender` gains `connectionGeneration: UInt64?`, read from `connectionGenerations[sessionID]` in that segment.
   - **Where it is checked:** by the transport, at its send (WebSocketTransport:955). The answer's frame carries the captured generation instead of the current one, so a frame for a replaced connection is dropped there. A disconnect ends the answer earlier, through the entry's `ended`.
   - q2: a pending answer captured under generation 1, then generation 2 registers, then the answer is emitted. It carries 1, and the transport drops it.
+  - **A nil generation is never dropped** (rev 1, Review's nit). The transport's check runs only on a non-nil stamp (WebSocketTransport:955). A frame captured with no recorded generation (a session registered without one: the direct API, and transports that don't pass one, #240's defaults) is sent by `SessionID`, as today. q2's guard needs a generation on both sides; its row registers both connections with one.
 - **The event's error reply keeps the membership guard** and gains the same generation stamp.
 - **Out of reach today: the frame's own generation.** A frame of generation 1 that reaches `_onMessageImpl` after generation 2's registration gets stamped 2 at its capture. Closing that needs the transport to pass the generation with the frame. That is an additive delegate change in the family of B3-4's D2 stamp and #240's defaults. It is unreachable while NIO mints a fresh `SessionID` per connection, the contract `handleConnection` states. It is left to #652, which owns `SessionID` reuse. q2's row is built in the order the capture covers, and its doc names the uncovered order.
 
@@ -100,6 +105,15 @@ Row x1 extends `disconnectDuringSubmitReturn`: the disconnect lands between the 
 The disconnect's step (B3-1b's `disconnect` flow), and the other ends of a session's state (a close, the land-failure close, the teardown), mark every entry of that session and generation `ended`. In the same step they end each `.actionAnswer(token)` key for entries in `.waiting`. A disconnect with no generation (the router's leave-and-close) ends all the session's entries, as today's ID-only end does.
 
 This replaces `actionResponseTickets`, `actionResponseTasks`, `trackActionResponse` and `finishActionResponse`.
+
+### 2.6 When `.actionSubmitted` never steps for its caller (rev 1, Review's should)
+
+- **The caller's policy is `.ignoresCancel`.** Today `handleActionRequest` awaits the submit to its end, so a cancelled inbound task doesn't withdraw an intake that already started.
+- **The adapter's teardown with `.submitting` entries.**
+  - `TurnActor`'s contract (`TurnActor.swift:9–10`): a `sendAndWait` still waiting when the core is released is a bug, so the adopter answers its callers first. The teardown's step therefore replies to every `.submitting` entry's caller with `.landClosed` and marks the entry ended, before `endAll`.
+  - The intake's work keeps running: an effect's task keeps the actor alive until its result has been handled (`TurnActor.swift:6–7`).
+  - A late `.pending` still gets its consume. It doesn't rely on a step after `endAll` being able to start work. Instead, `perform`'s `.actionSubmit` settles the read itself: when the submit returns `.pending(sequence)` and the adapter's core has ended (a nonisolated flag that `endAll` sets), it runs `.actionConsume`'s read inline before it returns. That is the core's rule for work that changes something outside: it settles before returning. **Assumption**, row t1: an adapter torn down with a held intake answers the caller at the teardown, and the late `.pending` leaves `slots: 0`.
+- **A refused intake** (the adapter's core is closed, so `sendAndWait` throws `TurnError`). `handleActionRequest` answers the client in that catch segment with the error frame today's refused intake gives (`LandInputRejection.landClosed`, the same `handleActionError` mapping). If the writer has already finished, the frame is dropped, as any frame is today after destruction. Events: no reply, as today for a closed land's queued event. Row t2.
 
 ### 2.5 Order (S3, S5) and the counter (S6)
 
@@ -143,6 +157,8 @@ Each row is red first where today's code allows. Each is an **assumption** until
 | o1 | Frames N and N+1 from one connection reach the keeper's intake in order; a pending answer doesn't block N+1 |
 | f1 | An answer that doesn't encode fails the land, through `.landFailureNoted` (today's #691 rows, on the core) |
 | c1 | The counter counts a dropped answer |
+| t1 | The adapter torn down with an intake held: the caller is answered `.landClosed` at the teardown, and the late `.pending` is consumed (`slots: 0`) (rev 1) |
+| t2 | An action after the adapter's core closed: the client gets today's `landClosed` error frame, or nothing once the writer finished (rev 1) |
 
 **Mutants, for the cloud:**
 - the `.actionConsume` branch removed: x1 goes red (a slot is left);
