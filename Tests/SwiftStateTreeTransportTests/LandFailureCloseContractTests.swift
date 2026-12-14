@@ -52,10 +52,13 @@ private actor HeldCloseConnection: WebSocketConnection {
     }
 }
 
-/// Waits until the land's destroy handler ran and the drain's task ended (the teardown included).
-private func awaitDestroy(_ keeper: LandKeeper<some StateNodeProtocol>, _ log: FailureLog, sourceLocation: SourceLocation = #_sourceLocation) async {
+/// Waits until the land's destroy handler ran and the drain's task ended (the teardown
+/// included). The destroy handler's own log entry is waited for first, bounded and required, so
+/// a regression that parks the destroy unwinds through the caller's gate-opening `defer` instead
+/// of hanging in `waitUntilDrained`, which has no bound and ignores cancellation.
+private func awaitDestroy(_ keeper: LandKeeper<some StateNodeProtocol>, _ log: FailureLog, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+    try #require(await log.waitFor { $0.contains("finalize") }, "the destroy handler never ran", sourceLocation: sourceLocation)
     await keeper.waitUntilDrained()
-    #expect(await log.waitFor { $0.contains("finalize") }, "the destroy handler never ran", sourceLocation: sourceLocation)
     await keeper.waitForDrainTaskForTesting()
 }
 
@@ -83,9 +86,13 @@ private struct FailingLand {
         keeper = LandKeeper(definition: definition, initialState: RegisterSessionTestState(), autoStartLoops: false) // keeper-entry: allow the fixture's own adapter; the failure teardown reaches landDidFail through it
         adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "land-failure-close") // keeper-entry: allow the failure teardown must reach this adapter through the keeper's own transport; no join runs, so the join budget is not in play
         await keeper.setTransport(adapter)
-        // Initialized before the failure: a land that fails before its initialization ran skips
-        // its destroy handlers, and the rows read the handler's log.
-        await keeper.stepTickOnce() // keeper-entry: allow initialize the keeper before it fails; a land that fails first skips its destroy handlers
+        // Initialized before the failure, so the failure lands on a started keeper. The contract
+        // is narrower than "a land that fails first skips its destroy handlers": the drain skips
+        // them only when a required initialization never applied (`initializationApplied ||
+        // behavior.ops.initialize == nil`, KeeperDrainFlow:173-174). This land has no
+        // `OnInitialize`, so it would finalize either way; the rows' stability comes from waiting
+        // on the handler's log entry, not from this step.
+        await keeper.stepTickOnce() // keeper-entry: allow start the keeper before it fails, so the failure lands on a started keeper
         if connects {
             _ = await transport.handleConnection(sessionID: session, connection: connection, authInfo: nil)
             await adapter.onConnect(sessionID: session, clientID: ClientID("contract-c"))
@@ -105,7 +112,7 @@ struct LandFailureCloseContractTests {
         try #require(await land.connection.entered.waitForArrivals(1), "the 4016 close started")
         #expect(land.log.entries == ["close-start"], "a destroy handler ran while the close was held")
         land.connection.release.open()
-        await awaitDestroy(land.keeper, land.log)
+        try await awaitDestroy(land.keeper, land.log)
         #expect(land.log.entries == ["close-start", "close-end", "finalize"])
         #expect(await land.connection.closes == [SessionClose.Code.landFailed])
     }
@@ -126,7 +133,7 @@ struct LandFailureCloseContractTests {
         #expect(land.log.entries.isEmpty, "a destroy handler ran while the hook was held")
         #expect(land.connection.entered.arrivalCount == 0, "the adapter started a close while the host's hook was held")
         hookRelease.open()
-        await awaitDestroy(land.keeper, land.log)
+        try await awaitDestroy(land.keeper, land.log)
         #expect(land.log.entries == ["hook-end", "finalize"])
         #expect(land.connection.entered.arrivalCount == 0, "the adapter closed a session the host's stop had closed")
         #expect(await land.connection.closes.isEmpty)
@@ -147,7 +154,7 @@ struct LandFailureCloseContractTests {
         try #require(await land.connection.entered.waitForArrivals(1), "the fallback's 4016 close started")
         #expect(land.log.entries == ["hook-end", "close-start"])
         land.connection.release.open()
-        await awaitDestroy(land.keeper, land.log)
+        try await awaitDestroy(land.keeper, land.log)
         #expect(land.log.entries == ["hook-end", "close-start", "close-end", "finalize"])
         #expect(await land.connection.closes == [SessionClose.Code.landFailed])
     }
@@ -169,7 +176,7 @@ struct LandFailureCloseContractTests {
         #expect(await late.entered.waitForArrivals(1), "the late session was not in the close set")
         land.connection.release.open()
         late.release.open()
-        await awaitDestroy(land.keeper, land.log)
+        try await awaitDestroy(land.keeper, land.log)
         #expect(await land.connection.closes == [SessionClose.Code.landFailed])
         #expect(await late.closes == [SessionClose.Code.landFailed])
     }
@@ -184,7 +191,7 @@ struct LandFailureCloseContractTests {
         #expect(await !land.adapter.isConnected(sessionID: land.session), "the close didn't run the session's disconnect first")
         #expect(land.log.entries == ["close-start"], "a destroy handler ran while the close was held")
         land.connection.release.open()
-        await awaitDestroy(land.keeper, land.log)
+        try await awaitDestroy(land.keeper, land.log)
         #expect(land.log.entries == ["close-start", "close-end", "finalize"])
     }
 
@@ -199,7 +206,7 @@ struct LandFailureCloseContractTests {
         #expect(await land.adapter.teardownTicketEnds == before + 1)
         #expect(land.log.entries == ["close-start"], "the host's teardown cut the close short or ran the destroy")
         land.connection.release.open()
-        await awaitDestroy(land.keeper, land.log)
+        try await awaitDestroy(land.keeper, land.log)
         // The keeper's own teardown is the second one.
         #expect(await land.adapter.teardownTicketEnds == before + 2)
         #expect(land.log.entries == ["close-start", "close-end", "finalize"])
@@ -210,7 +217,7 @@ struct LandFailureCloseContractTests {
     func emptyCloseSet() async throws {
         let land = await FailingLand(connects: false)
         await land.keeper.failLandForTesting(testFailure)
-        await awaitDestroy(land.keeper, land.log)
+        try await awaitDestroy(land.keeper, land.log)
         #expect(land.log.entries == ["finalize"])
         #expect(land.connection.entered.arrivalCount == 0)
         #expect(await land.adapter.teardownTicketEnds == 1)
@@ -229,7 +236,7 @@ struct LandFailureCloseContractTests {
         await land.adapter.endAndCloseSessionForTesting(land.session, code: SessionClose.Code.slowConsumer)
         try #require(await lagClosed.waitForArrivals(1), "the lag close's Task finished")
         land.connection.release.open()
-        await awaitDestroy(land.keeper, land.log)
+        try await awaitDestroy(land.keeper, land.log)
         #expect(await land.connection.closes == [SessionClose.Code.landFailed])
         #expect(land.connection.entered.arrivalCount == 1, "a second physical close reached the connection")
     }
@@ -244,7 +251,7 @@ struct LandFailureCloseContractTests {
         await land.adapter.endAndCloseSessionForTesting(land.session, code: SessionClose.Code.slowConsumer)
         try #require(await lagClosed.waitForArrivals(1), "the lag close's Task finished")
         await land.keeper.failLandForTesting(testFailure)
-        await awaitDestroy(land.keeper, land.log)
+        try await awaitDestroy(land.keeper, land.log)
         #expect(await land.connection.closes == [SessionClose.Code.slowConsumer])
         #expect(land.connection.entered.arrivalCount == 1, "a second physical close reached the connection")
         #expect(land.log.entries == ["close-start", "close-end", "finalize"])
@@ -330,7 +337,7 @@ private struct RoutedFailingLand {
             await adapter.setJoinFlipHeldForTesting(false)
             await adapter.syncNow()
             await router.waitForNoPendingFlipForTesting()
-            #expect(await connection.log.waitFor { $0.contains("joinResponse") }, "the join was answered")
+            #expect(await connection.log.waitFor { $0.contains("send:joinResponse") }, "the join was answered")
         }
     }
 
@@ -355,9 +362,9 @@ private final class RoutedContractConnection: WebSocketConnection, @unchecked Se
 
     func send(_ data: Data, kind: WebSocketFrameKind) async throws {
         if let message = try? JSONDecoder().decode(TransportMessage.self, from: data), case .joinResponse = message.payload {
-            log.append("joinResponse")
+            log.append("send:joinResponse")
         } else {
-            log.append("frame")
+            log.append("send:frame")
         }
     }
     func close() async throws { await record(1000) }
@@ -370,16 +377,31 @@ private final class RoutedContractConnection: WebSocketConnection, @unchecked Se
     }
 
     var closes: [String] { log.events.filter { $0.hasPrefix("close:") } }
-    var frames: Int { log.events.filter { $0 == "frame" }.count }
+    /// Every send the connection got, a join response included; the closes are counted apart.
+    var sends: Int { log.events.filter { $0.hasPrefix("send:") }.count }
 }
 
-/// The adapter's state as the first close found it.
+/// The adapter's state as the first physical close found it. The first observation wins and a
+/// later close can't overwrite it, so it is what the first close saw.
 private final class CloseSnapshot: @unchecked Sendable {
-    typealias Seen = (ended: Bool, drain: Int?, dropped: Int)
+    typealias Seen = (bothEnded: Bool, drain: Int?, dropped: Int)
     private let lock = NSLock()
     private var seen: Seen?
-    func set(ended: Bool, drain: Int?, dropped: Int) { lock.withLock { seen = (ended, drain, dropped) } }
+    func setIfFirst(bothEnded: Bool, drain: Int?, dropped: Int) { lock.withLock { if seen == nil { seen = (bothEnded, drain, dropped) } } }
     var value: Seen? { lock.withLock { seen } }
+}
+
+/// Runs the call off the test and bounds the wait for its return, so a regression that makes it
+/// wait on the router's held disconnect forward fails here (the caller's `defer` opens the
+/// forward) instead of closing a cycle: test, call, close, forward, the test's gate.
+private func failThroughTheCall(_ adapter: TransportAdapter, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+    let returned = TestGate()
+    returned.open()
+    Task {
+        await adapter.landDidFail(testFailure)
+        await returned.arrive()
+    }
+    try #require(await returned.waitForArrivals(1), "landDidFail didn't return while the router's forward was held", sourceLocation: sourceLocation)
 }
 
 @Suite("A failed land's closes behind a router (#1312 M3 step 1)", .timeLimit(.minutes(2)), .resolverDeadlinesOff, .joinBudgetOff)
@@ -393,7 +415,7 @@ struct LandFailureCloseRoutedContractTests {
         #expect(await land.adapter.isJoined(sessionID: land.session))
         await land.keeper.failLandForTesting(testFailure)
         try #require(await forwarding.waitForArrivals(1), "the router's forward started and is held")
-        await awaitDestroy(land.keeper, land.log)
+        try await awaitDestroy(land.keeper, land.log)
         #expect(land.log.entries == ["finalize"], "the destroy handler didn't run, or ran user code after it: \(land.log.entries)")
         #expect(await land.adapter.isJoined(sessionID: land.session), "the forward had already cleared the session")
         #expect(land.connection.closes == ["close:\(SessionClose.Code.landFailed)"])
@@ -409,7 +431,7 @@ struct LandFailureCloseRoutedContractTests {
         #expect(!bookkeeping.expectedAdmission && !bookkeeping.memberJoinAttempt)
     }
 
-    @Test("f8: at the first close the session is already ended and its deferred-inbound drain is gone, its frames counted as dropped")
+    @Test("f8: at the first physical close every session is already ended, and the deferred-inbound drain is gone, its frames counted as dropped")
     func stateEndsBeforeTheFirstClose() async throws {
         let land = try await RoutedFailingLand.make()
         let forwarding = await land.holdDisconnectForward()
@@ -426,18 +448,29 @@ struct LandFailureCloseRoutedContractTests {
         let queued = try #require(await land.adapter.inboundAfterFlipCount(land.session), "no drain to populate")
         #expect(queued == 2, "the fixture must leave two frames in the drain")
         let droppedBefore = await land.adapter.inboundDroppedForJoiningSessions
-        // At the first close (the connection records before it closes), the state already ended.
+        // A second session, connected and not joined, is in the close set too: a regression that
+        // ends and closes the sessions one at a time ends only the first one's state before the
+        // first close.
+        let peer = SessionID("contract-peer"), peerConnection = RoutedContractConnection()
+        _ = await land.transport.handleConnection(sessionID: peer, connection: peerConnection, authInfo: nil)
+        await land.adapter.onConnect(sessionID: peer, clientID: ClientID("contract-peer-c"))
+        // At the first physical close of either connection (each records before it closes), read
+        // both sessions' ended marks; the first observation is kept.
         let atClose = CloseSnapshot()
         let adapter = land.adapter, session = land.session
-        land.connection.setOnClose {
-            let ended = await adapter.joinEndStateForTesting(session).ended
+        let observe: @Sendable () async -> Void = {
+            let first = await adapter.joinEndStateForTesting(session).ended
+            let second = await adapter.joinEndStateForTesting(peer).ended
             let drain = await adapter.inboundAfterFlipCount(session)
             let dropped = await adapter.inboundDroppedForJoiningSessions
-            atClose.set(ended: ended, drain: drain, dropped: dropped)
+            atClose.setIfFirst(bothEnded: first && second, drain: drain, dropped: dropped)
         }
-        await land.adapter.landDidFail(testFailure)
+        land.connection.setOnClose(observe)
+        peerConnection.setOnClose(observe)
+        try await failThroughTheCall(land.adapter)
         let seen = try #require(atClose.value, "the close never ran")
-        #expect(seen.ended, "the session wasn't ended when its close started")
+        #expect(peerConnection.closes == ["close:\(SessionClose.Code.landFailed)"], "the second session wasn't closed")
+        #expect(seen.bothEnded, "a session wasn't ended when the first close started")
         #expect(seen.drain == nil, "the deferred-inbound drain was still there when the close started")
         #expect(seen.dropped == droppedBefore + queued, "the drain's frames weren't counted as dropped before the close")
     }
@@ -449,12 +482,17 @@ struct LandFailureCloseRoutedContractTests {
         defer { forwarding.open() }
         try await land.join(flipped: false)
         #expect(await land.adapter.routerAnswerOwed[land.session] != nil, "the fixture must owe the router's answer before the failure")
-        let framesBefore = land.connection.frames
-        await land.adapter.landDidFail(testFailure)
+        await land.adapter.waitForOutboundIdleForTesting()
+        await land.transport.flushSessionQueues()
+        let sendsBefore = land.connection.sends
+        try await failThroughTheCall(land.adapter)
         // The router's disconnect forward is held, and no teardown ran: only the failure's close
         // can have taken it.
         #expect(await land.adapter.routerAnswerOwed[land.session] == nil, "the owed answer outlived the failure's close")
-        #expect(land.connection.frames == framesBefore, "the close sent a frame")
+        // Every send counts, a join response included, read once the outbound work settled.
+        await land.adapter.waitForOutboundIdleForTesting()
+        await land.transport.flushSessionQueues()
+        #expect(land.connection.sends == sendsBefore, "the close sent a frame or a join response")
         #expect(land.connection.closes == ["close:\(SessionClose.Code.landFailed)"])
     }
 
@@ -465,7 +503,7 @@ struct LandFailureCloseRoutedContractTests {
         defer { forwarding.open() }
         try await land.join(flipped: true)
         let droppedBefore = await land.adapter.inboundDroppedForJoiningSessions
-        await land.adapter.landDidFail(testFailure)
+        try await failThroughTheCall(land.adapter)
         // A frame that isn't a sync ack (an ack is handled before the check), sent before the
         // disconnect (held) removes the mark: it goes to the adapter directly.
         await land.adapter.onMessage(try land.actionFrame("after"), from: land.session)
