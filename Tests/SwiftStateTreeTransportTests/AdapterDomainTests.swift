@@ -34,7 +34,7 @@ private func makeLand() -> (keeper: LandKeeper<AdapterDomainState>, adapter: Tra
         Rules { OnJoin { state, _ in state.joins += 1 } }
     }
     let keeper = LandKeeper(definition: definition, initialState: AdapterDomainState(), autoStartLoops: false) // keeper-entry: allow the test crosses between the keeper, its core and the real adapter
-    return (keeper, TransportAdapter(keeper: keeper, transport: WebSocketTransport(), landID: "adapter-domain"))
+    return (keeper, TransportAdapter(keeper: keeper, transport: WebSocketTransport(), landID: "adapter-domain")) // keeper-entry: allow the test crosses between the keeper, its core and the real adapter; no join runs, so the join budget is not in play
 }
 
 @Suite("Adapter domain: the real adapter shares the keeper's executor")
