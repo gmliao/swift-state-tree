@@ -344,8 +344,12 @@ struct LandRouterTests {
         let sessionID = SessionID("sess-1")
         let clientID = ClientID("cli-1")
 
-        // 1. Connect
+        // 1. Connect: connected and unjoined. The router alone knows the session: no land is
+        // created before the join, so no adapter has heard of it.
         await router.onConnect(sessionID: sessionID, clientID: clientID)
+        #expect(await router.isConnected(sessionID: sessionID), "Session should be connected before its join")
+        #expect(!(await router.isBound(sessionID: sessionID)), "Session shouldn't be bound before its join")
+        #expect(await landManager.listLands().isEmpty, "a land was created before the join")
 
         // 2. Join
         let joinMsg = TransportMessage.join(
@@ -358,6 +362,7 @@ struct LandRouterTests {
         )
         await router.onMessage(try JSONEncoder().encode(joinMsg), from: sessionID)
         await joinFlipped(router)
+        #expect(await router.isConnected(sessionID: sessionID), "Session should stay connected after its join")
 
         // Assert: Should be bound
         guard let landID = await router.getBoundLandID(for: sessionID) else {
@@ -372,9 +377,12 @@ struct LandRouterTests {
         }
         let adapter = container.transportAdapter
 
-        // Assert: TransportAdapter should have session
+        // Assert: TransportAdapter should have session, connected and joined as the player
         let joinedBefore = await adapter.isJoined(sessionID: sessionID)
         #expect(joinedBefore, "TransportAdapter should have session joined")
+        #expect(await adapter.isConnected(sessionID: sessionID), "TransportAdapter should have session connected")
+        #expect(await adapter.getPlayerID(for: sessionID) == PlayerID("player-1"), "TransportAdapter should map the session to its player")
+        #expect(await adapter.getSessions(for: PlayerID("player-1")) == [sessionID], "TransportAdapter should map the player to the session")
         #expect(await container.keeper.currentState().players[PlayerID("player-1")] == "Joined", "OnJoin didn't add the player")
 
         // 3. Disconnect

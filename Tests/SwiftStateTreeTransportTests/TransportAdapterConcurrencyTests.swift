@@ -231,16 +231,23 @@ func testRapidConnectDisconnect() async throws {
         }
     }
 
-    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
-    let h = try await RouterJoinHarness.make(definition, initialState: { ConcurrencyTestState() })
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone). Each
+    // reconnect is a new session ID (the transport refuses an ID in use, #1159), so the guest's
+    // player is the client's, not the session's: every iteration joins as the same guest, and
+    // an entry an earlier leave left behind would refuse the next join (the land doesn't take
+    // over by name).
+    let h = try await RouterJoinHarness.make(
+        definition,
+        initialState: { ConcurrencyTestState() },
+        createGuestSession: { _, clientID in PlayerSession(playerID: "guest-\(clientID.rawValue)") }
+    )
     let keeper = h.keeper, adapter = h.adapter
 
     // Act: Rapidly connect, join, disconnect, reconnect, rejoin
     let client1 = ClientID("cli-1")
+    let guest = PlayerID("guest-cli-1")
 
     for iteration in 1...3 {
-        // A new connection gets a new session ID: the adapter refuses a join on an ID an ended
-        // connection used (#1159).
         let session1 = SessionID("sess-1-\(iteration)")
         await h.connect(session1, clientID: client1)
 
@@ -255,29 +262,52 @@ func testRapidConnectDisconnect() async throws {
         )
         let joinData = try JSONEncoder().encode(joinRequest)
         await h.send(joinData, from: session1)
+        // The disconnect's subject is a completed join: its flip, JoinResponse and firstSync.
+        await h.settle()
 
-        // Verify joined
+        // Verify joined, as the same guest
         let joined = await adapter.isJoined(sessionID: session1)
         #expect(joined, "Session should be joined in iteration \(iteration)")
+        #expect(await adapter.getPlayerID(for: session1) == guest, "Iteration \(iteration) joined as another player")
+        #expect(await keeper.currentState().players == [guest: "Joined"], "Iteration \(iteration)'s keeper players")
 
-        // Disconnect
-        // `onDisconnect` returns once the membership queue has run the leave.
+        // Disconnect: waits for the router's forward and the adapter's leave.
         await h.disconnect(session1)
 
         // Verify not joined
         let notJoined = await adapter.isJoined(sessionID: session1)
         #expect(!notJoined, "Session should not be joined after disconnect in iteration \(iteration)")
+        #expect(await adapter.getSessions(for: guest).isEmpty, "The guest kept a session after disconnect in iteration \(iteration)")
     }
 
     // Final state check
     let state = await keeper.currentState()
     #expect(state.players.isEmpty, "State should be empty after all disconnects")
+    #expect(state.joinCount == 3, "Each iteration's join should run OnJoin once, got \(state.joinCount)")
 }
 
-@Test("Join during leave maintains state consistency")
+/// Holds the OnLeave resolver of a session registered here ("Join during leave").
+private enum JoinDuringLeaveHold {
+    static let gates = KeyedGates<SessionID, TestGate> { TestGate() }
+}
+
+@PlainData
+struct JoinDuringLeaveOutput: ResolverOutput {}
+
+struct JoinDuringLeaveResolver: ContextResolver {
+    typealias Output = JoinDuringLeaveOutput
+
+    static func resolve(ctx: ResolverContext) async throws -> JoinDuringLeaveOutput {
+        if let gate = JoinDuringLeaveHold.gates.registeredGate(ctx.sessionID) {
+            await gate.arrive()
+        }
+        return JoinDuringLeaveOutput()
+    }
+}
+
+@Test("Join during leave maintains state consistency", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 func testJoinDuringLeave() async throws {
     // Arrange
-    let onJoinCallCount = ManagedCounter()
     let onLeaveCallCount = ManagedCounter()
     // Counts the OnLeave handler's increment (open, so arrivals only count).
     let leaveCounted = TestGate()
@@ -287,19 +317,17 @@ func testJoinDuringLeave() async throws {
         "concurrency-test",
         using: ConcurrencyTestState.self
     ) {
-        // The join races the leave by timing: when its intake comes first it finds the live
-        // entry and takes over by name, without a token (#1097 step 6).
+        // Takes over by name, without a token (#1097 step 6), should the join find a live entry.
         AccessControl { UnverifiedTakeover() }
         Rules {
             OnJoin { state, ctx in
                 state.players[ctx.playerID] = "Joined"
                 state.joinCount += 1
-                Task {
-                    await onJoinCallCount.increment()
-                }
             }
 
-            OnLeave { state, ctx in
+            // The first session's leave is held in its resolver: the leave has begun, OnLeave
+            // isn't applied yet.
+            OnLeave(resolvers: JoinDuringLeaveResolver.self) { state, _, ctx in
                 state.players.removeValue(forKey: ctx.playerID)
                 Task {
                     await onLeaveCallCount.increment()
@@ -314,7 +342,10 @@ func testJoinDuringLeave() async throws {
     let keeper = h.keeper, adapter = h.adapter
 
     let playerID = "player-1"
-    let session1 = SessionID("sess-1")
+    let pid = PlayerID(playerID)
+    let session1 = JoinDuringLeaveHold.gates.fresh { SessionID("sess-1-\($0)") }
+    let leaveHeld = JoinDuringLeaveHold.gates.gate(session1)
+    defer { leaveHeld.open() }
     let session2 = SessionID("sess-2")
     let client1 = ClientID("cli-1")
     let client2 = ClientID("cli-2")
@@ -330,14 +361,31 @@ func testJoinDuringLeave() async throws {
     )
     let joinData1 = try JSONEncoder().encode(joinRequest1)
     await h.send(joinData1, from: session1)
+    await h.settle()
+    #expect(await adapter.isJoined(sessionID: session1), "Session 1 should be joined")
 
-    // Act: Start leave, then immediately try to join with same playerID
-    // Since LandKeeper is an actor, operations are serialized, so leave will complete before join
+    // Observes the adapter's membership queue: the leave's item is its first arrival from here,
+    // the second join's the second (an open gate only counts).
+    let joinQueued = TestGate()
+    joinQueued.open()
+    await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued, arrival: 2) { await joinQueued.arrive() }.hook)
+
+    // Act: the first session's leave starts, and is held in its OnLeave resolver. Its end is
+    // reported through a gate, so the test never awaits a call a regression could park.
+    let leaveEnded = TestGate()
+    leaveEnded.open()
     let leaveTask = Task {
         await h.disconnect(session1)
+        await leaveEnded.arrive()
+    }
+    defer { leaveTask.cancel() }
+    guard await leaveHeld.waitForArrivals(1) else {
+        Issue.record("the first session's leave never reached its OnLeave resolver")
+        return
     }
 
-    // Immediately try to join with same playerID (should wait for leave to complete)
+    // Act: while the leave is in flight, a second session joins as the same player. Its item
+    // queues behind the leave in the adapter's membership queue.
     await h.connect(session2, clientID: client2)
     let joinRequest2 = TransportMessage.join(
         requestID: "join-2",
@@ -348,9 +396,26 @@ func testJoinDuringLeave() async throws {
         metadata: nil
     )
     let joinData2 = try JSONEncoder().encode(joinRequest2)
-    await h.send(joinData2, from: session2)
+    let joinEnded = TestGate()
+    joinEnded.open()
+    let joinTask = Task {
+        await h.send(joinData2, from: session2)
+        await joinEnded.arrive()
+    }
+    defer { joinTask.cancel() }
+    guard await joinQueued.waitForArrivals(1) else {
+        Issue.record("the second join never reached the membership queue during the leave")
+        return
+    }
+    // The leave is held: the second join's OnJoin hasn't run, and the first's OnLeave isn't applied.
+    let during = await keeper.currentState()
+    #expect(during.joinCount == 1, "the second join's OnJoin ran during the leave")
+    #expect(during.players == [pid: "Joined"], "the leave's OnLeave applied before its release")
 
-    await leaveTask.value
+    leaveHeld.open()
+    #expect(await leaveEnded.waitForArrivals(1), "the first session's leave didn't end after its release")
+    #expect(await joinEnded.waitForArrivals(1), "the second join didn't end after the leave")
+    await h.settle()
 
     // Assert: First session should be disconnected
     let joined1After = await adapter.isJoined(sessionID: session1)
@@ -359,6 +424,7 @@ func testJoinDuringLeave() async throws {
     // Assert: Second session should be joined
     let joined2 = await adapter.isJoined(sessionID: session2)
     #expect(joined2, "Session 2 should be joined")
+    #expect(await adapter.getSessions(for: pid) == [session2], "The player's sessions")
 
     // Assert: OnLeave should be called
     // The handler counts from an unstructured `Task`, so wait for its arrival.
@@ -366,11 +432,10 @@ func testJoinDuringLeave() async throws {
     #expect(await onLeaveCallCount.value == 1, "OnLeave should be called once")
 
     // Assert: OnJoin should be called twice (first join + second join)
-    #expect(await onJoinCallCount.value == 2, "OnJoin should be called twice")
+    let state = await keeper.currentState()
+    #expect(state.joinCount == 2, "OnJoin should be called twice")
 
     // Assert: State should have player (only one)
-    let state = await keeper.currentState()
-    let pid = PlayerID(playerID)
     #expect(state.players[pid] == "Joined", "Player should be in state")
     #expect(state.players.count == 1, "State should have exactly 1 player")
 }
@@ -399,12 +464,13 @@ func testRapidLeaveAndJoin() async throws {
     let keeper = h.keeper, adapter = h.adapter
 
     let playerID = "player-1"
+    let player = PlayerID(playerID)
     let client = ClientID("cli-1")
 
-    // Act: Rapidly leave and join multiple times
+    // Act: Rapidly leave and join multiple times, as the same player. A new connection gets a
+    // new session ID (the transport refuses an ID in use, #1159); "Multiple state transitions on
+    // one session ID, at the adapter" covers a reused ID.
     for iteration in 1...3 {
-        // A new connection gets a new session ID: the adapter refuses a join on an ID an ended
-        // connection used (#1159).
         let session = SessionID("sess-1-\(iteration)")
         await h.connect(session, clientID: client)
 
@@ -419,13 +485,16 @@ func testRapidLeaveAndJoin() async throws {
         )
         let joinData = try JSONEncoder().encode(joinRequest)
         await h.send(joinData, from: session)
+        // The disconnect's subject is a completed join: its flip, JoinResponse and firstSync.
+        await h.settle()
 
         // Verify joined
         let joined = await adapter.isJoined(sessionID: session)
         #expect(joined, "Session should be joined in iteration \(iteration)")
+        #expect(await adapter.getSessions(for: player) == [session], "The player's sessions in iteration \(iteration)")
+        #expect(await keeper.currentState().players == [player: "Joined"], "Iteration \(iteration)'s keeper players")
 
-        // Disconnect
-        // `onDisconnect` returns once the membership queue has run the leave.
+        // Disconnect: waits for the router's forward and the adapter's leave.
         await h.disconnect(session)
 
         // Verify not joined
@@ -436,5 +505,5 @@ func testRapidLeaveAndJoin() async throws {
     // Final state check
     let state = await keeper.currentState()
     #expect(state.players.isEmpty, "State should be empty after all disconnects")
+    #expect(state.joinCount == 3, "Each iteration's join should run OnJoin once, got \(state.joinCount)")
 }
-

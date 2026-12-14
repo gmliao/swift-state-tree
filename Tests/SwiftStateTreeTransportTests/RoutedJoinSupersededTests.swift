@@ -252,6 +252,19 @@ private struct RoutedSupersedeHarness {
         #expect(await connection.events == supersededAnswer, sourceLocation: sourceLocation)
         #expect(await container.keeper.currentState().joins == joins, sourceLocation: sourceLocation)
     }
+
+    /// After the superseded answer: the routed join's handler returns (`ended`), and nothing
+    /// reaches the session behind the close. Once the handler and the adapter's writer are
+    /// done, a probe frame is sent to the session: behind the close it is dropped, and the
+    /// session's log stays the superseded answer; on a session left open it arrives.
+    func expectHandlerEndedAndNothingAfterTheClose(_ session: SessionID, _ connection: RoutedSupersedeConnection, ended: TestGate, sourceLocation: SourceLocation = #_sourceLocation) async {
+        #expect(await ended.waitForArrivals(1), "the routed join's handler didn't return", sourceLocation: sourceLocation)
+        await container.transportAdapter.waitForOutboundIdleForTesting()
+        await transport.sendSessionFrames([SessionFrame(data: Data("probe".utf8), sessionID: session, connectionGeneration: nil, kind: .text)])
+        await transport.flushSessionQueues()
+        let events = await connection.events
+        #expect(events == supersededAnswer, "\(events)", sourceLocation: sourceLocation)
+    }
 }
 
 @Suite("A routed join superseded during its OnJoin resolvers (#860)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
@@ -273,6 +286,7 @@ struct RoutedJoinSupersededTests {
 
         gate.open()
         await h.expectSupersededAnswer(connection)
+        await h.expectHandlerEndedAndNothingAfterTheClose(session, connection, ended: routedEnded)
     }
 
     @Test("The budget runs out during the resolvers, and the handler leaves its supersede to the timer: the timer answers it with the 4017 close")
@@ -425,6 +439,7 @@ struct RoutedJoinSupersededTests {
         let directError = await direct.value
         #expect(directError == nil, "the direct join threw \(String(describing: directError))")
         await h.expectSupersededAnswer(connection, joins: ["c-a", "c-direct"])
+        await h.expectHandlerEndedAndNothingAfterTheClose(session, connection, ended: routedEnded)
         #expect(gate.arrivalCount == 0, "the routed join reached its OnJoin resolvers")
         #expect(await adapter.inTurnAdmissionCountForTesting == admissionsBefore, "the routed join was admitted")
         let bookkeeping = await adapter.joinBookkeepingForTesting(session)
@@ -521,7 +536,8 @@ struct RoutedJoinSupersededTests {
 // (#1333 PR C, D1). Its two rows have routed counterparts above: "Its JOIN_DENIED is the
 // session's last frame, with the 4017 superseded close behind it" (superseded during OnJoin's
 // resolvers) and "A routed join fenced out at its kick (J2c) by a later join gets the 4017
-// close" (fenced out at its kick).
+// close" (fenced out at its kick). Both await their handler's return and keep the retired
+// helper's probe behind the close (`expectHandlerEndedAndNothingAfterTheClose`).
 
 @Suite("A routed join superseded at its flip (#1443)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct RoutedJoinSupersededAtFlipTests {

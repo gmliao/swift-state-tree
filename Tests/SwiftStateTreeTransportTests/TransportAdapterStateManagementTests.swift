@@ -234,6 +234,57 @@ func testStateQueryMethods() async throws {
     }
 }
 
+/// The adapter's side of the mixed state the router row above can't reach: behind the router an
+/// unjoined connection is the router's alone. Here the adapter heard both connects, and one
+/// session joins with the router's in-turn join (a JoinResponse builder): the other stays
+/// connected and unjoined beside it.
+@Test("State query methods return correct values for a connected, unjoined session beside a joined one, at the adapter")
+func testStateQueryMethodsMixedAtTheAdapter() async throws {
+    let definition = Land(
+        "state-management-test",
+        using: StateManagementTestState.self
+    ) {
+        Rules {
+            OnJoin { state, ctx in
+                state.players[ctx.playerID] = "Joined"
+            }
+        }
+    }
+
+    let transport = WebSocketTransport()
+    let keeper = LandKeeper<StateManagementTestState>( // keeper-entry: allow the adapter hears both connects itself, which the router never forwards (#1495 O5)
+        definition: definition,
+        initialState: StateManagementTestState()
+    )
+    let adapter = TransportAdapter(
+        keeper: keeper,
+        transport: transport,
+        landID: "state-management-test"
+    )
+    await keeper.setTransport(adapter)
+    await transport.setDelegate(adapter)
+
+    let session1 = SessionID("sess-1")
+    let session2 = SessionID("sess-2")
+    let client1 = ClientID("cli-1")
+    let client2 = ClientID("cli-2")
+    let player1 = PlayerID("p1")
+
+    await adapter.onConnect(sessionID: session1, clientID: client1)
+    await adapter.onConnect(sessionID: session2, clientID: client2)
+    try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session1, clientID: client1, playerID: player1)
+
+    #expect(await adapter.isConnected(sessionID: session1), "Session 1 should be connected")
+    #expect(await adapter.isConnected(sessionID: session2), "Session 2 should stay connected beside the join")
+    #expect(await adapter.isJoined(sessionID: session1), "Session 1 should be joined")
+    #expect(!(await adapter.isJoined(sessionID: session2)), "Session 2 should not be joined")
+    #expect(await adapter.getPlayerID(for: session1) == player1, "Session 1 should map to its player")
+    #expect(await adapter.getPlayerID(for: session2) == nil, "Session 2 should not have a playerID")
+    #expect(await adapter.getSessions(for: player1) == [session1], "The player should map to session 1 alone")
+    #expect(await keeper.currentState().players == [player1: "Joined"], "The keeper's players")
+    await keeper.forceShutdown()
+}
+
 @Test("State query methods remain consistent across disconnect and reconnect")
 func testStateQueryMethodsAcrossReconnectLifecycle() async throws {
     let definition = Land(
