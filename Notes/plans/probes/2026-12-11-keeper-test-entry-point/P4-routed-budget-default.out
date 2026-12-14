@@ -1,5 +1,5 @@
 # commit 1f6748bc7e2fd36077882776c88e6eb02f94d92d · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
-$ JOIN_TIMEOUT_MS=1 swift test --skip-build --filter P4RoutedBudgetDefault   (at 1f6748bc7, #1547's head, mac-mini-3, macOS debug)
+$ JOIN_TIMEOUT_MS=1 swift test --skip-build --filter P4RoutedBudgetDefault   (at 1f6748bc7, #1547's head, a Mac mini, macOS debug)
 ◇ Test run started.
 ◇ Test routedControl() started.
 ◇ Test routedDefault() started.
