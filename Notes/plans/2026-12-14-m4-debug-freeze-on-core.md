@@ -1,6 +1,8 @@
 # Plan: the debug freeze on the adapter's core (#1312 M4, B2 row A29)
 
-Rev 1, plan only. Base: main at ba1efb32. Line references are at 18fafb19 unless they name #1556's head (`f47035476`): Sources didn't change between the two except `TurnDomain.swift`, and P2 was rerun at main ba1efb32. It expands the outline in `2026-12-14-action-reply-fence.md` §5 "M4" and answers its open questions (Codex r1 M8).
+Rev 1.1, plan only. Base: main at ba1efb32. Line references are at 18fafb19 unless they name #1556's head (`f47035476`): Sources didn't change between the two except `TurnDomain.swift`, and P2 was rerun at main ba1efb32. It expands the outline in `2026-12-14-action-reply-fence.md` §5 "M4" and answers its open questions (Codex r1 M8).
+
+**Rev 1.1** answers Codex's confirm on rev 1 (d999f9b5f: one must left, M2). Review's round on rev 1 found the same defect on its own, with a third arm: a failed g1's late caller got `.released`. A single `freezeEnded` record couldn't hold two overlapping resume chains: an admission cleared it while an older chain still ran, and a chain's end cleared the newer one's flag. Rev 1.1 keeps the ended spans per generation, each removed only by its own chain's end and its own callers' second entries (§2.1, §2.2, §2.4), adds both of Codex's orders to f0 and f0b, and adds Review's refreeze row to f0b. Review's nit: the two in-step queries' answers emit nothing (§2.6).
 
 **Rev 1** folds in Review's round on rev 0 (8ec553458: 1 must, 1 should) and Codex's (5 must, 7 should, 4 nit):
 - **Review's must:** `debugFreeze()` makes two core entries, so the second re-checks the record before it parks: the condition-variable predicate rule (§2.2). `debugResume` follows the same rule (Codex M2).
@@ -79,17 +81,22 @@ package struct AdapterFreeze: Sendable {      // @PlainData
     var token: String                          // the caller's UUID, made outside the step
     var count: Int
     var settled: FreezeSettledFacts?           // tickId, membershipEpoch: what the response needs
-    var deferredSyncNow: Bool                  // the record's half of the deferred bit (§2.6)
+    var deferredSyncNow: Bool                  // the deferred bit (§2.6)
+    var awaiting: Int                          // callers whose second entry is still to come (rev 1.1)
 }
 var freeze: AdapterFreeze? = nil
 var freezeGeneration: UInt64 = 0               // bumped by each span's first freeze; never reset
-/// The last released span's outcome, for a caller whose second entry comes after the release
-/// (§2.2): its generation, how it ended, and whether its resume chain still runs.
-var freezeEnded: (generation: UInt64, outcome: FreezeOutcome, resuming: Bool)? = nil
+/// Each released span that someone still needs (rev 1.1): its outcome, whether its resume chain
+/// still runs, and how many callers' second entries are still to come (§2.2).
+var freezeEnded: [UInt64: FreezeEnded] = [:]   // FreezeEnded: (outcome, resuming: Bool, awaiting: Int)
 var freezeAutoResumeTimeout: Duration          // from DEBUG_FREEZE_TIMEOUT_SECONDS at init
 var freezeSettleDeadline: Duration = .seconds(10)
 ```
 
+- **`freezeEnded[g]`** (rev 1.1, Codex's confirm on rev 1) is keyed by generation, so overlapping chains don't share one record.
+  - **Written by:** the release step, with `resuming: true` and `awaiting` carried from the record.
+  - **`awaiting`:** the callers that will make a second entry for `g`. An admission that doesn't answer `settled` adds 1 to the record's `awaiting`, as does the last `debugResume` that releases.
+  - **Removed by:** the entry for `g` is removed when `resuming` is false and `awaiting` is 0. Only `g`'s chain end and `g`'s own second entries change it, and no admission or other generation touches it.
 - **`FreezeOutcome`** is plain data: `.released`, `.settleTimedOut`, `.landClosed`, `.landFailed(LandFailure)`, `.outputClosed(LandFailure?)`. These are the errors the settle throws today (TA:7650–7700), and the caller's entry maps each back to the error it throws today.
 - **Keys:** `Key.freeze` is live while a record exists. Its request is the settle, and its timer is the auto-resume. `Key.freezeResume(UInt64)`, one per released generation, carries the resume's requests (§2.4).
 - **Barrier keys**, per generation (Codex S5): `BarrierKey.freezeSettled(UInt64)`, the callers waiting for a span's settle; `BarrierKey.freezeResumed(UInt64)`, the callers waiting for a released span's resume chain.
@@ -101,19 +108,20 @@ var freezeSettleDeadline: Duration = .seconds(10)
 - **`debugFreeze()`, two entries:**
   1. The entry makes the token (`UUID().uuidString`, outside any step) and asks the core `query(.freezeAdmit(token:))`.
   2. The admission step:
-     - With no record: it bumps `freezeGeneration`, clears `freezeEnded`, makes the record, starts `.freeze`, and makes the settle request under it (§2.3).
+     - With no record: it bumps `freezeGeneration`, makes the record, starts `.freeze`, and makes the settle request under it (§2.3). It leaves `freezeEnded` alone (rev 1.1).
      - Every admission: `count += 1`. The timer is armed at `now + freezeAutoResumeTimeout`, re-arming a live one (§2.5).
-     - It answers `.freezeAdmitted(generation, token, count, reused, settled: Bool)`.
+     - It answers `.freezeAdmitted(generation, token, count, reused, settled: Bool)`. Unsettled, it adds 1 to the record's `awaiting`: this caller's second entry is still to come.
   3. A settled span answers the caller at once. Otherwise the caller sends `sendAndWait(.awaitFreezeSettled(g), cancellation: .ignoresCancel)`. Today's `settleTask.value` ignores the caller's cancellation too.
   4. **The await step re-checks before it parks** (Review's must). The settle's result step can run between the two entries.
      - **The record of `g` is live and settled:** answer `true` now; a waiter that only parked would miss the release, a lost wakeup.
-     - **Live, not settled:** park on `.freezeSettled(g)`.
-     - **No record of `g`, and `freezeEnded` names `g`:** its outcome. A failure with `resuming` set parks on `.freezeResumed(g)` until the chain ends (§2.4); otherwise the step answers at once. Today's late caller gets the settle's error from `settleTask.value` (TA:7549–7559), not `.released`.
-     - **Otherwise** (a newer span): `.released`.
+     - **Live, not settled:** park on `.freezeSettled(g)`, taking 1 from the record's `awaiting` (the release carries the rest).
+     - **No record of `g`, and `freezeEnded[g]` exists:** its outcome. A failure with `resuming` set parks on `.freezeResumed(g)` until `g`'s chain ends (§2.4); otherwise the step answers at once (a success outcome answers `.released`, as TA:7562 does today). Either way it takes 1 from `awaiting`, and removes the entry once nothing needs it. Today's late caller holds its own span's `settleTask` (TA:7544), so it gets that span's error, not `.released`, also after a newer span began.
+     - **Live and settled:** it also takes 1 from `awaiting`.
+     - **No record of `g` and no `freezeEnded[g]`:** unreachable while `awaiting` counts this caller; the step answers `.released` and trips a debug assert.
   5. After the answer, the entry reads the record: a released or newer span throws `.released`, as TA:7562 does. Otherwise it builds the response.
 - **`debugResume(freezeToken:)`, two entries** (Codex M2):
   1. `query(.freezeResume(token:))`. A token that doesn't match the live record's answers `.notMatched(count)`, and a reference that isn't the last answers `.dropped(count)`. The last one runs the release (§2.4) in the same step and answers `.released(g)`.
-  2. After `.released(g)`, the entry sends `sendAndWait(.awaitFreezeResumed(g))`. Its step re-checks: `freezeEnded` names `g` with `resuming` set → park on `.freezeResumed(g)`; otherwise answer now. Only then does `debugResume` return `resumed: true`. Today's last resume returns after `debugReleaseFreeze` (TA:7606–7607): the keeper resumed, the deferred sync ran, and the joins' turn was requested. Rows read the keeper right after (TransportAdapterDebugFreezeTests:332–335, 500–501).
+  2. After `.released(g)`, the entry sends `sendAndWait(.awaitFreezeResumed(g))`. Its step re-checks `freezeEnded[g]`: `resuming` set → park on `.freezeResumed(g)`; otherwise answer now. Either way it takes 1 from `awaiting` (the releasing query added it), and removes the entry once nothing needs it. Only then does `debugResume` return `resumed: true`. Today's last resume returns after `debugReleaseFreeze` (TA:7606–7607): the keeper resumed, the deferred sync ran, and the joins' turn was requested. Rows read the keeper right after (TransportAdapterDebugFreezeTests:332–335, 500–501).
 - **`debugProjection(playerID:)`:** a `core.read` of the record and the slot. It stays a synchronous read: its only callers are admin routes, outside any segment.
 - **`isDebugFrozen()`:** a `core.read`.
 - **The setters:** control inputs (§2.1).
@@ -149,7 +157,7 @@ This is refusal by absence: what was the ticket is now the key's generation.
 **The release step** (the last resume, the timer, or a failed settle):
 - `turn.end(.freeze)`: the settle request is cancelled and the timer dropped, a fire already on its way included (P1 b).
 - `.freezeSettled(g)`'s waiters: `.released` for a resume's or the timer's release; the settle's outcome for a failed settle (§2.3, re-parked until the chain ends).
-- The record goes, and the slot is cleared for `g`. `freezeEnded` = `(g, outcome, resuming: true)`.
+- The record goes, and the slot is cleared for `g`. `freezeEnded[g]` = `(outcome, resuming: true, awaiting: record.awaiting)`, plus 1 when a `debugResume` query releases.
 - The deferred bit is taken: `deferred = record.deferredSyncNow`.
 - It emits `.freezeReleased(g, deferred)`. `flush` reads `debugFreezeKeepsEventsUnsent` in the release's segment (today's TA:7807) and sends `.freezeResumeStart(g, runSyncNow: deferred || keepsEventsUnsent)`. That step starts `.freezeResume(g)` and makes the chain's first request.
 
@@ -161,9 +169,9 @@ This is refusal by absence: what was the ticket is now the key's generation.
    - **Its step:** with a live record, or a back-pressure or failed result, the chain ends. Otherwise, the third request.
 3. **`.freezeJoinSync(g)`:** its worker checks `hasJoinsAwaitingSyncIsolated()` and awaits `keeper.requestJoinSyncTurn()`. Its result step ends the chain.
 
-**The chain's end, on every branch:** `turn.end(.freezeResume(g))`, `freezeEnded.resuming = false`, and `.freezeResumed(g)`'s waiters released and answered. That is the resume's caller with `true`, and a failed settle's callers with their outcome. Each branch above ends the chain exactly once, and no branch ends without it.
+**The chain's end, on every branch:** `turn.end(.freezeResume(g))`, `freezeEnded[g].resuming = false` (this chain's own generation only), the entry removed if `awaiting` is 0, and `.freezeResumed(g)`'s waiters released and answered. That is the resume's caller with `true`, and a failed settle's callers with their outcome. Each branch above ends the chain exactly once, and no branch ends without it.
 
-**The keys stay separate.** A refreeze doesn't end a resume: `.freezeResume(g)` isn't `.freeze`, as today's release goes on across a refreeze. Two releases close together (g, then g+1) run two resumes under two keys, as today's two `debugReleaseFreeze` calls do. `freezeEnded` names only the last one; a caller of the older g whose second entry comes after the newer release is answered `.released` (a newer span), as TA:7562's check answers it today.
+**The keys stay separate.** A refreeze doesn't end a resume: `.freezeResume(g)` isn't `.freeze`, as today's release goes on across a refreeze. Two releases close together (g, then g+1) run two resumes under two keys, as today's two `debugReleaseFreeze` calls do. Each has its own `freezeEnded` entry, so neither's end or admission touches the other's (rev 1.1).
 
 ### 2.5 The timer (P1)
 
@@ -181,6 +189,8 @@ The auto-resume is `.freeze`'s key timer: `turn.timer(at: now + autoResume, for:
 
 The record is the one source of truth: no mirror, no second deferred bit.
 
+**Their answers emit nothing** (rev 1.1, Review's nit): no output, request, timer or wait, so the segment that answers them has nothing to flush inside the keeper's turn. A debug assert in the two answers checks that the turn's staged products are unchanged.
+
 **A refused query** would mean a new path reaches the reads with the core stepping or reading. The guard ends the land through the keeper (`refuseNestedQuery`), as for any nested entry; the read answers as an unfrozen adapter would (`false`, no deferral), and row f6 pins the four paths.
 
 **Rejected:** a mirror on the flow behavior (rev 0), because P3 shows it isn't needed and it would be a second source of truth. Mail, because a full mailbox refuses a post (TA:1461), and a lost deferral is a lost sync.
@@ -194,7 +204,7 @@ The record is the one source of truth: no mirror, no second deferred bit.
 | the timer | the next admission (replaced), the key's end, or its fire |
 | `.freezeSettled(g)` waiters | the success step, or the release step (re-parked on `.freezeResumed(g)` for a failure) |
 | `.freezeResumed(g)` waiters | the chain's end (every branch) |
-| `freezeEnded` | the next span's admission; `resuming` cleared by the chain's end |
+| `freezeEnded[g]` | `g`'s chain end and `g`'s callers' second entries, once `resuming` is false and `awaiting` is 0 |
 | the slot's copy for `g` | the release step |
 | the durations | never (configuration, set through steps) |
 | `Key.freezeResume(g)` and its requests | the resume's last step (each branch ends the key) |
@@ -248,8 +258,8 @@ The fates of TransportAdapterDebugFreezeTests' 29 rows (at #1556's head) are kep
 - **#1556's R9 row** (991) and the detached-attachment row (966) are kept as #1556 left them.
 
 New rows, red first where today's code allows:
-- **f0** (Review's must): a caller held between its admission and its await entry (a hold in the entry, `.freezeBetweenEntries`), one arm per outcome. Settled first: it is answered `true` at once, not parked. Failed first: it gets the settle's error after the chain ends, not `.released`. Released and refrozen first: `.released`.
-- **f0b** (Codex M2): the last `debugResume` returns only after the chain's end. With the keeper's resume held (`.freezeKeeperResume` held in its worker), `debugResume` hasn't returned; after the hold, `keeper.isDebugFrozen()` is false when it returns. One arm per branch: a refreeze, back-pressure, a failed sync, and the join turn.
+- **f0** (Review's must): a caller held between its admission and its await entry (a hold in the entry, `.freezeBetweenEntries`), one arm per outcome. Settled first: it is answered `true` at once, not parked. Failed first: it gets the settle's error after the chain ends, not `.released`. Released and refrozen first: `.released`. Rev 1.1 adds Codex's two orders. (a) Release g1 with its keeper resume held, admit g2, then g1's second entry: it parks until g1's chain ends, not answered at once. (b) Release g1, admit g2, g2's settle fails, g1's chain ends while g2's resume is held: g2's late failure caller is answered only at g2's chain end.
+- **f0b** (Codex M2): the last `debugResume` returns only after the chain's end. Rev 1.1, Review: the resume's caller held between its two entries while a refreeze admits g2; its second entry parks until g1's chain ends. And two overlapping chains (g1's and g2's), each caller answered at its own chain's end. With the keeper's resume held (`.freezeKeeperResume` held in its worker), `debugResume` hasn't returned; after the hold, `keeper.isDebugFrozen()` is false when it returns. One arm per branch: a refreeze, back-pressure, a failed sync, and the join turn.
 - **f1:** a restart extends the timer: freeze, wait half the timeout, freeze again; the first deadline passes with the span still frozen; the second releases it (P1 a on the adapter).
 - **f2:** a resume and a due fire, `move(to:)` then `debugResume`: the span is released once, the keeper's resume runs once, and the later `advance` steps nothing (P1 b). Codex S4: `move(to:)` doesn't wake the sleeper, unlike P1 b's held wake, so f2 gets a second arm with a post-wake hold (`HeldTurnClock` gains `holdAfterWake`, as `TestClock` has), and both arms wait for the chain's end (`debugResume` returning) as the completion event.
 - **f3:** two waiters, both parked first (the barrier's waiter count is 2), and a failing settle (a land failure before the keeper turn): both get the failure, once each, the span is released once, and `keeper.debugResume` runs once. Settles §2.3's assumption.
@@ -293,6 +303,8 @@ The adapter core isn't replayed (the keeper is). The rows M9 asks for:
   - `Notes/plans/probes/2026-12-14-m4-debug-freeze-on-core/P4-events-survive.sh` (`.out`): an event queued while the publish is held survives a nested freeze, an ordinary sync, the repair and the lag sync, is present at the held release, and is delivered after the resume (passed). §2.3.
   - `Notes/plans/probes/2026-12-14-m4-debug-freeze-on-core/P5-stale-drain.sh` (`.out`): g2's drain sets the keeper's active generation to 2; g1's cancelled settle drains after it and sets 1; resume 1 thaws the keeper (`resume1 nil false`) while the adapter holds g2. Red is the finding: today's bug. §2.9.
   - `Notes/plans/probes/2026-12-14-m4-debug-freeze-on-core/P6-resume-completion.sh` (`.out`): with the adapter's keeper resume held, today's last `debugResume` hasn't returned (the expectation that it had fails). §2.2, Codex M2.
+- **CI and P3–P6's commit:** the Plan index workflow checks out with `fetch-depth: 0` (`.github/workflows/plan-index.yml:80`), which fetches every branch, so `probe/1565-codex-r0` is a remote-tracking branch there and c1c33428 is reachable (`scripts/check-plan-probes.sh:254–268`). The branch stays on origin while this plan cites it.
+- Probes: none — rev 1.1 changes the ended spans' bookkeeping only (§2.1, §2.2, §2.4). The two orders it fixes come from Codex's executable model of rev 1's transitions, run on the measurement host against a running-set oracle (red at its `state.parks(1) == state.running.contains(1)` and `state.parks(2) == state.running.contains(2)`); rows f0 and f0b hold both orders against the code.
 - Cited, not re-run:
   - `AbandonedWorkerCancellationTests` ("A key's end cancels its request's worker");
   - `MailboxTests` 1–3 (for the rejected mail design);
