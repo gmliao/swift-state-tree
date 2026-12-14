@@ -241,7 +241,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
 
     /// The join budget in effect for a join starting now.
     private var joinBudget: Duration? {
-        guard let override = joinTimeoutForTesting else { return JoinTimeoutConfig.budget }
+        guard let override = joinTimeoutForTesting else { return JoinTimeoutConfig.currentBudget }
         return override == .zero ? nil : override
     }
 

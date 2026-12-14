@@ -2349,7 +2349,7 @@ package actor TransportAdapter: TransportDelegate {
         let waiter = JoinWaiter(ticket: ticket, attemptEnd: attemptEnd)
         joinWaiters[sessionID] = waiter
         if let attemptEnd { routerAnswerOwed[sessionID] = attemptEnd }
-        let deadline = joinDeadline ?? JoinTimeoutConfig.budget.map { ContinuousClock.now + $0 }
+        let deadline = joinDeadline ?? JoinTimeoutConfig.currentBudget.map { ContinuousClock.now + $0 }
         guard let timeout = Self.joinFlipTimeout(override: joinFlipTimeoutForTesting, deadline: deadline) else { return }
         waiter.timeout = Task { [weak self] in
             guard (try? await safeTaskSleep(for: timeout)) != nil, let adapter = self else { return }
