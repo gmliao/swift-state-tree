@@ -1182,6 +1182,7 @@ B3-3d needs #1333, B3-4's code (the ledger read at step 2 of D2d, the hold token
 ## Probes
 
 Probes: none — the 1c-2 PR cut (2026-12-14) is a schedule; its claims are checked by 1c-2a's rows and mutants in the PR, not by a probe.
+Probes: none — the 1c-2a round's wording fix (the unmapped start refuses only on the ledger's word) states what 1c-2a's rows r19 and BindFence r2c check.
 
 `Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P1-reads.sh`, output `P1-reads.out`, run with git grep at d6fc92e1, with no build. It reads:
 - F1: the lanes a join takes, the land lane's doc and the B3 plan's lane rule, and the engine's six hold-release sites, all at exits;
@@ -1374,7 +1375,7 @@ The list of tests that set `joinFlipTimeoutForTesting` is due before code (D3's 
   - **PR cut: 1c-1, then 1c-2a…2d (2026-12-14).** 1c-1 (#1541) wired the join attempt lifecycle onto today's path. The rest of 1c ships as four slices, in order, each green alone with its rows and mutants, and each with the full track. No slice adds code that a later one deletes. An interim shape is named in its PR's body as "interim, removed by 2x", kept thin, and pinned by a row.
     - **1c-2a, the mapping before the keeper join (D2d's mapping, §R6.12's map step).**
       - The start maps the session, then starts the keeper's join with the mapped generation.
-      - An unmapped connection starts no keeper join.
+      - A start the transport maps nothing for, whose accepted connection the ledger says ended, starts no keeper join. With nothing known (no accepted generation), it goes on unmapped, as the bind did before.
       - Both admissions (the keeper's step and the join end's own) read B3-4's ledger for the generation the start mapped, through one helper.
       - The end chain loses its transport link. Its bind commits the start's hold, and every other end undoes it.
       - The mapped generation rides on the attempt's record, not on `KeeperJoinCall`. One attempt per session at a time (the start's check) makes the record the join's, and the admission already reads it. It is never the session's current generation. The keeper's call would add a parameter to `admitJoiningSessionInStep` and its fifty conformers, for the same value.

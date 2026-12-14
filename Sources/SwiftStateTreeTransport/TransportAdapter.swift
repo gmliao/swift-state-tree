@@ -3479,9 +3479,23 @@ package actor TransportAdapter: TransportDelegate {
             ])
         }
         let pending = pendingJoinEnds.removeValue(forKey: key)
-        // A chain that ended before its last act (the core's end) left the record: removed here,
-        // as the end item's exit removed it.
-        if pending?.finished != true { finishJoinRecord(sessionID, endKey: key) }
+        // A chain that ended before its last act left the record: removed here, as the end
+        // item's exit removed it. No such exit is reachable today: the end's begin is a normal
+        // input with no key to park behind and the adapter's core is never closed, so it isn't
+        // refused; its flow has no generation, its caller ignores cancellation, its links don't
+        // throw, and nothing ends the adapter's flows but the start's expiry and the teardown's
+        // stale sweep, which pass it by (#546 B3-3d 1c-2a, Codex M1 on #1553). Should one appear,
+        // the start's hold on the mapping, which only the bind settles, is undone here too: an
+        // ended chain's acts are refused, so no bind commits it afterwards, and an undo of a hold
+        // already settled changes nothing.
+        if pending?.finished != true {
+            assertionFailure("a join end's chain ended before its last act (#546 B3-3d 1c-2a)")
+            let owner = joinAttempts[sessionID]?.endKey == key ? joinAttempts[sessionID]?.mappingOwner : nil
+            finishJoinRecord(sessionID, endKey: key)
+            if let owner, let webSocketTransport = transport as? WebSocketTransport {
+                await webSocketTransport.unregisterSession(sessionID, for: playerID, owner: owner)
+            }
+        }
         guard let answer = pending?.answer else { throw MembershipItemRefused.ended }
         return try answer.get()
     }
@@ -3511,7 +3525,11 @@ package actor TransportAdapter: TransportDelegate {
     func joinEndDecide(_ item: MembershipItem) -> JoinEndPlan {
         let sessionID = item.session
         var plan = JoinEndPlan(key: item.key ?? 0, sessionID: sessionID, playerID: item.playerID ?? PlayerID(""))
-        guard let key = item.key, let pending = pendingJoinEnds[key] else { return plan }
+        // The end's data stays while `endJoin` waits for its chain: a plan without it would carry
+        // no mapping hold for the bind to settle (#546 B3-3d 1c-2a, Review on #1553).
+        guard let key = item.key, let pending = pendingJoinEnds[key] else {
+            preconditionFailure("a join end's chain runs while its endJoin waits, with its data")
+        }
         guard let record = joinAttempts[sessionID] else {
             preconditionFailure("a join's end finds the record its start wrote: only the end removes it")
         }
@@ -3641,7 +3659,8 @@ package actor TransportAdapter: TransportDelegate {
             return plan
         }
         // The ledger read the keeper's step made (D2d step 2), again here: a join whose in-step
-        // admission it refused reaches this admission too. Counted once, by the keeper's step.
+        // admission it refused reaches this admission too. Not counted here: on a keeper that
+        // admits in its step, which every live keeper is, the step counted it.
         if let record = joinAttempts[sessionID], mappedConnectionEnded(record, of: sessionID) {
             memberJoinAttempts.removeValue(forKey: sessionID)
             plan.leaveGeneration = entryGeneration

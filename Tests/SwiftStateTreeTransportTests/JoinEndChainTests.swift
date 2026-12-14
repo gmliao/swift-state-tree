@@ -1,5 +1,5 @@
 // #546 B3-2a, plan `Notes/plans/2026-12-11-b3-2-join-chains.md` §3: the join's end as a chain on
-// the adapter's core. A disconnect during the transport's await leaves the keeper's entry
+// the adapter's core. A disconnect before the bind (until #546 B3-3d 1c-2a, during the transport's await) leaves the keeper's entry
 // exactly once (E1, Review 6291879680 S). No E3: the reorder moves only `registerClient`, which
 // rewrites the client the connect already bound (`connectClient`), so nothing observes it. Tickless lands: a join is answered in
 // its own input turn on either join path, so the cases don't depend on it.
@@ -58,10 +58,14 @@ private struct JoinEndChainFixture {
     let session = SessionID("s1")
     let client = ClientID("c1")
 
-    init() async {
+    /// `denies`: CanJoin denies every join (r18's denied end).
+    init(denies: Bool = false) async {
         let definition = Land("join-end-chain", using: JoinEndChainState.self) {
             AccessControl { UnverifiedTakeover() }
             Rules {
+                if denies {
+                    CanJoin { _, _, _ in .deny(reason: "denied") }
+                }
                 OnJoin { state, _ in state.joins += 1 }
                 OnLeave { state, _ in state.leaves += 1 }
             }
@@ -73,7 +77,8 @@ private struct JoinEndChainFixture {
         await keeper.setTransport(adapter)
     }
 
-    /// Connects the session (generation 1) and holds the join's end at its transport step.
+    /// Connects the session (generation 1) and holds the join's end before its bind, where its
+    /// transport step was until the mapping moved to the start (#546 B3-3d 1c-2a).
     func connectAndHoldTheTransportStep() async -> TestGate {
         _ = await transport.handleConnection(sessionID: session, connection: JoinEndChainConnection())
         let gate = TestGate()
@@ -81,7 +86,8 @@ private struct JoinEndChainFixture {
         return gate
     }
 
-    /// Holds the join's end once the transport answered (its mapping made), before the bind.
+    /// Holds the join's end just before its bind; the start's mapping is already made (#546 B3-3d
+    /// 1c-2a).
     func holdAfterTheTransportAnswer() async -> TestGate {
         let gate = TestGate()
         await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationTransportAnswered, arrival: 1) { await gate.arrive() }.hook)
@@ -101,13 +107,12 @@ private struct JoinEndChainFixture {
 @Suite("#546 B3-2a: the join's end binds at its commit, after the transport's mapping", .timeLimit(.minutes(2)))
 struct JoinEndChainTests {
     /// E1 (Review 6291879680 S; the order forced, Codex r0 (3) on #1320): the connection goes
-    /// while the join's end awaits the transport. The transport removes it before the end asks
-    /// for the mapping, and the adapter's disconnect comes after the end. The transport refuses
-    /// the mapping, and since #546 B3-4 D1 (#1272) the bind reads the transport's ledger and
-    /// refuses too (before, it answered success to a closed connection): the end undoes the
+    /// while the join's end is held before its bind. The transport removes it, with the start's
+    /// hold (#546 B3-3d 1c-2a: the start mapped it), and the adapter's disconnect comes after the
+    /// end. Since #546 B3-4 D1 (#1272) the bind reads the transport's ledger and refuses (before, it answered success to a closed connection): the end undoes the
     /// admission and leaves the keeper's entry by its generation, and the disconnect, which
     /// finds no member, leaves nothing more. Exactly one leave, nothing bound or mapped.
-    @Test("E1: a disconnect during the join's transport step leaves the keeper's entry once, and nothing stays bound")
+    @Test("E1: a disconnect before the join's bind leaves the keeper's entry once, and nothing stays bound")
     func disconnectDuringTheTransportStep() async throws {
         let f = await JoinEndChainFixture()
         let gate = await f.connectAndHoldTheTransportStep()
@@ -115,7 +120,7 @@ struct JoinEndChainTests {
         let deferred = DeferredDisconnectDelegate(f.adapter)
         await f.transport.setDelegate(deferred)
         let join = f.admit()
-        try #require(await gate.waitForArrivals(1), "the join's end never reached its transport step")
+        try #require(await gate.waitForArrivals(1), "the join's end never reached its bind")
         // The transport's removal, before the end's mapping; the adapter's disconnect is kept.
         await f.transport.handleDisconnection(sessionID: f.session)
         try #require(await f.transport.connectionGeneration(for: f.session) == nil)
@@ -140,11 +145,11 @@ struct JoinEndChainTests {
         #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty)
     }
 
-    /// E2 (m3 on #1320): the ID reconnects while the join's end awaits the transport. The end
-    /// asks for the mapping of the connection it accepted (generation 1) only, so the later
-    /// connection, which never joined, gets no player mapping and no generation. Red with the
-    /// end's `mapSession` unfenced (`connectionGeneration: nil`).
-    @Test("E2: a reconnect during the join's transport step: the end maps nothing onto the later connection")
+    /// E2 (m3 on #1320): the ID reconnects while the join's end is held before its bind. The
+    /// start mapped the connection it accepted (generation 1) only, before the keeper's join
+    /// (#546 B3-3d 1c-2a), so the later connection, which never joined, gets no player mapping
+    /// and no generation. The start's map fence is now r19b's (`JoinStartMappingTests`).
+    @Test("E2: a reconnect before the join's bind: the end maps nothing onto the later connection")
     func reconnectDuringTheTransportStep() async throws {
         let f = await JoinEndChainFixture()
         let gate = await f.connectAndHoldTheTransportStep()
@@ -152,7 +157,7 @@ struct JoinEndChainTests {
         let deferred = DeferredDisconnectDelegate(f.adapter)
         await f.transport.setDelegate(deferred)
         let join = f.admit()
-        try #require(await gate.waitForArrivals(1), "the join's end never reached its transport step")
+        try #require(await gate.waitForArrivals(1), "the join's end never reached its bind")
         await f.transport.handleDisconnection(sessionID: f.session)
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
         let later = try #require(await f.transport.connectionGeneration(for: f.session))
@@ -379,6 +384,13 @@ struct JoinStartMappingTests {
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
         #expect(await f.adapter.connectionGenerations[f.session] == nil)
         #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player) == nil, "the start's hold stayed")
+        // The join end's own admission refused it too (Codex S1 on #1553): had it admitted, the
+        // bind's ledger read would have undone it, counted here.
+        #expect(await f.adapter.endedConnectionBindsRefused == 0, "the join end's admission admitted a join mapped on an ended connection")
+        // The connection's removal dropped the hold; the end's undo is the one redundant settle.
+        #expect(await f.transport.mappingHoldsTaken == 1)
+        #expect(await f.transport.mappingHoldsSettled == 0)
+        #expect(await f.transport.redundantMappingUndos == 1)
         let state = await f.keeper.currentState()
         #expect(state.joins == 1)
         #expect(state.leaves == 1, "the refused admission's entry was left \(state.leaves) times")
@@ -418,6 +430,11 @@ struct JoinStartMappingTests {
         }
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        // Exactly once (Codex S2, Review on #1553): one hold taken, settled once, never twice.
+        #expect(await f.transport.mappingHoldsTaken == 1)
+        let settled = await f.transport.mappingHoldsSettled
+        #expect(settled == 1, "the \(end) end settled the start's hold \(settled) times")
+        #expect(await f.transport.redundantMappingUndos == 0, "the \(end) end settled the start's hold twice")
         let record = await f.transport.mappingRecordForTesting(f.session, for: f.player)
         if end == .bound {
             #expect(try await join.value?.playerID == f.player)
@@ -426,6 +443,53 @@ struct JoinStartMappingTests {
             #expect(record == nil, "the \(end) end left the start's hold: \(String(describing: record))")
             #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
         }
+    }
+}
+
+extension JoinStartMappingTests {
+    /// r18, a denied join (Review on #1553): CanJoin denies, so the end binds nothing and undoes
+    /// the start's hold, once.
+    @Test("r18: a denied join's end undoes the start's hold once")
+    func deniedEndUndoesTheHoldOnce() async throws {
+        let f = await JoinEndChainFixture(denies: true)
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        let join = f.admit()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        #expect(try await join.value == nil)
+        #expect(await f.keeper.currentState().joins == 0)
+        #expect(await f.transport.mappingHoldsTaken == 1)
+        #expect(await f.transport.mappingHoldsSettled == 1)
+        #expect(await f.transport.redundantMappingUndos == 0)
+        #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player) == nil, "the denied join's hold stayed")
+    }
+
+    /// r18, a start its checks refuse after its map (Review on #1553): a second join of the
+    /// session while the first's record stands (one attempt per session). The second start's
+    /// worker undoes its own hold; the first binds and commits its own.
+    @Test("r18: a start its checks refuse after the map undoes its own hold once")
+    func refusedStartUndoesItsHoldOnce() async throws {
+        let f = await JoinEndChainFixture()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        let outcome = TestGate()
+        defer { outcome.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.keeperJoinOutcome, arrival: 1) { await outcome.arrive() }.hook)
+        let first = f.admit()
+        try #require(await outcome.waitForArrivals(1), "the first join's outcome never came")
+        let refusedBefore = await f.adapter.staleJoinAttemptsRefused
+        let second = f.admit()
+        try #require(await withinHangBound { _ = await second.result }, "the second join never ended")
+        #expect(try await second.value == nil, "a second join of the session started")
+        #expect(await f.adapter.staleJoinAttemptsRefused == refusedBefore + 1)
+        #expect(await f.transport.mappingHoldsTaken == 2)
+        #expect(await f.transport.mappingHoldsSettled == 1, "the refused start didn't undo its hold")
+        #expect(await f.transport.redundantMappingUndos == 0)
+        outcome.open()
+        try #require(await withinHangBound { _ = await first.result }, "the first join never ended")
+        #expect(try await first.value?.playerID == f.player)
+        #expect(await f.transport.mappingHoldsSettled == 2)
+        #expect(await f.transport.redundantMappingUndos == 0)
+        let record = await f.transport.mappingRecordForTesting(f.session, for: f.player)
+        #expect(record.map { $0.holds == 0 && $0.active } == true, "the first join's hold: \(String(describing: record))")
     }
 }
 

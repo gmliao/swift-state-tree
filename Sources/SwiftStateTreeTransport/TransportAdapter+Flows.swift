@@ -435,13 +435,15 @@ extension AdapterFlowBehavior {
     ///   A join the keeper didn't admit in its step reads the keeper's entry first, then admits
     ///   in a second act (`joinEndAdmit`). The keeper's leave of a stale or ended entry is made
     ///   here, after the act, as before.
-    /// - `transport`: with a `WebSocketTransport`, its worker maps the player for the attempt's
-    ///   accepted connection only (`mapSession`), which compares the generation before it writes.
+    /// - No transport link since #546 B3-3d 1c-2a: the start maps the player for the attempt's
+    ///   accepted connection before the keeper's join, and `decide` carries the start's mapping
+    ///   (its generation and its hold) from the attempt's record to the bind.
     /// - `bind`, the commit and the last link: one fenced act re-checks the ticket and the
     ///   connection's close and makes every adapter write (`joinEndBind`). After it the worker
     ///   makes the calls its answer needs: the closed admission's undo, the ended admission's
-    ///   leave (Review 6291879680 S: no disconnect follows a teardown), the undo of a mapping
-    ///   this chain inserted, the in-turn join's sync. Its last act removes the record.
+    ///   leave (Review 6291879680 S: no disconnect follows a teardown), the commit or undo of the
+    ///   start's hold, the in-turn join's sync. An end that binds nothing undoes the hold. Its
+    ///   last act removes the record.
     ///
     /// The interim exception to the reentrancy rule, as the register chain's: the workers resume
     /// after an await and act on actor state, fenced, until the §2.4 state moves into the model.
@@ -529,9 +531,10 @@ extension AdapterFlowBehavior {
             }
             .prepare("start", resolving: Bool.self, yields: Bool.self) { _, item in item } run: { item, worker in
                 await holds.at(.joinStartEntry)
-                // The mapping before the keeper's join (#546 B3-3d D2d, 1c-2a): a connection that
-                // isn't live starts no keeper join, and the admission's ledger read names the
-                // generation mapped here. Interim, until 1c-2d: the owed command maps once the
+                // The mapping before the keeper's join (#546 B3-3d D2d, 1c-2a): a start the
+                // transport maps nothing for, whose accepted connection its ledger says ended,
+                // starts no keeper join; the admission's ledger read names the generation mapped
+                // here. Interim, until 1c-2d: the owed command maps once the
                 // start holds nothing past its commit.
                 // The item carries the requested player and the accepted generation (`admitJoin`).
                 var mapped = JoinStartMapping.notAsked
