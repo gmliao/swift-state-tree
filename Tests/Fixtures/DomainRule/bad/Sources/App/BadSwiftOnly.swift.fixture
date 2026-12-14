@@ -1,0 +1,18 @@
+enum Nest { actor InnerNest: DomainMember { let domain: TurnDomain } }
+extension Nest.InnerNest {
+    nonisolated var unownedExecutor: UnownedSerialExecutor { shared.unownedExecutor }
+}
+actor OuterOwn: DomainMember {
+    let domain: TurnDomain
+    actor NestedOwn: DomainMember {
+        let domain: TurnDomain
+    }
+    nonisolated var unownedExecutor: UnownedSerialExecutor { shared.unownedExecutor }
+}
+extension OuterOwn { nonisolated var unownedExecutor: UnownedSerialExecutor {
+    shared.unownedExecutor
+} }
+actor AfterFunc: DomainMember { func f() {}; var domain: TurnDomain }
+extension Outer . Qualified {
+    nonisolated var unownedExecutor: UnownedSerialExecutor { shared.unownedExecutor }
+}

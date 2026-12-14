@@ -26,11 +26,12 @@ public actor TurnDomain {
 ///
 /// **Conformance is not proof of a shared executor.** The lint reads this package only. Another
 /// module's actor can conform, retroactively or with a computed `domain`, and the lint sees
-/// neither, and it doesn't see a refinement through a `where Self: DomainMember` clause or a
-/// conformance through a typealias. So nothing may trust conformance alone: a call that crosses
-/// between members checks that its callee's `domain` is its caller's before it is made, and a
-/// mismatch stops the process there (the handles of the plan's PR 4), instead of a later trap
-/// in `assumeIsolated` or, worse, none.
+/// neither; it doesn't see a refinement through a `where Self: DomainMember` clause or a
+/// conformance through a typealias; and an actor can return the right stored `domain` and still
+/// declare an executor of its own. So nothing may trust conformance alone: a call that crosses
+/// between members checks its callee's `domain` against its caller's, and the callee's executor
+/// itself, before it is made, and a mismatch stops the process there (the handles of the plan's
+/// PR 4), instead of a later trap in `assumeIsolated` or, worse, none.
 public protocol DomainMember: Actor {
     /// A stored `let` (a lint checks it).
     nonisolated var domain: TurnDomain { get }

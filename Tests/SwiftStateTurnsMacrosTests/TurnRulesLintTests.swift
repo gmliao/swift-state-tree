@@ -6,15 +6,23 @@
 // a nested block comment or a tab can't hide code from it, and code inside an interpolation is
 // still code.
 //
-//   domain           a type that conforms to DomainMember (in its declaration, in an extension in
-//                    any file, or through a protocol that refines it) declares `let domain` as a
-//                    stored member and no other `domain` (a var or a computed property, in the type
-//                    or in any extension, or in an extension of DomainMember or of a refining
-//                    protocol), and declares no `unownedExecutor`: the conformance supplies it, so a
-//                    member can't take another executor than its domain's (#1533). The core targets
-//                    are exempt (they declare the protocol and its default). No lint-allow marker
-//                    covers it. Limits: a refinement through a `where Self: DomainMember` clause,
-//                    and a conformance through a typealias, aren't seen.
+//   domain           a type that conforms to DomainMember (on its own declaration, or through a
+//                    protocol that refines it, to any depth) declares `let domain` as a stored
+//                    member outside any `#if`, no other `domain` (a var or a computed property, in
+//                    the type, in any extension of it, or in an extension of DomainMember or of a
+//                    refining protocol), and no `unownedExecutor`: the conformance supplies it, so
+//                    a member can't take another executor than its domain's (#1533). A conformance
+//                    written in an extension is a finding: a retroactive one can give an actor
+//                    declared elsewhere (another module, which no lint reads) a domain nothing here
+//                    checked. `static` members don't count; escaped identifiers are their names.
+//                    The core targets are exempt (they declare the protocol and its default). No
+//                    lint-allow marker covers it. This reader is the gate (CI); scripts/lint-turns.sh
+//                    is a best-effort pre-push check, and what it misses is marked `swift-only` in
+//                    Tests/Fixtures/DomainRule/bad/expected.txt. Limits of both: a refinement
+//                    through a `where Self: DomainMember` clause, a conformance through a typealias
+//                    and one in another module aren't seen; an actor of another module can also
+//                    return the right stored `domain` and declare its own executor, which only the
+//                    run-time check of PR 4's handles catches.
 //   let-core         a type that conforms to TurnActor (in its declaration or in an extension,
 //                    in any file) declares `let core` as a member of its declaration, and no
 //                    `var core` member anywhere.
@@ -810,6 +818,16 @@ private final class FactsVisitor: SyntaxVisitor {
         String(unescaped(text).prefix { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "." })
     }
 
+    /// The extended type's dotted name from its tokens, so white space or a comment around a `.`
+    /// (`Box . A`, `Box /* c */ .A`) doesn't cut it to `Box`. The line reader can't, a listed limit.
+    private func qualifiedName(_ type: TypeSyntax) -> String {
+        var parts: [String] = []
+        for token in type.tokens(viewMode: .sourceAccurate) {
+            if let name = identifier(token) { parts.append(name) } else if token.tokenKind == .period { continue } else { break }
+        }
+        return parts.joined(separator: ".")
+    }
+
     /// A name without the backticks of an escaped identifier: `unownedExecutor` is the same name.
     private func unescaped(_ text: String) -> String {
         text.filter { $0 != "`" }
@@ -857,7 +875,7 @@ private final class FactsVisitor: SyntaxVisitor {
     }
 
     override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
-        let name = typeName(node.extendedType.trimmedDescription)
+        let name = qualifiedName(node.extendedType)
         record(name, .extensionOf, node.inheritanceClause, at: node.extensionKeyword)
         candidate(name: name, isExtension: true, keyword: node.extensionKeyword, members: node.memberBlock)
         noteUnavailableSendable(node)

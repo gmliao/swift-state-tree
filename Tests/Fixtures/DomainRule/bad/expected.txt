@@ -1,7 +1,9 @@
 # The findings of the bad fixtures, read with the good ones: 'path:line kind' (declares, stored, executor,
-# retroactive). Both readers of the domain rule read these files: scripts/lint-turns.sh --self-test and
-# TurnRulesLintDomainTests. The good fixtures have no finding. A fixture file's name ends in .fixture, and
-# is the path it stands for without it.
+# retroactive). Both readers of the domain rule are checked against these files: scripts/lint-turns.sh
+# --self-test and TurnRulesLintDomainTests. The good fixtures have no finding. A row ending `swift-only`
+# is a finding the line reader is known to miss (its header lists the shapes): the self-test requires the
+# script NOT to report it, so a shape the script learns to read has to lose the mark. A fixture file's name
+# ends in .fixture, and is the path it stands for without it.
 Sources/App/BadExtensions.swift:2 stored
 Sources/App/BadExtensions.swift:4 executor
 Sources/App/BadExtensions.swift:6 executor
@@ -38,3 +40,9 @@ Sources/App/BadRetroactive.swift:9 retroactive
 Sources/App/BadMembers.swift:42 declares
 Sources/App/BadMembers.swift:43 stored
 Sources/App/BadMembers.swift:46 executor
+Sources/App/BadSwiftOnly.swift:15 declares
+Sources/App/BadSwiftOnly.swift:15 stored
+Sources/App/BadSwiftOnly.swift:3 executor swift-only
+Sources/App/BadSwiftOnly.swift:10 executor swift-only
+Sources/App/BadSwiftOnly.swift:12 executor swift-only
+Sources/App/BadSwiftOnly.swift:17 executor swift-only

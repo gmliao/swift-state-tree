@@ -8,9 +8,11 @@
 // extension is a finding. The files of the core targets are exempt: they declare the protocol
 // and its default.
 //
-// The fixtures are files under Tests/Fixtures/DomainRule, read by both readers: this suite and
-// `scripts/lint-turns.sh --self-test` (the line reader), so the two can't drift. `good/` has no
-// finding; `bad/expected.txt` lists the findings of `bad/` read together with `good/`.
+// The fixtures are files under Tests/Fixtures/DomainRule, and both readers are checked against the
+// same expected findings: this suite (the gate) and `scripts/lint-turns.sh --self-test` (the line
+// reader, best effort). `good/` has no finding; `bad/expected.txt` lists the findings of `bad/` read
+// together with `good/`. A row ending `swift-only` is a finding the line reader is known to miss: this
+// suite expects it, the self-test requires the script not to report it.
 
 import Foundation
 import Testing

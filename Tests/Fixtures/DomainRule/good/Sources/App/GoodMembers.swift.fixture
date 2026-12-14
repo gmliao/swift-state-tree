@@ -33,3 +33,11 @@ actor Quiet: DomainMember {
 struct Namesake { var domain: Int; var unownedExecutor: Int }
 class Plain { var domain: Int = 0 }
 actor Flat { var domain: Int = 0; var unownedExecutor: Int = 0 }
+actor Commented: DomainMember {
+    let domain: TurnDomain
+    /*
+     nonisolated var unownedExecutor: UnownedSerialExecutor { x }
+     var domain: Int
+     */
+}
+actor LocalLetOnly: DomainMember { let domain: TurnDomain; func f() { let a = 1; let unownedExecutor = 2; _ = a + unownedExecutor } }

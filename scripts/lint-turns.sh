@@ -39,13 +39,19 @@
 #                module, which no lint reads) a domain nothing here checked. `static` members
 #                don't count; escaped identifiers are their names. No lint-allow marker covers
 #                it. The files of the core targets are exempt: they declare the protocol and its
-#                default. Limits: a refinement through a `where Self: DomainMember` clause and a
-#                conformance through a typealias aren't seen, and the lint reads this package
-#                only: a conformance in another module, or through `@retroactive`, is outside it,
-#                which is why a handle made from a member checks the domain at run time (plan, PR 4).
-#                Members on the type's own line and a declaration split after `var`/`let` are
-#                read here and in TurnRulesLintTests alike (TurnRulesLintDomainTests runs both
-#                readers on the same fixtures).
+#                default. This script is a best-effort pre-push check; the SwiftSyntax reader
+#                (TurnRulesLintTests) is the gate, and what this one misses is marked `swift-only`
+#                in Tests/Fixtures/DomainRule/bad/expected.txt, which --self-test reads: the script
+#                must report exactly the other expectations and silence on the good fixtures.
+#                Limits of both: a refinement through a `where Self: DomainMember` clause, a
+#                conformance through a typealias and one in another module (or `@retroactive`)
+#                aren't seen, and an actor of another module can return the right stored `domain`
+#                and declare its own executor: only the run-time check of PR 4's handles catches
+#                that. Limits of this script alone: an extended type's name split by white space or
+#                a comment (`extension Box . A`) reads as `Box`; a type opened on another
+#                declaration's line (`enum E { actor A: … }`), a member opened on an extension's
+#                header line, and the members after a nested conformer's body aren't read; a block
+#                comment is blank only when it opens and ends outside a string.
 #   let-core     a type that conforms to TurnActor (in its declaration or in an extension, in any
 #                file) declares `let core` as a member of its declaration, and no `var core`
 #                member anywhere (the protocol can't require a stored `let`).
@@ -281,6 +287,12 @@ strip() {  # path
         print path "\t" NR "\t" allow "\t"
         next
       }
+      # A block comment that spans lines is blank until its `*/`; the rest of that line is code.
+      if (incomment) {
+        k = index(line, "*/")
+        if (k == 0) { print path "\t" NR "\t" allow "\t"; next }
+        line = substr(line, k + 2); incomment = 0
+      }
       out = ""; i = 1; n = length(line)
       while (i <= n) {
         c = substr(line, i, 1)
@@ -293,7 +305,7 @@ strip() {  # path
         if (substr(line, i, 2) == "//") break
         if (substr(line, i, 2) == "/*") {
           j = index(substr(line, i + 2), "*/")
-          if (j == 0) break
+          if (j == 0) { incomment = 1; break }
           # A space, so a comment between two tokens can not glue them into one.
           out = out " "; i = i + 2 + j + 1; continue
         }
@@ -499,9 +511,12 @@ lint() {  # root
           if (member ~ /(^|[^A-Za-z0-9_])(var|let)[ \t]*$/) dcont = member
           else domMember(path, n, member, dBodyKind, dBodyLoc)
         }
+        # The first type keyword on the line: a type nested on another declaration'"'"'s line is
+        # not read (pass 1 sees one header per line), a listed limit.
         if (match(code, /(^|[^A-Za-z0-9_@.])(actor|extension)[ \t]+[A-Za-z_][A-Za-z0-9_.]*/)) {
-          ddecl_s = substr(code, RSTART, RLENGTH); sub(/^[^A-Za-z]/, "", ddecl_s)
-          split(ddecl_s, dparts, /[ \t]+/)
+          ddecl_s = substr(code, RSTART, RLENGTH)
+          dn = split(ddecl_s, dwords, /[ \t]+/)
+          dparts[1] = dwords[dn - 1]; dparts[2] = dwords[dn]
           dc = 0
           if (dparts[1] == "actor" && (last(dparts[2]) in dmember)) dc = 1
           if (dparts[1] == "extension") {
@@ -535,6 +550,8 @@ lint() {  # root
           # The type opens and closes on this line: its members are between the braces.
           dbody = 0
           inner = code; sub(/^[^{]*\{/, "", inner); sub(/\}[^}]*$/, "", inner)
+          # Only the members'"'"' own `;` split them: what is inside a nested brace is not a member.
+          while (match(inner, /\{[^{}]*\}/)) inner = substr(inner, 1, RSTART - 1) "~" substr(inner, RSTART + RLENGTH)
           np = split(inner, pieces, ";")
           for (pi = 1; pi <= np; pi++) { m = pieces[pi]; sub(/\{.*/, "", m); domMember(path, n, m, dBodyKind, dBodyLoc) }
         }
@@ -1069,6 +1086,9 @@ domain_wants() {  # expected.txt
   local loc kind rest start n=0
   while read -r loc kind rest; do
     case "$loc" in ''|'#'*) continue ;; esac
+    # A finding only the SwiftSyntax reader makes: the shell must not make it (the count check
+    # fails if it does), so a fixed limit shows up here instead of passing silently.
+    [ "$rest" = "swift-only" ] && continue
     case "$kind" in
       declares) start="[domain] a DomainMember declares" ;;
       stored) start="[domain] a DomainMember's domain is a stored let" ;;
