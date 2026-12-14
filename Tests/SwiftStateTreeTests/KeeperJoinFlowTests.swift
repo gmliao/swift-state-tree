@@ -452,8 +452,10 @@ struct KeeperJoinFlowTests {
             return
         }
         #expect(secondOutcome == .allowed("p1"))
-        let outcome = await keeper.testPort.settle(within: .seconds(10))
-        try #require(outcome == .settled, "the keeper didn't settle after the late result: \(outcome)")
+        // The settle holds while the closed request's worker is still out (`awaitingRetiredWorkers`,
+        // #1538): the late result is applied in the worker's own return segment, not as mail.
+        let outcome = await keeper.testPort.settle(within: .seconds(10), awaitingRetiredWorkers: true)
+        try #require(outcome == .settled, "the late result never retired the closed request: \(outcome)")
         let tables = await keeper.testPort.flowLateTables()
         #expect(tables.retiring == 0, "the late result left \(tables.retiring) closed request(s) in flows.retiring")
         #expect(tables.lateUnmatched == 0, "a matched late result was counted unmatched: \(tables.lateUnmatched)")
