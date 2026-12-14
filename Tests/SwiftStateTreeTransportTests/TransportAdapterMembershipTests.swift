@@ -3,6 +3,7 @@ import Testing
 import SwiftStateTreeMessagePack
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
 
 @StateNodeBuilder
 private struct MembershipTestState: StateNodeProtocol {
@@ -230,4 +231,73 @@ func testQueuedTargetedEventDroppedAfterDuplicateLoginKick() async throws {
 
     #expect(!containsStale, "Stale targeted event should not be delivered after duplicate login kick")
     #expect(containsFreshForActiveTarget, "Fresh targeted event should be delivered to active target")
+}
+
+/// What the adapter submits, not what reaches a connection: the row above reads the
+/// connections, and the transport drops a frame to a session it closed, so a stale frame the
+/// adapter submitted to the kicked session would pass there. Here the transport records every
+/// submission with its target.
+@Test("Queued targeted event is dropped after duplicate login kicks stale session: nothing stale is submitted")
+func testQueuedTargetedEventNotSubmittedAfterDuplicateLoginKick() async throws {
+    let definition = Land("membership-test", using: MembershipTestState.self) {
+        AccessControl { UnverifiedTakeover() }  // these tests take over by name, without a token (#1097 step 6)
+        ServerEvents {
+            Register(MembershipMessageEvent.self)
+        }
+        Rules { }
+    }
+    let transport = MembershipRecordingTransport()
+    let keeper = LandKeeper<MembershipTestState>(definition: definition, initialState: MembershipTestState()) // keeper-entry: allow the row reads what the adapter submits to its own recording transport (#1495 O7)
+    let encodingConfig = TransportEncodingConfig(message: .messagepack, stateUpdate: .opcodeMessagePack)
+    let adapter = TransportAdapter(
+        keeper: keeper,
+        transport: transport,
+        landID: "membership-test",
+        encodingConfig: encodingConfig
+    )
+    await transport.setDelegate(adapter)
+
+    let sessionA = SessionID("sess-a")
+    let clientA = ClientID("cli-a")
+    let player = PlayerID("p1")
+    await adapter.onConnect(sessionID: sessionA, clientID: clientA)
+    try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: sessionA, clientID: clientA, playerID: player)
+    await transport.clear()
+
+    await adapter.sendEvent(
+        AnyServerEvent(MembershipMessageEvent(message: "stale-before-kick")),
+        to: SwiftStateTree.EventTarget.player(player)
+    )
+
+    // B joins as the same player: the join takes over and kicks A.
+    let sessionB = SessionID("sess-b")
+    let clientB = ClientID("cli-b")
+    await adapter.onConnect(sessionID: sessionB, clientID: clientB)
+    try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: sessionB, clientID: clientB, playerID: player)
+
+    #expect(await adapter.isJoined(sessionID: sessionB), "Session B should be joined")
+    #expect(!(await adapter.isJoined(sessionID: sessionA)), "Session A should be kicked")
+    #expect(await adapter.getSessions(for: player) == [sessionB], "Player should map to session B alone")
+
+    let fresh = "fresh-after-kick"
+    await adapter.sendEvent(
+        AnyServerEvent(MembershipMessageEvent(message: fresh)),
+        to: SwiftStateTree.EventTarget.player(player)
+    )
+    await adapter.syncNow()
+    #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
+
+    let submitted = await transport.recordedFrames()
+    let stale = submitted.filter { frameContainsString($0.data, "stale-before-kick") }
+    #expect(stale.isEmpty, "The stale targeted event was submitted: \(stale.map(\.target))")
+    let freshTargets = submitted.filter { frameContainsString($0.data, fresh) }.map(\.target)
+    #expect(!freshTargets.isEmpty, "The fresh targeted event wasn't submitted")
+    for target in freshTargets {
+        switch target {
+        case .player(let pid) where pid == player: break
+        case .session(let sid) where sid == sessionB: break
+        default: Issue.record("The fresh targeted event was submitted to \(target), not to the active session")
+        }
+    }
+    await keeper.forceShutdown()
 }

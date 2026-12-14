@@ -79,7 +79,6 @@ public struct NIOLandServer<State: StateNodeProtocol>: LandServerProtocol, Senda
             resolverServicesFactory: configuration.resolverServicesFactory,
             transport: transport,
             createGuestSession: configuration.createGuestSession,
-            authenticatesPlayers: configuration.authenticatesPlayers,
             transportEncoding: configuration.effectiveTransportEncoding.effective(pathHashes: configuration.pathHashes),
             enableLiveStateHashRecording: configuration.enableLiveStateHashRecording,
             pathHashes: configuration.pathHashes,

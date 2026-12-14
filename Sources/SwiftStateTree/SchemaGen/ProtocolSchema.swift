@@ -28,8 +28,8 @@ public struct ProtocolSchema: Codable, Sendable {
     public let lands: [String: LandSchema]
     public let defs: [String: JSONSchema]
     /// The wire form a client of this schema must decode (`"x-stateTree"` at the root). Part of
-    /// the hash, so a client built for another wire form is refused at join when the server
-    /// checks `expectedSchemaHash`. `nil` in a schema read from an older file.
+    /// the hash, so a client built for another wire form has a different schema hash. `nil` in
+    /// a schema read from an older file.
     public let xStateTree: ProtocolSchemaWireForm?
 
     enum CodingKeys: String, CodingKey {

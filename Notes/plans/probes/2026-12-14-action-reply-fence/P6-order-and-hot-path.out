@@ -1,0 +1,12 @@
+# commit 2089e50286d828f03d31274524cbe71752dbbefd · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+== NIO's per-connection chain: each operation awaits the previous one
+23:            await previous?.value
+24:            await operation()
+574:                await self.transport.handleIncomingMessage(
+== an action's awaits on the adapter before its handler returns (the completed path)
+7092:            switch try await keeper.submitAction(
+7115:            await recordProfiling(startTime: handleStart, operation: .handle)
+7202:            await recordProfiling(startTime: handleStart, operation: .handle)
+== an event's submit
+4072:                        try await keeper.handleClientEvent(
+4128:                        await holds.at(.clientEventErrorReply)

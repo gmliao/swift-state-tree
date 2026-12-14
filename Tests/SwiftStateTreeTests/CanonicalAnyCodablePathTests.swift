@@ -147,6 +147,7 @@ private func sameBase(_ a: Any, _ b: Any) -> Bool {
     case (is Void, is Void): return true
     case let (x as Bool, y as Bool): return x == y
     case let (x as Int, y as Int): return x == y
+    case let (x as UInt64, y as UInt64): return x == y
     case let (x as Double, y as Double): return x.bitPattern == y.bitPattern
     case let (x as String, y as String): return x.utf8.elementsEqual(y.utf8)
     case let (x as [Any], y as [Any]):
@@ -350,11 +351,12 @@ struct CanonicalAnyCodablePathTests {
             return (name, bytes)
         }
         fixtures += [
-            ("UInt64.max (refused)", try CanonicalMessagePack.encode(UInt64.max)),
-            ("2^63, exact as Double", try CanonicalMessagePack.encode(UInt64(1) << 63)),
+            ("UInt64.max", try CanonicalMessagePack.encode(UInt64.max)),
+            ("2^63", try CanonicalMessagePack.encode(UInt64(1) << 63)),
             ("Int64.min", try CanonicalMessagePack.encode(Int64.min)),
-            ("refused deep inside an array", try CanonicalMessagePack.encode([[UInt64.max]])),
-            ("refused deep inside a map", try CanonicalMessagePack.encode(["a": ["b": UInt64.max]])),
+            ("UInt64.max deep inside an array", try CanonicalMessagePack.encode([[UInt64.max]])),
+            ("UInt64.max deep inside a map", try CanonicalMessagePack.encode(["a": ["b": UInt64.max]])),
+            ("binary (refused)", try CanonicalMessagePack.encode(CanonicalBinary(Data([1, 2])))),
         ]
         return fixtures
     }

@@ -60,7 +60,7 @@ struct TransportAdapterInitialSnapshotTests {
             requestedPlayerID: "join-player",
             deviceID: "join-device",
             metadata: ["join-key": AnyCodable("join-value")],
-            authInfo: nil // Will use sessionToAuthInfo
+            authInfo: nil, fallsBackToCachedAuthInfo: true // Will use sessionToAuthInfo
         )
         
         // Assert: the JWT's playerID is the identity (#209); device and metadata follow the join

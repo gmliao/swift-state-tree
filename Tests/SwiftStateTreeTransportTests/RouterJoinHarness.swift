@@ -113,7 +113,6 @@ struct RouterJoinHarness<State: StateNodeProtocol> {
             initialStateFactory: { _ in initialState() },
             transport: transport,
             createGuestSession: createGuestSession,
-            authenticatesPlayers: authenticatesPlayers,
             transportEncoding: transportEncoding
         )
         let router = LandRouter<State>(

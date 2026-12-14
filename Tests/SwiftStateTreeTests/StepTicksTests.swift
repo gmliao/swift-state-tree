@@ -75,12 +75,16 @@ struct StepTicksTests {
         // call shows it only sometimes (a few calls in a hundred when the stepper answered before
         // withdrawing it): a thousand calls, each read at once, showed it on 5 runs of 5 (fifty and a hundred, on 4). Only the
         // waiter is read: a cancel's flag lives until its hop runs, as on every `.cancelsCall` call.
+        // The row's subject is the withdrawn wait, not the tick count, so each call is bounded by
+        // its answer (the hang bound is only a backstop), not by `stepTicks`' 16-tick default,
+        // which one call of a thousand ran out of once under full-suite load (#1502; unloaded,
+        // a call steps at most one tick, none on the tickless land).
         let keeper = await stepTicksKeeper(tick: tick)
         var left: [String] = []
         for n in 1...1000 {
-            try await keeper.stepTicks {
+            try await keeper.stepTicks(until: { // keeper-entry: allow the row pins LandKeeper.stepTicks itself (#954 F2)
                 try await keeper.join(playerID: PlayerID("p\(n)"), clientID: ClientID("c\(n)"), sessionID: SessionID("s\(n)")) // keeper-entry: allow the row pins LandKeeper.stepTicks itself (#954 F2)
-            }
+            }, maxTicks: .max, within: testHangBound)
             let tables = await keeper.testPort.barrierTables()
             if tables.waiters != 0 { left.append("join \(n): \(tables.waiters) waiters") }
         }

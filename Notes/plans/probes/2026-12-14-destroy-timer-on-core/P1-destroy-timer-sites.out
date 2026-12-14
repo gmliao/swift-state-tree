@@ -1,0 +1,47 @@
+# commit 95d81b1d75811293a412a3e26d134ae05107d442 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+== the ticket and the Task
+126:final class DestroyTicket: @unchecked Sendable {
+7873:    static func destroyTimer(
+7881:                try await safeTaskSleep(for: delay)
+7886:            await holds.at(.destroyTimerFired)
+7893:    static func destroyTimer(
+7901:                try await safeTaskSleep(for: delay)
+7906:            await holds.at(.destroyTimerFired)
+== the fire's hop: side target, LiveLandTurns, the core input
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:60:    case destroyTimerFired
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1069:            coreSide.destroyTimerTarget = { [coreReference] ticket in
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:3045:    func destroyTimerFired(_ ticket: DestroyTicket) async {
+Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:99:    func destroyTimerFired(_ ticket: DestroyTicket) async
+Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:389:    func destroyTimerFired(_ ticket: DestroyTicket) async {
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:302:    case destroyTimerFired(DestroyTicket)
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:824:        case let .destroyTimerFired(ticket):
+== arm sites (scheduleDestroyIfNeeded / rearmDestroyAfterIgnoredFiring callers)
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:900:                    frame.withSideAndOutputs { side, outputs in m.scheduleDestroyIfNeeded(behavior, &side, &outputs) }
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1425:            stepUnlessFailed(behavior, store, &turn) { m, side, outputs in m.rearmDestroyAfterIgnoredFiring(behavior, &side, &outputs) }
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:3731:                stepUnlessFailed(behavior, store, &turn) { m, side, outputs in m.scheduleDestroyIfNeeded(behavior, &side, &outputs) }
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:5093:        scheduleDestroyIfNeeded(behavior, &side, &outputs)
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:5193:            scheduleDestroyIfNeeded(behavior, &side, &outputs)
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:5314:        scheduleDestroyIfNeeded(behavior, &side, &outputs)
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:6534:                if lifecycle.kind == .leave { rearmDestroyAfterIgnoredFiring(behavior, &side, &outputs) }
+== cancel sites
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:600:        frame.side.cancelDestroy()
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1678:        store.withSide { $0.destroyTicket?.cancel() }
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1953:            side.cancelDestroy()
+Sources/SwiftStateTree/Runtime/KeeperSideStore.swift:88:    func cancelDestroyTimerAtRelease() {
+Sources/SwiftStateTree/Runtime/KeeperSideStore.swift:89:        side.destroyTicket?.cancel()
+Sources/SwiftStateTree/Runtime/KeeperTurnSide.swift:250:    mutating func cancelDestroy() {
+Sources/SwiftStateTree/Runtime/KeeperTurnSide.swift:252:        destroyTicket?.cancel()
+Sources/SwiftStateTree/Runtime/KeeperTurnSide.swift:259:        destroyTicket?.cancel()
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1345:        turnSide.destroyTicket?.cancel()
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:6821:        side.cancelDestroy()
+Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:358:        store.cancelDestroyTimerAtRelease()
+== the ignored-firing flag
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:848:                store.withSide { $0.destroyFiringIgnored = true }
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:3050:            turnSide.destroyFiringIgnored = true
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:5092:        guard side.destroyFiringIgnored, membership.leavesInFlight.isEmpty, membership.rejoinReservations.isEmpty, !hasJoinInFlight else { return }
+== which keepers take the core path (the actor path is the reevaluation keeper's)
+1035:        if mode == .live {
+== endOfStep: its callers (the one place a step's end runs)
+1158:        endOfStep(behavior, store, &turn, since: stepBaseline)
+1806:        endOfStep(behavior, store, &turn, since: stepBaseline)
+2751:            endOfStep(behavior, store, &turn, since: stepBaseline)

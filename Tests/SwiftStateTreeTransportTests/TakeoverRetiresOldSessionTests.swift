@@ -146,6 +146,10 @@ private func retireRouter(manualTick: Bool = false, disableBudget: Bool = false,
         landManager: manager, landTypeRegistry: registry, transport: transport,
         allowAutoCreateOnJoin: true, maxRefusedHandshakeFrames: 8
     )
+    // Off, the router passes no deadline, so a routed land's adapter would fall back to the
+    // environment's budget for its flip wait: a land built here (`canJoinLand`) turns that off
+    // too. A routed first join builds its land inside the join, so its flip wait keeps the
+    // default; it is short only on a stalled runner.
     if disableBudget { await router.setJoinTimeoutForTesting(.zero) }
     await transport.setDelegate(router)
     return (transport, router, manager)
@@ -160,7 +164,7 @@ struct TakeoverRetiresOldSessionTests {
     /// its socket's close is logged, the player has no session, and the new socket has no reply.
     @Test("A takeover that succeeds: the old session is retired before the join goes on (closed once, no member, no reply yet), and the new one then joins")
     func successfulTakeover() async throws {
-        let (transport, router, manager) = try await retireRouter()
+        let (transport, router, manager) = try await retireRouter(disableBudget: true)
         let log = EventLog()
         // A fresh ID per run: the resolver's gates are process-wide and keyed by session ID.
         let old = SessionID("s-old"), new = SessionID("held-new-\(UUID().uuidString)")
@@ -171,6 +175,7 @@ struct TakeoverRetiresOldSessionTests {
         #expect(await log.waitFor("old join ok"))
         let landID = try #require(await router.getBoundLandID(for: old))
         let container = try #require(await manager.getLand(landID: landID))
+        await container.transportAdapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil) // the takeover's flip wait: no wall-clock deadline (the router passes none)
         let adapter = container.transportAdapter
 
         let slot = try #require(await adapter.getPlayerSlot(for: PlayerID("p1")))
@@ -200,7 +205,7 @@ struct TakeoverRetiresOldSessionTests {
     /// join handler's validate exists, the failure after the kick is OnJoin's resolver.
     @Test("A takeover that fails after its kick: the old socket is closed, its membership and tickets are gone, the new socket gets JOIN_DENIED, and the player has no session")
     func failedTakeover() async throws {
-        let (transport, router, manager) = try await retireRouter()
+        let (transport, router, manager) = try await retireRouter(disableBudget: true)
         let log = EventLog()
         let old = SessionID("s-old"), bad = SessionID("bad-new")
         await transport.handleConnection(sessionID: old, connection: RetireConnection("old", log), authInfo: retireToken)
@@ -208,6 +213,7 @@ struct TakeoverRetiresOldSessionTests {
         #expect(await log.waitFor("old join ok"))
         let landID = try #require(await router.getBoundLandID(for: old))
         let container = try #require(await manager.getLand(landID: landID))
+        await container.transportAdapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil) // the takeover's flip wait: no wall-clock deadline (the router passes none)
         let adapter = container.transportAdapter
 
         await transport.handleConnection(sessionID: bad, connection: RetireConnection("new", log), authInfo: retireToken)
@@ -234,7 +240,7 @@ struct TakeoverRetiresOldSessionTests {
     /// doesn't run.
     @Test("#1414: a land failure taken in a takeover join's intake step: the old session isn't retired and its OnLeave doesn't run")
     func failureInTakeoverIntakeRetiresNothing() async throws {
-        let (transport, router, manager) = try await retireRouter()
+        let (transport, router, manager) = try await retireRouter(disableBudget: true)
         let log = EventLog()
         let old = SessionID("s-old"), new = SessionID("s-new-\(UUID().uuidString)")
         await transport.handleConnection(sessionID: old, connection: RetireConnection("old", log), authInfo: retireToken)
@@ -242,6 +248,7 @@ struct TakeoverRetiresOldSessionTests {
         #expect(await log.waitFor("old join ok"))
         let landID = try #require(await router.getBoundLandID(for: old))
         let container = try #require(await manager.getLand(landID: landID))
+        await container.transportAdapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil) // the takeover's flip wait: no wall-clock deadline (the router passes none)
         let keeper = container.keeper
         let probes = EventLog()
         await keeper.setInTurnProbeForTesting { [weak keeper] label in
@@ -269,7 +276,7 @@ struct TakeoverRetiresOldSessionTests {
     /// `SupersedeCloseOrderTests.reusedSessionIDKeepsTheJoiningConnection`.
     @Test("A connection that reuses a held session ID is refused at connect: the first session keeps the player")
     func reusedSessionIDIsRefusedAtConnect() async throws {
-        let (transport, router, manager) = try await retireRouter()
+        let (transport, router, manager) = try await retireRouter(disableBudget: true)
         let log = EventLog()
         let session = SessionID("s-same")
         await transport.handleConnection(sessionID: session, connection: RetireConnection("old", log), authInfo: retireToken)
@@ -363,6 +370,7 @@ extension TakeoverRetiresOldSessionTests {
         let keeper = LandKeeper(definition: definition, initialState: RouterTestState(), autoStartLoops: false)
         let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "retire-returning")
         await keeper.setTransport(adapter)
+        await adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil) // about order: no wall-clock flip deadline
         await keeper.awaitInitialization()
         let old = SessionID("first"), replacement = SessionID("held-replacement-\(UUID().uuidString)")
         let atRecord = TestGate(), atLoad = RetireHeldLoads.gate(for: replacement)
@@ -502,6 +510,7 @@ extension TakeoverRetiresOldSessionTests {
         await transport.handleConnection(sessionID: third, connection: RetireConnection("third", log), authInfo: AuthenticatedInfo(playerID: "p3"))
         let container = try await routedJoinOnRetireTickLand(transport, manager, session: third, data: queueJoin("join-third", playerID: "p3"))
         let keeper = container.keeper, adapter = container.transportAdapter
+        await adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil) // the later joins' flip wait: no wall-clock deadline (the router passes none)
         try #require(await log.waitFor("third join ok"))
         await transport.handleConnection(sessionID: old, connection: RetireConnection("old", log), authInfo: retireToken)
         _ = try await routedJoinOnRetireTickLand(transport, manager, session: old, data: retireJoin("join-old"))
@@ -571,6 +580,9 @@ extension TakeoverRetiresOldSessionTests {
         let transport = WebSocketTransport()
         let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "direct")
         await keeper.setTransport(adapter)
+        // These rows are about order, not the join budget: the flip wait has no wall-clock
+        // deadline, so a stalled runner can't end a held join (Notes/solutions/2026-11-17).
+        await adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil)
         await keeper.awaitInitialization()
         return (keeper, adapter, transport)
     }
@@ -806,6 +818,7 @@ extension TakeoverRetiresOldSessionTests {
             transportEnvConfig: TransportEnvConfig(enableDirtyTracking: true, useSnapshotForSync: true, syncStrategy: .delta,
                                                    profilingConfig: nil, outboundWriterMaxBytes: 1))
         await keeper.setTransport(adapter)
+        await adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil) // about order: no wall-clock flip deadline
         await keeper.awaitInitialization()
         let id = SessionID("ceiling")
         await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await returned.arrive() })
@@ -1133,6 +1146,7 @@ extension TakeoverRetiresOldSessionTests {
         let keeper = LandKeeper(definition: definition, initialState: RouterTestState(), autoStartLoops: false)
         let adapter = TransportAdapter(keeper: keeper, transport: WebSocketTransport(), landID: "leave")
         await keeper.setTransport(adapter)
+        await adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil) // about order: no wall-clock flip deadline
         await keeper.awaitInitialization()
         let id = SessionID("leave-\(UUID())"), client = ClientID("actual"), p = PlayerID("p")
         let load = RetireHeldLoads.gate(for: id), facade = TestGate(), done = TestGate()
@@ -1227,6 +1241,7 @@ extension TakeoverRetiresOldSessionTests {
         )
         let adapter = TransportAdapter(keeper: keeper, transport: WebSocketTransport(), landID: "abandon")
         await keeper.setTransport(adapter)
+        await adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil) // about order: no wall-clock flip deadline
         await keeper.awaitInitialization()
         let id = SessionID("still-joining"), p = PlayerID("p"), client = ClientID("c")
         let first = try #require(try await joinSteppingTicksOnTickLand(keeper) {
@@ -1580,6 +1595,9 @@ extension TakeoverRetiresOldSessionTests {
             }, initialState: RouterTestState(), metadata: [:]
         )
         land.keeper.testPort.attach(KeeperHarnessSeams(resolverDeadlinesOff: true))
+        // The router passes no deadline with its budget off, so the flip wait is turned off
+        // here, not left to the environment's budget (Notes/solutions/2026-11-17).
+        await land.transportAdapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil)
         return land
     }
 

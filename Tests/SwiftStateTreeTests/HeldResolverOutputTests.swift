@@ -47,9 +47,8 @@ struct HeldResolverOutputTests {
             Issue.record("the too-deep tree was held as \(tooDeep.payload)")
             return
         }
-        // An unsigned value above Int.max, read with strict integral floats.
+        // An unsigned value above Int.max reads back since #628: it has an entry.
         let big = RecordedResolverOutput(typeIdentifier: "Big", value: AnyCodable(UInt64.max), integralFloats: false)
-        // The encode succeeded, so a missing entry below is the strict read's, not the encode's.
         guard case .bytes = big.payload else {
             Issue.record("UInt64.max was held as \(big.payload)")
             return
@@ -61,7 +60,8 @@ struct HeldResolverOutputTests {
         ]
         let entries = held.recordedEntries
         #expect(entries["deep"] == nil)
-        #expect(entries["big"] == nil)
+        #expect(entries["big"]?.typeIdentifier == "Big")
+        #expect(entries["big"]?.value.base as? UInt64 == UInt64.max)
         // Control: the live output still projects.
         #expect(entries["fresh"]?.typeIdentifier == "HeldQuote")
     }

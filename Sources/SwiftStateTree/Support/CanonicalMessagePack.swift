@@ -1121,7 +1121,7 @@ private struct CanonicalNodeDecoder: Decoder {
     }
 
     /// `AnyCodable.init(from:)` over a node, without a decoder (#802): the same attempts in the
-    /// same order (nil, `Bool`, `Int`, `Double`, `String`, an array, a string-keyed dictionary),
+    /// same order (nil, `Bool`, `Int`, `UInt64`, `Double`, `String`, an array, a string-keyed dictionary),
     /// each matched as this decoder's single-value container matches it, and `nil` where
     /// `AnyCodable` would throw. The generic path costs about 4 KB of stack per level in a debug
     /// build; the reader has already bounded the node's depth. The recursive part holds
@@ -1164,6 +1164,8 @@ private struct CanonicalNodeDecoder: Decoder {
             return value
         case .int, .uint:
             if let value = try? unboxInteger(node, as: Int.self, codingPath: []) { return value }
+            // Above `Int.max` only: `AnyCodable.init(from:)`'s `UInt64` attempt (#628).
+            if let value = try? unboxInteger(node, as: UInt64.self, codingPath: []) { return value }
             if let value = try? unboxDouble(node, codingPath: [], integralFloats: integralFloats) { return value }
             return nil
         case .double(let value):

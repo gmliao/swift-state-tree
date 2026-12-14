@@ -194,7 +194,6 @@ public actor LandManager<State: StateNodeProtocol>: LandManagerProtocol where St
     private let resolverServicesFactory: (@Sendable (LandID, [String: String]) -> any Sendable)?
     private let sharedTransport: WebSocketTransport?
     private let createGuestSession: (@Sendable (SessionID, ClientID) -> PlayerSession)?
-    private let authenticatesPlayers: Bool
     private let logger: Logger
     private let transportEncoding: TransportEncodingConfig
     private let pathHashes: [String: UInt32]?
@@ -237,8 +236,6 @@ public actor LandManager<State: StateNodeProtocol>: LandManagerProtocol where St
     ///   - initialStateFactory: Factory function to create initial state for a given LandID.
     ///   - transport: Optional shared WebSocketTransport instance.
     ///   - createGuestSession: Optional closure to create PlayerSession for guest users.
-    ///   - authenticatesPlayers: The lands authenticate players (a JWT validator or
-    ///     configuration is set); passed to each land's transport adapter (#209).
     ///   - transportEncoding: Encoding configuration for transport messages and state updates.
     ///   - enableLoopPhaseOffset: Per-land phase offset of live lands' tick and sync loops
     ///     (`LandLoopPhase`). Defaults to on unless `LAND_LOOP_PHASE_OFFSET` is false.
@@ -251,7 +248,6 @@ public actor LandManager<State: StateNodeProtocol>: LandManagerProtocol where St
         },
         transport: WebSocketTransport? = nil,
         createGuestSession: (@Sendable (SessionID, ClientID) -> PlayerSession)? = nil,
-        authenticatesPlayers: Bool = false,
         transportEncoding: TransportEncodingConfig = .json,
         enableLiveStateHashRecording: Bool = false,
         pathHashes: [String: UInt32]? = nil,
@@ -263,7 +259,7 @@ public actor LandManager<State: StateNodeProtocol>: LandManagerProtocol where St
     ) {
         self.init(
             landFactory: landFactory, initialStateFactory: initialStateFactory, servicesFactory: servicesFactory,
-            transport: transport, createGuestSession: createGuestSession, authenticatesPlayers: authenticatesPlayers,
+            transport: transport, createGuestSession: createGuestSession,
             transportEncoding: transportEncoding, enableLiveStateHashRecording: enableLiveStateHashRecording,
             pathHashes: pathHashes, eventHashes: eventHashes, clientEventHashes: clientEventHashes,
             keeperModeResolver: keeperModeResolver, enableLoopPhaseOffset: enableLoopPhaseOffset,
@@ -289,7 +285,6 @@ public actor LandManager<State: StateNodeProtocol>: LandManagerProtocol where St
         },
         transport: WebSocketTransport? = nil,
         createGuestSession: (@Sendable (SessionID, ClientID) -> PlayerSession)? = nil,
-        authenticatesPlayers: Bool = false,
         transportEncoding: TransportEncodingConfig = .json,
         enableLiveStateHashRecording: Bool = false,
         pathHashes: [String: UInt32]? = nil,
@@ -303,7 +298,7 @@ public actor LandManager<State: StateNodeProtocol>: LandManagerProtocol where St
     ) {
         self.init(
             landFactory: landFactory, initialStateFactory: initialStateFactory, servicesFactory: servicesFactory,
-            transport: transport, createGuestSession: createGuestSession, authenticatesPlayers: authenticatesPlayers,
+            transport: transport, createGuestSession: createGuestSession,
             transportEncoding: syncLag == nil ? transportEncoding : transportEncoding.forHostedLand,
             enableLiveStateHashRecording: enableLiveStateHashRecording,
             pathHashes: pathHashes, eventHashes: eventHashes, clientEventHashes: clientEventHashes,
@@ -323,7 +318,6 @@ public actor LandManager<State: StateNodeProtocol>: LandManagerProtocol where St
         resolverServicesFactory: (@Sendable (LandID, [String: String]) -> any Sendable)? = nil,
         transport: WebSocketTransport? = nil,
         createGuestSession: (@Sendable (SessionID, ClientID) -> PlayerSession)? = nil,
-        authenticatesPlayers: Bool = false,
         transportEncoding: TransportEncodingConfig = .json,
         enableLiveStateHashRecording: Bool = false,
         pathHashes: [String: UInt32]? = nil,
@@ -341,7 +335,6 @@ public actor LandManager<State: StateNodeProtocol>: LandManagerProtocol where St
         self.resolverServicesFactory = resolverServicesFactory
         self.sharedTransport = transport
         self.createGuestSession = createGuestSession
-        self.authenticatesPlayers = authenticatesPlayers
         self.transportEncoding = transportEncoding
         self.stateUpdateFeatures = transportEncoding.effective(pathHashes: pathHashes).withRowAddressing(false).stateUpdateFeatures
         self.enableLiveStateHashRecording = enableLiveStateHashRecording
@@ -636,7 +629,6 @@ public actor LandManager<State: StateNodeProtocol>: LandManagerProtocol where St
             transport: transport,
             landID: landID.stringValue,
             createGuestSession: createGuestSession,
-            authenticatesPlayers: authenticatesPlayers,
             onLandDestroyed: { [landID, epoch, weak keeper] in
                 // Read before the hop: the keeper set it before its destruction started.
                 let cause = keeper?.destructionCause

@@ -1,0 +1,48 @@
+# commit 95d81b1d75811293a412a3e26d134ae05107d442 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+== files and hits: destroyTimerForTesting / keepLastDestroyTicketForTesting / lastDestroyTicketForTesting / .destroyTimerFired
+Tests/SwiftStateTreeTestingTests/DeterminismResolverActionTests.swift:1
+Tests/SwiftStateTreeTestingTests/JoinTakeoverStep6Tests.swift:9
+Tests/SwiftStateTreeTests/DrainTurnTests.swift:1
+Tests/SwiftStateTreeTests/EmptyRoomTimerJoinInFlightTests.swift:4
+Tests/SwiftStateTreeTests/EmptyRoomTimerLeaveInFlightTests.swift:5
+Tests/SwiftStateTreeTests/InitAndDrainSegmentTests.swift:2
+Tests/SwiftStateTreeTests/KeeperCensusTests.swift:3
+Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift:5
+Tests/SwiftStateTreeTests/KeeperCorePathTests.swift:12
+Tests/SwiftStateTreeTests/LandDSLTests.swift:13
+Tests/SwiftStateTreeTests/PrologueHelperRowsTests.swift:2
+Tests/SwiftStateTreeTests/PrologueR2RowsTests.swift:1
+Tests/SwiftStateTreeTests/PrologueR3RowsTests.swift:1
+Tests/SwiftStateTreeTests/ResolverDeadlineTests.swift:4
+Tests/SwiftStateTreeTests/ShutdownTurnTests.swift:5
+== KeeperCorePathTests' empty-room rows
+2025:    @Test("A closed intake still admits the empty-room timer's firing, which drains the room")
+2047:    @Test("A destroy-timer firing after the core ended returns, and the end cancels the armed timer")
+== files whose lands set a destroy delay
+Tests/SwiftStateTreeNIOTests/GracefulShutdownTests.swift:1
+Tests/SwiftStateTreeTestingTests/DeterminismResolverActionTests.swift:1
+Tests/SwiftStateTreeTestingTests/JoinTakeoverStep6Tests.swift:2
+Tests/SwiftStateTreeTestingTests/KeeperTestHarnessTests.swift:1
+Tests/SwiftStateTreeTestingTests/PrepareResolvedTests.swift:1
+Tests/SwiftStateTreeTests/DrainTurnTests.swift:1
+Tests/SwiftStateTreeTests/EmptyRoomTimerJoinInFlightTests.swift:2
+Tests/SwiftStateTreeTests/EmptyRoomTimerLeaveInFlightTests.swift:3
+Tests/SwiftStateTreeTests/InitAndDrainSegmentTests.swift:2
+Tests/SwiftStateTreeTests/InitializeResolverFailureTests.swift:1
+Tests/SwiftStateTreeTests/InitializeTwoStageTests.swift:2
+Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift:4
+Tests/SwiftStateTreeTests/KeeperCorePathTests.swift:6
+Tests/SwiftStateTreeTests/KeeperLeaveFlowTests.swift:1
+Tests/SwiftStateTreeTests/LandDSLTests.swift:11
+Tests/SwiftStateTreeTests/LandRandomStepTests.swift:1
+Tests/SwiftStateTreeTests/PrologueHelperRowsTests.swift:1
+Tests/SwiftStateTreeTests/PrologueR2RowsTests.swift:1
+Tests/SwiftStateTreeTests/PrologueR3RowsTests.swift:1
+Tests/SwiftStateTreeTests/ReevaluationDrainTests.swift:1
+Tests/SwiftStateTreeTests/ResolverDeadlineTests.swift:2
+Tests/SwiftStateTreeTests/ShutdownTurnTests.swift:2
+Tests/SwiftStateTreeTests/SingleValuedNodeTests.swift:5
+Tests/SwiftStateTreeTests/StepScopeTests.swift:1
+Tests/SwiftStateTreeTransportTests/LandLifecycleLogTests.swift:1
+Tests/SwiftStateTreeTransportTests/LandManagerTests.swift:2
+Tests/SwiftStateTreeTransportTests/LandReleaseTests.swift:1

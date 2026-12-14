@@ -185,12 +185,20 @@ func testJoinAfterDisconnect() async throws {
         }
     }
 
-    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
-    let h = try await RouterJoinHarness.make(definition, initialState: { ErrorHandlingTestState() })
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone). The
+    // rejoin is a new session ID (the transport refuses an ID in use, #1159), so the guest's
+    // player is the client's: the rejoin is the same guest, and an entry the leave left behind
+    // would refuse it (the land doesn't take over by name).
+    let h = try await RouterJoinHarness.make(
+        definition,
+        initialState: { ErrorHandlingTestState() },
+        createGuestSession: { _, clientID in PlayerSession(playerID: "guest-\(clientID.rawValue)") }
+    )
     let keeper = h.keeper, adapter = h.adapter
 
     let session1 = SessionID("sess-1")
     let client1 = ClientID("cli-1")
+    let guest = PlayerID("guest-cli-1")
 
     // Act: Connect, join, disconnect
     await h.connect(session1, clientID: client1)
@@ -204,23 +212,24 @@ func testJoinAfterDisconnect() async throws {
     )
     let joinData1 = try JSONEncoder().encode(joinRequest1)
     await h.send(joinData1, from: session1)
+    // The disconnect's subject is a completed join: its flip, JoinResponse and firstSync.
+    await h.settle()
 
     // Verify joined
     let joined1Before = await adapter.isJoined(sessionID: session1)
     #expect(joined1Before, "Session 1 should be joined")
+    #expect(await adapter.getPlayerID(for: session1) == guest, "Session 1 should join as the client's guest")
 
-    // Disconnect
+    // Disconnect: waits for the router's forward and the adapter's leave.
     await h.disconnect(session1)
 
     // Verify not joined
     let joined1After = await adapter.isJoined(sessionID: session1)
     #expect(!joined1After, "Session 1 should not be joined after disconnect")
 
-    // Act: Reconnect and rejoin
-    // A new connection gets a new session ID: the adapter refuses a join on an ID an ended
-    // connection used (#1159).
+    // Act: Reconnect and rejoin, as the same guest
     let session1Rejoin = SessionID("sess-1-rejoin")
-    await h.connect(session1Rejoin, clientID: client1)
+    let rejoinConnection = await h.connect(session1Rejoin, clientID: client1)
     let joinRequest2 = TransportMessage.join(
         requestID: "join-2",
         landType: "error-handling-test",
@@ -231,15 +240,18 @@ func testJoinAfterDisconnect() async throws {
     )
     let joinData2 = try JSONEncoder().encode(joinRequest2)
     await h.send(joinData2, from: session1Rejoin)
+    await h.settle()
 
-    // Assert: Should be joined again
+    // Assert: Should be joined again, as the same guest, with no error answered
+    #expect(await rejoinConnection.errorCodes.isEmpty, "The rejoin was answered with an error")
     let joined1Rejoin = await adapter.isJoined(sessionID: session1Rejoin)
     #expect(joined1Rejoin, "Session 1 should be joined after rejoin")
+    #expect(await adapter.getPlayerID(for: session1Rejoin) == guest, "The rejoin should be the same guest")
+    #expect(await adapter.getSessions(for: guest) == [session1Rejoin], "The guest's sessions after rejoin")
 
-    // Assert: State should have the player
+    // Assert: State should have the player, once
     let state = await keeper.currentState()
-    let playerID = PlayerID(session1Rejoin.rawValue)
-    #expect(state.players[playerID] == "Joined", "Player should be in state after rejoin")
+    #expect(state.players == [guest: "Joined"], "Player should be in state after rejoin, alone")
 }
 
 // "Join request with mismatched landID is rejected" retired with the adapter's join frame (#1333 PR C, D1):
