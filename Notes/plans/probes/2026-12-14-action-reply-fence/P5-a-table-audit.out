@@ -1,5 +1,5 @@
 # commit 2089e50286d828f03d31274524cbe71752dbbefd · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
-== the adapter core's flows (A1-A12, A24, A25 done)
+== the adapter core's flows (A1-A10, A24, A25 done; A11's chain on the core, its sleep not)
 252:    private static func repair(followUpDelay: Duration, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowTrigger, Bool> {
 272:    private static func lagSync(holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowTrigger, UInt64> {
 304:    static func flipTimeout(holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {

@@ -1,0 +1,22 @@
+# commit 2089e50286d828f03d31274524cbe71752dbbefd · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+== the ingress and its ACK bypass
+3757:    func _onMessageImpl(_ message: Data, from sessionID: SessionID, ackChecked: Bool = false) async {
+3763:            onSyncAck(seq, from: sessionID)
+== the two bounds' overflow policies: a joining session's join fails; a flipped one is closed
+3791:            failInTurnJoin(sessionID: sessionID, reason: .inboundOverflow)
+3810:            inboundOverflowClosures += 1
+== the drain starts from the sync commit, after the flip element's enqueue
+5815:    private func commitSyncPhaseAfterCheck(_ plan: SyncPhasePlan, isSyncCycle: Bool) {
+5938:                startInboundDrain(drain.sessionID, ticket: drain.ticket)
+== the drain loop's replacement guard (#1033) and the ticket check before each dispatch
+3842:            guard var drain = inboundAfterFlip[sessionID], drain.ticket == ticket else { return }
+3853:            guard sessionTickets.isCurrent(drain.ticket) else {
+== the routing call leaves the adapter's executor
+3917:            await routingTable.route(transportMsg, from: sessionID, admittedAs: admitted, to: self)
+26:    func route(
+== the teardown's drain half (A31)
+2188:        inboundAfterFlip.removeAll()
+== the land failure's host branch (A30)
+124:        if let landFailureHook, await landFailureHook() { return }
+== the model read the ingress can use
+4630:        return core.read(body)

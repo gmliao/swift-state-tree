@@ -5,7 +5,7 @@ set -euo pipefail
 T=Sources/SwiftStateTreeTransport
 TA=$T/TransportAdapter.swift
 FL=$T/TransportAdapter+Flows.swift
-echo "== the adapter core's flows (A1-A12, A24, A25 done)"
+echo "== the adapter core's flows (A1-A10, A24, A25 done; A11's chain on the core, its sleep not)"
 grep -n "static func \(repair\|lagSync\|flipTimeout\|disconnect\|register\|joinEnd\|joinStart\)(" "$FL"
 grep -n "case lane(UInt64)\|case membershipTeardown" $T/AdapterMachine.swift
 echo "== the membership queue is gone (A1): enqueueMembership / membershipTurn hits"
