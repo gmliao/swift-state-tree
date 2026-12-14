@@ -1,4 +1,4 @@
-// Tests/SwiftStateTreeTestSupport/RoutedLandHarness.swift
+// Tests/SwiftStateTreeTransportTests/RoutedLandHarness.swift
 //
 // The routed form of the test entry point (#1319 §3.2.1): a transport, the land type registry,
 // a land manager and a router, built in that order, with the router as the transport's
@@ -14,14 +14,19 @@
 // A join frame sent past the form would skip the task-local, so the form keeps its router and
 // transport to itself (Review-2's n1 on #1548): joins go through `begin(join:)`, other frames
 // through `send(_:from:)`, which refuses a join.
+//
+// It lives in the Transport test target, not in `SwiftStateTreeTestSupport` as the plan placed it:
+// a land manager and a router build adapters from the environment, and only the Transport and NIO
+// targets run in the sync-tables-off variant (`scripts/check-variant-test-selection.sh`, R3).
 
 import Foundation
-import SwiftStateTree
+@testable import SwiftStateTree
 @testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
 
-package final class RoutedLandHarness<State: StateNodeProtocol>: Sendable {
+final class RoutedLandHarness<State: StateNodeProtocol>: Sendable {
     /// The manager, for rows about a land's creation, recreation and drain.
-    package let manager: LandManager<State>
+    let manager: LandManager<State>
     private let transport: WebSocketTransport
     private let router: LandRouter<State>
     private let landType: String
@@ -33,7 +38,7 @@ package final class RoutedLandHarness<State: StateNodeProtocol>: Sendable {
     /// Builds the stack for one land type. `definition` and `initialState` make each land the
     /// router or the manager creates. `joinBudget`: nil (the default) turns the join budget off;
     /// a value is the router's budget for a row about it.
-    package init(
+    init(
         landType: String,
         definition: @escaping @Sendable (LandID) -> LandDefinition<State>,
         initialState: @escaping @Sendable (LandID) -> State,
@@ -67,21 +72,21 @@ package final class RoutedLandHarness<State: StateNodeProtocol>: Sendable {
 
     /// Creates the land `instance`, as the router would, so a row knows its keeper before the
     /// join (a tick land's join is stepped through it).
-    package func land(instance: String) async throws -> LandContainer<State> {
+    func land(instance: String) async throws -> LandContainer<State> {
         let landID = LandID(landType: landType, instanceId: instance)
         return try await manager.getOrCreateLand(
             landID: landID, definition: definition(landID), initialState: initialState(landID), metadata: [:])
     }
 
     /// Connects `session`, its client named `client` (`session` by default).
-    package func connect(_ session: String, client: String? = nil) async {
+    func connect(_ session: String, client: String? = nil) async {
         await router.onConnect(sessionID: SessionID(session), clientID: ClientID(client ?? session))
     }
 
     /// Sends `player`'s join from `session` (connected first unless `connect` is false), to
     /// `instance`, or to a new land when nil, without waiting. The task ends when the router's
     /// handler returns; the frame goes under the budget override unless the row set a budget.
-    package func begin(
+    func begin(
         join player: String, session: String, instance: String? = nil, requestID: String? = nil,
         connect: Bool = true, metadata: [String: AnyCodable]? = StateUpdateFeature.joinMetadata
     ) async throws -> Task<Void, Never> {
@@ -105,7 +110,7 @@ package final class RoutedLandHarness<State: StateNodeProtocol>: Sendable {
     /// made with `land(instance:)` it steps that land's ticks until the keeper answers. Returns
     /// the land the session was bound to, or nil when the join was refused. Bounded: a join that
     /// never ends throws `ManualTickError.notAnswered`.
-    package func reply(of call: Task<Void, Never>, session: String, keeper: LandKeeper<State>? = nil) async throws -> LandID? {
+    func reply(of call: Task<Void, Never>, session: String, keeper: LandKeeper<State>? = nil) async throws -> LandID? {
         if let keeper {
             try await joinSteppingTicksOnTickLand(keeper) { await call.value }
         } else if !(await withinHangBound({ await call.value })) {
@@ -120,14 +125,14 @@ package final class RoutedLandHarness<State: StateNodeProtocol>: Sendable {
 
     /// `begin`, then the reply.
     @discardableResult
-    package func join(_ player: String, session: String, instance: String? = nil) async throws -> LandID? {
+    func join(_ player: String, session: String, instance: String? = nil) async throws -> LandID? {
         let keeper: LandKeeper<State>? = if let instance { try await land(instance: instance).keeper } else { nil }
         return try await reply(of: begin(join: player, session: session, instance: instance), session: session, keeper: keeper)
     }
 
     /// Sends a frame that isn't a join from `session`. A join frame is refused: it would go past
     /// the budget override (`begin(join:)` sends joins).
-    package func send(_ frame: Data, from session: String) async throws {
+    func send(_ frame: Data, from session: String) async throws {
         if let message = try? JSONDecoder().decode(TransportMessage.self, from: frame), message.kind == .join {
             throw RoutedLandHarnessError.joinFrameOutsideBegin
         }
@@ -135,29 +140,29 @@ package final class RoutedLandHarness<State: StateNodeProtocol>: Sendable {
     }
 
     /// The transport's disconnect of `session`, and its forward to the land.
-    package func disconnect(_ session: String) async {
+    func disconnect(_ session: String) async {
         await transport.handleDisconnection(sessionID: SessionID(session))
         await router.waitForDisconnectForwardsForTesting()
     }
 
     /// The land the router bound `session` to.
-    package func boundLandID(for session: String) async -> LandID? {
+    func boundLandID(for session: String) async -> LandID? {
         await router.getBoundLandID(for: SessionID(session))
     }
 
     /// The container of the land the router bound `session` to.
-    package func container(for session: String) async -> LandContainer<State>? {
+    func container(for session: String) async -> LandContainer<State>? {
         guard let landID = await boundLandID(for: session) else { return nil }
         return await manager.getLand(landID: landID)
     }
 
     /// The router's budget on joins it starts now: nil when the budget is off (#1543's control).
-    package var routerJoinBudget: Duration? {
+    var routerJoinBudget: Duration? {
         get async { await router.joinBudget }
     }
 }
 
-package enum RoutedLandHarnessError: Error, Equatable {
+enum RoutedLandHarnessError: Error, Equatable {
     /// A join frame was handed to `send(_:from:)`.
     case joinFrameOutsideBegin
 }

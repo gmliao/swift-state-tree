@@ -59,7 +59,7 @@ RULES = {
 # The forms' own files, where their rule's construction is the form's (#1319 §4, rev 0.3).
 EXEMPT = {
     "adapter-init": ("Tests/SwiftStateTreeTestSupport/AdapterTestHarness.swift",),
-    "router-init": ("Tests/SwiftStateTreeTestSupport/RoutedLandHarness.swift",),
+    "router-init": ("Tests/SwiftStateTreeTransportTests/RoutedLandHarness.swift",),
 }
 HINT = {
     None: "Build and drive the keeper through KeeperTestHarness; a deliberate raw call carries `// keeper-entry: allow <reason>`.",
@@ -202,7 +202,7 @@ def self_test() -> int:
         ("an adapter's performJoin counts", {t: ["try await adapter.performJoin(", "    playerSession: s, clientID: c, sessionID: i, authInfo: nil)"]}, f"1 adapter-join {t}\n", None, 0, None),
         ("an adapter built past the form counts, its type and a benchmark handle don't", {t: ["let a = TransportAdapter(keeper: k, transport: t, landID: l)", "let b: TransportAdapter? = nil", "let h = TransportAdapterBenchmarkHandle(a)", "f(TransportAdapter.self)"]}, f"1 adapter-init {t}\n", None, 0, None),
         ("a router built past the form counts, generic too", {t: ["let r = LandRouter<S>(landManager: m, landTypeRegistry: g, transport: t)", "let q = LandRouter(landManager: m)", "let x: LandRouter<S>? = nil"]}, f"2 router-init {t}\n", None, 0, None),
-        ("the forms' own files don't count their rule", {"Tests/SwiftStateTreeTestSupport/AdapterTestHarness.swift": ["let a = TransportAdapter(keeper: k)"], "Tests/SwiftStateTreeTestSupport/RoutedLandHarness.swift": ["let r = LandRouter<S>(landManager: m)", "let a = TransportAdapter(keeper: k)"]}, "1 adapter-init Tests/SwiftStateTreeTestSupport/RoutedLandHarness.swift\n", None, 0, None),
+        ("the forms' own files don't count their rule", {"Tests/SwiftStateTreeTestSupport/AdapterTestHarness.swift": ["let a = TransportAdapter(keeper: k)"], "Tests/SwiftStateTreeTransportTests/RoutedLandHarness.swift": ["let r = LandRouter<S>(landManager: m)", "let a = TransportAdapter(keeper: k)"]}, "1 adapter-init Tests/SwiftStateTreeTransportTests/RoutedLandHarness.swift\n", None, 0, None),
         ("a join-budget marker with a reason isn't counted", {t: ["let r = LandRouter<S>(landManager: m) // keeper-entry: allow join-budget the row times its own join out"]}, "", None, 0, None),
         ("a join-budget marker without a reason fails", {t: ["let r = LandRouter<S>(landManager: m) // keeper-entry: allow join-budget"]}, "", None, 1, None),
         ("a comment doesn't count", {t: ["// k.join(playerID: p)", "x() // LandKeeper(definition: d)"]}, "", None, 0, None),
