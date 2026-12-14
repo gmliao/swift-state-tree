@@ -277,7 +277,7 @@ struct SyncStreamLeaveReplayTests {
     /// clear through the keeper. The admission runs after the append, between two segments,
     /// with no turn body holding the model (#700 K1b-5b §3.5): the sentinel refuses nothing,
     /// and the record replays.
-    @Test("A superseding join with an OnJoin input records its clear with no refused re-entry", arguments: [true, false])
+    @Test("A superseding join with an OnJoin input records its clear with no refused re-entry", .joinBudgetOff, arguments: [true, false])
     func supersedingJoinWithOnJoinRecordsItsClear(tick: Bool) async throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("leave-replay-onjoin-\(UUID().uuidString).sstr").path
         defer { try? FileManager.default.removeItem(atPath: path) }

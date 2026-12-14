@@ -465,7 +465,7 @@ struct PerPlayerSyncTablesScenarioTests {
     /// A frame that doesn't encode at all ends the land in every configuration (#535 rows 9, 10
     /// total, 12, 15), so no later frame can lag behind it (#532 is gone with the land): a failed
     /// plan, one player's frames, and the opcode 107 merged broadcast frame.
-    @Test("A total failure ends the land in every configuration (#535)", arguments: dirtyIdentityEncodings.map(\.0))
+    @Test("A total failure ends the land in every configuration (#535)", .joinBudgetOff, arguments: dirtyIdentityEncodings.map(\.0))
     func totalFailureEndsTheLand(encodingName: String) async throws {
         let encoding = try #require(dirtyIdentityEncodings.first { $0.0 == encodingName }?.1)
         enum Fault: CaseIterable { case plan, player, mergedFrame }

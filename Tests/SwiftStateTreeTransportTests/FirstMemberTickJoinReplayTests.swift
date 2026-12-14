@@ -29,7 +29,7 @@ struct FirstMemberTickJoinReplayTests {
     /// one-pass extraction) and the snapshot cache (with and without it).
     static let seedPaths: [(syncTables: Bool, snapshotForSync: Bool)] = [(true, false), (true, true), (false, false), (false, true)]
 
-    @Test("The tick plan that admits the first member, which nobody receives, seeds the broadcast baseline with every field", arguments: seedPaths)
+    @Test("The tick plan that admits the first member, which nobody receives, seeds the broadcast baseline with every field", .joinBudgetOff, arguments: seedPaths)
     func recipientlessPlanSeedsEveryField(path: (syncTables: Bool, snapshotForSync: Bool)) async throws {
         let f = await VerifierFixture.makeThroughRouter(
             encoding: .opcodeJsonArray, rowAddressing: false, syncTables: path.syncTables, snapshotForSync: path.snapshotForSync

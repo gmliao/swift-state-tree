@@ -176,7 +176,7 @@ struct PortlessInitializeRecordTests {
     // tick 0's frame records the same initialize and the same lifecycle events as the base.
     // The base stays as it is: the fixtures are never regenerated (their README), and
     // `baseRecordReplays` keeps replaying it; `newRecordReplays` covers the record made now.
-    @Test("The scenario recorded now decodes as the record made before L2d-2: whole on a tickless land; on a tick land, tick 0 records the same initialize", arguments: [false, true])
+    @Test("The scenario recorded now decodes as the record made before L2d-2: whole on a tickless land; on a tick land, tick 0 records the same initialize", .joinBudgetOff, arguments: [false, true])
     func decodedAsBase(tick: Bool) async throws {
         let base = try PortlessInitializeScenario.decodedFrames(
             atPath: ReplayCompatibilityRecordTests.path(PortlessInitializeScenario.name(tick: tick))

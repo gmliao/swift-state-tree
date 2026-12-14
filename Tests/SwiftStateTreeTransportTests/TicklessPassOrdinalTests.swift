@@ -346,7 +346,7 @@ struct TicklessPassOrdinalTests {
         #expect(result.syncOutput.verdict == .passed, "\(result.syncOutput.summary)")
     }
 
-    @Test("A tick land's failure is recorded in its tick's frame; replay stops at that tick and reports it")
+    @Test("A tick land's failure is recorded in its tick's frame; replay stops at that tick and reports it", .joinBudgetOff)
     func tickFailureIsRecorded() async throws {
         let f = await VerifierFixture.make(encoding: .json)
         try await f.join(1)
