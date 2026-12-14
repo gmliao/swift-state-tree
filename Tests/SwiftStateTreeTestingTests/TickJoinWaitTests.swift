@@ -29,6 +29,27 @@ private func tickJoinWaitLand() -> LandDefinition<TickJoinWaitState> {
 
 @Suite("A tick land's join when no tick comes (#1329)", .timeLimit(.minutes(5)))
 struct TickJoinWaitTests {
+    @Test("a direct join waits through a frozen tick and commits on the first tick after resume")
+    func frozenJoinWaitsForTheFirstTickAfterResume() async throws {
+        let land = try await KeeperTestHarness(tickJoinWaitLand(), initialState: TickJoinWaitState())
+        let keeper = land.keeper
+        try #require(await keeper.debugFreeze(generation: 1, timeout: testHangBound))
+        let join = land.begin(join: "p1", client: "a", verified: true)
+        try #require(await keeper.testPort.waitForJoinsAwaitingTick(atLeast: 1, within: testHangBound))
+
+        await keeper.stepTickOnce() // keeper-entry: allow the harness refuses to step a frozen land (#1329)
+        #expect(await keeper.testPort.settle(within: testHangBound) == .frozen)
+        #expect(!join.isEnded)
+        #expect(await keeper.playerCount() == 0)
+        #expect(await keeper.currentState().joined.isEmpty)
+
+        await keeper.debugResume(generation: 1)
+        #expect(try await land.reply(of: join, within: .ticks(1)) == .allow)
+        #expect(land.ticksStepped == 1)
+        #expect(try await land.state.joined == ["a"])
+        try await land.finish()
+    }
+
     /// `autoStartLoops: false` (#1329, item 2): the keeper never ticks on its own, so a join on a
     /// tick land waits until the caller steps a tick, as `LandKeeper.init`'s documentation says.
     @Test("a keeper built without its loops: a join on a tick land waits until the caller steps a tick")

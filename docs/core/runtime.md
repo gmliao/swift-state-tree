@@ -417,6 +417,11 @@ On a land with a `Tick`, a join takes effect in the land's next tick turn, wheth
 
 Such a join waits for a tick, so it waits as long as no tick comes. A keeper built with `autoStartLoops: false` never ticks on its own: a join on it waits until the caller steps a tick (`stepTickOnce()`).
 
+A tick land frozen with `debugFreeze` doesn't tick, so a join on it waits:
+
+- A direct `keeper.join` has no join budget: it waits until `debugResume` and commits at the first tick after it.
+- A routed join has the router's join budget (`JOIN_TIMEOUT_MS`). When the budget expires while the join waits for its tick, the router voids the join at once, but the client gets `JOIN_DENIED` and the close only when the land next steps: one tick late normally, after a resolver deadline if a resolver is running, and on a frozen land only at the first tick after the resume.
+
 Stated limits:
 
 - The debug freeze's settle is a sync-only turn of its own. It first checks, in this order, that the land is live and has neither failed nor started closing, that the settle's deadline hasn't passed, that the same freeze is still in effect, and that it runs through the keeper's sync adapter: the one attached to the keeper or, on a keeper that was never attached, the adapter whose sync requests the keeper accepts. Then it plans and commits a sync phase from the frozen state in the same turn, with no writer back-pressure deferral and no join flips; an ordinary phase that runs while frozen still leaves its sync to the resume. A settle that finds a check failed plans nothing: a released freeze answers `released`, a failed land its failure, a closing one `LandInputRejection.landClosed`. Its plan's first throw ends the land in that turn, as any sync phase's does. It doesn't take the pending sync work of other turns: the resume delivers that. The resume then makes two requests. First, the sync deferred while frozen runs as a sync-only turn. Second, joins that are ready but haven't flipped get a sync-only turn of their own. The second request is skipped when the first was deferred by writer back-pressure (the retry, or the next periodic phase, flips them), when the land failed, or when the land was frozen again in between (that freeze's resume makes it).
