@@ -239,16 +239,16 @@ extension AdapterMachine {
             } else {
                 turn.reply(to: caller, .success(true))
             }
-        case .freezeAwaitParkedForTesting(let key):
+        case .freezeAwaitParkedForTesting(let key, let count):
             guard let caller = turn.input else { return }
             guard let probe = Self.parkProbe(for: key) else {
                 turn.reply(to: caller, .success(false))
                 return
             }
-            if turn.waiterCount(on: key) > 0 {
+            if turn.waiterCount(on: key) >= count {
                 turn.reply(to: caller, .success(true))
             } else {
-                switch turn.wait(caller, on: probe, holding: .host(Self.resumeCallerPayload)) {
+                switch turn.wait(caller, on: probe, holding: .host(count)) {
                 case .waiting: break
                 case .refused, .expired: turn.reply(to: caller, .failure(CancellationError()))
                 }
@@ -334,8 +334,14 @@ extension AdapterMachine {
         case .waiting:
             // Tests waiting for this park (`.freezeAwaitParkedForTesting`).
             guard let probe = Self.parkProbe(for: key) else { return }
+            let parked = turn.waiterCount(on: key)
             for wait in flowHostRelease(where: { $0 == probe }, &turn) {
-                turn.reply(to: wait.caller, .success(true))
+                if parked >= wait.payload.host ?? 0 {
+                    turn.reply(to: wait.caller, .success(true))
+                } else if case .waiting = turn.wait(wait.caller, on: probe, holding: .host(wait.payload.host ?? 0)) {
+                } else {
+                    turn.reply(to: wait.caller, .failure(CancellationError()))
+                }
             }
         case .refused, .expired: turn.reply(to: caller, .failure(CancellationError()))
         }

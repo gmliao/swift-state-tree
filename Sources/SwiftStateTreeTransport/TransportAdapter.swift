@@ -7748,9 +7748,9 @@ extension TransportAdapter {
         return flowBehavior.freezeSlots.settledCopy(generation: record.generation)
     }
 
-    /// Tests: whether a freeze caller parked on `key` within the wait (at once when one has).
-    func waitForFreezeParkedForTesting(on key: AdapterMachine.BarrierKey) async -> Bool {
-        (try? await sendAndWait(.freezeAwaitParkedForTesting(key), cancellation: .cancelsCall)) ?? false
+    /// Tests: whether `count` freeze callers parked on `key` (at once when they have).
+    func waitForFreezeParkedForTesting(on key: AdapterMachine.BarrierKey, count: Int = 1) async -> Bool {
+        (try? await sendAndWait(.freezeAwaitParkedForTesting(key, count: count), cancellation: .cancelsCall)) ?? false
     }
 
     /// Tests: returns once span `generation`'s resume chain ended (at once when none runs).

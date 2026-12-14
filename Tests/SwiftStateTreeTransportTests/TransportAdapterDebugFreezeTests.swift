@@ -1292,6 +1292,121 @@ struct TransportAdapterDebugFreezeTests {
         await f.adapter.installHolds(nil)
     }
 
+    // MARK: f2–f10 (#1312 M4 §4)
+
+    @Test("f2: a resume while the auto-resume is due but not yet woken releases the span once; the fire never steps")
+    func f2ResumeBeatsADueFire() async throws {
+        let f = try await Fixture(heldClock: true)
+        let clock = try #require(f.clock)
+        let resumes = TestGate()
+        resumes.open()
+        let holds = HoldRegistry<TransportAdapterHoldPoint>().on(.freezeKeeperResume) { await resumes.arrive() }
+        await f.adapter.installHolds(holds.hook)
+        await f.adapter.setDebugFreezeAutoResumeTimeout(autoResumeStep)
+        let start = clock.now
+        let first = try await f.adapter.debugFreeze()
+        #expect(await clock.waitForSleep(until: start + autoResumeStep), "the auto-resume wasn't armed")
+        // Due, but the sleeper isn't woken: the fire is on its way when the resume releases.
+        clock.move(to: start + autoResumeStep)
+        #expect(await f.adapter.debugResume(freezeToken: first.freezeToken) == DebugResumeResponse(freezeCount: 0, resumed: true))
+        // A newer span, then the old fire's wake: it steps nothing.
+        let second = try await f.adapter.debugFreeze()
+        clock.advance(to: start + autoResumeStep)
+        let nextArm = clock.now + autoResumeStep
+        #expect(await clock.waitForSleep(until: nextArm), "the newer span's timer isn't the one slept for")
+        #expect(await f.adapter.isDebugFrozen(), "the old fire released the newer span")
+        #expect(holds.arrivalCount(at: .freezeKeeperResume) == 1, "the span was released more than once")
+        await f.adapter.installHolds(nil)
+        _ = await f.adapter.debugResume(freezeToken: second.freezeToken)
+    }
+
+    @Test("f3: two callers parked on a settle that fails both get the failure once; the span is released and the keeper resumed once")
+    func f3FailedSettleAnswersEveryWaiter() async throws {
+        let f = try await Fixture()
+        let settle = TestGate(), resumes = TestGate()
+        defer { settle.open() }
+        resumes.open()
+        let holds = HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.settleBeforeCommit) { await settle.arrive() }
+            .on(.freezeKeeperResume) { await resumes.arrive() }
+        await f.adapter.installHolds(holds.hook)
+        try await f.makeDirty()
+
+        let adapter = f.adapter
+        let first = Task { try await adapter.debugFreeze() }
+        try #require(await settle.waitForArrivals(1), "the settle didn't reach its commit")
+        let second = Task { try await adapter.debugFreeze() }
+        let generation = try #require(await f.adapter.freezeForTesting()?.generation)
+        #expect(await withinHangBound { _ = await adapter.waitForFreezeParkedForTesting(on: .freezeSettled(generation), count: 2) },
+                "both callers didn't park on the settle")
+        await f.keeper.submitLandFailure(LandFailure(
+            kind: .syncEncode, detail: "test failure", position: LandFailurePosition(stage: .syncPhase)
+        ))
+        #expect(await f.keeper.waitForFailureForTesting())
+        settle.open()
+
+        await expectLandFailure(.syncEncode) { try await first.value }
+        await expectLandFailure(.syncEncode) { try await second.value }
+        #expect(await f.adapter.isDebugFrozen() == false)
+        #expect(holds.arrivalCount(at: .freezeKeeperResume) == 1, "the failure released the span more than once")
+        await f.adapter.installHolds(nil)
+    }
+
+    @Test("f5: a refreeze while the release's keeper resume is held carries the deferred sync into the new span")
+    func f5RefreezeCarriesTheDeferredSync() async throws {
+        let f = try await Fixture()
+        let keeperResume = TestGate()
+        defer { keeperResume.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.freezeKeeperResume, arrival: 1) { await keeperResume.arrive() }
+            .hook)
+        let adapter = f.adapter
+        let older = try await f.adapter.debugFreeze()
+        await f.adapter.syncNow()
+        #expect(await f.adapter.freezeForTesting()?.deferredSyncNow == true, "the sync wasn't deferred")
+        let resume = Task { await adapter.debugResume(freezeToken: older.freezeToken) }
+        try #require(await keeperResume.waitForArrivals(1), "the chain didn't reach its keeper resume")
+
+        let newer = try await f.adapter.debugFreeze()
+        #expect(await f.adapter.freezeForTesting()?.deferredSyncNow == false)
+        keeperResume.open()
+        _ = await resume.value
+        #expect(await f.adapter.freezeForTesting()?.deferredSyncNow == true, "the deferred sync wasn't carried into the newer span")
+        await f.adapter.installHolds(nil)
+        _ = await f.adapter.debugResume(freezeToken: newer.freezeToken)
+    }
+
+    @Test("f8: the release runs the deferred sync when one was deferred, and none when none was", arguments: [true, false])
+    func f8ReleaseRunsTheDeferredSyncOnlyWhenSet(deferred: Bool) async throws {
+        let f = try await Fixture()
+        let token = try await f.adapter.debugFreeze().freezeToken
+        if deferred { await f.adapter.syncNow() }
+        #expect(await f.adapter.freezeForTesting()?.deferredSyncNow == deferred)
+        let plans = EventLog()
+        await f.adapter.setSyncPlanFaultForTesting { plans.append("plan") }
+        #expect(await f.adapter.debugResume(freezeToken: token).resumed)
+        #expect(plans.events.isEmpty != deferred, deferred ? "the deferred sync didn't run" : "a sync ran with none deferred")
+        await f.adapter.setSyncPlanFaultForTesting(nil)
+    }
+
+    @Test("f10: a timeout set mid-freeze doesn't re-arm the live timer; the next admission arms with it")
+    func f10TimeoutSetMidFreezeArmsTheNextAdmission() async throws {
+        let f = try await Fixture(heldClock: true)
+        let clock = try #require(f.clock)
+        await f.adapter.setDebugFreezeAutoResumeTimeout(autoResumeStep)
+        let start = clock.now
+        _ = try await f.adapter.debugFreeze()
+        #expect(await clock.waitForSleep(until: start + autoResumeStep))
+        await f.adapter.setDebugFreezeAutoResumeTimeout(.seconds(100))
+        // The live timer keeps its deadline: it fires at the old timeout.
+        try await f.fireAutoResume()
+        #expect(await f.adapter.isDebugFrozen() == false, "the set re-armed the live timer")
+        let again = clock.now
+        let next = try await f.adapter.debugFreeze()
+        #expect(await clock.waitForSleep(until: again + .seconds(100)), "the next admission didn't arm with the new timeout")
+        _ = await f.adapter.debugResume(freezeToken: next.freezeToken)
+    }
+
     @Test("f0b: the last debugResume returns only once the keeper resumed")
     func f0bResumeReturnsAfterTheChain() async throws {
         let f = try await Fixture()

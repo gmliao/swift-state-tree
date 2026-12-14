@@ -75,9 +75,9 @@ package struct AdapterMachine: FlowHost {
         /// Tests: answers once span `generation`'s resume chain ended (or at once), counting no
         /// caller's second entry.
         case freezeAwaitResumedForTesting(generation: UInt64)
-        /// Tests: answers once a freeze caller waits on `key` (at once when one does): the
+        /// Tests: answers once `count` freeze callers wait on `key` (at once when they do): the
         /// event a row waits for instead of polling the waiter count.
-        case freezeAwaitParkedForTesting(BarrierKey)
+        case freezeAwaitParkedForTesting(BarrierKey, count: Int)
         /// Sets the freeze's durations; the next admission reads them (plan §2.1, Codex M5).
         case setFreezeDurations(autoResume: Duration?, settleDeadline: Duration?)
         /// Tests: answers once no flow is live (`.backgroundIdle`).
