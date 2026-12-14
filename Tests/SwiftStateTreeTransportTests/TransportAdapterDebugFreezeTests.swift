@@ -1389,6 +1389,56 @@ struct TransportAdapterDebugFreezeTests {
         await f.adapter.setSyncPlanFaultForTesting(nil)
     }
 
+    @Test("f7: events kept at the release, a held keeper resume and a refreeze: the deferred sync is carried into the new span and delivers them at its release")
+    func f7KeptEventsCarryIntoTheRefreeze() async throws {
+        // MessagePack messages: an event waits in the queue for the next merged frame.
+        let f = try await Fixture(encodingConfig: TransportEncodingConfig(message: .messagepack, stateUpdate: .opcodeMessagePack))
+        let keeperResume = TestGate()
+        defer { keeperResume.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.freezeKeeperResume, arrival: 1) { await keeperResume.arrive() }
+            .hook)
+        let adapter = f.adapter
+        let older = try await f.adapter.debugFreeze()
+        await f.adapter.sendEvent(AnyServerEvent(DebugFreezeNoticeEvent(note: "kept-across-refreeze")), to: .all)
+        #expect(await f.adapter.freezeForTesting()?.deferredSyncNow == false, "nothing deferred a sync: only the kept event asks for one")
+
+        // The release samples the kept event; its chain waits at the keeper resume.
+        let resume = Task { await adapter.debugResume(freezeToken: older.freezeToken) }
+        try #require(await keeperResume.waitForArrivals(1), "the chain didn't reach its keeper resume")
+        let newer = try await f.adapter.debugFreeze()
+        keeperResume.open()
+        _ = await resume.value
+        #expect(await f.adapter.freezeForTesting()?.deferredSyncNow == true, "the kept event's sync wasn't carried into the newer span")
+
+        _ = await f.adapter.debugResume(freezeToken: newer.freezeToken)
+        let writer = await f.adapter.outboundWriter
+        #expect(await withinHangBound { await writer.waitForIdle() }, "outbound writer did not drain")
+        #expect(frames(await f.aliceFrames(), contain: "kept-across-refreeze"), "the newer release left the kept event unsent")
+        await f.adapter.installHolds(nil)
+    }
+
+    @Test("f9: a keeper attached after the admission, before the settle's keeper call: the call presents the attachment current at the call")
+    func f9AttachBeforeTheSettleCallIsSeen() async throws {
+        let f = try await Fixture(attach: false)
+        #expect(await f.keeper.transportForTesting == nil, "the fixture never attached")
+        let settle = TestGate()
+        defer { settle.open() }
+        await f.adapter.installHolds(HoldRegistry.at(.settleBeforeCommit) { await settle.arrive() })
+        try await f.makeDirty()
+
+        let adapter = f.adapter
+        let freeze = Task { try await adapter.debugFreeze() }
+        try #require(await settle.waitForArrivals(1), "the settle didn't reach its keeper turn")
+        await f.keeper.setTransport(f.adapter)
+        settle.open()
+
+        let response = try await freeze.value
+        #expect(await !f.isStillDirty(), "the settle through the new attachment committed")
+        await f.adapter.installHolds(nil)
+        _ = await f.adapter.debugResume(freezeToken: response.freezeToken)
+    }
+
     @Test("f10: a timeout set mid-freeze doesn't re-arm the live timer; the next admission arms with it")
     func f10TimeoutSetMidFreezeArmsTheNextAdmission() async throws {
         let f = try await Fixture(heldClock: true)
