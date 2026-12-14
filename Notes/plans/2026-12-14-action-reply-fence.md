@@ -1,6 +1,12 @@
 # Plan: the adapter's remaining actor paths onto its core (#1312, B2 rows A15–A18, A29, A30)
 
-Rev 1, plan only. Base: main at 2089e502.
+Rev 2 (draft, local), plan only. Base: main at 2089e502.
+
+**Rev 2** folds in Review's NOT GO on rev 1 (61c48426d):
+- must: the key is per **connection**, `.connection(SessionID)`, started at the connection's registration with its generation; a rejoin never restarts it (§2);
+- should: a frame holds its session lane only for its routing step, not through the keeper's intake. It takes only the session lane, never the land-wide `.membership` lane. Row d1 (§2, §3, §4);
+- should: the domain API. M1–M4 add no in-step cross-actor call, and the synchronous-intake fallback depends on #1534's PR 2 (§4);
+- nit: no host name in prose.
 
 **Rev 1 replaces rev 0.1.** The maintainer decided **move, not (b)** ([#1312, latest comment](https://github.com/gmliao/swift-state-tree/issues/1312)). The adapter's remaining actor-code paths go onto the adapter's core in one planned pass:
 - action and client-event dispatch, with their replies and the pending-action tracking (A18);
@@ -72,17 +78,20 @@ Every open row takes the same shape:
 - **An inbound frame is an input** on its session's lane: `.inbound(SessionID, connectionGeneration, frame)`. `handleIncomingMessage` decodes the frame, then `sendAndWait`s the input. The reply comes when the frame is **accepted** (§3).
 - **Keeper calls are requests** made from the step's outbox. Their results come back as inputs to the flow instance that made them. The step that receives a result re-reads the session's state; nothing carries a ticket.
 - **Replies are emitted from the step that decided them.** The reply's enqueue to the writer is an output of that step.
-- **A session's key ending abandons its requests.** M1 adds a key per connection's session, `.session(SessionID)`:
-  - a frame's flow instance belongs to that key while it waits;
-  - it is started by the session's admission and ended by its disconnect, the teardown or a close;
-  - ending it abandons the instance and its pending requests;
+- **A connection's key ending abandons its requests.** M1 adds a key per **connection** (rev 2, Review's must), `.connection(SessionID)`:
+  - it starts at the connection's registration (`onConnect`, carrying the connection generation), before any frame can arrive, so a frame parked before its session's first admission (A15's deferral) belongs to it too;
+  - an admission, a keeper-only leave or a rejoin on the same connection never starts it again. Rev 1's "started by the session's admission" would restart it at a rejoin and abandon q1's held ACK;
+  - it ends at that connection's disconnect, the teardown or a close. A new connection's registration of the same `SessionID` supersedes it (q2);
+  - a frame's flow instance belongs to that key while it waits; ending the key abandons the instance and its pending requests;
   - a late result is dropped by the core (`handleLateResult`) before any body runs, so no ticket compare is needed.
+- **A frame holds its session lane for one step only** (rev 2, Review's should). The frame's first link takes the session's lane, routes the frame, reads the membership and issues the keeper request, then releases the lane in that same step. The request's wait (the keeper's intake, which can wait on its initialization, `ensureInitialized` while OnInitialize's resolvers run, or on a debug freeze that holds intakes) is not on the lane. So that session's disconnect, leave or register doesn't wait behind a held intake, as today. A disconnect ends the connection's key, which abandons the held request. Row d1 pins it.
+- **A frame takes only its session's lane.** Membership items take two lanes, their session's and the land-wide `.membership` lane, and wait per item on `.lane(itemID)` (AdapterMachine:155–159). A frame never takes `.membership`, so different sessions' frames don't serialize on one land-wide lane.
 
 ### 2.1 Each open row
 
 | Row | Target | What goes |
 |---|---|---|
-| A18, action | Flow `action`. Link `submit` makes the request `keeper.submitAction`. On `.completed` or an error, the answer is emitted in that result's step. On `.pending(sequence)`, link `await` makes the request `keeper.awaitActionResult`, and the answer is emitted in its result's step. The instance belongs to `.session(sessionID)` | `actionResponseTickets`; `actionResponseTasks`; the untracked task (TA:7155); `actionResponsesFinished*`, whose idle wait becomes the core's idle barrier |
+| A18, action | Flow `action`. Link `submit` makes the request `keeper.submitAction`. On `.completed` or an error, the answer is emitted in that result's step. On `.pending(sequence)`, link `await` makes the request `keeper.awaitActionResult`, and the answer is emitted in its result's step. The instance belongs to `.connection(sessionID)` | `actionResponseTickets`; `actionResponseTasks`; the untracked task (TA:7155); `actionResponsesFinished*`, whose idle wait becomes the core's idle barrier |
 | A18, event | Flow `clientEvent`. Link `submit` makes the request `keeper.handleClientEvent`. On an error, the error reply is emitted in its result's step | the membership-stamp re-read at TA:4128 and its hold point. The stamp check becomes the key's liveness |
 | A19 | Unchanged. Two pending actions are two instances, and each answer is emitted in its own result's step, in the keeper's result order | nothing |
 | A15, A16 | The deferral becomes the session lane. A frame that arrives while the session's join holds the lane parks there, in arrival order, bounded by today's limit (`deferredInboundLimit`, TA:711; overflow still closes, TA:3810). The flip's step releases the lane, and the parked frames run in order | `inboundAfterFlip`; `startInboundDrain` and its `Task`; `inboundDrainsRunning`; the drain token |
@@ -110,14 +119,16 @@ Every open row takes the same shape:
 
 **On the core, three things keep the order:**
 1. **NIO's chain is unchanged.** The `.inbound` input's reply comes when the frame is accepted:
-   - either its `submit` link's result has stepped (the keeper took the intake and assigned the sequence), as today;
+   - either its `submit` request's result has stepped (the keeper took the intake and assigned the sequence), as today;
    - or the frame has parked on its session's lane behind a chain, as today's deferral returns at once.
 
-   The next frame isn't decoded until that reply.
+   The next frame isn't decoded until that reply. This, not the lane, orders a frame's intake against the next frame's: the lane is released once the request is issued (§2), and frame N+1's request can't be issued before frame N's intake result has stepped.
 2. **The lane is FIFO.** A frame that arrives after the flip, while earlier frames are still parked, parks behind them. Frames arrive in NIO order and park in that order, so the keeper's intake order is the arrival order, the deferral included.
 3. **The lane orders a frame against the session's membership chains** (join, leave, disconnect, register), which today the stamp guards.
 
-The pending answer's `await` link is not on the lane: it waits on its instance's own request. A slow answer therefore doesn't block the next frame, as today.
+Neither the intake's wait nor the pending answer's `await` link is on the lane: each waits on its instance's own request. A held intake therefore doesn't block that session's membership chains, and a slow answer doesn't block the next frame, as today.
+
+**Row d1** (rev 2): an action's intake is held at the keeper (a debug freeze, and once with the keeper's initialization held). The session's disconnect runs without waiting for it, ends `.connection(sessionID)`, and the held frame's request is abandoned: when the intake is released, no answer is sent. The keeper's own job for the action follows its job rule, as today.
 
 **Row o1 pins this:**
 - frames 1..N from one connection, with a hold on the keeper's submit;
@@ -131,6 +142,7 @@ Actions and events are the busiest path.
 
 **What the move adds per frame:**
 - one `sendAndWait` into the core. It runs on the adapter's own executor, where `handleIncomingMessage` already runs, so there is no executor hop.
+- one session-lane take and release per frame, in the same step when the lane is free (no handoff wait); a handoff to the next waiter only when a membership chain or a parked frame holds it.
 - one step for the intake, and one for each result;
 - one request through the core's `perform` (`TransportAdapter+TurnActor.swift:11`, `@concurrent`), where today the code calls `await keeper.submitAction` directly. **This is the one added hop per keeper call, and the cost to watch.**
 - one flow-instance record per frame, removed at its end.
@@ -141,20 +153,22 @@ Actions and events are the busiest path.
 - the stamp re-read on the event's error reply.
 
 **Measurement:**
-- a 7600X A/B after merge, on the merged SHA, not a gate (the A/B rule);
+- an A/B on the measurement host after merge, on the merged SHA, not a gate (the A/B rule);
 - `ServerLoadTest` (release) on the action-heavy and event-heavy scenarios, plus the ws-loadtest report;
 - a regression opens an issue.
 
-If the hop shows up, the fallback is to make the keeper's intake a synchronous request, since both run on the shared executor. That is decided from the numbers, not before.
+If the hop shows up, the fallback is to make the keeper's intake a synchronous request, since both run on the shared executor. That is decided from the numbers, not before. **Dependency** (rev 2): a synchronous keeper intake from the adapter's step is an in-step cross-actor call, so it goes through the domain's declared call (a keeper entry, #1534's PR 2), never a new `assumeIsolated`; it can't land ahead of #1534's PR 2.
+
+**The replay lens** (#612; rev 2): M1–M4 add no `assumeIsolated`. Their keeper calls are asynchronous requests through `perform`, which the keeper records as entries (inputs), as today; the adapter isn't replayed; A30's port call is a keeper output. So M1–M4 need no domain API.
 
 ## 5. Pull requests
 
 They come after B3-3d PR 1c and #1522 merge, and before the `AdapterMachine` sub-structs. Each opens after its base merges.
 
 1. **M1: inbound as an input (A15–A17).**
-   - Adds the `.inbound` input on the session lane, routing in the step, the deferral as the lane, and the `.session(SessionID)` key.
+   - Adds the `.inbound` input on the session lane, routing in the step, the deferral as the lane, and the `.connection(SessionID)` key.
    - Removes `inboundAfterFlip` and the drain `Task`.
-   - Rows: o1, and B3-3's inbound rows.
+   - Rows: o1, d1, and B3-3's inbound rows.
 2. **M2: actions and events (A18, A19).**
    - Adds the `action` and `clientEvent` flows, with answers emitted from the step.
    - Removes `actionResponseTickets` and its tasks, and the event reply's stamp re-read.
@@ -167,11 +181,12 @@ Each PR's mutants are listed in its body for the cloud, not run here.
 ## 6. Acceptance rows
 
 **q1 and q2** carry over from rev 0.1. Their intent is unchanged:
-- **q1.** An ACK is held on its way back at `.actionSubmitted`. Meanwhile, the same connection runs a keeper-only leave and a rejoin, with no `onDisconnect` and no `onConnect`. The ACK is delivered. On the core this pins the key that abandons requests: it is the connection's session, not the membership. A keeper-only leave doesn't end `.session(sessionID)`.
-- **q2.** A new connection takes an old connection's `SessionID` before the old disconnect has run. The old connection's pending answer isn't sent. On the core, the new registration supersedes `.session(sessionID)` with the new connection generation, which abandons the old instance. If #652's G step refuses the new registration first, q2 becomes a G row.
+- **q1.** An ACK is held on its way back at `.actionSubmitted`. Meanwhile, the same connection runs a keeper-only leave and a rejoin, with no `onDisconnect` and no `onConnect`. The ACK is delivered. On the core this pins the key that abandons requests: it is the connection, not the membership. Neither the leave nor the rejoin's admission starts or ends `.connection(sessionID)`.
+- **q2.** A new connection takes an old connection's `SessionID` before the old disconnect has run. The old connection's pending answer isn't sent. On the core, the new connection's registration supersedes `.connection(sessionID)` with its generation, which abandons the old instance. If #652's G step refuses the new registration first, q2 becomes a G row.
 
 **New rows:**
 - **o1:** the order (§3).
+- **d1:** a disconnect while an action's intake is held (freeze, initialization) runs at once and abandons the request (§3).
 - **a1:** a land failure ends a frame's pending request; no answer is sent after the 4016 close.
 - **f1:** a refreeze drops the first settle's late result.
 
@@ -187,4 +202,4 @@ Each PR's mutants are listed in its body for the cloud, not run here.
 - `Notes/plans/probes/2026-12-14-action-reply-fence/P5-a-table-audit.sh` (`.out`), rev 1, at 2089e502: each A-row's mechanism. Answers §1.
 - `Notes/plans/probes/2026-12-14-action-reply-fence/P6-order-and-hot-path.sh` (`.out`), rev 1, at 2089e502: NIO's per-connection chain, and the awaits an action and an event take on the adapter. Answers §3 and §4.
 
-The design's behavioral claims are **assumptions**. They are settled by their PRs' rows (o1, q1, q2, a1, f1) and by the post-merge A/B. No build ran for this plan (plan only, by dispatch).
+The design's behavioral claims are **assumptions**. They are settled by their PRs' rows (o1, d1, q1, q2, a1, f1) and by the post-merge A/B. No build ran for this plan (plan only, by dispatch).
