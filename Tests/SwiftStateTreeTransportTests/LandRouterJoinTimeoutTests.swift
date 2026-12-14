@@ -825,5 +825,51 @@ struct LandRouterJoinTimeoutTests {
         #expect(JoinTimeoutPhase.landLookup.message == "Join timed out during land lookup")
         #expect(TransportProfilingActor.joinTimeoutsKey(.landLookup) == "joinTimeoutsLandLookup")
     }
-}
 
+    /// #1536 control: with no router override, the router's attempt budget is the task-local
+    /// `JoinTimeoutConfig.budgetOverrideForTesting`. A 1 ms value on the join's task times the
+    /// join out at its admission; a read that went back to the environment's `budget` (12 s by
+    /// default) would leave the held join waiting.
+    @Test("The router's join budget reads the task-local override (#1536)")
+    func routerReadsTheTaskLocalBudget() async throws {
+        let h = try await TimeoutHarness.make(budget: short)
+        await h.router.setJoinTimeoutForTesting(nil)
+        let (timer, gate) = await holdTimer(h, andRouterAt: .beforeAdmit)
+        defer { timer.open(); gate.open() }
+        let session = SessionID("s-task-local-router")
+        let connection = await h.connect(session)
+
+        let join = try JoinTimeoutConfig.$budgetOverrideForTesting.withValue(.milliseconds(1)) {
+            try h.startJoin(session, player: "p1")
+        }
+        #expect(await gate.waitForArrivals(1))
+        #expect(await timer.waitForArrivals(1), "the router armed no budget from the task-local")
+        timer.open()
+        await h.expectTimedOut(connection, .admission)
+        gate.open()
+        await join.value
+        #expect(await h.players == [], "no keeper join")
+    }
+
+    /// #1536 control: with the router's budget off (its override `.zero`), the join comes to the
+    /// adapter with no deadline, and the flip wait falls back to the task-local override. A 1 ms
+    /// value times the held flip out; a fallback that went back to the environment's `budget`
+    /// would leave it waiting.
+    @Test("The adapter's flip-wait fallback reads the task-local override (#1536)")
+    func adapterFallbackReadsTheTaskLocalBudget() async throws {
+        let h = try await TimeoutHarness.make(budget: short)
+        await h.router.setJoinTimeoutForTesting(.zero)
+        let adapter = h.adapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        let session = SessionID("s-task-local-flip")
+        let connection = await h.connect(session)
+
+        let join = try JoinTimeoutConfig.$budgetOverrideForTesting.withValue(.milliseconds(1)) {
+            try h.startJoin(session, player: "p1")
+        }
+        await join.value
+        #expect(await connection.waitUntilClosed(), "the held flip wasn't timed out by the task-local budget")
+        #expect(await adapter.inTurnJoinFailures[.timeout] == 1)
+        await adapter.setJoinFlipHeldForTesting(false)
+    }
+}
