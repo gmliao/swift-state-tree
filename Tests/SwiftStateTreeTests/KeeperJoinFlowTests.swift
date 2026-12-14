@@ -484,6 +484,7 @@ struct KeeperJoinFlowTests {
             return
         }
         try #require(await keeper.testPort.flowLateTables().retiring == 1, "the superseded join's request isn't waiting for its worker")
+        #expect(await keeper.testPort.standing().flowRequestsRetiring == 1, "the standing doesn't report the retiring request")
         // The held worker is out and not parked, and nothing else is in flight: a settle that
         // counts it registers a waiter and doesn't answer.
         let registered = EventLog()

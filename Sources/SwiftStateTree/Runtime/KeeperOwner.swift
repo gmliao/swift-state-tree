@@ -479,7 +479,7 @@ extension LiveLandTurns {
     func standingForHarness() -> KeeperHarnessStanding {
         KeeperHarnessStanding(
             effectsInFlight: pendingWork(.effects), flowRequestsInFlight: core.read { $0.flows.inFlight.count },
-            parkedWorkers: parkedWorkersForTesting, settleWaiters: settleWaitersForTesting)
+            flowRequestsRetiring: core.read { $0.flows.retiring.count }, parkedWorkers: parkedWorkersForTesting, settleWaiters: settleWaitersForTesting)
     }
 
     /// `LandKeeper.leaveEndWaiterCountForTesting(_:)`: the joins parked on `player`'s leave in

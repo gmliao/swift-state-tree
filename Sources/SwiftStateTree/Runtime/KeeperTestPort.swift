@@ -240,6 +240,8 @@ package struct KeeperHarnessStanding: Sendable, Equatable {
     package var effectsInFlight = 0
     /// Flow requests in flight, parked ones included.
     package var flowRequestsInFlight = 0
+    /// Flow requests closed while their worker is still out (`flows.retiring`, #1538).
+    package var flowRequestsRetiring = 0
     /// Workers parked on a test gate (#1154 D2).
     package var parkedWorkers = 0
     /// Settle waits registered in the core now.
@@ -247,9 +249,10 @@ package struct KeeperHarnessStanding: Sendable, Equatable {
 
     package init() {}
 
-    init(effectsInFlight: Int, flowRequestsInFlight: Int, parkedWorkers: Int, settleWaiters: Int) {
+    init(effectsInFlight: Int, flowRequestsInFlight: Int, flowRequestsRetiring: Int, parkedWorkers: Int, settleWaiters: Int) {
         self.effectsInFlight = effectsInFlight
         self.flowRequestsInFlight = flowRequestsInFlight
+        self.flowRequestsRetiring = flowRequestsRetiring
         self.parkedWorkers = parkedWorkers
         self.settleWaiters = settleWaiters
     }
