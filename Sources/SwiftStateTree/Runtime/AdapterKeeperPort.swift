@@ -61,6 +61,9 @@ package protocol AdapterKeeperPort: LandKeeperProtocol {
         attemptEnded: (@Sendable () -> Bool)?,
         inserted: (@Sendable () -> Void)?
     ) -> KeeperJoinHandle
+    /// A join's `attemptEnded` was set with no cancel of its task (the budget's expiry, #546
+    /// B3-3d 1c): wakes the keeper, so a parked join re-reads its void flag.
+    nonisolated func wakeVoidedJoins()
     func leave(playerID: PlayerID, clientID: ClientID, sessionID: SessionID?) async throws
     func leaveEntry(playerID: PlayerID, generation: Epoch) async throws
     func entrySession(for playerID: PlayerID) -> (clientID: ClientID?, sessionID: SessionID?, generation: Epoch)?

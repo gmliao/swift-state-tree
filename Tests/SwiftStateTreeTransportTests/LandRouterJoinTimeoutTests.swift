@@ -625,6 +625,44 @@ struct LandRouterJoinTimeoutTests {
         #expect(h.metrics.snapshot.values.allSatisfy { $0 == 0 })
     }
 
+    /// r29f (#546 B3-3d 1c; plan "One lifecycle the budget reads", rev 13, Codex M2): the
+    /// budget expires after the admission, before the keeper's outcome is published to the
+    /// attempt (the completion held between `outcome()` and its return mark). The expiry
+    /// neither cancels nor marks, and the real outcome reaches the router. The lifecycle's
+    /// stage at the hold is `admitted` (rev 14): red until the admission advances the stage.
+    @Test("r29f: a budget that expires after the admission, before the outcome's publication, leaves the join to its handler")
+    func expiryAfterAdmissionBeforeOutcome() async throws {
+        let h = try await TimeoutHarness.make(budget: short)
+        await h.adapter.setJoinFlipLimitsForTesting(timeout: generous, budget: nil)
+        let timer = TestGate(), completion = TestGate(), left = TestGate()
+        defer { timer.open(); completion.open(); left.open() }
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.joinBudgetExpired, arrival: 1) { await timer.arrive() }
+            .on(.joinBudgetLeftToHandler, arrival: 1) { await left.arrive() }.hook)
+        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.keeperJoinOutcomeBeforeReturn, arrival: 1) { await completion.arrive() }.hook)
+        let session = SessionID("s-r29f")
+        let connection = await h.connect(session)
+
+        let join = try h.startJoin(session, player: "p1")
+        #expect(await completion.waitForArrivals(1), "the keeper's outcome never arrived")
+        let stage = await h.adapter.joinAttemptStage(session)
+        #expect(stage == .admitted, "the stage at the hold: \(String(describing: stage))")
+        #expect(await timer.waitForArrivals(1))
+        timer.open()
+        #expect(await left.waitForArrivals(1), "the expiry didn't leave the admitted join to its handler")
+        left.open()
+        #expect(await !h.adapter.isJoinAttemptEnded(session), "the expiry marked an admitted join ended")
+
+        completion.open()
+        #expect(await withinHangBound { await join.value }, "the join never ended")
+        #expect(await connection.waitForJoinResponse(), "the real outcome reaches the router")
+        #expect(h.container.keeper.testPort.joinTaskCancels == 0, "the expiry cancelled an admitted join")
+        #expect(await connection.errors.isEmpty)
+        #expect(await h.players == ["p1"])
+        #expect(h.metrics.snapshot.values.allSatisfy { $0 == 0 }, "no timeout counted")
+    }
+
     @Test("A budget that runs out after the router's admission does nothing: the join completes")
     func admittedInTimeIsLeftAlone() async throws {
         let h = try await TimeoutHarness.make(budget: short)
@@ -691,9 +729,11 @@ struct LandRouterJoinTimeoutTests {
     }
 
     /// #954 5c: on the join flow a tick land's join commits at the land's next tick, and the
-    /// budget is the one bound on that wait. Its expiry cancels the keeper's join, which sees
-    /// the cancel at its input turn: the client gets JOIN_DENIED at that tick, not before, and
-    /// no player is inserted.
+    /// budget is the one bound on that wait. Its expiry voids the keeper's join, which sees the
+    /// void at its input turn: the client gets JOIN_DENIED at that tick, not before, and no
+    /// player is inserted.
+    /// r29c-2 (#546 B3-3d 1c, rev 12.1): the expiry at `keeperStarted` ends the attempt under
+    /// its lock and wakes the keeper; it never cancels the join's task (zero cancel handlers).
     @Test(
         "Tick land: a budget that runs out while the join waits for its tick answers JOIN_DENIED at that tick, not before"
     )
@@ -721,11 +761,12 @@ struct LandRouterJoinTimeoutTests {
         #expect(await connection.frames.isEmpty, "the client was answered before the tick")
         #expect(!(await connection.closed))
 
-        // The tick's input turn sees the cancel: the join is void, and the client is answered.
+        // The tick's input turn sees the void: the join is void, and the client is answered.
         await keeper.stepTickOnce()
-        await join.value
+        #expect(await withinHangBound { await join.value }, "the join never ended")
         await h.expectTimedOut(connection, .admission)
-        #expect(await h.players.isEmpty, "the cancelled join inserted its player")
+        #expect(await h.players.isEmpty, "the voided join inserted its player")
+        #expect(keeper.testPort.joinTaskCancels == 0, "the budget requested a cancel of the join")
     }
 
     /// #1329, item 1 (#179, decision a): a debug freeze stops the ticks, and the budget's expiry

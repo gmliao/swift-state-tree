@@ -3806,6 +3806,17 @@ extension KeeperModel {
 // MARK: - The `.join` step under `.flow`
 
 extension KeeperModel {
+    /// The caller's `inserted` callback, then the harness's insert mark when one is attached
+    /// (`KeeperHarnessSeams.joinInserted`), in the insert's step.
+    static func joinInsertedCallback(_ call: KeeperJoinCall) -> (@Sendable () -> Void)? {
+        guard let mark = call.harnessMarks?.inserted else { return call.inserted }
+        let inserted = call.inserted
+        return {
+            inserted?()
+            mark()
+        }
+    }
+
     /// The `.join` step on the flow path: the call's row and flag, the engine's begin (intake runs
     /// in this step, D51), the intake signal, then every takeover leave intake started, whatever
     /// the begin's outcome (Review's a1: an applied L1 always gets its OnLeave).
@@ -3814,7 +3825,7 @@ extension KeeperModel {
             preconditionFailure("#954: a flow-path keeper declares its join flow and its reads")
         }
         let flowCall = KeeperJoinFlowCall(attempt: membership.takeAttemptNumber(), caller: caller, call)
-        reads.registerJoin(caller, KeeperJoinCallRow(attempt: flowCall.attempt, services: call.services, inserted: call.inserted, replied: call.harnessMarks?.replied, resolverInputs: nil),
+        reads.registerJoin(caller, KeeperJoinCallRow(attempt: flowCall.attempt, services: call.services, inserted: Self.joinInsertedCallback(call), replied: call.harnessMarks?.replied, resolverInputs: nil),
                            cancelled: { call.callerCancelled })
         withFlowFrameOnFailure(behavior, store, &turn) { m, frame, turn in m.flowBegin(index, caller: caller, value: flowCall, &frame, &turn) }
         // The join has its place in the keeper's order (#1097, I1; D51): intake ran or the begin
