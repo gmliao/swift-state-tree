@@ -2,7 +2,7 @@
 # The turn core's rules that the compiler can't check (Notes/plans/2026-11-18-swift-state-turns-core.md §7).
 #
 # The authoritative check is the Swift Testing lints on SwiftSyntax's tree: PlainDataLintTests
-# (plain-data) and TurnRulesLintTests (let-core, let-mailbox, machine-file, isolated,
+# (plain-data) and TurnRulesLintTests (let-core, let-mailbox, domain, machine-file, isolated,
 # unchecked-state, table-key, the allow markers and the two lists below), under
 # Tests/SwiftStateTurnsMacrosTests/. This script stays as a fast pre-filter for the pre-push
 # checks (no build): it reads lines, so an unclosed block comment holding
@@ -27,6 +27,18 @@
 #                TurnKeyLintTests.swift (outside Sources/SwiftStateTurns: no hand-written TurnKey
 #                conformance or _turnKeyCheck, no TurnKeyCheck, no alias of TurnKey; #1169). A
 #                key's == and hash are the macro's members. It has no `lint-allow` marker.
+#   domain       a type that conforms to DomainMember (in its declaration, in an extension in any
+#                file, or through a protocol that refines it, to any depth) declares `let domain`
+#                as a member of its declaration, no other `domain` (a `var` or a computed property,
+#                in the type, in any extension of it, or in an extension of DomainMember or of a
+#                refining protocol), and no `unownedExecutor`: the conformance supplies it, so a
+#                member can't take another executor than its domain's (#1533). `static` members
+#                don't count. No lint-allow marker covers it. The files of the core targets are
+#                exempt: they declare the protocol and its default. Limits: a refinement through
+#                a `where Self: DomainMember` clause and a conformance through a typealias aren't
+#                seen, and a member written on its type's own line isn't read (the declaration is
+#                then reported as lacking its `let domain`); the tests (TurnRulesLintTests) read
+#                the first two the same way and the last one right.
 #   let-core     a type that conforms to TurnActor (in its declaration or in an extension, in any
 #                file) declares `let core` as a member of its declaration, and no `var core`
 #                member anywhere (the protocol can't require a stored `let`).
@@ -133,6 +145,7 @@ ISOLATED_BOUNDARIES='
 Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift 7 the keeper calls the adapter inside its turn (the settle phase, and the in-step admission and the in-step retirement of a turn core included), on their shared executor
 Sources/SwiftStateTreeTransport/TransportAdapter.swift 6 the adapter submits sync streams into its keeper, a flow worker act (B2-1) asks its keeper for a sync ticket and a sync turn, and a nested entry into its core is refused through its keeper, on their shared executor
 Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift 16 the adapter flow access (D64, B2-1) calls the adapter inside a worker act, which runs on the adapter (B3-1b adds the detach and the clear of the leave chain, the register chain adds its check and its bind, and the join end chain (#546 B3-2a) adds its decide, admit, bind, closed undo, player clear, leave-failure log and finish, and the join start chain (#546 B3-2b) its one act, and the flip timeout chain (#546 B3-2c) its one act, the interim fenced acts on the adapter state until the state moves into the model), and the nested-entry probe (tests, debug) calls it from a step
+Tests/SwiftStateTurnsTests/DomainMemberTests.swift 3 the members of one domain share its executor, so the test crosses between them synchronously in both directions, with a TurnActor too (#1533 PR 2)
 Tests/SwiftStateTurnsTests/Support/FlowProbeActor.swift 1 the probe flow access (D64) reads the actor model inside a worker act, which runs on the actor
 Sources/SwiftStateTree/Runtime/KeeperOwner.swift 1 the synchronous keeper entries forward to its core on the executor they share (4d-5)
 '
@@ -368,10 +381,38 @@ lint() {  # root
       }
       return d
     }
-    FNR == 1 { pass++ }
+    # domain: the protocols that refine DomainMember (to any depth) and the names that conform to
+    # it or to one of them, from the headers pass 1 stored.
+    function resolveDomain(   i, q, grew, hit) {
+      dproto["DomainMember"] = 1
+      while (1) {
+        grew = 0
+        for (i = 1; i <= pn; i++) {
+          if (pName[i] in dproto) continue
+          hit = 0
+          for (q in dproto) if (word(pList[i], q)) hit = 1
+          if (hit) { dproto[pName[i]] = 1; grew = 1 }
+        }
+        if (!grew) break
+      }
+      for (i = 1; i <= cn; i++) {
+        hit = 0
+        for (q in dproto) if (word(cList[i], q)) hit = 1
+        if (!hit) continue
+        dmember[cName[i]] = 1
+        if (cKind[i] == "extension") dqual[cFull[i]] = 1
+        else ddecl[cName[i]] = 1
+      }
+    }
+    FNR == 1 { pass++; if (pass == 2) resolveDomain() }
     # Pass 1: the headers.
     pass == 1 {
       path = $1; n = $2; allow = $3; kind = $4; name = $5; text = rest(6)
+      # A refinement may be declared in the core; a conformance outside it counts.
+      if (kind == "protocol") { pn++; pName[pn] = last(name); pList[pn] = conformances(text) }
+      else if (kind != "typealias" && !core(path)) {
+        cn++; cName[cn] = last(name); cFull[cn] = name; cKind[cn] = kind; cList[cn] = conformances(text)
+      }
       if (core(path)) next
       if (kind == "typealias") next
       list = conformances(text)
@@ -393,7 +434,7 @@ lint() {  # root
     # Pass 3: the corpus, line by line, with brace depth per file.
     pass == 3 {
       path = $1; n = $2; allow = $3; code = rest(4)
-      if (path != lastPath) { depth = 0; body = 0; pendingName = ""; lastPath = path }
+      if (path != lastPath) { depth = 0; body = 0; pendingName = ""; dbody = 0; dpName = ""; lastPath = path }
       if (allow == "!bad") {
         print path ":" n ": [allow] a lint-allow marker names a rule (" RULES ") and a reason of at least ten characters"
       } else if (allow == "!two") {
@@ -426,6 +467,33 @@ lint() {  # root
                    (member !~ /nonisolated[ \t]+let[ \t]+mailbox/ || member ~ /let[ \t]+mailbox[^=]*=/))
             print path ":" n ": [let-mailbox] a TurnActor'"'"'s mailbox is a nonisolated let, with no initial value"
         }
+        # domain: a member of a DomainMember type'"'"'s declaration or extension. A static or class
+        # member is not the conformance'"'"'s binding.
+        if (dbody > 0 && depth == dbody) {
+          member = code; sub(/\{.*/, "", member)
+          if (member !~ /(^|[^A-Za-z0-9_])(static|class)[ \t]/) {
+            if (member ~ /(^|[^A-Za-z0-9_])let[ \t]+domain([^A-Za-z0-9_]|$)/) {
+              if (dBodyKind != "extension") dhasLet[dBodyLoc] = 1
+            } else if (member ~ /(^|[^A-Za-z0-9_])var[ \t]+domain([^A-Za-z0-9_]|$)/)
+              print path ":" n ": [domain] a DomainMember'"'"'s domain is a stored let, not a var or a computed property"
+            if (member ~ /(^|[^A-Za-z0-9_])(var|let)[ \t]+unownedExecutor([^A-Za-z0-9_]|$)/)
+              print path ":" n ": [domain] a DomainMember takes its executor from the conformance: it declares no unownedExecutor"
+          }
+        }
+        if (match(code, /(^|[^A-Za-z0-9_@.])(actor|extension)[ \t]+[A-Za-z_][A-Za-z0-9_.]*/)) {
+          ddecl_s = substr(code, RSTART, RLENGTH); sub(/^[^A-Za-z]/, "", ddecl_s)
+          split(ddecl_s, dparts, /[ \t]+/)
+          dc = 0
+          if (dparts[1] == "actor" && (last(dparts[2]) in dmember)) dc = 1
+          if (dparts[1] == "extension") {
+            if (last(dparts[2]) in dproto) dc = 1
+            else if (last(dparts[2]) in dmember) {
+              dc = 1
+              if (index(dparts[2], ".") > 0 && !(dparts[2] in dqual) && !(last(dparts[2]) in ddecl)) dc = 0
+            }
+          }
+          if (dc) { dpName = last(dparts[2]); dpKind = dparts[1]; dpLine = n }
+        }
         if (match(code, /(^|[^A-Za-z0-9_@.])(struct|class|actor|extension)[ \t]+[A-Za-z_][A-Za-z0-9_.]*/)) {
           decl = substr(code, RSTART, RLENGTH); sub(/^[^A-Za-z]/, "", decl)
           split(decl, parts, /[ \t]+/)
@@ -441,6 +509,13 @@ lint() {  # root
       }
       before = depth
       depth += braces(code)
+      if (dpName != "" && index(code, "{") > 0) {
+        dbody = before + 1; dBodyKind = dpKind; dBodyLoc = path ":" dpLine; dpName = ""
+        if (dBodyKind != "extension") dprimary[dBodyLoc] = 1
+        if (depth < dbody) dbody = 0
+      } else if (dbody > 0 && depth < dbody) {
+        dbody = 0
+      }
       if (pendingName != "" && index(code, "{") > 0) {
         # The body opens on this line: its members are one level below the brace.
         body = before + 1; bodyName = pendingName; bodyKind = pendingKind; pendingName = ""
@@ -458,6 +533,11 @@ lint() {  # root
       for (loc in primary) {
         if (!(loc in hasLet) && !(loc in markedVar))
           print loc ": [let-core] a TurnActor declares '"'"'let core'"'"' as a member"
+      }
+      # Each primary declaration of a DomainMember name needs its own `let domain`.
+      for (loc in dprimary) {
+        if (!(loc in dhasLet))
+          print loc ": [domain] a DomainMember declares '"'"'let domain'"'"' as a stored member"
       }
       # Allow markers and assumeIsolated calls, against their lists.
       split(ENVIRON["LINT_MARKERS"], rows, "\n")
@@ -571,6 +651,9 @@ hint_for() {  # rule, finding line
     let-core)
       HINT_WHY="a TurnActor's core is fixed for its life; a var or a missing let lets another core take its turns."
       HINT_INSTEAD="declare \`let core\` as a member of the actor's declaration (Notes/plans/2026-11-18-swift-state-turns-core.md §7)." ;;
+    domain)
+      HINT_WHY="a member's executor is its domain's, taken once at construction; a var, a computed domain or an executor of its own lets it run on another executor than the actors it shares isolation with (#1533)."
+      HINT_INSTEAD="declare \`let domain\` as a member of the actor's declaration and take \`unownedExecutor\` from the conformance (Notes/plans/2026-12-14-turn-execution-domain.md)." ;;
     let-mailbox)
       HINT_WHY="the mailbox is the core's own queue; any other value lets mail skip the core (#725)."
       HINT_INSTEAD="declare \`nonisolated let mailbox\` with no initial value and assign it \`core.mailbox\` in init (plan §7)." ;;
@@ -1041,6 +1124,48 @@ actor Mailboxd: TurnActor {
     }
 }
 EOF
+  cat > "$dir/Sources/App/GoodDomain.swift" <<'EOF'
+actor Keeper: DomainMember {
+    nonisolated let domain: TurnDomain
+    init(domain: TurnDomain) { self.domain = domain }
+    func local() { var domain = self.domain; domain = self.domain; _ = domain }
+}
+actor Spread {
+    let domain: TurnDomain
+}
+extension Spread: DomainMember {}
+protocol Landed: DomainMember {}
+actor Refined: Landed {
+    let domain = TurnDomain()
+}
+struct Namesake {
+    var domain: Int
+    var unownedExecutor: Int
+}
+actor Statics: DomainMember {
+    let domain: TurnDomain
+    static var domain = 0
+    static var unownedExecutor: Int { 0 }
+}
+enum Inner {
+    actor Nested: DomainMember {
+        let domain: TurnDomain
+    }
+}
+extension Elsewhere.Spread {
+    var domain: Int { 0 }
+}
+EOF
+  cat > "$dir/Sources/SwiftStateTurns/Domain.swift" <<'EOF'
+public protocol DomainMember: Actor { nonisolated var domain: TurnDomain { get } }
+protocol CoreLanded: DomainMember {}
+extension DomainMember {
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { domain.unownedExecutor }
+}
+actor InCore: DomainMember {
+    nonisolated var domain: TurnDomain { shared }
+}
+EOF
   # The fixture's marked file is a row named here, not whichever row comes first: the order of
   # ALLOW_MARKERS carries no meaning (#1289). Its row needs the fixture's 4 markers or more.
   local markers fixture_row='Tests/SwiftStateTurnsTests/Support/DemoActor.swift'
@@ -1264,6 +1389,44 @@ EOF
   cat > "$dir/Sources/App/BadConformance.swift" <<'EOF'
 extension Elsewhere: TurnActor {}
 EOF
+  cat > "$dir/Sources/App/BadDomain.swift" <<'EOF'
+actor Missing: DomainMember {
+}
+actor VarDomain: DomainMember {
+    var domain: TurnDomain
+}
+actor Computed: DomainMember {
+    let other: TurnDomain
+    nonisolated var domain: TurnDomain { other }
+}
+actor Late {
+    var domain: TurnDomain
+}
+extension Late: DomainMember {}
+actor Own: DomainMember {
+    let domain: TurnDomain
+    nonisolated var unownedExecutor: UnownedSerialExecutor { domain.unownedExecutor }
+}
+protocol Deeper: Landed {}
+actor Deep: Deeper {
+    var domain: TurnDomain
+}
+extension Own {
+    nonisolated var domain: TurnDomain { elsewhere }
+}
+extension DomainMember {
+    nonisolated var unownedExecutor: UnownedSerialExecutor { shared.unownedExecutor }
+}
+extension Landed {
+    nonisolated var domain: TurnDomain { shared }
+}
+extension CoreLanded {
+    nonisolated var domain: TurnDomain { shared }
+}
+extension Inner.Nested {
+    nonisolated var unownedExecutor: UnownedSerialExecutor { shared.unownedExecutor }
+}
+EOF
   cat > "$dir/Sources/App/BadFacade.swift" <<'EOF'
 enum KeeperOwner { case live(LiveTurns), replay(ReplayOwner) }
 actor LandKeeper {
@@ -1439,6 +1602,21 @@ Bad.swift:47: [let-mailbox] a TurnActor'"'"'s mailbox is assigned from core.mail
 Bad.swift:52: [let-mailbox] a TurnActor'"'"'s mailbox is a nonisolated let
 Bad.swift:57: [let-core] a TurnActor declares
 Bad.swift:58: [let-core] a TurnActor'"'"'s core is a stored let
+BadDomain.swift:1: [domain] a DomainMember declares
+BadDomain.swift:3: [domain] a DomainMember declares
+BadDomain.swift:4: [domain] a DomainMember'"'"'s domain is a stored let
+BadDomain.swift:6: [domain] a DomainMember declares
+BadDomain.swift:8: [domain] a DomainMember'"'"'s domain is a stored let
+BadDomain.swift:10: [domain] a DomainMember declares
+BadDomain.swift:11: [domain] a DomainMember'"'"'s domain is a stored let
+BadDomain.swift:16: [domain] a DomainMember takes its executor
+BadDomain.swift:19: [domain] a DomainMember declares
+BadDomain.swift:20: [domain] a DomainMember'"'"'s domain is a stored let
+BadDomain.swift:23: [domain] a DomainMember'"'"'s domain is a stored let
+BadDomain.swift:26: [domain] a DomainMember takes its executor
+BadDomain.swift:29: [domain] a DomainMember'"'"'s domain is a stored let
+BadDomain.swift:32: [domain] a DomainMember'"'"'s domain is a stored let
+BadDomain.swift:35: [domain] a DomainMember takes its executor
 BadMachine.swift:2: [machine-file]
 BadMachine.swift:4: [machine-file]
 BadMachine.swift:5: [machine-file]
@@ -1525,7 +1703,7 @@ SplitTable.swift:3: [table-key] the key type SplitKey keys 2 GenerationTable dec
      "$dir/Sources/App/AttributeMachine.swift" "$dir/Sources/App/StepFile.swift" "$dir/Sources/App/QualifiedStep.swift" \
      "$dir/Benchmarks/Probe/Sources/Lib/ProbeSteps.swift" \
      "$dir/Sources/App/SplitSignature.swift" "$dir/Sources/App/TurnClosure.swift" \
-     "$dir/Sources/App/BadFacade.swift" \
+     "$dir/Sources/App/BadFacade.swift" "$dir/Sources/App/BadDomain.swift" \
      "$dir/Sources/App/Calls.swift" "$dir/Tests/Marked.swift"
   mv "$dir/GoodTurnCore.swift" "$dir/Sources/SwiftStateTurns/TurnCore.swift"
   local first

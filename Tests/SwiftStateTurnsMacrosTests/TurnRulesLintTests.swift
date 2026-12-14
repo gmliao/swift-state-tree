@@ -6,6 +6,15 @@
 // a nested block comment or a tab can't hide code from it, and code inside an interpolation is
 // still code.
 //
+//   domain           a type that conforms to DomainMember (in its declaration, in an extension in
+//                    any file, or through a protocol that refines it) declares `let domain` as a
+//                    stored member and no other `domain` (a var or a computed property, in the type
+//                    or in any extension, or in an extension of DomainMember or of a refining
+//                    protocol), and declares no `unownedExecutor`: the conformance supplies it, so a
+//                    member can't take another executor than its domain's (#1533). The core targets
+//                    are exempt (they declare the protocol and its default). No lint-allow marker
+//                    covers it. Limits: a refinement through a `where Self: DomainMember` clause,
+//                    and a conformance through a typealias, aren't seen.
 //   let-core         a type that conforms to TurnActor (in its declaration or in an extension,
 //                    in any file) declares `let core` as a member of its declaration, and no
 //                    `var core` member anywhere.
@@ -127,6 +136,7 @@ enum TurnRulesLint {
         Listed(path: "Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift", count: 7, reason: "the keeper calls the adapter inside its turn (the settle phase and the in-step admission and the in-step retirement of a turn core included), on their shared executor"),
         Listed(path: "Sources/SwiftStateTreeTransport/TransportAdapter.swift", count: 6, reason: "the adapter submits sync streams into its keeper, a flow worker act (B2-1) asks its keeper for a sync ticket and a sync turn, and a nested entry into its core is refused through its keeper, on their shared executor"),
         Listed(path: "Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift", count: 16, reason: "the adapter flow access (D64, B2-1) calls the adapter inside a worker act, which runs on the adapter (B3-1b adds the detach and the clear of the leave chain, the register chain adds its check and its bind, and the join end chain (#546 B3-2a) adds its decide, admit, bind, closed undo, player clear, leave-failure log and finish, and the join start chain (#546 B3-2b) its one act, and the flip timeout chain (#546 B3-2c) its one act, the interim fenced acts on the adapter state until the state moves into the model), and the nested-entry probe (tests, debug) calls it from a step"),
+        Listed(path: "Tests/SwiftStateTurnsTests/DomainMemberTests.swift", count: 3, reason: "the members of one domain share its executor, so the test crosses between them synchronously in both directions, with a TurnActor too (#1533 PR 2)"),
         Listed(path: "Tests/SwiftStateTurnsTests/Support/FlowProbeActor.swift", count: 1, reason: "the probe flow access (D64) reads the actor model inside a worker act, which runs on the actor"),
         Listed(path: "Sources/SwiftStateTree/Runtime/KeeperOwner.swift", count: 1, reason: "the synchronous keeper entries forward to its core on the executor they share (4d-5)"),
     ]
@@ -163,6 +173,8 @@ enum TurnRulesLint {
         let kind: TypeKind
         let turnActor: Bool
         let turnMachine: Bool
+        /// Every identifier its inheritance clause names (the domain rule follows refinements).
+        let inherits: Set<String>
     }
 
     /// An actor or an extension: what the let-core and let-mailbox rules read, decided once the
@@ -174,6 +186,10 @@ enum TurnRulesLint {
         let hasLetCore: Bool
         let varCoreLines: [Int]
         let mailbox: [Located]
+        /// A stored `let domain`, the lines of any other `domain` member, and of `unownedExecutor`.
+        let hasLetDomain: Bool
+        let otherDomainLines: [Int]
+        let executorLines: [Int]
     }
 
     struct Located: Sendable {
@@ -256,6 +272,10 @@ enum TurnRulesLint {
 
     // MARK: - The report
 
+    static let domainDeclares = "[domain] a DomainMember declares 'let domain' as a stored member"
+    static let domainStored = "[domain] a DomainMember's domain is a stored let, not a var or a computed property"
+    static let domainExecutor = "[domain] a DomainMember takes its executor from the conformance: it declares no unownedExecutor"
+
     static func tableKeyMessage(_ key: String, _ count: Int) -> String {
         "[table-key] the key type \(key) keys \(count) GenerationTable declarations: give each table its own key type, so one table's ticket can't be checked against another (#1198)"
     }
@@ -283,6 +303,31 @@ enum TurnRulesLint {
             for type in facts.types where type.turnActor {
                 actors.insert(lastComponent(type.name))
                 if type.kind == .extensionOf { qualified.insert(type.name) } else { declared.insert(lastComponent(type.name)) }
+            }
+        }
+
+        // The names that conform to DomainMember outside the core: directly, or through a
+        // protocol that refines it, to any depth (a refinement may be declared in the core).
+        var domainProtocols: Set<String> = ["DomainMember"]
+        var grew = true
+        while grew {
+            grew = false
+            for facts in files.values {
+                for type in facts.types where type.kind == .protocolType
+                    && !domainProtocols.contains(lastComponent(type.name))
+                    && !type.inherits.isDisjoint(with: domainProtocols) {
+                    domainProtocols.insert(lastComponent(type.name))
+                    grew = true
+                }
+            }
+        }
+        var members: Set<String> = []
+        var membersQualified: Set<String> = []
+        var membersDeclared: Set<String> = []
+        for (path, facts) in files where !isCore(path) {
+            for type in facts.types where type.kind != .protocolType && !type.inherits.isDisjoint(with: domainProtocols) {
+                members.insert(lastComponent(type.name))
+                if type.kind == .extensionOf { membersQualified.insert(type.name) } else { membersDeclared.insert(lastComponent(type.name)) }
             }
         }
 
@@ -343,6 +388,22 @@ enum TurnRulesLint {
                     out.append("\(path):\(candidate.line): [let-core] a TurnActor declares 'let core' as a member")
                 }
                 for item in candidate.mailbox { out.append("\(path):\(item.line): \(item.message)") }
+            }
+
+            // domain, on the types that conform to DomainMember by name, and on the extensions
+            // of DomainMember and of the protocols that refine it.
+            for candidate in facts.candidates {
+                let bare = lastComponent(candidate.name)
+                if !(candidate.isExtension && domainProtocols.contains(bare)) {
+                    guard members.contains(bare) else { continue }
+                    if candidate.isExtension, candidate.name.contains("."),
+                       !membersQualified.contains(candidate.name), !membersDeclared.contains(bare) { continue }
+                }
+                if !candidate.isExtension, !candidate.hasLetDomain {
+                    out.append("\(path):\(candidate.line): \(domainDeclares)")
+                }
+                for line in candidate.otherDomainLines { out.append("\(path):\(line): \(domainStored)") }
+                for line in candidate.executorLines { out.append("\(path):\(line): \(domainExecutor)") }
             }
         }
 
@@ -745,7 +806,11 @@ private final class FactsVisitor: SyntaxVisitor {
     }
 
     private func record(_ name: String, _ kind: TurnRulesLint.TypeKind, _ clause: InheritanceClauseSyntax?) {
-        facts.types.append(.init(name: name, kind: kind, turnActor: names(clause, "TurnActor"), turnMachine: names(clause, "TurnMachine")))
+        let inherited = Set((clause?.inheritedTypes ?? []).flatMap { $0.type.tokens(viewMode: .sourceAccurate).compactMap { identifier($0) } })
+        facts.types.append(.init(
+            name: name, kind: kind, turnActor: names(clause, "TurnActor"), turnMachine: names(clause, "TurnMachine"),
+            inherits: inherited
+        ))
     }
 
     override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
@@ -807,8 +872,12 @@ private final class FactsVisitor: SyntaxVisitor {
         var hasLetCore = false
         var varCore: [Int] = []
         var mailbox: [TurnRulesLint.Located] = []
+        var hasLetDomain = false
+        var otherDomain: [Int] = []
+        var executorLines: [Int] = []
         for variable in variables(members.members) {
             let isLet = variable.bindingSpecifier.tokenKind == .keyword(.let)
+            let isStatic = variable.modifiers.contains { $0.name.text == "static" || $0.name.text == "class" }
             let nonisolated = variable.modifiers.contains { $0.name.text == "nonisolated" && $0.detail == nil }
             for binding in variable.bindings {
                 guard let pattern = binding.pattern.as(IdentifierPatternSyntax.self) else { continue }
@@ -816,6 +885,11 @@ private final class FactsVisitor: SyntaxVisitor {
                 switch pattern.identifier.text {
                 case "core":
                     if isLet { hasLetCore = true } else { varCore.append(at) }
+                case "domain" where !isStatic:
+                    // A stored let has no accessor block; a let with a getter does not exist.
+                    if isLet, binding.accessorBlock == nil { hasLetDomain = true } else { otherDomain.append(at) }
+                case "unownedExecutor" where !isStatic:
+                    executorLines.append(at)
                 case "mailbox":
                     if !isLet {
                         mailbox.append(.init(line: at, message: "[let-mailbox] a TurnActor's mailbox is a stored nonisolated let, not a var"))
@@ -833,7 +907,8 @@ private final class FactsVisitor: SyntaxVisitor {
         }
         facts.candidates.append(.init(
             name: name, isExtension: isExtension, line: line(keyword),
-            hasLetCore: hasLetCore, varCoreLines: varCore, mailbox: mailbox
+            hasLetCore: hasLetCore, varCoreLines: varCore, mailbox: mailbox,
+            hasLetDomain: hasLetDomain, otherDomainLines: otherDomain, executorLines: executorLines
         ))
     }
 
