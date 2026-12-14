@@ -1,5 +1,5 @@
 # commit 12f65bb05f169df27fd41981e93236a7bb6b5b49 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9), macOS arm64 (dev toolchain, not the pinned 6.4.3; P4 source identical at 8bc440d35)
-# mac-mini-1: bash Notes/plans/probes/2026-12-14-m2-actions-events/P4-core-contracts.sh (raw lines relayed by Main)
+# a macOS arm64 dev machine (Swift 6.4.2): bash Notes/plans/probes/2026-12-14-m2-actions-events/P4-core-contracts.sh (raw lines relayed by Main)
 swift test --skip-build --filter ProbeM2CoreContracts rc=0
 PROBE m2-a log=["endAll held=false", "start(k)=false request=nil"]
 PROBE m2-d value=Optional(Swift.Result<Swift.Int, Swift.Error>.success(9)) log=["hold caller=true", "endAll held=true", "replied 9"]
