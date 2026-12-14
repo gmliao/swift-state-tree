@@ -163,16 +163,27 @@ struct VerifierRecordCodecTests {
         #expect(initializeFailed(result) == (form == .jsonView), "\(form): \(result.initialize)")
     }
 
-    /// The JSON view's integer read (#628's Review): an integral `Double` of 1e16 or more is read
-    /// back by `JSONDecoder` as an integer (an `Int` below 2^63; since #628's `UInt64` attempt,
-    /// a `UInt64` from 2^63 up), so the record's tree holds `10000000000000000000` where the
-    /// emitted `Double` writes `1e+19`, and the comparison reports the tick. A saved record keeps
-    /// the `Double` and matches. A stated JSON view limit, as `-0.0` is; the follow-up is #1540.
-    @Test("An integral Double of 1e16 or more: a saved record matches; the JSON view reads it back as an integer and reports the tick (the stated JSON view limit)",
-          arguments: [(VerifierRecordForm.saved, 1e17), (.saved, 1e19), (.jsonView, 1e17), (.jsonView, 1e19)])
+    /// The JSON view's integer read (#628's Review, #1540): an integral `Double` of 1e16 or more is
+    /// read back by `JSONDecoder` as an integer (an `Int` below 2^63, a `UInt64` up to 2^64), so the
+    /// record's tree holds digits where the emitted `Double` writes `1e+19`. The comparison puts
+    /// both sides' large integral `Double`s in that integer form, so both record forms match; a
+    /// `Double` past `UInt64` (1e30) stays a `Double` on both.
+    @Test("An integral Double of 1e16 or more matches on a saved record and on its JSON view (#1540)",
+          arguments: VerifierRecordForm.allCases, [1e16, 1e17, -1e17, 9.2e18, 1e19, 1.8e19, 1e30, -1e30])
     func largeIntegralDouble(form: VerifierRecordForm, value: Double) async throws {
         let result = try await verify(live: [VerifierBigDoubleEvent(big: value)], form: form)
-        #expect(result.serverEventMismatches.map(\.tickId) == (form == .saved ? [] : [0]), "\(form) \(value)")
+        #expect(result.serverEventMismatches.isEmpty, "\(form) \(value): \(result.serverEventMismatches.map(\.tickId))")
+    }
+
+    @Test("A replay that differs from the live run in a large integral Double is still reported, on both forms (#1540)",
+          arguments: VerifierRecordForm.allCases)
+    func largeIntegralDoubleDivergenceIsReported(form: VerifierRecordForm) async throws {
+        let result = try await verify(
+            live: [VerifierBigDoubleEvent(big: 1e17)],
+            replayed: [VerifierBigDoubleEvent(big: 1e17.nextUp)],
+            form: form
+        )
+        #expect(result.serverEventMismatches.map(\.tickId) == [0], "\(form)")
     }
 
     @Test("On a saved record, a replay that differs from the live run only in the sign of zero is reported",

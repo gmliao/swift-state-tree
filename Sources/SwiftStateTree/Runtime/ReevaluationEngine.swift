@@ -516,7 +516,8 @@ public enum ReevaluationEngine {
             // A payload or target that doesn't encode is a mismatch (A6, #521 PR 1b), never an
             // empty value on both sides, which compared two unencodable payloads equal.
             guard let eTree = try? recordForm(e.payload),
-                  let rData = try? encoder.encode(r.payload), let eData = try? encoder.encode(eTree),
+                  let rData = try? encoder.encode(normalizingLargeIntegrals(r.payload)),
+                  let eData = try? encoder.encode(normalizingLargeIntegrals(eTree)),
                   rData == eData
             else { return false }
             guard let rTarget = try? encoder.encode(r.target), let eTarget = try? encoder.encode(e.target),
@@ -524,6 +525,31 @@ public enum ReevaluationEngine {
             else { return false }
         }
         return true
+    }
+
+    /// `payload` with every finite integral `Double` of 1e16 or more that fits an `Int` or a `UInt64`
+    /// as that integer (#1540). The comparison encoder writes such a `Double` as `1e+17`, while a
+    /// record's JSON view is text that `JSONDecoder` reads back as an integer where one fits
+    /// (`Int` below 2^63, `UInt64` up to 2^64), which the encoder writes as digits. Both sides go
+    /// through this, so a saved record and its JSON view compare alike; a `Double` outside those
+    /// ranges (1e30, a non-finite value) and every smaller one is left as it is. Only this
+    /// comparison reads the result.
+    static func normalizingLargeIntegrals(_ payload: AnyCodable) -> AnyCodable {
+        AnyCodable(normalizingLargeIntegrals(payload.base))
+    }
+
+    private static func normalizingLargeIntegrals(_ value: Any) -> Any {
+        switch value {
+        case is Int, is UInt64, is Bool: return value
+        case let double as Double:
+            guard double.isFinite, abs(double) >= 1e16, double == double.rounded(.towardZero) else { return value }
+            if double >= -9_223_372_036_854_775_808.0, double < 9_223_372_036_854_775_808.0 { return Int(double) }
+            if double >= 0, double < 18_446_744_073_709_551_616.0 { return UInt64(double) }
+            return value
+        case let array as [Any]: return array.map { normalizingLargeIntegrals($0) }
+        case let dictionary as [String: Any]: return dictionary.mapValues { normalizingLargeIntegrals($0) }
+        default: return value
+        }
     }
 
     /// The encoder `serverEventsMatch` compares with: sorted keys, and NaN and the infinities as
