@@ -22,10 +22,11 @@ extension KeeperModel {
     /// non-zero in between, so the hand-off itself is counted, in the step that makes it
     /// (Notes/solutions/2026-12-08-a-settle-predicate-counts-a-hand-off-in-the-step-that-makes-it.md).
     ///
-    /// `awaitingRetiredWorkers` (#1538): also nil while `flows.retiring` holds a request whose
-    /// instance ended with its worker still out. The worker's late result is applied in the
-    /// worker's own return segment, not as mail, so the other counts don't see it pending.
-    static func harnessSettle(_ view: TurnSettleView<KeeperModel>, awaitingRetiredWorkers: Bool = false) -> KeeperSettleOutcome? {
+    /// A request closed while its worker is still out (`flows.retiring`: a supersede, an exit, an
+    /// abandonment) counts like a request in flight: its worker is at rest only when its own
+    /// filing is parked (#1538). The worker's late result is applied in the worker's own return
+    /// segment, not as mail, so no other count sees it pending.
+    static func harnessSettle(_ view: TurnSettleView<KeeperModel>) -> KeeperSettleOutcome? {
         guard view.isLive(.land) else { return .ended }
         let model = view.machine
         if model.debugFrozen { return .frozen }
@@ -38,7 +39,7 @@ extension KeeperModel {
         // misses them; a join flow's resolvers are such a request (#954 5b-2b). Each is at rest
         // only when its own filing is parked (D2: per worker, not a scalar).
         for seam in model.flows.inFlight.values where !view.isParked(.filing(seam.filing)) { return nil }
-        if awaitingRetiredWorkers, !model.flows.retiring.isEmpty { return nil }
+        for seam in model.flows.retiring.values where !view.isParked(.filing(seam.filing)) { return nil }
         return .settled
     }
 }
