@@ -149,7 +149,7 @@ struct TransportAdapterRequestedSyncTurnTests {
         let f = try await RequestedSyncTurnFixture.make(attached: true, clock: clock)
         // A change for a sync to carry; the keeper's own requested work for it settles first.
         try await f.set(1)
-        await f.adapter.waitForKeeperRequestedSyncWorkForTesting()
+        #expect(await withinHangBound { await f.adapter.waitForKeeperRequestedSyncWorkForTesting() }, "the keeper's requested sync work never settled")
         let delayEnds = clock.now + TransportAdapter.syncFailedPlanFollowUpDelay
         await f.adapter.beginBackgroundSyncForTesting()
         // The ticket link returned and the delay's timer is armed: the core sleeps until it ends.
@@ -159,10 +159,10 @@ struct TransportAdapterRequestedSyncTurnTests {
         await f.keeper.setTransport(other)
         await f.keeper.setTransport(f.adapter)
         try await f.set(2)
-        await f.adapter.waitForKeeperRequestedSyncWorkForTesting()
+        #expect(await withinHangBound { await f.adapter.waitForKeeperRequestedSyncWorkForTesting() }, "the keeper's requested sync work never settled")
         let phasesBefore = await f.adapter.syncPhasesEnteredForTesting
         clock.advance(to: delayEnds)
-        await f.adapter.waitForBackgroundSyncsForTesting()
+        #expect(await withinHangBound { await f.adapter.waitForBackgroundSyncsForTesting() }, "the repair's background sync never finished")
         #expect(await f.adapter.hasLiveBackgroundSyncs == false, "the repair didn't retire")
         #expect(await f.adapter.syncPhasesEnteredForTesting == phasesBefore, "the repair ran a phase under a ticket taken after the rebind")
     }

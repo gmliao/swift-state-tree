@@ -419,6 +419,48 @@ struct KeeperJoinFlowTests {
         #expect(await keeper.testPort.joinHolds().attempts == 0, "the cancelled attempt outlived it")
     }
 
+    /// #1355 M3: the keeper's own late-result path. A second login supersedes a join whose
+    /// resolver is held: the first instance ends and its worker's request moves to
+    /// `flows.retiring` while the worker is still out. The worker's result then reaches the
+    /// keeper as a late result, and `handleLateResult` retires the request through
+    /// `flowRouteLate`. A keeper that drops that call leaves the request in `flows.retiring`.
+    /// The resolver deadline is off, so the held resolver keeps the worker out past the supersede.
+    /// A cancelled join is no such case: with the deadline armed its worker returns at the cancel,
+    /// and with it off the join isn't answered until the worker returns, so no request is retired
+    /// ahead of its worker (the first design of this row passed under the mutant). The settle
+    /// waits for the late result to be applied: no timing orders it.
+    @Test("A join superseded while its worker is out: the worker's late result leaves flows.retiring empty and lateUnmatched at 0 (#1355 M3)")
+    func lateResultOfASupersededJoinRetiresItsRequest() async throws {
+        let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(heldResolver: true))
+        await keeper.testPort.attach(KeeperHarnessSeams(resolverDeadlinesOff: true))
+        let gate = JoinFlowGates.gate(landID)
+        defer { gate.open() }
+        let first = Task { await join(keeper, "p1", client: "a") }
+        guard await gate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the first resolver is held: not reached"); return }
+        let second = Task { await join(keeper, "p1", client: "b") }
+        // The supersede answers the first join while its worker is still out.
+        guard case .finished(.success(let firstOutcome)) = await raceDeadline(.seconds(10), { await first.value }) else {
+            Issue.record("the superseded join was never answered while its worker is held")
+            return
+        }
+        #expect(firstOutcome == .other("superseded"))
+        let before = await keeper.testPort.flowLateTables()
+        try #require(before.retiring == 1, "the superseded join's request isn't waiting for its worker: \(before)")
+        gate.open()
+        guard case .finished(.success(let secondOutcome)) = await raceDeadline(.seconds(10), { await second.value }) else {
+            Issue.record("the second join never completed")
+            return
+        }
+        #expect(secondOutcome == .allowed("p1"))
+        // The settle holds while the closed request's worker is still out (`awaitingRetiredWorkers`,
+        // #1538): the late result is applied in the worker's own return segment, not as mail.
+        let outcome = await keeper.testPort.settle(within: .seconds(10), awaitingRetiredWorkers: true)
+        try #require(outcome == .settled, "the late result never retired the closed request: \(outcome)")
+        let tables = await keeper.testPort.flowLateTables()
+        #expect(tables.retiring == 0, "the late result left \(tables.retiring) closed request(s) in flows.retiring")
+        #expect(tables.lateUnmatched == 0, "a matched late result was counted unmatched: \(tables.lateUnmatched)")
+    }
+
     /// F5a (Review on #1362): the land fails while a join's CanJoin resolver is held. The
     /// teardown runs beside the live join instance and never waits on it; the land's end
     /// answers the join (two-phase termination).

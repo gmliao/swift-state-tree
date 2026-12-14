@@ -22,18 +22,21 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
     /// is a worker parked on a test gate (`park`), and no teardown is pending. One wait, answered
     /// in the segment that leaves that true. `ended`: the land's core ended. `frozen`: the land is
     /// in a debug freeze, read in the same check. `hung`: `bound` ran out first.
-    package func settle(within bound: Duration) async -> KeeperSettleOutcome {
+    ///
+    /// `awaitingRetiredWorkers` (#1538): the wait also holds while a closed flow request's worker
+    /// is still out (`flows.retiring`), for a row that reads the late result's effect.
+    package func settle(within bound: Duration, awaitingRetiredWorkers: Bool = false) async -> KeeperSettleOutcome {
         guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a test harness drives a live keeper") }
-        let call = Task { await Self.settle(core) }
+        let call = Task { await Self.settle(core, awaitingRetiredWorkers: awaitingRetiredWorkers) }
         let timer = Task { try? await safeTaskSleep(for: bound); call.cancel() }
         defer { timer.cancel() }
         return await withTaskCancellationHandler { await call.value } onCancel: { call.cancel() } ?? .hung
     }
 
-    private static func settle(_ core: isolated LiveLandTurns) async -> KeeperSettleOutcome? {
+    private static func settle(_ core: isolated LiveLandTurns, awaitingRetiredWorkers: Bool) async -> KeeperSettleOutcome? {
         // Bound first: a deferred-initialization keeper's first entry has an unbound store.
         core.bindOwned()
-        return await core.waitForSettle(KeeperModel.harnessSettle)
+        return await core.waitForSettle { KeeperModel.harnessSettle($0, awaitingRetiredWorkers: awaitingRetiredWorkers) }
     }
 
     /// Parks the calling worker on a test gate under `key` until `release(key)` or
@@ -122,6 +125,18 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
 
     private static func joinHolds(_ core: isolated LiveLandTurns) -> (reservations: Int, attempts: Int) {
         core.core.read { ($0.membership.rejoinReservations.values.reduce(0) { $0 + $1.count }, $0.membership.joinAttempts.count) }
+    }
+
+    /// The keeper's flow engine's late-result tables as they are now (#1355): the closed requests
+    /// still waiting for their worker's late result (`retiring`), and the late results that
+    /// matched none (`lateUnmatched`).
+    func flowLateTables() async -> (retiring: Int, lateUnmatched: Int) {
+        guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a live keeper runs its flows on its core") }
+        return await Self.flowLateTables(core)
+    }
+
+    private static func flowLateTables(_ core: isolated LiveLandTurns) -> (retiring: Int, lateUnmatched: Int) {
+        core.core.read { ($0.flows.retiring.count, $0.flows.lateUnmatched) }
     }
 
     /// #1278 F-b: the join's answer the keeper gives for `error`, a framework answer at the
