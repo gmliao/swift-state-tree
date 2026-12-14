@@ -947,8 +947,8 @@ struct KeeperVoidWakeRowsTests {
     }
 
     /// r25 (§R6.1): a destroyed land's keeper is released. PR 1a stores the keeper's own credits
-    /// on it, each holding the keeper; the retirement in `drainFinished`/`drainEnded` breaks that
-    /// cycle, and without it this row goes red (M-R6.1).
+    /// on it, each holding the keeper; the retirement in `drainEnded` (the only destruction site)
+    /// breaks that cycle, and without it this row goes red (M-R6.1).
     @Test("r25: a destroyed land releases its keeper", arguments: [false, true])
     func destroyedLandReleasesItsKeeper(tick: Bool) async throws {
         weak var weakKeeper: LandKeeper<JoinFlowState>?
@@ -1205,18 +1205,21 @@ struct KeeperVoidWakeRowsTests {
         let credits = try #require(keeper.credits)
         let aHeld = DispatchSemaphore(value: 0), aRelease = DispatchSemaphore(value: 0)
         let bAtLock = DispatchSemaphore(value: 0), done = DispatchSemaphore(value: 0)
+        // Each hold fires once, by order, not by thread name (with name checks the row hung on a
+        // 4-core Linux runner; order needs no platform's thread naming): A is the only reporter
+        // until it is held, so the first claim inside the lock is A's; B starts after that, so
+        // the second report before the lock is B's.
+        let aInside = OneShot(), beforeLock = Countdown(2)
         credits.holdsForTesting.claimInsideBeforePost = { _ in
-            guard Thread.current.name == "v9-A" else { return }
+            guard aInside.fire() else { return }
             aHeld.signal(); aRelease.wait()
         }
         credits.holdsForTesting.claimBeforeLock = { _ in
-            guard Thread.current.name == "v9-B" else { return }
+            guard beforeLock.reachesZero() else { return }
             bAtLock.signal()
         }
         let a = Thread { reportOffActor(keeper, kind, failureNamed("A")); done.signal() }
-        a.name = "v9-A"
         let b = Thread { reportOffActor(keeper, kind, failureNamed("B")); done.signal() }
-        b.name = "v9-B"
         a.start()
         await waitOnThread(aHeld)
         b.start()
@@ -1244,26 +1247,28 @@ struct KeeperVoidWakeRowsTests {
         let credits = try #require(keeper.credits)
         let firstHeld = DispatchSemaphore(value: 0), firstRelease = DispatchSemaphore(value: 0)
         let secondAtLock = DispatchSemaphore(value: 0), done = DispatchSemaphore(value: 0)
+        // Each hold fires once, on the first call of its kind, not by thread name (see v9): the
+        // row's reporter is the only claimant and its retire thread the first retirement (the
+        // drain's own `retire` comes after the failure applies, so after both threads ended).
+        let claimInside = OneShot(), retireInside = OneShot(), claimLock = OneShot(), retireLock = OneShot()
         credits.holdsForTesting.claimInsideBeforePost = { _ in
-            guard Thread.current.name == "r25d-reporter", claimFirst else { return }
+            guard claimFirst, claimInside.fire() else { return }
             firstHeld.signal(); firstRelease.wait()
         }
         credits.holdsForTesting.retireInsideLock = {
-            guard Thread.current.name == "r25d-retire", !claimFirst else { return }
+            guard !claimFirst, retireInside.fire() else { return }
             firstHeld.signal(); firstRelease.wait()
         }
         credits.holdsForTesting.claimBeforeLock = { _ in
-            guard Thread.current.name == "r25d-reporter", !claimFirst else { return }
+            guard !claimFirst, claimLock.fire() else { return }
             secondAtLock.signal()
         }
         credits.holdsForTesting.retireBeforeLock = {
-            guard Thread.current.name == "r25d-retire", claimFirst else { return }
+            guard claimFirst, retireLock.fire() else { return }
             secondAtLock.signal()
         }
         let reporter = Thread { reportOffActor(keeper, kind, failureNamed("racer")); done.signal() }
-        reporter.name = "r25d-reporter"
         let retire = Thread { credits.retire(); done.signal() }
-        retire.name = "r25d-retire"
         let (first, second) = claimFirst ? (reporter, retire) : (retire, reporter)
         first.start()
         await waitOnThread(firstHeld)
@@ -1284,8 +1289,8 @@ struct KeeperVoidWakeRowsTests {
 
     /// r25e (§R6.1, rev 7): a teardown link fails before the drain's `end` (the `notify` link's
     /// run throws), so the `end` link never runs and `drainFlowEndIfDone` finishes the
-    /// destruction. The credits are retired there, right after the drain and before the keeper
-    /// is dropped. M-R7.1 (the retirement only in the `end` link) leaves them armed.
+    /// destruction. The credits are retired in its `drainEnded`, right after the drain and before
+    /// the keeper is dropped. M-R7.1 (no retirement in `drainEnded`) leaves them armed.
     @Test("r25e: a teardown link that fails before the drain's end still retires the credits", arguments: [false, true])
     func failedTeardownLinkRetiresTheCredits(tick: Bool) async throws {
         let (keeper, _) = makeJoinFlowKeeper(JoinFlowLandShape(tick: tick))
@@ -1456,6 +1461,22 @@ private func reportFailures(_ core: isolated LiveLandTurns, _ keeper: LandKeeper
     for i in 0..<count {
         keeper.notePendingFailure(LandFailure(kind: .syncPlan, detail: "\(prefix) \(i)", position: LandFailurePosition(stage: .syncPhase)))
     }
+}
+
+/// True on the first call only: a test hold that fires once, by order, on whatever thread
+/// makes the first call.
+private final class OneShot: @unchecked Sendable {
+    private let lock = NSLock()
+    private var fired = false
+    func fire() -> Bool { lock.withLock { defer { fired = true }; return !fired } }
+}
+
+/// True on the call that brings the count to zero, and on no other.
+private final class Countdown: @unchecked Sendable {
+    private let lock = NSLock()
+    private var left: Int
+    init(_ count: Int) { left = count }
+    func reachesZero() -> Bool { lock.withLock { left -= 1; return left == 0 } }
 }
 
 /// Waits for `semaphore` on a dedicated thread, so no cooperative-pool thread blocks.

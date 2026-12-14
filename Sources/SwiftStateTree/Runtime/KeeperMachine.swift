@@ -1965,8 +1965,10 @@ extension KeeperModel {
     /// emitted a `.detachTransport` output no owner ever read, since #969; F5a removed it.)
     mutating func drainEnded(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
         drainPhase = .finished
-        // The credits' retirement (§R6.1): also here, for a teardown link that failed before the
-        // drain's `end`, which `drainFlowEndIfDone` finishes. Idempotent with `drainFinished`'s.
+        // The credits' retirement (§R6.1): each stored credit holds the core through its wake, so
+        // a destroyed keeper drops them here or is never freed. The only destruction site: every
+        // live drain ends here through `drainFlowEndIfDone`, after `drainFinished` (the `end`
+        // link's, or its own for a teardown link that failed before the `end`).
         behavior.flowReads?.credits.retire()
         // The keeper's two calls after `onLandDestroyed` (M10), in this step: the released
         // stand-in replaces the transport, so the adapter is let go (#346), and a later

@@ -924,7 +924,7 @@ struct GracefulShutdownTests {
     /// r25b (#546 B3-3d PR 1a; plan §R6.1, rev 8, Codex B5): a destroy cut by the shutdown's
     /// deadline (step 5, "abandoned") doesn't retire the keeper's stored credits: an abandoned
     /// land hasn't ended, and its hung destroy's task holds the keeper anyway. When the destroy
-    /// returns, `drainFinished` retires them (no charge left), and the keeper is released.
+    /// returns, `drainEnded` retires them (no charge left), and the keeper is released.
     @Test("r25b: an abandoned destroy leaves the keeper's credits armed; its return retires them and the keeper is released")
     func abandonedLandRetiresWhenItsDestroyReturns() async throws {
         let events = Events()

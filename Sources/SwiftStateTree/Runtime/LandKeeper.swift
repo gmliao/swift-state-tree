@@ -6979,9 +6979,8 @@ extension KeeperModel {
         assertDrainIsClosed(side)
         side.sharedBoundRequester.object = nil
         destructionFinished = true
-        // The credits' retirement (§R6.1): each stored credit holds the core through its wake,
-        // so a destroyed keeper drops them here or is never freed.
-        behavior.flowReads?.credits.retire()
+        // The credits retire in `drainEnded`, which follows this on every live drain's end
+        // (`drainFlowEndIfDone`): one site, so a row that pins it pins the only one.
     }
 
     // MARK: Initialization segments (#700 K2-1b)
