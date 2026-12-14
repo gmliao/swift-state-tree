@@ -77,9 +77,10 @@ package struct AdapterAccess {
         adapter.assumeIsolated { $0.flipTimeoutAct(item) }
     }
 
-    /// A join start's checks, record, keeper join and completion (`joinStartAct`, #546 B3-2b).
-    package func joinStartAct(_ item: MembershipItem) -> KeeperJoinHandle? {
-        adapter.assumeIsolated { $0.joinStartAct(item) }
+    /// A join start's checks, record, keeper join and completion (`joinStartAct`, #546 B3-2b),
+    /// after the transport's answer to its map (1c-2a).
+    package func joinStartAct(_ item: MembershipItem, mapped: JoinStartMapping) -> KeeperJoinHandle? {
+        adapter.assumeIsolated { $0.joinStartAct(item, mapped: mapped) }
     }
 
     /// A join end's checks up to its registration (`joinEndDecide`, #546 B3-2a).
@@ -209,7 +210,7 @@ package final class AdapterFlowBehavior: Sendable {
         disconnectStart = set.add(Self.disconnect(keeper: keeper, holds: holds))
         registerStart = set.add(Self.register(keeper: keeper, transport: transport, holds: holds, notices: entryNoticeSink))
         joinEndStart = set.add(Self.joinEnd(keeper: keeper, transport: transport, holds: holds))
-        joinStartStart = set.add(Self.joinStart(holds: holds))
+        joinStartStart = set.add(Self.joinStart(transport: transport, holds: holds))
         flipTimeoutStart = set.add(Self.flipTimeout(holds: holds))
         definitions = set.definitions
         precondition(disconnectStart.index == Self.disconnectIndex
@@ -434,13 +435,15 @@ extension AdapterFlowBehavior {
     ///   A join the keeper didn't admit in its step reads the keeper's entry first, then admits
     ///   in a second act (`joinEndAdmit`). The keeper's leave of a stale or ended entry is made
     ///   here, after the act, as before.
-    /// - `transport`: with a `WebSocketTransport`, its worker maps the player for the attempt's
-    ///   accepted connection only (`mapSession`), which compares the generation before it writes.
+    /// - No transport link since #546 B3-3d 1c-2a: the start maps the player for the attempt's
+    ///   accepted connection before the keeper's join, and `decide` carries the start's mapping
+    ///   (its generation and its hold) from the attempt's record to the bind.
     /// - `bind`, the commit and the last link: one fenced act re-checks the ticket and the
     ///   connection's close and makes every adapter write (`joinEndBind`). After it the worker
     ///   makes the calls its answer needs: the closed admission's undo, the ended admission's
-    ///   leave (Review 6291879680 S: no disconnect follows a teardown), the undo of a mapping
-    ///   this chain inserted, the in-turn join's sync. Its last act removes the record.
+    ///   leave (Review 6291879680 S: no disconnect follows a teardown), the commit or undo of the
+    ///   start's hold, the in-turn join's sync. An end that binds nothing undoes the hold. Its
+    ///   last act removes the record.
     ///
     /// The interim exception to the reentrancy rule, as the register chain's: the workers resume
     /// after an await and act on actor state, fenced, until the §2.4 state moves into the model.
@@ -463,23 +466,12 @@ extension AdapterFlowBehavior {
                 }
                 return plan
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, plan, _ in plan }
-            .prepare("transport", resolving: JoinEndPlan.self, yields: JoinEndPlan.self) { _, plan in plan } run: { plan, _ in
-                guard plan.proceeds else { return plan }
-                await holds.at(.registrationGeneration)
-                guard let webSocketTransport = transport as? WebSocketTransport else { return plan }
-                var answered = plan
-                answered.transportAsked = true
-                let mapping = await webSocketTransport.mapSession(
-                    plan.sessionID, for: plan.playerID, connectionGeneration: plan.acceptedGeneration
-                )
-                answered.acceptedByTransport = mapping?.generation
-                // The chain's own hold on the mapping (#1274): committed or undone at the bind.
-                answered.mappingOwner = mapping?.owner
-                await holds.at(.registrationTransportAnswered)
-                return answered
-            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, plan, _ in plan }
             .prepare("bind", resolving: Bool.self, yields: Bool.self, commits: .cancelContract) { _, plan in plan } run: { plan, worker in
                 if plan.proceeds {
+                    // The end's places before its bind, where its transport link was until the
+                    // mapping moved to the start (#546 B3-3d 1c-2a); the end chain goes in 1c-2c.
+                    await holds.at(.registrationGeneration)
+                    await holds.at(.registrationTransportAnswered)
                     // An ended chain's act doesn't run: nothing was bound, so a mapping is undone.
                     let followUp = await worker.interimAct { access in access.joinEndBind(plan) }
                         ?? JoinEndFollowUp(undoMapping: plan.mappingOwner != nil)
@@ -506,6 +498,9 @@ extension AdapterFlowBehavior {
                         await holds.at(.joinSyncRequested)
                         await keeper.requestJoinSyncTurn()
                     }
+                } else if let owner = plan.mappingOwner, let webSocketTransport = transport as? WebSocketTransport {
+                    // The start's hold on an end that binds nothing (#546 B3-3d 1c-2a, r18).
+                    await webSocketTransport.unregisterSession(plan.sessionID, for: plan.playerID, owner: owner)
                 }
                 return await worker.interimAct { access in access.joinEndFinish(plan) } != nil
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, finished, _ in finished }
@@ -526,7 +521,7 @@ extension AdapterFlowBehavior {
     /// epoch past the commit too (G1): a teardown before it refuses it, and nothing was started.
     /// With a handle, the worker awaits the keeper join's intake, so both lanes stay held until
     /// the join has its place in the keeper's order.
-    static func joinStart(holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
+    static func joinStart(transport: any Transport, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
         laneLinks(AdapterMachine.flow(AdapterFlows.joinStart, call: MembershipItem.self), holds: holds)
             // The commit, before the worker, as the flip timeout's `run` is: a start at its
             // entry hold is past it, so the budget's expiry keeps it (#1295 R1-b) and its act's
@@ -536,7 +531,31 @@ extension AdapterFlowBehavior {
             }
             .prepare("start", resolving: Bool.self, yields: Bool.self) { _, item in item } run: { item, worker in
                 await holds.at(.joinStartEntry)
-                guard let started = await worker.interimAct({ access in access.joinStartAct(item) }), let handle = started else { return false }
+                // The mapping before the keeper's join (#546 B3-3d D2d, 1c-2a): a start the
+                // transport maps nothing for, whose accepted connection its ledger says ended,
+                // starts no keeper join; the admission's ledger read names the generation mapped
+                // here. Interim, until 1c-2d: the owed command maps once the
+                // start holds nothing past its commit.
+                // The item carries the requested player and the accepted generation (`admitJoin`).
+                var mapped = JoinStartMapping.notAsked
+                let playerID = item.playerID
+                if let playerID, let webSocketTransport = transport as? WebSocketTransport {
+                    await holds.at(.joinMapRequested)
+                    if let mapping = await webSocketTransport.mapSession(item.session, for: playerID, connectionGeneration: item.generation) {
+                        mapped = .held(generation: mapping.generation, owner: mapping.owner)
+                    } else {
+                        mapped = .unmapped
+                    }
+                    await holds.at(.joinMapAnswered)
+                }
+                let act = mapped
+                guard let started = await worker.interimAct({ access in access.joinStartAct(item, mapped: act) }), let handle = started else {
+                    // No keeper join started: its hold is undone here (r18).
+                    if case .held(_, let owner) = mapped, let playerID, let webSocketTransport = transport as? WebSocketTransport {
+                        await webSocketTransport.unregisterSession(item.session, for: playerID, owner: owner)
+                    }
+                    return false
+                }
                 await handle.waitForIntake()
                 return true
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, started, _ in started }

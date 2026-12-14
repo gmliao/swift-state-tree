@@ -226,6 +226,14 @@ public actor WebSocketTransport: Transport {
     /// Commits that found their hold gone (`commitMapping` answered false): the connection's
     /// removal dropped the record after the bind read the ledger. Diagnostics.
     private(set) var lateMappingCommits = 0
+    /// Mapping holds taken (`mapSession`), and holds settled once: committed or undone while
+    /// outstanding (#546 B3-3d 1c-2a). Diagnostics: with no connection removed meanwhile, every
+    /// hold taken is settled exactly once.
+    private(set) var mappingHoldsTaken = 0
+    private(set) var mappingHoldsSettled = 0
+    /// Undos of a hold that wasn't outstanding: settled already, or dropped with its connection.
+    /// A second settlement of one hold shows here, which the mapping itself can't show.
+    private(set) var redundantMappingUndos = 0
     private var lastMissingSessionLogAt: [SessionID: Date] = [:]
     private var lastMissingPlayerLogAt: [PlayerID: Date] = [:]
     private let logger: Logger
@@ -665,6 +673,7 @@ public actor WebSocketTransport: Transport {
         guard let queue = sessionQueues[sessionID] else { return nil }
         if let connectionGeneration, queue.generation != connectionGeneration { return nil }
         lastMappingOwner += 1
+        mappingHoldsTaken += 1
         let owner = lastMappingOwner
         mappingRecords[sessionID, default: [:]][playerID, default: MappingRecord()].holds.insert(owner)
         return (queue.generation, owner)
@@ -674,7 +683,11 @@ public actor WebSocketTransport: Transport {
     /// that hold isn't outstanding (settled already, or dropped with the connection). The
     /// mapping goes when no hold is left and none committed.
     package func unregisterSession(_ sessionID: SessionID, for playerID: PlayerID, owner: UInt64) {
-        guard var record = mappingRecords[sessionID]?[playerID], record.holds.remove(owner) != nil else { return }
+        guard var record = mappingRecords[sessionID]?[playerID], record.holds.remove(owner) != nil else {
+            redundantMappingUndos += 1
+            return
+        }
+        mappingHoldsSettled += 1
         if record.holds.isEmpty && !record.active {
             mappingRecords[sessionID]?.removeValue(forKey: playerID)
             if mappingRecords[sessionID]?.isEmpty == true { mappingRecords.removeValue(forKey: sessionID) }
@@ -693,6 +706,7 @@ public actor WebSocketTransport: Transport {
             lateMappingCommits += 1
             return false
         }
+        mappingHoldsSettled += 1
         record.active = true
         mappingRecords[sessionID]?[playerID] = record
         playerSessions[playerID, default: []].insert(sessionID)
