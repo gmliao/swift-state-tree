@@ -330,7 +330,12 @@ public actor NIOWebSocketServer {
 
     private var group: MultiThreadedEventLoopGroup?
     private var serverChannel: Channel?
-    private var isRunning: Bool = false
+    /// Start and stop as one state machine (#101): the phase changes before the first `await` of
+    /// a start or a stop, so overlapping calls join the one in flight, and a stop during a start
+    /// runs after it. A server that was shut down doesn't start again.
+    private var lifecycle = Lifecycle()
+    /// The error the stop's task ended with, thrown by the call that ran the stop.
+    private var shutdownError: (any Error)?
 
     /// Every hand-off to this server's event loops from another thread goes through it (#351):
     /// sends, closes, inbound resumes and the upgrade's auth result. `shutdown` stops it before
@@ -385,13 +390,47 @@ public actor NIOWebSocketServer {
         self.authInfoResolver = authInfoResolver
     }
 
+    /// Tests: called synchronously on entry to `start()` and `shutdown()`, with the call's name.
+    package var onLifecycleCall: (@Sendable (String) -> Void)?
+    /// Tests: awaited right before the listener binds, so a test decides what else runs while a
+    /// start is in flight.
+    package var beforeBind: (@Sendable () async -> Void)?
+
+    package func installLifecycleHooks(onCall: (@Sendable (String) -> Void)?, beforeBind: (@Sendable () async -> Void)?) {
+        onLifecycleCall = onCall
+        self.beforeBind = beforeBind
+    }
+
     /// Starts the WebSocket server.
     public func start() async throws {
-        guard !isRunning else {
+        onLifecycleCall?("start")
+        switch lifecycle.beginStart({ token in Task { try await self.runStart(token) } }) {
+        case .run(let task), .join(let task):
+            try await task.value
+        case .alreadyRunning:
             configuration.logger.warning("Server already running")
-            return
+        case .stopped:
+            configuration.logger.warning("NIOWebSocketServer was shut down; it isn't started again")
         }
+    }
 
+    /// The start's task body: `performStart`, then the phase, as the task's last actor step. A
+    /// failed start shuts the event loop group it made down, so a retry doesn't leak it.
+    private func runStart(_ token: Epoch) async throws {
+        do {
+            try await performStart()
+        } catch {
+            if let group = self.group {
+                self.group = nil
+                try? await group.shutdownGracefully()
+            }
+            lifecycle.finishStart(token, succeeded: false)
+            throw error
+        }
+        lifecycle.finishStart(token, succeeded: true)
+    }
+
+    private func performStart() async throws {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: configuration.eventLoopThreads)
         self.group = group
 
@@ -520,9 +559,9 @@ public actor NIOWebSocketServer {
             .childChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelOption(ChannelOptions.maxMessagesPerRead, value: 16)
 
+        await beforeBind?()
         let channel = try await bootstrap.bind(host: configuration.host, port: configuration.port).get()
         self.serverChannel = channel
-        self.isRunning = true
 
         let cpus = NIOWebSocketServerConfiguration.availableCPUs()
         let backlog = NIOWebSocketServerConfiguration.listenBacklogCheck(requested: configuration.listenBacklog)
@@ -582,9 +621,41 @@ public actor NIOWebSocketServer {
     /// Shuts down the server: closes the listener, fails the upgrades still waiting for their
     /// auth, stops the stop fence, then shuts the event loop group down. From the fence's stop
     /// on, a hand-off from another thread is dropped and counted (#351).
+    ///
+    /// A shutdown during a start runs after it. A second call joins the shutdown in flight; a call
+    /// after it returns at once. The error of the event loop group's graceful shutdown goes to the
+    /// call that ran the stop; a call that joined it returns without the error. A shutdown also
+    /// ends the server's life: it doesn't start again (a shutdown before any start included), and
+    /// `running` is false from the moment the shutdown begins.
     public func shutdown() async throws {
-        guard isRunning else { return }
+        onLifecycleCall?("shutdown")
+        switch lifecycle.beginStop({ start, token in Task { await self.runShutdown(after: start, token) } }) {
+        case .run(let task):
+            await task.value
+            if let error = shutdownError {
+                shutdownError = nil
+                throw error
+            }
+        case .join(let task):
+            await task.value
+        case .nothingToStop:
+            return
+        }
+    }
 
+    /// The stop's task body: `performShutdown`, then the phase, as the task's last actor step.
+    private func runShutdown(after start: Task<Void, Error>?, _ token: Epoch) async {
+        // A stop during a start runs after it.
+        _ = await start?.result
+        do {
+            try await performShutdown()
+        } catch {
+            shutdownError = error
+        }
+        lifecycle.finishStop(token)
+    }
+
+    private func performShutdown() async throws {
         await stopAccepting()
 
         // While the loops still run: an upgrade waiting for its auth is failed now, once, so
@@ -606,14 +677,13 @@ public actor NIOWebSocketServer {
 
         self.serverChannel = nil
         self.group = nil
-        self.isRunning = false
 
         configuration.logger.info("NIO WebSocket server stopped")
     }
 
     /// Returns whether the server is currently running.
     public var running: Bool {
-        isRunning
+        lifecycle.phase == .running
     }
 
     /// Returns the local address the server is bound to.
