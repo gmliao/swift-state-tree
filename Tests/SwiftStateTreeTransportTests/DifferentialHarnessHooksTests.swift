@@ -142,7 +142,7 @@ private func bounded(_ body: @escaping @Sendable () async -> Void) async -> Bool
     }
 }
 
-@Suite("Differential harness hooks (#555)")
+@Suite("Differential harness hooks (#555)", .joinBudgetOff)
 struct DifferentialHarnessHooksTests {
     // MARK: Client IDs
 

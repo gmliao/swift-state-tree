@@ -56,7 +56,7 @@ private func routerJoin(playerID: String?) -> Data {
 
 private let token = AuthenticatedInfo(playerID: "p1")
 
-@Suite("Join identity with JWT (#209)")
+@Suite("Join identity with JWT (#209)", .joinBudgetOff)
 struct JoinPlayerIdentityTests {
     // MARK: Resolution
 

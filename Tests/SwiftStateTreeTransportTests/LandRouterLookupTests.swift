@@ -119,7 +119,7 @@ private func signal() -> TestGate {
     return gate
 }
 
-@Suite("LandRouter: the land a join names (#1215)", .timeLimit(.minutes(2)))
+@Suite("LandRouter: the land a join names (#1215)", .joinBudgetOff, .timeLimit(.minutes(2)))
 struct LandRouterLookupTests {
     @Test("with auto-create on, a join to a draining instance waits for its destruction and joins the fresh one")
     func joinToDrainingInstanceGetsTheFreshOne() async throws {

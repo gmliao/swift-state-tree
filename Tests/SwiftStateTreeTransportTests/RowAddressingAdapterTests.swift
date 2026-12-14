@@ -420,7 +420,7 @@ private func unitsWith(_ rows: [String: RowAddressingUnit]) -> RowAddressingStat
 }
 
 @Suite(
-    "Row addressing in the adapter",
+    "Row addressing in the adapter", .joinBudgetOff,
     .drainsFixtureKeepers
 )
 struct RowAddressingAdapterTests {

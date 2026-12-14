@@ -46,7 +46,7 @@ private func messageOrder(from messages: [Data]) -> [String] {
     return order
 }
 
-@Test("Join sends joinResponse then firstSync, even if syncNow runs during join")
+@Test("Join sends joinResponse then firstSync, even if syncNow runs during join", .joinBudgetOff)
 func testJoinResponseBeforeFirstSyncWhenSyncNowRuns() async throws {
     let definition = Land("ordering-test", using: InitialSyncOrderingTestState.self) {
         Rules {
@@ -130,7 +130,7 @@ func testUiLeaveHomeRejoinSendsFirstSync() async throws {
     #expect(order == ["joinResponse", "firstSync"], "Expected the rejoin's joinResponse then firstSync, got \(order)")
 }
 
-@Test("syncNow skips players that are initial syncing (no diff sent during firstSync)")
+@Test("syncNow skips players that are initial syncing (no diff sent during firstSync)", .joinBudgetOff)
 func testSyncNowSkipsInitialSyncingPlayers() async throws {
     let definition = Land("skip-test", using: InitialSyncOrderingTestState.self) {
         Rules {

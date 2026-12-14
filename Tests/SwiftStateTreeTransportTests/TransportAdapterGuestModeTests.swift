@@ -272,7 +272,7 @@ func testJoinMessageOverridesAll() async throws {
     // Note: isGuest might still be true if guest session metadata is merged, but join message takes precedence
 }
 
-@Test("Multiple guest sessions can coexist")
+@Test("Multiple guest sessions can coexist", .joinBudgetOff)
 func testMultipleGuestSessions() async throws {
     // Arrange
     let definition = Land(

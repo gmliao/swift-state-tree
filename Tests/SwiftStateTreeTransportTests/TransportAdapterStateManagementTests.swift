@@ -68,7 +68,7 @@ func testConnectedSessionsComputedProperty() async throws {
     #expect(!joined2, "Session 2 should not be joined")
 }
 
-@Test("Joined sessions computed property correctly reflects joined sessions")
+@Test("Joined sessions computed property correctly reflects joined sessions", .joinBudgetOff)
 func testJoinedSessionsComputedProperty() async throws {
     // Arrange
     let definition = Land(

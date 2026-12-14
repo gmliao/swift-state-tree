@@ -77,7 +77,7 @@ enum SyncOutputGoldenEnvKeys {
     static let regenerate = "SST_REGENERATE_SYNC_OUTPUT_GOLDENS"
 }
 
-@Suite("Sync-output golden recordings", .timeLimit(.minutes(2)), .drainsFixtureKeepers)
+@Suite("Sync-output golden recordings", .joinBudgetOff, .timeLimit(.minutes(2)), .drainsFixtureKeepers)
 struct SyncOutputGoldenTests {
     static let directory = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()

@@ -162,7 +162,7 @@ private func recordSyncLagCase(_ lagCase: SyncLagReplayCase, path: String) async
 
 struct SyncLagReplayTests {
     @Test(
-        "A player paused by sync lag is listed unverified in the rounds that left it out; the record replays without a false mismatch (#572)",
+        "A player paused by sync lag is listed unverified in the rounds that left it out; the record replays without a false mismatch (#572)", .joinBudgetOff,
         arguments: SyncLagReplayCase.allCases
     )
     func pausedPlayerReplays(lagCase: SyncLagReplayCase) async throws {

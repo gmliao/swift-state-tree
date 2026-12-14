@@ -331,7 +331,7 @@ struct LandManagerSyncLagTests {
     }
 }
 
-@Suite("Benchmark diagnostics: an adapter's sync-lag ack state")
+@Suite("Benchmark diagnostics: an adapter's sync-lag ack state", .joinBudgetOff)
 struct SyncLagAckDiagnosticsTests {
     @Test("An accepted ack empties the session's frames; an ack from a session with no lag state counts as dropped")
     func ackState() async throws {

@@ -210,7 +210,7 @@ private func join(bytes: Int, requestID: String = "join-1", playerID: String = "
     return data
 }
 
-@Suite("Pre-handshake frame-size cap", .timeLimit(.minutes(2)))
+@Suite("Pre-handshake frame-size cap", .joinBudgetOff, .timeLimit(.minutes(2)))
 struct HandshakeFrameLimitTests {
     @Test("HANDSHAKE_FRAME_MAX_BYTES: unset, negative or not an integer gives 8 KiB; 0 turns it off")
     func environment() {

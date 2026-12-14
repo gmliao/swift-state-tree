@@ -189,7 +189,7 @@ private func recordTurnBoundaryRun(tick: Bool, forceTimer: Bool, path: String) a
 }
 
 @Test(
-    "A live record is the same bytes with the flush timer firing after every recorder call (#327)",
+    "A live record is the same bytes with the flush timer firing after every recorder call (#327)", .joinBudgetOff,
     arguments: [true, false]
 )
 func liveRecordBytesDoNotDependOnTheTimer(tick: Bool) async throws {

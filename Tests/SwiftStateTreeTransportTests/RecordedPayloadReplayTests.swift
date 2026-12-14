@@ -266,7 +266,7 @@ struct RecordedPayloadReplayTests {
         try await expectReplayMatchesLive(run)
     }
 
-    @Test("A JSON client's integer for a Double replays equal", arguments: [TransportEncoding.json, .opcodeJsonArray])
+    @Test("A JSON client's integer for a Double replays equal", .joinBudgetOff, arguments: [TransportEncoding.json, .opcodeJsonArray])
     func integralFloatReplaysEqual(encoding: TransportEncoding) async throws {
         let run = try await runRecordedPayloadLand(encoding: encoding, inputs: [.integralFloat])
         defer { try? FileManager.default.removeItem(atPath: run.recordPath) }

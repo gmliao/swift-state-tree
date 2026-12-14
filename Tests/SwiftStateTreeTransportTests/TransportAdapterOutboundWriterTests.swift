@@ -131,7 +131,7 @@ private func writerEnvConfig(outboundWriterMaxBytes: Int = TransportEnvConfig.de
 
 // MARK: - Tests
 
-@Suite("TransportAdapter outbound writer (#60)", .timeLimit(.minutes(2)))
+@Suite("TransportAdapter outbound writer (#60)", .joinBudgetOff, .timeLimit(.minutes(2)))
 struct TransportAdapterOutboundWriterTests {
 
     @Test("join through LandRouter: join response, then firstSync, then the first diff")

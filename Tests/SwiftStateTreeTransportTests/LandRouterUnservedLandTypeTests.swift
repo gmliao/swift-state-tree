@@ -83,7 +83,7 @@ private func errorCode(_ message: TransportMessage?) -> String? {
     return payload.code
 }
 
-@Suite("A join for a land type the server doesn't serve is refused before any land is created (#1490)", .timeLimit(.minutes(2)))
+@Suite("A join for a land type the server doesn't serve is refused before any land is created (#1490)", .joinBudgetOff, .timeLimit(.minutes(2)))
 struct LandRouterUnservedLandTypeTests {
     @Test("Auto-create on: an unserved land type gets JOIN_LAND_TYPE_NOT_FOUND and creates no land; a retry with the served type joins", arguments: [nil, "x"] as [String?])
     func unservedLandTypeIsRefused(instance: String?) async throws {

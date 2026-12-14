@@ -49,7 +49,7 @@ actor LeaveTracker {
 
 // MARK: - Tests
 
-@Test("Multiple sessions join in rapid succession")
+@Test("Multiple sessions join in rapid succession", .joinBudgetOff)
 func testMultipleSessionsJoinInRapidSuccession() async throws {
     // Arrange
     let definition = Land(
@@ -107,7 +107,7 @@ func testMultipleSessionsJoinInRapidSuccession() async throws {
     #expect(state.joinCount == 5, "Join count should be 5, got \(state.joinCount)")
 }
 
-@Test("Duplicate playerID login kicks old session (Kick Old strategy)")
+@Test("Duplicate playerID login kicks old session (Kick Old strategy)", .joinBudgetOff)
 func testDuplicatePlayerIDKicksOldSession() async throws {
     // Arrange
     let onLeaveTracker = LeaveTracker()
@@ -336,7 +336,7 @@ private final class JoinDuringLeaveParks: @unchecked Sendable {
     }
 }
 
-@Test("Join during leave maintains state consistency", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
+@Test("Join during leave maintains state consistency", .joinBudgetOff, .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 func testJoinDuringLeave() async throws {
     // Arrange
     let onLeaveCallCount = ManagedCounter()

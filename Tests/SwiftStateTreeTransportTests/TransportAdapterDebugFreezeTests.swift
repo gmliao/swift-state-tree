@@ -272,7 +272,7 @@ private func patchCount(_ frames: [Data]) -> Int {
 
 // Two minutes: a hang guard waits up to `testHangBound` (60 s), so a state that never comes fails at its
 // named step, before the suite's limit.
-@Suite("TransportAdapter debug freeze (#79)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
+@Suite("TransportAdapter debug freeze (#79)", .joinBudgetOff, .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct TransportAdapterDebugFreezeTests {
 
     @Test("Freeze sends a settle cycle with pending changes; projection equals the snapshot of that state")

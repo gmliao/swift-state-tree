@@ -444,7 +444,7 @@ struct IntakeAdmittedMembershipTests {
     }
 
     @Test(
-        "Tk: a frame of a session whose entry a second session's join kicked, sent while the kick's OnLeave resolvers run, never reaches the keeper",
+        "Tk: a frame of a session whose entry a second session's join kicked, sent while the kick's OnLeave resolvers run, never reaches the keeper", .joinBudgetOff,
         arguments: IntakeFenceInput.allCases
     )
     func kickWindowOfSecondSessionJoin(_ input: IntakeFenceInput) async throws {
