@@ -105,7 +105,7 @@ private func erasureGoldenSummary(_ encoding: InTurnEncoding) async throws -> St
     func join(_ n: Int) async throws {
         let session = SessionID("s\(n)"), client = ClientID("c\(n)")
         await adapter.onConnect(sessionID: session, clientID: client)
-        try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: PlayerID("p\(n)"), waitsByEvent: true)
+        try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: PlayerID("p\(n)"))
         await keeper.waitForInFlightWorkForTesting()
     }
     func tick() async {

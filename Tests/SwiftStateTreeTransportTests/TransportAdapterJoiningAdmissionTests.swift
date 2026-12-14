@@ -207,14 +207,14 @@ struct TransportAdapterJoiningAdmissionTests {
         await adapter.sendEvent(AnyServerEvent(JoiningAdmissionTestEvent(note: "p1")), to: .player(p1))
         await adapter.sendEvent(AnyServerEvent(JoiningAdmissionTestEvent(note: "ps")), to: .players([p1]))
         await adapter.syncNow()
-        #expect(await adapter.waitForOutboundDrain())
+        #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
         let beforeInitialSync = await fixture.sent.kinds(for: s1)
         #expect(beforeInitialSync == [], "frames before the initial sync: \(beforeInitialSync)")
 
         // The flip hands `.joining` over and sends the JoinResponse and the firstSync first.
         _ = try await flip(fixture, join)
         #expect(await adapter.isJoining(s1) == false)
-        #expect(await adapter.waitForOutboundDrain())
+        #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
         guard encoding == .json else { return }  // frame kinds below are decoded as JSON
         let afterFlip = await fixture.sent.kinds(for: s1)
         #expect(Array(afterFlip.prefix(2)) == ["joinResponse", "firstSync"])
@@ -223,7 +223,7 @@ struct TransportAdapterJoiningAdmissionTests {
 
         // Afterwards the session is a recipient again.
         await adapter.sendEvent(AnyServerEvent(JoiningAdmissionTestEvent(note: "after")), to: .all)
-        #expect(await adapter.waitForOutboundDrain())
+        #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
         #expect(await fixture.sent.kinds(for: s1).last == "event")
     }
 
@@ -283,12 +283,12 @@ struct TransportAdapterJoiningAdmissionTests {
         // An input turn syncs only on request; a sync while the joiner is joining reaches the
         // earlier player (the OnJoin's change) and not the joiner.
         await adapter.syncNow()
-        #expect(await adapter.waitForOutboundDrain())
+        #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
         #expect(await fixture.sent.kinds(for: s1) == [])
         #expect(await fixture.sent.kinds(for: s0).contains("diff"))
 
         _ = try await flip(fixture, join)
-        #expect(await adapter.waitForOutboundDrain())
+        #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
         #expect(await fixture.sent.kinds(for: s1) == ["joinResponse", "firstSync"])
     }
 

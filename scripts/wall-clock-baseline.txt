@@ -40,11 +40,8 @@ Tests/SwiftStateTreeTransportTests/TakeoverRetiresOldSessionTests.swift bare-sle
 Tests/SwiftStateTreeTransportTests/TestGateTests.swift poll-helper 2
 Tests/SwiftStateTreeTransportTests/TransportAdapterInTurnSyncTests.swift bare-sleep 1
 Tests/SwiftStateTreeTransportTests/TransportAdapterInTurnSyncTests.swift sleep-poll 1
-Tests/SwiftStateTreeTransportTests/TransportAdapterJoiningAdmissionTests.swift helper-poll 5
-Tests/SwiftStateTreeTransportTests/TransportAdapterMembershipTests.swift helper-poll 5
 Tests/SwiftStateTreeTransportTests/TransportAdapterMergedBroadcastTests.swift bare-sleep 1
 Tests/SwiftStateTreeTransportTests/TransportAdapterNewestWinsTests.swift bare-sleep 1
 Tests/SwiftStateTreeTransportTests/TransportAdapterOutboundWriterTests.swift bare-sleep 1
-Tests/SwiftStateTreeTransportTests/TransportTestHelpers.swift helper-poll 1
 Tests/SwiftStateTreeTransportTests/WallClockCadenceSmokeTests.swift helper-poll 1
 Tests/SwiftStateTurnsTests/Support/HangBound.swift bare-sleep 1

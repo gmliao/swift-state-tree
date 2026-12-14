@@ -438,12 +438,11 @@ struct LandRouterJoinAttemptTests {
         // The disconnect's forward reaches the adapter, whose disconnect awaits the keeper's leave.
         await h.router.waitForDisconnectForwardsForTesting()
         #expect(await h.keeper.playerCount() == 0)
-        // wall-clock: the adapter's cleanup after the stale attempt's undo runs on its membership queue and reports no event
-        #expect(await pollUntil {
-            let joined = await h.adapter.isJoined(sessionID: session)
-            let joining = await h.adapter.isJoining(session)
-            return !joined && !joining
-        })
+        // The router's forward awaited the adapter's `onDisconnect`, whose leave chain's detach
+        // unregistered the session's membership, before the wait above returned (#458): read
+        // directly. The joining record went earlier, at the admitted join's flip.
+        #expect(!(await h.adapter.isJoined(sessionID: session)), "the stale attempt's membership outlived the disconnect")
+        #expect(!(await h.adapter.isJoining(session)), "the stale attempt's joining record outlived the disconnect")
         // The router attempts no send for the stale attempt (in-turn, the JoinResponse is the
         // flip's, which may have run before the disconnect).
         #expect(registry.arrivalCount(at: .sendingJoinResponse) == 0, "no JoinResponse to the gone session")

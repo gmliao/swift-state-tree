@@ -137,7 +137,7 @@ struct HybridEventFrameGoldenTests {
         for n in 1 ... 2 {
             let (session, client) = (SessionID("s\(n)"), ClientID("c\(n)"))
             await adapter.onConnect(sessionID: session, clientID: client)
-            try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: PlayerID("p\(n)"), waitsByEvent: true)
+            try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: PlayerID("p\(n)"))
         }
         for _ in 0 ..< 2 {
             await keeper.stepTickOnce()
