@@ -162,7 +162,7 @@ func testCompleteGuestFlow() async throws {
     #expect(guestPlayer.metadata["isGuest"] == "true", "Metadata should contain isGuest flag")
 }
 
-@Test("Complete flow: Mixed JWT and guest users")
+@Test("Complete flow: Mixed JWT and guest users", .joinBudgetOff)
 func testMixedJWTAndGuestUsers() async throws {
     // Arrange
     let definition = Land(

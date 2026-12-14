@@ -22,7 +22,7 @@ struct ErrorHandlingTestState: StateNodeProtocol {
 
 // MARK: - Tests
 
-@Test("Join failure rolls back sessionToPlayer")
+@Test("Join failure rolls back sessionToPlayer", .joinBudgetOff)
 func testJoinFailureRollback() async throws {
     // Arrange: Create a Land that denies join after first player
     let definition = Land(

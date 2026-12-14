@@ -299,7 +299,7 @@ struct SyncStreamLeaveReplayTests {
     }
 
     @Test(
-        "A leave's clear stays after the leave, for the last session only; the live record replays with every check passed (#553)",
+        "A leave's clear stays after the leave, for the last session only; the live record replays with every check passed (#553)", .joinBudgetOff,
         arguments: [true, false], LeaveReplayCase.allCases
     )
     func leaveRecordReplays(tick: Bool, leaveCase: LeaveReplayCase) async throws {

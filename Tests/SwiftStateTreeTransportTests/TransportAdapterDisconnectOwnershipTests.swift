@@ -54,7 +54,7 @@ private func join(
     return try #require(result)
 }
 
-@Test("An older session's disconnect keeps the player's state while a newer session is in its initial sync")
+@Test("An older session's disconnect keeps the player's state while a newer session is in its initial sync", .joinBudgetOff)
 func olderSessionDisconnectKeepsPlayerState() async throws {
     let (adapter, _) = await makeAdapter()
     let player = PlayerID("p1")

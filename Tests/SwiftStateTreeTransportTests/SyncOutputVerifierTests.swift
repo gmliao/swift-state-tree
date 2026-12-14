@@ -1675,7 +1675,7 @@ struct SyncOutputVerifierOldDropTests {
 
 @Suite("Debug freeze settle: a sync failure ends the land (#535)", .timeLimit(.minutes(2)), .drainsFixtureKeepers)
 struct DebugFreezeSettleFailureTests {
-    @Test("A settle whose plan throws ends the land in the settle's turn: the gate closes and the freeze throws the failure")
+    @Test("A settle whose plan throws ends the land in the settle's turn: the gate closes and the freeze throws the failure", .joinBudgetOff)
     func settleFailureEndsTheLand() async throws {
         let f = await VerifierFixture.make(encoding: .json)
         try await f.join(1)

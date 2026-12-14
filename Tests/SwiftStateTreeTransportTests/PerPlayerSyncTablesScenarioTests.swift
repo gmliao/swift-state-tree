@@ -525,7 +525,7 @@ struct PerPlayerSyncTablesScenarioTests {
     /// other none. With the session policy fixed at `.replaceOld`, that is a takeover's outcome:
     /// the second session's in-turn join supersedes the first, and the change goes to the newer
     /// session only (#1333: the row used a direct `registerSession` of the second session).
-    @Test("A player's second session takes over: only the newer session gets the per-player patches", arguments: dirtyIdentityEncodings.map(\.0))
+    @Test("A player's second session takes over: only the newer session gets the per-player patches", .joinBudgetOff, arguments: dirtyIdentityEncodings.map(\.0))
     func secondSessionPin(encodingName: String) async throws {
         let encoding = try #require(dirtyIdentityEncodings.first { $0.0 == encodingName }?.1)
         let second = SessionID("s-p1-second")
