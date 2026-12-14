@@ -273,6 +273,11 @@ The detail:
 
 **What "ended" is.** `endedRegistrations: Set<SessionID>` on the actor.
 - **Inserted** by every bridge that ends a session's state without removing its registration: the same-connection refusals, the post-join overflow, the writer-ceiling close, a final frame and close, the lag close, and the land failure's direct close.
+- **Inserted only when a matching live registration exists** (rev 2.2.1, Codex's confirm). A registration refusal can run with no registration at all: `isAnotherConnection` returns false when neither a registration nor an attempt exists (TA:2690–2696, P8). An unconditional insert would then leave one entry per fresh refused ID when no disconnect follows. So a bridge inserts only if one of these holds:
+  - `connectionGenerations[sessionID]` equals the generation it ends (or the bridge's generation is nil and an entry exists);
+  - for a nil-generation transport, the session is still registered (`membershipCoordinator` knows its client).
+
+  With neither, there is nothing to admit against, so no record is needed: an intake under that `SessionID` finds no registration and is refused by absence.
 - **Removed** whenever `connectionGenerations[sessionID]` is written or removed, that is, when a new registration binds or the connection ends.
 - So it is **bounded by live registrations**, and there is nothing to reclaim: a session ID that never registers again leaves nothing behind once its connection ends.
 
@@ -292,7 +297,7 @@ The detail:
 - **a4:** the same for an event.
 - **a5:** q1's order with a hold at `.inboundRouteCall`: delivered.
 - **a6** (rev 2.2.1): a frame of generation 1 held at `.inboundRouteCall` across generation 1's disconnect and generation 2's registration of the same `SessionID`: refused at its intake. Generation 2's own frame is admitted. After generation 2's disconnect, `endedRegistrations` and `connectionGenerations` hold nothing for the session.
-- **a7** (rev 2.2.1, Review): N sessions, each a fresh `SessionID` as NIO mints them, connect, send, and disconnect, some after a same-connection refusal or an overflow. Afterwards `connectionGenerations`, `endedRegistrations`, `pendingActions` and `pendingEvents` are all empty. Refusal is by **absence**: a disconnect removes the registration in the bridge's own segment, so no record is kept to refuse a parked frame, and nothing grows. This answers Review's growth finding on rev 2.2's `connectionEnds`.
+- **a7** (rev 2.2.1, Review): N sessions, each a fresh `SessionID` as NIO mints them, connect, send, and disconnect, some after a same-connection refusal or an overflow. Afterwards `connectionGenerations`, `endedRegistrations`, `pendingActions` and `pendingEvents` are all empty. A second batch runs N registration refusals of fresh, never-registered IDs, with no disconnects, and the tables stay empty (rev 2.2.1, Codex's confirm). Refusal is by **absence**: a disconnect removes the registration in the bridge's own segment, so no record is kept to refuse a parked frame, and nothing grows. This answers Review's growth finding on rev 2.2's `connectionEnds`.
 
 With this rule, the guarantee no longer rests on `endedSessions` (Codex S3).
 
@@ -492,6 +497,10 @@ Both matched in all four tests, but m2-b's nil case wasn't proven by either. Exe
   - the destroy's teardown before the writer's `finish`.
 
 Probes: none — rev 2.2.1's second push (row a7, Main's three premises spelled out) cites only facts P7 already printed.
+
+- `Notes/plans/probes/2026-12-14-m2-actions-events/P8-refusal-without-registration.sh` (`.out`), rev 2.2.1's third push, at a0a69800. Answers §2.4.1's insert condition: `isAnotherConnection` is false when no registration or attempt exists.
+
+**For the code PRs** (Codex's confirm): verify, with a row each, a rebind under the same generation (the in-turn bind's write, TA:3633–3635) and the nil-generation fallback's cleanup.
 
 P1–P3 and P5–P7 are source probes, and P4 is executable. The design's remaining behavioral claims are **assumptions**, settled by §4's rows and mutants. No build ran on the dev Mac for this plan: P4 ran on the cloud worker.
 
