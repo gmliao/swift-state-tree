@@ -366,8 +366,7 @@ struct KeeperCorePathTests {
         let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
         let core = try #require(keeper.liveTurns)
         #expect(core.ownerKeeper === keeper, "the core's weak owner is filled at the keeper's init")
-        guard case let .host(host) = core.executorSource else { Issue.record("a host source"); return }
-        #expect(host === keeper.executorHost, "one executor: the keeper's host")
+        #expect(core.domain === keeper.domain, "one executor: the keeper's domain")
 
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
         #expect(await core.logForTesting() == ["initialize", "join:p1"])

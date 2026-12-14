@@ -70,35 +70,15 @@ enum LiveLandTurnsHoldPoint: Hashable, Sendable {
     case forceShutdownReturn
 }
 
-/// The land's serial executor (#700 K2-2 4d-5; plan `Notes/plans/2026-12-03-k2-2-4d-5-cutover.md`,
-/// rev 4): an empty default actor whose executor the land's actors borrow, the keeper and its
-/// core alike, so both run on one default actor's executor with no custom `SerialExecutor`. An
-/// actor that declares `unownedExecutor` can't fall back to its own default one, so neither the
-/// keeper nor the core is the host. It holds nothing, so it closes no cycle: the keeper and the
-/// core hold it, and it goes after the last of them.
-package actor LandExecutorHost {}
-
-/// Where a land's actors take their serial executor: the one seam for the 4d-5 plan's
-/// executor choice (rev 4: a borrowed default actor executor, `LandExecutorHost`).
-enum LandExecutorSource: Sendable {
-    case host(LandExecutorHost)
-
-    nonisolated var unownedExecutor: UnownedSerialExecutor {
-        switch self {
-        case let .host(host): host.unownedExecutor
-        }
-    }
-}
-
 /// The core's weak reference to its keeper (plan rev 4): filled once, at the core's creation.
 /// The core asks it only for the owner identity the port's witness is asked about. Not generic
 /// (#1097 step 4): it holds the keeper as an object, and `LiveLandTurns.ownerKeeper` gives it
 /// back as an identity.
-/// What the machine knows of its keeper (#1097 step 4): an object, the serial executor host it
+/// What the machine knows of its keeper (#1097 step 4): an object, the turn domain it
 /// shares, and the two calls a step's staged work makes on it. `LandKeeper` conforms; the
 /// machine never sees its `State`.
 protocol KeeperOwnerIdentity: AnyObject, Sendable {
-    nonisolated var executorHost: LandExecutorHost { get }
+    nonisolated var domain: TurnDomain { get }
     /// The keeper path's empty-land timer fired (`LandKeeper.destroyTimerFired`).
     func destroyTimerFired(_ ticket: DestroyTicket) async
     /// A failed initialization's teardown, kept so a test can await it.
@@ -239,7 +219,7 @@ final class LiveLandTurnsReference: @unchecked Sendable {
     }
 }
 
-actor LiveLandTurns: TurnActor {
+actor LiveLandTurns: TurnActor, DomainMember {
     typealias M = KeeperModel
     let core: TurnCore<KeeperModel>
     /// The core's mailbox (#1335 F5-0): the `landFailure` mail, posted from any thread.
@@ -252,13 +232,12 @@ actor LiveLandTurns: TurnActor {
     /// The box holds only this core's own keeper; the core passes it on as an identity
     /// (`AnyObject`), never as a typed keeper.
     nonisolated var ownerKeeper: (any AnyObject & Sendable)? { ownerBox.keeper }
-    /// The land's serial executor, shared with the keeper and the adapter
-    /// (`TransportAdapter.unownedExecutor`), so a port callback can `assumeIsolated`. Taken from
-    /// one seam (`LandExecutorSource`), so the 4d-5 plan's executor choice is made there.
-    nonisolated let executorSource: LandExecutorSource
+    /// The land's turn domain, the keeper's: its executor is this core's (`DomainMember`
+    /// supplies `unownedExecutor`), shared with the keeper and the adapter
+    /// (`TransportAdapter.unownedExecutor`), so a port callback can `assumeIsolated`.
+    nonisolated let domain: TurnDomain
     /// The keeper's test holds the core's effects reach (`.actionComplete`), tests only.
     nonisolated let keeperHolds = LiveLandTurnsKeeperHolds()
-    nonisolated var unownedExecutor: UnownedSerialExecutor { executorSource.unownedExecutor }
     /// The land's abandoned-resolver counter (the side's), for the resolver runs.
     nonisolated let abandonmentCounter: LandAbandonmentCounter
     nonisolated let hooks: (any LiveLandTurnsTestHooks)?
@@ -272,7 +251,7 @@ actor LiveLandTurns: TurnActor {
         behavior: KeeperBehavior,
         store: KeeperSideStore,
         owner: (any KeeperOwnerIdentity)?,
-        executorHost: LandExecutorHost? = nil,
+        domain: TurnDomain? = nil,
         clock: any TurnClock = SystemTurnClock(),
         hooks: (any LiveLandTurnsTestHooks)? = nil
     ) {
@@ -280,10 +259,10 @@ actor LiveLandTurns: TurnActor {
         self.ownerBox = ownerBox
         // The loops' fire reads it in its step (F6d): a released keeper's loops end there.
         store.ownerReleased = { ownerBox.isReleased }
-        // The keeper's host: given by a keeper that builds this core in its init (it isn't
+        // The keeper's domain: given by a keeper that builds this core in its init (it isn't
         // initialized yet), else the owner's.
-        guard let host = executorHost ?? owner?.executorHost else { preconditionFailure("LiveLandTurns: an executor host or an owner") }
-        self.executorSource = .host(host)
+        guard let domain = domain ?? owner?.domain else { preconditionFailure("LiveLandTurns: a turn domain or an owner") }
+        self.domain = domain
         self.store = store
         self.keeperBehavior = behavior
         self.abandonmentCounter = store.abandonmentCounter
@@ -298,10 +277,10 @@ actor LiveLandTurns: TurnActor {
     }
 
     /// A core a live keeper builds in its init (4d-5 step 3a): no owner yet (the keeper fills
-    /// the weak box once it exists) and the keeper's executor host. Its loops run on `clock`
+    /// the weak box once it exists) and the keeper's turn domain. Its loops run on `clock`
     /// (`KeeperTurnClock.forNewKeepers` at the keeper's creation, F6d).
-    init(owned model: KeeperModel, behavior: KeeperBehavior, store: KeeperSideStore, executorHost: LandExecutorHost, clock: any TurnClock = SystemTurnClock()) {
-        self.init(model: model, behavior: behavior, store: store, owner: nil, executorHost: executorHost, clock: clock)
+    init(owned model: KeeperModel, behavior: KeeperBehavior, store: KeeperSideStore, domain: TurnDomain, clock: any TurnClock = SystemTurnClock()) {
+        self.init(model: model, behavior: behavior, store: store, owner: nil, domain: domain, clock: clock)
     }
 
     /// The failure teardown's task (`.failureTeardown`), set at most once by the flush that
