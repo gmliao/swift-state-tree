@@ -155,7 +155,7 @@ Sources/SwiftStateTree/Runtime/LandKeeper+StepTicks.swift 4 stepTicks drives a l
 Sources/SwiftStateTree/Runtime/KeeperTurnSide.swift 1 existing at #1253
 Sources/SwiftStateTree/Runtime/LandKeeper+ReplayLegacy.swift 2 existing at #1253
 Sources/SwiftStateTree/Runtime/LandKeeper.swift 19 existing at #1253
-Sources/SwiftStateTree/Runtime/LiveLandTurns.swift 7 existing at #1253
+Sources/SwiftStateTree/Runtime/LiveLandTurns.swift 5 existing at #1253
 Sources/SwiftStateTree/Runtime/ReevaluationRecorder.swift 2 existing at #1253
 Sources/SwiftStateTree/Runtime/ReevaluationRecorderService.swift 4 existing at #1253
 Sources/SwiftStateTree/Support/Deadline.swift 2 existing at #1253
@@ -177,9 +177,9 @@ Sources/SwiftStateTreeTransport/Diagnostics/TransportProfilingActor.swift 2 exis
 Sources/SwiftStateTreeTransport/LandManager.swift 4 existing at #1253
 Sources/SwiftStateTreeTransport/LandRouter.swift 5 existing at #1253
 Sources/SwiftStateTreeTransport/OutboundWriter.swift 3 existing at #1253
-Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift 4 existing at #1253
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift 3 existing at #1253
 Sources/SwiftStateTreeTransport/TransportAdapter+Profiling.swift 2 existing at #1253
-Sources/SwiftStateTreeTransport/TransportAdapter.swift 15 existing at #1253
+Sources/SwiftStateTreeTransport/TransportAdapter.swift 14 existing at #1253
 Sources/SwiftStateTreeTransport/WebSocketTransport.swift 6 existing at #1253
 Sources/SwiftStateTurns/SettleWait.swift 1 a cancelled settle wait hops onto the actor to withdraw its waiter, as a cancelled quiescence wait does (#1154; a test-harness wait)
 Sources/SwiftStateTurns/TurnActor.swift 10 existing at #1253, plus the edge wake of a mail credit, the same job an ordinary post starts (#546 D0)
