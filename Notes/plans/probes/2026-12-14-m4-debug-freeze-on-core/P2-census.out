@@ -1,0 +1,116 @@
+# commit ba1efb325797ad84db23733512af5b4111b489a5 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+== the freeze's state: one struct and one ticket table on the actor
+1056:    var debugFreezeState = DebugFreezeState()
+1061:    var debugFreezeTickets = GenerationTable<DebugFreezeKey>()
+136:    var count = 0
+138:    var generation: UInt64 = 0
+140:    var token = ""
+142:    var settleTask: Task<Settled, Error>?
+143:    var settled: Settled?
+145:    var deferredSyncNow = false
+147:    var autoResumeTask: Task<Void, Never>?
+148:    var autoResumeGeneration: UInt64 = 0
+149:    var autoResumeTimeout: Duration = DebugFreezeDefaults.autoResumeTimeout()
+152:    var settleDeadline: Duration = .seconds(10)
+== the public entries and their production callers (LandKeeper.swift:1467 is the keeper's own isDebugFrozen, not the adapter's)
+-- debugFreeze()
+Sources/SwiftStateTreeNIO/NIOLandServer.swift:347:        return try await container.transportAdapter.debugFreeze()
+   test files: 12
+-- debugProjection(playerID
+Sources/SwiftStateTreeNIO/NIOLandServer.swift:352:        return try await container.transportAdapter.debugProjection(playerID: playerID)
+   test files: 3
+-- debugResume(freezeToken
+Sources/SwiftStateTreeNIO/NIOLandServer.swift:357:        return await container.transportAdapter.debugResume(freezeToken: freezeToken)
+   test files: 11
+-- isDebugFrozen()
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1467:        if let liveTurns { return forwardSync(to: liveTurns) { $0.isDebugFrozen() } }
+   test files: 6
+-- setDebugFreezeAutoResumeTimeout(
+   (no production caller)
+   test files: 4
+-- setDebugFreezeSettleDeadline(
+   (no production caller)
+   test files: 4
+== the writers of each field (line: field)
+7531: generation
+7532: token
+7533: settled
+7536: settleTask
+7538: count
+7554: count
+7603: count
+7619: autoResumeTimeout
+7624: settleDeadline
+7630: deferredSyncNow
+7699: deferredSyncNow
+7700: settled
+7798: count
+7800: autoResumeTask
+7801: autoResumeGeneration
+7803: settleTask
+7804: settled
+7808: deferredSyncNow
+7814: deferredSyncNow
+7853: autoResumeGeneration
+7856: autoResumeTask
+== test readers of the actor's freeze state (Codex S1 on #1565)
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:423: autoResumeTask
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:449: autoResumeTask
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:528: autoResumeTask
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:555: generation
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:620: autoResumeTask
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:748: settled
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:773: settled
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:801: autoResumeTask
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:850: deferredSyncNow
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:878: autoResumeTask
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:886: settled
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:893: settled
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:919: autoResumeTask
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:928: settled
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:936: settled
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:999: settled
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:1014: generation
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:1040: generation
+Tests/SwiftStateTreeTransportTests/TransportAdapterJoinFlipTests.swift:926: deferredSyncNow
+Tests/SwiftStateTreeTransportTests/TransportAdapterJoinFlipTests.swift:945: deferredSyncNow
+Tests/SwiftStateTreeTransportTests/TransportAdapterPendingEventsAcrossCyclesTests.swift:718: deferredSyncNow
+Tests/SwiftStateTreeTransportTests/TransportAdapterSyncBackPressureTests.swift:336: token
+Tests/SwiftStateTreeTransportTests/TransportAdapterRequestedSyncTurnTests.swift:239: deferredSyncNow
+Tests/SwiftStateTreeTransportTests/TransportAdapterRequestedSyncTurnTests.swift:247: deferredSyncNow
+== the ticket's issue, checks and end
+7535: issue
+7650: isCurrent
+7665: isCurrent
+7687: isCurrent
+7694: ifCurrent
+7797: end
+== the two Tasks the actor keeps (settle, auto-resume)
+7536:            debugFreezeState.settleTask = Task { try await self.debugSettle(generation: generation, ticket: ticket) }
+7856:        debugFreezeState.autoResumeTask = Task { [weak self] in
+== the in-step reads: called from the keeper's sync and settle port calls
+4351:        if debugDeferSyncIfFrozen() { return .skipped }
+7760:        guard debugIsCurrent(settle.generation) else { return .refused(.notCurrent) }
+88:    public nonisolated func runSyncPhaseInTurn<S: StateNodeProtocol>(
+101:    package nonisolated func runSettlePhaseInTurn<S: StateNodeProtocol>(
+== a flow worker's act runs in the core's segment, and the sync calls come from one
+276:    /// segment; its value comes back. `nil`: refused, and `body` didn't run. The contract on
+261:                return await worker.interimAct { access in _ = access.syncTurnNow(reason: .behindCommitRepair, ticket: ticket) } != nil
+278:                return await worker.interimAct { access in _ = access.syncTurnNow(reason: .lagTimer, ticket: ticket) } != nil
+== a query is refused (and ends the land) from inside a step or a read
+4619:        case .query: stops = core.isStepping || core.isReading
+== the holds the freeze awaits
+7668:            await holds.at(.settleBeforeCommit)
+7691:        await holds.at(.settleBeforePublish)
+7828:        await holds.at(.resumeAfterSync)
+7867:        await holds.at(.debugFreezeAutoResumeFired)
+7870:            await holds.at(.debugFreezeAutoResumeStale)
+== the adapter's core: no step ends .land, and nothing ends the core
+   (none)
+== the adapter's core takes a clock (tests drive timers with it)
+1194:        clock: any TurnClock = SystemTurnClock()
+== the keeper's half is on the keeper's core already (freezeStep, resumeStep)
+1524:    mutating func freezeStep(
+1599:    mutating func resumeStep(
+== a reevaluation keeper takes no transport, so it runs no settle
+258:        precondition(transport == nil, "LandKeeper: a re-evaluation keeper takes no transport (K2-3, decision A)")

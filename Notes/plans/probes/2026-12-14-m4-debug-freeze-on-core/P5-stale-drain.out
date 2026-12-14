@@ -1,0 +1,9 @@
+# commit c1c33428ffc4f975760c4dac898118a5ccb7344e · Apple Swift version 6.4.3 · macOS arm64, debug; seams per probe/1565-codex-r0 · `swift test --filter probe1565`, lines of probe1565M1
+◇ Test probe1565M1() started.
+M1 newer drained Optional(2) true
+M1 stale drained Optional(1) true
+✘ Test probe1565M1() recorded an issue at TransportAdapterDebugFreezeTests.swift:1083:5: Expectation failed: await k.probe1565Active() == 2
+M1 resume1 nil false
+✘ Test probe1565M1() recorded an issue at TransportAdapterDebugFreezeTests.swift:1086:5: Expectation failed: await k.probe1565Active() == 2
+✘ Test probe1565M1() recorded an issue at TransportAdapterDebugFreezeTests.swift:1087:5: Expectation failed: await k.isDebugFrozen()
+✘ Test probe1565M1() failed after 0.029 seconds with 3 issues.

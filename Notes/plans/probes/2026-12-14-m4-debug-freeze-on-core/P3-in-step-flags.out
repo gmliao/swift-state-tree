@@ -1,0 +1,11 @@
+# commit c1c33428ffc4f975760c4dac898118a5ccb7344e · Apple Swift version 6.4.3 · macOS arm64, debug; seams per probe/1565-codex-r0 · `swift test --filter probe1565`, lines of probe1565M3
+◇ Test probe1565M3() started.
+M3 settle [[false, false, false]]
+✘ Test probe1565M3() recorded an issue at TransportAdapterDebugFreezeTests.swift:1136:13: Expectation failed: flags[0] || flags[1]
+M3 ordinary [[false, false, false]]
+✘ Test probe1565M3() recorded an issue at TransportAdapterDebugFreezeTests.swift:1136:13: Expectation failed: flags[0] || flags[1]
+M3 repair [[false, false, false]]
+✘ Test probe1565M3() recorded an issue at TransportAdapterDebugFreezeTests.swift:1136:13: Expectation failed: flags[0] || flags[1]
+M3 lag [[false, false, false]]
+✘ Test probe1565M3() recorded an issue at TransportAdapterDebugFreezeTests.swift:1136:13: Expectation failed: flags[0] || flags[1]
+✘ Test probe1565M3() failed after 0.134 seconds with 4 issues.
