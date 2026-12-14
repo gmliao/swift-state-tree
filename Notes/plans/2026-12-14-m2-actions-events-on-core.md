@@ -106,6 +106,12 @@ The disconnect's step (B3-1b's `disconnect` flow), and the other ends of a sessi
 
 This replaces `actionResponseTickets`, `actionResponseTasks`, `trackActionResponse` and `finishActionResponse`.
 
+### 2.5 Order (S3, S5) and the counter (S6)
+
+- **A14.** `handlePlayerMessage` returns at the intake's result, so NIO's chain decodes frame N+1 only after frame N's intake, as today. The routing table's async call (S3) sits before the intake and is unchanged: N is routed and taken in before N+1 is decoded.
+- **A19.** Answers of two pending actions are emitted in the order their results step. No order between them is promised (B2 plan:47, Codex S5).
+- **The counter.** The model counts finished answers (sent or dropped) in the steps of §2.2. The test wait becomes a core wait on that count. It is not the core's idle barrier (Codex S6): a dropped answer counts, and work with nothing in flight doesn't.
+
 ### 2.6 When `.actionSubmitted` never steps for its caller (rev 1, Review's should)
 
 - **The caller's policy is `.ignoresCancel`.** Today `handleActionRequest` awaits the submit to its end, so a cancelled inbound task doesn't withdraw an intake that already started.
@@ -114,12 +120,6 @@ This replaces `actionResponseTickets`, `actionResponseTasks`, `trackActionRespon
   - The intake's work keeps running: an effect's task keeps the actor alive until its result has been handled (`TurnActor.swift:6–7`).
   - A late `.pending` still gets its consume. It doesn't rely on a step after `endAll` being able to start work. Instead, `perform`'s `.actionSubmit` settles the read itself: when the submit returns `.pending(sequence)` and the adapter's core has ended (a nonisolated flag that `endAll` sets), it runs `.actionConsume`'s read inline before it returns. That is the core's rule for work that changes something outside: it settles before returning. **Assumption**, row t1: an adapter torn down with a held intake answers the caller at the teardown, and the late `.pending` leaves `slots: 0`.
 - **A refused intake** (the adapter's core is closed, so `sendAndWait` throws `TurnError`). `handleActionRequest` answers the client in that catch segment with the error frame today's refused intake gives (`LandInputRejection.landClosed`, the same `handleActionError` mapping). If the writer has already finished, the frame is dropped, as any frame is today after destruction. Events: no reply, as today for a closed land's queued event. Row t2.
-
-### 2.5 Order (S3, S5) and the counter (S6)
-
-- **A14.** `handlePlayerMessage` returns at the intake's result, so NIO's chain decodes frame N+1 only after frame N's intake, as today. The routing table's async call (S3) sits before the intake and is unchanged: N is routed and taken in before N+1 is decoded.
-- **A19.** Answers of two pending actions are emitted in the order their results step. No order between them is promised (B2 plan:47, Codex S5).
-- **The counter.** The model counts finished answers (sent or dropped) in the steps of §2.2. The test wait becomes a core wait on that count. It is not the core's idle barrier (Codex S6): a dropped answer counts, and work with nothing in flight doesn't.
 
 ## 3. Hot path (S4)
 
