@@ -1,6 +1,10 @@
 # Plan: the adapter's remaining actor paths onto its core (#1312, B2 rows A15–A18, A29, A30)
 
-Rev 2, plan only. Base: main at 2089e502.
+Rev 2.1, plan only. Base: main at 2089e502.
+
+**Rev 2.1** folds in Review's NOT GO on rev 2 (a7d663741):
+- **must:** the drain's dispatch is an adapter effect that `perform` runs, not a flow worker's call. A worker holds only the keeper and transport ports. The dispatch re-checks its drain instance with `core.read` at `dispatchInbound`'s entry, which closes the window between the pop and the dispatch that the hop opens. Row m2 pins it with a hold before the entry and a mutant (§2.2).
+- **should:** m4's ordering argument is `TurnActor.send`'s contract (§2.2).
 
 **Rev 2 narrows the plan.** It folds in two NOT GO verdicts on rev 1 (61c48426d): Review's, and the Codex track's (9 must, 6 should, 5 nit). Both found that rev 1's common shape didn't hold. The probes P7–P9 confirm three reasons:
 - **The join doesn't hold the session lane until its flip.** `joinStart` holds it only through the keeper join's intake (P7). "The deferral is the lane" was wrong. The gate is the joining record, per attempt.
@@ -81,11 +85,18 @@ The parts that move are the ones that await and then act:
 
 ### 2.2 The drain flow
 
-- **Start.** The sync commit starts the drain today, after the flip element's enqueue (TA:5938). That code runs in the keeper's step through the in-step port call. It becomes `core.send(.inboundDrainStart(sessionID, attempt))`: a synchronous, isolated enqueue, with no await and no cross-actor call. The drain then begins in the adapter core's next step. **Assumption:** `send` from inside the keeper's in-step call is legal and doesn't step the adapter's core re-entrantly. Row m4 settles it; if it doesn't hold, the start is posted as mail (`post`, nonisolated).
+- **Start.** The sync commit starts the drain today, after the flip element's enqueue (TA:5938). That code runs in the keeper's step through the in-step port call. It becomes `send(.inboundDrainStart(sessionID, attempt))`: a synchronous, isolated submit, with no await and no cross-actor call.
+
+  **Why this is ordered** (rev 2.1, Review): `TurnActor.send`'s contract (`TurnActor.swift:50`, P10) is "steps now when the core is idle; queued when a step or batch runs".
+  - If the adapter's core is idle, the start steps inline, before `send` returns.
+  - If the call comes through a chain the adapter's core is already running (`syncTurnNow` from an adapter step), the input is queued to the end of that segment, in the same job.
+
+  Either way the drain begins before any later input of the adapter's core, and nothing steps the core re-entrantly. Row m4 pins both cases.
 - **The queue lives on the model.** It holds the deferred frames, their count and their bytes. It is keyed by session, and each entry carries the **instance ID** of the drain that owns it.
 - **One instance per drain.** Its links:
   - `pop` (validate/apply): takes the oldest frame. If the queue is empty, it removes the entry and the instance ends.
-  - `dispatch` (prepare): its worker awaits `adapter.dispatchInbound(frame, from:)`, which decodes and routes the frame. The routing call leaves the adapter's executor (TA:3917).
+  - `dispatch`: its request is an **adapter effect**, `Effect.inboundDispatch(seam, sessionID, instance, frame)` (rev 2.1, Review's must). A flow worker can't make this call: workers hold only the keeper and transport ports (`TransportAdapter+Flows.swift:204`, P10), and their `AdapterAccess` acts are synchronous. `perform` (`TransportAdapter+TurnActor.swift:11`) runs the effect on the adapter: `await dispatchInbound(frame, from: sessionID, drain: instance)`. It returns `.result(seam, …)`, the same route `.flow`'s results take (:13), so the instance resumes at that seam. **Assumption**, settled by M1's PR: the engine accepts a link whose request the host performs under its own effect case. If it doesn't, the dispatch becomes a machine-level request outside the engine, whose result input is dropped unless the queue entry still names that instance.
+  - **The re-check at the entry** (rev 2.1). `perform` hops off the adapter's executor and back, so there is a window between the pop's step and the dispatch's start. Today there is none: the ticket check and the dispatch's start share one segment (TA:3853–3857), and `dispatchInbound` (TA:3864) has no check of its own. So `dispatchInbound`'s new `drain:` parameter is checked first, in the segment that starts the dispatch, before any await: `core.read { $0.inboundQueues[sessionID]?.instance == instance }`. A mismatch (the session ended, or a rejoin replaced the queue) drops the frame, counts it in `inboundDroppedForJoiningSessions` as today, and returns. Direct dispatches from the ingress pass no `drain:` and are checked as today, in their own segment.
   - A gate back to `pop`, bounded by the queue limit plus one.
 
   The next frame is popped only after the previous dispatch's result has stepped, so the drain keeps today's one-at-a-time order (Codex S3).
@@ -94,7 +105,7 @@ The parts that move are the ones that await and then act:
   - a later join under the same `SessionID` starts its own instance and replaces the entry;
   - an end that matches by instance ID can't touch the new entry.
 
-  A frame whose `dispatch` is already in flight finishes its routing, as today: today's ticket check runs before the dispatch, not during it. A popped frame whose dispatch hasn't started is dropped and counted, as today.
+  A frame whose `dispatch` has passed the entry check finishes its routing, as today, because today's ticket check also runs before the dispatch, not during it. A frame popped but not yet past the entry check is dropped there and counted, as today's popped frame is.
 
 ### 2.3 What is kept exactly (Codex S2)
 
@@ -189,9 +200,9 @@ Each needs its own plan revision, with probes, before its pull request. Each ope
 
   Its rows, red first where today's code allows:
   - m1: order across the deferral, the drain and its end, plus the read's A/B;
-  - m2: a disconnect during the drain ends it; the popped-but-not-dispatched frame is dropped and counted;
+  - m2: a disconnect during the drain ends it. A hold sits between `perform`'s hop and `dispatchInbound`'s entry check, and the disconnect runs while the frame is held there. The frame isn't routed, and it is counted as dropped. Mutant: the entry check removed, so the frame routes for the ended session and m2 goes red;
   - m3: a rejoin under the same `SessionID` during an old drain; the old end doesn't touch the new queue (#1033's case);
-  - m4: the drain started from the sync commit's in-step `send`;
+  - m4: the drain started from the sync commit's in-step `send`, in both of `send`'s cases (the adapter's core idle, and inside its running segment). The drain's first pop comes before the adapter core's next input;
   - m5: both overflow policies;
   - B3-3's inbound rows, kept.
 
@@ -221,6 +232,11 @@ Each needs its own plan revision, with probes, before its pull request. Each ope
 - `Notes/plans/probes/2026-12-14-action-reply-fence/P8-flow-keys.sh` (`.out`), rev 2. Answers §2.2's end:
   - a host-ended flow key asserts;
   - `flowEnd(where:)` and `flowRelease(where:)` are the host's tools.
+- `Notes/plans/probes/2026-12-14-action-reply-fence/P10-dispatch-reach.sh` (`.out`), rev 2.1. Answers §2.2's dispatch and start:
+  - the flows are built with only the keeper and transport ports;
+  - `perform` runs the adapter's effects and routes a link's result by its seam;
+  - `send`'s contract;
+  - today's ticket check and dispatch start share one segment, and `dispatchInbound` has no check of its own.
 - `Notes/plans/probes/2026-12-14-action-reply-fence/P9-inbound-path.sh` (`.out`), rev 2. Answers §2.1 and §2.3:
   - the ingress and its ACK bypass;
   - both overflow policies;

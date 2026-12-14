@@ -1,0 +1,13 @@
+# commit d6c5ab25dee26ad1ba35273eb2b28533ca6138a9 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+== the flows are built with the keeper and transport ports only
+204:    init(followUpDelay: Duration, keeper: any AdapterKeeperPort, transport: any Transport) {
+== perform: the adapter's effects, a link's result routed back by its seam
+11:    @concurrent package nonisolated func perform(_ effect: AdapterMachine.Effect) async -> AdapterMachine.Input? {
+13:        case .flow(let seam, let call): .result(seam, await flowRun(seam, call, behavior: flowBehavior))
+70:    package enum Effect: Sendable {
+== send's contract
+50:    /// Submits `input`. Steps now when the core is idle; queued when a step or batch runs.
+== today: the drain's ticket check, then the dispatch, in one segment; dispatchInbound has no check
+3853:            guard sessionTickets.isCurrent(drain.ticket) else {
+3857:            await dispatchInbound(frame, from: sessionID)
+3864:    private func dispatchInbound(_ message: Data, from sessionID: SessionID) async {
