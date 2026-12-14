@@ -26,6 +26,13 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// The delayed follow-up of a dropped initial sync (#564), before its `syncNow()`, so a test
     /// decides when that cycle runs instead of racing its 100 ms delay.
     case failedPlanFollowUp
+    /// The debug freeze (#1312 M4): a `debugFreeze()` caller between its admission and its
+    /// wait entry, so a test runs the settle's result (or a release) between them.
+    case freezeBetweenEntries
+    /// The last `debugResume` between its release and its wait entry.
+    case resumeBetweenEntries
+    /// The resume chain's keeper resume, before it calls the keeper.
+    case freezeKeeperResume
     /// A pending action's answer (`finishActionResponse`), before it checks its ticket.
     case actionResponse
     /// A failure found outside a keeper turn (an answer or an event that didn't encode, a
@@ -7630,6 +7637,7 @@ extension TransportAdapter {
             throw DebugFreezeError.released
         }
         if !admission.settled {
+            await holds.at(.freezeBetweenEntries)
             do {
                 _ = try await sendAndWait(.freezeAwaitSettled(generation: admission.generation), cancellation: .ignoresCancel)
             } catch let outcome as FreezeOutcome {
@@ -7681,6 +7689,7 @@ extension TransportAdapter {
         case .notMatched(let count), .dropped(let count):
             return DebugResumeResponse(freezeCount: count, resumed: false)
         case .released(let generation):
+            await holds.at(.resumeBetweenEntries)
             _ = try? await sendAndWait(.freezeAwaitResumed(generation: generation), cancellation: .ignoresCancel)
             return DebugResumeResponse(freezeCount: 0, resumed: true)
         }
@@ -7797,6 +7806,7 @@ extension TransportAdapter {
 
     /// The resume chain's first request (plan §2.4): the keeper's resume of `generation`.
     func freezeKeeperResumeWork(generation: UInt64) async -> AdapterMachine.Input {
+        await holds.at(.freezeKeeperResume)
         await keeper.debugResume(generation: generation)
         return .freezeKeeperResumed(generation: generation)
     }
