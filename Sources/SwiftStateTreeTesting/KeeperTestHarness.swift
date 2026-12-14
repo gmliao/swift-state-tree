@@ -212,7 +212,7 @@ package final class KeeperTestHarness<State: StateNodeProtocol>: Sendable {
         let (joins, open, held) = shared.withLock { shared in
             (shared.joins.values.map { ($0.arrived.isOpen, $0.replied) }, shared.openCalls.values.sorted(), shared.armings.keys.map { "\($0)" }.sorted())
         }
-        var parts = ["\(standing.effectsInFlight) effect(s) and \(standing.flowRequestsInFlight) flow request(s) in flight, \(standing.parkedWorkers) parked"]
+        var parts = ["\(standing.effectsInFlight) effect(s) and \(standing.flowRequestsInFlight) flow request(s) in flight, \(standing.flowRequestsRetiring) retiring, \(standing.parkedWorkers) parked"]
         parts.append("joins begun \(joins.count), arrived \(joins.filter(\.0).count), replied \(joins.filter(\.1).count)")
         if !open.isEmpty { parts.append("open: \(open.joined(separator: ", "))") }
         if !held.isEmpty { parts.append("holding: \(held.joined(separator: ", "))") }

@@ -295,6 +295,9 @@ struct KeeperTestHarnessTests {
         // The save is the takeover's OnLeave resolver: a flow request on the leave flow (#1335 F4a).
         #expect(during.effectsInFlight == 0 && during.flowRequestsInFlight == 1, "\(during)")
         #expect(during.parkedWorkers == 0)
+        // The failure line names the retiring requests too (#1538, Review n1 on #1545).
+        let line = await land.standing()
+        #expect(line.contains("1 flow request(s) in flight, 0 retiring"), "\(line)")
         closed.open()
         #expect(await settle.value == .settled)
         _ = try await land.reply(of: rejoin, within: .ticks(4))
@@ -727,7 +730,7 @@ struct KeeperTestHarnessTests {
         } catch let failure as HarnessFailure {
             #expect(failure.description.contains("not settled after"))
             // The save: a flow request on the leave flow (#1335 F4a).
-            #expect(failure.description.contains("0 effect(s) and 1 flow request(s) in flight, 0 parked"), "\(failure)")
+            #expect(failure.description.contains("0 effect(s) and 1 flow request(s) in flight, 0 retiring, 0 parked"), "\(failure)")
             #expect(failure.description.contains("join(p1 as b)"))
         }
         #expect(land.ticksStepped == before)
