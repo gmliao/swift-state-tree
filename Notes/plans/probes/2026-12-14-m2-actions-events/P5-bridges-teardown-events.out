@@ -1,0 +1,19 @@
+# commit 8f59f5cbf59025cb45be5dab1b09a44065f06b84 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+== the supersede ends the old session's state, not through sendFinalFrameAndClose
+2611:    private func endSupersededSession(_ old: SessionID, of playerID: PlayerID, newSessionID: SessionID?) {
+2635:        // Not `sendFinalFrameAndClose`: it would mark the join attempt closed, which changes the
+== the writer-ceiling close: ends each addressed session, closes by ID
+102:        for sessionID in addressed {
+110:            closeSessionDetached(sessionID, generation: nil)
+== the registration refusals: each ends only the refused connection, never a live other one
+1781:            if !isAnotherConnection(sessionID, generation: acceptedConnectionGeneration) {
+1933:                if !isAnotherConnection(sessionID, generation: acceptedConnectionGeneration) {
+== the teardown: ends tickets and the membership epoch; no core close, no endAll
+2177:    package func endSessionTicketsForTeardown() {
+2179: sessionTickets.endAll()
+2181: coreSend("endSessionTicketsForTeardown", .membershipTeardown)
+== the event intake: a LandInputRejection is expected and gets no error frame
+4079:                    } catch let rejection as LandInputRejection {
+4088:                        // has no reply to fail, so no error frame is sent.
+== NIO's inbound chain: no cancel anywhere in it
+InboundTaskChain.swift cancel mentions: 0
