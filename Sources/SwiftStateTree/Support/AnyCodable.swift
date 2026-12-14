@@ -20,6 +20,11 @@ public struct AnyCodable: Codable, @unchecked Sendable {
             self.base = bool
         } else if let int = try? container.decode(Int.self) {
             self.base = int
+        } else if let unsigned = try? container.decode(UInt64.self) {
+            // Only a value above `Int.max` gets here (an `Int` took the rest above), so no value
+            // that read before changes type. Without this case a saved record holding one failed to
+            // read, and the JSON view read it as the nearest `Double` (#628).
+            self.base = unsigned
         } else if let double = try? container.decode(Double.self) {
             self.base = double
         } else if let string = try? container.decode(String.self) {
