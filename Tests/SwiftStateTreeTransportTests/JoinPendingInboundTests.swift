@@ -470,6 +470,11 @@ struct JoinPendingInboundTests {
         for tag in ["a", "b"] { try await h.send(tag) }
         let gate = TestGate()
         await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.inboundDrainDispatch, arrival: 1) { await gate.arrive() }.hook)
+        // Open, so arrivals only count: the router's forward reaches `.disconnectForwarded` right
+        // after the adapter's `onDisconnect` returned, which is when the membership is gone.
+        let forwarded = TestGate()
+        forwarded.open()
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>().on(.disconnectForwarded) { await forwarded.arrive() }.hook)
         await h.flip()
         #expect(await gate.waitForArrivals(1))
         // The client stops reading once the flip's frames are out: the overflow's final frame
@@ -500,8 +505,9 @@ struct JoinPendingInboundTests {
         #expect(await h.connection.wait { $0.closed }, "the session is closed")
         #expect(await h.connection.errorCodes.contains(ErrorCode.inboundOverflow.rawValue))
         gate.open()
-        // wall-clock: the membership (`adapter.isJoined`) is removed by the transport's disconnect handling, which follows the overflow's close in its own task; the router counts a forward only from that removal's segment, so `waitForDisconnectForwardsForTesting` can return before the removal has begun, and the connection's `closed` flag is set before it; no event reports the removal; hang-bounded poll (testHangBound)
-        #expect(await pollUntil { await !h.adapter.isJoined(sessionID: h.session) })
+        // The membership goes with the disconnect's item; the forward's hold arrives once that returned.
+        #expect(await forwarded.waitForArrivals(1), "the overflow's disconnect reached the adapter")
+        #expect(await !h.adapter.isJoined(sessionID: h.session))
         let log = await h.log
         #expect(!log.contains("d") && !log.contains("e"))
     }
