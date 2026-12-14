@@ -68,7 +68,7 @@ enum KeeperCensus {
         var homes: [String: KeeperFieldHome] = [
             "actor.abandonmentCounter": .outside(.resolverAbandonment),
             "actor.actorSyncPhaseOffset": .outside(.loopDriver),
-            "actor.executorHost": .outside(.executor),
+            "actor.domain": .outside(.executor),
             "actor.failedInitializationTeardown": .replaced(by: "K7"),
             "actor.liveTurns": .outside(.executor),
             "actor.actorTickPhaseOffset": .outside(.loopDriver),

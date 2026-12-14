@@ -150,12 +150,12 @@ final class DestroyTicket: @unchecked Sendable {
     }
 }
 
-public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
-    /// The land's serial executor (#700 K2-2 4d-5, plan rev 4): this keeper borrows its host's,
-    /// and a core built for it borrows the same one, so the keeper, its core and its adapter
-    /// share one default actor's executor.
-    package nonisolated let executorHost = LandExecutorHost()
-    public nonisolated var unownedExecutor: UnownedSerialExecutor { executorHost.unownedExecutor }
+public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol, DomainMember {
+    /// The land's turn domain (#1533 PR 3; #700 K2-2 4d-5, plan rev 4, for the executor): its
+    /// default actor's executor is this keeper's (`DomainMember` supplies `unownedExecutor`), and
+    /// a core built for it takes the same domain, so the keeper, its core and its adapter share one
+    /// serial executor.
+    public nonisolated let domain = TurnDomain()
     /// The turn core that owns a live land's state (#700 K2-2 4d-5; every live keeper since
     /// K2-3): nil on a re-evaluation keeper. The entries with a facade twin forward to it
     /// (`KeeperOwner.swift`).
@@ -1102,7 +1102,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             // A join's input turn takes a record number only when it will be OnJoin's (#954
             // 5b-2b, case 12): a land without OnJoin records nothing for a join.
             self.model.membership.setJoinInputTurnTakesSequence(coreBehavior.ops.onJoin != nil && coreBehavior.config.mode != .reevaluation)
-            let liveTurns = LiveLandTurns(owned: model, behavior: coreBehavior, store: store, executorHost: executorHost,
+            let liveTurns = LiveLandTurns(owned: model, behavior: coreBehavior, store: store, domain: domain,
                                           clock: KeeperTurnClock.forNewKeepers ?? SystemTurnClock())
             coreReference.core = liveTurns
             self.liveTurns = liveTurns
