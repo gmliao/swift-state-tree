@@ -3509,10 +3509,11 @@ package actor TransportAdapter: TransportDelegate {
             return plan
         }
 
-        // The connection left, or was closed, or the router ended the attempt (`mayBeAdmitted`),
-        // before the keeper admitted the session: nothing was admitted. A join that inserted an entry anyway (the cancel lost to the insert) is
+        // The connection left, or was closed, before the keeper admitted the session: nothing
+        // was admitted. An attempt the router ended (not `mayBeAdmitted`) while still live is
+        // refused by `joinEndAdmit`, which every unadmitted allowed join reaches. A join that inserted an entry anyway (the cancel lost to the insert) is
         // undone by the worker, by the entry's generation.
-        if record.state == .started, !record.mayBeAdmitted {
+        if record.state == .started, !record.isLive {
             if joiningSessions[sessionID] == nil, membershipCoordinator.playerID(for: sessionID) == nil {
                 memberJoinAttempts.removeValue(forKey: sessionID)
             }
@@ -3588,6 +3589,9 @@ package actor TransportAdapter: TransportDelegate {
         plan.needsEntryRead = false
         let sessionID = plan.sessionID
         guard let entryGeneration = plan.entryGeneration, pendingJoinEnds[plan.key] != nil else { return plan }
+        // `mayBeAdmitted` is the decision point for an attempt the router's off-actor
+        // `removeSession` ends: a mark after this read is an end after the admission, which the
+        // forwarded disconnect then ends as any admitted session's.
         guard entry == entryGeneration, joinAttempts[sessionID]?.mayBeAdmitted == true else {
             memberJoinAttempts.removeValue(forKey: sessionID)
             if joinAttempts[sessionID]?.mayBeAdmitted == false { plan.leaveGeneration = entryGeneration }

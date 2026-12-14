@@ -3806,9 +3806,6 @@ extension KeeperModel {
 // MARK: - The `.join` step under `.flow`
 
 extension KeeperModel {
-    /// The `.join` step on the flow path: the call's row and flag, the engine's begin (intake runs
-    /// in this step, D51), the intake signal, then every takeover leave intake started, whatever
-    /// the begin's outcome (Review's a1: an applied L1 always gets its OnLeave).
     /// The caller's `inserted` callback, then the harness's insert mark when one is attached
     /// (`KeeperHarnessSeams.joinInserted`), in the insert's step.
     static func joinInsertedCallback(_ call: KeeperJoinCall) -> (@Sendable () -> Void)? {
@@ -3820,6 +3817,9 @@ extension KeeperModel {
         }
     }
 
+    /// The `.join` step on the flow path: the call's row and flag, the engine's begin (intake runs
+    /// in this step, D51), the intake signal, then every takeover leave intake started, whatever
+    /// the begin's outcome (Review's a1: an applied L1 always gets its OnLeave).
     mutating func joinFlowBegin(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, _ call: KeeperJoinCall, caller: InputID) {
         guard let reads = behavior.flowReads, let index = behavior.joinFlowIndex else {
             preconditionFailure("#954: a flow-path keeper declares its join flow and its reads")

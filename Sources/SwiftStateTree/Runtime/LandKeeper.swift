@@ -419,7 +419,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// other wake is needed (the cancel handler's `.joinCallerCancelled` fallback serves a
     /// keeper let go with its core still stepping, which can't call this).
     package nonisolated func wakeVoidedJoins() {
-        _ = liveTurns?.keeperBehavior.flowReads?.credits.postVoid()
+        guard let liveTurns else { return }
+        liveTurns.keeperHolds.voidWakeRequests.note()
+        _ = liveTurns.keeperBehavior.flowReads?.credits.postVoid()
     }
 
     /// Tests: the failure noted by `notePendingFailure(_:)`, if any: taken by the core, or posted

@@ -62,6 +62,11 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
         keeper.liveTurns?.keeperHolds.joinCancelRequests.count ?? 0
     }
 
+    /// How many void wakes were requested on this keeper (`wakeVoidedJoins()`).
+    package var voidWakeRequests: Int {
+        keeper.liveTurns?.keeperHolds.voidWakeRequests.count ?? 0
+    }
+
     /// The workers parked on a test gate now.
     package func parkedWorkers() async -> Int {
         guard let core = keeper.liveTurns else { return 0 }

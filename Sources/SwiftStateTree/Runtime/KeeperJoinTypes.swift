@@ -3,6 +3,7 @@
 // and the side isn't generic.
 
 import Foundation
+import Synchronization
 
 /// A join a keeper refuses before any of its handlers runs.
 package enum KeeperJoinRefusal: Error, Equatable, Sendable {
@@ -138,7 +139,7 @@ package struct KeeperJoinHandle: Sendable {
     let intake: KeeperJoinIntake
     /// Tests: the keeper's count of cancel requests (`KeeperTestPort.joinTaskCancels`), counted
     /// at the request, so a cancel of a join that already ended counts too; nil off a live keeper.
-    var cancelRequests: KeeperJoinCancelRequests? = nil
+    var cancelRequests: KeeperRequestCount? = nil
 
     /// Returns once the join took its place in the keeper's order, or ended before that: the
     /// join's task fires the signal on every return and throw.
@@ -156,16 +157,16 @@ package struct KeeperJoinHandle: Sendable {
     }
 }
 
-/// Tests: a live keeper's count of join cancel requests (`KeeperJoinHandle.cancel()`). The
+/// Tests: a live keeper's count of one kind of request, relaxed: the join cancel requests
+/// (`KeeperJoinHandle.cancel()`) and the void wakes (`LandKeeper.wakeVoidedJoins()`). The
 /// budget's expiry voids a join through its flag and a wake, never through a cancel (#546 B3-3d
 /// 1c, r29c-2, r29f); a disconnect and a close outside the lanes still cancel.
-package final class KeeperJoinCancelRequests: @unchecked Sendable {
-    private let lock = NSLock()
-    private var requests = 0
+package final class KeeperRequestCount: Sendable {
+    private let requests = Atomic<Int>(0)
 
     init() {}
 
-    var count: Int { lock.withLock { requests } }
+    var count: Int { requests.load(ordering: .relaxed) }
 
-    func note() { lock.withLock { requests += 1 } }
+    func note() { requests.add(1, ordering: .relaxed) }
 }
