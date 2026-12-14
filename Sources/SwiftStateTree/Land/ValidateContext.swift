@@ -32,8 +32,6 @@ public struct ValidateContext: Sendable {
     public var metadata: [String: String] { base.metadata }
     /// The last committed tick, as on `LandContext.tickId`.
     public var tickId: Int64? { base.tickId }
-    /// The player's slot, as on `LandContext.playerSlot`.
-    public var playerSlot: Int32? { base.playerSlot }
     /// The land's logger. A log line from `validate` is a side effect replay repeats.
     public var logger: Logger { base.logger }
     /// The land's services, restricted to `PureLandService` types: `validate` decides whether an
