@@ -247,8 +247,7 @@ struct TransportAdapterSyncLagTests {
         do {
             try await simulateRouterJoin(
                 adapter: adapter, keeper: keeper,
-                sessionID: fixture.sessionID, clientID: fixture.clientID, playerID: fixture.playerID,
-                waitsByEvent: true
+                sessionID: fixture.sessionID, clientID: fixture.clientID, playerID: fixture.playerID
             )
         } catch JoinFlipError.landClosed where failViewEncode {
             // The in-turn join's firstSync is the view that doesn't encode: the land ends in the

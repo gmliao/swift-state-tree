@@ -360,8 +360,7 @@ struct VerifierFixture {
             keeper: keeper,
             sessionID: SessionID("s\(n)"),
             clientID: ClientID("c\(n)"),
-            playerID: Self.player(n),
-            waitsByEvent: true
+            playerID: Self.player(n)
         )
     }
 

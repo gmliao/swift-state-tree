@@ -24,9 +24,7 @@ func simulateRouterJoin<State: StateNodeProtocol>(
     sessionID: SessionID,
     clientID: ClientID,
     playerID: PlayerID,
-    authInfo: AuthenticatedInfo? = nil,
-    waitsByEvent: Bool = false
-) async throws {
+    authInfo: AuthenticatedInfo? = nil) async throws {
     let playerSession = PlayerSession(
         playerID: playerID.rawValue,
         deviceID: "dev-mock-\(playerID.rawValue)",
@@ -53,13 +51,9 @@ func simulateRouterJoin<State: StateNodeProtocol>(
     }
     // Loud, not silent: a join that fell back to the not-in-turn path would still answer.
     #expect(joined.completedInTurn, "the join took the not-in-turn path")
-    // The adapter's outbound writer sends asynchronously; let firstSync reach the transport.
-    // `waitsByEvent` waits for the writer's consumer instead of polling.
-    if waitsByEvent {
-        #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
-    } else {
-        #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
-    }
+    // The adapter's outbound writer sends asynchronously; let firstSync reach the transport:
+    // woken by the writer's consumer, not polled (#458).
+    #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
 }
 
 /// Holds one sync in flight at an adapter hold point, such as an in-turn settle's

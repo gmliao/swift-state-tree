@@ -103,7 +103,7 @@ func testQueuedTargetedEventDroppedAfterRejoin() async throws {
     await transport.clear()
 
     await adapter.sendEvent(AnyServerEvent(MembershipMessageEvent(message: "old")), to: .player(player))
-    #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
+    #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
     await adapter.onDisconnect(sessionID: session1, clientID: client1)
 
     let session2 = SessionID("sess-2")
@@ -118,7 +118,7 @@ func testQueuedTargetedEventDroppedAfterRejoin() async throws {
     )
 
     await adapter.syncNow()
-    #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
+    #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
 
     let messages = await transport.recordedMessages()
     var opcode103Count = 0
@@ -160,7 +160,7 @@ func testQueuedTargetedEventDroppedAfterDuplicateLoginKick() async throws {
         metadata: nil
     )
     await h.send(try JSONEncoder().encode(joinA), from: sessionA)
-    #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
+    #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
     await h.settle()
     let sentToABefore = await connectionA.frames.count
 
@@ -181,7 +181,7 @@ func testQueuedTargetedEventDroppedAfterDuplicateLoginKick() async throws {
         metadata: nil
     )
     await h.send(try JSONEncoder().encode(joinB), from: sessionB)
-    #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
+    #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
     await h.settle()
 
     // Verify lifecycle state
@@ -215,7 +215,7 @@ func testQueuedTargetedEventDroppedAfterDuplicateLoginKick() async throws {
     )
 
     await adapter.syncNow()
-    #expect(await adapter.waitForOutboundDrain(), "outbound writer did not drain")
+    #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
     await h.settle()
 
     // Session B's frames since: the active target's.
