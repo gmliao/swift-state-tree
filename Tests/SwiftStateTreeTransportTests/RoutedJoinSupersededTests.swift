@@ -1574,3 +1574,37 @@ extension RoutedJoinSupersededAtFlipTests {
         #expect(!events.contains { $0.hasPrefix("error:") || $0.hasPrefix("close:") }, "the destroy or the join's end answered the connection: \(events)")
     }
 }
+
+#if DEBUG
+extension RoutedJoinSupersededAtFlipTests {
+    @Test("Removing the connection after the flip but before the router sees the disconnect preserves success")
+    func probeR_flippedThenConnectionRemovedBeforeBind() async throws {
+        let h = try await RoutedSupersedeHarness.make(joinBudget: .zero)
+        let adapter = h.container.transportAdapter
+        let outcome = TestGate(), disconnect = TestGate(), ended = TestGate()
+        defer { outcome.open(); disconnect.open(); ended.open() }
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.keeperJoinOutcome, arrival: 1) { await outcome.arrive() }.hook)
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.disconnectEntry, arrival: 1) { await disconnect.arrive() }.hook)
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routed = try h.startRoutedJoin(session, ended: ended)
+        defer { routed.cancel() }
+        try #require(await outcome.waitForArrivals(1))
+        try #require(await withinHangBound { await connection.waitFor { $0.contains("joinResponse") } })
+        let removal = Task { await h.transport.handleDisconnection(sessionID: session) }
+        defer { removal.cancel() }
+        try #require(await disconnect.waitForArrivals(1))
+        outcome.open()
+        try #require(await ended.waitForArrivals(1))
+        #expect(await h.router.joinsDeniedForTesting == 0, "The ledger turned the flip's success into a denial")
+        #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() })
+        #expect(await !adapter.joinEndStateForTesting(session).waiter)
+        disconnect.open()
+        ended.open()
+        await removal.value
+        await routed.value
+    }
+}
+#endif
