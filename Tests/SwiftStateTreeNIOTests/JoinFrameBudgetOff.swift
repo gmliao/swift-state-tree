@@ -14,3 +14,10 @@ func sendJoinBudgetOff<State: StateNodeProtocol>(_ router: LandRouter<State>, _ 
     await router.setJoinTimeoutForTesting(.zero)
     await JoinTimeoutConfig.$budgetOverrideForTesting.withValue(.zero) { await router.onMessage(frame, from: session) }
 }
+
+/// The same for a transport's delegate (the router behind it, typed as the delegate): only the
+/// task-local, since the delegate exposes no router budget. The router's own budget then stays
+/// the environment's; a row that times out at the router's lookup sets it itself.
+func sendJoinBudgetOff(_ delegate: any TransportDelegate, _ frame: Data, from session: SessionID) async {
+    await JoinTimeoutConfig.$budgetOverrideForTesting.withValue(.zero) { await delegate.onMessage(frame, from: session) }
+}
