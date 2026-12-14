@@ -789,6 +789,52 @@ extension KeeperJoinFlowTests {
     }
 }
 
+extension KeeperJoinFlowTests {
+    /// #1318: the record of a land without OnJoin has no `join` lifecycle entry for its joins
+    /// (pinned as designed: a join is recorded only when the land has OnJoin), while a replay of
+    /// the record reproduces the state. A replay doesn't track membership on any land, with or
+    /// without OnJoin (`playerCount()` is 0 in a replay), so it isn't asserted.
+    @Test("#1318: a join on a land without OnJoin leaves no join entry in the record; a replay reproduces the state")
+    func noOnJoinLeavesNoJoinEntryAndReplaysTheState() async throws {
+        func definition() -> LandDefinition<JoinFlowState> {
+            Land("join-flow-no-onjoin", using: JoinFlowState.self) {
+                ServerEvents { Register(JoinFlowNumberEvent.self) }
+                Rules {
+                    HandleAction(JoinFlowNumberAction.self) { state, action, ctx in
+                        state.log.append("action:\(action.n)")
+                        ctx.emitEvent(JoinFlowNumberEvent(n: action.n), to: .all)
+                        return JoinFlowNumberAck(n: action.n)
+                    }
+                }
+            }
+        }
+        let landID = "join-flow-no-onjoin:\(UUID().uuidString)"
+        let land = try await KeeperTestHarness(definition(), initialState: JoinFlowState(), landID: landID, recording: true)
+        let keeper = land.keeper
+        let recorder = try #require(await keeper.getReevaluationRecorder())
+        try await land.join("p1", client: "s1")
+        for n in 1...3 { _ = try await land.send(JoinFlowNumberAction(n: n), from: "p1", client: "s1") }
+        await recorder.setMetadata(ReevaluationRecordMetadata(
+            landID: landID, landType: "join-flow-no-onjoin", createdAt: Date(timeIntervalSince1970: 1_800_000_000), metadata: [:],
+            landDefinitionID: "join-flow-no-onjoin", rngSeed: await keeper.getRngSeed()))
+        try await land.finish()
+        await keeper.waitForRecorderSubmissionsForTesting()
+        let frames = await recorder.getAllFrames()
+        let joins = frames.flatMap(\.lifecycleEvents).filter { $0.kind == "join" }.map { "\($0.kind):\($0.playerID ?? "-")" }
+        // A join is recorded only when the land has OnJoin (#1318, maintainer decision 2026-12-14):
+        // with no handler it changes no state, and replay re-runs OnJoin for a game that keeps its
+        // players in State. A numbered empty join would shift every later sequence.
+        #expect(joins.isEmpty, "the record has no join entry: \(joins)")
+        let liveState = await keeper.currentState().log
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("join-1318-\(UUID().uuidString).sstr").path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        try await recorder.save(to: path)
+        let replay = try await KeeperReplay.replay(definition(), initialState: JoinFlowState(), record: try ReevaluationRecordFile.openSource(filePath: path))
+        #expect(await replay.currentState().log == liveState, "the replay reproduces the state")
+        await keeper.forceShutdown()
+    }
+}
+
 /// A tick land without OnJoin, with the number action (case 12's order cases). Its CanJoin reads
 /// the state in the join's input turn: p2 is allowed only after action 1 applied, every other
 /// player only before it, so a join's place among the tick's items shows in its answer.
