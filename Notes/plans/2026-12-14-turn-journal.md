@@ -1,6 +1,6 @@
 # A DEBUG-only turn journal on the replay recorder's capture path (#612)
 
-Status: rev 0, design note only. Input: the maintainer's design comment on #612 (2026-12-14). The implementation comes with #612's redesign, after the adapter's paths are all on turns (#546 B3, #1312 M1–M4). This note fixes what those migrations must keep, so the journal needs no rework later.
+Status: rev 0.1 (Review on rev 0: no must; the mail precondition and its acceptance test are added, §0 and §5). Rev 0, design note only. Input: the maintainer's design comment on #612 (2026-12-14). The implementation comes with #612's redesign, after the adapter's paths are all on turns (#546 B3, #1312 M1–M4). This note fixes what those migrations must keep, so the journal needs no rework later.
 
 Line numbers are at `origin/main` 5ad807b09.
 
@@ -19,6 +19,8 @@ Today the two layers don't share a capture point.
   - In DEBUG, `enterStep` records the input's case name, parsed from `String(describing:)` (`:680–682`, `:696`).
   - Mail has a recording hook, `onMailTaken` (`TurnCore.swift:419`, called at `Turn.swift:46` and `TurnActor.swift:300`), with a replay side (`replayMail`, `:623`; `onReplayDivergence`, `:425`).
   - Nothing outside `SwiftStateTurns` sets `onMailTaken`: **keeper mail is recorded by nobody today.**
+  - Rev 0.1 (Review): this is not a live replay gap. `replayMail` has no production caller either: reevaluation keepers still replay as keeper actor code (#612). The live record is per turn, and a posted failure shows as the terminal record.
+  - It is instead a **named precondition of #612's journal step: mail is captured, and replayed, at the core** (`onMailTaken`, `replayMail`) before the journal relies on the step-level record. Its acceptance test is in §5.
 
 **Decision proposed:**
 - One capture point at the core's step entry and exit, owned by `SwiftStateTurns`.
@@ -121,6 +123,14 @@ The replay record's capture stays run-time gated in every build, since live reco
   - `FlowHarness.violations(after:…)` (`FlowHarness.swift:198`), which today checks after a whole run, runs per step on the journal (its `endedTwice`, `records`, `inFlight`, `unreleased` and `lostWaits` checks).
   A violation then names the step that caused it, not the end of the run.
 
+- **The mail precondition's acceptance test** (rev 0.1, Review). A mail taken in the middle of a step, which changes the turn being recorded, appears in the record and replays to the same turn.
+  - Case: a keeper join whose entry is inserted, then voided by a `joinVoided` mail taken inside the same step (`KeeperMail`, `KeeperMachine.swift:707`; the take at `Turn.swift:40–46`).
+  - Expect:
+    - the record holds the mail at its `MailRecordKey.inside(step:take:)` position (`TurnMailbox.swift:299`);
+    - replaying the record through `replayMail` (`TurnCore.swift:623`) gives the same model and outputs, with no `onReplayDivergence` (`:425`);
+    - removing the mail from the record makes replay diverge (the test's own red case).
+  - It needs a keeper harness and the core's mail hooks, a package build rather than a one-file probe, so it is written with #612's journal step as that step's first row.
+
 ## 6. E2E
 
 - **A dump on failure.** A DEBUG server writes, when the E2E runner fails or the server sees a fatal land failure:
@@ -154,6 +164,8 @@ The replay record's capture stays run-time gated in every build, since live reco
 ## Probes
 
 - `Notes/plans/probes/2026-12-14-turn-journal/P1-field-diff.swift`: a generated per-field `!=` and a `Mirror` comparison by description name the same changed fields on a real change, but `Mirror` reports two equal `Set`s as changed (`["ended"]`) while the generated form reports none. This supports §3's choice of (a) over (b). Swift 6.4.2, macOS; the output varies with the hash seed.
+
+Probes: none — rev 0.1 adds a precondition and its acceptance test, and makes no new claim about code behaviour: the precondition restates Review's reading of `TurnCore.swift:419, 623` and `LandKeeper.swift:1028`, which §0 already cites, and its acceptance test is the first row of #612's journal step (§5).
 
 ## Pull requests
 
