@@ -1,6 +1,6 @@
 # Attach a keeper's transport once (`attachTransport`), and delete the port-identity rule
 
-Rev 0.1, plan only, DRAFT (rev 0 NOT GO, Review on 1584cf5d: §R0.1). Base: main at 7fd4aa16. Closes the `lkt-anyobject` question and #698's open rebind rule. Inputs: the maintainer's decision of 2026-12-14 (§1), the attach census (P1), and a read of the drain flow's notify link, `setTransportBody` and the failure teardown at 7fd4aa16.
+Rev 0.2, plan only, DRAFT (rev 0.1 NOT GO, Review on e41be15b: §R0.2; rev 0 NOT GO on 1584cf5d: §R0.1). Base: main at 7fd4aa16. Closes the `lkt-anyobject` question and #698's open rebind rule. Inputs: the maintainer's decision of 2026-12-14 (§1), the attach census (P1), and a read of the drain flow's notify link, `setTransportBody` and the failure teardown at 7fd4aa16.
 
 ## 1. The decision (maintainer, 2026-12-14)
 
@@ -20,6 +20,10 @@ A live keeper's transport is attached **exactly once**. There is no `AnyObject` 
 The keeper is the same: one adapter for its life, a new keeper for a new adapter.
 
 **Scope of "no AnyObject" (Main, relaying the maintainer).** The decision is about the protocol: `LandKeeperTransport` doesn't require `AnyObject`. An internal `===` isn't forbidden by it. This plan still removes every port-identity comparison, because attach-once makes a cleaner rule possible (§3.4): the attach hands the port a token, and the keeper checks tokens, not port identities.
+
+Two identity checks stay, because neither compares ports:
+- the witness, `isAttached(to:)` → `keeper === self.keeper` (TA:169–171), a keeper identity;
+- Transport.swift:172's delegate check, which belongs to the transport, not the keeper (out of scope).
 
 ## 2. Today
 
@@ -55,10 +59,12 @@ public func attachTransport(_ transport: any LandKeeperTransport) async -> Resul
 
 public func detachTransport() async
 
-@available(*, deprecated, renamed: "attachTransport(_:)")
-public func setTransport(_ transport: (any LandKeeperTransport)?)  // nil → detachTransport(), a port → attachTransport(_:)
+@available(*, deprecated, message: "Use attachTransport(_:) to attach and detachTransport() to detach; a keeper's transport is attached once")
+public func setTransport(_ transport: (any LandKeeperTransport)?)  // nil → .detachTransport, a port → .attachTransport, both sent without a reply
 ```
 
+- **The forwarder** (rev 0.2, Review nit): `message:`, not `renamed:`. A `renamed:` fix-it would turn a synchronous call with an optional argument into an `async` call with a non-optional one, which is wrong for `setTransport(nil)`. The forwarder stays synchronous and sends `.attachTransport` / `.detachTransport` without a reply (`sendNoted`, as today's `LiveLandTurns.setTransport`), not through the async entries, so it answers nothing. That is why R6b's re-entry path stays. Its in-repo callers: R6, and KeeperTurnSkeletonTests:406, which calls it synchronously from inside a port callback (a re-entry row).
+- **What "attached" is** (rev 0.2, Review should). The init's transport is stored when the side is built (KeeperTurnSide:328), before any step; `bindOwned` then attaches it through an internal `.setTransport` step (LiveLandTurns:366–383), the first input after `.startLand`. So "attached" can't be `attachedTransport != nil`: that check would refuse the keeper's own init attach. It is a bit the attach step sets: today's `hasHeldTransport`, kept and renamed `transportAttachConsumed`. Only the attach step sets it, the init's internal step included (LK:927's direct set at init moves into the step), and a detach doesn't clear it. The init's step runs before any later attach input (both go through the core's FIFO, and `bindOwned` runs before every forwarded entry), so it finds the bit clear; every later attach finds it set.
 - A non-nil `transport:` at init counts as the attach.
 - The first attach after a detach is refused (`.alreadyAttached`): "once" counts the first attach, not the current binding.
 - `nil` is no longer an attach argument; a detach has its own entry.
@@ -71,8 +77,20 @@ The refusal has the same shape as the keeper's other refused entries (`LandState
 - The entry answers it: `.failure(.alreadyAttached)` or `.failure(.landEnded)`.
 - It is counted on the keeper (`transportAttachesRefused`, package, for the rows), and logged at warning level with the land ID and the reason.
 
+**The check order** (rev 0.2, Review should), in the `.attachTransport` input's step:
+1. the step's prologue;
+2. ended (failed, draining or destroyed) → `.landEnded`;
+3. `transportAttachConsumed` set → `.alreadyAttached`;
+4. the witness and its check (a trap on a live keeper), then the fold flag, each through `callOut`, as today;
+5. the attachment: `syncBinding.rebind()` issues the generation, and `keeperAttached(_:)` hands it to the port through `callOut` (§3.4);
+6. the commit: `attachedTransport`, `attachedSyncsInTurn`, the fold flag, `transportAttachConsumed`, the entry-notice sink.
+
+Ended comes before already-attached: T8's keeper is attached at init (InitAndDrainSegmentTests:797–798) and R3 attaches A before the failure, and both expect `.landEnded`. MA10 swaps the two checks.
+
+A refused `callOut` in steps 4 or 5 (the port re-enters the keeper) ends the land with `.keeperReentry` in that step, as today's witness refusal does (KM:2389–2391). The step stops there: the port isn't committed, and the generation step 5 issued is inert, because every request on a failed land is refused by `acceptsSyncTurn`'s first guard (live, not failed, not draining). `attachTransport` answers `.landEnded`. For the init's step the port stays what the side was built with, and `failLand` closes it, as for any port a failure finds.
+
 Three things stay as they are:
-- **The witness check.** A port that doesn't run its sync phase in turn for this keeper (`runsSyncPhaseInTurn(of:)` false) still stops the process (#546 L2d). That is a wiring error, not a refused entry. The order: the attach-once and ended checks first (no call into a port that will be refused), then the witness.
+- **The witness check.** A port that doesn't run its sync phase in turn for this keeper (`runsSyncPhaseInTurn(of:)` false) still stops the process (#546 L2d). That is a wiring error, not a refused entry. It runs after the ended and attach-once checks (no call into a port that will be refused), in the order above.
 - **Re-entry.** An `async` entry can't be called synchronously from a port callback inside a step, so `attachTransport` itself has no re-entry path: a callback that wants it must start a Task, which runs after the step. The deprecated `setTransport`, which stays synchronous on the actor, keeps today's re-entry path: called from inside a step, it is refused, changes nothing, and the land ends with `.keeperReentry`. It returns nothing, as today. Row R6b.
 - **The reevaluation keeper.** A non-nil attach on a reevaluation keeper stops the process, as today (K2-3, decision A).
 
@@ -84,7 +102,7 @@ On the core path the check runs in the `.attachTransport` input's step, after it
 - It serves the reevaluation keeper (ReplayLegacy:1034) and 6 test rows.
 - On the core it is its own input, `.detachTransport`. The input `.setTransport(port?, owner:)` splits into `.attachTransport(port, owner:)` and `.detachTransport`.
 - A detach on an ended land (failed, draining or destroyed) is a no-op. So after a failure the attached port is the port `failLand` closed until the teardown captures it (§4, D3).
-- A detach retires the attachment's token (§3.4): a request the port makes after it is refused.
+- A detach retires the attachment's token (§3.4): a request the port makes after it is refused. It does so by calling `syncBinding.rebind()` (rev 0.2, Review should). At 7fd4aa16 a detach returns before the rebind (`guard port != nil else { return }`, KM:2425); the detach step now rebinds and returns. R5 and MA8 depend on it.
 
 ### 3.4 The attachment token, and no bound requester (Review's must; option (b))
 
@@ -101,17 +119,33 @@ Today a keeper never attached accepts sync requests from an adapter built for it
 
 **The rule:** (b): an unattached keeper refuses sync requests, and a request carries its attachment's token, not its port.
 1. The attach step issues the binding's generation (`syncBinding.rebind()`, kept) and hands it to the port as a `KeeperAttachment`. The port gets it through a new requirement, `func keeperAttached(_ attachment: KeeperAttachment)`. Its default is a no-op, so a port that never makes sync requests (every test sink) needs no change. This is Combine's `receive(subscription:)`: the subscriber gets its token from the attach, and presents it with each request.
+   - **Where and when** (rev 0.2, Review should): a synchronous port call from inside the attach step, through `callOut`, after the witness and the fold flag (§3.2 step 5; the bare-port lint asks for `callOut`). A refused call ends the land in the step (§3.2).
+   - **Where the adapter keeps it:** a plain stored property on the adapter, written under `assumeIsolated` (the adapter shares the keeper's executor), as `admitJoiningSessionInStep` writes its admission (KeeperJoinFlow:667). Not in the adapter core's state: a write from the keeper's step would be a nested core entry.
+   - **Before the return:** the step stores it before it answers, so it is stored before `attachTransport` returns and the first request after the return presents it. R5 pins it.
+   - **The init's attach** (`bindOwned`'s internal step) delivers it too.
+   - **Why a generation is enough:** the witness runs before the attachment, and a live keeper traps on an adapter built for another keeper. So an attachment reaches only this keeper's own adapter, and a generation without a keeper identity is a sufficient token.
+   - **Public API:** `KeeperAttachment` is public, because a public requirement takes it, with no public init, so an adopter can't make or forge one. The PR body's Public API section lists `KeeperAttachment`, `keeperAttached(_:)` and `TransportAttachRefusal`.
 2. `syncTurnNow`, `syncTurnTicket`, `settleTurnErased` and the follow-ups take `attachment:` instead of `via port:`. The keeper runs the phase on `attachedTransport`, its one port, and accepts the request when the attachment's generation is current (`syncBinding.isCurrent`). A request with no attachment, or a retired one, gets the refusal each entry gives today for "not this keeper's port" (`.skipped`, `nil`, `.refused(.notCurrent)`).
-3. The adapter's six request sites (TA:4594, 4686, 4691, 4696, 8055, 8212) pass `attachment`, which it stored in `keeperAttached`.
+   - **The follow-ups keep a port** (rev 0.2, Review should): the `.writerDrain` wake awaits `port.waitForWriterDrainForInTurnSync()` (LiveLandTurns:439–448). `SyncTurnFollowUp` keeps the attached port, taken from `attachedTransport` when it is staged, as today (LK:5861–5909), for that wait only. Its acceptance reads the binding alone (I3).
+3. The adapter's six request sites (TA:4479, 4571, 4576, 4581, 7906, 8063 at 7fd4aa16) pass `attachment`, which it stored in `keeperAttached`. `syncNow()` returns `Void`, so R5 and R9 read the outcome through `syncNowReportingOutcome()` (TransportAdapter+Sync:14).
+4. **Keeper-level tests** (rev 0.2, Review should): 61 lines in 8 files call `syncTurnNow(via:)` / `syncTurnTicket(via:)` / `settleTurn(via:)` with test ports (KeeperCoreDifferentialTests 32, KeeperTurnSkeletonTests 13, KeeperCorePathTests 6, RequestedSyncTurnKeeperTests 3, SettleFenceBindingTests 2, PrologueFailedStepTests 2, InitAndDrainSegmentTests 1, LandKeeperSyncLockTests 1). Test ports take the default no-op `keeperAttached`, so they get the attachment from a package accessor, `LandKeeper.attachmentForTesting` (the current one, or nil). **Choice (reversible):** the accessor, not a storing test port. These rows test the turn, not the delivery, and R5 pins the delivery; one accessor replaces a stored property in each of the many test port types. A row whose keeper was never attached and synced through the bound requester attaches its port first.
 
 **Why (b), not (a).** Under (a) a requester's first sync request would be its one attach. The keeper would still need to recognise that requester on every later request, either by identity (I1–I4 stay) or by handing it a token, which is (b) with a second way to attach. Under (b) there is one way in: production already attaches before any request (LandManager:712; the benchmark runners), and so does every row that doesn't test the requester itself.
 
 **Each site's fate:**
-- **I1, I2:** delete, with `sharedBoundRequester`, `KeeperBoundRequester` (KeeperTurnSide:459), its readers (LK:633, LK:2756–2757, LK:5511, LK:6970, KDF:168, KDF:290, KM:2428, KM:3201, KeeperOwner:55, KeeperSideStore:45/57) and `hasHeldTransport` (KeeperModel:205, LK:927, LK:1752, LK:2760, KM:2427, LK:5726, :5737). With no requester, `hasHeldTransport`'s one job, keeping a requester from binding after a detach, has no case.
+- **I1, I2:** delete, with `sharedBoundRequester`, `KeeperBoundRequester` (KeeperTurnSide:459) and its readers (LK:633, LK:2756–2757, LK:5511, LK:6970, KDF:168, KDF:290, KM:2428, KM:3201, KeeperOwner:55, KeeperSideStore:45/57). `hasHeldTransport` (KeeperModel:205) stays as `transportAttachConsumed` (§3.1, rev 0.2): its requester readers go (LK:1752, LK:2760, LK:5726, :5737), the step's set stays (KM:2427), and LK:927's set at init moves into the step.
 - **I3:** `followUp.attachment` current.
 - **I4:** the slot stores the attachment's generation; matched by equality.
-- **I5:** the gate copy and `attachedTransport` are written in the attach step only; the assertion compares the attachment's generation stored with each.
-- **I6:** a flag on the side, `reentryClosedAttachedGate`, set where the sentinel closes the attached port's gate. With one port, "is this the gate the sentinel closed" is "did the sentinel close the attached gate".
+- **I5** (rev 0.2, Review nit): delete the assertion. `attachedTransport`'s `didSet` is the gate copy's only writer (KeeperTurnSide:175–177), so the copy can't drift; and a detach and the released stand-in (KM:2375–2378) carry no attachment to compare.
+- **I6** (rev 0.2, Review's must): the sentinel doesn't only close the attached port's gate, so one flag set on every sentinel close can't replace the identity check. `refuseNestedQuery(through:closing:)` closes the **calling** adapter's gate (`refusesNestedCoreEntry` passes `closing: self`, TA:4526), and `KeeperOwner.refuseNestedQuery` / `LandKeeper.refuseNestedQuery` hand it to `sentinel.closeGate` (KeeperOwner:64–67, LK:2772–2788). Any adapter built for this keeper reaches it, attached or not (R9's second adapter). A flag set on every close would make `failLand` (LK:5518) skip the attached port's close after an unattached adapter's refusal, and the attached port would keep its output open past the failure.
+
+  **The rule: the caller says which gate it closes.**
+  - The flag lives on the gate box, `KeeperAttachedGate.closedForReentry`, one box per side (a core twin has its own, KeeperTurnSide:178–181). The box also keeps the attachment's generation next to its port, written where `attachedTransport` is written (its `didSet`, and the attach step for the generation).
+  - The adapter's refusal passes its attachment: `refuseNestedQuery(through:closing:attachment:)`. The sentinel closes the caller's gate either way; it sets the box's `closedForReentry` only when that attachment's generation is the box's current one. A caller with no attachment, or a retired one, gets its own gate closed and leaves the flag alone.
+  - KeeperOwner:55's close (`refusesDuringStep`) is the attached gate by construction (`store.attachedGate.port`), so it sets that box's flag. The twin's arm (`twinGateForTesting`) is the twin's attached gate and sets the twin's box flag.
+  - Readers: `closeGate`'s dedupe (KeeperModel:443–451) skips a gate whose box flag is set; `failLand` (LK:5518) skips the attached port's close when its box flag is set. `closingGateForReentry` (a close that calls back) stays as it is.
+  - An unattached adapter's gate isn't deduped across two refusals in one turn: its `closeOutputs` is `outputGate.close(failure)` (TransportAdapter+LandKeeperTransport:112). That the gate keeps its first close is an assumption here; R10 checks it.
+  - Rows R10 and R10b; mutants MA11 (the flag set on every close: R10 goes red) and MA12 (the flag never set: R10b goes red).
 - **`cancelsWriterDrains` (KM:2426):** delete. It abandoned retries armed under a bound requester when the attach replaced it. With no requester, no retry exists before the attach.
 
 **What stays (not port identity):**
@@ -125,12 +159,11 @@ Today a keeper never attached accepts sync requests from an adapter built for it
 
 LandManager:712 attaches a keeper it just built, so `.alreadyAttached` can't happen there: an `assertionFailure`, then the same path as `.landEnded`. `.landEnded` happens when the land failed during its build: its initialization failed, or a failure was posted in the `.wiring` hold's window.
 
-On `.landEnded`, LandManager does what Combine's subscriber does with a subscription it refuses: it cancels its side.
-- It doesn't set the transport's delegate to the adapter (LandManager:715).
-- It drops its references to the adapter (and `lastBuiltAdapterForTesting` stays the record), so the adapter, which never received an attachment, is released.
-- It returns the container as built. The keeper's teardown, already started by the failure, removes the land through `onLandDestroyed`, as for any failed land. A join that reaches it meanwhile gets the ended land's refusal.
+Rev 0.2 (Review should): a land that is draining when it is published is never stored. `createLand`'s guard (LandManager:498–509) releases the delegate and throws `JoinError.landShuttingDown`, and the creation's joiners get that error. A failure sets the drain cause, so `isDraining` is true for every `.landEnded`. So `buildLand` only has to not wire what the guard would undo:
+- On `.landEnded`, `buildLand` skips `setDelegate` (LandManager:715) and returns the container. It holds the adapter, as every container does (LandManager:721–728); rev 0.1's "drops its references" is withdrawn.
+- `createLand`'s existing guard does the rest: the creation throws `.landShuttingDown`, and the land isn't stored.
 
-Row R8.
+This is Combine's half of the precedent: a refused subscription is cancelled, not wired. Row R8: the creation throws `.landShuttingDown`, the land isn't stored, and the transport's delegate was never the adapter. That last assertion is the one 7fd4aa16 fails: today the delegate is set before the guard releases it.
 
 ## 4. Deleted paths, each with its proof
 
@@ -142,12 +175,12 @@ Each path below is reached only by an attach that §3 now refuses. A path that a
 | D2 | The gate close for a port bound after a failure (KM:2412–2418) | an attach to a failed land | refused before the port is asked anything | delete |
 | D3 | `failureClosedPort` (KeeperTurnSide:198; set LK:5514; read KM:2415, KM:3201; cleared KM:1682, KM:3217, KDF:135) | #1425: a step binding another port between the failure and the teardown's capture | No attach after the failure, and a detach on an ended land is a no-op (§3.3). So at the capture, `attachedTransport` is the port `failLand` closed. | delete; KM:3201 reads `attachedTransport`. Review: if the detach stays effective on an ended land, D3 stays. |
 | D4 | The value-port special cases in D1 (`type(of:) is AnyClass`) | struct ports in tests | D1 is gone | delete with D1 |
-| D5 | `bindKeeperOnce` (TransportTestHelpers:12), an `AnyObject` comparison; 2 callers | tests that may attach twice | Each caller attaches once. | delete; callers call `attachTransport` |
+| D5 | `bindKeeperOnce` (TransportTestHelpers:12), an `AnyObject` comparison; 2 callers | tests that may attach twice | It is called once per join (TransportTestHelpers:41), so a plain swap for `attachTransport` would refuse the second join's call (rev 0.2, Review should). | delete; the fixture attaches once when it builds the keeper, and its joins don't attach |
 
 **Stays:**
 - **`syncBinding.rebind()` in the attach step (KM:2429):** it issues the attachment's token (§3.4).
 - **The entry-notice sink move (KM:2431):** the one attach installs the adapter's sink.
-- **The legacy twin's `noteTransportBound` (LK:2759):** reachable only with a non-nil transport on a reevaluation keeper, which the precondition stops (LK:257), and at init. It stays for init, without the requester clear and `hasHeldTransport` (§3.4). Its call in `setTransport` (LK:266) becomes dead and goes with the reevaluation keeper's non-nil branch, which becomes `attachTransport`'s precondition.
+- **The legacy twin's `noteTransportBound` (LK:2759):** its only caller is `setTransport` (LK:266); the init path doesn't call it (rev 0.2, Review should: rev 0.1 said it stays for init, which was wrong). That call needs a non-nil transport on a reevaluation keeper, which the precondition stops (LK:257), so it is dead. It is deleted with the reevaluation keeper's non-nil branch, which becomes `attachTransport`'s precondition.
 
 The bound requester's paths (`rebind` for a requester, `cancelsWriterDrains`, `hasHeldTransport`, `sharedBoundRequester`) are deleted in §3.4.
 
@@ -197,21 +230,31 @@ The bound requester's paths (`rebind` for a requester, `cancelsWriterDrains`, `h
 | "The first requester's bind installs its sink, and an older adapter's held read refuses" | :558 | rewritten: the one attach installs the sink; a second adapter (never attached, no attachment) is refused |
 | Adapters that sync with no attach | TransportAdapterTargetedEventOnceTests, TransportAdapterSkipConvergenceTests, TransportAdapterTurnCoreTests, TransportAdapterSyncPhaseTimingTests, SyncLagCloseDecidedLogTests (their `syncNow` calls); RecordHeaderPayloadEncodingTests, TransportProfilerSyncCountersTests, TransportSessionCloseTests; KeeperStepBench's AdapterStepDriver | each fixture adds its one attach (mechanical, commit 1); P1's file list, read for rev 0.1, names them |
 | ModelHoldsLintTests | the lint's `boundSyncRequester` entry | removed with the field |
+| T8b `boundRequesterClearedAfterOnLandDestroyed` (rev 0.2) | InitAndDrainSegmentTests:819 | delete: its subject is the requester; T8's `transport.destroyedCount == 1` covers the attached port hearing the destruction |
+| `boundRequesterHearsTheDestruction` (T8b on the core) | KeeperCoreDifferentialTests:3302 | rewritten: an attached port that synced hears the destruction once, on both paths |
+| `boundRequesterFollowUp` | KeeperCoreDifferentialTests:5041 | rewritten: an attached port's follow-up is accepted by its attachment, and refused after a detach |
+| the harness's `hasBoundRequester` | KeeperCoreDifferentialTests:858, read at :5527 and :5840 | removed; the two rows that read it keep their subjects (the facade's entry table, the witness record) and drop the read |
+| `requestThroughAnotherPortIsSkipped` | RequestedSyncTurnKeeperTests:97 | becomes: a request with no attachment, or a retired one, runs nothing |
+| `nonSettlePortLeavesNoBinding` | SettleFenceBindingTests:50 | becomes R9's settle arm on a frozen keeper never attached: refused; "leaves no binding" has no field left to read |
+| KeeperCensusTests' `actor.boundRequester` placement | KeeperCensusTests:76 | removed with the field |
 
-That is 21 refused rows in 12 files, 5 bound-requester rows in 3 files, 9 fixtures that add their attach, plus `bindKeeperOnce`'s 2 callers.
+Rev 0.2 count: 21 refused rows in 12 files; 10 bound-requester rows in 7 files, plus the harness read and the census placement; 9 fixtures that add their attach; `bindKeeperOnce`'s fixture; and 61 keeper-level request lines in 8 files that pass `attachmentForTesting` (§3.4 point 4).
 
 ### 5.2 New rows
 
 - **R1, second attach:** attach A, then attach B. `.failure(.alreadyAttached)`. B is never asked (`runsSyncPhaseInTurn` count 0), A still syncs, the refusal counter is 1. Also the same adapter twice, and attach-detach-attach.
 - **R2, attach on a draining land:** the keeper never attached, `forceShutdown`, then an attach. `.failure(.landEnded)`, the port is never asked, and `onLandDestroyed` reaches no one. Second arm: an adapter's requested sync follow-up fires after the drain begins; it binds no requester, and the notify link tells only the captured port. If that arm shows a bind, D1 keeps a captured-or-requester rule, still without an identity comparison.
 - **R3, attach after a failure:** attach A, fail the land, attach B. `.failure(.landEnded)`. A's gate is closed once, A hears the end notice once, and B is never asked. Run once with the failure posted so that it lands in the attach's own prologue (#1425's window).
-- **R4, init counts:** `transport:` at init, then an attach. `.failure(.alreadyAttached)`.
-- **R5, the attachment reaches the port:** after the attach, the adapter holds a `KeeperAttachment` whose generation is current; after `detachTransport()` it isn't, and the adapter's next `syncNow` is `.skipped` with no phase.
+- **R4, init counts:** `transport:` at init, then an attach. `.failure(.alreadyAttached)`. The init's own step isn't refused: the keeper attached at init syncs, and its adapter holds a current attachment.
+- **R5, the attachment reaches the port:** right after `attachTransport` returns, the adapter holds a `KeeperAttachment` whose generation is current, and its first request runs; after `detachTransport()` it isn't, and the adapter's next `syncNowReportingOutcome()` is `.skipped` with no phase.
 - **R6, the forwarder:** `setTransport(port)` attaches, `setTransport(nil)` detaches, and a second `setTransport(port)` is refused. The deprecated entry's one in-repo caller.
 - **R6b, the forwarder's re-entry:** `setTransport` called from a port callback inside a step is refused, the port is not bound, and the land ends with `.keeperReentry`.
 - **R7, detach on an ended land:** attach A, fail the land, `detachTransport()`. The teardown still tells A (D3's premise).
-- **R8, LandManager's refused attach:** a hold at `.wiring`; the land fails in the hold (a failure posted to the keeper); release. The attach answers `.landEnded`, the transport's delegate isn't the adapter, the adapter is released (a weak reference goes nil, `pollUntil`), the land is removed by its teardown, and a join meanwhile gets the ended land's refusal.
-- **R9, an unattached keeper refuses sync requests:** an adapter built for a keeper never attached calls `syncNow`, `syncTurnTicket` and a settle: `.skipped`, `nil` and `.refused(.notCurrent)`, with no phase and no witness call. After the attach, the attached adapter's requests run, and a second adapter of the same keeper (no attachment) is still refused.
+- **R8, LandManager's refused attach:** a hold at `.wiring`; the land fails in the hold (a failure posted to the keeper); release. The attach answers `.landEnded`, the creation throws `JoinError.landShuttingDown`, the land isn't stored, and the transport's delegate was never the adapter (a transport that counts `setDelegate` calls: 0). No `pollUntil` on a weak reference.
+- **R9, an unattached keeper refuses sync requests:** an adapter built for a keeper never attached calls `syncNowReportingOutcome()`, `syncTurnTicket` and a settle: `.skipped`, `nil` and `.refused(.notCurrent)`, with no phase and no witness call. After the attach, the attached adapter's requests run, and a second adapter of the same keeper (no attachment) is still refused.
+
+- **R10, an unattached adapter's nested refusal** (I6): the keeper is attached to A; a second adapter B of the same keeper (no attachment) makes a nested core entry during a step. B's gate is closed, the land ends with `.keeperReentry`, and A's gate is closed exactly once (by `failLand`). A second nested refusal by B in the same turn leaves B's gate with its first failure.
+- **R10b, the attached port's nested refusal** (I6): a counting port attached to the keeper re-enters during a step (KeeperOwner:55's path). Its gate is closed exactly once: the sentinel closes it and `failLand` skips it.
 
 The reentry row (an attach from a port call inside a step ends the land with `.keeperReentry`) and the witness rows (TransportRefusalTests) keep passing unchanged.
 
@@ -226,13 +269,18 @@ The reentry row (an attach from a port call inside a step ends the land with `.k
 - **MA7:** a request with no attachment accepted when the keeper has a port (today's bound-requester fallback). R9's second-adapter arm goes red.
 - **MA8:** the detach keeps the attachment current. R5 goes red.
 - **MA9:** LandManager sets the delegate on `.landEnded`. R8 goes red.
+- **MA10:** the attach-once check before the ended check. R3 and T8 go red (`.alreadyAttached`, not `.landEnded`).
+- **MA11:** the box flag set on every sentinel close, whatever the caller's attachment. R10 goes red (A's gate never closed).
+- **MA12:** the box flag never set. R10b goes red (the gate closed twice).
 
 ## 6. Pull requests
 
 One pull request on the full track (keeper public API), in two commits:
 
 1. **The mechanical rename plus the forwarder.** `attachTransport` and `detachTransport` are added, and `setTransport` is deprecated and forwards. All 221 test lines, 10 Examples lines and the 4 Sources callers are migrated, and the 9 fixtures that sync without an attach add one. The core input splits. No behaviour change: the attach still rebinds, and the bound requester still works, in this commit. Its gate is the touched suites green, plus a build with no deprecation warning outside R6.
-2. **The refusal, the attachment and the deletions.** §3.1–3.5, D1–D5, I1–I6, §5.1's fates, R1–R9, and the mutants in the body.
+2. **The refusal, the attachment and the deletions.** §3.1–3.5, D1–D5, I1–I6, §5.1's fates, R1–R10b, and the mutants MA1–MA12 in the body.
+
+**Follow-up, not in this PR (Review's design note on rev 0.1):** the attachment is the sync ticket; both are `syncBinding.current` (KM:1859). Under attach-once, with a detach that rebinds, the `syncTurnTicket` query and the `ticket:` parameter carry nothing the attachment doesn't, and the adapter's capture before its wait (TA:4571) could present the attachment instead. That removes one query and one parameter; it is its own change.
 
 A solutions entry goes with commit 2: "a stage's upstream is attached once; identity comparison between replaceable ports is the symptom".
 
@@ -240,6 +288,7 @@ A solutions entry goes with commit 2: "a stage's upstream is attached once; iden
 
 - **P1, attach census at 7fd4aa16:** `Notes/plans/probes/attach-transport-once/P1-census.md`, output in `Notes/plans/probes/attach-transport-once/P1-census.out`.
 - The §4 proofs are reads of the cited lines at 7fd4aa16. The rows R2, R3 and R7 check them in the PR, and MA2, MA3 and MA5 check the rows.
+- Probes: none — rev 0.2 is reads at 7fd4aa16, cited inline: the sentinel's gate close (TA:4526, KeeperOwner:50–67, LK:2768–2790, KeeperModel:438–451, LK:5505–5520), the init transport and its attach step (KeeperTurnSide:322–329, LK:920–927, LiveLandTurns:360–383, KM:2370–2431), `setTransport` (LK:250–266), the follow-up wake and staging (LiveLandTurns:436–450, LK:5858–5912, KM:2328–2340), `createLand`'s guard and `buildLand`'s wiring (LandManager:488–512, :696–730), T8 (InitAndDrainSegmentTests:793–816), KeeperTurnSkeletonTests:398–410, and the keeper-level census, `git grep -c -E "(syncTurnNow|syncTurnTicket|settleTurn)\(via:" 7fd4aa16 -- Tests` (SwiftStateTreeTests: 61 lines in 8 files). The one assumption, the adapter's gate keeping its first close (I6), is checked by R10.
 - Probes: none — rev 0.1 is reads at 7fd4aa16, cited inline: the identity sites I1–I6, the settle's drain gate (LK:7649), the adapter's request sites (TA:4594–8212), LandManager:700–720, the unattached fixtures' `@Test` names.
 
 ## R0.1 Review on rev 0 (1584cf5d): NOT GO
@@ -248,3 +297,16 @@ A solutions entry goes with commit 2: "a stage's upstream is attached once; iden
 - **should 1:** `attachTransport` is `async`; the re-entry path stays only on the synchronous forwarder (§3.2, R6b).
 - **should 2:** LandManager on `.landEnded` (§3.5, R8, MA9).
 - **should 3:** the settle binder read: drain-gated at LK:7649 (§4 D1). With §3.4 no binder is left. MA7 checks the request rule rather than a drain gate.
+
+## R0.2 Review on rev 0.1 (e41be15b): NOT GO
+
+- **must, I6:** the caller says which gate it closes; the flag on the gate box, set only for a current attachment (§3.4 I6, R10, R10b, MA11, MA12).
+- **should, what "attached" is:** `hasHeldTransport` kept as `transportAttachConsumed`, set by the attach step only, the init's included (§3.1); §4's `noteTransportBound` claim fixed.
+- **should, the check order:** written down, ended before already-attached (§3.2, MA10).
+- **should, `keeperAttached`:** through `callOut` after the witness and fold flag, a refused call's outcome, the adapter's stored property, stored before the return, the init's attach, why a generation suffices, `KeeperAttachment` public with no public init (§3.4 point 1).
+- **should, the follow-ups and the detach:** `SyncTurnFollowUp` keeps the port for the writer-drain wait, acceptance by binding alone; the detach rebinds (§3.3, §3.4 point 2).
+- **should, §3.5:** `buildLand` skips `setDelegate` and `createLand`'s guard does the rest (§3.5, R8 without `pollUntil`).
+- **should, the census:** 61 keeper-level lines and `attachmentForTesting` (§3.4 point 4); the keeper-level bound-requester rows (§5.1); D5 attaches once in the fixture.
+- **nits:** TA cites and `syncNowReportingOutcome()` (§3.4 point 3); `message:` and the forwarder's `sendNoted` (§3.1); the two identity checks that stay (§1) and I5 (§3.4).
+- **Design note:** recorded as a follow-up (§6).
+- Dropped by Main: cross-keeper token collision (answered by the witness argument in §3.4 point 1).
