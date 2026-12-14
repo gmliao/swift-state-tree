@@ -10,7 +10,7 @@
           "sentAlone" : [
 
           ],
-          "turnKind" : "syncOnly"
+          "turnKind" : "tick"
         },
         {
           "lost" : [
@@ -22,15 +22,6 @@
             2
           ],
           "turnKind" : "tick"
-        },
-        {
-          "lost" : [
-
-          ],
-          "sentAlone" : [
-
-          ],
-          "turnKind" : "syncOnly"
         },
         {
           "lost" : [
@@ -143,7 +134,7 @@
           "sentAlone" : [
 
           ],
-          "turnKind" : "syncOnly"
+          "turnKind" : "tick"
         },
         {
           "lost" : [
@@ -155,15 +146,6 @@
             2
           ],
           "turnKind" : "tick"
-        },
-        {
-          "lost" : [
-
-          ],
-          "sentAlone" : [
-
-          ],
-          "turnKind" : "syncOnly"
         },
         {
           "lost" : [
@@ -276,7 +258,7 @@
           "sentAlone" : [
 
           ],
-          "turnKind" : "syncOnly"
+          "turnKind" : "tick"
         },
         {
           "lost" : [
@@ -288,15 +270,6 @@
             2
           ],
           "turnKind" : "tick"
-        },
-        {
-          "lost" : [
-
-          ],
-          "sentAlone" : [
-
-          ],
-          "turnKind" : "syncOnly"
         },
         {
           "lost" : [
@@ -409,7 +382,7 @@
           "sentAlone" : [
 
           ],
-          "turnKind" : "syncOnly"
+          "turnKind" : "tick"
         },
         {
           "lost" : [
@@ -421,15 +394,6 @@
             2
           ],
           "turnKind" : "tick"
-        },
-        {
-          "lost" : [
-
-          ],
-          "sentAlone" : [
-
-          ],
-          "turnKind" : "syncOnly"
         },
         {
           "lost" : [

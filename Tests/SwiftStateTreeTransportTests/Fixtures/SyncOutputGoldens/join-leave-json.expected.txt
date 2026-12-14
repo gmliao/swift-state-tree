@@ -1,1 +1,1 @@
-passed [compared/unverifiable/skipped: broadcast 11/0/0, per-player 18/0/0, seed 3/0/0, apply 31/0/0]
+passed [compared/unverifiable/skipped: broadcast 8/0/0, per-player 15/0/0, seed 3/0/0, apply 25/0/0]
