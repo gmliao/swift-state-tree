@@ -139,10 +139,8 @@ final class LiveLandTurnsKeeperHolds: @unchecked Sendable {
     /// production core pays one atomic load per resolver run.
     private let harnessAttached = Atomic<Bool>(false)
     private var harnessStored = KeeperHarnessSeams()
-    /// Tests: how many join tasks were cancelled (`joinReportingAdmission`'s cancel handler).
-    /// The budget's expiry voids a join through its flag and a wake, never through a cancel
-    /// (#546 B3-3d 1c, r29c-2); a disconnect and a close outside the lanes still cancel.
-    let joinTaskCancels = Atomic<Int>(0)
+    /// Tests: the join cancel requests made on this keeper's handles (`KeeperJoinCancelRequests`).
+    let joinCancelRequests = KeeperJoinCancelRequests()
 
     /// The attached harness's seams, or nil when none is attached.
     var harness: KeeperHarnessSeams? {
@@ -207,17 +205,23 @@ package struct KeeperHarnessSeams: Sendable {
     /// Called in the segment that fixes a join's reply (the step whose end prunes its row, or
     /// the refusal before intake), by the joining session (#1154 D3, P8). Synchronous.
     package var joinReplied: (@Sendable (SessionID) -> Void)?
+    /// Called in the step of a join's insert, right after its caller's `inserted` callback and
+    /// before the in-step admission, by the joining session (#546 B3-3d 1c-1). Synchronous; a
+    /// row ends the attempt there, as the router's off-actor `removeSession` can.
+    package var joinInserted: (@Sendable (SessionID) -> Void)?
 
     package init(
         resolverHold: (@Sendable (KeeperResolverRunKind, _ filing: UInt64?) async -> Void)? = nil,
         resolverDeadlinesOff: Bool = false,
         joinTaken: (@Sendable (SessionID) -> Void)? = nil,
-        joinReplied: (@Sendable (SessionID) -> Void)? = nil
+        joinReplied: (@Sendable (SessionID) -> Void)? = nil,
+        joinInserted: (@Sendable (SessionID) -> Void)? = nil
     ) {
         self.resolverHold = resolverHold
         self.resolverDeadlinesOff = resolverDeadlinesOff
         self.joinTaken = joinTaken
         self.joinReplied = joinReplied
+        self.joinInserted = joinInserted
     }
 }
 

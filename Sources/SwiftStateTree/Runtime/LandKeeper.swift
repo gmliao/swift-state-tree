@@ -1613,7 +1613,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             defer { intake.fire() }
             return try await self.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded, inserted: inserted)
         }
-        return KeeperJoinHandle(task: task, intake: intake)
+        var handle = KeeperJoinHandle(task: task, intake: intake)
+        handle.cancelRequests = liveTurns?.keeperHolds.joinCancelRequests
+        return handle
     }
 
     package func joinReportingAdmission(

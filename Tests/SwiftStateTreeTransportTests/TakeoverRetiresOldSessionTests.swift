@@ -713,6 +713,38 @@ extension TakeoverRetiresOldSessionTests {
         await keeper.forceShutdown()
     }
 
+    /// #546 B3-3d 1c-1, Codex M1: the router's off-actor `removeSession` ends an attempt after the
+    /// keeper read its flag clear and inserted, before the in-step admission. The admission
+    /// refuses it (`advance(to: .admitted)` fails), and the join's end must not admit it through
+    /// its fallback (`joinEndAdmit`), which read only the entry and `isLive`: the disconnect that
+    /// sets `left` is a separate Task the router forwards later. Expect no admission, no
+    /// membership, and the inserted entry left by its generation.
+    @Test("An attempt ended between the keeper's insert and the in-step admission isn't admitted by the join's end")
+    func endedBetweenInsertAndAdmissionIsNotAdmitted() async throws {
+        let (keeper, adapter, _) = await direct()
+        let id = SessionID("ended-after-insert"), player = PlayerID("p")
+        let attemptEnd = JoinAttemptEnd()
+        // In the insert's step, before the in-step admission: as `LandRouter.removeSession`
+        // does, off the adapter's actor, before its disconnect's forwarded Task runs.
+        keeper.testPort.attach(KeeperHarnessSeams(resolverDeadlinesOff: true, joinInserted: { session in
+            if session == id { attemptEnd.markEnded() }
+        }))
+        let staleBefore = await adapter.staleJoinAttemptsRefused
+        let join = Task {
+            try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: ClientID("c"),
+                                        sessionID: id, authInfo: nil, connectionGeneration: nil,
+                                        joinResponse: { _, _ in Data() }, joinAttempt: 1, joinDeadline: nil, attemptEnd: attemptEnd)
+        }
+        let ended = await withinHangBound { _ = try? await join.value }
+        #expect(ended, "the join never ended")
+        #expect(attemptEnd.isInserted, "the premise: the keeper inserted before the attempt ended")
+        #expect(await adapter.membershipSessionIDs(for: player).isEmpty, "the ended attempt was admitted")
+        #expect(await !adapter.isJoined(sessionID: id))
+        #expect(await adapter.staleJoinAttemptsRefused == staleBefore + 1, "the end didn't refuse it as stale")
+        #expect(await keeper.entrySession(for: player) == nil, "the inserted entry stayed in the keeper")
+        await keeper.forceShutdown()
+    }
+
     @Test("The budget ends a parked takeover, the timer returning first: one timeout answer and the close, counted, without a tick")
     func budgetTimerFirst() async throws {
         let log = EventLog(), id = SessionID("timer-first")
@@ -1558,7 +1590,7 @@ extension TakeoverRetiresOldSessionTests {
         try #require(await returned.waitForArrivals(1), "the budget's timer didn't leave the answer to the handler")
         returned.open()
         outcome.open()
-        await join.value
+        #expect(await withinHangBound { await join.value }, "the join never ended")
         #expect(await log.waitFor("new error JOIN_DENIED"), "\(log.events)")
         await adapter.waitForOutboundIdleForTesting()
         #expect(log.events.filter { $0.hasPrefix("new error") || $0.hasPrefix("new close") } == ["new error JOIN_DENIED"], "answered as the timeout, with its close: \(log.events)")

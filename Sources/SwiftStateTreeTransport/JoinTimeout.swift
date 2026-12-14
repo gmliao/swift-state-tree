@@ -175,11 +175,6 @@ final class JoinAttemptEnd: @unchecked Sendable {
     private var ended = false
     private var flipped = false
 
-    /// Whether the keeper join started: the stage moved past `mapping` (#546 B3-3d 1c).
-    var isKeeperJoinStarted: Bool {
-        lock.withLock { lifecycle != .mapping && lifecycle != .timedOut }
-    }
-
     var isFlipped: Bool { lock.withLock { flipped } }
 
     func markFlipped() { lock.withLock { flipped = true } }
@@ -199,7 +194,8 @@ final class JoinAttemptEnd: @unchecked Sendable {
 
     /// The attempt's stage, under this lock: `mapping → keeperStarted → admitted →
     /// outcomeReceived → answerConsumed`, with a terminal `timedOut` reachable only from
-    /// `mapping`. `ended` stays a separate flag, which any ender can set.
+    /// `mapping`. `ended` stays a separate flag, which any ender can set. No production path
+    /// moves to `answerConsumed` yet: the answer's step (`.joinAnswered`, #546 B3-3d 1c-2) does.
     private var lifecycle: JoinAttemptStage = .mapping
     var stage: JoinAttemptStage { lock.withLock { lifecycle } }
 

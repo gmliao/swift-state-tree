@@ -50,12 +50,18 @@ struct KeeperJoinCall: Sendable {
 struct KeeperHarnessJoinMarks: Sendable {
     let taken: @Sendable () -> Void
     let replied: @Sendable () -> Void
+    let inserted: (@Sendable () -> Void)?
 
     init?(_ seams: KeeperHarnessSeams?, session: SessionID) {
-        guard let seams, seams.joinTaken != nil || seams.joinReplied != nil else { return nil }
+        guard let seams, seams.joinTaken != nil || seams.joinReplied != nil || seams.joinInserted != nil else { return nil }
         let taken = seams.joinTaken, replied = seams.joinReplied
         self.taken = { taken?(session) }
         self.replied = { replied?(session) }
+        if let joinInserted = seams.joinInserted {
+            self.inserted = { joinInserted(session) }
+        } else {
+            self.inserted = nil
+        }
     }
 }
 
@@ -130,6 +136,9 @@ final class KeeperJoinIntake: @unchecked Sendable {
 package struct KeeperJoinHandle: Sendable {
     let task: Task<KeeperJoinOutcome, any Error>
     let intake: KeeperJoinIntake
+    /// Tests: the keeper's count of cancel requests (`KeeperTestPort.joinTaskCancels`), counted
+    /// at the request, so a cancel of a join that already ended counts too; nil off a live keeper.
+    var cancelRequests: KeeperJoinCancelRequests? = nil
 
     /// Returns once the join took its place in the keeper's order, or ended before that: the
     /// join's task fires the signal on every return and throw.
@@ -141,5 +150,22 @@ package struct KeeperJoinHandle: Sendable {
 
     /// Cancels the join as its caller would: every step before the insert voids it; after the
     /// insert it runs to its end and `outcome()` returns the real result. Synchronous.
-    package func cancel() { task.cancel() }
+    package func cancel() {
+        cancelRequests?.note()
+        task.cancel()
+    }
+}
+
+/// Tests: a live keeper's count of join cancel requests (`KeeperJoinHandle.cancel()`). The
+/// budget's expiry voids a join through its flag and a wake, never through a cancel (#546 B3-3d
+/// 1c, r29c-2, r29f); a disconnect and a close outside the lanes still cancel.
+package final class KeeperJoinCancelRequests: @unchecked Sendable {
+    private let lock = NSLock()
+    private var requests = 0
+
+    init() {}
+
+    var count: Int { lock.withLock { requests } }
+
+    func note() { lock.withLock { requests += 1 } }
 }

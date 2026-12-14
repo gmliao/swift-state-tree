@@ -897,6 +897,12 @@ package actor TransportAdapter: TransportDelegate {
         /// Counted by the stale checks and the slot, and admitted by the keeper: neither left
         /// nor closed.
         var isLive: Bool { !left && !closed }
+        /// Whether a join's end may still admit it: live, and its attempt not ended (#546 B3-3d
+        /// 1c-1, Codex M1). The router's `removeSession` ends the attempt off this actor and
+        /// forwards the disconnect that sets `left` as a later Task, so `isLive` alone can't
+        /// refuse an attempt ended between the keeper's insert and the end's admission. The
+        /// in-step admission refuses it in `advance(to: .admitted)`, under the same lock.
+        var mayBeAdmitted: Bool { isLive && attemptEnd?.isEnded != true }
         /// The players whose slot this attempt keeps while it is live.
         func names(_ playerID: PlayerID) -> Bool { requestedPlayer == playerID }
     }
@@ -3503,10 +3509,10 @@ package actor TransportAdapter: TransportDelegate {
             return plan
         }
 
-        // The connection left, or was closed, before the keeper admitted the session: nothing
-        // was admitted. A join that inserted an entry anyway (the cancel lost to the insert) is
+        // The connection left, or was closed, or the router ended the attempt (`mayBeAdmitted`),
+        // before the keeper admitted the session: nothing was admitted. A join that inserted an entry anyway (the cancel lost to the insert) is
         // undone by the worker, by the entry's generation.
-        if record.state == .started, !record.isLive {
+        if record.state == .started, !record.mayBeAdmitted {
             if joiningSessions[sessionID] == nil, membershipCoordinator.playerID(for: sessionID) == nil {
                 memberJoinAttempts.removeValue(forKey: sessionID)
             }
@@ -3582,9 +3588,9 @@ package actor TransportAdapter: TransportDelegate {
         plan.needsEntryRead = false
         let sessionID = plan.sessionID
         guard let entryGeneration = plan.entryGeneration, pendingJoinEnds[plan.key] != nil else { return plan }
-        guard entry == entryGeneration, joinAttempts[sessionID]?.isLive == true else {
+        guard entry == entryGeneration, joinAttempts[sessionID]?.mayBeAdmitted == true else {
             memberJoinAttempts.removeValue(forKey: sessionID)
-            if joinAttempts[sessionID]?.isLive == false { plan.leaveGeneration = entryGeneration }
+            if joinAttempts[sessionID]?.mayBeAdmitted == false { plan.leaveGeneration = entryGeneration }
             refuseJoinEndAsStale(plan.key)
             return plan
         }
@@ -7890,4 +7896,3 @@ extension TransportAdapter {
         await debugReleaseFreeze()
     }
 }
-

@@ -655,8 +655,9 @@ struct LandRouterJoinTimeoutTests {
         #expect(await !h.adapter.isJoinAttemptEnded(session), "the expiry marked an admitted join ended")
 
         completion.open()
-        await join.value
+        #expect(await withinHangBound { await join.value }, "the join never ended")
         #expect(await connection.waitForJoinResponse(), "the real outcome reaches the router")
+        #expect(h.container.keeper.testPort.joinTaskCancels == 0, "the expiry cancelled an admitted join")
         #expect(await connection.errors.isEmpty)
         #expect(await h.players == ["p1"])
         #expect(h.metrics.snapshot.values.allSatisfy { $0 == 0 }, "no timeout counted")
@@ -762,10 +763,10 @@ struct LandRouterJoinTimeoutTests {
 
         // The tick's input turn sees the void: the join is void, and the client is answered.
         await keeper.stepTickOnce()
-        await join.value
+        #expect(await withinHangBound { await join.value }, "the join never ended")
         await h.expectTimedOut(connection, .admission)
         #expect(await h.players.isEmpty, "the voided join inserted its player")
-        #expect(keeper.testPort.joinTaskCancels == 0, "the budget cancelled the join's task")
+        #expect(keeper.testPort.joinTaskCancels == 0, "the budget requested a cancel of the join")
     }
 
     /// #1329, item 1 (#179, decision a): a debug freeze stops the ticks, and the budget's expiry
