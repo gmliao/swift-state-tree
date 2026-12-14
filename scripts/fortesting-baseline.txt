@@ -1,7 +1,7 @@
 1 Sources/SwiftStateTree/Land/LandContext.swift
 1 Sources/SwiftStateTree/Land/SyncRegistration.swift
 3 Sources/SwiftStateTree/Resolver/ActionJobLimits.swift
-9 Sources/SwiftStateTree/Resolver/ResolverDeadline.swift
+10 Sources/SwiftStateTree/Resolver/ResolverDeadline.swift
 1 Sources/SwiftStateTree/Resolver/ResolverExecutor.swift
 1 Sources/SwiftStateTree/Runtime/ActionSource.swift
 2 Sources/SwiftStateTree/Runtime/AdapterKeeperPort.swift
