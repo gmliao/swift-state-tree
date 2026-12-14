@@ -1,4 +1,5 @@
-# commit 960a3a1025af44337d290eb7710e6623a360e6ec · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# commit 748ccda2c3a034bd9b82491f15b449ff93cca3c2 · Swift version 6.4.3 (swift-6.4.3-RELEASE)
 step 1: total 2
 step 2: total 5
 journal: ["exchange(adapter.runSyncPhase: true -> 2)", "exchange(adapter.runSyncPhase: false -> 3)"]
+foreign callee: no Near: target is in another domain

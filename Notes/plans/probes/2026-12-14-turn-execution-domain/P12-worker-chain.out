@@ -1,0 +1,5 @@
+# commit 748ccda2c3a034bd9b82491f15b449ff93cca3c2 · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+worker -> segment(adapter) -> enter(keeper) -> ask(adapter): keeper step asked the adapter, frames=2
+  gate closed: false; journal: ["exchange(runSyncPhase: true -> 2)"]
+worker -> enter(adapter) -> enter(keeper) -> ask(adapter): reentry refused: Adapter is in its step or in a call
+  gate closed: true; journal: ["failure(reentry refused: Adapter is in its step or in a call)"]

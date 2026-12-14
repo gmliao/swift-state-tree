@@ -1,4 +1,4 @@
-# commit 960a3a1025af44337d290eb7710e6623a360e6ec · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# commit 748ccda2c3a034bd9b82491f15b449ff93cca3c2 · Swift version 6.4.3 (swift-6.4.3-RELEASE)
 live: ok, pricer price=10 charged=[20, 30] touched=4
 journal: ["read(price=10)", "output(charge=20)", "read(price=10)", "output(charge=30)"]
 replay 1 (same cart, pricer price=999): ok, pricer price=999 charged=[] touched=0

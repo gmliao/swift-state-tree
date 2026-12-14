@@ -5,23 +5,30 @@
 // to be projected to the part the keeper records). Live: the keeper asks for `includeSync: true`;
 // replay with the same request passes; replay with `includeSync: false` stops at that call.
 //
-// ---- prelude: a toy execution domain, identical in P1 and P3 to P10 (diff the files) ----
+// ---- prelude: a toy execution domain, identical in P1 and P3 to P15 (diff the files) ----
 // The shape, not the final API: an actor `DomainHost` owns the serial executor and the domain's
-// bookkeeping (the stepping and calling sets, the journal); members borrow its executor; `Near` is
-// the static way to call another member synchronously. `Near` is explicitly not `Sendable`, so a
-// Near made inside a member can't be sent out of it (P2 CASE2b; the check is region isolation,
-// which `-typecheck` skips: compile with `-emit-sil`). Every call also takes the caller as an
-// `isolated` parameter, and re-checks that both members are in one domain.
+// bookkeeping (the stepping and calling sets, the journal, the land's failure); members borrow its
+// executor; `Near` is the static way to reach another member synchronously. `Near` is explicitly
+// not `Sendable`, so a Near made inside a member can't be sent out of it (P2 CASE2b; the check is
+// region isolation, which `-typecheck` skips: compile with `-emit-sil`). Every call also takes
+// the caller as an `isolated` parameter, and re-checks that both members are in one domain.
+import Synchronization
 
 enum DomainError: Error, CustomStringConvertible {
     case reentry(target: String)
+    case leaf(caller: String)
+    case landEnded(String)
     case otherDomain
+    case undeclared(String)
     case noCallee(String)
     case replayMismatch(String)
     var description: String {
         switch self {
         case let .reentry(target): "reentry refused: \(target) is in its step or in a call"
+        case let .leaf(caller): "refused: \(caller) is running as a callee's body, which may not call"
+        case let .landEnded(why): "land ended: \(why)"
         case .otherDomain: "no Near: target is in another domain"
+        case let .undeclared(what): "refused: \(what)"
         case let .noCallee(label): "no callee for \(label) in a live run"
         case let .replayMismatch(detail): "replay mismatch: \(detail)"
         }
@@ -32,12 +39,26 @@ enum JournalEntry: Equatable, Sendable, CustomStringConvertible {
     case read(label: String, value: String)
     case output(label: String, payload: String)
     case exchange(label: String, request: String, result: String)
+    case failure(String)
     var description: String {
         switch self {
         case let .read(label, value): "read(\(label)=\(value))"
         case let .output(label, payload): "output(\(label)=\(payload))"
         case let .exchange(label, request, result): "exchange(\(label): \(request) -> \(result))"
+        case let .failure(reason): "failure(\(reason))"
         }
+    }
+}
+
+/// What a land's owner (the keeper) installs: the effects of a refused call that the domain cannot
+/// know (close the output gate, set the sentinel, wake the owner). Called by the domain itself,
+/// outside every member's guard, synchronously, so no busy member can block it.
+final class RefusalOwner: Sendable {
+    let gateClosed = Mutex(false)
+    let reasons = Mutex<[String]>([])
+    func refused(_ reason: String) {
+        gateClosed.withLock { $0 = true }
+        reasons.withLock { $0.append(reason) }
     }
 }
 
@@ -50,13 +71,22 @@ actor DomainHost {
     var calling: [ObjectIdentifier] = []
     var journal: [JournalEntry]
     var cursor = 0
-    init(mode: Mode = .live, journal: [JournalEntry] = []) {
+    /// Set by the first refusal: the land is over, every later call fails at once.
+    var landFailure: String?
+    let owner: RefusalOwner?
+    /// The replayed machine (the keeper): it may not `enter` another member, only `tell` and `ask`.
+    var replayed: ObjectIdentifier?
+    /// The leaf rule (a callee's body may not call); a probe turns it off to show what it prevents.
+    var enforcesLeaf = true
+    init(mode: Mode = .live, journal: [JournalEntry] = [], owner: RefusalOwner? = nil) {
         self.mode = mode
         self.journal = journal
+        self.owner = owner
     }
     func next(expecting what: String) throws -> JournalEntry {
         guard cursor < journal.count else { throw DomainError.replayMismatch("journal ended, the step called \(what)") }
         defer { cursor += 1 }
+        if case let .failure(reason) = journal[cursor] { throw DomainError.landEnded(reason) }
         return journal[cursor]
     }
     /// A replay's end: every journaled call must have been made.
@@ -66,6 +96,29 @@ actor DomainHost {
         }
     }
     func busy(_ id: ObjectIdentifier) -> Bool { stepping.contains(id) || calling.contains(id) }
+    func isLeaf(_ id: ObjectIdentifier) -> Bool { enforcesLeaf && calling.contains(id) }
+    func declareReplayed(_ id: ObjectIdentifier) { replayed = id }
+    func setLeafRule(_ on: Bool) { enforcesLeaf = on }
+    /// The one refusal route: record a terminal outcome, run the owner's effects, end the land,
+    /// and hand back the error. The caller never gets to decide what the refusal means.
+    func refuse(_ error: DomainError) -> DomainError {
+        if landFailure == nil {
+            landFailure = "\(error)"
+            journal.append(.failure("\(error)"))
+            owner?.refused("\(error)")
+        }
+        return error
+    }
+    /// The checks every call makes first, in order: land alive, target not busy, caller not a leaf.
+    func admit(target: ObjectIdentifier, targetName: String, caller: ObjectIdentifier, callerName: String) throws {
+        if let why = landFailure { throw DomainError.landEnded(why) }
+        if busy(target) { throw refuse(.reentry(target: targetName)) }
+        if isLeaf(caller) { throw refuse(.leaf(caller: callerName)) }
+    }
+    /// After a body ran: a refusal made inside it ended the land; its answer must not be journaled.
+    func checkAlive() throws {
+        if let why = landFailure { throw DomainError.landEnded(why) }
+    }
 }
 
 protocol DomainMember: Actor {
@@ -87,7 +140,6 @@ struct Near<B: DomainMember> {
         guard target.domain === caller.domain else { throw DomainError.otherDomain }
         self.target = target
     }
-
     fileprivate init(unchecked target: B) { self.target = target }
 
     /// The deliberate escape: a handle made for another member to hold, returned `sending`. An
@@ -98,21 +150,40 @@ struct Near<B: DomainMember> {
         return Near(unchecked: target)
     }
 
+    /// Guarded segment access: the target's own work in a segment (a flow worker's act on the
+    /// adapter). It refuses a busy target and an ended land, and marks nothing: the target is not
+    /// "in its step" and not "in a call", so a keeper entry made from inside it may call back
+    /// into it (P12). Not journaled: it is not a call out of a replayed machine.
+    func segment<R: Sendable>(
+        from caller: isolated some DomainMember, _ body: @Sendable (isolated B) throws -> R
+    ) throws -> R {
+        let target = self.target
+        guard target.domain === caller.domain else { throw DomainError.otherDomain }
+        return try caller.domain.assumeIsolated { host in
+            if let why = host.landFailure { throw DomainError.landEnded(why) }
+            if host.busy(ObjectIdentifier(target)) { throw host.refuse(.reentry(target: "\(B.self)")) }
+            let result = try target.assumeIsolated { try body($0) }
+            try host.checkAlive()
+            return result
+        }
+    }
+
     /// A recorded read: live, it runs `body` and journals the value; on replay it serves the
     /// journaled value and never runs `body`.
     func read<R: LosslessStringConvertible & Sendable>(
         _ label: String, from caller: isolated some DomainMember, _ body: @Sendable (isolated B) -> R
     ) throws -> R {
-        let target = self.target
+        let target = self.target, callerName = "\(type(of: caller))"
         guard target.domain === caller.domain else { throw DomainError.otherDomain }
         return try caller.domain.assumeIsolated { host in
             let id = ObjectIdentifier(target)
-            if host.busy(id) { throw DomainError.reentry(target: "\(B.self)") }
+            try host.admit(target: id, targetName: "\(B.self)", caller: ObjectIdentifier(caller), callerName: callerName)
             switch host.mode {
             case .live:
                 host.calling.append(id)
                 defer { host.calling.removeLast() }
                 let value = target.assumeIsolated { body($0) }
+                try host.checkAlive()
                 host.journal.append(.read(label: label, value: "\(value)"))
                 return value
             case .replay:
@@ -131,16 +202,17 @@ struct Near<B: DomainMember> {
         _ label: String, _ payload: some LosslessStringConvertible & Sendable,
         from caller: isolated some DomainMember, _ body: @Sendable (isolated B) -> Void
     ) throws {
-        let target = self.target
+        let target = self.target, callerName = "\(type(of: caller))"
         guard target.domain === caller.domain else { throw DomainError.otherDomain }
         return try caller.domain.assumeIsolated { host in
             let id = ObjectIdentifier(target)
-            if host.busy(id) { throw DomainError.reentry(target: "\(B.self)") }
+            try host.admit(target: id, targetName: "\(B.self)", caller: ObjectIdentifier(caller), callerName: callerName)
             switch host.mode {
             case .live:
                 host.calling.append(id)
                 defer { host.calling.removeLast() }
                 target.assumeIsolated { body($0) }
+                try host.checkAlive()
                 host.journal.append(.output(label: label, payload: "\(payload)"))
             case .replay:
                 let got = JournalEntry.output(label: label, payload: "\(payload)")
@@ -150,23 +222,24 @@ struct Near<B: DomainMember> {
         }
     }
 
-    /// An exchange: effects on the callee and a value back. Live, it runs `body` and journals the
-    /// request and the result; on replay it compares the request with the journal, serves the
-    /// result, and never runs `body`.
+    /// An exchange (the `ask` kind of the plan): effects on the callee and a value back. Live, it
+    /// runs `body` and journals the request and the result; on replay it compares the request with
+    /// the journal, serves the result, and never runs `body`.
     func exchange<R: LosslessStringConvertible & Sendable>(
         _ label: String, _ request: some LosslessStringConvertible & Sendable,
         from caller: isolated some DomainMember, _ body: @Sendable (isolated B) -> R
     ) throws -> R {
-        let target = self.target
+        let target = self.target, callerName = "\(type(of: caller))"
         guard target.domain === caller.domain else { throw DomainError.otherDomain }
         return try caller.domain.assumeIsolated { host in
             let id = ObjectIdentifier(target)
-            if host.busy(id) { throw DomainError.reentry(target: "\(B.self)") }
+            try host.admit(target: id, targetName: "\(B.self)", caller: ObjectIdentifier(caller), callerName: callerName)
             switch host.mode {
             case .live:
                 host.calling.append(id)
                 defer { host.calling.removeLast() }
                 let result = target.assumeIsolated { body($0) }
+                try host.checkAlive()
                 host.journal.append(.exchange(label: label, request: "\(request)", result: "\(result)"))
                 return result
             case .replay:
@@ -181,18 +254,23 @@ struct Near<B: DomainMember> {
 
     /// A keeper entry (the adapter into the replayed machine): `body` runs as the target's step.
     /// Refused when the target is in its step or in a call; allowed when the caller itself is in
-    /// a segment, and the body may call back out to the caller (P7).
+    /// a segment, and the body may call back out to the caller (P7, P12).
     func enter<R: Sendable>(
         from caller: isolated some DomainMember, _ body: @Sendable (isolated B) throws -> R
     ) throws -> R {
-        let target = self.target
+        let target = self.target, callerName = "\(type(of: caller))"
         guard target.domain === caller.domain else { throw DomainError.otherDomain }
         return try caller.domain.assumeIsolated { host in
             let id = ObjectIdentifier(target)
-            if host.busy(id) { throw DomainError.reentry(target: "\(B.self)") }
+            try host.admit(target: id, targetName: "\(B.self)", caller: ObjectIdentifier(caller), callerName: callerName)
+            if host.replayed == ObjectIdentifier(caller) {
+                throw host.refuse(.undeclared("\(callerName) is the replayed machine: it reaches other members with tell and ask, not enter"))
+            }
             host.stepping.append(id)
             defer { host.stepping.removeLast() }
-            return try target.assumeIsolated { try body($0) }
+            let result = try target.assumeIsolated { try body($0) }
+            try host.checkAlive()
+            return result
         }
     }
 }

@@ -1,0 +1,6 @@
+# commit 748ccda2c3a034bd9b82491f15b449ff93cca3c2 · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+live, physical gate: answer 2;true;none, follow-ups 1
+journal: ["exchange(adapter.runsSyncPhaseInTurn: owner -> 1)", "exchange(adapter.runSyncPhaseInTurn: includeSync=true -> 2;true;none)"]
+headless replay, physical gate (no callee, as the real checks read): skipped (not eligible)
+headless replay, physical gate (no callee, as the real checks read): replay mismatch: 1 journaled call(s) never made, the next is exchange(adapter.runSyncPhaseInTurn: includeSync=true -> 2;true;none)
+headless replay, logical gate (the binding comes from the journaled witness answer): answer 2;true;none, follow-ups 1

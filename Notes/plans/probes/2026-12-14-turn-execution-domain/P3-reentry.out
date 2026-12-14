@@ -1,10 +1,12 @@
-# commit 960a3a1025af44337d290eb7710e6623a360e6ec · Swift version 6.4.3 (swift-6.4.3-RELEASE)
-A: poke returned; counter=0
-B saw: reentry refused: A is in its step or in a call | poke2 ran
+# commit 748ccda2c3a034bd9b82491f15b449ff93cca3c2 · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+A saw: land ended: reentry refused: A is in its step or in a call
+B saw: reentry refused: A is in its step or in a call
 A counter untouched
 stepping set empty after: true
-journal: ["output(poke=1)", "output(poke2=2)"]
-A: poke returned; counter=0
-A: poke returned; counter=0
+journal: ["failure(reentry refused: A is in its step or in a call)"]
+owner gate closed: true, reasons: ["reentry refused: A is in its step or in a call"]
+a later call: A saw: land ended: reentry refused: A is in its step or in a call
+siblings: A: two calls to the same B in one step
+journal 2: ["output(poke=1)", "output(poke2=2)"]
 Outsider saw: no Near: target is in another domain
 foreign handle: no Near: target is in another domain

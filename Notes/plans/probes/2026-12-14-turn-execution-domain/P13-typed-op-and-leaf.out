@@ -1,0 +1,17 @@
+# commit 748ccda2c3a034bd9b82491f15b449ff93cca3c2 · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+-- 1a. closure form: the request and the call can differ
+live: callee ran includeSync=false, drafts 0
+replay of a step that asks for includeSync=true: drafts 0 (clean: the journal can't tell what the callee got)
+-- 1b. typed operation: the request is what the callee performs
+live: 3
+replay with a different operation: replay mismatch: the step made exchange RunSyncPhase(includeSync=false), the journal has exchange(RunSyncPhase: includeSync=true -> 3)
+-- 1c. the replayed machine may not enter
+refused: Keeper is the replayed machine: it reaches other members with tell and ask, not enter
+journal: ["failure(refused: Keeper is the replayed machine: it reaches other members with tell and ask, not enter)"]
+-- 2a. leaf rule off: a callee body calls an idle third member
+live: 42
+journal: ["read(third=42)", "exchange(runSyncPhaseCallingThird: includeSync=true -> 42)"]  (the inner entry comes first)
+replay: replay mismatch: the step made exchange runSyncPhaseCallingThird(includeSync=true), the journal has read(third=42)
+-- 2b. leaf rule on
+live: land ended: refused: Adapter is running as a callee's body, which may not call
+journal: ["failure(refused: Adapter is running as a callee\'s body, which may not call)"]
