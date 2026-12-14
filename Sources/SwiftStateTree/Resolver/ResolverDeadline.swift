@@ -7,6 +7,7 @@
 // already gives, so every caller keeps its existing failure path.
 
 import Foundation
+import Logging
 
 /// The deadline on one resolver group (`ResolverExecutor.executeResolvers`).
 public enum ResolverDeadline {
@@ -74,6 +75,9 @@ public enum ResolverDeadline {
     /// end transition (`ResolverAbandonment.noteEnded`), on both abandoned paths (the deadline
     /// and the caller's cancellation), so a test can hold the end (#364).
     @TaskLocal package static var abandonedGroupEndedForTesting: (@Sendable () async -> Void)?
+
+    /// Tests only: the logger the leak warning goes to (#364), read when the group starts.
+    @TaskLocal package static var leakLoggerForTesting: Logger?
 
     /// The deadline in effect for a group started now.
     static var current: Duration? {
