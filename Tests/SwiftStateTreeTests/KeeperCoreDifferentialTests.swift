@@ -4711,11 +4711,15 @@ extension KeeperCoreDifferentialTests {
 }
 
 /// K2-2 commit 3a: `setTransport` as a step on the core, and the stored binding it writes
-/// (rev 3's MF1). Each case drives the core's `.setTransport`.
+/// (rev 3's MF1). Each case drives the core's `.attachTransport` (`.detachTransport` for nil, #1522).
 @Suite("The core's setTransport step and its stored binding (#700 K2-2 commit 3a)", .timeLimit(.minutes(2)))
 struct KeeperCoreSetTransportTests {
     private func attach(_ pair: CoreDiffPair, _ port: CoreDiffTraceTransport?) async {
-        await pair.harness.drive(.setTransport(port, owner: pair.harness.owner))
+        if let port {
+            await pair.harness.drive(.attachTransport(port, owner: pair.harness.owner))
+        } else {
+            await pair.harness.drive(.detachTransport)
+        }
     }
 
     @Test("An attach asks the witness once, in the step, stores its answer and rebinds; the ticks after it read the stored answer, never the witness, and run the port's phase once (MF1)")
@@ -4771,7 +4775,7 @@ struct KeeperCoreSetTransportTests {
         let corePort = CoreDiffTraceTransport(CoreDiffTrace())
         corePort.witnessAnswer = false
         await attach(pair, corePort)
-        guard await pair.harness.waitForInputs(named: "setTransport", count: 1) else { Issue.record("the attach never stepped"); return }
+        guard await pair.harness.waitForInputs(named: "attachTransport", count: 1) else { Issue.record("the attach never stepped"); return }
         let after = await pair.harness.differentialRead()
         #expect(corePort.witnessCount == 0, "witness: core \(corePort.witnessCount)")
         #expect(after.attachedTransport == "ReleasedLandTransport" && !after.attachedSyncsInTurn, "\(after.attachedTransport)")
@@ -4787,7 +4791,7 @@ struct KeeperCoreSetTransportTests {
         let corePort = CoreDiffTraceTransport(CoreDiffTrace())
         corePort.armWitnessReentry(source)
         let after = await readHoldingFailureTeardown(pair, step: {
-            await pair.harness.drive(.setTransport(corePort, owner: pair.harness.owner))
+            await pair.harness.drive(.attachTransport(corePort, owner: pair.harness.owner))
         }, read: { await pair.harness.differentialRead() })
         #expect(after.failure?.kind == .keeperReentry, "\(String(describing: after.failure))")
         #expect(after.attachedTransport == "-" && !after.attachedSyncsInTurn, "\(after.attachedTransport)")
@@ -4800,7 +4804,7 @@ struct KeeperCoreSetTransportTests {
             let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "attach-rejecting")
             let port = CoreDiffTraceTransport(CoreDiffTrace())
             port.witnessAnswer = false
-            await pair.harness.drive(.setTransport(port, owner: pair.harness.owner))
+            await pair.harness.drive(.attachTransport(port, owner: pair.harness.owner))
         }
         let stderr = result.map { String(decoding: $0.standardErrorContent, as: UTF8.self) } ?? ""
         #expect(stderr.contains("a live keeper's transport must run its sync phase in turn"), "\(stderr)")
@@ -4815,7 +4819,7 @@ struct KeeperCoreAdmissionTests {
         var pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), name, autoStartLoops: autoStartLoops)
         pair.transports = true
         let corePort = CoreDiffTraceTransport(CoreDiffTrace())
-        await pair.harness.drive(.setTransport(corePort, owner: pair.harness.owner))
+        await pair.harness.drive(.attachTransport(corePort, owner: pair.harness.owner))
         return (pair, corePort)
     }
 
@@ -5026,7 +5030,7 @@ extension KeeperCoreDifferentialTests {
         guard await pair.coreTransport.drainEntered.waitFor("drain entered") else { Issue.record("the retry never waited"); return }
         #expect(await pair.harness.differentialRead().model.requestedSyncWork == 1)
         let next = CoreDiffTraceTransport(CoreDiffTrace())
-        await pair.harness.drive(.setTransport(next, owner: pair.harness.owner))
+        await pair.harness.drive(.attachTransport(next, owner: pair.harness.owner))
         // The attach's step cancels the retry's request at its end: checked at once, so a step
         // that doesn't fails here instead of at the hang bound.
         guard await pair.harness.openRequests == 0 else { Issue.record("the attach left the retry's request open"); return }
@@ -5055,7 +5059,7 @@ extension KeeperCoreDifferentialTests {
         pair.transports = true
         let corePort = CoreDiffTraceTransport(CoreDiffTrace())
         corePort.admission = .admittedCompletesInTurn
-        await pair.harness.drive(.setTransport(corePort, owner: pair.harness.owner))
+        await pair.harness.drive(.attachTransport(corePort, owner: pair.harness.owner))
         let core = await coreJoin(pair, "p1", "c1", admitThroughTransport: true)
         #expect(core == .joined(allowed: true, admitted: true), "core \(core)")
         await pair.expectClean("after the admitted tickless join")
@@ -5139,8 +5143,8 @@ extension KeeperCoreDifferentialTests {
         guard await corePort.drainEntered.waitFor("drain entered") else {
             Issue.record("the retry never waited"); return
         }
-        await pair.harness.drive(.setTransport(nil, owner: pair.harness.owner))
-        guard await pair.harness.waitForInputs(named: "setTransport", count: 1) else { return }
+        await pair.harness.drive(.detachTransport)
+        guard await pair.harness.waitForInputs(named: "detachTransport", count: 1) else { return }
         // Read at once: a detach that cancels the retry fails here, not at the hang bound.
         guard await pair.harness.openRequests == 1 else { Issue.record("the nil attach cancelled the core's retry"); return }
         corePort.releaseDrain()
@@ -5254,8 +5258,8 @@ extension KeeperCoreDifferentialTests {
         guard await pair.coreTransport.drainEntered.waitFor("drain entered") else {
             Issue.record("the retry never waited"); return
         }
-        await pair.harness.drive(.setTransport(nil, owner: pair.harness.owner))
-        guard await pair.harness.waitForInputs(named: "setTransport", count: 1) else { return }
+        await pair.harness.drive(.detachTransport)
+        guard await pair.harness.waitForInputs(named: "detachTransport", count: 1) else { return }
         guard await pair.harness.openRequests == 1 else { Issue.record("the detach cancelled the core's retry"); return }
         pair.coreTransport.releaseDrain()
         guard await pair.harness.waitForInputs(named: "syncFollowUpDue", count: 1) else { return }
@@ -5289,7 +5293,7 @@ extension KeeperCoreDifferentialTests {
             corePort.armWitnessReentry(source)
         }
         let stored = await readHoldingFailureTeardown(pair, step: {
-            await pair.harness.drive(.setTransport(corePort, owner: pair.harness.owner))
+            await pair.harness.drive(.attachTransport(corePort, owner: pair.harness.owner))
         }, read: { await pair.harness.differentialRead().attachedTransport })
         #expect(stored == "-", "the refused attach stored no port: \(stored)")
         await expectTerminalThenTurnEnd(pair, tracker)
@@ -5301,7 +5305,7 @@ extension KeeperCoreDifferentialTests {
         pair.transports = true
         let source = try #require(pair.source)
         let corePort = CoreDiffTraceTransport(CoreDiffTrace())
-        await pair.harness.drive(.setTransport(corePort, owner: pair.harness.owner))
+        await pair.harness.drive(.attachTransport(corePort, owner: pair.harness.owner))
         let tracker = await pair.harness.recorderSubmissions()
         tracker.startTraceForTesting()
         corePort.joinsAwaiting = true
@@ -5323,8 +5327,8 @@ extension KeeperCoreDifferentialTests {
         let port = CoreDiffTraceTransport(CoreDiffTrace())
         // `drive` steps on the actor before it returns: the count is read at once, so a
         // `.normal` policy (refused here) fails on the value, not at the hang bound.
-        await pair.harness.drive(.setTransport(port, owner: pair.harness.owner))
-        let attaches = await pair.harness.steppedCount("setTransport")
+        await pair.harness.drive(.attachTransport(port, owner: pair.harness.owner))
+        let attaches = await pair.harness.steppedCount("attachTransport")
         guard attaches == 1 else { Issue.record("the attach didn't step on a closed intake: \(attaches)"); return }
         guard case .success(.done)? = await resultWithinHangBound(Task { try await pair.harness.call(.requestJoinSyncTurn) }) else {
             Issue.record("requestJoinSyncTurn wasn't answered on a closed intake"); return
@@ -5343,7 +5347,7 @@ struct KeeperCoreInStepAdmissionTests {
     private func recordingPair(_ name: String, tick: Bool, records: Bool = true, corePort: any LandKeeperTransport) async -> CoreDiffPair {
         var pair = await CoreDiffPair.make(CoreDiffShape(tick: tick, joinResolvers: false, leaveResolver: false), name, records: records)
         pair.transports = true
-        await pair.harness.drive(.setTransport(corePort, owner: pair.harness.owner))
+        await pair.harness.drive(.attachTransport(corePort, owner: pair.harness.owner))
         return pair
     }
 
@@ -5429,14 +5433,14 @@ struct KeeperCoreAttachedGateTests {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "gate-copy")
         let source = try #require(pair.source)
         let first = CoreDiffTraceTransport(CoreDiffTrace()), second = CoreDiffTraceTransport(CoreDiffTrace())
-        await pair.harness.drive(.setTransport(first, owner: pair.harness.owner))
-        await pair.harness.drive(.setTransport(second, owner: pair.harness.owner))
+        await pair.harness.drive(.attachTransport(first, owner: pair.harness.owner))
+        await pair.harness.drive(.attachTransport(second, owner: pair.harness.owner))
         let replaced = await pair.harness.attachedGate()
         #expect(replaced.matches && replaced.id == ObjectIdentifier(second), "the second attach writes the copy: \(replaced)")
         let refused = CoreDiffTraceTransport(CoreDiffTrace())
         refused.armWitnessReentry(source)
         let gate = await readHoldingFailureTeardown(pair, step: {
-            await pair.harness.drive(.setTransport(refused, owner: pair.harness.owner))
+            await pair.harness.drive(.attachTransport(refused, owner: pair.harness.owner))
         }, read: { await pair.harness.attachedGate() })
         #expect(gate.id == ObjectIdentifier(second) && gate.matches, "the refused attach changed nothing: \(gate)")
         #expect(refused.witnessCount == 1 && second.witnessCount == 1, "witness: refused \(refused.witnessCount), second \(second.witnessCount)")
@@ -5535,7 +5539,7 @@ struct KeeperFacadeSyncEntryTests {
         pair.transports = true
         let corePort = CoreDiffTraceTransport(CoreDiffTrace())
         await pair.harness.setTransport(corePort)
-        #expect(await pair.harness.steppedCount("setTransport") == 1, "the attach stepped once, before the call returned")
+        #expect(await pair.harness.steppedCount("attachTransport") == 1, "the attach stepped once, before the call returned")
         #expect(await pair.harness.attachedGate().matches)
         _ = await coreJoin(pair, "p1", "c1")
         await pair.expectClean("after the attach and a join")
@@ -5576,7 +5580,7 @@ struct KeeperFacadeSyncEntryTests {
             turns.assumeIsolated { coreAnswer.set(Self.call(entry, on: $0, via: corePort)) } // lint-allow: turns-isolated: a port's callback into the facade during a core step, which the facade refuses
             coreClosesAtSite.set(Self.closes(corePort))
         }
-        let attachesBefore = await pair.harness.steppedCount("setTransport")
+        let attachesBefore = (await pair.harness.steppedCount("attachTransport") + pair.harness.steppedCount("detachTransport"))
         let joinSyncsBefore = await pair.harness.steppedCount("requestJoinSyncTurn")
         let resumesBefore = await pair.harness.steppedCount("resume")
         let coreBefore = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
@@ -5591,7 +5595,7 @@ struct KeeperFacadeSyncEntryTests {
         }, read: { await pair.harness.attachedGate() })
 
         // Read right after the step: a send the facade let through would have stepped by now.
-        #expect(await pair.harness.steppedCount("setTransport") == attachesBefore, "no .setTransport stepped")
+        #expect((await pair.harness.steppedCount("attachTransport") + pair.harness.steppedCount("detachTransport")) == attachesBefore, "no .attachTransport or .detachTransport stepped")
         #expect(await pair.harness.steppedCount("requestJoinSyncTurn") == joinSyncsBefore, "no .requestJoinSyncTurn stepped")
         #expect(await pair.harness.steppedCount("resume") == resumesBefore, "no .resume stepped")
         #expect(coreAnswer.value == entry.refusedAnswer, "the refused call's answer: \(String(describing: coreAnswer.value))")
@@ -5624,7 +5628,7 @@ struct KeeperFacadeSyncEntryTests {
             turns.assumeIsolated { calledBack.set(Self.call(.setTransport, on: $0, via: corePort)) } // lint-allow: turns-isolated: a callback from the query's witness into the facade, which the facade refuses
             closesAtSite.set(Self.closes(corePort))
         }
-        let attachesBefore = await pair.harness.steppedCount("setTransport")
+        let attachesBefore = (await pair.harness.steppedCount("attachTransport") + pair.harness.steppedCount("detachTransport"))
         let syncsBefore = await pair.harness.differentialRead().model.requestedSyncTurnsForTesting[.syncNow, default: 0]
         let before = (await source.reentryViolationsForTesting, await source.reentriesAppliedInCallForTesting, await source.lateReentriesAppliedForTesting)
         let gateBefore = await pair.harness.attachedGate()
@@ -5638,7 +5642,7 @@ struct KeeperFacadeSyncEntryTests {
         }, read: { await pair.harness.attachedGate() })
 
         #expect(calledBack.value == "-", "the callback ran: \(String(describing: calledBack.value))")
-        #expect(await pair.harness.steppedCount("setTransport") == attachesBefore, "no .setTransport stepped")
+        #expect((await pair.harness.steppedCount("attachTransport") + pair.harness.steppedCount("detachTransport")) == attachesBefore, "no .attachTransport or .detachTransport stepped")
         // `syncTurnNow` answers the failure its witness's refusal caused, as a refusal in the
         // phase does (K2-3; before, it answered `.skipped`).
         #expect(query == .syncTurnTicket ? answer == "nil" : answer.hasPrefix("landFailed"), "the query's answer: \(answer)")
@@ -6179,7 +6183,7 @@ struct KeeperFacadeDrainWaitTests {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "facade-drain-wait")
         let coreTrace = CoreDiffTrace()
         let corePort = CoreDiffTraceTransport(coreTrace)
-        await pair.harness.drive(.setTransport(corePort, owner: pair.harness.owner))
+        await pair.harness.drive(.attachTransport(corePort, owner: pair.harness.owner))
 
         // No drain yet: the wait returns at once.
         guard await valueWithinHangBound(Task { await pair.harness.waitUntilDrained(); return true }) != nil else {

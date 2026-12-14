@@ -7,7 +7,7 @@
 #    Examples and Tools, per file and symbol, at REF. scripts/l2d-census.allow lists
 #    `path symbol count reason`; a count above the allowlist (an unlisted file allows 0) fails.
 # 2. The migration list (§3.5): every keeper built outside the core tests, with whether its
-#    builder passes `transport:` and whether the file attaches one later (`setTransport`). A keeper
+#    builder passes `transport:` and whether the file attaches one later (`attachTransport`, or the deprecated `setTransport`). A keeper
 #    with neither has no port: its inputs run as turns and its outputs are recorded, not delivered.
 #    Core test files are counted per file.
 #
@@ -90,7 +90,7 @@ printf '\nMigration list: keepers built outside the core tests\n'
     if grep -q -E 'transport:[[:space:]]*nil' <<<"$args"; then port="transport: nil"
     elif grep -q -E 'transport:' <<<"$args"; then port="transport: argument"
     else port="no transport:"; fi
-    if grep -q -E 'setTransport\(' <<<"$content"; then later="setTransport in file"; else later="never attached"; fi
+    if grep -q -E '(set|attach)Transport\(' <<<"$content"; then later="setTransport in file"; else later="never attached"; fi
     printf '  %s:%s  %s, %s\n' "$path" "$line" "$port" "$later"
   done
 
@@ -98,7 +98,7 @@ printf '\nCore tests: keepers built per file (no setTransport in the file = port
 { git grep -c -E 'LandKeeper(<[A-Za-z0-9_.]+>)?\(' "$ref" -- Tests 2>/dev/null || true; } | sed -E "s#^$ref:##" |
   while IFS=: read -r path count; do
     content=$(git show "$ref:$path" </dev/null)
-    if grep -q -E 'setTransport\(|transport:[[:space:]]*[A-Za-z(]' <<<"$content"; then kind="attaches"; else kind="portless"; fi
+    if grep -q -E '(set|attach)Transport\(|transport:[[:space:]]*[A-Za-z(]' <<<"$content"; then kind="attaches"; else kind="portless"; fi
     printf '  %-80s %3d  %s\n' "$path" "$count" "$kind"
   done | sort -k3,3 -k1,1
 

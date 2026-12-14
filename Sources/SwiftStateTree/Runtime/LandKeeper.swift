@@ -246,7 +246,40 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// `LandFailure.Kind.keeperReentry` (#700 K1b-5a), as the other adapter-facing entries are.
     /// On a live keeper the refusal covers the whole step that runs the turn, not only its body:
     /// a callback from any part of the step is refused the same way.
+    @available(*, deprecated, message: "Use attachTransport(_:) to attach and detachTransport() to detach; a keeper's transport is attached once")
     public func setTransport(_ transport: LandKeeperTransport?) {
+        applyTransport(transport)
+    }
+
+    /// Attaches the keeper's transport (#1522). A keeper's transport is attached once, for its
+    /// life: the transport given at init counts as the attach. On a live keeper the attach is the
+    /// `.attachTransport` input's step, and this returns that step's answer. The witness rule and
+    /// the re-evaluation keeper's rule are `setTransport`'s, above.
+    @discardableResult
+    public func attachTransport(_ transport: any LandKeeperTransport) async -> Result<Void, TransportAttachRefusal> {
+        if let liveTurns {
+            // Bound first (`bindOwned`), so the init's own attach step queues ahead of this one.
+            forwardSync(to: liveTurns) { _ in }
+            return await liveTurns.attachTransport(transport)
+        }
+        applyTransport(transport)
+        return .success(())
+    }
+
+    /// Detaches the keeper's transport (#1522 §3.3): the re-evaluation keeper's headless replay,
+    /// and tests. On a live keeper it is the `.detachTransport` input's step.
+    public func detachTransport() async {
+        if let liveTurns {
+            forwardSync(to: liveTurns) { _ in }
+            await liveTurns.detachTransport()
+            return
+        }
+        applyTransport(nil)
+    }
+
+    /// The deprecated `setTransport(_:)`'s body, which stays synchronous: a live keeper forwards
+    /// to its core's synchronous entry; a re-evaluation keeper applies it here.
+    func applyTransport(_ transport: LandKeeperTransport?) {
         // The core path (4d-5 step 3a): the facade twin answers.
         if let liveTurns { return forwardSync(to: liveTurns) { $0.setTransport(transport) } }
         guard sentinel.bodyDepth == 0 else {
@@ -1792,7 +1825,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             notedFailure: landNotedFailure,
             transport: twinTransport
         )
-        // The twin's stored binding, as `.setTransport`'s step would store it: the witness for
+        // The twin's stored binding, as `.attachTransport`'s step would store it: the witness for
         // this keeper, the core's owner (K2-2 commit 3a).
         side.attachedSyncsInTurn = twinTransport?.runsSyncPhaseInTurn(of: self) ?? false
         // The players' services live on the side, beside the entries the model copy carries.

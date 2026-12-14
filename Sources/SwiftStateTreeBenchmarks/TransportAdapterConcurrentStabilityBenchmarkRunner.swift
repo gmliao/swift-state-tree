@@ -146,7 +146,7 @@ struct TransportAdapterConcurrentStabilityBenchmarkRunner: BenchmarkRunner {
             codec: JSONTransportCodec(),
             logger: benchmarkLogger
         )
-        await keeper.setTransport(adapter)
+        _ = await keeper.attachTransport(adapter)
         await mockTransport.setDelegate(adapter)
         
         // Connect and join all players

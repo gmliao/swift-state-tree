@@ -1031,7 +1031,7 @@ extension LandKeeper {
                 // With no await since the turn: the released stand-in, then the detach, at depth
                 // zero (a body's `setTransport` is refused).
                 releasedTransport = ReleasedLandTransport(landID: behavior.config.actualLandID ?? definition.id, logger: behavior.logger)
-                setTransport(nil)
+                applyTransport(nil)
                 return
             }
         }

@@ -50,7 +50,7 @@ public struct TransportAdapterBenchmarkHandle<State: StateNodeProtocol>: Sendabl
         adapter = container.transportAdapter
     }
 
-    /// The adapter as the keeper's transport (`LandKeeper.setTransport`).
+    /// The adapter as the keeper's transport (`LandKeeper.attachTransport`).
     public var keeperTransport: any LandKeeperTransport { adapter }
 
     /// The adapter as the transport's delegate (`setDelegate`).
@@ -105,7 +105,7 @@ public struct TransportAdapterBenchmarkHandle<State: StateNodeProtocol>: Sendabl
     /// firstSync go out in the join's flip, after OnJoin, so the caller sends neither. Returns
     /// once the session flipped; `nil` when the join was denied; throws `JoinFlipError` when the
     /// flip failed. It completes in a turn only when the keeper is bound to this adapter
-    /// (`keeper.setTransport(keeperTransport)`): `Joined.completedInTurn` false is the fallback,
+    /// (`keeper.attachTransport(keeperTransport)`): `Joined.completedInTurn` false is the fallback,
     /// where nothing was sent to the session and every sync skips it.
     nonisolated(nonsending) public func performJoin(
         playerSession: PlayerSession,

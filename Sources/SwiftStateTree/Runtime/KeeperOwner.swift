@@ -68,12 +68,34 @@ extension LiveLandTurns {
         return (reported, inStep)
     }
 
-    /// `LandKeeper.setTransport(_:)`: the `.setTransport` input, which steps now when no step
-    /// or batch runs.
+    /// The deprecated `LandKeeper.setTransport(_:)`: a port sends `.attachTransport`, nil sends
+    /// `.detachTransport`, each without a reply, stepping now when no step or batch runs. It stays
+    /// synchronous, so a call from a port callback inside a step is refused here (#1522 §3.2).
     func setTransport(_ transport: (any LandKeeperTransport)?) {
         guard !refusesDuringStep("setTransport") else { return }
         guard let owner = ownerKeeper else { return }
-        sendNoted(.setTransport(transport, owner: owner))
+        if let transport {
+            sendNoted(.attachTransport(transport, owner: owner))
+        } else {
+            sendNoted(.detachTransport)
+        }
+    }
+
+    /// `LandKeeper.attachTransport(_:)`: the `.attachTransport` input, awaited for its step's
+    /// answer (#1522 §3.1). A released keeper answers `.landEnded`.
+    func attachTransport(_ transport: any LandKeeperTransport) async -> Result<Void, TransportAttachRefusal> {
+        guard let owner = ownerKeeper else { return .failure(.landEnded) }
+        guard case let .transportAttach(refused)? = try? await callNoted(.attachTransport(transport, owner: owner), cancellation: .ignoresCancel) else {
+            return .failure(.landEnded)
+        }
+        if let refused { return .failure(refused) }
+        return .success(())
+    }
+
+    /// `LandKeeper.detachTransport()`: the `.detachTransport` input, awaited for its step.
+    func detachTransport() async {
+        guard ownerKeeper != nil else { return }
+        _ = try? await callNoted(.detachTransport, cancellation: .ignoresCancel)
     }
 
     /// `LandKeeper.syncTurnNow(via:reason:ticket:)`: the `.syncTurnNow` query. Refused during a

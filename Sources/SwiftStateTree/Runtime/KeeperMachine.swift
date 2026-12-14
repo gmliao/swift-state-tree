@@ -270,12 +270,16 @@ enum KeeperInput: Sendable {
     /// An input drain a flow's wait scheduled (the keeper's `scheduleInputDrain` task), queued
     /// behind `.land`.
     case inputDrainDue
-    /// The owner attaches a transport, or detaches it with nil: the keeper's `setTransport`, as a
-    /// step (K2-2 commit 3a). `owner` stands in for the keeper reference the witness is asked
-    /// about. A `.control` input, so a closed intake never drops it. Commit 4's facade is its
-    /// sender, and refuses a call made during a step, as the keeper's `noteReentry` does (a send
-    /// from a step is queued); the harness sends it outside a step.
-    case setTransport((any LandKeeperTransport)?, owner: any AnyObject & Sendable)
+    /// The owner attaches a transport: the keeper's `attachTransport` (and the deprecated
+    /// `setTransport` with a port), as a step (K2-2 commit 3a; #1522 split the input). `owner`
+    /// stands in for the keeper reference the witness is asked about. A caller is answered
+    /// `.transportAttach`. A `.control` input, so a closed intake never drops it. The facade
+    /// refuses a call made during a step, as the keeper's `noteReentry` does (a send from a step
+    /// is queued); the harness sends it outside a step.
+    case attachTransport(any LandKeeperTransport, owner: any AnyObject & Sendable)
+    /// The owner detaches its transport: the keeper's `detachTransport` (and the deprecated
+    /// `setTransport(nil)`), as a step. A caller is answered `.done`. A `.control` input.
+    case detachTransport
     /// The transport's `requestJoinSyncTurn` (K2-2 commit 3b, rev 3's MF4): a sync-only turn for
     /// joins that became ready outside a turn, answered `.done` once its step ran. A `.control`
     /// input, as the keeper's method neither waits for the initialization nor is held by a
@@ -352,7 +356,7 @@ enum KeeperInputRoutes {
         .syncStreamDraft,
         .initialize,
         .shutdown, .drainStart,
-        .tickRecordTaken, .shutdownRecorded, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue,
+        .tickRecordTaken, .shutdownRecorded, .attachTransport, .detachTransport, .requestJoinSyncTurn, .syncFollowUpDue,
         .serverInput,
         // 4d-5: the empty-room timer's firing (core gap: the core had no input for it).
         .destroyTimerFired,
@@ -404,7 +408,7 @@ extension KeeperQuery {
 /// Each `KeeperInput` case by name: `route` is exhaustive, so a new case needs a route here, and
 /// the census checks that every route is routed or deferred.
 enum KeeperInputRoute: String, CaseIterable, Sendable {
-    case action, clientEvent, join, leave, flowStep, tickDue, syncDue, loopsDue, loopTickEnded, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, actionResolved, actionJobReleased, awaitActionResult, initialize, recordTaken, inputDrainDue, startLand, drainStart, tickRecordTaken, shutdownRecorded, setTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitTest, countLeaveEndWaiters, markDrainingForTesting, takeSequenceWhileLentForTesting, restartLoopsForTesting, flowForTesting
+    case action, clientEvent, join, leave, flowStep, tickDue, syncDue, loopsDue, loopTickEnded, freeze, resume, shutdown, awaitInitialized, awaitDrained, endCoreForTesting, joinCallerCancelled, syncStreamDraft, actionResolved, actionJobReleased, awaitActionResult, initialize, recordTaken, inputDrainDue, startLand, drainStart, tickRecordTaken, shutdownRecorded, attachTransport, detachTransport, requestJoinSyncTurn, syncFollowUpDue, serverInput, destroyTimerFired, landFailure, awaitActionJobs, failLandForTesting, awaitTest, countLeaveEndWaiters, markDrainingForTesting, takeSequenceWhileLentForTesting, restartLoopsForTesting, flowForTesting
 }
 
 extension KeeperInput {
@@ -439,7 +443,8 @@ extension KeeperInput {
         case .drainStart: .drainStart
         case .tickRecordTaken: .tickRecordTaken
         case .shutdownRecorded: .shutdownRecorded
-        case .setTransport: .setTransport
+        case .attachTransport: .attachTransport
+        case .detachTransport: .detachTransport
         case .requestJoinSyncTurn: .requestJoinSyncTurn
         case .syncFollowUpDue: .syncFollowUpDue
         case .serverInput: .serverInput
@@ -693,6 +698,8 @@ enum KeeperReply: Sendable {
     /// `.freeze`'s answer: how the drain ended (#730), by the keeper's closed-first rule.
     case frozen(DebugDrainOutcome)
     case done
+    /// `.attachTransport`'s answer (#1522): nil when the port was attached.
+    case transportAttach(refused: TransportAttachRefusal?)
     /// A test count (`.countLeaveEndWaiters`).
     case count(Int)
     /// A tickless server input's outcome (`.serverInput`).
@@ -748,7 +755,7 @@ extension KeeperModel {
     /// depends on the input alone, as `TurnMachine.inputPolicy` requires.
     func inputPolicy(for input: KeeperInput) -> InputPolicy<KeeperKey> {
         switch input {
-        case .flowStep, .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .initialize, .setTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .loopsDue, .loopTickEnded, .failLandForTesting, .awaitActionResult, .awaitTest, .countLeaveEndWaiters, .markDrainingForTesting, .takeSequenceWhileLentForTesting, .restartLoopsForTesting, .flowForTesting: .control
+        case .flowStep, .resume, .shutdown, .awaitDrained, .awaitActionJobs, .endCoreForTesting, .joinCallerCancelled, .awaitInitialized, .drainStart, .initialize, .attachTransport, .detachTransport, .requestJoinSyncTurn, .syncFollowUpDue, .destroyTimerFired, .loopsDue, .loopTickEnded, .failLandForTesting, .awaitActionResult, .awaitTest, .countLeaveEndWaiters, .markDrainingForTesting, .takeSequenceWhileLentForTesting, .restartLoopsForTesting, .flowForTesting: .control
         default: .normal(waitsFor: nil, belongsTo: nil)
         }
     }
@@ -827,8 +834,12 @@ extension KeeperModel {
                 failureSubmittedBeforeStart = nil
                 _ = turn.queue(.landFailure(failure), behind: .land)
             }
-        case let .setTransport(port, owner):
+        case let .attachTransport(port, owner):
             stepRunningOnFailure(behavior, store, &turn) { m, side, outputs in m.setTransportBody(behavior, &side, &outputs, port, owner: owner) }
+            if let caller = turn.input { turn.reply(to: caller, .success(.transportAttach(refused: nil))) }
+        case .detachTransport:
+            stepRunningOnFailure(behavior, store, &turn) { m, side, outputs in m.setTransportBody(behavior, &side, &outputs, nil, owner: nil) }
+            if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case let .syncFollowUpDue(id):
             withUnsafeMutablePointer(to: &turn) { t in
                 stepTakingOnFailure(behavior, store, t) { m, side, outputs in m.syncFollowUpDueBody(behavior, &side, &outputs, id: id) }
@@ -1972,7 +1983,7 @@ extension KeeperModel {
         behavior.flowReads?.credits.retire()
         // The keeper's two calls after `onLandDestroyed` (M10), in this step: the released
         // stand-in replaces the transport, so the adapter is let go (#346), and a later
-        // `.setTransport` attaches the stand-in too (`setTransportBody`).
+        // `.attachTransport` and `.detachTransport` attach the stand-in too (`setTransportBody`).
         store.withSide { side in
             let standIn = ReleasedLandTransport(landID: behavior.config.actualLandID ?? behavior.ops.landID, logger: behavior.logger)
             side.releasedStandIn = standIn
@@ -2420,7 +2431,7 @@ extension KeeperModel {
     }
 
     /// The port's two reads go through `callOut`.
-    mutating func setTransportBody(_ behavior: KeeperBehavior, _ side: inout KeeperTurnSide, _ outputs: inout TurnOutputs, _ port: (any LandKeeperTransport)?, owner: any AnyObject & Sendable) {
+    mutating func setTransportBody(_ behavior: KeeperBehavior, _ side: inout KeeperTurnSide, _ outputs: inout TurnOutputs, _ port: (any LandKeeperTransport)?, owner: (any AnyObject & Sendable)?) {
         if destructionFinished {
             side.attachedTransport = side.releasedStandIn
             side.attachedSyncsInTurn = false
@@ -2431,7 +2442,7 @@ extension KeeperModel {
         // On a failed land (its step's prologue failed it, or earlier) the port is bound but not
         // asked (#1425 M1, the attach's exception): the failure's teardown closes through it, and
         // nothing else goes out on it, so neither the witness nor the fold flag is read.
-        if let port, !(port is ReleasedLandTransport), side.failure == nil {
+        if let port, let owner, !(port is ReleasedLandTransport), side.failure == nil {
             // In the keeper's order: the witness, its check (a trap), then the fold flag. A
             // refused call ends a tickless land's turn record, as a refused join's turn does.
             let mark = recorderSubmissionCount

@@ -181,12 +181,12 @@ package struct KeeperTurnSide {
     /// `attachedTransport`; a step's end checks the two agree in debug builds.
     let sharedAttachedGate: KeeperAttachedGate
     /// A core's stored binding (K2-2 commit 3a): the attached port's witness answer for its owner,
-    /// read once by `.setTransport`'s step (the adapter's answer is fixed per attachment: its
+    /// read once by `.attachTransport`'s step (the adapter's answer is fixed per attachment: its
     /// `keeper` is a `let`). False with no port or the released stand-in. Unused on the keeper's
     /// side, which asks the port at each use.
     var attachedSyncsInTurn = false
     /// A core's released stand-in, made by the drain's end (`drainEnded`, the keeper's
-    /// `releasedTransport`): a later `.setTransport` attaches it.
+    /// `releasedTransport`): a later `.attachTransport` attaches it.
     var releasedStandIn: ReleasedLandTransport?
     /// The drain flow's port (F5a, #698), captured by its begin, or by the land's failure for a
     /// failure start: its notice and `notify` links tell it.
@@ -351,7 +351,7 @@ package struct KeeperTurnSide {
 
     func syncsInTurn(_ behavior: KeeperBehavior) -> Bool {
         guard behavior.config.mode == .live else { return false }
-        // A core reads its stored binding (K2-2 commit 3a), set by `.setTransport`'s step.
+        // A core reads its stored binding (K2-2 commit 3a), set by `.attachTransport`'s step.
         if coreInputReplies.onCore { return storedSyncsInTurn }
         guard let keeper = keeperReference.keeper else { return false }
         return attachedTransport?.runsSyncPhaseInTurn(of: keeper) ?? false

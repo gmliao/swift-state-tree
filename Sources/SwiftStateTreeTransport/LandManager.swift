@@ -701,7 +701,7 @@ public actor LandManager<State: StateNodeProtocol>: LandManagerProtocol where St
         lastBuiltKeeperForTesting = keeper
         lastBuiltAdapterForTesting = transportAdapter
         await holds.at(.wiring)
-        await keeper.setTransport(transportAdapter)
+        _ = await keeper.attachTransport(transportAdapter)
         
         // Only set delegate if we created the transport (own it)
         // If sharedTransport is provided, LandRouter handles delegation
