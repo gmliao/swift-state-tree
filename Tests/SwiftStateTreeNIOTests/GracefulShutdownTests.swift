@@ -237,6 +237,9 @@ private struct Fixture {
         await host.setShutdownDeadlinesForTesting(deadlines)
         if start { try await host.start() }
         let server = try #require(await host.shutdownParticipantsForTesting.first as? NIOLandServer<ShutdownState>)
+        // The join budget off, as the routed form sets it (#1319 §3.2.1, #1543): the router's
+        // own budget here, and the adapter's fallback by the task-local `startJoin` sends under.
+        await server.landRouter.setJoinTimeoutForTesting(.zero)
         return Fixture(host: host, server: server)
     }
 
@@ -278,7 +281,9 @@ private struct Fixture {
         let connection = await connect(session)
         let frame = try joinFrame(player: player)
         let router = server.landRouter
-        return (session, connection, Task { await router.onMessage(frame, from: session) })
+        return (session, connection, Task {
+            await JoinTimeoutConfig.$budgetOverrideForTesting.withValue(.zero) { await router.onMessage(frame, from: session) }
+        })
     }
 
     func keeper() async throws -> LandKeeper<ShutdownState> {

@@ -12,6 +12,10 @@ the raw calls that bypass it:
   `stepTicks(until:)` is public since F1 (#1314) and steps ticks the harness doesn't see.
 - adapter-join: an adapter's `.performJoin(` (the join a transport test makes past the
   harness's adapter form, `AdapterTestHarness`).
+- adapter-init: `TransportAdapter(` or `TransportAdapter<…>(` (rev 0.3, #1543): an adapter built
+  past the adapter form, whose join budget isn't off. Not counted in `AdapterTestHarness.swift`.
+- router-init: `LandRouter(` or `LandRouter<…>(` (rev 0.3): a router built past the routed
+  form, `RoutedLandHarness`. Not counted in `RoutedLandHarness.swift`.
 
 Tests/**/*.swift is read with `//` comments stripped. A call spread over lines counts on the line
 of its name. A hit inside a string literal counts too (the self-test pins that limit).
@@ -23,7 +27,9 @@ per file and rule, sorted by file then rule:
 - a line naming a file that doesn't exist: fails.
 
 A deliberate raw call outside the baseline carries `// keeper-entry: allow <reason>` on the line
-the call is counted on; it isn't counted. A marker without a reason fails.
+the call is counted on; it isn't counted. A marker without a reason fails. A row whose subject is
+the join budget marks its raw construction `// keeper-entry: allow join-budget <reason>`; a
+`join-budget` marker with nothing after it fails too.
 
 With `--base-baseline <file>` (the base branch's baseline), each file and rule above its line in
 the base's table prints `BASELINE RAISED: <rule> <file> a -> b` and a warning, so the change's
@@ -47,6 +53,18 @@ RULES = {
     "keeper-leave": re.compile(r"\.leave\(\s*playerID\s*:"),
     "keeper-tick": re.compile(r"(?<!func )\b(?:stepTickOnce|stepTicks)\s*(?:<[^()]*?>)?\s*\("),
     "adapter-join": re.compile(r"\.performJoin\s*\("),
+    "adapter-init": re.compile(r"\bTransportAdapter\s*(?:<[^()]*?>)?\s*\("),
+    "router-init": re.compile(r"\bLandRouter\s*(?:<[^()]*?>)?\s*\("),
+}
+# The forms' own files, where their rule's construction is the form's (#1319 §4, rev 0.3).
+EXEMPT = {
+    "adapter-init": ("Tests/SwiftStateTreeTestSupport/AdapterTestHarness.swift",),
+    "router-init": ("Tests/SwiftStateTreeTransportTests/RoutedLandHarness.swift",),
+}
+HINT = {
+    None: "Build and drive the keeper through KeeperTestHarness; a deliberate raw call carries `// keeper-entry: allow <reason>`.",
+    "adapter-init": "Build the adapter through AdapterTestHarness, whose join budget is off; a row about the budget marks a raw one `// keeper-entry: allow join-budget <reason>`.",
+    "router-init": "Build the router through RoutedLandHarness, whose join budget is off; a row about the budget marks a raw one `// keeper-entry: allow join-budget <reason>`.",
 }
 MARKER = re.compile(r"//\s*keeper-entry:\s*allow\b(.*)$")
 
@@ -59,7 +77,10 @@ def scan(text: str):
     for number, line in enumerate(lines, 1):
         marker = MARKER.search(line)
         if marker:
-            if marker.group(1).strip():
+            reason = marker.group(1).strip()
+            if reason.startswith("join-budget"):
+                reason = reason[len("join-budget"):].strip()
+            if reason:
                 allowed.add(number)
             else:
                 bare.append(number)
@@ -86,6 +107,8 @@ def count(root: pathlib.Path):
         name = path.relative_to(root).as_posix()
         found, unexplained = scan(path.read_text(encoding="utf-8"))
         for rule, n in found.items():
+            if name in EXEMPT.get(rule, ()):
+                continue
             counts[(name, rule)] = n
         bare += [f"{name}:{number}" for number in unexplained]
     return counts, bare
@@ -136,8 +159,7 @@ def check(root: pathlib.Path, base_baseline=None) -> int:
         if have > was:
             failed += 1
             print(
-                f"lint-keeper-entry: {name}: {have} {rule} call(s), baseline {was}. Build and drive the keeper "
-                "through KeeperTestHarness; a deliberate raw call carries `// keeper-entry: allow <reason>`.",
+                f"lint-keeper-entry: {name}: {have} {rule} call(s), baseline {was}. " + HINT.get(rule, HINT[None]),
                 file=sys.stderr,
             )
         elif have < was and (root / name).is_file():
@@ -160,7 +182,7 @@ def check(root: pathlib.Path, base_baseline=None) -> int:
                     f"::warning file={BASELINE}::the keeper-entry baseline of {rule} in {name} rose from "
                     f"{base.get(key, 0)} to {now[key]}; the change's description states the reason"
                 )
-    print(f"lint-keeper-entry: {sum(now.values())} raw keeper calls in {len({n for n, _ in now})} files, at the baseline")
+    print(f"lint-keeper-entry: {sum(now.values())} raw calls in {len({n for n, _ in now})} files, at the baseline")
     return 0
 
 
@@ -178,6 +200,11 @@ def self_test() -> int:
         ("a tick step counts, its declaration doesn't", {t: ["await keeper.stepTickOnce()", "func stepTickOnce() async {}"]}, f"1 keeper-tick {t}\n", None, 0, None),
         ("stepTicks counts, its declaration doesn't", {t: ["try await keeper.stepTicks(until: { $0 })", "func stepTicks<T>(until: T) {}"]}, f"1 keeper-tick {t}\n", None, 0, None),
         ("an adapter's performJoin counts", {t: ["try await adapter.performJoin(", "    playerSession: s, clientID: c, sessionID: i, authInfo: nil)"]}, f"1 adapter-join {t}\n", None, 0, None),
+        ("an adapter built past the form counts, its type and a benchmark handle don't", {t: ["let a = TransportAdapter(keeper: k, transport: t, landID: l)", "let b: TransportAdapter? = nil", "let h = TransportAdapterBenchmarkHandle(a)", "f(TransportAdapter.self)"]}, f"1 adapter-init {t}\n", None, 0, None),
+        ("a router built past the form counts, generic too", {t: ["let r = LandRouter<S>(landManager: m, landTypeRegistry: g, transport: t)", "let q = LandRouter(landManager: m)", "let x: LandRouter<S>? = nil"]}, f"2 router-init {t}\n", None, 0, None),
+        ("the forms' own files don't count their rule", {"Tests/SwiftStateTreeTestSupport/AdapterTestHarness.swift": ["let a = TransportAdapter(keeper: k)"], "Tests/SwiftStateTreeTransportTests/RoutedLandHarness.swift": ["let r = LandRouter<S>(landManager: m)", "let a = TransportAdapter(keeper: k)"]}, "1 adapter-init Tests/SwiftStateTreeTransportTests/RoutedLandHarness.swift\n", None, 0, None),
+        ("a join-budget marker with a reason isn't counted", {t: ["let r = LandRouter<S>(landManager: m) // keeper-entry: allow join-budget the row times its own join out"]}, "", None, 0, None),
+        ("a join-budget marker without a reason fails", {t: ["let r = LandRouter<S>(landManager: m) // keeper-entry: allow join-budget"]}, "", None, 1, None),
         ("a comment doesn't count", {t: ["// k.join(playerID: p)", "x() // LandKeeper(definition: d)"]}, "", None, 0, None),
         ("a string literal counts (the lint's limit)", {t: ['let s = "k.join(playerID: p)"']}, f"1 keeper-join {t}\n", None, 0, None),
         ("an allow marker with a reason isn't counted", {t: ["let k = LandKeeper(definition: d) // keeper-entry: allow the loop's own cadence"]}, "", None, 0, None),
