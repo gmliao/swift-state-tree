@@ -70,7 +70,7 @@ struct TransportAdapterInitialSnapshotTests {
         #expect(playerSession.metadata["jwt-key"] == "jwt-value", "JWT metadata should still be present (merged)")
     }
     
-    @Test("LandRouter uses shared join logic correctly")
+    @Test("LandRouter uses shared join logic correctly", .joinBudgetOff)
     func testLandRouterUsesSharedJoinLogic() async throws {
         // Arrange
         let transport = WebSocketTransport()

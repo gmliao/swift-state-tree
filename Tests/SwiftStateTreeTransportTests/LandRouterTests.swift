@@ -41,7 +41,7 @@ private func joinResponseAdvertisesMessagePack(_ frame: Data) -> Bool {
     return response.success && response.encoding == "messagepack"
 }
 
-@Suite("LandRouter Tests")
+@Suite("LandRouter Tests", .joinBudgetOff)
 struct LandRouterTests {
 
     // Helper to setup the router stack
@@ -996,7 +996,8 @@ private func routerTestPollUntil(_ condition: () async -> Bool) async -> Bool {
 // MARK: - In-turn join failures (#69)
 
 @Suite(
-    "LandRouter: an in-turn join that fails before its flip is cleaned up"
+    "LandRouter: an in-turn join that fails before its flip is cleaned up",
+    .joinBudgetOff
 )
 struct LandRouterJoinFlipFailureTests {
     /// Joins `player-1` (creating the land), returns its container.
