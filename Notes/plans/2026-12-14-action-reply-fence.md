@@ -1,0 +1,250 @@
+# Plan: the adapter's remaining actor paths onto its core (#1312, B2 rows A15–A18, A29, A30)
+
+Rev 2.1, plan only. Base: main at 2089e502.
+
+**Rev 2.1** folds in Review's NOT GO on rev 2 (a7d663741):
+- **must:** the drain's dispatch is an adapter effect that `perform` runs, not a flow worker's call. A worker holds only the keeper and transport ports. The dispatch re-checks its drain instance with `core.read` at `dispatchInbound`'s entry, which closes the window between the pop and the dispatch that the hop opens. Row m2 pins it with a hold before the entry and a mutant (§2.2).
+- **should:** m4's ordering argument is `TurnActor.send`'s contract (§2.2).
+
+**Rev 2 narrows the plan.** It folds in two NOT GO verdicts on rev 1 (61c48426d): Review's, and the Codex track's (9 must, 6 should, 5 nit). Both found that rev 1's common shape didn't hold. The probes P7–P9 confirm three reasons:
+- **The join doesn't hold the session lane until its flip.** `joinStart` holds it only through the keeper join's intake (P7). "The deferral is the lane" was wrong. The gate is the joining record, per attempt.
+- **A host can't end a flow instance's requests by ending a key of its own.** The requests sit on the engine's keys, and a host-ended key asserts (P8). The host ends instances with `flowEnd(where:)`.
+- **A flow's acquired holds are released only when the instance exits** (Codex M4). A frame can't release its lane once its request is out.
+
+So rev 2 does two things:
+- It details **M1 (the inbound deferral and its drain: A15, A16, and A31's drain half)**, whose design the probes settle (§2–§4).
+- It keeps **M2 (actions and events, A18), M3 (land-failure closes, A30) and M4 (the debug freeze, A29) as an outline** with their open questions and the probes each owes (§5). Each gets its own plan revision, with probes, before its pull request.
+
+Rev 1's per-connection `.session` key (Review's must) is dropped along with the shape. q1 and q2 stay M2's acceptance rows.
+
+Rev 1 replaced rev 0.1's ticket fence, after the maintainer's decision: **move, not (b)** ([#1312, latest comment](https://github.com/gmliao/swift-state-tree/issues/1312)). The whole pass comes after B3-3d PR 1c and the attach-once change (#1522), and before `AdapterMachine`'s sub-structs. Rev 0's and rev 0.1's reading of today's answer paths still describes today (probes P1–P4).
+
+## 1. Audit: the B2 inventory at main 2089e502 (P5, P7, P9)
+
+The B2 plan (`Notes/plans/2026-12-09-b2-adapter-chains.md`) has rows A1–A32. Its line cites come from its own base. P5 re-reads each row's mechanism at 2089e502; these are source locations, and the status is read from them.
+
+The status column uses four values:
+- **done:** the row runs as a flow or an input of the adapter's core;
+- **in flight:** an open plan or PR owns the row;
+- **stays outside:** §1.1 gives the reason;
+- **open:** this plan moves the row.
+
+| Row | What | Status | Where |
+|---|---|---|---|
+| A1 | the land's membership queue | done | B3-1 #1262 (session lanes); B3-2c-2 #1325 deleted `enqueueMembership` |
+| A2 | disconnect vs a join in flight | done | B3-1b #1267, the `disconnect` flow (`TransportAdapter+Flows.swift:334`) |
+| A3 | join intake holds the queue | done | B3-2 #1320, `joinStart` (:529). It holds both lanes through the keeper join's intake only (:540, P7) |
+| A4 | the disconnect's leave across OnLeave | done | #1267 |
+| A5–A7 | join end, admission, closed admission | done | #1320, `joinEnd` (:447) |
+| A8–A10 | registrations, the entry read, the transport's registration | done | B3-1 #1269 (`register`, :375); B3-4 #1459 |
+| A11 | flip timeout | **in flight** | The chain is on the core (#1324, `flipTimeout`, :304). Its sleep is still a `Task` (TA:2354–2356). B3-3d PR 1c moves the budget's lifecycle |
+| A12 | the router's join budget | **in flight** | B3-3d 1b (#1497, merged) and 1c |
+| A13 | `onConnect` vs an older queued disconnect | open, **#652's** | `MembershipCoordinator.swift:70, 78` |
+| A14 | inbound frame N vs N+1 | stays outside | NIO's per-connection chain (§3) |
+| A15, A16 | frames deferred during an in-turn join, and their drain | **open: M1** | The gate is the joining record (TA:3770–3771). The drain is a `Task` (TA:691–697), started from the sync commit (TA:5938) |
+| A17 | a frame's admitted stamp vs a leave and rejoin during routing | **stays on its ticket** (rev 2) | `InboundSender`'s stamp and ticket (TA:3901–3917). A keeper-side leave and rejoin can run between the routing call and the keeper's intake; only a ticket read at the intake can tell them apart (Codex M5). A W row at a cross-actor boundary, which B2 §1 keeps on tickets |
+| A18 | a pending action's answer, and the client event's error reply | **open: M2, outline** | `actionResponseTickets` (TA:613); the event reply's membership stamp (TA:4128) |
+| A19 | answer order of two pending actions | stays (decided) | B2 promises **no** order between two pending answers (B2 plan:47). Nothing here promises the keeper's result order (Codex S5) |
+| A20 | the legacy join | done (removed) | #1487 |
+| A21–A23 | the not-in-turn initial sync | **still live at this base**, retired by #1333 | The callers TA:7059, `TransportAdapterBenchmarkHandle.swift:129` and `LandRouter.swift:1272`. Not moved |
+| A24, A25 | repair, lag timer | done | B2-1 #1229, B2-2 #1236 |
+| A26 | a close behind queued frames | stays outside | There are two kinds of close (Codex audit). **The writer's closes** are elements of the writer's FIFO and queue behind the frames (`OutboundWriter.swift:70–81, 215, 293–297`). **Detached closes** call the transport from a `Task` (TA:2089–2101, 5240–5242) after the session's state was ended in that segment |
+| A27 | one FIFO writer | stays outside | `OutboundWriter` (:180), a locked class; its enqueue is synchronous |
+| A28 | the in-turn sync's writer-drain wait | done, **on the keeper's core** | The keeper core's follow-up worker (`LiveLandTurns.swift:447`) |
+| A29 | debug freeze | **open: M4, outline** | `debugFreezeTickets`, the settle and auto-resume `Task`s (TA:7520, 7840) |
+| A30 | land-failure closes | **open: M3, outline** | `landDidFail` (`+LandKeeperTransport.swift:123`) has two branches. **The host branch** is `landFailureHook` (:124). **The direct branch** is `closeSessionsForLandFailure` (TA:5176), which ends each session's state, then awaits the closes. The keeper awaits `landDidFail` before it destroys the land (Codex M7) |
+| A31 | teardown | **partial** | `membershipTeardown` is on the core (#1262). `endSessionTicketsForTeardown` (TA:2175–2191) still ends `inboundAfterFlip` and the join waiters from actor code. M1 moves the drain half |
+| A32 | land destruction | stays outside | `onLandDestroyed` (:131) runs once, after the keeper's end |
+
+### 1.1 Rows that stay outside
+
+- **A14:** NIO's chain is the outer order (§3).
+- **A17:** stays on its ticket (above).
+- **A26, A27:** the writer is a synchronous FIFO. A producer's enqueue is one call with no await.
+- **A28:** already a request on the keeper's core.
+- **A32:** runs once after the keeper's end.
+- **Owned elsewhere:** A11 and A12 (B3-3d 1c), A13 (#652), A21–A23 (#1333).
+
+## 2. M1: the deferral's drain as a flow on the adapter's core
+
+### 2.1 What changes, and what doesn't
+
+The ingress (`_onMessageImpl`, TA:3757) stays actor code. Its order of checks stays as it is:
+1. the sync ACK bypass (TA:3763);
+2. a closed session's drop;
+3. the joining record's deferral (TA:3770–3771): the per-attempt gate, unchanged;
+4. a frame behind a running drain (`queueBehindDrain`);
+5. the direct dispatch.
+
+Steps 1–3 and 5 have no await before their act, so they need no move. A frame of a session with no drain takes the same path as today, which keeps the hot path unchanged (§4).
+
+The parts that move are the ones that await and then act:
+- the drain `Task` (`startInboundDrain`, TA:691–697);
+- its loop (`drainInbound`), with its replacement guard (#1033) and its ticket check before each dispatch (TA:3842, 3853);
+- the teardown's drain half (TA:2185–2188).
+
+### 2.2 The drain flow
+
+- **Start.** The sync commit starts the drain today, after the flip element's enqueue (TA:5938). That code runs in the keeper's step through the in-step port call. It becomes `send(.inboundDrainStart(sessionID, attempt))`: a synchronous, isolated submit, with no await and no cross-actor call.
+
+  **Why this is ordered** (rev 2.1, Review): `TurnActor.send`'s contract (`TurnActor.swift:50`, P10) is "steps now when the core is idle; queued when a step or batch runs".
+  - If the adapter's core is idle, the start steps inline, before `send` returns.
+  - If the call comes through a chain the adapter's core is already running (`syncTurnNow` from an adapter step), the input is queued to the end of that segment, in the same job.
+
+  Either way the drain begins before any later input of the adapter's core, and nothing steps the core re-entrantly. Row m4 pins both cases.
+- **The queue lives on the model.** It holds the deferred frames, their count and their bytes. It is keyed by session, and each entry carries the **instance ID** of the drain that owns it.
+- **One instance per drain.** Its links:
+  - `pop` (validate/apply): takes the oldest frame. If the queue is empty, it removes the entry and the instance ends.
+  - `dispatch`: its request is an **adapter effect**, `Effect.inboundDispatch(seam, sessionID, instance, frame)` (rev 2.1, Review's must). A flow worker can't make this call: workers hold only the keeper and transport ports (`TransportAdapter+Flows.swift:204`, P10), and their `AdapterAccess` acts are synchronous. `perform` (`TransportAdapter+TurnActor.swift:11`) runs the effect on the adapter: `await dispatchInbound(frame, from: sessionID, drain: instance)`. It returns `.result(seam, …)`, the same route `.flow`'s results take (:13), so the instance resumes at that seam. **Assumption**, settled by M1's PR: the engine accepts a link whose request the host performs under its own effect case. If it doesn't, the dispatch becomes a machine-level request outside the engine, whose result input is dropped unless the queue entry still names that instance.
+  - **The re-check at the entry** (rev 2.1). `perform` hops off the adapter's executor and back, so there is a window between the pop's step and the dispatch's start. Today there is none: the ticket check and the dispatch's start share one segment (TA:3853–3857), and `dispatchInbound` (TA:3864) has no check of its own. So `dispatchInbound`'s new `drain:` parameter is checked first, in the segment that starts the dispatch, before any await: `core.read { $0.inboundQueues[sessionID]?.instance == instance }`. A mismatch (the session ended, or a rejoin replaced the queue) drops the frame, counts it in `inboundDroppedForJoiningSessions` as today, and returns. Direct dispatches from the ingress pass no `drain:` and are checked as today, in their own segment.
+  - A gate back to `pop`, bounded by the queue limit plus one.
+
+  The next frame is popped only after the previous dispatch's result has stepped, so the drain keeps today's one-at-a-time order (Codex S3).
+- **The holds.** It acquires a new hold, `InboundHolds.drain(sessionID)`. It never takes the membership lanes (`MembershipHolds.session` / `.land`, P7). So a drain doesn't block that session's membership chains or another session's, and they don't block it (Codex S1). The hold is released when the instance exits (P8); that is the drain's end, which is what the ingress reads in its step 4.
+- **The end by the session.** A disconnect, a supersede, a close, the land failure's close and the teardown each end the drain with `flowEnd(where: { id, _ in id == queue[sessionID]?.instance })` (P8). That replaces both today's ticket check and the #1033 guard:
+  - a later join under the same `SessionID` starts its own instance and replaces the entry;
+  - an end that matches by instance ID can't touch the new entry.
+
+  A frame whose `dispatch` has passed the entry check finishes its routing, as today, because today's ticket check also runs before the dispatch, not during it. A frame popped but not yet past the entry check is dropped there and counted, as today's popped frame is.
+
+### 2.3 What is kept exactly (Codex S2)
+
+- **Both bounds:** count and bytes (`deferredInboundLimit`, TA:711).
+- **Both overflow policies.**
+  - A joining session over the bound: its join fails with `.inboundOverflow` (TA:3791). This stays in the ingress, since the joining record isn't moved.
+  - A flipped session over the bound, behind its drain: the session is closed with the `.inboundOverflow` error frame (TA:3810). This becomes the ingress's step 4 with the same accounting, applied to the model's queue through `core.send`.
+- **The ACK bypass** before every queue (TA:3763).
+- **The replacement guard:** the match by instance ID (§2.2).
+- **Decoding:** frames are queued as bytes and decoded at dispatch, as today. The plan doesn't decode before parking.
+
+### 2.4 The ingress's step 4
+
+Today, step 4 checks `inboundAfterFlip[sessionID] != nil`. After M1 it reads the model with `core.read` (TA:4630), a synchronous closure on the same executor, and appends with `core.send(.inboundQueued(…))`.
+
+Order holds for two reasons:
+- the append and the drain's pop are both steps of the same core, so they run in FIFO order;
+- NIO awaits `_onMessageImpl` before the next frame.
+
+**Assumption, row m1:** a `send`'s step runs before the next `_onMessageImpl` call can read the model. If it doesn't, step 4 uses `sendAndWait`, which replies once the append has stepped, at the cost of one await for frames behind a drain only.
+
+## 3. Ordering: A14 under M1
+
+**Today:**
+- NIO's `InboundTaskChain` awaits each frame's handling before the next (P6).
+- The deferral keeps arrival order in `joiningSessions[…].deferredInbound`.
+- The drain dispatches one at a time.
+- A frame that arrives during the drain queues behind it.
+
+**Under M1**, the order is the same: the same ingress checks, one queue on the model in arrival order, and a pop only after the previous dispatch's result has stepped. Row m1 pins it: frames that arrive during a held join, during the drain, and right after the drain ends reach the routing table in arrival order.
+
+## 4. Hot path
+
+**A frame of a session with no drain: no change.** It takes today's direct path. The only addition is step 4's model read, which is one `core.read` closure per frame (Codex S4: counted). **Assumption:** that read costs about as much as today's dictionary lookup. Row m1's A/B settles it.
+
+**A frame behind a drain** (only during a join's flip window) costs one core input and one drain step per frame. The routing's cost is unchanged.
+
+**Measurement:** an A/B on the measurement host after merge, on the merged SHA, not a gate (the A/B rule): `ServerLoadTest` (release), with the join-heavy scenario for the drain and the action scenario for the read. A regression opens an issue.
+
+## 5. M2–M4: outline and open questions
+
+Each needs its own plan revision, with probes, before its pull request. Each open question is a Codex r1 finding that the outline doesn't settle yet.
+
+**M2: actions and events (A18, A19).**
+- **Shape:**
+  - a flow per action and per event;
+  - the keeper calls as requests;
+  - the answer emitted from the step;
+  - the instance ended by `flowEnd(where:)` at the connection's end.
+- **Open questions:**
+  - **Two lifetimes, kept apart** (M4). The intake (submit, then the sequence) and the pending answer have different lifetimes. Holds release only when an instance exits, so the intake and the answer can't share one instance's hold. Two instances, or an answer that holds nothing?
+  - **The pending sequence's consumer, exactly once** (M3). Today `awaitActionResult` is started even after the connection ended (TA:7141–7177; `KeeperOwner.swift:273–285, 329–344`), so the keeper's result is consumed. An abandoned instance must not leave it unconsumed. Extend `TransportAdapterActionJobTests:326–344` with an abandonment before the result.
+  - **Identities** (M5). Which identity guards the answer: the connection, the membership, or the admission? A17's sender ticket stays. The event error reply keeps a membership guard (#1039).
+  - **q2's generation** (M6). Where does the originating connection's generation cross the router (`WebSocketTransport.swift:625–631, 947–955`; `LandRouter.swift:784–785, 1842–1879`)? A supersede at registration misses the replacement window.
+  - **A disconnect while the intake is held** (Review's should, Codex S1). The intake can wait on initialization, a freeze, or a tickless turn and drain (`KeeperOwner.swift:304–317, 353–364`). The disconnect must not wait behind it (row d1).
+  - **The idle barrier** (S6). It isn't the action-finished counter (AdapterMachine:326–330; TA:7229–7267).
+  - **The hot-path cost list** (S4). It covers `sendAndWait`'s cost (`TurnActor.swift:58–67`), the flow's begin and lane links, and the second request for a pending action. "One extra hop" is unprobed.
+  - **The synchronous-intake fallback** (Review's should). It would be an in-step cross-actor call, so it depends on #1534's PR 2 (the domain's declared call).
+- **Probes owed:** the pending-sequence consumer; a disconnect while the intake is held; q1's and q2's identities across the router.
+- **Acceptance rows q1 and q2:**
+  - **q1:** an ACK held across a same-connection keeper-only leave and rejoin is delivered;
+  - **q2:** an old connection's pending answer isn't sent after a new connection took its `SessionID` before the old disconnect ran.
+
+**M3: land-failure closes (A30).**
+- **Shape:** the per-session state ends in a core step.
+- **Open questions:**
+  - **Completion, not acceptance** (M7). The keeper awaits `landDidFail`, then destroys the land (`KeeperDrainFlow.swift:88, 97–126`). The call must return when the closes complete, not when an input is accepted.
+  - **Both branches.** The host branch (`landFailureHook`) and the direct branch.
+- **Probe owed:** a held close against the destruction, on the host path and on the direct path.
+
+**M4: the debug freeze (A29).**
+- **Shape:** a core key for the freeze, with the settle as a request.
+- **Open questions** (M8):
+  - The freeze is reference-counted, with a shared settle and a restartable timer (TA:7497–7554, 7622–7687, 7744, 7774–7855).
+  - One generation of the freeze key can't tell an old timer from a new one within the same freeze.
+  - To specify: the timer's identity, the settle's waiters, a release during the settle, and a refreeze across a resume.
+- **Probe owed:** the freeze's timer and settle orders.
+
+**The replay table** (M9, for M2–M4 and the in-step calls M1 touches). Under the replay lens (#612), every in-step cross-machine call needs a row:
+- the sync and settle port calls (`+LandKeeperTransport.swift:86–108`);
+- admission and retirement (`LandKeeperTransport.swift:97–156`);
+- the flip-started drain (M1's `core.send`, §2.2);
+- the encode failure that posts the keeper's failure (TA:7331–7343, 7356–7370, 7438–7450).
+
+**M1's row:** its `send` from the keeper's step is a host-side enqueue, not a keeper entry, and the replayed keeper doesn't need it. That is an **assumption**, which M1's PR settles against #1534's rule for the in-step calls.
+
+## 6. Pull requests
+
+- **M1** comes after B3-3d PR 1c and #1522 merge. It rebases on 1c's joining record and its flip, which is where 1c moves the attempt's lifecycle and where the drain starts. M1 contains:
+  - the drain flow, the model's queue, `InboundHolds.drain`, and the ends by `flowEnd(where:)`;
+  - the removal of `inboundAfterFlip`, `startInboundDrain`, `inboundDrainsRunning`, the drain token, and the teardown's drain half.
+
+  Its rows, red first where today's code allows:
+  - m1: order across the deferral, the drain and its end, plus the read's A/B;
+  - m2: a disconnect during the drain ends it. A hold sits between `perform`'s hop and `dispatchInbound`'s entry check, and the disconnect runs while the frame is held there. The frame isn't routed, and it is counted as dropped. Mutant: the entry check removed, so the frame routes for the ended session and m2 goes red;
+  - m3: a rejoin under the same `SessionID` during an old drain; the old end doesn't touch the new queue (#1033's case);
+  - m4: the drain started from the sync commit's in-step `send`, in both of `send`'s cases (the adapter's core idle, and inside its running segment). The drain's first pop comes before the adapter core's next input;
+  - m5: both overflow policies;
+  - B3-3's inbound rows, kept.
+
+  Mutants for the cloud: the end by session instead of by instance ID (m3 goes red); the pop before the previous result (m1 goes red); the membership lane taken instead of `InboundHolds.drain` (a row with a held membership chain shows the drain blocked).
+- **M2, M3 and M4** each get a plan revision first (§5). Then they follow in that order, before the `AdapterMachine` sub-structs.
+
+## 7. Overlap with B3-3d PR 1c and #1522, by meaning
+
+- **1c** owns the join attempt's lifecycle:
+  - the joining record, which is M1's gate;
+  - the flip, where M1's drain starts;
+  - `failInTurnJoin` in `endSessionOwnState`'s disconnect segment, which is one of M1's ends.
+
+  M1 rebases on 1c and re-reads those three places by meaning, not by line.
+- **#1522** attaches a keeper's transport once. M1's in-step `send` happens inside the attached port's sync commit. With attach-once there is one adapter per keeper, so the drain's core is never ambiguous.
+- **Neither touches** the ingress's checks or the routing table.
+
+## Probes
+
+- `Notes/plans/probes/2026-12-14-action-reply-fence/P1-answer-sites.sh` through `P4-connection-scope.sh` (`.out`), rev 0 and rev 0.1: today's answer sites and fences.
+- `Notes/plans/probes/2026-12-14-action-reply-fence/P5-a-table-audit.sh` (`.out`), rev 1 at 2089e502: the source locations for §1.
+- `Notes/plans/probes/2026-12-14-action-reply-fence/P6-order-and-hot-path.sh` (`.out`), rev 1: NIO's chain, and the awaits an action and an event take.
+- `Notes/plans/probes/2026-12-14-action-reply-fence/P7-lanes-and-holds.sh` (`.out`), rev 2 at 2089e502. Answers §2.2's holds and §1's A3:
+  - `joinStart` holds both lanes only through the keeper join's intake;
+  - every membership item takes the session and land lanes;
+  - the joining record is the per-attempt gate.
+- `Notes/plans/probes/2026-12-14-action-reply-fence/P8-flow-keys.sh` (`.out`), rev 2. Answers §2.2's end:
+  - a host-ended flow key asserts;
+  - `flowEnd(where:)` and `flowRelease(where:)` are the host's tools.
+- `Notes/plans/probes/2026-12-14-action-reply-fence/P10-dispatch-reach.sh` (`.out`), rev 2.1. Answers §2.2's dispatch and start:
+  - the flows are built with only the keeper and transport ports;
+  - `perform` runs the adapter's effects and routes a link's result by its seam;
+  - `send`'s contract;
+  - today's ticket check and dispatch start share one segment, and `dispatchInbound` has no check of its own.
+- `Notes/plans/probes/2026-12-14-action-reply-fence/P9-inbound-path.sh` (`.out`), rev 2. Answers §2.1 and §2.3:
+  - the ingress and its ACK bypass;
+  - both overflow policies;
+  - the drain's start from the sync commit;
+  - the replacement guard and the ticket check;
+  - the routing call;
+  - the teardown's drain half;
+  - the land failure's host branch;
+  - `core.read`.
+
+These are source-location probes (Codex nit). M1's behavioral claims are **assumptions**, each with the row that settles it (m1–m5). The behavioral probes Codex asked for (its P7–P14) belong to M2–M4's revisions (§5), except the lane and key questions, which P7 and P8 answer from the source. No build ran for this plan (plan only, by dispatch).

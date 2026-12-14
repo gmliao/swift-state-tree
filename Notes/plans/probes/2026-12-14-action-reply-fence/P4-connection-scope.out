@@ -1,0 +1,11 @@
+# commit aa2f01ae3330e2f883bd3a13a526a29651661261 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+1574:    private func endSessionOwnState(_ sessionID: SessionID) {
+1652:        endSessionOwnState(sessionID)
+3696:        endSessionOwnState(sessionID)
+1618:    func disconnectDetach(sessionID: SessionID, clientID: ClientID, generation: UInt64?) -> LeavePlan {
+3692:    func joinEndUndoClosed(_ plan: JoinEndPlan) {
+1622:        if let generation, let current = connectionGenerations[sessionID], current != generation { return none }
+2033:            connectionGenerations[sessionID] = generation
+3662:            if let generation = plan.acceptedByTransport { connectionGenerations[sessionID] = generation }
+3664:            connectionGenerations[sessionID] = generation
+90:    case actionSubmitted

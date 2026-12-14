@@ -1,0 +1,36 @@
+# commit 95d81b1d75811293a412a3e26d134ae05107d442 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+== actionResponseTickets: declaration, issue, end, checks
+613:    private var actionResponseTickets = GenerationTable<ActionResponseKey>()
+1594:        actionResponseTickets.end(ActionResponseKey(sessionID))
+7082:        let ticket = actionResponseTickets.ticket(for: ActionResponseKey(sessionID)) ?? actionResponseTickets.issue(ActionResponseKey(sessionID))
+7173:        guard actionResponseTickets.isCurrent(ticket) else {
+7193:        guard actionResponseTickets.isCurrent(ticket) else { return }
+7326:            let sent: Void? = actionResponseTickets.ifCurrent(ticket) { _ in
+7433:            let sent: Void? = actionResponseTickets.ifCurrent(ticket) { _ in
+== the two enqueues an answer goes through (inside ifCurrent)
+3941:                enqueueOutbound(errorData, to: sessionID, kind: messageEncoder.encoding.frameKind)
+4148:                            enqueueOutbound(errorData, to: sessionID, kind: messageEncoder.encoding.frameKind)
+7327:                enqueueOutbound(responseData, to: sessionID, kind: messageEncoder.encoding.frameKind)
+7434:                enqueueOutbound(errorData, to: sessionID, kind: messageEncoder.encoding.frameKind)
+== callers of the answer helpers
+7117:            if let failure = sendActionResponse(
+7128:            if let failure = handleActionError(
+7204:            if let failure = sendActionResponse(
+7215:            if let failure = handleActionError(
+== awaits in handleActionRequest, trackActionResponse's task and finishActionResponse
+7092: switch try await keeper.submitAction(
+7115: await recordProfiling(startTime: handleStart, operation: .handle)
+7125: await submitNotedFailure(failure)
+7136: await submitNotedFailure(failure)
+7158: outcome = .success(try await keeper.awaitActionResult(sequence: sequence))
+7162: await self?.finishActionResponse(
+7191: await holds.at(.actionResponse)
+7202: await recordProfiling(startTime: handleStart, operation: .handle)
+7212: await submitNotedFailure(failure)
+7223: await submitNotedFailure(failure)
+== the disconnect's end of the ticket and the tasks (removeSession)
+1594:        actionResponseTickets.end(ActionResponseKey(sessionID))
+1595:        actionResponseTasks.removeValue(forKey: sessionID)?.values.forEach { $0.cancel() }
+== the frame's membership check before an action is handled (#1039)
+3986:              membershipCoordinator.currentMembershipStamp(for: sessionID) == admitted.stamp else {
+4129:                        guard membershipCoordinator.currentMembershipStamp(for: sessionID) == admitted.stamp else {
