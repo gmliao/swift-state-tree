@@ -39,6 +39,14 @@ struct VerifierZeroEvent: ServerEventPayload {
     let zero: Double
 }
 
+/// An integral `Double` far from zero, for the JSON view's integer read (#628): `JSONDecoder`
+/// reads the view's `1e+19` as an integer where one fits, so the record's tree holds an integer
+/// and the emitted `Double` writes as `1e+19`.
+@Payload
+struct VerifierBigDoubleEvent: ServerEventPayload {
+    let big: Double
+}
+
 let verifierCodecEvent = VerifierCodecEvent(
     blob: Data([0, 1, 254, 255]),
     ratio: 2.0,
@@ -62,6 +70,7 @@ private func makeVerifierCodecLand(emitting events: [any ServerEventPayload]) ->
             Register(VerifierCodecEvent.self)
             Register(VerifierBlobEvent.self)
             Register(VerifierZeroEvent.self)
+            Register(VerifierBigDoubleEvent.self)
         }
     }
 }
@@ -152,6 +161,18 @@ struct VerifierRecordCodecTests {
         let result = try await verify(live: [VerifierZeroEvent(zero: -0.0)], form: form)
         #expect(result.serverEventMismatches.map(\.tickId) == (form == .saved ? [] : [0]), "\(form)")
         #expect(initializeFailed(result) == (form == .jsonView), "\(form): \(result.initialize)")
+    }
+
+    /// The JSON view's integer read (#628's Review): an integral `Double` of 1e16 or more is read
+    /// back by `JSONDecoder` as an integer (an `Int` below 2^63; since #628's `UInt64` attempt,
+    /// a `UInt64` from 2^63 up), so the record's tree holds `10000000000000000000` where the
+    /// emitted `Double` writes `1e+19`, and the comparison reports the tick. A saved record keeps
+    /// the `Double` and matches. A stated JSON view limit, as `-0.0` is; the follow-up is #1540.
+    @Test("An integral Double of 1e16 or more: a saved record matches; the JSON view reads it back as an integer and reports the tick (the stated JSON view limit)",
+          arguments: [(VerifierRecordForm.saved, 1e17), (.saved, 1e19), (.jsonView, 1e17), (.jsonView, 1e19)])
+    func largeIntegralDouble(form: VerifierRecordForm, value: Double) async throws {
+        let result = try await verify(live: [VerifierBigDoubleEvent(big: value)], form: form)
+        #expect(result.serverEventMismatches.map(\.tickId) == (form == .saved ? [] : [0]), "\(form) \(value)")
     }
 
     @Test("On a saved record, a replay that differs from the live run only in the sign of zero is reported",

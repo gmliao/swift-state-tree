@@ -317,20 +317,18 @@ struct ReplayTypedEventDecodeTests {
         #expect(try RecordPayloadSource(AnyCodable(event)).decode(ReplayDeepEvent.self) == event)
     }
 
-    @Test("An unsigned value above Int.max (#628): a saved record holding one can't be read; on the JSON view it fails the run at the runner (EV7)")
+    @Test("An unsigned value above Int.max (#628): a saved record holding one reads back, and so does the JSON view, with the exact value")
     func unsignedAboveIntMax() async throws {
         let big = (UInt64(1) << 63) + 1
-        // The saved record: the recorder writes it; reading it back fails, as on main.
+        // The saved record: the recorder writes it, and reading it back used to fail.
         let saved = tempPath("sstr")
         try await recordOneTick(makeUnsignedLand(emitting: ReplayUnsignedEvent(big: big)), path: saved)
-        let readError = await #expect(throws: (any Error).self) {
-            let runner = try await ConcreteReevaluationRunner(definition: makeUnsignedLand(emitting: ReplayUnsignedEvent(big: big)), recordFilePath: saved)
-            _ = try await runner.step()
-        }
-        #expect("\(String(describing: readError))".contains("AnyCodable value cannot be decoded"), "\(String(describing: readError))")
+        let fromSaved = try await firstFrame(path: saved, definition: makeUnsignedLand(emitting: ReplayUnsignedEvent(big: big)))
+        #expect((fromSaved.recordedEvents.first?.event as? ReplayUnsignedEvent)?.big == big)
 
         // The JSON view: no recorder writes one, so take a record of a small value and put the big
-        // one in its place. Its tree holds the value as a Double, which the strict decode refuses.
+        // one in its place. Its tree used to hold the value as a Double, which the strict decode
+        // refused; it holds the exact `UInt64` now.
         let small = UInt64(424_242)
         let smallRecord = tempPath("sstr")
         try await recordOneTick(makeUnsignedLand(emitting: ReplayUnsignedEvent(big: small)), path: smallRecord)
@@ -338,12 +336,8 @@ struct ReplayTypedEventDecodeTests {
         try #require(view.components(separatedBy: "424242").count == 2, "one occurrence to replace")
         let json = tempPath("json")
         try Data(view.replacingOccurrences(of: "424242", with: String(big)).utf8).write(to: URL(fileURLWithPath: json))
-        let runner = try await ConcreteReevaluationRunner(definition: makeUnsignedLand(emitting: ReplayUnsignedEvent(big: small)), recordFilePath: json)
-        let error = await #expect(throws: ReevaluationReplayResolutionError.self) { _ = try await runner.step() }
-        guard case .eventDecode(0, .recorded, _, "ReplayUnsigned", _)? = error else {
-            Issue.record("expected eventDecode of the recorded ReplayUnsigned at tick 0, got \(String(describing: error))")
-            return
-        }
+        let fromJSON = try await firstFrame(path: json, definition: makeUnsignedLand(emitting: ReplayUnsignedEvent(big: small)))
+        #expect((fromJSON.recordedEvents.first?.event as? ReplayUnsignedEvent)?.big == big)
     }
 
     @Test("A recorded event whose name isn't registered fails the resolve (EV7)")
