@@ -28,6 +28,8 @@ Re-evaluation（重評估）是**在固定的世界條件下重新執行狀態�
 4. **Server Events** - 透過 `ctx.emitEvent()` 發送的事件
 5. **State Hash** - 每 tick 的 hash，用於驗證
 
+只有 land 有 `OnJoin` 時才會錄下 join（#1318）。沒有 `OnJoin` 的 land 不會留下 `"join"` lifecycle 條目，所以讀錄製檔的人看不出玩家何時加入；sync stream 的 seed marker 仍會顯示每位加入者的第一個畫面。沒有 handler 的 join 不會改變 state，而 handler 看不到 keeper 的成員資料（`LandContext` 沒有玩家清單；`playerCount()` 在 `LandKeeper` 上）。需要玩家資料的遊戲會透過 `OnJoin` 把玩家放進 State，replay 時會重新執行 `OnJoin`。若為這類 land 錄下一筆空的、有編號的 join，之後的每個 sequence 都會位移。
+
 ```swift
 // 只有開啟 enableLiveStateHashRecording 才會錄製
 let keeper = LandKeeper(

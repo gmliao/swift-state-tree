@@ -791,11 +791,11 @@ extension KeeperJoinFlowTests {
 
 extension KeeperJoinFlowTests {
     /// #1318: the record of a land without OnJoin has no `join` lifecycle entry for its joins
-    /// (the first expectation is a known issue until a join is recorded there), while a replay of
+    /// (pinned as designed: a join is recorded only when the land has OnJoin), while a replay of
     /// the record reproduces the state. A replay doesn't track membership on any land, with or
     /// without OnJoin (`playerCount()` is 0 in a replay), so it isn't asserted.
-    @Test("#1318: a join on a land without OnJoin leaves no join entry in the record (known issue); a replay reproduces the state")
-    func noOnJoinRecordsTheJoinAndReplaysIt() async throws {
+    @Test("#1318: a join on a land without OnJoin leaves no join entry in the record; a replay reproduces the state")
+    func noOnJoinLeavesNoJoinEntryAndReplaysTheState() async throws {
         func definition() -> LandDefinition<JoinFlowState> {
             Land("join-flow-no-onjoin", using: JoinFlowState.self) {
                 ServerEvents { Register(JoinFlowNumberEvent.self) }
@@ -821,9 +821,10 @@ extension KeeperJoinFlowTests {
         await keeper.waitForRecorderSubmissionsForTesting()
         let frames = await recorder.getAllFrames()
         let joins = frames.flatMap(\.lifecycleEvents).filter { $0.kind == "join" }.map { "\($0.kind):\($0.playerID ?? "-")" }
-        withKnownIssue("#1318: no join entry is recorded on a land without OnJoin") {
-            #expect(joins == ["join:p1"], "the record lists the join")
-        }
+        // A join is recorded only when the land has OnJoin (#1318, maintainer decision 2026-12-14):
+        // with no handler it changes no state, and replay re-runs OnJoin for a game that keeps its
+        // players in State. A numbered empty join would shift every later sequence.
+        #expect(joins.isEmpty, "the record has no join entry: \(joins)")
         let liveState = await keeper.currentState().log
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("join-1318-\(UUID().uuidString).sstr").path
         defer { try? FileManager.default.removeItem(atPath: path) }
