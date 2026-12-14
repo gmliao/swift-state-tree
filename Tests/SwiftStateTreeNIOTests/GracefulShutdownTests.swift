@@ -1697,7 +1697,7 @@ struct HostedLandFailureTests {
         // A rejoin builds a new instance: a different epoch, not the failed keeper.
         let session = SessionID("s-p1-again")
         let connection = await f.connect(session)
-        await f.server.landRouter.onMessage(try f.joinFrame(player: "p1"), from: session)
+        await sendJoinBudgetOff(f.server.landRouter, try f.joinFrame(player: "p1"), from: session)
         #expect(await connection.waitUntilFrames { $0.contains { $0.kind == .joinResponse } }, "rejoined")
         let fresh = try #require(await f.server.landManager.getLand(landID: f.landID))
         #expect(fresh.epoch != old.epoch)
