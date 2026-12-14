@@ -1,0 +1,200 @@
+# Plan: actions and client events on the adapter's core (#1312 M2, B2 rows A18, A19)
+
+Rev 0, plan only. Base: main at b768e95c.
+
+This is M2 of the move plan (`2026-12-14-action-reply-fence.md`, #1531, rev 2.1). That plan details M1 (the inbound drain) and outlines M2 with its open questions, taken from the Codex track on #1531 rev 1:
+- M3: the pending sequence's consumer, exactly once;
+- M4: separate lifetimes for the intake and the answer, and a disconnect while the intake is held;
+- M5: which identity guards an answer: the connection, the membership or the admission;
+- M6: q2's connection generation across the router;
+- S1, S3, S4, S5 and S6.
+
+This plan answers each of them from the probes P1–P3, then gives M2 in full. Order: after M1's pull request, which comes after B3-3d PR 1c and #1522's implementation.
+
+## 1. Today (P1–P3)
+
+**The action path.**
+- The router calls `handlePlayerMessage`, which checks the frame's membership stamp (TA:3986), then `handleActionRequest`.
+- That gets or issues the session's `actionResponseTickets` ticket (TA:7082) and awaits `keeper.submitAction` with the frame's sender ticket (TA:7092–7097). The keeper's intake checks that ticket (#1055).
+- A `.completed` outcome or an error is answered in that segment, by `ifCurrent` on the ticket.
+- A `.pending(sequence)` outcome starts a task (`trackActionResponse`, TA:7145). The task awaits `keeper.awaitActionResult(sequence)` and answers if the ticket is still current.
+
+**The consumer.**
+- The keeper's slot read ignores cancellation, and a caller's cancel cancels the job (`KeeperOwner.swift:340–345`).
+- Today the task is started **even if the session ended during the submit**, and is then cancelled at once (TA:7173–7174).
+- A disconnect cancels every tracked task (TA:1593–1595).
+- So in both cases the job is cancelled (its action isn't applied) and the slot is read exactly once. `TransportAdapterActionJobTests:326–344` pins the first case: `slots: 0, started: 1`.
+
+**What an intake waits on.** The keeper's initialization (`ensureInitialized`, KeeperOwner:308) and, on a tickless land, its input turn: a freeze holds it, and a drain closes it (P1).
+
+**Identities.**
+- The answer's ticket is per `SessionID`, and the disconnect ends it. A same-connection keeper-only leave and rejoin doesn't end it, so q1's answer is delivered.
+- The event's error reply re-reads the membership stamp after its await (TA:4129, #1039).
+- An outbound frame is stamped with the session's **current** generation at enqueue (`TransportAdapter+Outbound.swift:169`).
+- The transport drops a frame stamped for another connection (`WebSocketTransport.swift:955`).
+- The inbound delegate call carries no generation (`TransportAdapter+MessageHandling.swift:5`).
+
+**An answer that doesn't encode.** The output gate closes and the failure is noted, both in the segment (`closeAndNoteOutsideTurn`, TA:7360–7362). Then the keeper is woken with an await (TA:7370).
+
+**The finished counter.** `noteActionResponseFinished` (TA:7228) counts each answer that is sent or dropped. A test waits on it (TA:7245).
+
+## 2. Design
+
+### 2.1 The two lifetimes (M3, M4)
+
+An action is two pieces of work with different owners. Each is a machine-level request (or untracked work), not a flow:
+- Flow holds are released only when an instance exits (#1531 §2).
+- Both pieces must outlive or end with the connection in ways a flow instance doesn't express.
+
+**The intake: `turn.run(.actionSubmit(token, …))`, untracked and never cancelled** (`Turn.swift:205–207`, P1).
+- Today the actor awaits `submitAction` whatever happens to the session meanwhile. So an intake that started runs to its end, as today: an action sent just before a disconnect is submitted, as today.
+- Its result comes back as a control input, `.actionSubmitted(token, result)`.
+- The intake holds no lane and no key, so a disconnect, leave or register of that session never waits behind a held intake (initialization, freeze, tickless turn). Row d1 pins it.
+
+**The answer's wait: `turn.request(.actionAwait(token, sequence), for: .actionAnswer(token))`, a tracked request on a host key of its own.**
+- The connection's end ends the key. The core cancels the work of an abandoned request (`TurnActor.swift:25`, P1). The keeper's `awaitActionResult` then cancels the job in its `onCancel`, and its call, which ignores cancellation, still reads the slot. So the disconnect cancels the job, as today, and the slot is read once.
+- `perform` returns nil for a cancelled await (the core's contract), and a late real result goes to `handleLateResult`, which drops it.
+
+**The token's table on the model.** `pendingActions[token]` holds:
+- the session, its connection generation (§2.3), the request ID and the action type;
+- the state: `.submitting`, then `.waiting(sequence)`;
+- `ended: Bool`.
+
+**Exactly once.** A sequence is read by exactly one keeper call, issued in exactly one step: the step that handles `.actionSubmitted(token, .pending(sequence))`.
+- If the entry isn't ended, that step issues `.actionAwait` on `.actionAnswer(token)`.
+- If the entry was ended while the intake ran (the connection's end marks it, §2.4), the step issues `turn.run(.actionConsume(sequence))`. Its `perform` starts the keeper's read in a child task, cancels the task at once and awaits it. That is today's TA:7173–7174 pattern: the job is cancelled and the slot is read.
+- No other step issues a read for that sequence, so the slot can't be read twice. Every `.pending` result reaches that step, as a control input from untracked work, so a read can't be missed.
+
+Row x1 extends `disconnectDuringSubmitReturn`: the disconnect lands between the intake's return and its result's step, and `slots: 0, started: 1` holds. Row x2 checks the same during the answer's wait.
+
+### 2.2 The steps
+
+1. **`handleActionRequest` (actor code) keeps:**
+   - the routing's membership check (`handlePlayerMessage`);
+   - the sender ticket (A17 stays on its ticket, #1531 §1).
+
+   It then `sendAndWait`s `.actionIntake(token, frame data, sender ticket, connection generation)`. The reply comes in the step that handles `.actionSubmitted`, so `handlePlayerMessage` returns after the keeper's intake, as it does today after `submitAction` (A14, §3).
+2. **`.actionIntake`'s step** records the entry and runs `.actionSubmit`.
+3. **`.actionSubmitted(token, result)`'s step:**
+   - **`.completed(outcome)` or an error:** if the entry isn't ended, it emits the output `.actionAnswer(entry, result)`. Either way it counts one finished answer, removes the entry and replies to the intake's caller.
+   - **`.pending(sequence)`:** it issues the read (§2.1) and replies to the caller.
+4. **`.actionAwaited(token, result)`'s step:** emits `.actionAnswer` if the entry isn't ended, counts one finished answer and removes the entry.
+5. **The flush of `.actionAnswer`** (actor code, synchronous) encodes the answer and enqueues it, stamped with the **entry's** connection generation, not the current one (§2.3). An encoding failure closes the gate and notes the failure in that segment, as today. The keeper's wake, today awaited, becomes `send(.landFailureNoted(failure))`. That input's step runs `turn.run(.submitLandFailure(failure))`, so no await sits in the flush (Codex M9's encode-failure row).
+
+**Events.** The same shape, without the second half:
+- the intake is `turn.run(.eventSubmit(token, …))`, whose caller is replied to at its result;
+- an error result emits `.eventErrorReply(entry, error)`;
+- its flush keeps today's membership guard: the stamp the frame came in under must still be current (#1039, Codex M5). It also stamps the frame with the entry's generation.
+
+### 2.3 Identities (M5, M6)
+
+- **An action's answer is the connection's, not the membership's.** q1: a keeper-only leave and rejoin on the same connection deliver the answer, as today. The guard is the connection generation captured with the frame:
+  - **Where it is captured:** in `dispatchInbound`'s segment, where the frame's `InboundSender` stamp and ticket are built today (TA:3901–3917). `InboundSender` gains `connectionGeneration: UInt64?`, read from `connectionGenerations[sessionID]` in that segment.
+  - **Where it is checked:** by the transport, at its send (WebSocketTransport:955). The answer's frame carries the captured generation instead of the current one, so a frame for a replaced connection is dropped there. A disconnect ends the answer earlier, through the entry's `ended`.
+  - q2: a pending answer captured under generation 1, then generation 2 registers, then the answer is emitted. It carries 1, and the transport drops it.
+- **The event's error reply keeps the membership guard** and gains the same generation stamp.
+- **Out of reach today: the frame's own generation.** A frame of generation 1 that reaches `_onMessageImpl` after generation 2's registration gets stamped 2 at its capture. Closing that needs the transport to pass the generation with the frame. That is an additive delegate change in the family of B3-4's D2 stamp and #240's defaults. It is unreachable while NIO mints a fresh `SessionID` per connection, the contract `handleConnection` states. It is left to #652, which owns `SessionID` reuse. q2's row is built in the order the capture covers, and its doc names the uncovered order.
+
+### 2.4 The connection's end
+
+The disconnect's step (B3-1b's `disconnect` flow), and the other ends of a session's state (a close, the land-failure close, the teardown), mark every entry of that session and generation `ended`. In the same step they end each `.actionAnswer(token)` key for entries in `.waiting`. A disconnect with no generation (the router's leave-and-close) ends all the session's entries, as today's ID-only end does.
+
+This replaces `actionResponseTickets`, `actionResponseTasks`, `trackActionResponse` and `finishActionResponse`.
+
+### 2.5 Order (S3, S5) and the counter (S6)
+
+- **A14.** `handlePlayerMessage` returns at the intake's result, so NIO's chain decodes frame N+1 only after frame N's intake, as today. The routing table's async call (S3) sits before the intake and is unchanged: N is routed and taken in before N+1 is decoded.
+- **A19.** Answers of two pending actions are emitted in the order their results step. No order between them is promised (B2 plan:47, Codex S5).
+- **The counter.** The model counts finished answers (sent or dropped) in the steps of §2.2. The test wait becomes a core wait on that count. It is not the core's idle barrier (Codex S6): a dropped answer counts, and work with nothing in flight doesn't.
+
+## 3. Hot path (S4)
+
+Per action, compared with today's `await keeper.submitAction`, M2 adds:
+- one `sendAndWait`: a continuation and an input (`TurnActor.swift:58–67`);
+- the intake's step;
+- `perform`'s hop off the adapter's executor and back (`@concurrent`);
+- the result's step;
+- the reply to the caller;
+- the answer's flush.
+
+A pending action adds one tracked request and its step.
+
+It removes:
+- the ticket's issue and `ifCurrent`;
+- the task per pending action;
+- the second `recordProfiling` await.
+
+**Measurement:** an A/B on the measurement host after merge, on the merged SHA, not a gate. `ServerLoadTest` (release), action-heavy and event-heavy, plus the ws-loadtest report. A regression opens an issue.
+
+The synchronous-intake fallback, if the hop shows up, would be an in-step cross-actor call. So it waits for #1534's PR 2, the domain's declared call.
+
+## 4. Rows
+
+Each row is red first where today's code allows. Each is an **assumption** until its run in M2's pull request.
+
+| Row | What it pins |
+|---|---|
+| x1 | `disconnectDuringSubmitReturn`, extended: the disconnect lands between the intake's return and its result's step. `slots: 0, started: 1`, and nothing is sent |
+| x2 | A disconnect while the answer waits: the job is cancelled, its slot is read once, and nothing is sent |
+| d1 | A disconnect while the intake is held, by a freeze and by a held initialization: the disconnect runs at once, and the intake's eventual result sends nothing |
+| q1 | An ACK held at `.actionSubmitted` across a same-connection keeper-only leave and rejoin is delivered |
+| q2 | A pending answer under generation 1, a registration under generation 2 before the old disconnect: the answer isn't delivered to generation 2 (the transport's drop) |
+| e1 | An event's error reply across a leave and a rejoin as another player is dropped (today's #1039 row, on the core) |
+| o1 | Frames N and N+1 from one connection reach the keeper's intake in order; a pending answer doesn't block N+1 |
+| f1 | An answer that doesn't encode fails the land, through `.landFailureNoted` (today's #691 rows, on the core) |
+| c1 | The counter counts a dropped answer |
+
+**Mutants, for the cloud:**
+- the `.actionConsume` branch removed: x1 goes red (a slot is left);
+- the key's end at the disconnect removed: x2 goes red (the job is applied, or answered);
+- the captured generation replaced by the current one at the flush: q2 goes red;
+- the membership guard removed from the event's reply: e1 goes red;
+- the reply to the intake's caller moved to `.actionIntake`'s step: o1 goes red.
+
+## 5. Replay
+
+Under the replay lens (#612; #1531 §5's table), M2 adds no in-step cross-actor call:
+- the keeper calls are asynchronous work through `perform`, and the keeper records them as its entries, as today;
+- the encode failure's wake is an untracked keeper call, not an in-step one;
+- the adapter isn't replayed.
+
+## 6. Overlap
+
+- **M1** owns the inbound drain and the ingress. M2 starts at `handlePlayerMessage`.
+- **M1's `dispatchInbound` entry check and M2's capture of the generation share one segment.** M2 rebases on M1.
+- **1c and #1522** don't touch the action or event paths.
+- **#652** owns the frame's own generation (§2.3).
+
+## Probes
+
+- `Notes/plans/probes/2026-12-14-m2-actions-events/P1-consumer-and-lifetimes.sh` (`.out`) at b768e95c. Answers §1 and §2.1:
+  - today's consumer, in both cases;
+  - the keeper's read and its cancel;
+  - what an intake waits on;
+  - the core's tracked requests and untracked `run`;
+  - the adapter's `handleLateResult`;
+  - the row x1 extends.
+- `Notes/plans/probes/2026-12-14-m2-actions-events/P2-identities.sh` (`.out`). Answers §2.3:
+  - the frame's stamp and sender ticket;
+  - the event reply's guard and today's answer ticket;
+  - the enqueue's current-generation stamp and the transport's drop;
+  - the inbound call without a generation;
+  - where generations are recorded.
+- `Notes/plans/probes/2026-12-14-m2-actions-events/P3-failure-counter-cost.sh` (`.out`). Answers §2.2's step 5, §2.5's counter and §3:
+  - the encode failure's segment and its await;
+  - the counter;
+  - `sendAndWait`;
+  - `perform`;
+  - today's awaits.
+
+These are source probes. The behavioral claims are **assumptions**, settled by §4's rows and mutants. No build ran for this plan (plan only, by dispatch).
+
+## Pull requests
+
+- **M2, one PR: "Run actions and client events on the adapter's core (#1312 M2)."** It comes after M1 merges. It contains:
+  - §2's inputs, effects, the `.actionAnswer` key, the table and the flush;
+  - `InboundSender.connectionGeneration`;
+  - the removal of `actionResponseTickets`, `actionResponseTasks` and the event reply's await-then-recheck;
+  - §4's rows and mutants (the mutants for the cloud).
+
+  It doesn't close #1312: M3 and M4 remain.

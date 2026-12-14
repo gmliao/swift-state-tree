@@ -1,0 +1,30 @@
+# commit b768e95c095681ba9b9c59c64639fef6b825329b · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+== today: a pending job's task is started even when the session ended during the submit, then cancelled
+7145:    private func trackActionResponse(
+7173:        guard actionResponseTickets.isCurrent(ticket) else {
+7174:            task.cancel()
+7193:        guard actionResponseTickets.isCurrent(ticket) else { return }
+== today: the disconnect cancels the tasks; the task still reads the slot
+1593:        // cancels its job (its caller stopped waiting); the task still reads the job's slot.
+1595:        actionResponseTasks.removeValue(forKey: sessionID)?.values.forEach { $0.cancel() }
+== the keeper's read: ignoresCancel, and the caller's cancel cancels the job
+340:    func awaitActionResult(sequence: Int64) async throws -> InputOutcome {
+343:            try await callNoted(.awaitActionResult(sequence: sequence), cancellation: .ignoresCancel)
+345:            box?.callerCancelled.set()
+== the intake waits on initialization, and a tickless land's input turn
+170:            try await ensureInitialized()
+240:        try await ensureInitialized()
+307:    private func submit(_ envelope: ActionEnvelope, _ caller: KeeperCaller, enforcingLimits: Bool) async throws -> ActionSubmission {
+308:        try await ensureInitialized()
+309:        let cancelled = Task.isCancelled
+357:        try await ensureInitialized()
+383:            try await ensureInitialized()
+== the core: an abandoned request's work is cancelled; run is untracked and never cancelled
+25:    /// A tracked request's work (`Turn.request`) is cancelled when its request is abandoned (a
+205:    /// Untracked work: nothing owns it and nothing cancels it. Its result comes back as a
+207:    @inlinable public mutating func run(_ effect: M.Effect) {
+== the adapter's late results
+426:    package mutating func handleLateResult(_ input: Input, _ turn: inout Turn<AdapterMachine>) {
+== the row M2 extends
+326:    func disconnectDuringSubmitReturn() async throws {
+344:        #expect(await f.keeper.actionJobCountsForTesting() == (jobs: 0, slots: 0, started: 1))

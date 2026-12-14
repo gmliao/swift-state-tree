@@ -1,0 +1,20 @@
+# commit b768e95c095681ba9b9c59c64639fef6b825329b · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+== the frame's membership stamp, checked when the routed frame reaches the adapter
+3977:    func handlePlayerMessage(_ message: TransportMessage, from sessionID: SessionID, admittedAs admitted: InboundSender?) async {
+3986:              membershipCoordinator.currentMembershipStamp(for: sessionID) == admitted.stamp else {
+== the keeper's intake checks the sender ticket (#1055)
+7097:                ticket: senderTicket
+== the event's error reply: the membership stamp re-read after the await (#1039)
+4129:                        guard membershipCoordinator.currentMembershipStamp(for: sessionID) == admitted.stamp else {
+== the action answer: today's ticket, per SessionID
+7082:        let ticket = actionResponseTickets.ticket(for: ActionResponseKey(sessionID)) ?? actionResponseTickets.issue(ActionResponseKey(sessionID))
+== the outbound frame is stamped with the current generation at enqueue
+169:        SessionFrame(data: data, sessionID: sessionID, connectionGeneration: connectionGenerations[sessionID], kind: kind)
+== the transport drops a frame stamped for another connection
+955:            if let generation = frame.connectionGeneration, generation != queue.generation {
+== the inbound delegate call carries no generation
+5:    public func onMessage(_ message: Data, from sessionID: SessionID) async {
+== where the adapter records a connection's generation
+2033:            connectionGenerations[sessionID] = generation
+3662:            if let generation = plan.acceptedByTransport { connectionGenerations[sessionID] = generation }
+3664:            connectionGenerations[sessionID] = generation

@@ -1,0 +1,18 @@
+# commit b768e95c095681ba9b9c59c64639fef6b825329b · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+== an answer that doesn't encode: the gate closes and the failure is noted in the segment; the wake is awaited
+7360:    func closeAndNoteOutsideTurn(_ failure: LandFailure) {
+7362:        keeper.notePendingFailure(failure)
+7370:        await keeper.submitLandFailure(failure)
+== the answers-finished counter and its test wait
+7228:    private func noteActionResponseFinished() {
+7245:    func waitForActionResponsesFinishedForTesting(_ count: Int, registered: @escaping @Sendable () async -> Void = {}) async {
+== sendAndWait: a continuation per call
+58:    @inlinable public func sendAndWait(_ input: M.Input, cancellation: CallerCancellation) async throws -> M.Reply {
+65:                core.waiters[id] = continuation
+101:                    core.waiters[id] = continuation
+== perform hops off the adapter's executor
+11:    @concurrent package nonisolated func perform(_ effect: AdapterMachine.Effect) async -> AdapterMachine.Input? {
+== today's action path: the awaits before the handler returns
+7092:            switch try await keeper.submitAction(
+7115:            await recordProfiling(startTime: handleStart, operation: .handle)
+7202:            await recordProfiling(startTime: handleStart, operation: .handle)
