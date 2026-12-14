@@ -875,6 +875,10 @@ struct TransportAdapterDebugFreezeTests {
         await #expect(throws: DebugFreezeError.released) {
             try await first.value
         }
+        // The release answered `first` on its own: wait for the old worker's result to reach the
+        // core and be dropped before reading the newer span (Codex S2 on #1567).
+        #expect(await withinHangBound { _ = await adapter.waitForLateFreezeSettlesForTesting(1) },
+                "the old settle's worker never returned")
         let after = try #require(await f.adapter.freezeSettledForTesting(), "the old settle cleared the new result")
         #expect((after.state as? DebugFreezeAdapterState)?.headline == "second-freeze", "the old settle wrote over the new result")
         #expect(try await f.adapter.debugProjection(playerID: nil).state["headline"] == .string("second-freeze"))
@@ -914,6 +918,10 @@ struct TransportAdapterDebugFreezeTests {
         await #expect(throws: DebugFreezeError.released) {
             try await first.value
         }
+        // The release answered `first` on its own: wait for the old worker's result to reach the
+        // core and be dropped before reading the newer span (Codex S2 on #1567).
+        #expect(await withinHangBound { _ = await adapter.waitForLateFreezeSettlesForTesting(1) },
+                "the old settle's worker never returned")
         let after = try #require(await f.adapter.freezeSettledForTesting(), "the old settle cleared the new result")
         #expect((after.state as? DebugFreezeAdapterState)?.headline == "second-freeze", "the old settle wrote over the new result")
         #expect(try await f.adapter.debugProjection(playerID: nil).state["headline"] == .string("second-freeze"))
@@ -1369,9 +1377,14 @@ struct TransportAdapterDebugFreezeTests {
 
         let newer = try await f.adapter.debugFreeze()
         #expect(await f.adapter.freezeForTesting()?.deferredSyncNow == false)
+        let resumesBefore = await f.keeper.requestedSyncTurnsForTesting[.resume, default: 0]
         keeperResume.open()
         _ = await resume.value
         #expect(await f.adapter.freezeForTesting()?.deferredSyncNow == true, "the deferred sync wasn't carried into the newer span")
+        // The chain ended at its keeper resume: no resume sync was asked of the keeper while
+        // the newer span holds it (Codex S1 on #1567).
+        #expect(await f.keeper.requestedSyncTurnsForTesting[.resume, default: 0] == resumesBefore,
+                "the older chain asked for a resume sync into the newer span")
         await f.adapter.installHolds(nil)
         _ = await f.adapter.debugResume(freezeToken: newer.freezeToken)
     }
@@ -1437,6 +1450,32 @@ struct TransportAdapterDebugFreezeTests {
         #expect(await !f.isStillDirty(), "the settle through the new attachment committed")
         await f.adapter.installHolds(nil)
         _ = await f.adapter.debugResume(freezeToken: response.freezeToken)
+    }
+
+    @Test("A settle the keeper refuses (detached before its commit) answers its caller released only after the keeper resumed (Codex M1 on #1567)")
+    func refusedSettleWaitsForTheKeeperResume() async throws {
+        let f = try await Fixture()
+        let commit = TestGate(), keeperResume = TestGate()
+        defer { commit.open(); keeperResume.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.settleBeforeCommit) { await commit.arrive() }
+            .on(.freezeKeeperResume) { await keeperResume.arrive() }
+            .hook)
+        let adapter = f.adapter
+        let caller = Task { try await adapter.debugFreeze() }
+        try #require(await commit.waitForArrivals(1), "the settle didn't reach its keeper turn")
+        let generation = try #require(await f.adapter.freezeForTesting()?.generation)
+        try #require(await withinHangBound { _ = await adapter.waitForFreezeParkedForTesting(on: .freezeSettled(generation)) })
+        await f.keeper.setTransport(nil)
+        commit.open()
+        try #require(await keeperResume.waitForArrivals(1), "the chain didn't reach its keeper resume")
+        #expect(await f.keeper.isDebugFrozen())
+        #expect(await f.adapter.waiterCountForTesting(.freezeResumed(generation)) == 1,
+                "the refused settle answered its caller before the keeper resumed")
+        keeperResume.open()
+        await #expect(throws: DebugFreezeError.released) { try await caller.value }
+        #expect(await f.keeper.isDebugFrozen() == false, "the caller was answered before the keeper resumed")
+        await f.adapter.installHolds(nil)
     }
 
     @Test("f10: a timeout set mid-freeze doesn't re-arm the live timer; the next admission arms with it")

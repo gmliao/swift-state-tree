@@ -7753,6 +7753,11 @@ extension TransportAdapter {
         (try? await sendAndWait(.freezeAwaitParkedForTesting(key, count: count), cancellation: .cancelsCall)) ?? false
     }
 
+    /// Tests: whether the core dropped `count` late settle results within the wait.
+    func waitForLateFreezeSettlesForTesting(_ count: Int) async -> Bool {
+        (try? await sendAndWait(.freezeAwaitLateSettlesForTesting(count: count), cancellation: .cancelsCall)) ?? false
+    }
+
     /// Tests: returns once span `generation`'s resume chain ended (at once when none runs).
     func waitForFreezeResumeForTesting(generation: UInt64) async {
         _ = try? await sendAndWait(.freezeAwaitResumedForTesting(generation: generation), cancellation: .ignoresCancel)

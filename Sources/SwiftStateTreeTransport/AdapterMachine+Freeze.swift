@@ -36,6 +36,11 @@ package struct FreezeSettledFacts: Sendable, Equatable {
 @PlainData
 package struct FreezeEnded: Sendable, Equatable {
     package var outcome: FreezeOutcome
+    /// The settle's own result released the span (its failure, or a keeper refusal answered
+    /// as `.released`): its callers are answered at the chain's end, as today's failing caller
+    /// awaits the release (Codex M1 on #1567). A resume's or the timer's release answers them
+    /// at once.
+    package var bySettle: Bool
     package var resuming: Bool
     package var awaiting: Int
     /// The deferred bit at the release, and the resume's decision once its chain started.
@@ -152,7 +157,7 @@ extension AdapterMachine {
             record.count -= 1
             freeze = record
             if record.count > 0 { return .freezeResumed(.dropped(count: record.count)) }
-            releaseFreeze(.released, byResumeCaller: true, &turn)
+            releaseFreeze(.released, byResumeCaller: true, bySettle: false, &turn)
             return .freezeResumed(.released(generation: record.generation))
         case .freezeIsCurrent(let generation):
             return .applied(freeze?.generation == generation)
@@ -194,7 +199,7 @@ extension AdapterMachine {
                 // The publish's reads, in the publish's segment (TA's `keeper.failure`,
                 // `outputGate.failure`, `keeper.isDraining`).
                 if let ended = turn.behavior.freezeSlots.readLandEnd() {
-                    releaseFreeze(ended, byResumeCaller: false, &turn)
+                    releaseFreeze(ended, byResumeCaller: false, bySettle: true, &turn)
                     return
                 }
                 turn.behavior.freezeSlots.writeSettled(settled, generation: generation)
@@ -204,11 +209,11 @@ extension AdapterMachine {
                     turn.reply(to: wait.caller, .success(true))
                 }
             case .failure(let outcome):
-                releaseFreeze(outcome, byResumeCaller: false, &turn)
+                releaseFreeze(outcome, byResumeCaller: false, bySettle: true, &turn)
             }
         case .freezeAutoResume:
             guard let record = freeze else { return }
-            releaseFreeze(.released, byResumeCaller: false, &turn)
+            releaseFreeze(.released, byResumeCaller: false, bySettle: false, &turn)
             turn.emit(.freezeAutoResumed(count: record.count), for: .freezeResume(record.generation))
         case .freezeResumeStart(let generation, let keepsEvents):
             guard var ended = freezeEnded[generation], ended.resuming else { return }
@@ -253,6 +258,16 @@ extension AdapterMachine {
                 case .refused, .expired: turn.reply(to: caller, .failure(CancellationError()))
                 }
             }
+        case .freezeAwaitLateSettlesForTesting(let count):
+            guard let caller = turn.input else { return }
+            if freezeLateSettles >= count {
+                turn.reply(to: caller, .success(true))
+            } else {
+                switch turn.wait(caller, on: .freezeLateSettleProbe, holding: .host(count)) {
+                case .waiting: break
+                case .refused, .expired: turn.reply(to: caller, .failure(CancellationError()))
+                }
+            }
         case .setFreezeDurations(let autoResume, let settleDeadline):
             if let autoResume { freezeAutoResumeTimeout = autoResume }
             if let settleDeadline { freezeSettleDeadline = settleDeadline }
@@ -281,7 +296,7 @@ extension AdapterMachine {
         }
         ended.awaiting = max(0, ended.awaiting - 1)
         freezeEnded[generation] = ended
-        if ended.outcome != .released, ended.resuming {
+        if ended.bySettle, ended.resuming {
             parkFreezeCaller(caller, on: .freezeResumed(generation), payload: Self.failedCallerPayload, &turn)
         } else {
             turn.reply(to: caller, .failure(ended.outcome))
@@ -292,18 +307,18 @@ extension AdapterMachine {
     /// The release (plan §2.4): the key ends (the settle cancelled, the timer dropped), the
     /// settle's waiters are answered or re-parked until the chain ends, and the chain starts
     /// once `flush` sampled the events kept.
-    private mutating func releaseFreeze(_ outcome: FreezeOutcome, byResumeCaller: Bool, _ turn: inout Turn<AdapterMachine>) {
+    private mutating func releaseFreeze(_ outcome: FreezeOutcome, byResumeCaller: Bool, bySettle: Bool, _ turn: inout Turn<AdapterMachine>) {
         guard let record = freeze else { return }
         let generation = record.generation
         turn.end(.freeze)
         freeze = nil
         turn.behavior.freezeSlots.clearSettled(generation: generation)
-        freezeEnded[generation] = FreezeEnded(outcome: outcome, resuming: true,
+        freezeEnded[generation] = FreezeEnded(outcome: outcome, bySettle: bySettle, resuming: true,
                                               awaiting: record.awaiting + (byResumeCaller ? 1 : 0),
                                               runSyncNow: record.deferredSyncNow)
         // Released once each, by the release that removes them (plan §2.3, Codex S5).
         for wait in flowHostRelease(where: { $0 == .freezeSettled(generation) }, &turn) {
-            if outcome == .released {
+            if !bySettle {
                 turn.reply(to: wait.caller, .failure(outcome))
             } else {
                 parkFreezeCaller(wait.caller, on: .freezeResumed(generation), payload: Self.failedCallerPayload, &turn)
@@ -344,6 +359,21 @@ extension AdapterMachine {
                 }
             }
         case .refused, .expired: turn.reply(to: caller, .failure(CancellationError()))
+        }
+    }
+
+    /// A released span's settle result arrived late: the core drops it (refusal by absence,
+    /// plan §2.8). Counted, and the rows waiting for it answered.
+    mutating func noteLateFreezeSettle(_ turn: inout Turn<AdapterMachine>) {
+        freezeLateSettles += 1
+        for wait in flowHostRelease(where: { $0 == .freezeLateSettleProbe }, &turn) {
+            let wanted = wait.payload.host ?? 0
+            if freezeLateSettles >= wanted {
+                turn.reply(to: wait.caller, .success(true))
+            } else if case .waiting = turn.wait(wait.caller, on: .freezeLateSettleProbe, holding: .host(wanted)) {
+            } else {
+                turn.reply(to: wait.caller, .failure(CancellationError()))
+            }
         }
     }
 

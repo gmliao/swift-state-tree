@@ -78,6 +78,9 @@ package struct AdapterMachine: FlowHost {
         /// Tests: answers once `count` freeze callers wait on `key` (at once when they do): the
         /// event a row waits for instead of polling the waiter count.
         case freezeAwaitParkedForTesting(BarrierKey, count: Int)
+        /// Tests: answers once the core has dropped `count` late settle results (a released
+        /// span's settle worker that returned after its key ended).
+        case freezeAwaitLateSettlesForTesting(count: Int)
         /// Sets the freeze's durations; the next admission reads them (plan §2.1, Codex M5).
         case setFreezeDurations(autoResume: Duration?, settleDeadline: Duration?)
         /// Tests: answers once no flow is live (`.backgroundIdle`).
@@ -210,6 +213,8 @@ package struct AdapterMachine: FlowHost {
         /// Tests: the callers waiting for a freeze caller to park on `.freezeSettled(g)`
         /// (`resumed` false) or `.freezeResumed(g)` (true).
         case freezeParkProbe(UInt64, resumed: Bool)
+        /// Tests: the callers waiting for late settle results (`.freezeAwaitLateSettlesForTesting`).
+        case freezeLateSettleProbe
     }
 
     /// A wait's answer: `true` once its condition holds.
@@ -274,6 +279,9 @@ package struct AdapterMachine: FlowHost {
     /// The freeze's durations: the next admission reads them (Codex M5).
     package var freezeAutoResumeTimeout: Duration = DebugFreezeDefaults.autoResumeTimeout()
     package var freezeSettleDeadline: Duration = .seconds(10)
+    /// How many late settle results the core has dropped (a released span's worker returned
+    /// after its key ended): what a row waits for before it reads the newer span.
+    package var freezeLateSettles: Int = 0
 
     /// The last membership item ID the machine assigned (#1266 intake).
     package var nextMembershipItemID: UInt64 = 0
@@ -302,7 +310,7 @@ package struct AdapterMachine: FlowHost {
     package func inputPolicy(for input: Input) -> InputPolicy<Key> {
         switch input {
         case .awaitIdle, .awaitLagSyncRetired, .membership, .disconnect, .register,
-             .freezeAwaitSettled, .freezeAwaitResumed, .freezeAwaitResumedForTesting, .freezeAwaitParkedForTesting: .normal(waitsFor: nil, belongsTo: nil)
+             .freezeAwaitSettled, .freezeAwaitResumed, .freezeAwaitResumedForTesting, .freezeAwaitParkedForTesting, .freezeAwaitLateSettlesForTesting: .normal(waitsFor: nil, belongsTo: nil)
         default: .control
         }
     }
@@ -349,7 +357,8 @@ package struct AdapterMachine: FlowHost {
         case .endQueuedJoinStart(let key):
             endQueuedJoinStart(itemKey: key, &turn)
         case .freezeAwaitSettled, .freezeAwaitResumed, .freezeSettleResult, .freezeAutoResume, .freezeResumeStart,
-             .freezeKeeperResumed, .freezeResumeSynced, .freezeJoinSynced, .setFreezeDurations, .freezeAwaitResumedForTesting, .freezeAwaitParkedForTesting:
+             .freezeKeeperResumed, .freezeResumeSynced, .freezeJoinSynced, .setFreezeDurations, .freezeAwaitResumedForTesting, .freezeAwaitParkedForTesting,
+             .freezeAwaitLateSettlesForTesting:
             handleFreeze(input, &turn)
         case .awaitIdle:
             park(on: .backgroundIdle, &turn)
@@ -420,7 +429,7 @@ package struct AdapterMachine: FlowHost {
         case .lagSyncRetired(let epoch): !liveEpochs.contains(epoch)
         // A lane's waiter is released only by its handoff (`drainLanes`); a freeze waiter only
         // by the freeze's own steps.
-        case .lane, .freezeSettled, .freezeResumed, .freezeParkProbe: false
+        case .lane, .freezeSettled, .freezeResumed, .freezeParkProbe, .freezeLateSettleProbe: false
         }
     }
 
@@ -495,6 +504,7 @@ package struct AdapterMachine: FlowHost {
 
     package mutating func handleLateResult(_ input: Input, _ turn: inout Turn<AdapterMachine>) {
         checkLanesDrained()
+        if case .freezeSettleResult = input { noteLateFreezeSettle(&turn) }
         flowRouteLate(input)
         drainLanes(&turn)
         // An ended flow's worker returned: the waits that counted it may be settled now.
