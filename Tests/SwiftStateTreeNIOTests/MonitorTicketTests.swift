@@ -467,7 +467,7 @@ struct MonitorTicketTests {
                 requestID: "j-\(session)", landType: landType, landInstanceId: instanceId,
                 playerID: "p-\(session)", deviceID: nil, metadata: StateUpdateFeature.joinMetadata
             )
-            await router.onMessage(try JSONEncoder().encode(message), from: sessionID)
+            await sendJoinBudgetOff(router, try JSONEncoder().encode(message), from: sessionID)
         }
         func lands(_ landType: String) async -> Int {
             await host.realm.listAllLands().filter { $0.landType == landType }.count
@@ -544,7 +544,7 @@ struct MonitorTicketTests {
                 requestID: "j-\(session)", landType: landType, landInstanceId: instanceId,
                 playerID: "p-\(session)", deviceID: nil, metadata: StateUpdateFeature.joinMetadata
             )
-            await router.onMessage(try JSONEncoder().encode(message), from: sessionID)
+            await sendJoinBudgetOff(router, try JSONEncoder().encode(message), from: sessionID)
         }
         func lands(_ landType: String) async -> Int {
             await host.realm.listAllLands().filter { $0.landType == landType }.count
@@ -636,7 +636,7 @@ private struct MonitorFixture {
             requestID: "join-\(session)", landType: monitorType, landInstanceId: instanceId,
             playerID: "p-\(session)", deviceID: nil, metadata: StateUpdateFeature.joinMetadata
         )
-        await router.onMessage(try JSONEncoder().encode(message), from: sessionID)
+        await sendJoinBudgetOff(router, try JSONEncoder().encode(message), from: sessionID)
         let pending = await router.isJoinPending(sessionID)
         let bound = await router.getBoundLandID(for: sessionID)
         return pending || bound != nil
