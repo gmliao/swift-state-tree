@@ -17,7 +17,7 @@ Statuses were checked against `main` and the PR history on 2026-11-05; the rows 
 
 | Date | Plan | Status | Evidence |
 |---|---|---|---|
-| 2026-12-14 | [A turn execution domain: actors that share one executor, with in-step calls declared (#1533)](2026-12-14-turn-execution-domain.md) | open | Rev 4 (the declaration step only, maintainer's choice (A): the domain owns the executor, the existing cross-actor calls are declared tell/ask/run; the guard is a later plan after the adapter move, replay is #612's input): plan and probes P1, P1b, P2, P8, P11 as the gate, guard and replay probes archived as evidence, on Swift 6.4.3. |
+| 2026-12-14 | [A turn execution domain: actors that share one executor, with in-step calls declared (#1533)](2026-12-14-turn-execution-domain.md) | open | Rev 5 (the declaration step only, narrowed by what the code allows: the domain owns the executor, a typed vocabulary and a lint freeze the 30 sites, each site classified with the kind it takes when declared and why no wrapper fits today; the guard is a later plan after the adapter move, replay is #612's input): plan and probes P1, P1b, P2, P8, P11, P17 as the gate, guard and replay probes archived as evidence, on Swift 6.4.3. |
 | 2026-11-04 | [Sync dirty-flag window and merged broadcast gate](2026-11-04-sync-dirty-flags-and-merged-broadcast.md) | done | #74 (#68), #75 (#67), #76 (#70) |
 | 2026-11-04 | [Keep late-queued events for the next sync cycle](2026-11-04-pending-events-kept-across-cycles.md) | done | #82 (#77) |
 | 2026-11-04 | [Ordered state-update send](2026-11-04-ordered-broadcast-send.md) | superseded | Replaced by [sync cycle as plan + commit, one ordered writer](2026-11-04-sync-cycle-plan-commit-and-ordered-writer.md) |

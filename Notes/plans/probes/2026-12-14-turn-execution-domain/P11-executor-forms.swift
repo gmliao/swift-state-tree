@@ -12,17 +12,6 @@
 // the wrapper runs the body exactly as `assumeIsolated` would, in the same order, and carries
 // nothing beyond the label. The body is a non-async closure, so it cannot contain an `await`.
 
-enum DomainError: Error, CustomStringConvertible {
-    case otherDomain
-    case foreignCallee(port: String)
-    var description: String {
-        switch self {
-        case .otherDomain: "no Near: target is in another domain"
-        case let .foreignCallee(port): "port \(port): callee is in another domain"
-        }
-    }
-}
-
 actor DomainHost {}
 
 protocol DomainMember: Actor {
@@ -42,8 +31,10 @@ protocol DomainOp: Sendable, Equatable {
 /// caller as an `isolated` parameter, so only code on a member's executor can make one.
 struct Near<B: DomainMember> {
     fileprivate let target: B
-    init(_ target: B, from caller: isolated some DomainMember) throws {
-        guard target.domain === caller.domain else { throw DomainError.otherDomain }
+    /// A callee of another domain is fatal at the call site, as today's `assumeIsolated` trap is:
+    /// a thrown error could be swallowed and silently drop an in-step call.
+    init(_ target: B, from caller: isolated some DomainMember) {
+        precondition(target.domain === caller.domain, "Near: \(B.self) is in another domain than its caller \(type(of: caller))")
         self.target = target
     }
 
@@ -70,8 +61,8 @@ struct Near<B: DomainMember> {
 struct Port<B: DomainMember>: Sendable {
     let name: String
     private let callee: B
-    init(domain: DomainHost, name: String, callee: B) throws {
-        guard callee.domain === domain else { throw DomainError.foreignCallee(port: name) }
+    init(domain: DomainHost, name: String, callee: B) {
+        precondition(callee.domain === domain, "Port \(name): callee \(B.self) is in another domain")
         self.name = name; self.callee = callee
     }
     func tell<Op: DomainOp>(_ op: Op) where Op.Callee == B, Op.Answer == Void {
@@ -89,7 +80,7 @@ actor Caller: DomainMember {
     nonisolated var unownedExecutor: UnownedSerialExecutor { domain.unownedExecutor }
     init(domain: DomainHost) { self.domain = domain }
     func call(_ callee: Callee) throws -> Int {
-        let near = try Near(callee, from: self)
+        let near = Near(callee, from: self)
         return near.run(from: self) { $0.n }
     }
 }

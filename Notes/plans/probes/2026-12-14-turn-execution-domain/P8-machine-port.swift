@@ -2,7 +2,7 @@
 // Question (P8, #1533): how does a machine step, which is synchronous nonisolated value-type
 // code, make a declared call? The machine (`Machine.step`) takes no isolated parameter and calls a
 // `Port`; the keeper actor's own isolated method runs it. The port is a `Sendable` value, checked
-// at construction (a callee of another domain is refused by the port's name); the executor is
+// at construction (a callee of another domain is fatal, naming the port: `-D FOREIGN`); the executor is
 // checked at run time by the `assumeIsolated` it makes, exactly as today. Called off the domain's
 // executor it traps (`-D TRAP`: the run is in P11's `.out`).
 //
@@ -11,17 +11,6 @@
 // journal. Members borrow its executor. `tell` and `ask` are typed labels on a synchronous call:
 // the wrapper runs the body exactly as `assumeIsolated` would, in the same order, and carries
 // nothing beyond the label. The body is a non-async closure, so it cannot contain an `await`.
-
-enum DomainError: Error, CustomStringConvertible {
-    case otherDomain
-    case foreignCallee(port: String)
-    var description: String {
-        switch self {
-        case .otherDomain: "no Near: target is in another domain"
-        case let .foreignCallee(port): "port \(port): callee is in another domain"
-        }
-    }
-}
 
 actor DomainHost {}
 
@@ -42,8 +31,10 @@ protocol DomainOp: Sendable, Equatable {
 /// caller as an `isolated` parameter, so only code on a member's executor can make one.
 struct Near<B: DomainMember> {
     fileprivate let target: B
-    init(_ target: B, from caller: isolated some DomainMember) throws {
-        guard target.domain === caller.domain else { throw DomainError.otherDomain }
+    /// A callee of another domain is fatal at the call site, as today's `assumeIsolated` trap is:
+    /// a thrown error could be swallowed and silently drop an in-step call.
+    init(_ target: B, from caller: isolated some DomainMember) {
+        precondition(target.domain === caller.domain, "Near: \(B.self) is in another domain than its caller \(type(of: caller))")
         self.target = target
     }
 
@@ -70,8 +61,8 @@ struct Near<B: DomainMember> {
 struct Port<B: DomainMember>: Sendable {
     let name: String
     private let callee: B
-    init(domain: DomainHost, name: String, callee: B) throws {
-        guard callee.domain === domain else { throw DomainError.foreignCallee(port: name) }
+    init(domain: DomainHost, name: String, callee: B) {
+        precondition(callee.domain === domain, "Port \(name): callee \(B.self) is in another domain")
         self.name = name; self.callee = callee
     }
     func tell<Op: DomainOp>(_ op: Op) where Op.Callee == B, Op.Answer == Void {
@@ -120,18 +111,22 @@ actor Keeper: DomainMember {
 
 let domain = DomainHost()
 let adapter = Adapter(domain: domain)
-let keeper = Keeper(domain: domain, port: try Port(domain: domain, name: "adapter", callee: adapter))
+let keeper = Keeper(domain: domain, port: Port(domain: domain, name: "adapter", callee: adapter))
 print("step 1: total \(await keeper.step(includeSync: true))")
 print("step 2: total \(await keeper.step(includeSync: false))")
 
-// A callee of another domain is refused when the port is made, by the port's name.
-do { _ = try Port(domain: domain, name: "adapter", callee: Adapter(domain: DomainHost())) } catch { print("foreign callee: \(error)") }
+
+#if FOREIGN
+// A callee of another domain is fatal when the port is made, naming the port (not a thrown error a caller could swallow).
+_ = Port(domain: domain, name: "adapter", callee: Adapter(domain: DomainHost()))
+print("unreachable")
+#endif
 
 #if TRAP
 func offExecutor(_ port: Port<Adapter>) {
     var m = Machine()
     m.step(adapter: port, includeSync: true)
 }
-offExecutor(try Port(domain: domain, name: "adapter", callee: adapter))
+offExecutor(Port(domain: domain, name: "adapter", callee: adapter))
 print("unreachable")
 #endif

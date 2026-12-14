@@ -1,4 +1,4 @@
-# commit bfac83d1716fcab9f62a3376902ab7c9c9b0fda3 · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# commit fdfbb079969600e24fa1aef6524df031c0619ae3 · Swift version 6.4.3 (swift-6.4.3-RELEASE)
 $ swiftc -swift-version 6 -D FORWARDED P11-executor-forms.swift -o bin && ./bin
 exit=0
 n = 7
@@ -14,3 +14,9 @@ Incorrect actor executor assumption; expected 'bin11.DomainHost' executor.
 $ swiftc -swift-version 6 -D TRAP P8-machine-port.swift -o trap && ./trap   (the machine called off the domain executor)
 exit=134
 Incorrect actor executor assumption; expected 'trap.DomainHost' executor.
+$ swiftc -swift-version 6 -D FOREIGN P8-machine-port.swift -o f8 && ./f8   (a callee of another domain)
+exit=132
+Precondition failed: Port adapter: callee Adapter is in another domain
+$ swiftc -swift-version 6 -D TRAP P17-nonisolated-reads.swift -o t17 && ./t17   (the declared read from a nonisolated init)
+exit=134
+Incorrect actor executor assumption; expected 't17.DomainHost' executor.

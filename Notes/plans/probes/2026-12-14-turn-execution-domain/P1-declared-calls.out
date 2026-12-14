@@ -1,6 +1,5 @@
-# commit bfac83d1716fcab9f62a3376902ab7c9c9b0fda3 · Swift version 6.4.3 (swift-6.4.3-RELEASE)
-ask phase -> 1
-run phase -> 2
-bare phase -> 3
-keeper log: ["advance", "told", "advance", "advance"]
+# commit fdfbb079969600e24fa1aef6524df031c0619ae3 · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+declared: ["ask phase -> 1", "run phase -> 2"]
+bare:     ["ask phase -> 1", "run phase -> 2"]
+same values: true; same effect order: true ["advance", "told", "advance"]; same final state: true (phase 2)
 ids: phase, note; equal ops: true, different fields: false

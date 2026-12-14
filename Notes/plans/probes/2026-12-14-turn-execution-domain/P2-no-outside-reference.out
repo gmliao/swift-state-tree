@@ -1,4 +1,4 @@
-# commit bfac83d1716fcab9f62a3376902ab7c9c9b0fda3 · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# commit fdfbb079969600e24fa1aef6524df031c0619ae3 · Swift version 6.4.3 (swift-6.4.3-RELEASE)
 $ swiftc -swift-version 6 -emit-sil -o /dev/null -D CASE0 P2-no-outside-reference.swift
 exit=0
 $ swiftc -swift-version 6 -emit-sil -o /dev/null -D CASE1 P2-no-outside-reference.swift
@@ -27,3 +27,17 @@ error: instance method 'ask(_:from:)' requires the types 'Other' and 'Phase.Call
 $ swiftc -swift-version 6 -emit-sil -o /dev/null -D CASE6 P2-no-outside-reference.swift
 exit=1
 error: instance method 'tell(_:from:)' requires the types 'Int' and '()' be equivalent
+$ swiftc -swift-version 6 -emit-sil -o /dev/null -D CASE7 P2-no-outside-reference.swift
+exit=1
+error: call to actor-isolated instance method 'ask(_:from:)' in a synchronous nonisolated context [#ActorIsolatedCall]
+$ swiftc -swift-version 6 -emit-sil -o /dev/null -D CASE7b P2-no-outside-reference.swift
+exit=1
+error: call to actor-isolated initializer 'init(_:from:)' in a synchronous nonisolated context [#ActorIsolatedCall]
+error: call to actor-isolated instance method 'ask(_:from:)' in a synchronous nonisolated context [#ActorIsolatedCall]
+$ swiftc -swift-version 6 -emit-sil -o /dev/null -D CASE8 P2-no-outside-reference.swift
+exit=1
+error: type 'SyncWithState' does not conform to protocol 'Equatable'
+$ swiftc -swift-version 6 -emit-sil -o /dev/null -D CASE9 P2-no-outside-reference.swift
+exit=1
+error: stored property 'owner' of 'Sendable'-conforming struct 'Witness' has non-Sendable type 'AnyObject'
+error: type 'Witness' does not conform to protocol 'Equatable'

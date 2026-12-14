@@ -10,17 +10,6 @@
 // the wrapper runs the body exactly as `assumeIsolated` would, in the same order, and carries
 // nothing beyond the label. The body is a non-async closure, so it cannot contain an `await`.
 
-enum DomainError: Error, CustomStringConvertible {
-    case otherDomain
-    case foreignCallee(port: String)
-    var description: String {
-        switch self {
-        case .otherDomain: "no Near: target is in another domain"
-        case let .foreignCallee(port): "port \(port): callee is in another domain"
-        }
-    }
-}
-
 actor DomainHost {}
 
 protocol DomainMember: Actor {
@@ -40,8 +29,10 @@ protocol DomainOp: Sendable, Equatable {
 /// caller as an `isolated` parameter, so only code on a member's executor can make one.
 struct Near<B: DomainMember> {
     fileprivate let target: B
-    init(_ target: B, from caller: isolated some DomainMember) throws {
-        guard target.domain === caller.domain else { throw DomainError.otherDomain }
+    /// A callee of another domain is fatal at the call site, as today's `assumeIsolated` trap is:
+    /// a thrown error could be swallowed and silently drop an in-step call.
+    init(_ target: B, from caller: isolated some DomainMember) {
+        precondition(target.domain === caller.domain, "Near: \(B.self) is in another domain than its caller \(type(of: caller))")
         self.target = target
     }
 
@@ -68,8 +59,8 @@ struct Near<B: DomainMember> {
 struct Port<B: DomainMember>: Sendable {
     let name: String
     private let callee: B
-    init(domain: DomainHost, name: String, callee: B) throws {
-        guard callee.domain === domain else { throw DomainError.foreignCallee(port: name) }
+    init(domain: DomainHost, name: String, callee: B) {
+        precondition(callee.domain === domain, "Port \(name): callee \(B.self) is in another domain")
         self.name = name; self.callee = callee
     }
     func tell<Op: DomainOp>(_ op: Op) where Op.Callee == B, Op.Answer == Void {
@@ -109,21 +100,31 @@ actor Adapter: DomainMember {
     nonisolated let domain: DomainHost
     nonisolated var unownedExecutor: UnownedSerialExecutor { domain.unownedExecutor }
     init(domain: DomainHost) { self.domain = domain }
-    /// One step: declared calls and the bare equivalent, in the same order and with the same effects.
-    func step(keeper: Keeper) throws -> [String] {
-        let near = try Near(keeper, from: self)
+    /// The same four calls written declared and written bare, each on a fresh keeper.
+    func declared(keeper: Keeper) -> [String] {
+        let near = Near(keeper, from: self)
         var seen: [String] = []
         seen.append("ask phase -> \(near.ask(Phase(), from: self))")
         near.tell(Note(text: "told"), from: self)
         seen.append("run phase -> \(near.run(from: self) { $0.advance() })")
-        seen.append("bare phase -> \(keeper.assumeIsolated { $0.advance() })")
+        return seen
+    }
+    func bare(keeper: Keeper) -> [String] {
+        var seen: [String] = []
+        seen.append("ask phase -> \(keeper.assumeIsolated { $0.advance() })")
+        keeper.assumeIsolated { $0.note("told") }
+        seen.append("run phase -> \(keeper.assumeIsolated { $0.advance() })")
         return seen
     }
 }
 
 let domain = DomainHost()
-let keeper = Keeper(domain: domain)
 let adapter = Adapter(domain: domain)
-for line in try await adapter.step(keeper: keeper) { print(line) }
-print("keeper log: \(await keeper.lines())")
+let keeperA = Keeper(domain: domain), keeperB = Keeper(domain: domain)
+let declaredValues = await adapter.declared(keeper: keeperA)
+let bareValues = await adapter.bare(keeper: keeperB)
+let declaredState = await (keeperA.lines(), keeperA.phase), bareState = await (keeperB.lines(), keeperB.phase)
+print("declared: \(declaredValues)")
+print("bare:     \(bareValues)")
+print("same values: \(declaredValues == bareValues); same effect order: \(declaredState.0 == bareState.0) \(declaredState.0); same final state: \(declaredState.1 == bareState.1) (phase \(declaredState.1))")
 print("ids: \(Phase.id), \(Note.id); equal ops: \(Note(text: "a") == Note(text: "a")), different fields: \(Note(text: "a") == Note(text: "b"))")
