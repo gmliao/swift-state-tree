@@ -1,4 +1,5 @@
 import Foundation
+import Logging
 
 /// Protocol for type-erased resolver execution
 ///
@@ -198,6 +199,7 @@ public enum ResolverExecutor {
                         abandonment.noteBegan(stillRunning: stillRunning)
                     }) else { return }
                     work.cancel()
+                    logLeak(abandonment, stillRunning: stillRunning, reason: "its deadline (\(deadline)) passed")
                     // The abandoned gauges come down when the group's task ends, which a
                     // resolver that ignores cancellation may never let happen.
                     _ = await work.result
@@ -217,6 +219,7 @@ public enum ResolverExecutor {
             })
             work.cancel()
             guard won else { return }
+            logLeak(abandonment, stillRunning: stillRunning, reason: "its caller was cancelled")
             // Created after `settle` returned, so the end can't be counted before the begin.
             Task {
                 _ = await work.result
@@ -224,6 +227,22 @@ public enum ResolverExecutor {
                 abandonment.noteEnded()
             }
         }
+    }
+
+    private static let leakLogger = Logger(label: "com.swiftstatetree.resolver-leak")
+
+    /// One warning when a group's caller stops waiting while resolvers still run (#364): the
+    /// group's kind and the resolvers' names. Swift cancellation is cooperative, so a resolver
+    /// that ignores it keeps running, with its external effects; the per-kind `abandoned*` gauges
+    /// count the group until its task ends. Logged outside every abandonment lock.
+    private static func logLeak(_ abandonment: ResolverAbandonment, stillRunning: [String], reason: String) {
+        leakLogger.warning(
+            "Resolver group abandoned while still running: \(stillRunning.joined(separator: ", ")) (\(abandonment.kind?.rawValue ?? "unowned")); \(reason). A resolver must honour cancellation (await cancellation-aware APIs, check Task.isCancelled).",
+            metadata: [
+                "kind": .string(abandonment.kind?.rawValue ?? "unowned"),
+                "resolvers": .string(stillRunning.joined(separator: ",")),
+            ]
+        )
     }
 
     /// Test hook: called with a resolver's property name once the group has collected its
