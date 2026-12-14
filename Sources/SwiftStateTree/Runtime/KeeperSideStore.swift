@@ -202,6 +202,8 @@ final class KeeperStoreTestHooks: @unchecked Sendable {
     /// Called in the step that parks a `waitUntilDrained` caller on the drain's end, so a case
     /// can tell a waiter the core holds from one that returned without reaching it.
     var awaitDrainedParked: (@Sendable () -> Void)?
+    /// The `.joinCallerCancelled` scan, after it read the callers' flags, before it wakes them.
+    var joinCallerCancelledScanned: (@Sendable () -> Void)?
     /// Called in the step that ends the drain on the host (`drainEnded`).
     var drainEnded: (@Sendable () -> Void)?
     /// A `stepTickOnce` caller parked in the core barrier `ticks` (Review r1 on #1063, MF1).

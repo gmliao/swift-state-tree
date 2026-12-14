@@ -185,8 +185,11 @@ extension LiveLandTurns {
                 try await callNoted(.join(call), cancellation: .ignoresCancel)
             } onCancel: {
                 cancellation.set()
-                // Only a wake: the flag, set first, decides.
-                Task { await self.sendNoted(.joinCallerCancelled) }
+                // Only a wake: the flag, set first, decides. Through the keeper's standing void
+                // credit once the land started (#546 B3-3d PR 1a, §R5.3); before that, the input.
+                if self.keeperBehavior.flowReads?.credits.postVoid() != true {
+                    Task { await self.sendNoted(.joinCallerCancelled) }
+                }
             }
         } catch let error as TurnError where error == .closed {
             // A closed intake: the land is draining, the keeper's `landShuttingDown`.

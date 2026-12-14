@@ -6,6 +6,8 @@
 1 Sources/SwiftStateTree/Runtime/ActionSource.swift
 2 Sources/SwiftStateTree/Runtime/AdapterKeeperPort.swift
 1 Sources/SwiftStateTree/Runtime/KeeperActionTables.swift
+2 Sources/SwiftStateTree/Runtime/KeeperCredits.swift
+1 Sources/SwiftStateTree/Runtime/KeeperFlows.swift
 7 Sources/SwiftStateTree/Runtime/KeeperMachine.swift
 5 Sources/SwiftStateTree/Runtime/KeeperModel.swift
 16 Sources/SwiftStateTree/Runtime/KeeperOwner.swift
