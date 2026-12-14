@@ -611,6 +611,8 @@ extension LiveLandTurns {
     /// a step can reach it, where the core can't be read: it answers then from the copy taken at
     /// the last step's end (`debugMirror`), not the value the running step may have written
     /// (the keeper reads its model live). Not a refusal: a read changes nothing.
+    func probe1565Active() -> UInt64? { core.read { $0.debugActiveGeneration } }
+
     func isDebugFrozen() -> Bool {
         core.isStepping ? store.debugMirror.debugFrozen : core.read { $0.debugFrozen }
     }

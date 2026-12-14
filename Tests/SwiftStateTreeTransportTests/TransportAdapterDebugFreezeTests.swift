@@ -1063,3 +1063,113 @@ private func expectLandFailure(
         Issue.record("expected a land failure of kind \(kind), got \(error)", sourceLocation: sourceLocation)
     }
 }
+
+@Test func probe1565M1() async throws {
+    let fixture = try await Fixture()
+    defer { withExtendedLifetime(fixture) {} }
+    let k = fixture.keeper
+    let gate = TestGate()
+    defer { gate.open() }
+    let old = Task {
+        await gate.arrive()
+        return await k.debugDrain(generation: 1, timeout: freezeWithoutDeadline)
+    }
+    try #require(await gate.waitForArrivals(1))
+    old.cancel()
+    let newer = await k.debugDrain(generation: 2, timeout: freezeWithoutDeadline)
+    print("M1 newer", newer, await k.probe1565Active() as Any, await k.isDebugFrozen())
+    gate.open()
+    print("M1 stale", await old.value, await k.probe1565Active() as Any, await k.isDebugFrozen())
+    #expect(await k.probe1565Active() == 2)
+    await k.debugResume(generation: 1)
+    print("M1 resume1", await k.probe1565Active() as Any, await k.isDebugFrozen())
+    #expect(await k.probe1565Active() == 2)
+    #expect(await k.isDebugFrozen())
+    await k.debugResume(generation: 2)
+}
+
+@Test func probe1565M2() async throws {
+    let f = try await Fixture()
+    let a = f.adapter
+    let token = try await a.debugFreeze().freezeToken
+    let before = TestGate(), after = TestGate(), returned = TestGate()
+    returned.open()
+    defer { before.open(); after.open() }
+    await a.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+        .on(.probe1565BeforeKeeperResume) { await before.arrive() }
+        .on(.resumeAfterSync) { await after.arrive() }.hook)
+    let call = Task {
+        let result = await a.debugResume(freezeToken: token)
+        await returned.arrive()
+        return result
+    }
+    try #require(await before.waitForArrivals(1))
+    #expect(await a.isDebugFrozen() == false)
+    #expect(await f.keeper.isDebugFrozen())
+    #expect(returned.arrivalCount == 1, "Hypothesis: adapter release already returned")
+    before.open()
+    try #require(await after.waitForArrivals(1))
+    #expect(await f.keeper.isDebugFrozen() == false)
+    #expect(returned.arrivalCount == 0)
+    after.open()
+    #expect(await call.value.resumed)
+    #expect(returned.arrivalCount == 1)
+    await a.installHolds(nil)
+}
+
+@Test func probe1565M3() async throws {
+    let f = try await Fixture()
+    let a = f.adapter
+    for path in ["settle", "ordinary", "repair", "lag"] {
+        await a.probe1565Reset()
+        switch path {
+        case "settle": _ = try await a.debugFreeze()
+        case "ordinary": await a.syncNow()
+        case "repair": await a.beginBackgroundSyncForTesting()
+        default: await a.probe1565Lag()
+        }
+        await a.waitForBackgroundIdleForTesting()
+        let reads = await a.probe1565Reads
+        print("M3", path, reads)
+        try #require(!reads.isEmpty)
+        for flags in reads {
+            #expect(flags[0] || flags[1], "Query refusal hypothesis for \(path)")
+        }
+    }
+    let token = await a.debugFreezeState.token
+    _ = await a.debugResume(freezeToken: token)
+}
+
+@Test func probe1565M4() async throws {
+    let f = try await Fixture(encodingConfig: TransportEncodingConfig(message: .messagepack, stateUpdate: .opcodeMessagePack))
+    let a = f.adapter
+    let publish = TestGate()
+    defer { publish.open() }
+    await a.installHolds(HoldRegistry.at(.settleBeforePublish) { await publish.arrive() })
+    let freeze = Task { try await a.debugFreeze() }
+    try #require(await publish.waitForArrivals(1))
+    await a.sendEvent(AnyServerEvent(DebugFreezeNoticeEvent(note: "probe1565")), to: .all)
+    publish.open()
+    let token = try await freeze.value.freezeToken
+    #expect(await a.debugFreezeState.deferredSyncNow)
+    #expect(await a.pendingEventCounts().broadcast == 1)
+    _ = try await a.debugFreeze()
+    await a.syncNow()
+    await a.beginBackgroundSyncForTesting()
+    await a.probe1565Lag()
+    await a.waitForBackgroundIdleForTesting()
+    _ = await a.debugResume(freezeToken: token)
+    #expect(await a.pendingEventCounts().broadcast == 1)
+    let release = TestGate()
+    defer { release.open() }
+    await a.installHolds(HoldRegistry.at(.probe1565BeforeKeeperResume) { await release.arrive() })
+    let resume = Task { await a.debugResume(freezeToken: token) }
+    try #require(await release.waitForArrivals(1))
+    #expect(await a.pendingEventCounts().broadcast == 1)
+    release.open()
+    #expect(await resume.value.resumed)
+    await a.waitForOutboundIdleForTesting()
+    #expect(await a.pendingEventCounts().broadcast == 0)
+    #expect(frames(await f.aliceFrames(), contain: "probe1565"))
+    await a.installHolds(nil)
+}

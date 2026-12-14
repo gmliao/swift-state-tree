@@ -1462,6 +1462,11 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     }
 
     /// Whether a debug freeze is in effect.
+    package func probe1565Active() -> UInt64? {
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.probe1565Active() } }
+        return model.debugActiveGeneration
+    }
+
     public func isDebugFrozen() -> Bool {
         // The core path (4d-5 step 3a): the facade twin answers.
         if let liveTurns { return forwardSync(to: liveTurns) { $0.isDebugFrozen() } }

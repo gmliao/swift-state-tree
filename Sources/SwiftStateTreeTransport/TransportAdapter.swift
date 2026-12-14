@@ -46,6 +46,7 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     case settleBeforePublish
     /// An in-turn resume after its deferred sync's request returned, before it checks for a
     /// refreeze and decides on the join-sync request (#546 L2b).
+    case probe1565BeforeKeeperResume
     case resumeAfterSync
     /// Before the initial sync reads the state.
     case initialSync
@@ -1050,6 +1051,9 @@ package actor TransportAdapter: TransportDelegate {
 
     /// Manager for pending server events (targeted and broadcast).
     /// Encoded once when queued to avoid per-session re-encoding. Cleared after each sync.
+    var probe1565Reads: [[Bool]] = []
+    func probe1565Reset() { probe1565Reads = [] }
+    func probe1565Lag() { beginBackgroundSyncForTesting(lagEpoch: syncLagTimerEpoch) }
     private var pendingEventManager = PendingEventManager()
 
     /// Debug freeze bookkeeping (see `TransportAdapter+DebugFreeze.swift`).
@@ -7626,13 +7630,15 @@ extension TransportAdapter {
 
     /// While frozen, record the request and return true so the caller skips this sync.
     func debugDeferSyncIfFrozen() -> Bool {
+        probe1565Reads.append([core.isStepping, core.isReading, core.isInSegment])
         guard debugFreezeState.count > 0 else { return false }
         debugFreezeState.deferredSyncNow = true
         return true
     }
 
     private func debugIsCurrent(_ generation: UInt64) -> Bool {
-        debugFreezeState.generation == generation && debugFreezeState.count > 0
+        probe1565Reads.append([core.isStepping, core.isReading, core.isInSegment])
+        return debugFreezeState.generation == generation && debugFreezeState.count > 0
     }
 
     /// Pause and drain the keeper, then settle (#546 L2d-1, plan §3.8.3): wait for the writer,
@@ -7807,6 +7813,7 @@ extension TransportAdapter {
         let runSyncNow = debugFreezeState.deferredSyncNow || debugFreezeKeepsEventsUnsent
         debugFreezeState.deferredSyncNow = false
 
+        await holds.at(.probe1565BeforeKeeperResume)
         await keeper.debugResume(generation: generation)
 
         // Frozen again meanwhile: that freeze defers syncs itself; keep these for its resume.
