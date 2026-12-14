@@ -17,11 +17,20 @@ public actor TurnDomain {
 /// An actor that runs on its domain's executor.
 ///
 /// The conformance supplies `unownedExecutor`: a member declares `let domain` (a stored `let`,
-/// bound at construction) and nothing else about its executor. `scripts/lint-turns.sh` and
-/// `TurnRulesLintTests` check it (the `domain` rule: a stored `let domain` in the declaration, no
-/// `var` or computed `domain` anywhere, no `unownedExecutor` of its own), because the compiler
-/// can't: a member that declared its own executor, or whose `domain` could change, would still
-/// say it is in the domain and run on another executor, trapping at its first synchronous call.
+/// bound at construction) and nothing else about its executor, on its own declaration. This
+/// repository's lint checks it (`scripts/lint-turns.sh` and `TurnRulesLintTests`, the `domain`
+/// rule: a stored `let domain` outside any `#if`, no `var` or computed `domain` anywhere, no
+/// `unownedExecutor` of its own, no conformance in an extension), because the compiler can't: a
+/// member that declared its own executor, or whose `domain` could change, would still say it is
+/// in the domain and run on another executor, trapping at its first synchronous call.
+///
+/// **Conformance is not proof of a shared executor.** The lint reads this package only. Another
+/// module's actor can conform, retroactively or with a computed `domain`, and the lint sees
+/// neither, and it doesn't see a refinement through a `where Self: DomainMember` clause or a
+/// conformance through a typealias. So nothing may trust conformance alone: a call that crosses
+/// between members checks that its callee's `domain` is its caller's before it is made, and a
+/// mismatch stops the process there (the handles of the plan's PR 4), instead of a later trap
+/// in `assumeIsolated` or, worse, none.
 public protocol DomainMember: Actor {
     /// A stored `let` (a lint checks it).
     nonisolated var domain: TurnDomain { get }

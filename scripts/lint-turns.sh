@@ -29,16 +29,23 @@
 #                key's == and hash are the macro's members. It has no `lint-allow` marker.
 #   domain       a type that conforms to DomainMember (in its declaration, in an extension in any
 #                file, or through a protocol that refines it, to any depth) declares `let domain`
-#                as a member of its declaration, no other `domain` (a `var` or a computed property,
+#                as a member of its declaration outside any `#if` (a binding that holds in one
+#                configuration only is none), no other `domain` (a `var` or a computed property,
 #                in the type, in any extension of it, or in an extension of DomainMember or of a
 #                refining protocol), and no `unownedExecutor`: the conformance supplies it, so a
-#                member can't take another executor than its domain's (#1533). `static` members
-#                don't count. No lint-allow marker covers it. The files of the core targets are
-#                exempt: they declare the protocol and its default. Limits: a refinement through
-#                a `where Self: DomainMember` clause and a conformance through a typealias aren't
-#                seen, and a member written on its type's own line isn't read (the declaration is
-#                then reported as lacking its `let domain`); the tests (TurnRulesLintTests) read
-#                the first two the same way and the last one right.
+#                member can't take another executor than its domain's (#1533). The conformance
+#                itself is on the actor's own declaration: one written in an extension is a
+#                finding, since a retroactive one can give an actor declared elsewhere (another
+#                module, which no lint reads) a domain nothing here checked. `static` members
+#                don't count; escaped identifiers are their names. No lint-allow marker covers
+#                it. The files of the core targets are exempt: they declare the protocol and its
+#                default. Limits: a refinement through a `where Self: DomainMember` clause and a
+#                conformance through a typealias aren't seen, and the lint reads this package
+#                only: a conformance in another module, or through `@retroactive`, is outside it,
+#                which is why a handle made from a member checks the domain at run time (plan, PR 4).
+#                Members on the type's own line and a declaration split after `var`/`let` are
+#                read here and in TurnRulesLintTests alike (TurnRulesLintDomainTests runs both
+#                readers on the same fixtures).
 #   let-core     a type that conforms to TurnActor (in its declaration or in an extension, in any
 #                file) declares `let core` as a member of its declaration, and no `var core`
 #                member anywhere (the protocol can't require a stored `let`).
@@ -292,6 +299,8 @@ strip() {  # path
         }
         out = out c; i++
       }
+      # An escaped identifier (`unownedExecutor`) is its name: the backticks go.
+      gsub(/`/, "", out)
       print path "\t" NR "\t" allow "\t" out
     }' "$1"
 }
@@ -400,9 +409,21 @@ lint() {  # root
         for (q in dproto) if (word(cList[i], q)) hit = 1
         if (!hit) continue
         dmember[cName[i]] = 1
-        if (cKind[i] == "extension") dqual[cFull[i]] = 1
+        if (cKind[i] == "extension") { dqual[cFull[i]] = 1; dretro[i] = 1 }
         else ddecl[cName[i]] = 1
       }
+    }
+    # domain: one member (the text before its first brace) of a DomainMember type'"'"'s declaration
+    # or extension. A static or class member is not the conformance'"'"'s binding; a `let domain`
+    # under `#if` (dIf > 0) holds in one configuration only.
+    function domMember(path, n, member, kind, loc) {
+      if (member ~ /(^|[^A-Za-z0-9_])(static|class)[ \t]/) return
+      if (member ~ /(^|[^A-Za-z0-9_])let[ \t]+domain([^A-Za-z0-9_]|$)/) {
+        if (kind != "extension" && dIf == 0) dhasLet[loc] = 1
+      } else if (member ~ /(^|[^A-Za-z0-9_])var[ \t]+domain([^A-Za-z0-9_]|$)/)
+        print path ":" n ": [domain] a DomainMember'"'"'s domain is a stored let, not a var or a computed property"
+      if (member ~ /(^|[^A-Za-z0-9_])(var|let)[ \t]+unownedExecutor([^A-Za-z0-9_]|$)/)
+        print path ":" n ": [domain] a DomainMember takes its executor from the conformance: it declares no unownedExecutor"
     }
     FNR == 1 { pass++; if (pass == 2) resolveDomain() }
     # Pass 1: the headers.
@@ -412,6 +433,7 @@ lint() {  # root
       if (kind == "protocol") { pn++; pName[pn] = last(name); pList[pn] = conformances(text) }
       else if (kind != "typealias" && !core(path)) {
         cn++; cName[cn] = last(name); cFull[cn] = name; cKind[cn] = kind; cList[cn] = conformances(text)
+        cPath[cn] = path; cLine[cn] = n
       }
       if (core(path)) next
       if (kind == "typealias") next
@@ -434,7 +456,7 @@ lint() {  # root
     # Pass 3: the corpus, line by line, with brace depth per file.
     pass == 3 {
       path = $1; n = $2; allow = $3; code = rest(4)
-      if (path != lastPath) { depth = 0; body = 0; pendingName = ""; dbody = 0; dpName = ""; lastPath = path }
+      if (path != lastPath) { depth = 0; body = 0; pendingName = ""; dbody = 0; dpName = ""; dcont = ""; dIf = 0; lastPath = path }
       if (allow == "!bad") {
         print path ":" n ": [allow] a lint-allow marker names a rule (" RULES ") and a reason of at least ten characters"
       } else if (allow == "!two") {
@@ -467,18 +489,15 @@ lint() {  # root
                    (member !~ /nonisolated[ \t]+let[ \t]+mailbox/ || member ~ /let[ \t]+mailbox[^=]*=/))
             print path ":" n ": [let-mailbox] a TurnActor'"'"'s mailbox is a nonisolated let, with no initial value"
         }
-        # domain: a member of a DomainMember type'"'"'s declaration or extension. A static or class
-        # member is not the conformance'"'"'s binding.
+        # domain: a member of a DomainMember type'"'"'s declaration or extension.
         if (dbody > 0 && depth == dbody) {
+          if (code ~ /^[ \t]*#if/) dIf++
+          else if (code ~ /^[ \t]*#endif/) dIf--
           member = code; sub(/\{.*/, "", member)
-          if (member !~ /(^|[^A-Za-z0-9_])(static|class)[ \t]/) {
-            if (member ~ /(^|[^A-Za-z0-9_])let[ \t]+domain([^A-Za-z0-9_]|$)/) {
-              if (dBodyKind != "extension") dhasLet[dBodyLoc] = 1
-            } else if (member ~ /(^|[^A-Za-z0-9_])var[ \t]+domain([^A-Za-z0-9_]|$)/)
-              print path ":" n ": [domain] a DomainMember'"'"'s domain is a stored let, not a var or a computed property"
-            if (member ~ /(^|[^A-Za-z0-9_])(var|let)[ \t]+unownedExecutor([^A-Za-z0-9_]|$)/)
-              print path ":" n ": [domain] a DomainMember takes its executor from the conformance: it declares no unownedExecutor"
-          }
+          # A declaration split after `var` or `let` is read with its next line.
+          if (dcont != "") { member = dcont " " member; dcont = "" }
+          if (member ~ /(^|[^A-Za-z0-9_])(var|let)[ \t]*$/) dcont = member
+          else domMember(path, n, member, dBodyKind, dBodyLoc)
         }
         if (match(code, /(^|[^A-Za-z0-9_@.])(actor|extension)[ \t]+[A-Za-z_][A-Za-z0-9_.]*/)) {
           ddecl_s = substr(code, RSTART, RLENGTH); sub(/^[^A-Za-z]/, "", ddecl_s)
@@ -510,9 +529,15 @@ lint() {  # root
       before = depth
       depth += braces(code)
       if (dpName != "" && index(code, "{") > 0) {
-        dbody = before + 1; dBodyKind = dpKind; dBodyLoc = path ":" dpLine; dpName = ""
+        dbody = before + 1; dBodyKind = dpKind; dBodyLoc = path ":" dpLine; dpName = ""; dIf = 0; dcont = ""
         if (dBodyKind != "extension") dprimary[dBodyLoc] = 1
-        if (depth < dbody) dbody = 0
+        if (depth < dbody) {
+          # The type opens and closes on this line: its members are between the braces.
+          dbody = 0
+          inner = code; sub(/^[^{]*\{/, "", inner); sub(/\}[^}]*$/, "", inner)
+          np = split(inner, pieces, ";")
+          for (pi = 1; pi <= np; pi++) { m = pieces[pi]; sub(/\{.*/, "", m); domMember(path, n, m, dBodyKind, dBodyLoc) }
+        }
       } else if (dbody > 0 && depth < dbody) {
         dbody = 0
       }
@@ -537,8 +562,10 @@ lint() {  # root
       # Each primary declaration of a DomainMember name needs its own `let domain`.
       for (loc in dprimary) {
         if (!(loc in dhasLet))
-          print loc ": [domain] a DomainMember declares '"'"'let domain'"'"' as a stored member"
+          print loc ": [domain] a DomainMember declares '"'"'let domain'"'"' as a stored member, outside any #if"
       }
+      for (i in dretro)
+        print cPath[i] ":" cLine[i] ": [domain] a DomainMember conformance is on the actor'"'"'s own declaration, not in an extension: a retroactive one can give an actor declared elsewhere a domain this lint never read"
       # Allow markers and assumeIsolated calls, against their lists.
       split(ENVIRON["LINT_MARKERS"], rows, "\n")
       for (i in rows) { split(rows[i], f, " "); if (f[1] != "") listedMarkers[f[1]] = f[2] }
@@ -1019,6 +1046,41 @@ facade_rule() {  # heads corpus
     }' "$1" "$2"
 }
 
+# The fixture files of a directory (names ending in `.fixture`) copied under `dir` as the paths they
+# stand for, and removed again.
+copy_fixtures() {  # source dir, target dir
+  local src="$1" dst="$2" f rel
+  [ -d "$src" ] || { echo "self-test: no fixtures at $src" >&2; return 1; }
+  while IFS= read -r f; do
+    rel="${f#"$src"/}"; rel="${rel%.fixture}"
+    mkdir -p "$dst/$(dirname "$rel")"
+    cp "$f" "$dst/$rel"
+  done < <(find "$src" -name '*.fixture' | sort)
+}
+remove_fixtures() {  # source dir, target dir
+  local src="$1" dst="$2" f rel
+  while IFS= read -r f; do
+    rel="${f#"$src"/}"; rel="${rel%.fixture}"
+    rm -f "$dst/$rel"
+  done < <(find "$src" -name '*.fixture' | sort)
+}
+# The findings the shared domain fixtures want, as `path:line: [domain] <start of the message>`.
+domain_wants() {  # expected.txt
+  local loc kind rest start n=0
+  while read -r loc kind rest; do
+    case "$loc" in ''|'#'*) continue ;; esac
+    case "$kind" in
+      declares) start="[domain] a DomainMember declares" ;;
+      stored) start="[domain] a DomainMember's domain is a stored let" ;;
+      executor) start="[domain] a DomainMember takes its executor" ;;
+      retroactive) start="[domain] a DomainMember conformance is on" ;;
+      *) echo "self-test: unknown kind '$kind' in $1" >&2; return 1 ;;
+    esac
+    echo "$loc: $start"; n=$((n + 1))
+  done < "$1"
+  [ "$n" -gt 20 ] || { echo "self-test: only $n findings in $1" >&2; return 1; }
+}
+
 self_test() {
   local dir out
   # The other fixtures' tasks (a machine file's, say) are not the ratchet's business.
@@ -1124,48 +1186,9 @@ actor Mailboxd: TurnActor {
     }
 }
 EOF
-  cat > "$dir/Sources/App/GoodDomain.swift" <<'EOF'
-actor Keeper: DomainMember {
-    nonisolated let domain: TurnDomain
-    init(domain: TurnDomain) { self.domain = domain }
-    func local() { var domain = self.domain; domain = self.domain; _ = domain }
-}
-actor Spread {
-    let domain: TurnDomain
-}
-extension Spread: DomainMember {}
-protocol Landed: DomainMember {}
-actor Refined: Landed {
-    let domain = TurnDomain()
-}
-struct Namesake {
-    var domain: Int
-    var unownedExecutor: Int
-}
-actor Statics: DomainMember {
-    let domain: TurnDomain
-    static var domain = 0
-    static var unownedExecutor: Int { 0 }
-}
-enum Inner {
-    actor Nested: DomainMember {
-        let domain: TurnDomain
-    }
-}
-extension Elsewhere.Spread {
-    var domain: Int { 0 }
-}
-EOF
-  cat > "$dir/Sources/SwiftStateTurns/Domain.swift" <<'EOF'
-public protocol DomainMember: Actor { nonisolated var domain: TurnDomain { get } }
-protocol CoreLanded: DomainMember {}
-extension DomainMember {
-    public nonisolated var unownedExecutor: UnownedSerialExecutor { domain.unownedExecutor }
-}
-actor InCore: DomainMember {
-    nonisolated var domain: TurnDomain { shared }
-}
-EOF
+  # The domain rule's fixtures are files shared with TurnRulesLintDomainTests: the good ones here.
+  local domain_fixtures="${LINT_TURNS_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/Tests/Fixtures/DomainRule"
+  copy_fixtures "$domain_fixtures/good" "$dir" || return 1
   # The fixture's marked file is a row named here, not whichever row comes first: the order of
   # ALLOW_MARKERS carries no meaning (#1289). Its row needs the fixture's 4 markers or more.
   local markers fixture_row='Tests/SwiftStateTurnsTests/Support/DemoActor.swift'
@@ -1389,44 +1412,8 @@ EOF
   cat > "$dir/Sources/App/BadConformance.swift" <<'EOF'
 extension Elsewhere: TurnActor {}
 EOF
-  cat > "$dir/Sources/App/BadDomain.swift" <<'EOF'
-actor Missing: DomainMember {
-}
-actor VarDomain: DomainMember {
-    var domain: TurnDomain
-}
-actor Computed: DomainMember {
-    let other: TurnDomain
-    nonisolated var domain: TurnDomain { other }
-}
-actor Late {
-    var domain: TurnDomain
-}
-extension Late: DomainMember {}
-actor Own: DomainMember {
-    let domain: TurnDomain
-    nonisolated var unownedExecutor: UnownedSerialExecutor { domain.unownedExecutor }
-}
-protocol Deeper: Landed {}
-actor Deep: Deeper {
-    var domain: TurnDomain
-}
-extension Own {
-    nonisolated var domain: TurnDomain { elsewhere }
-}
-extension DomainMember {
-    nonisolated var unownedExecutor: UnownedSerialExecutor { shared.unownedExecutor }
-}
-extension Landed {
-    nonisolated var domain: TurnDomain { shared }
-}
-extension CoreLanded {
-    nonisolated var domain: TurnDomain { shared }
-}
-extension Inner.Nested {
-    nonisolated var unownedExecutor: UnownedSerialExecutor { shared.unownedExecutor }
-}
-EOF
+  # The bad ones: every finding of expected.txt (read with the good ones) is wanted, in the line's own words.
+  copy_fixtures "$domain_fixtures/bad" "$dir" || return 1
   cat > "$dir/Sources/App/BadFacade.swift" <<'EOF'
 enum KeeperOwner { case live(LiveTurns), replay(ReplayOwner) }
 actor LandKeeper {
@@ -1587,7 +1574,8 @@ public final class TurnCore<M: TurnMachine> {
 }
 EOF
   out="$(lint "$dir" 2>&1)" && { echo "self-test: the failing fixture passed"; return 1; }
-  local want wants
+  local want wants domain_want_lines
+  domain_want_lines="$(domain_wants "$domain_fixtures/bad/expected.txt")" || return 1
   wants='Bad.swift:3: [let-core] a TurnActor declares
 Bad.swift:4: [let-core] a TurnActor'"'"'s core is a stored let
 Bad.swift:15: [let-core] a TurnActor declares
@@ -1602,21 +1590,6 @@ Bad.swift:47: [let-mailbox] a TurnActor'"'"'s mailbox is assigned from core.mail
 Bad.swift:52: [let-mailbox] a TurnActor'"'"'s mailbox is a nonisolated let
 Bad.swift:57: [let-core] a TurnActor declares
 Bad.swift:58: [let-core] a TurnActor'"'"'s core is a stored let
-BadDomain.swift:1: [domain] a DomainMember declares
-BadDomain.swift:3: [domain] a DomainMember declares
-BadDomain.swift:4: [domain] a DomainMember'"'"'s domain is a stored let
-BadDomain.swift:6: [domain] a DomainMember declares
-BadDomain.swift:8: [domain] a DomainMember'"'"'s domain is a stored let
-BadDomain.swift:10: [domain] a DomainMember declares
-BadDomain.swift:11: [domain] a DomainMember'"'"'s domain is a stored let
-BadDomain.swift:16: [domain] a DomainMember takes its executor
-BadDomain.swift:19: [domain] a DomainMember declares
-BadDomain.swift:20: [domain] a DomainMember'"'"'s domain is a stored let
-BadDomain.swift:23: [domain] a DomainMember'"'"'s domain is a stored let
-BadDomain.swift:26: [domain] a DomainMember takes its executor
-BadDomain.swift:29: [domain] a DomainMember'"'"'s domain is a stored let
-BadDomain.swift:32: [domain] a DomainMember'"'"'s domain is a stored let
-BadDomain.swift:35: [domain] a DomainMember takes its executor
 BadMachine.swift:2: [machine-file]
 BadMachine.swift:4: [machine-file]
 BadMachine.swift:5: [machine-file]
@@ -1674,6 +1647,7 @@ SameLine.swift:1: [table-key] the key type LineKey keys 3 GenerationTable declar
 SameLine.swift:1: [table-key] the key type LineKey keys 3 GenerationTable declarations
 SplitTable.swift:1: [table-key] the key type SplitKey keys 2 GenerationTable declarations
 SplitTable.swift:3: [table-key] the key type SplitKey keys 2 GenerationTable declarations'
+  wants="$wants"$'\n'"$domain_want_lines"
   while IFS= read -r want; do
     if ! grep -q -F -- "$want" <<<"$out"; then
       echo "self-test: missing '$want' in:"; echo "$out"; return 1
@@ -1703,8 +1677,9 @@ SplitTable.swift:3: [table-key] the key type SplitKey keys 2 GenerationTable dec
      "$dir/Sources/App/AttributeMachine.swift" "$dir/Sources/App/StepFile.swift" "$dir/Sources/App/QualifiedStep.swift" \
      "$dir/Benchmarks/Probe/Sources/Lib/ProbeSteps.swift" \
      "$dir/Sources/App/SplitSignature.swift" "$dir/Sources/App/TurnClosure.swift" \
-     "$dir/Sources/App/BadFacade.swift" "$dir/Sources/App/BadDomain.swift" \
+     "$dir/Sources/App/BadFacade.swift" \
      "$dir/Sources/App/Calls.swift" "$dir/Tests/Marked.swift"
+  remove_fixtures "$domain_fixtures/bad" "$dir"
   mv "$dir/GoodTurnCore.swift" "$dir/Sources/SwiftStateTurns/TurnCore.swift"
   local first
   first="$(awk 'NF { print $1; exit }' <<<"$ISOLATED_BOUNDARIES")"

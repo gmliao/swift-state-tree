@@ -1,0 +1,4 @@
+actor OneVar: DomainMember { var domain: TurnDomain }
+actor OneMissing: DomainMember { let other: TurnDomain }
+actor OneOwn: DomainMember { let domain: TurnDomain; nonisolated var unownedExecutor: UnownedSerialExecutor { shared.unownedExecutor } }
+actor OneEmpty: DomainMember {}

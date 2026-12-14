@@ -1,0 +1,19 @@
+extension Own {
+    nonisolated var domain: TurnDomain { elsewhere }
+}
+extension Own { nonisolated var unownedExecutor: UnownedSerialExecutor { shared.unownedExecutor } }
+extension DomainMember {
+    nonisolated var unownedExecutor: UnownedSerialExecutor { shared.unownedExecutor }
+}
+extension Landed {
+    nonisolated var domain: TurnDomain { shared }
+}
+extension CoreLanded { nonisolated var domain: TurnDomain { shared } }
+enum Outer {
+    actor Qualified: DomainMember {
+        let domain: TurnDomain
+    }
+}
+extension Outer.Qualified {
+    nonisolated var unownedExecutor: UnownedSerialExecutor { shared.unownedExecutor }
+}

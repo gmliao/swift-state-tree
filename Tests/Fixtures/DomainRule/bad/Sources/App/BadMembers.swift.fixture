@@ -1,0 +1,47 @@
+actor Missing: DomainMember {
+}
+actor VarDomain: DomainMember {
+    var domain: TurnDomain
+}
+actor Computed: DomainMember {
+    let other: TurnDomain
+    nonisolated var domain: TurnDomain { other }
+}
+actor Own: DomainMember {
+    let domain: TurnDomain
+    nonisolated var unownedExecutor: UnownedSerialExecutor { domain.unownedExecutor }
+}
+protocol Landed: DomainMember {}
+protocol Deeper: Landed {}
+actor Deep: Deeper {
+    var domain: TurnDomain
+}
+actor ViaProtocol: Landed {
+    var domain: TurnDomain
+}
+actor ViaCore: CoreLanded {
+    var domain: TurnDomain
+}
+actor Conditional: DomainMember {
+    #if DEBUG
+    let domain: TurnDomain
+    #endif
+}
+actor EscapedExecutor: DomainMember {
+    let domain: TurnDomain
+    nonisolated var `unownedExecutor`: UnownedSerialExecutor { shared.unownedExecutor }
+}
+actor EscapedDomain: DomainMember {
+    var `domain`: TurnDomain
+}
+actor ContinuedDecl: DomainMember {
+    let domain: TurnDomain
+    nonisolated var
+        unownedExecutor: UnownedSerialExecutor { shared.unownedExecutor }
+}
+actor `EscapedName`: DomainMember {
+    var domain: TurnDomain
+}
+extension EscapedName {
+    nonisolated var unownedExecutor: UnownedSerialExecutor { shared.unownedExecutor }
+}

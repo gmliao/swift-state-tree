@@ -175,6 +175,7 @@ enum TurnRulesLint {
         let turnMachine: Bool
         /// Every identifier its inheritance clause names (the domain rule follows refinements).
         let inherits: Set<String>
+        let line: Int
     }
 
     /// An actor or an extension: what the let-core and let-mailbox rules read, decided once the
@@ -272,7 +273,8 @@ enum TurnRulesLint {
 
     // MARK: - The report
 
-    static let domainDeclares = "[domain] a DomainMember declares 'let domain' as a stored member"
+    static let domainDeclares = "[domain] a DomainMember declares 'let domain' as a stored member, outside any #if"
+    static let domainRetroactive = "[domain] a DomainMember conformance is on the actor's own declaration, not in an extension: a retroactive one can give an actor declared elsewhere a domain this lint never read"
     static let domainStored = "[domain] a DomainMember's domain is a stored let, not a var or a computed property"
     static let domainExecutor = "[domain] a DomainMember takes its executor from the conformance: it declares no unownedExecutor"
 
@@ -404,6 +406,9 @@ enum TurnRulesLint {
                 }
                 for line in candidate.otherDomainLines { out.append("\(path):\(line): \(domainStored)") }
                 for line in candidate.executorLines { out.append("\(path):\(line): \(domainExecutor)") }
+            }
+            for type in facts.types where type.kind == .extensionOf && !type.inherits.isDisjoint(with: domainProtocols) {
+                out.append("\(path):\(type.line): \(domainRetroactive)")
             }
         }
 
@@ -802,52 +807,58 @@ private final class FactsVisitor: SyntaxVisitor {
     /// A type's name as a line reader sees it: letters, digits, `_` and `.`, up to the first
     /// other character.
     private func typeName(_ text: String) -> String {
-        String(text.prefix { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "." })
+        String(unescaped(text).prefix { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "." })
     }
 
-    private func record(_ name: String, _ kind: TurnRulesLint.TypeKind, _ clause: InheritanceClauseSyntax?) {
+    /// A name without the backticks of an escaped identifier: `unownedExecutor` is the same name.
+    private func unescaped(_ text: String) -> String {
+        text.filter { $0 != "`" }
+    }
+
+    private func record(_ rawName: String, _ kind: TurnRulesLint.TypeKind, _ clause: InheritanceClauseSyntax?, at token: TokenSyntax) {
+        let name = unescaped(rawName)
         let inherited = Set((clause?.inheritedTypes ?? []).flatMap { $0.type.tokens(viewMode: .sourceAccurate).compactMap { identifier($0) } })
         facts.types.append(.init(
             name: name, kind: kind, turnActor: names(clause, "TurnActor"), turnMachine: names(clause, "TurnMachine"),
-            inherits: inherited
+            inherits: inherited, line: line(token)
         ))
     }
 
     override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind {
         noteTypeParameters(node.name.text, node)
-        record(node.name.text, .other, node.inheritanceClause)
+        record(node.name.text, .other, node.inheritanceClause, at: node.name)
         return .visitChildren
     }
 
     override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind {
         noteTypeParameters(node.name.text, node)
-        record(node.name.text, .other, node.inheritanceClause)
+        record(node.name.text, .other, node.inheritanceClause, at: node.name)
         if node.name.text == "TurnCore" { checkTurnCore(node) }
         return .visitChildren
     }
 
     override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind {
         noteTypeParameters(node.name.text, node)
-        record(node.name.text, .other, node.inheritanceClause)
+        record(node.name.text, .other, node.inheritanceClause, at: node.name)
         return .visitChildren
     }
 
     override func visit(_ node: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind {
         noteTypeParameters(node.name.text, node)
-        record(node.name.text, .protocolType, node.inheritanceClause)
+        record(node.name.text, .protocolType, node.inheritanceClause, at: node.name)
         return .visitChildren
     }
 
     override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
         noteTypeParameters(node.name.text, node)
-        record(node.name.text, .actor, node.inheritanceClause)
+        record(node.name.text, .actor, node.inheritanceClause, at: node.name)
         candidate(name: node.name.text, isExtension: false, keyword: node.actorKeyword, members: node.memberBlock)
         return .visitChildren
     }
 
     override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
         let name = typeName(node.extendedType.trimmedDescription)
-        record(name, .extensionOf, node.inheritanceClause)
+        record(name, .extensionOf, node.inheritanceClause, at: node.extensionKeyword)
         candidate(name: name, isExtension: true, keyword: node.extensionKeyword, members: node.memberBlock)
         noteUnavailableSendable(node)
         return .visitChildren
@@ -868,7 +879,10 @@ private final class FactsVisitor: SyntaxVisitor {
         return found
     }
 
-    private func candidate(name: String, isExtension: Bool, keyword: TokenSyntax, members: MemberBlockSyntax) {
+    private func candidate(name rawName: String, isExtension: Bool, keyword: TokenSyntax, members: MemberBlockSyntax) {
+        let name = unescaped(rawName)
+        // A `let domain` under `#if` holds in one configuration only: the binding must be unconditional.
+        let unconditional = Set(members.members.compactMap { $0.decl.as(VariableDeclSyntax.self)?.id })
         var hasLetCore = false
         var varCore: [Int] = []
         var mailbox: [TurnRulesLint.Located] = []
@@ -882,12 +896,14 @@ private final class FactsVisitor: SyntaxVisitor {
             for binding in variable.bindings {
                 guard let pattern = binding.pattern.as(IdentifierPatternSyntax.self) else { continue }
                 let at = line(pattern)
-                switch pattern.identifier.text {
+                switch unescaped(pattern.identifier.text) {
                 case "core":
                     if isLet { hasLetCore = true } else { varCore.append(at) }
                 case "domain" where !isStatic:
                     // A stored let has no accessor block; a let with a getter does not exist.
-                    if isLet, binding.accessorBlock == nil { hasLetDomain = true } else { otherDomain.append(at) }
+                    if isLet, binding.accessorBlock == nil {
+                        if unconditional.contains(variable.id) { hasLetDomain = true }
+                    } else { otherDomain.append(at) }
                 case "unownedExecutor" where !isStatic:
                     executorLines.append(at)
                 case "mailbox":

@@ -45,3 +45,6 @@ Notes/plans/README.md merge=union
 # `scripts/solutions-index.py --check` fails on that (in pre-push and in CI's lint step) until
 # `scripts/solutions-index.py` regenerates the block: one command, no hand-resolved conflict.
 Notes/solutions/README.md merge=union
+
+# The domain rule's fixtures are read by two readers and a line number is part of the test: LF everywhere.
+Tests/Fixtures/DomainRule/** text eol=lf

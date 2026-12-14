@@ -1,0 +1,40 @@
+# The findings of the bad fixtures, read with the good ones: 'path:line kind' (declares, stored, executor,
+# retroactive). Both readers of the domain rule read these files: scripts/lint-turns.sh --self-test and
+# TurnRulesLintDomainTests. The good fixtures have no finding. A fixture file's name ends in .fixture, and
+# is the path it stands for without it.
+Sources/App/BadExtensions.swift:2 stored
+Sources/App/BadExtensions.swift:4 executor
+Sources/App/BadExtensions.swift:6 executor
+Sources/App/BadExtensions.swift:9 stored
+Sources/App/BadExtensions.swift:11 stored
+Sources/App/BadExtensions.swift:18 executor
+Sources/App/BadMembers.swift:1 declares
+Sources/App/BadMembers.swift:3 declares
+Sources/App/BadMembers.swift:4 stored
+Sources/App/BadMembers.swift:6 declares
+Sources/App/BadMembers.swift:8 stored
+Sources/App/BadMembers.swift:12 executor
+Sources/App/BadMembers.swift:16 declares
+Sources/App/BadMembers.swift:17 stored
+Sources/App/BadMembers.swift:19 declares
+Sources/App/BadMembers.swift:20 stored
+Sources/App/BadMembers.swift:22 declares
+Sources/App/BadMembers.swift:23 stored
+Sources/App/BadMembers.swift:25 declares
+Sources/App/BadMembers.swift:32 executor
+Sources/App/BadMembers.swift:34 declares
+Sources/App/BadMembers.swift:35 stored
+Sources/App/BadMembers.swift:40 executor
+Sources/App/BadOneLine.swift:1 declares
+Sources/App/BadOneLine.swift:1 stored
+Sources/App/BadOneLine.swift:2 declares
+Sources/App/BadOneLine.swift:3 executor
+Sources/App/BadOneLine.swift:4 declares
+Sources/App/BadRetroactive.swift:1 declares
+Sources/App/BadRetroactive.swift:2 stored
+Sources/App/BadRetroactive.swift:4 retroactive
+Sources/App/BadRetroactive.swift:8 retroactive
+Sources/App/BadRetroactive.swift:9 retroactive
+Sources/App/BadMembers.swift:42 declares
+Sources/App/BadMembers.swift:43 stored
+Sources/App/BadMembers.swift:46 executor

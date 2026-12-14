@@ -2,9 +2,9 @@
 //
 // A turn domain owns one serial executor, and its members take it from the conformance (#1533,
 // Notes/plans/2026-12-14-turn-execution-domain.md, PR 2). What PR 3 relies on: a member that
-// declares no executor of its own runs on the domain's, the same `UnownedSerialExecutor` value
-// the domain's own default actor executor gives, so `assumeIsolated` between two members works
-// in both directions, and a member of another domain does not share it.
+// declares no executor of its own runs on the domain's: `assumeIsolated` between two members
+// works in both directions, they are serialized with each other, and a member of another domain
+// does not share it.
 
 import Foundation
 import SwiftStateTurns
@@ -17,6 +17,7 @@ private actor Left: DomainMember {
     init(domain: TurnDomain) { self.domain = domain }
 
     func bump() -> Int { count += 1; return count }
+    func bumpShared(_ counter: SharedCounter) { let seen = counter.value; counter.value = seen + 1 }
     func callRight(_ right: Right) -> Int { right.assumeIsolated { $0.bump() } }
 }
 
@@ -26,6 +27,7 @@ private actor Right: DomainMember {
     init(domain: TurnDomain) { self.domain = domain }
 
     func bump() -> Int { count += 1; return count }
+    func bumpShared(_ counter: SharedCounter) { let seen = counter.value; counter.value = seen + 1 }
     func callLeft(_ left: Left) -> Int { left.assumeIsolated { $0.bump() } }
 }
 
@@ -40,31 +42,32 @@ private actor TurnMember: TurnActor, DomainMember {
 
     @concurrent nonisolated func perform(_ effect: DemoMachine.Effect) async -> DemoMachine.Input? { nil }
     func flush(_ outputs: consuming [Int]) {}
+    func bumpShared(_ counter: SharedCounter) { let seen = counter.value; counter.value = seen + 1 }
     func callLeft(_ left: Left) -> Int { left.assumeIsolated { $0.bump() } }
 }
 
-/// An executor's identity, as its bytes: `UnownedSerialExecutor` has no `==`.
-private func bytes(_ executor: UnownedSerialExecutor) -> [UInt8] {
-    withUnsafeBytes(of: executor) { Array($0) }
+/// A counter two members share and bump without synchronization of its own: it is safe only if
+/// the members run on one serial executor.
+private final class SharedCounter: @unchecked Sendable {
+    var value = 0
 }
 
 @Suite("Turn domain: members share the domain's executor")
 struct DomainMemberTests {
-    @Test("A member's executor is the domain's, the same value, with no declaration of its own")
-    func executorIsTheDomains() {
+    @Test("Members of one domain are serialized with each other: unsynchronized bumps lose none")
+    func membersSerialize() async {
         let domain = TurnDomain()
+        let counter = SharedCounter()
         let left = Left(domain: domain), right = Right(domain: domain), turn = TurnMember(domain: domain)
-        let expected = bytes(domain.unownedExecutor)
-        #expect(bytes(left.unownedExecutor) == expected)
-        #expect(bytes(right.unownedExecutor) == expected)
-        #expect(bytes(turn.unownedExecutor) == expected)
-        #expect(left.domain === domain)
-    }
-
-    @Test("Two domains have two executors")
-    func domainsDiffer() {
-        let one = TurnDomain(), other = TurnDomain()
-        #expect(bytes(Left(domain: one).unownedExecutor) != bytes(Left(domain: other).unownedExecutor))
+        let rounds = 2000
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<rounds {
+                group.addTask { await left.bumpShared(counter) }
+                group.addTask { await right.bumpShared(counter) }
+                group.addTask { await turn.bumpShared(counter) }
+            }
+        }
+        #expect(counter.value == rounds * 3)
     }
 
     @Test("assumeIsolated between members of one domain works in both directions, and with a TurnActor")
@@ -80,10 +83,12 @@ struct DomainMemberTests {
 
     @Test("A member of another domain does not share the executor: assumeIsolated refuses it")
     func otherDomainRefused() async {
-        await #expect(processExitsWith: .failure) {
+        let result = await #expect(processExitsWith: .failure, observing: [\.standardErrorContent]) {
             let one = TurnDomain(), other = TurnDomain()
             let left = Left(domain: one), right = Right(domain: other)
             _ = await right.callLeft(left)
         }
+        let stderr = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(stderr.contains("Incorrect actor executor assumption"), "\(stderr)")
     }
 }
