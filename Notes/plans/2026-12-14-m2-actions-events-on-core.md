@@ -203,7 +203,13 @@ Under the replay lens (#612; #1531 §5's table), M2 adds no in-step cross-actor 
   - `perform`;
   - today's awaits.
 
-These are source probes. The behavioral claims are **assumptions**, settled by §4's rows and mutants. No build ran for this plan (plan only, by dispatch).
+- `Notes/plans/probes/2026-12-14-m2-actions-events/P4-core-contracts.sh` (`.swift`), rev 1 (Codex r0 M5): **P4 written; run pending (cloud).** Executable probes of the turn core's contracts (a throwaway suite, `ProbeM2CoreContracts`, in `SwiftStateTurnsTests`):
+  - m2-a: after `endAll`, `start` returns false and `request` returns nil;
+  - m2-b: a request ended in its own step launches a pre-cancelled worker; a real result steps late, a nil doesn't step;
+  - m2-c: a held caller is answered from a run's result;
+  - m2-d: `endAll` leaves a held caller to the machine.
+
+P1–P3 are source probes. The behavioral claims are **assumptions**, settled by §4's rows and mutants. No build ran for this plan (plan only, by dispatch).
 
 ## Pull requests
 
