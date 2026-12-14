@@ -540,3 +540,98 @@ struct LandFailureCloseJoinMarkTests {
         await keeper.forceShutdown()
     }
 }
+
+#if DEBUG
+// Throwaway review probes. Some expectations intentionally fail.
+extension LandFailureCloseContractTests {
+    @Test func probe1566AllEnded() async throws {
+        let land = await FailingLand(connects: false)
+        let a = SessionID("probe1566-a"), b = SessionID("probe1566-b")
+        let first = RoutedContractConnection(), second = RoutedContractConnection()
+        let adapter = land.adapter
+        for (id, connection) in [(a, first), (b, second)] {
+            _ = await land.transport.handleConnection(sessionID: id, connection: connection, authInfo: nil)
+            await adapter.onConnect(sessionID: id, clientID: ClientID(id.rawValue))
+        }
+        let events = EventLog()
+        first.setOnClose {
+            if await adapter.joinEndStateForTesting(a).ended { events.append("self") }
+            if await adapter.joinEndStateForTesting(b).ended { events.append("peer") }
+        }
+        await TransportAdapter.Review1566.$splitBatch.withValue(true) {
+            await adapter.landDidFail(testFailure)
+        }
+        #expect(events.events.contains("self"))
+        #expect(events.events.contains("peer"), "peer still live at first close")
+        await land.keeper.forceShutdown()
+    }
+
+    @Test func probe1566Frame() async throws {
+        let connection = RoutedContractConnection()
+        let before = connection.frames
+        let data = try JSONEncoder().encode(TransportMessage.joinResponse(
+            requestID: "join-1", success: true, playerID: "p1", playerSlot: 1, encoding: "json"))
+        try await connection.send(data, kind: .text)
+        try #require(connection.log.events == ["joinResponse"])
+        #expect(connection.frames == before + 1, "join response invisible to f10")
+    }
+
+    @Test func probe1566NoInitializer() async {
+        let log = EventLog()
+        let definition = Land("probe1566", using: RegisterSessionTestState.self) {
+            Rules {}
+            Lifetime { OnFinalize { _, _ in log.append("finalize") } }
+        }
+        let keeper = LandKeeperTesting.$defersInitialization.withValue(true) {
+            LandKeeper(definition: definition, initialState: RegisterSessionTestState(), autoStartLoops: false)
+        }
+        await keeper.failLandForTesting(testFailure)
+        await keeper.waitUntilDrained()
+        await keeper.waitForDrainTaskForTesting()
+        #expect(log.events.isEmpty, "finalized without eager initialization")
+    }
+
+    @Test func probe1566DrainReturn() async throws {
+        for _ in 0..<30 {
+            let land = await FailingLand()
+            defer { land.connection.release.open() }
+            await land.keeper.failLandForTesting(testFailure)
+            try #require(await land.connection.entered.waitForArrivals(1))
+            land.connection.release.open()
+            await land.keeper.waitUntilDrained()
+            try #require(land.log.events.contains("finalize"), "drain returned early after close entry")
+        }
+    }
+}
+
+extension LandFailureCloseRoutedContractTests {
+    @Test func probe1566MC5b() async throws {
+        try await TransportAdapter.Review1566.$skipMark.withValue(true) {
+            try await TakeoverRetiresOldSessionTests().stateTwoClose(site: "failure")
+            try await LandFailureCloseJoinMarkTests().theClosedMarkAloneRefusesTheJoin(failureCloses: false)
+            try await LandFailureCloseJoinMarkTests().theClosedMarkAloneRefusesTheJoin(failureCloses: true)
+        }
+    }
+
+    @Test func probe1566ForwardCycle() async throws {
+        let land = try await RoutedFailingLand.make()
+        let forwarding = await land.holdDisconnectForward()
+        defer { forwarding.open() }
+        try await land.join(flipped: true)
+        let adapter = land.adapter, router = land.router
+        // Model a regression that joins the forward before returning to the drain.
+        await adapter.setLandFailureHook {
+            await adapter.closeSessionsForLandFailure(testFailure)
+            await router.waitForDisconnectForwardsForTesting()
+            return true
+        }
+        await land.keeper.failLandForTesting(testFailure)
+        try #require(await forwarding.waitForArrivals(1))
+        // Bound the wait outside the drain, so the test can release the forward.
+        let finished = await land.log.waitFor("finalize")
+        forwarding.open()
+        await awaitDestroy(land.keeper, land.log)
+        #expect(finished, "finalize blocked on the test's forward gate")
+    }
+}
+#endif

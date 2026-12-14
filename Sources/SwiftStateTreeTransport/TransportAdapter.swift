@@ -5199,12 +5199,23 @@ package actor TransportAdapter: TransportDelegate {
             closes.append((sessionID, generation))
             // The close owns the router's answer it ends, with no frame (#546 B3-3d §R6.2).
             routerAnswerOwed.removeValue(forKey: sessionID)
+            #if DEBUG
+            if !Review1566.skipMark { markJoinAttemptClosed(sessionID, generation: generation) }
+            #else
             markJoinAttemptClosed(sessionID, generation: generation)
+            #endif
             endedSessions.insert(sessionID)
             inboundClosedSessions.insert(sessionID)
             if let drain = inboundAfterFlip.removeValue(forKey: sessionID) {
                 inboundDroppedForJoiningSessions += drain.frames.count
             }
+            #if DEBUG
+            // Throwaway PR 1566 mutant: close the first peer before marking the next.
+            if Review1566.splitBatch && sessionID == sessions.first {
+                closes.removeLast()
+                await transport.closeSession(sessionID, with: .landFailed, generation: generation)
+            }
+            #endif
         }
         logger.error("Land failed; closing its sessions with 4016", metadata: [
             "landID": .string(landID),
@@ -5222,6 +5233,11 @@ package actor TransportAdapter: TransportDelegate {
     }
 
     #if DEBUG
+    enum Review1566 {
+        @TaskLocal static var skipMark = false
+        @TaskLocal static var splitBatch = false
+    }
+
     /// Tests only (#546 B3-3d row r23h, the lag close): the lag close's end and close of
     /// `sessionID` (`endAndCloseSession`) with no lag decision behind it, in the caller's segment.
     package func endAndCloseSessionForTesting(_ sessionID: SessionID, code: UInt16) {
