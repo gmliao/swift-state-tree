@@ -1,5 +1,9 @@
-# commit 05c10facb4373d7b4f50ab0aad0bf16bb334c9de · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# commit 960a3a1025af44337d290eb7710e6623a360e6ec · Swift version 6.4.3 (swift-6.4.3-RELEASE)
 live: ok, pricer price=10 charged=[20, 30] touched=4
 journal: ["read(price=10)", "output(charge=20)", "read(price=10)", "output(charge=30)"]
 replay 1 (same cart, pricer price=999): ok, pricer price=999 charged=[] touched=0
-replay 2 (cart changed: surcharge 1): stopped: replay mismatch: output output(charge=21) != journaled output(charge=20); pricer price=999 charged=[] touched=0
+replay 2 (cart changed: surcharge 1): stopped: replay mismatch: the step made output(charge=21), the journal has output(charge=20); pricer price=999 charged=[] touched=0
+replay 3 (cart makes an extra read): stopped: replay mismatch: the step called read price, the journal has output(charge=20); pricer price=999 charged=[] touched=0
+replay 4 (cart omits its output): stopped: replay mismatch: the step called read price, the journal has output(charge=20); pricer price=999 charged=[] touched=0
+replay 5 (cart reorders: output, then read): stopped: replay mismatch: the step made output(charge=0), the journal has read(price=10); pricer price=999 charged=[] touched=0
+replay 6 (cart stops after one step): replay mismatch: 2 journaled call(s) never made, the next is read(price=10)

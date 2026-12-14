@@ -1,4 +1,4 @@
-# commit 05c10facb4373d7b4f50ab0aad0bf16bb334c9de · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# commit 960a3a1025af44337d290eb7710e6623a360e6ec · Swift version 6.4.3 (swift-6.4.3-RELEASE)
 $ swiftc -swift-version 6 -emit-sil -o /dev/null -D CASE0 P2-no-outside-reference.swift
 exit=0
 $ swiftc -swift-version 6 -emit-sil -o /dev/null -D CASE1 P2-no-outside-reference.swift
@@ -12,6 +12,9 @@ $ swiftc -swift-version 6 -emit-sil -o /dev/null -D CASE2b P2-no-outside-referen
 exit=1
 error: passing closure as a 'sending' parameter risks causing data races between 'self'-isolated code and concurrent execution of the closure [#RegionIsolation::SendingClosureRisksDataRace]
 error: sending 'near' risks causing data races [#RegionIsolation::SendingRisksDataRace]
+$ swiftc -swift-version 6 -emit-sil -o /dev/null -D CASE2c P2-no-outside-reference.swift
+exit=1
+error: passing closure as a 'sending' parameter risks causing data races between 'self'-isolated code and concurrent execution of the closure [#RegionIsolation::SendingClosureRisksDataRace]
 $ swiftc -swift-version 6 -emit-sil -o /dev/null -D CASE3 P2-no-outside-reference.swift
 exit=1
 error: actor-isolated property 'kept' can not be referenced from a nonisolated context

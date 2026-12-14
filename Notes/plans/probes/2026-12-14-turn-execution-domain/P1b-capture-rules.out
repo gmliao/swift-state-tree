@@ -1,0 +1,14 @@
+# commit 960a3a1025af44337d290eb7710e6623a360e6ec · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+$ swiftc -swift-version 6 -emit-sil -o /dev/null -D CASE_A P1b-capture-rules.swift
+exit=1
+17:39: error: sending 'self' risks causing data races [#RegionIsolation::SendingRisksDataRace]
+19:44: error: sending 'body' risks causing data races [#RegionIsolation::SendingRisksDataRace]
+$ swiftc -swift-version 6 -emit-sil -o /dev/null -D CASE_B P1b-capture-rules.swift
+exit=1
+27:40: error: sending 'body' risks causing data races [#RegionIsolation::SendingRisksDataRace]
+$ swiftc -swift-version 6 -emit-sil -o /dev/null -D CASE_C P1b-capture-rules.swift
+exit=1
+34:57: error: actor-isolated property 'local' can not be mutated from a nonisolated context
+34:83: error: actor-isolated property 'local' can not be referenced from a nonisolated context
+$ swiftc -swift-version 6 -emit-sil -o /dev/null -D CASE_C0 P1b-capture-rules.swift
+exit=0

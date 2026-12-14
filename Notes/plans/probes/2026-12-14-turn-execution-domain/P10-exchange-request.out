@@ -1,0 +1,5 @@
+# commit 960a3a1025af44337d290eb7710e6623a360e6ec · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+live: drafts 3
+journal: ["exchange(runSyncPhase: includeSync=true -> 3)"]
+replay includeSync=true: drafts 3
+replay includeSync=false: replay mismatch: the step made exchange runSyncPhase(includeSync=false), the journal has exchange(runSyncPhase: includeSync=true -> 3)

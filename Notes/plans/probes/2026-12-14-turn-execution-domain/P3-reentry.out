@@ -1,9 +1,10 @@
-# commit 05c10facb4373d7b4f50ab0aad0bf16bb334c9de · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# commit 960a3a1025af44337d290eb7710e6623a360e6ec · Swift version 6.4.3 (swift-6.4.3-RELEASE)
 A: poke returned; counter=0
-B saw: reentry refused: A is in its step
+B saw: reentry refused: A is in its step or in a call | poke2 ran
 A counter untouched
 stepping set empty after: true
-journal: ["output(poke=1)"]
+journal: ["output(poke=1)", "output(poke2=2)"]
 A: poke returned; counter=0
 A: poke returned; counter=0
 Outsider saw: no Near: target is in another domain
+foreign handle: no Near: target is in another domain

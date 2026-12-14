@@ -1,0 +1,6 @@
+# commit 960a3a1025af44337d290eb7710e6623a360e6ec · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+chain: adapter segment -> keeper step -> adapter call: keeper step ran, adapter frames=2
+recursive: keeper step -> adapter call -> keeper entry: inner: reentry refused: Keeper is in its step or in a call
+adapter step -> keeper step -> adapter call: refused: reentry refused: Adapter is in its step or in a call
+stepping and calling empty after: true
+journal: ["exchange(runSyncPhase: true -> 2)", "exchange(runSyncPhase: false -> inner: reentry refused: Keeper is in its step or in a call)"]
