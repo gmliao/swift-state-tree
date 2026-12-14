@@ -491,6 +491,8 @@ Both matched in all four tests, but m2-b's nil case wasn't proven by either. Exe
   - the action-error encoder's fault hook, which the overflow path doesn't reach;
   - the destroy's teardown before the writer's `finish`.
 
+Probes: none — rev 2.2.1's second push (row a7, Main's three premises spelled out) cites only facts P7 already printed.
+
 P1–P3 and P5–P7 are source probes, and P4 is executable. The design's remaining behavioral claims are **assumptions**, settled by §4's rows and mutants. No build ran on the dev Mac for this plan: P4 ran on the cloud worker.
 
 ## Pull requests
