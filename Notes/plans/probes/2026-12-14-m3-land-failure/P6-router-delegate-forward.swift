@@ -73,11 +73,16 @@ struct ProbeM3RouterForward {
         let finalizeWhileForwardHeld = finalizeLog.events
         let joinedWhileForwardHeld = await adapter.isJoined(sessionID: session)
         let closedWhileForwardHeld = connection.log.events
+        let ticketWhileForwardHeld = await adapter.hasSessionTicketForTesting(session)
         forwarding.open()
         await router.waitForDisconnectForwardsForTesting()
         // Recheck after the forward: still one close, nothing re-created.
         let closeCountAfterForward = connection.log.events.filter { $0.hasPrefix("close:") }.count
         let userCodeLog = finalizeLog.events
+        let ticketAfterForward = await adapter.hasSessionTicketForTesting(session)
+        let endState = await adapter.joinEndStateForTesting(session)
+        let bookkeeping = await adapter.joinBookkeepingForTesting(session)
+        print("PROBE m3-r ticketWhileForwardHeld=\(ticketWhileForwardHeld) ticketAfterForward=\(ticketAfterForward) waiterAfterForward=\(endState.waiter) expectedAdmissionAfterForward=\(bookkeeping.expectedAdmission) memberJoinAttemptAfterForward=\(bookkeeping.memberJoinAttempt)")
         print("PROBE m3-r closeCountAfterForward=\(closeCountAfterForward) landLogAfterForward=\(userCodeLog)")
         print("PROBE m3-r joinedBefore=\(joinedBefore) drainedWhileForwardHeld=\(drainedWhileForwardHeld) finalizeLog=\(finalizeWhileForwardHeld) joinedWhileForwardHeld=\(joinedWhileForwardHeld) connectionLog=\(closedWhileForwardHeld) joinedAfterForward=\(await adapter.isJoined(sessionID: session))")
     }
