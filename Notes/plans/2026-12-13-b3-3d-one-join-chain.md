@@ -1184,7 +1184,7 @@ B3-3d needs #1333, B3-4's code (the ledger read at step 2 of D2d, the hold token
 Probes: none — the 1c-2 PR cut (2026-12-14) is a schedule; its claims are checked by 1c-2a's rows and mutants in the PR, not by a probe.
 Probes: none — the 1c-2a round's wording fix (the unmapped start refuses only on the ledger's word) states what 1c-2a's rows r19 and BindFence r2c check.
 Probes: none — the 1c-2b D2d correction (the flip before the hold's commit) is checked by 1c-2b's held row on both sides of the commit, and by a census grep quoted in its PR body; no separate probe.
-Probes: none — 1c-2b's as-built row list records rows dropped as unreachable; the reachability census is quoted in its PR body, and states no new behaviour.
+Probes: none — 1c-2b's as-built row list records rows dropped as unreachable (scoped to an attached keeper after Codex S2); the reachability census is quoted in its PR body, and states no new behaviour.
 
 `Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P1-reads.sh`, output `P1-reads.out`, run with git grep at d6fc92e1, with no build. It reads:
 - F1: the lanes a join takes, the land lane's doc and the B3 plan's lane rule, and the engine's six hold-release sites, all at exits;
@@ -1391,7 +1391,7 @@ The list of tests that set `joinFlipTimeoutForTesting` is due before code (D3's 
       - Mutants M-D2d-a and M-R16.4.
       - As built (2026-12-14): rows r32, r32b and r32c. Dropped as unreachable, with the census in the PR body:
         - r12 and r12b-2: no admission reaches a session that has lag state as another player, because #1469 refuses it at the start;
-        - the carried row: every live keeper admits in its step, so `joinEndAdmit` never admits, and 2c deletes it.
+        - the carried row's production form: a keeper whose transport is the adapter (`LandManager.swift:704` attaches it) admits in its step (`KeeperJoinFlow.swift:664` needs the attached transport), so there `joinEndAdmit` never admits. It does admit when the adapter isn't the keeper's transport: tests built with `attachTransport: false` (`TransportAdapterJoiningAdmissionTests`) and the benchmark handle's fallback (`TransportAdapterBenchmarkHandle.swift:108`). 2c accounts for those callers before it deletes the fallback (Codex S2 on #1564).
       - A join that flipped and then ended before its end ran answers nothing, uncounted. An end before the flip answers its cause.
     - **1c-2c, the credited `.joinAnswered` (§R5.1, §R5.2, §R5.4, §R6.3, §R6.11, D2e).** It replaces the completion task and the end chain, and settles the hold in the answer's step.
       - Rows r1–r11, r14–r17e, r20, r21, r22–r22c, r26a–h, r27, r28, r29, r29c–e, r29g, r31, r31b, x1–x3, and r18 over the rest of D2b's table.

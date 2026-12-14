@@ -636,6 +636,9 @@ extension TakeoverRetiresOldSessionTests {
         case .failure(let error): #expect(error as? JoinFlipError == .landClosed, "\(error)")
         }
         #expect(await transport.playerSessionsForTesting(player).isEmpty)
+        // The in-step bind's generation is undone at the end's ticket-ended exit (the not-flipped
+        // branch; mini's M-2b-undo survivor on #1564): the teardown ends no session state.
+        #expect(await adapter.connectionGenerations[id] == nil, "the in-step bind's generation outlived the ended admission")
         #expect(await !adapter.joinEndStateForTesting(id).waiter, "the end item read the waiter's failure and left the waiter behind")
         await keeper.forceShutdown()
     }

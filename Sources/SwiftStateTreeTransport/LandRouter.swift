@@ -62,6 +62,9 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     private var refusedSessions: Set<SessionID> = []
     /// Frames dropped from refused sessions (tests).
     private(set) var framesDroppedAfterRefusalForTesting = 0
+    /// Tests: admissions the router answered as denied (`.success(nil)` with no close as its
+    /// answer), counted where the denial is decided, before any frame goes out (#1564 M1).
+    private(set) var joinsDeniedForTesting = 0
     /// Each connected session's refused pre-join frames so far (`maxRefusedHandshakeFrames`).
     private var refusedHandshakeFrames: [SessionID: Int] = [:]
     
@@ -1289,6 +1292,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
                 return
             }
             // Join denied
+            joinsDeniedForTesting += 1
             endAttempt(sessionID)
             await sendJoinError(
                 requestID: requestID,

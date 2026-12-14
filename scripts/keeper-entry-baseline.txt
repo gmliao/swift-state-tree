@@ -406,7 +406,7 @@
 1 adapter-init Tests/SwiftStateTreeTransportTests/TransportAdapterJoinHeldEventsTests.swift
 2 adapter-join Tests/SwiftStateTreeTransportTests/TransportAdapterJoinHeldEventsTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterJoinHeldEventsTests.swift
-14 keeper-tick Tests/SwiftStateTreeTransportTests/TransportAdapterJoinHeldEventsTests.swift
+13 keeper-tick Tests/SwiftStateTreeTransportTests/TransportAdapterJoinHeldEventsTests.swift
 2 adapter-init Tests/SwiftStateTreeTransportTests/TransportAdapterJoinTests.swift
 2 keeper-init Tests/SwiftStateTreeTransportTests/TransportAdapterJoinTests.swift
 1 adapter-init Tests/SwiftStateTreeTransportTests/TransportAdapterJoiningAdmissionTests.swift
