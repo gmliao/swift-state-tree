@@ -1,0 +1,8 @@
+# commit 5ad807b099584fb7e547efdfa9bb09a828c37e69 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+$ swiftc -parse-as-library P1-field-diff.swift && ./P1-field-diff
+generated: ["joining", "ended"]
+mirror:    ["joining", "ended"]
+equal sets, generated reports: []
+equal sets, set == : true
+equal sets, mirror reports: ["ended"]
+description of a nested value: Joining(player: "p", slot: nil)
