@@ -1,8 +1,11 @@
 // probe: swiftc
-// Question (P1, #1533): do two actors that share one domain's executor call each other
-// synchronously inside a step, under Swift 6 strict concurrency, with no `@unchecked`, no
-// `nonisolated(unsafe)` and no `unowned(unsafe)`? And does a domain's actor see the
-// stepping-set as plain isolated state?
+// Question (P8, #1533): how does a machine step, which is synchronous nonisolated value-type
+// code, reach a member through the domain? The machine (`Machine.step`) takes no isolated
+// parameter and calls a `Port`; the keeper actor's own isolated method runs it. The port takes the
+// same typed operation and runs the same checks as `Near.ask` (admission, the leaf rule, the
+// post-body liveness check, one journal entry per call). Compiles clean at Swift 6 with no unsafe
+// annotation; the executor is checked at run time, in one place (the off-executor trap is
+// `-D TRAP`: see P11's `.out`).
 //
 // ---- prelude: a toy execution domain, identical in P1 and P3 to P16 (diff the files) ----
 // The shape, not the final API: an actor `DomainHost` owns the serial executor and the domain's
@@ -310,33 +313,128 @@ extension Near {
 
 @available(*, unavailable) extension Near: Sendable {}
 // ---- end of prelude ----
-actor Keeper: DomainMember {
-    nonisolated let domain: DomainHost
-    nonisolated var unownedExecutor: UnownedSerialExecutor { domain.unownedExecutor }
-    var phase = 0
-    func ask() -> Int { phase += 1; return phase }
-    init(domain: DomainHost) { self.domain = domain }
-}
+// ---- port block: the dynamic layer, identical in P8 and P9 ----
+// Machine code is synchronous value-type code with no isolated parameter, so it can't use `Near`'s
+// static form. It holds a `Port`: a Sendable value with a logical name and an optional callee.
+// The call checks the executor at run time (`assumeIsolated` on the domain, in one place).
+struct Port<B: DomainMember>: Sendable {
+    let domain: DomainHost
+    let name: String
+    let callee: B?          // nil in a headless keeper (a #612 input): nothing to call
+    let holder: ObjectIdentifier   // the member whose machine holds this port (for the leaf check)
+    let holderName: String
 
+    /// Checked construction: a callee of another domain is refused here, by name (the port's).
+    init(domain: DomainHost, name: String, callee: B?, holder: some DomainMember) throws {
+        if let callee, callee.domain !== domain { throw DomainError.foreignCallee(port: name) }
+        self.domain = domain; self.name = name; self.callee = callee
+        self.holder = ObjectIdentifier(holder); self.holderName = "\(type(of: holder))"
+    }
+
+    /// The same typed operation and the same checks as `Near.ask` (admission, leaf rule, the
+    /// post-body liveness check, one journal entry per call).
+    func ask<Op: DomainOp>(_ op: Op) throws -> Op.Answer where Op.Callee == B {
+        let callee = self.callee, holder = self.holder, holderName = self.holderName, name = self.name
+        return try domain.assumeIsolated { host in
+            guard let callee else { throw DomainError.noCallee("\(name).\(Op.id)") }
+            let id = ObjectIdentifier(callee)
+            try host.admit(target: id, targetName: name, caller: holder, callerName: holderName)
+            host.calling.append(id)
+            defer { host.calling.removeLast() }
+            let answer = callee.assumeIsolated { op.perform(on: $0) }
+            try host.checkAlive()
+            host.journal.append(.exchange(label: "\(Op.id)@\(name)", request: "\(op)", result: "\(answer)"))
+            return answer
+        }
+    }
+}
+// ---- end of port block ----
 actor Adapter: DomainMember {
     nonisolated let domain: DomainHost
     nonisolated var unownedExecutor: UnownedSerialExecutor { domain.unownedExecutor }
-    var log: [String] = []
+    var frames = 0
+    var third: Adapter? = nil
+    func setThird(_ a: Adapter) { third = a }
     init(domain: DomainHost) { self.domain = domain }
-    /// One step: reads the keeper's phase through a Near, in the same synchronous segment.
-    func step(keeper: Keeper) throws {
-        beginStep(); defer { endStep() }
-        let near = try Near(keeper, from: self)
-        let phase = try near.read("phase", from: self) { keeper in keeper.ask() }
-        log.append("adapter saw phase \(phase)")
-    }
-    func lines() -> [String] { log }
+    func runSyncPhase(_ includeSync: Bool) -> Int { frames += includeSync ? 2 : 1; return frames }
 }
 
-let domain = DomainHost()
-let keeper = Keeper(domain: domain)
+struct RunSyncPhase: DomainOp {
+    typealias Callee = Adapter
+    static let id = "runSyncPhase"
+    let includeSync: Bool
+    init(includeSync: Bool) { self.includeSync = includeSync }
+    init?(_ text: String) { guard text.hasPrefix("includeSync="), let b = Bool(String(text.dropFirst(12))) else { return nil }; includeSync = b }
+    var description: String { "includeSync=\(includeSync)" }
+    func perform(on callee: isolated Adapter) -> Int { callee.runSyncPhase(includeSync) }
+}
+
+/// The machine: a value, synchronous, no isolation of its own.
+struct Machine {
+    var total = 0
+    mutating func step(adapter: Port<Adapter>, includeSync: Bool) throws {
+        total += try adapter.ask(RunSyncPhase(includeSync: includeSync))
+    }
+}
+
+actor Keeper: DomainMember {
+    nonisolated let domain: DomainHost
+    nonisolated var unownedExecutor: UnownedSerialExecutor { domain.unownedExecutor }
+    var machine = Machine()
+    var port: Port<Adapter>? = nil
+    init(domain: DomainHost) { self.domain = domain }
+    func wire(_ callee: Adapter?) throws { port = try Port(domain: domain, name: "adapter", callee: callee, holder: self) }
+    func askCatching() throws -> Int {
+        beginStep(); defer { endStep() }
+        return try port!.ask(CatchingOp())
+    }
+    func step(includeSync: Bool) throws -> Int {
+        beginStep(); defer { endStep() }
+        try machine.step(adapter: port!, includeSync: includeSync)   // synchronous, same executor
+        return machine.total
+    }
+}
+
+let owner = RefusalOwner()
+let domain = DomainHost(owner: owner)
 let adapter = Adapter(domain: domain)
-try await adapter.step(keeper: keeper)
-try await adapter.step(keeper: keeper)
-for line in await adapter.lines() { print(line) }
+let keeper = Keeper(domain: domain)
+try await keeper.wire(adapter)
+print("step 1: total \(try await keeper.step(includeSync: true))")
+print("step 2: total \(try await keeper.step(includeSync: false))")
 print("journal: \(await domain.journal.map(\.description))")
+
+// A callee of another domain is refused when the port is made, by the port's name.
+do { _ = try Port(domain: domain, name: "adapter", callee: Adapter(domain: DomainHost()), holder: keeper) } catch { print("foreign callee: \(error)") }
+
+// A refusal inside the callee's body that the body catches still ends the land: the call fails
+// and its success is not journaled (the check after the body, as in `Near`).
+let domain2 = DomainHost(owner: RefusalOwner())
+let adapter2 = Adapter(domain: domain2)
+let keeper2 = Keeper(domain: domain2)
+try await keeper2.wire(adapter2)
+await adapter2.setThird(adapter2)
+struct CatchingOp: DomainOp {
+    typealias Callee = Adapter
+    static let id = "catching"
+    init() {}
+    init?(_ text: String) { self.init() }
+    var description: String { "-" }
+    func perform(on callee: isolated Adapter) -> Int {
+        // The body calls the keeper's step member back through a Near and swallows the refusal.
+        guard let third = callee.third else { return -1 }
+        return (try? Near(third, from: callee).read("inner", from: callee) { $0.frames }) ?? -2
+    }
+}
+do { _ = try await keeper2.askCatching() } catch { print("caught inside the body, the call still fails: \(error)") }
+print("journal 2: \(await domain2.journal.map(\.description))")
+
+#if TRAP
+// Off the domain's executor: a plain nonisolated call of the machine.
+func offExecutor(_ port: Port<Adapter>) throws {
+    var m = Machine()
+    try m.step(adapter: port, includeSync: true)
+}
+try offExecutor(try Port(domain: domain, name: "adapter", callee: adapter, holder: keeper))
+print("unreachable")
+#endif
