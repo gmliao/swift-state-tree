@@ -18,6 +18,9 @@ private final class LeakLogCapture: LogHandler, @unchecked Sendable {
     var metadata: Logger.Metadata = [:]
     var logLevel: Logger.Level = .trace
 
+    /// "logged" once a line is captured, so a test waits for the line by that event.
+    let events = EventLog()
+
     var lines: [Line] { lock.withLock { stored } }
 
     subscript(metadataKey key: String) -> Logger.Metadata.Value? {
@@ -27,6 +30,7 @@ private final class LeakLogCapture: LogHandler, @unchecked Sendable {
 
     func log(event: LogEvent) {
         lock.withLock { stored.append(Line(level: event.level, message: event.message.description, metadata: event.metadata ?? [:])) }
+        events.append("logged")
     }
 }
 
@@ -76,16 +80,26 @@ struct ResolverLeakLogTests {
             HeldExecutor(resolverName: "canJoinDone", gate: nil),
             HeldExecutor(resolverName: "onJoinHeld", gate: gate),
         ]
+        // The deadline's timer waits, once the deadline has passed, until the group has collected
+        // the ungated CanJoin resolver's output: it is finished before the timer reads which
+        // resolvers still run, so the counted kind never depends on how fast it ran.
+        let collected = EventLog()
+        let collectedHook: @Sendable (String) -> Void = { collected.append("collected:\($0)") }
+        let deadlinePassed: @Sendable () async -> Void = { _ = await collected.waitFor("collected:canJoinDone") }
         do {
             _ = try await ResolverDeadline.$leakLoggerForTesting.withValue(logger) {
-                try await ResolverDeadline.$kindOverridesForTesting.withValue([.canJoin: .milliseconds(200)]) {
+                try await ResolverDeadline.$kindOverridesForTesting.withValue([.canJoin: .milliseconds(50)]) {
                     try await ResolverDeadline.$metricsForTesting.withValue(metrics) {
-                        try await ResolverExecutor.executeResolvers(
-                            executors: executors,
-                            resolverContext: resolverContext,
-                            landContext: landContext,
-                            abandonment: abandonment
-                        )
+                        try await ResolverDeadline.$deadlinePassedForTesting.withValue(deadlinePassed) {
+                            try await ResolverExecutor.$outputCollectedForTesting.withValue(collectedHook) {
+                                try await ResolverExecutor.executeResolvers(
+                                    executors: executors,
+                                    resolverContext: resolverContext,
+                                    landContext: landContext,
+                                    abandonment: abandonment
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -99,6 +113,8 @@ struct ResolverLeakLogTests {
         }
         // The gauge that moved is onJoin, and the log names the same kind.
         #expect(counter.count(.onJoin) == 1 && counter.count(.canJoin) == 0)
+        // The caller resumes before the timer task logs: wait for the line by its event.
+        try #require(await capture.events.waitFor("logged"), "no leak line was logged")
         let lines = capture.lines
         try #require(lines.count == 1, "\(lines)")
         #expect(lines[0].level == .warning)
