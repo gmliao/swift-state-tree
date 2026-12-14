@@ -335,6 +335,31 @@ struct LandReleaseTests {
         #expect(released, "after a teardown that finished before the wiring: \(land.description)")
     }
 
+    @Test("#1522 R8: a land that fails in the .wiring hold refuses its attach: the creation throws .landShuttingDown, the land isn't stored, and the delegate is never set")
+    func refusedAttachIsNotWired() async throws {
+        let manager = makeManager()
+        let failure = LandFailure(kind: .syncPlan, detail: "#1522 R8", position: LandFailurePosition(stage: .syncPhase))
+        await manager.installHolds(HoldRegistry.at(.wiring) {
+            guard let keeper = await manager.lastBuiltKeeperForTesting else { return }
+            await keeper.failLandForTesting(failure)
+        })
+        let landID = LandReleaseGates.freshLandID("land-release-r8")
+        defer { LandReleaseGates.gate(landID.stringValue).open() }
+        var error: (any Error)?
+        do {
+            _ = try await manager.getOrCreateLand(
+                landID: landID, definition: releaseTestLand(landID), initialState: LandReleaseTestState(), metadata: [:]
+            )
+        } catch let thrown {
+            error = thrown
+        }
+        if case .landShuttingDown? = error as? JoinError {} else {
+            Issue.record("the creation fails before publication, got \(String(describing: error))")
+        }
+        #expect(await manager.getLand(landID: landID) == nil, "the land isn't stored")
+        #expect(await manager.delegatesSetForTesting == 0, "the refused attach wired no delegate")
+    }
+
     @Test("A tickless land destroyed while an action job is held: answered landClosed once, nothing reaches the released transport uncounted, released", .resolverDeadlinesOff)
     func ticklessLandWithHeldJob() async throws {
         let manager = makeManager(landFactory: { ticklessJobLand($0) })

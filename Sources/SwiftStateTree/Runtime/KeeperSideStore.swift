@@ -42,7 +42,6 @@ final class KeeperSideStore: @unchecked Sendable {
         self.side = side
         abandonmentCounter = side.sharedAbandonmentCounter
         attachedGate = side.sharedAttachedGate
-        boundRequester = side.sharedBoundRequester
         drainFlag = side.sharedDrainFlag
     }
 
@@ -54,7 +53,6 @@ final class KeeperSideStore: @unchecked Sendable {
     /// a `let` of the side, and the side is never replaced in the box, so the two stay one box.
     /// Read and written on the owner's executor only.
     let attachedGate: KeeperAttachedGate
-    let boundRequester: KeeperBoundRequester
     let drainFlag: KeeperDrainFlag
     /// The model's public debug reads (and the sync binding) as of the last core step's end: what
     /// `isDebugFrozen` and `debugLastCommittedTickId` answer while a step runs, when the core

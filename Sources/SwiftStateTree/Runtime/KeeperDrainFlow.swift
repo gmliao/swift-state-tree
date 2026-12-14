@@ -62,11 +62,10 @@ struct KeeperDrainAfterFinalizePayload: Sendable {
     let scope: StepScope
 }
 
-/// The transport notice's ports: the one the begin captured, and one `setTransport` bound since
-/// that differs from it (#698), each told once.
+/// The transport notice's port: the one the begin captured (#698), told once. No other port can
+/// be bound after it: an attach on a draining or failed land is refused (#1522 D1).
 struct KeeperDrainNotifyPayload: Sendable {
     let captured: (any LandKeeperTransport)?
-    let later: (any LandKeeperTransport)?
 }
 
 // MARK: - The definition
@@ -124,7 +123,6 @@ extension KeeperModel {
             } run: { progress, ports, _ in
                 if let error = behavior.flowReads?.drainLinkFailureForTesting?("notify") { throw error }
                 await ports.captured?.onLandDestroyed()
-                await ports.later?.onLandDestroyed()
                 return progress
             } validate: { _, _, _ in .accept(()) } apply: { _, _, progress, _ in progress }
             .apply("end", yields: KeeperDrainProgress.self) { m, frame, progress in
@@ -133,7 +131,6 @@ extension KeeperModel {
                 }
                 // The transport goes with its last call (#346): the side keeps no port past the end.
                 frame.side.teardownPort = nil
-                frame.side.failureClosedPort = nil
                 frame.side.teardownRandom = nil
                 return progress
             }
@@ -163,10 +160,10 @@ extension KeeperModel {
     mutating func drainFlowBegin(_ behavior: KeeperBehavior, _ frame: inout KeeperFlowFrame, _ start: KeeperDrainFlowStart) -> KeeperDrainProgress {
         dropPendingInputs(behavior, &frame.side, reason: "drain")
         destroyHandlersStarted = true
-        // #698: the port the land is bound to now; `notify` tells it, and a later one too. A
-        // failure start keeps the port its failure captured (`startFailureTeardownIfNeeded`).
+        // #698: the port the land is bound to now; `notify` tells it. A failure start keeps the
+        // port its failure captured (`startFailureTeardownIfNeeded`).
         if start.failure == nil {
-            frame.side.teardownPort = frame.side.attachedTransport ?? frame.side.sharedBoundRequester.port
+            frame.side.teardownPort = frame.side.attachedTransport
         }
         // OnDestroyWhenEmpty, OnFinalize and AfterFinalize continue one sequence.
         frame.side.teardownRandom = detachedRandom(behavior)
@@ -284,22 +281,8 @@ extension KeeperModel {
         return KeeperDrainAfterFinalizePayload(step: step, scoped: scoped, scope: scope)
     }
 
-    /// #698: the captured port, and the port bound now when `setTransport` replaced it during
-    /// the teardown with another object, so each transport that was attached hears of the end.
+    /// #698: the captured port, told once (#1522 D1: no later port can be bound).
     static func drainFlowNotifyPayload(_ side: KeeperTurnSide) -> KeeperDrainNotifyPayload {
-        let captured = side.teardownPort
-        let current = side.attachedTransport ?? side.sharedBoundRequester.port
-        return KeeperDrainNotifyPayload(captured: captured, later: drainFlowIsAnotherPort(current, than: captured) ? current : nil)
-    }
-
-    /// Whether `port` is a transport other than `captured`. Only an object has an identity to
-    /// compare; a value-type port is taken as the same one, so a struct port that replaced
-    /// another struct mid-drain isn't told (only tests bind struct ports; Codex nit on #1362).
-    static func drainFlowIsAnotherPort(_ port: (any LandKeeperTransport)?, than captured: (any LandKeeperTransport)?) -> Bool {
-        guard let port else { return false }
-        guard type(of: port) is AnyClass else { return captured == nil }
-        guard let captured else { return true }
-        guard type(of: captured) is AnyClass else { return true }
-        return (port as AnyObject) !== (captured as AnyObject)
+        KeeperDrainNotifyPayload(captured: side.teardownPort)
     }
 }

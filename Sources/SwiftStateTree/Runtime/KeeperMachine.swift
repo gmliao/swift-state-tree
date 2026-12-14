@@ -544,10 +544,6 @@ struct KeeperCoreInputReplies: Sendable {
     var syncFollowUps: [UInt64: KeeperCoreSyncFollowUp] = [:]
     var stagedSyncFollowUps: [UInt64] = []
     var nextSyncFollowUpID: UInt64 = 0
-    /// Set by a port attach, which rebinds: the open writer-drain requests wait on a port that
-    /// is no longer the binding's, and `endOfStep` cancels them (their workers with them, #988).
-    /// A detach rebinds nothing and sets none.
-    var cancelsWriterDrains = false
     /// Tests only: the step's end (`makeStagedSyncFollowUps`) closes the core's intake
     /// (`Turn.close`), so a case can check
     /// that the `.control` inputs still step on a closed intake. Nothing else closes it before
@@ -601,10 +597,10 @@ enum KeeperQuery: Sendable {
     /// or the facade (commit 4). Never a value read by the sender: each arm asks the witness at
     /// the keeper entry's point (K2-2 plan §9, #948 round 2). `bindSyncRequester` runs in the
     /// query's step.
-    case syncTurnNow(port: any LandKeeperTransport, owner: any AnyObject & Sendable, reason: SyncTurnReason, ticket: SyncTurnTicket?)
-    case syncTurnTicket(port: any LandKeeperTransport, owner: any AnyObject & Sendable)
+    case syncTurnNow(attachment: KeeperAttachment?, owner: any AnyObject & Sendable, reason: SyncTurnReason, ticket: SyncTurnTicket?)
+    case syncTurnTicket(attachment: KeeperAttachment?, owner: any AnyObject & Sendable)
     /// The settle's fence, as its two values.
-    case settle(port: any LandKeeperTransport, owner: any AnyObject & Sendable, generation: UInt64, deadline: ContinuousClock.Instant)
+    case settle(attachment: KeeperAttachment?, owner: any AnyObject & Sendable, generation: UInt64, deadline: ContinuousClock.Instant)
 }
 
 /// Each query's answer.
@@ -835,10 +831,10 @@ extension KeeperModel {
                 _ = turn.queue(.landFailure(failure), behind: .land)
             }
         case let .attachTransport(port, owner):
-            stepRunningOnFailure(behavior, store, &turn) { m, side, outputs in m.setTransportBody(behavior, &side, &outputs, port, owner: owner) }
-            if let caller = turn.input { turn.reply(to: caller, .success(.transportAttach(refused: nil))) }
+            let refused = stepRunningOnFailure(behavior, store, &turn) { m, side, outputs in m.attachTransportBody(behavior, &side, &outputs, port, owner: owner) }
+            if let caller = turn.input { turn.reply(to: caller, .success(.transportAttach(refused: refused))) }
         case .detachTransport:
-            stepRunningOnFailure(behavior, store, &turn) { m, side, outputs in m.setTransportBody(behavior, &side, &outputs, nil, owner: nil) }
+            stepRunningOnFailure(behavior, store, &turn) { m, side, _ in m.detachTransportBody(&side) }
             if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
         case let .syncFollowUpDue(id):
             withUnsafeMutablePointer(to: &turn) { t in
@@ -1732,10 +1728,6 @@ extension KeeperModel {
         // (`destroyTimerForTesting()?.isCancelled`), and no step reads it after the end. A late
         // firing that was already in flight finds `.land` ended and returns.
         store.withSide { $0.destroyTicket?.cancel() }
-        // The port the failure closed goes with the core, as at the drain's end: an end before
-        // the failure's teardown took it (`.endCoreForTesting`) would keep the transport alive
-        // past the land (Codex r3 on #1430, #346).
-        store.withSide { $0.failureClosedPort = nil }
         // The engine's end (#954 5b-2a): it drops the flow items still pending, each in its own
         // step (MF-4), ends every instance, and calls `turn.endAll()` itself.
         flowEndAll(&turn)
@@ -1902,22 +1894,23 @@ extension KeeperModel {
                 }
             }
             return .clientEventQueued(result ?? .failure(LandInputRejection.landClosed))
-        case let .syncTurnTicket(port, owner):
-            // The keeper's `syncTurnTicket(via:)`, in its order: a live land, not failed or
-            // draining, then the port's witness for the owner, then the binding. The witness is
-            // asked through `callOut` in the step's frame (Review r1 on #997, MF1): a callback
-            // from it is refused by the facade (`refusesDuringStep`), and the refusal ends the land
-            // here, before any binding. A state refusal runs no frame.
+        case let .syncTurnTicket(attachment, owner):
+            // The keeper's `syncTurnTicket(attachment:)`, in its order: a live land, not failed or
+            // draining, then the attachment (#1522 §3.4: current, on an attached keeper), then
+            // the attached port's witness for the owner. The witness is asked through `callOut` in
+            // the step's frame (Review r1 on #997, MF1): a callback from it is refused by the
+            // facade (`refusesDuringStep`), and the refusal ends the land here. A state refusal
+            // runs no frame.
             guard acceptsSyncTurnState(behavior, store) else { return .syncTurnTicket(nil) }
             return .syncTurnTicket(stepUnlessFailed(behavior, store, &turn) { m, side, outputs -> SyncTurnTicket? in
+                guard let port = m.attachedPort(side, presenting: attachment) else { return nil }
                 guard m.syncWitness(behavior, &side, &outputs, port, owner) else { return nil }
-                guard m.bindSyncRequester(behavior, side, port) else { return nil }
                 return m.syncBinding.current
             } ?? nil)
-        case let .syncTurnNow(port, owner, reason, ticket):
-            // The keeper's `syncTurnNow(via:reason:ticket:)`, in `acceptsSyncTurn`'s order: the
-            // state's checks, then the witness, then the binding, the ticket and one sync-only
-            // turn, all in the step. The witness goes through `callOut` (as `.syncTurnTicket`'s,
+        case let .syncTurnNow(attachment, owner, reason, ticket):
+            // The keeper's `syncTurnNow(attachment:reason:ticket:)`, in `acceptsSyncTurn`'s order:
+            // the state's checks, then the attachment (#1522 §3.4), then the attached port's
+            // witness, the ticket and one sync-only turn, all in the step. The witness goes through `callOut` (as `.syncTurnTicket`'s,
             // MF1). The body's own reads (`syncsInTurn`) read the stored binding (K2-2 commit
             // 3a), which the attach's witness set.
             let stateAccepts = acceptsSyncTurnState(behavior, store)
@@ -1926,6 +1919,7 @@ extension KeeperModel {
                 // The failure the entry's prologue applied is this call's: its caller gets it, as
                 // the sync-only turn's own read answered before the prologue (#1425).
                 guard stateAccepts else { return appliedHere.map { .landFailed($0) } ?? .skipped }
+                guard let port = m.attachedPort(side, presenting: attachment) else { return .skipped }
                 guard m.syncWitness(behavior, &side, &outputs, port, owner) else {
                     // A re-entry from the witness ended the land in this call (`callOut`): its
                     // caller gets the failure, as a re-entry from the phase answers, not a skip
@@ -1933,21 +1927,20 @@ extension KeeperModel {
                     if let failure = side.failure { return .landFailed(failure) }
                     return .skipped
                 }
-                guard m.bindSyncRequester(behavior, side, port) else { return .skipped }
                 if let ticket, !m.syncBinding.isCurrent(ticket) { return .skipped }
-                // The keeper's consume (K2-2 commit 3c): an `.afterTurn` slot armed through this
-                // port is taken before the phase, which may arm the next; the slot owns its work,
-                // so it ends here and the slot's wake later finds nothing.
-                if let pending = side.pendingSyncTurnAfterTurn,
-                   ObjectIdentifier(pending.port as AnyObject) == ObjectIdentifier(port as AnyObject) {
+                // The keeper's consume (K2-2 commit 3c): an `.afterTurn` slot armed under this
+                // attachment is taken before the phase, which may arm the next; the slot owns its
+                // work, so it ends here and the slot's wake later finds nothing. Matched by the
+                // binding generation (#1522 I4), not by port identity.
+                if let pending = side.pendingSyncTurnAfterTurn, pending.binding == m.syncBinding.current {
                     side.pendingSyncTurnAfterTurn = nil
                     m.endRequestedSyncWorkOnCore()
                 }
                 return KeeperModel.syncOnlyTurnBody(&m, behavior, &side, &outputs, transport: port, joinSyncOnly: false)
             } ?? store.withSide { side in side.failure.map { .landFailed($0) } ?? .skipped })
-        case let .settle(port, owner, generation, deadline):
+        case let .settle(attachment, owner, generation, deadline):
             let fence = KeeperSettleFence(generation: generation, deadline: deadline)
-            // The keeper's `settleTurn(via:fence:)`: the body checks the land, the deadline and
+            // The keeper's `settleTurn(attachment:fence:)`: the body checks the land, the deadline and
             // the generation, and only then asks the witness, through `callOut`, so a re-entry
             // from it ends the land in this step (#948 round 2). `owner` stands in for the
             // keeper reference, which a core's side leaves empty: its staged closures must not
@@ -1956,7 +1949,7 @@ extension KeeperModel {
             // settle's own read answered before the prologue (#1425 S2), not `.closed`.
             if let appliedHere { return .settle(.failed(appliedHere)) }
             return .settle(stepUnlessFailed(behavior, store, &turn) { m, side, outputs in
-                m.settleBody(behavior, &side, &outputs, port: port, fence: fence, owner: owner)
+                m.settleBody(behavior, &side, &outputs, attachment: attachment, fence: fence, owner: owner)
             } ?? store.withSide { side in side.failure.map { .failed($0) } ?? .closed(nil) })
         }
     }
@@ -1982,8 +1975,8 @@ extension KeeperModel {
         // link's, or its own for a teardown link that failed before the `end`).
         behavior.flowReads?.credits.retire()
         // The keeper's two calls after `onLandDestroyed` (M10), in this step: the released
-        // stand-in replaces the transport, so the adapter is let go (#346), and a later
-        // `.attachTransport` and `.detachTransport` attach the stand-in too (`setTransportBody`).
+        // stand-in replaces the transport, so the adapter is let go (#346); a later attach is
+        // refused and a later detach is a no-op (#1522), so the stand-in stays.
         store.withSide { side in
             let standIn = ReleasedLandTransport(landID: behavior.config.actualLandID ?? behavior.ops.landID, logger: behavior.logger)
             side.releasedStandIn = standIn
@@ -2253,25 +2246,19 @@ extension KeeperModel {
     }
 
     /// Makes the requests of the follow-ups this step armed (K2-2 commit 3c), each a tracked
-    /// request under `.land`, and cancels the open writer-drain requests a port attach left
-    /// waiting on the old port. A request the core can't make (`.land` not live) is undone: its
+    /// request under `.land` (#1522: a keeper attaches once, so no attach leaves a writer-drain
+    /// request waiting on an old port; a detach's are refused at their wake). A request the core can't make (`.land` not live) is undone: its
     /// slot or binding cleared and its work ended, as an abandonment would.
     /// Returns the test-only intake close, which `endOfStep` makes last.
     mutating func makeStagedSyncFollowUps(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) -> Bool {
-        let (staged, cancels, closes): ([(UInt64, KeeperCoreSyncFollowUp)], [RequestID], Bool) = store.withSide { side in
+        let (staged, closes): ([(UInt64, KeeperCoreSyncFollowUp)], Bool) = store.withSide { side in
             // The test-only close, read in this borrow so it costs a step's end nothing more.
             let closes = side.coreInputReplies.closesIntakeForTesting
             if closes { side.coreInputReplies.closesIntakeForTesting = false }
-            var cancels: [RequestID] = []
-            if side.coreInputReplies.cancelsWriterDrains {
-                side.coreInputReplies.cancelsWriterDrains = false
-                cancels = side.coreInputReplies.syncFollowUps.values.compactMap { $0.kind == .writerDrain ? $0.request : nil }
-            }
             let ids = side.coreInputReplies.stagedSyncFollowUps
             side.coreInputReplies.stagedSyncFollowUps.removeAll()
-            return (ids.compactMap { id in side.coreInputReplies.syncFollowUps[id].map { (id, $0) } }, cancels, closes)
+            return (ids.compactMap { id in side.coreInputReplies.syncFollowUps[id].map { (id, $0) } }, closes)
         }
-        for request in cancels { turn.cancel(request) }
         for (id, record) in staged {
             if let request = turn.request(.syncFollowUp(id: id, record.kind, port: record.followUp.port), for: .land) {
                 store.withSide { side in side.coreInputReplies.syncFollowUps[id]?.request = request }
@@ -2394,11 +2381,19 @@ extension KeeperModel {
     /// attached) passed its witness when `.syncTurnNow` bound it, and the answer is fixed.
     mutating func acceptsCoreFollowUp(_ behavior: KeeperBehavior, _ side: KeeperTurnSide, _ followUp: SyncTurnFollowUp) -> Bool {
         guard behavior.config.mode == .live, side.failure == nil, !side.isDraining else { return false }
-        if let attached = side.attachedTransport, ObjectIdentifier(attached as AnyObject) == ObjectIdentifier(followUp.port as AnyObject) {
-            guard side.storedSyncsInTurn else { return false }
-        }
-        guard bindSyncRequester(behavior, side, followUp.port) else { return false }
+        // #1522 I3: the binding alone. A follow-up was staged on the attached port under the
+        // binding current then; a detach rebinds, so a follow-up from before it is refused here.
+        guard side.attachedTransport != nil, side.storedSyncsInTurn else { return false }
         return syncBinding.isCurrent(followUp.binding)
+    }
+
+    /// The port a sync request runs on (#1522 §3.4): the attached port, when the request presents
+    /// the keeper's current attachment; nil otherwise (no attachment, a retired one, or nothing
+    /// attached), which the request answers as "not this keeper's port".
+    func attachedPort(_ side: KeeperTurnSide, presenting attachment: KeeperAttachment?) -> (any LandKeeperTransport)? {
+        guard let attachment, syncBinding.isCurrent(attachment.ticket) else { return nil }
+        guard let port = side.attachedTransport, !(port is ReleasedLandTransport) else { return nil }
+        return port
     }
 
     /// `LandKeeper.requestJoinSyncTurn` in a step frame, in the method's order: the drain guard,
@@ -2430,26 +2425,29 @@ extension KeeperModel {
         }
     }
 
-    /// The port's two reads go through `callOut`.
-    mutating func setTransportBody(_ behavior: KeeperBehavior, _ side: inout KeeperTurnSide, _ outputs: inout TurnOutputs, _ port: (any LandKeeperTransport)?, owner: (any AnyObject & Sendable)?) {
-        if destructionFinished {
-            side.attachedTransport = side.releasedStandIn
-            side.attachedSyncsInTurn = false
-            transportRecordsFolds = false
-            return
+    /// The `.attachTransport` step's body (#1522 §3.2): the keeper's one attach. In order, after
+    /// the step's prologue: a land that ended (failed, draining or destroyed) refuses with
+    /// `.landEnded`; a keeper whose attach happened (at init or later) refuses with
+    /// `.alreadyAttached`; then the witness, its check (a trap on a live keeper) and the fold flag,
+    /// each through `callOut`; then the commit. A refusal changes nothing and asks the port
+    /// nothing. A refused `callOut` (the port re-entered the keeper) ended the land in this step:
+    /// the port isn't committed, and the attach answers `.landEnded`.
+    mutating func attachTransportBody(_ behavior: KeeperBehavior, _ side: inout KeeperTurnSide, _ outputs: inout TurnOutputs, _ port: any LandKeeperTransport, owner: any AnyObject & Sendable) -> TransportAttachRefusal? {
+        if side.failure != nil || side.isDraining || destructionFinished {
+            return refuseAttach(behavior, .landEnded)
+        }
+        if transportAttachConsumed {
+            return refuseAttach(behavior, .alreadyAttached)
         }
         var answer = false, folds = false
-        // On a failed land (its step's prologue failed it, or earlier) the port is bound but not
-        // asked (#1425 M1, the attach's exception): the failure's teardown closes through it, and
-        // nothing else goes out on it, so neither the witness nor the fold flag is read.
-        if let port, let owner, !(port is ReleasedLandTransport), side.failure == nil {
+        if !(port is ReleasedLandTransport) {
             // In the keeper's order: the witness, its check (a trap), then the fold flag. A
             // refused call ends a tickless land's turn record, as a refused join's turn does.
             let mark = recorderSubmissionCount
             switch callOut(behavior, &side, &outputs, { _, _ in port.runsSyncPhaseInTurn(of: owner) }) {
             case .refused:
                 enqueueTicklessTurnEnd(behavior, side, since: mark)
-                return
+                return .landEnded
             case let .answered(read):
                 answer = read
             }
@@ -2462,34 +2460,53 @@ extension KeeperModel {
             switch callOut(behavior, &side, &outputs, { _, _ in port.recordsInTurnSyncFolds }) {
             case .refused:
                 enqueueTicklessTurnEnd(behavior, side, since: mark)
-                return
+                return .landEnded
             case let .answered(read):
                 folds = read
             }
         }
-        // A port bound to a failed land has its gate closed here, as `failLand` closes the port it
-        // finds (Codex r3 on #1430): nothing reaches it before the teardown's end notice (#698).
-        // The port the failure closed is skipped, and so is a gate the re-entry sentinel already
-        // closed (a second close could nest a re-entry). A refused call is harmless: the land has
-        // already failed.
-        if let port, !(port is ReleasedLandTransport), let failure = side.failure,
-           KeeperModel.drainFlowIsAnotherPort(port, than: side.failureClosedPort ?? side.teardownPort),
-           !(KeeperModel.gateObject(port).map { $0 === behavior.reentrySentinel.reentryClosedGate } ?? false) {
-            _ = callOut(behavior, &side, &outputs, { _, _ in port.closeOutputs(for: failure) }) // lint-allow: bare-port: the gate close a land failure performs, on a port bound after it; a re-entry from it finds the land already failed
+        // The attachment (#1522 §3.4): the binding's new generation, handed to the port through
+        // `callOut` before anything is committed. Refused (the port re-entered), the land ended in
+        // this step: nothing is committed, and the generation issued is inert, as every request
+        // on a failed land is refused before its attachment is read.
+        syncBinding.rebind()
+        let attachment = KeeperAttachment(ticket: syncBinding.current)
+        let markBeforeAttachment = recorderSubmissionCount
+        if case .refused = callOut(behavior, &side, &outputs, { _, _ in port.keeperAttached(attachment) }) {
+            enqueueTicklessTurnEnd(behavior, side, since: markBeforeAttachment)
+            return .landEnded
         }
         side.attachedTransport = port
+        side.sharedAttachedGate.attachment = attachment
         side.attachedSyncsInTurn = answer
         transportRecordsFolds = folds
-        // A detach rebinds nothing, as on the keeper: a retry bound to a requester stays current,
-        // and one waiting on a detached port is refused at its wake (`acceptsCoreFollowUp`).
-        // Only a port attach rebinds, so only it cancels the open writer-drain retries.
-        guard port != nil else { return }
-        if side.coreInputReplies.onCore { side.coreInputReplies.cancelsWriterDrains = true }
-        hasHeldTransport = true
-        side.sharedBoundRequester.object = nil
-        syncBinding.rebind()
+        transportAttachConsumed = true
         // Row c (#1269): the attached adapter's entry notice sink is the keeper's from now on.
-        if let port { bindEntryNoticeSink(behavior, of: port) }
+        bindEntryNoticeSink(behavior, of: port)
+        return nil
+    }
+
+    /// A refused attach (#1522 §3.2): counted and logged, nothing else.
+    private mutating func refuseAttach(_ behavior: KeeperBehavior, _ refusal: TransportAttachRefusal) -> TransportAttachRefusal {
+        transportAttachesRefused += 1
+        let landID = behavior.config.actualLandID ?? behavior.ops.landID
+        behavior.logger.warning(
+            "LandKeeper(\(landID)): attach refused (\(refusal)); a keeper's transport is attached once (#1522)",
+            metadata: ["landID": .string(landID), "refusal": .string("\(refusal)")]
+        )
+        return refusal
+    }
+
+    /// The `.detachTransport` step's body (#1522 §3.3). On a land that ended (failed, draining or
+    /// destroyed) it is a no-op, so the teardown finds the port the failure closed. Otherwise it
+    /// clears the port and rebinds, which retires the attachment: a request presenting it after
+    /// this is refused. It leaves `transportAttachConsumed` set: a later attach is refused.
+    mutating func detachTransportBody(_ side: inout KeeperTurnSide) {
+        guard side.failure == nil, !side.isDraining, !destructionFinished else { return }
+        side.attachedTransport = nil
+        side.attachedSyncsInTurn = false
+        transportRecordsFolds = false
+        syncBinding.rebind()
     }
 
     /// `acceptsSyncTurn`'s first guard, read before a sync query's frame: a live land, not
@@ -2501,7 +2518,7 @@ extension KeeperModel {
     /// A sync query's witness (`runsSyncPhaseInTurn(of: owner)`), asked through `callOut` in the
     /// query's frame (Review r1 on #997, MF1): false when the port doesn't sync in turn for the
     /// owner, or when the call was refused (a re-entry ended the land in it). A refused call ends a
-    /// tickless land's turn record, as `setTransportBody`'s does.
+    /// tickless land's turn record, as `attachTransportBody`'s does.
     mutating func syncWitness(_ behavior: KeeperBehavior, _ side: inout KeeperTurnSide, _ outputs: inout TurnOutputs, _ port: any LandKeeperTransport, _ owner: any AnyObject & Sendable) -> Bool {
         let mark = recorderSubmissionCount
         switch callOut(behavior, &side, &outputs, { _, _ in port.runsSyncPhaseInTurn(of: owner) }) {
@@ -3259,24 +3276,18 @@ extension KeeperModel {
     /// destroy handlers on the initialization's failure (Review r3 on #969).
     mutating func startFailureTeardownIfNeeded(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
         guard !drainRequested else { return }
-        guard let (failure, port) = store.withSide({ side in side.failure.map { ($0, side.failureClosedPort ?? side.attachedTransport ?? side.sharedBoundRequester.port) } }) else { return }
+        guard let (failure, port) = store.withSide({ side in side.failure.map { ($0, side.attachedTransport) } }) else { return }
         // The failed land's loops end in the step that requests its teardown (plan §D5, S2).
         endLoops(&turn)
         drainRequested = true
         store.withSide { $0.sharedDrainFlag.noteDrainRequested() }
         // The drain flow tells the port itself, in its notice link (F5a).
         teardownStartsOnFailure = true
-        // #698 on a failure start (Codex on #1362): the port `failLand` closed is the teardown's,
-        // recorded there (`failureClosedPort`, #1425: a step may bind another port between the
-        // failure and this capture, an attach whose prologue failed the land). A `setTransport` in the owner's window
-        // before the begin (`.landFailedTeardown`, `.drainStart`, an owed tick record) binds a
-        // later port, which `notify` tells too; it doesn't take the failed port's notices.
-        // The record moves to the teardown, which drops it at the drain's end: the side keeps no
-        // port past the land's end.
-        store.withSide { side in
-            side.teardownPort = port
-            side.failureClosedPort = nil
-        }
+        // #698 on a failure start (Codex on #1362): the port `failLand` closed is the teardown's.
+        // It is the attached port now (#1522 D3): no attach is accepted after a failure, and a
+        // detach on a failed land is a no-op. The teardown drops it at the drain's end: the side
+        // keeps no port past the land's end.
+        store.withSide { side in side.teardownPort = port }
         turn.emit(.failureTeardown, for: .land)
     }
 

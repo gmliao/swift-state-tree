@@ -4574,7 +4574,7 @@ package actor TransportAdapter: TransportDelegate {
     /// - Consider incremental sync for large state trees
     func _syncNowImpl() async {
         // One sync-only turn on the keeper, now (#546 L2a).
-        _ = await keeper.syncTurnNow(via: self, reason: .syncNow, ticket: nil)
+        _ = await keeper.syncTurnNow(attachment: keeperAttachment, reason: .syncNow, ticket: nil)
     }
 
     /// Tests: returns once no background sync task is left (the delayed repair, or the lag
@@ -4621,7 +4621,9 @@ package actor TransportAdapter: TransportDelegate {
         case .read: stops = core.isStepping
         }
         guard stops else { return false }
-        keeper.assumeIsolated { $0.refuseNestedQuery(through: "TransportAdapter.\(entry)", closing: self) }
+        // The adapter's attachment says which gate the refusal closes (#1522 I6).
+        let attachment = keeperAttachment
+        keeper.assumeIsolated { $0.refuseNestedQuery(through: "TransportAdapter.\(entry)", closing: self, attachment: attachment) }
         return true
     }
 
@@ -4663,20 +4665,28 @@ package actor TransportAdapter: TransportDelegate {
     private var lagPassEndedHook: (@Sendable () -> Void)?
     #endif
 
+    /// The attachment the keeper handed this adapter at its attach (#1522 §3.4,
+    /// `keeperAttached`), presented with each sync request. Nil until the keeper attached it; a
+    /// detach leaves it here, retired, so the keeper refuses it. Written by the keeper's attach
+    /// step on the executor the two share.
+    var keeperAttachment: KeeperAttachment?
+
     /// The keeper's sync ticket for this adapter, in the adapter's segment (they share an
     /// executor): a flow worker's act (`AdapterAccess`).
     func keeperSyncTurnTicket() -> SyncTurnTicket? {
-        keeper.assumeIsolated { $0.syncTurnTicket(via: self) }
+        let attachment = keeperAttachment
+        return keeper.assumeIsolated { $0.syncTurnTicket(attachment: attachment) }
     }
 
     /// One sync-only keeper turn under `ticket`, in the adapter's segment: a flow worker's act.
     func keeperSyncTurnNow(reason: SyncTurnReason, ticket: SyncTurnTicket) -> InTurnSyncResult {
-        keeper.assumeIsolated { $0.syncTurnNow(via: self, reason: reason, ticket: ticket) }
+        let attachment = keeperAttachment
+        return keeper.assumeIsolated { $0.syncTurnNow(attachment: attachment, reason: reason, ticket: ticket) }
     }
 
     /// One requested sync-only turn on the keeper, through this adapter (in-turn only).
     func requestSyncTurn(reason: SyncTurnReason) async -> InTurnSyncResult {
-        await keeper.syncTurnNow(via: self, reason: reason, ticket: nil)
+        await keeper.syncTurnNow(attachment: keeperAttachment, reason: reason, ticket: nil)
     }
 
     /// Tests: the keeper's requested sync work (`LandKeeper.waitForRequestedSyncTurnsForTesting`).
@@ -7666,7 +7676,7 @@ extension TransportAdapter {
                 guard writerDrained else { throw DebugFreezeError.settleTimedOut }
             }
             await holds.at(.settleBeforeCommit)
-            let outcome = await keeper.settleTurnErased(via: self, fence: fence)
+            let outcome = await keeper.settleTurnErased(attachment: keeperAttachment, fence: fence)
             switch outcome {
             case let .settled(state, tickId, membershipEpoch, _):
                 found = DebugFreezeState.Settled(state: state, tickId: tickId, membershipEpoch: membershipEpoch)
@@ -7823,7 +7833,7 @@ extension TransportAdapter {
     private func debugResumeInTurn(runDeferredSync: Bool) async {
         var deferredSync: InTurnSyncResult?
         if runDeferredSync {
-            deferredSync = await keeper.syncTurnNow(via: self, reason: .resume, ticket: nil)
+            deferredSync = await keeper.syncTurnNow(attachment: keeperAttachment, reason: .resume, ticket: nil)
         }
         await holds.at(.resumeAfterSync)
         // Frozen again across step 1: that freeze's resume requests the joins' turn. (A step 1

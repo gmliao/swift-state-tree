@@ -17,6 +17,12 @@ extension TransportAdapter: LandKeeperTransport, LandKeeperSettlePort {
         isAttached(to: keeper)
     }
 
+    /// Called by the keeper's attach step, on the shared executor (#1522 §3.4): the attachment
+    /// this adapter presents with each sync request from now on.
+    public nonisolated func keeperAttached(_ attachment: KeeperAttachment) {
+        assumeIsolated { $0.keeperAttachment = attachment }
+    }
+
     /// Called by a turn core in its join's step, on the shared executor: the admission, with the
     /// superseded sessions' clears returned instead of submitted (the keeper isn't called).
     public nonisolated func admitJoiningSessionInStep(playerID: PlayerID, clientID: ClientID, sessionID: SessionID, joinSequence: Int64?, entryGeneration: Epoch, recordsSyncStream: Bool) -> InStepJoinAdmission {

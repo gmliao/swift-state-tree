@@ -78,7 +78,7 @@ PlayerSession field priority:
 
 ### Attaching a transport
 
-A keeper sends its frames through the transport attached to it. A live keeper is created with no transport, because `TransportAdapter` needs the keeper first, and the adapter is then attached with `attachTransport(_:)`. `setTransport(_:)` is deprecated: it forwards to `attachTransport(_:)`, or to `detachTransport()` when given `nil`. On a live land the keeper runs the sync phase inside its own turns, so the transport must run that phase there for this keeper. `TransportAdapter` does, for the keeper it was built for.
+A keeper sends its frames through the transport attached to it. A live keeper is created with no transport, because `TransportAdapter` needs the keeper first, and the adapter is then attached with `attachTransport(_:)`. `setTransport(_:)` is deprecated: it forwards to `attachTransport(_:)`, or to `detachTransport()` when given `nil`. A keeper's transport is attached once: a transport passed to `init(transport:)` counts as the attach, and a later attach, or an attach after the land failed or began to drain, is refused (`TransportAttachRefusal.alreadyAttached` or `.landEnded`) and changes nothing. On a live land the keeper runs the sync phase inside its own turns, so the transport must run that phase there for this keeper. `TransportAdapter` does, for the keeper it was built for.
 
 A live keeper checks this at the attach, and at `init(transport:)` when a transport is passed there. A transport that answers `runsSyncPhaseInTurn(of:) == false` stops the process with a message that names the land and the transport type. This happens in release builds too. An adapter built for another keeper is refused the same way.
 

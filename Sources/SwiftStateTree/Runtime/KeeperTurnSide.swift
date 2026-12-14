@@ -173,10 +173,14 @@ package struct KeeperTurnSide {
     /// Every write also goes to `sharedAttachedGate` (K2-2 commit 4, plan §14.2), in the same
     /// statement, so no writer can miss the copy.
     var attachedTransport: (any LandKeeperTransport)? {
-        didSet { sharedAttachedGate.port = attachedTransport }
+        // A new port carries no attachment until the attach step writes it (#1522 I6).
+        didSet {
+            sharedAttachedGate.port = attachedTransport
+            sharedAttachedGate.attachment = nil
+        }
     }
     /// The attached transport's copy, read without borrowing the side: the gate a refusal made
-    /// during a step closes is `sharedAttachedGate.port ?? sharedBoundRequester.port`. Its own
+    /// during a step closes is `sharedAttachedGate.port`. Its own
     /// box per side (a core twin doesn't share the source's), written only through
     /// `attachedTransport`; a step's end checks the two agree in debug builds.
     let sharedAttachedGate: KeeperAttachedGate
@@ -186,16 +190,11 @@ package struct KeeperTurnSide {
     /// side, which asks the port at each use.
     var attachedSyncsInTurn = false
     /// A core's released stand-in, made by the drain's end (`drainEnded`, the keeper's
-    /// `releasedTransport`): a later `.attachTransport` attaches it.
+    /// `releasedTransport`): it stays attached, as a later attach is refused (#1522).
     var releasedStandIn: ReleasedLandTransport?
     /// The drain flow's port (F5a, #698), captured by its begin, or by the land's failure for a
     /// failure start: its notice and `notify` links tell it.
     var teardownPort: (any LandKeeperTransport)?
-    /// The port the land's failure closed (`failLand`, #698): the failure's teardown captures
-    /// it, not the one attached when the teardown starts (#1425: an attach whose prologue failed
-    /// the land binds its port in between). Nil when the failure found no port, and once the
-    /// teardown takes it or the drain ends: a port kept past the land's end retains its transport.
-    var failureClosedPort: (any LandKeeperTransport)?
     /// The drain flow's one detached generator (F5a), made by its begin: the destroy handlers
     /// and AfterFinalize continue one sequence.
     var teardownRandom: DeterministicRngService?
@@ -216,8 +215,6 @@ package struct KeeperTurnSide {
     let sharedReadOnlyHandlerOutputsDropped: LateStepOutputCounter
     /// Tests: whether a late step output asserts (debug builds) instead of only counting.
     var lateStepOutputAssertsForTesting = true
-    /// The keeper's bound sync requester (`LandKeeper.boundRequester`), the same box.
-    let sharedBoundRequester: KeeperBoundRequester
     /// The land's abandoned-resolver counter (`LandKeeper.abandonmentCounter`), for the job caps.
     let sharedAbandonmentCounter: LandAbandonmentCounter
 
@@ -300,7 +297,6 @@ package struct KeeperTurnSide {
         lateStepOutputs: LateStepOutputCounter,
         destroyHandlerOutputsDropped: LateStepOutputCounter,
         readOnlyHandlerOutputsDropped: LateStepOutputCounter,
-        boundRequester: KeeperBoundRequester,
         abandonmentCounter: LandAbandonmentCounter,
         serverInputs: ServerInputSubmitter,
         collector: KeeperOutputCollector,
@@ -317,7 +313,6 @@ package struct KeeperTurnSide {
         self.sharedLateStepOutputs = lateStepOutputs
         self.sharedDestroyHandlerOutputsDropped = destroyHandlerOutputsDropped
         self.sharedReadOnlyHandlerOutputsDropped = readOnlyHandlerOutputsDropped
-        self.sharedBoundRequester = boundRequester
         self.sharedAbandonmentCounter = abandonmentCounter
         self.serverInputs = serverInputs
         self.sharedCollector = collector
@@ -450,15 +445,14 @@ final class KeeperReference: @unchecked Sendable {
 /// `KeeperTurnSide.attachedTransport`'s `didSet`, on the owner's executor, where it is read.
 final class KeeperAttachedGate: @unchecked Sendable {
     var port: (any LandKeeperTransport)?
+    /// The attachment the keeper handed `port` (#1522 I6), written by the attach step after the
+    /// port; nil after a detach or with nothing attached.
+    var attachment: KeeperAttachment?
+    /// The sentinel closed this gate for a re-entry (#1522 I6): a later close of the attached
+    /// gate in the land's life (a further refusal, `failLand`) is skipped. Set only by a close of
+    /// the attached gate, never by another caller's.
+    var closedForReentry = false
     init(_ port: (any LandKeeperTransport)?) { self.port = port }
-}
-
-/// The adapter bound by the first sync request of a keeper never attached (#546 L2a). Weak: the
-/// adapter holds the keeper. A box the keeper and its side share, used on the keeper's executor
-/// only, so a body binds it and a refusing entry reads it without an access to the side.
-final class KeeperBoundRequester: @unchecked Sendable {
-    weak var object: AnyObject?
-    var port: (any LandKeeperTransport)? { object as? any LandKeeperTransport }
 }
 
 /// The model's sequence counter, lent to a handler step's contexts while the handler runs

@@ -49,13 +49,13 @@ private struct RequestedSyncTurnFixture {
     let player = PlayerID("rst-player")
 
     /// `attached`: the keeper gets the adapter as its transport; otherwise it is never attached,
-    /// and its first sync request binds it.
+    /// and refuses its sync requests (#1522).
     /// `clock`: the adapter core's clock (its flows' delays), the system's unless a test holds it.
     static func make(attached: Bool, clock: any TurnClock = SystemTurnClock()) async throws -> RequestedSyncTurnFixture {
         let transport = BlockingTransport()
         let keeper = LandKeeper<RequestedSyncTurnState>(definition: requestedSyncTurnLand(), initialState: RequestedSyncTurnState())
         let adapter = makeAdapter(keeper: keeper, transport: transport, clock: clock)
-        if attached { await keeper.setTransport(adapter) }
+        if attached { _ = await keeper.attachTransport(adapter) }
         await transport.setDelegate(adapter)
         let f = RequestedSyncTurnFixture(keeper: keeper, adapter: adapter, transport: transport)
         await adapter.onConnect(sessionID: f.session, clientID: f.client)
@@ -105,17 +105,37 @@ private struct RequestedSyncTurnFixture {
 struct TransportAdapterRequestedSyncTurnTests {
     // MARK: The binding
 
-    @Test("a keeper never attached syncs through its first requester only")
-    func firstRequesterBindsAnUnattachedKeeper() async throws {
+    @Test("#1522 R9: an unattached keeper refuses sync requests; after the attach only the attachment's holder is accepted")
+    func unattachedKeeperRefusesSyncRequests() async throws {
         let f = try await RequestedSyncTurnFixture.make(attached: false)
         try await f.set(1)
+        let phasesBefore = await f.adapter.syncPhasesEnteredForTesting
+        #expect(await f.adapter.syncNowReportingOutcome() == .skipped, "an unattached keeper refuses")
+        #expect(await f.adapter.keeperSyncTurnTicket() == nil)
+        #expect(await f.adapter.syncPhasesEnteredForTesting == phasesBefore, "no phase ran")
+        #expect(await f.adapter.keeperAttachment == nil)
+        // The attach hands the adapter its attachment; its requests run from then on.
+        let attached = await f.keeper.attachTransport(f.adapter)
+        guard case .success = attached else { Issue.record("the attach: \(attached)"); return }
         #expect(await f.adapter.syncNowReportingOutcome() == .committed(clearDirtyFlags: true))
-        // A second in-turn adapter of the same keeper is not its port.
+        // A second adapter of the same keeper holds no attachment: still refused.
         let other = RequestedSyncTurnFixture.makeAdapter(keeper: f.keeper, transport: BlockingTransport())
         #expect(await other.syncNowReportingOutcome() == .skipped)
-        #expect(await f.keeper.syncTurnTicket(via: other) == nil)
-        // The first one still is.
-        #expect(await f.keeper.syncTurnTicket(via: f.adapter) != nil)
+        #expect(await other.keeperSyncTurnTicket() == nil)
+    }
+
+    @Test("#1522 R5: right after the attach the adapter holds a current attachment and its request runs; after a detach its next request is skipped with no phase")
+    func attachmentReachesTheAdapter() async throws {
+        let f = try await RequestedSyncTurnFixture.make(attached: true)
+        let held = try #require(await f.adapter.keeperAttachment, "stored before attachTransport returned")
+        #expect(await f.keeper.attachmentForTesting == held, "the adapter's attachment is the keeper's current one")
+        try await f.set(1)
+        #expect(await f.adapter.syncNowReportingOutcome() == .committed(clearDirtyFlags: true))
+        await f.keeper.detachTransport()
+        try await f.set(2)
+        let phasesBefore = await f.adapter.syncPhasesEnteredForTesting
+        #expect(await f.adapter.syncNowReportingOutcome() == .skipped, "the detach retired the attachment")
+        #expect(await f.adapter.syncPhasesEnteredForTesting == phasesBefore, "no phase after the detach")
     }
 
     @Test("an attached keeper syncs through its transport only")
@@ -127,24 +147,23 @@ struct TransportAdapterRequestedSyncTurnTests {
         #expect(await f.adapter.syncNowReportingOutcome() == .committed(clearDirtyFlags: true))
     }
 
-    @Test("a ticket taken before the binding changed is stale, also after A → B → A")
-    func ticketIsStaleAcrossARebind() async throws {
+    @Test("#1522 §5.1: a second adapter's attach is refused .alreadyAttached; A's ticket stays current")
+    func ticketSurvivesARefusedAttach() async throws {
         let f = try await RequestedSyncTurnFixture.make(attached: true)
-        let ticket = try #require(await f.keeper.syncTurnTicket(via: f.adapter))
+        let ticket = try #require(await f.keeper.syncTurnTicket(attachment: f.keeper.attachmentForTesting))
         let other = RequestedSyncTurnFixture.makeAdapter(keeper: f.keeper, transport: BlockingTransport())
-        await f.keeper.setTransport(other)
-        await f.keeper.setTransport(f.adapter)
+        let refused = await f.keeper.attachTransport(other)
+        guard case .failure(.alreadyAttached) = refused else { Issue.record("B's attach: \(refused)"); return }
+        #expect(await other.keeperAttachment == nil, "the refused adapter got no attachment")
         try await f.set(1)
-        #expect(await f.keeper.syncTurnNow(via: f.adapter, reason: .lagTimer, ticket: ticket) == .skipped)
-        let fresh = try #require(await f.keeper.syncTurnTicket(via: f.adapter))
-        #expect(await f.keeper.syncTurnNow(via: f.adapter, reason: .lagTimer, ticket: fresh) == .committed(clearDirtyFlags: true))
+        #expect(await f.keeper.syncTurnNow(attachment: f.keeper.attachmentForTesting, reason: .lagTimer, ticket: ticket) == .committed(clearDirtyFlags: true))
     }
 
     /// The adapter core's clock is held, so the rebind happens inside the repair's delay: after
     /// its ticket link and before its delay ends. A ticket taken anywhere after the delay (at the
     /// sync link's start, or after its hold: #1229's M5) is current and runs a phase.
-    @Test("a behind-commit repair takes its ticket before its delay: a rebind during the delay retires it without a sync phase (#546 B2-1)")
-    func repairArmedBeforeARebindRunsNoPhase() async throws {
+    @Test("a behind-commit repair takes its ticket before its delay: an attach refused during the delay changes nothing, and the repair runs its phase through A (#546 B2-1; #1522 §5.1)")
+    func repairArmedBeforeARefusedAttachRunsItsPhase() async throws {
         let clock = HeldTurnClock()
         let f = try await RequestedSyncTurnFixture.make(attached: true, clock: clock)
         // A change for a sync to carry; the keeper's own requested work for it settles first.
@@ -154,74 +173,18 @@ struct TransportAdapterRequestedSyncTurnTests {
         await f.adapter.beginBackgroundSyncForTesting()
         // The ticket link returned and the delay's timer is armed: the core sleeps until it ends.
         #expect(await clock.waitForSleep(until: delayEnds), "the repair's delay was never armed")
-        // A → B → A inside the delay: the repair's ticket is stale; a ticket taken now is current.
+        // B's attach inside the delay is refused: the binding doesn't move, so the repair's
+        // ticket stays current.
         let other = RequestedSyncTurnFixture.makeAdapter(keeper: f.keeper, transport: BlockingTransport())
-        await f.keeper.setTransport(other)
-        await f.keeper.setTransport(f.adapter)
+        let refused = await f.keeper.attachTransport(other)
+        guard case .failure(.alreadyAttached) = refused else { Issue.record("B's attach: \(refused)"); return }
         try await f.set(2)
         #expect(await withinHangBound { await f.adapter.waitForKeeperRequestedSyncWorkForTesting() }, "the keeper's requested sync work never settled")
         let phasesBefore = await f.adapter.syncPhasesEnteredForTesting
         clock.advance(to: delayEnds)
         #expect(await withinHangBound { await f.adapter.waitForBackgroundSyncsForTesting() }, "the repair's background sync never finished")
         #expect(await f.adapter.hasLiveBackgroundSyncs == false, "the repair didn't retire")
-        #expect(await f.adapter.syncPhasesEnteredForTesting == phasesBefore, "the repair ran a phase under a ticket taken after the rebind")
-    }
-
-    @Test("attaching another port abandons the older binding's writer-drain retry, and the current binding's own retry delivers its sync")
-    func rebindAbandonsTheOlderBindingsRetry() async throws {
-        let f = try await RequestedSyncTurnFixture.make(attached: true)
-        // A defers with its writer held: its retry waits on A's writer.
-        await f.adapter.setWriterBackPressureOverrideForTesting { true }
-        try await f.set(1)
-        #expect(await f.adapter.syncNowReportingOutcome() == .deferredBackPressure)
-        let bindingA = await f.keeper.syncBindingForTesting
-        #expect(await f.keeper.inTurnDrainRetryBindingForTesting == bindingA)
-
-        // B is bound and joins a player of its own.
-        let transportB = BlockingTransport()
-        let b = RequestedSyncTurnFixture.makeAdapter(keeper: f.keeper, transport: transportB)
-        await transportB.setDelegate(b)
-        await f.keeper.setTransport(b)
-        // The attach rebinds, and the core abandons A's retry that waits on A's writer (K2-2
-        // commit 3c): it retires without a turn while A's writer is still held.
-        let keeper = f.keeper
-        #expect(await withinHangBound { await keeper.waitForRequestedSyncTurnsForTesting(atMost: 0) }, "A's retry outlived the rebind")
-        #expect(await f.keeper.inTurnDrainRetryBindingForTesting == nil)
-        let sessionB = SessionID("rst-session-b")
-        await b.onConnect(sessionID: sessionB, clientID: ClientID("rst-client-b"))
-        try await simulateRouterJoin(
-            adapter: b, keeper: f.keeper, sessionID: sessionB, clientID: ClientID("rst-client-b"), playerID: PlayerID("rst-player-b")
-        )
-        await b.waitForOutboundIdleForTesting()
-
-        // B defers too: B arms its own retry.
-        await b.setWriterBackPressureOverrideForTesting { true }
-        try await f.set(2)
-        #expect(await b.syncNowReportingOutcome() == .deferredBackPressure)
-        let bindingB = await f.keeper.syncBindingForTesting
-        #expect(bindingB != bindingA)
-        #expect(await f.keeper.inTurnDrainRetryBindingForTesting == bindingB, "B's retry is armed")
-
-        // B's writer drains while A's is still held: B's retry runs, delivers stamp 2 and retires.
-        // The count starts above zero, so the wait below sees B's retry retire, not an empty start.
-        #expect(await f.keeper.hasRequestedSyncWorkForTesting, "B's retry is open before the drain")
-        await b.setWriterBackPressureOverrideForTesting(nil)
-        let bRetired = await withinHangBound { await keeper.waitForRequestedSyncTurnsForTesting(atMost: 0) }
-        #expect(bRetired, "B's retry never retired")
-        guard bRetired else {
-            await f.adapter.setWriterBackPressureOverrideForTesting(nil)
-            return
-        }
-        await b.waitForOutboundIdleForTesting()
-        #expect(
-            transportB.frames(for: sessionB).contains { String(decoding: $0, as: UTF8.self).contains(#"stamp","value":2"#) },
-            "B's deferred sync was delivered by B's retry: \(transportB.frames(for: sessionB).map { String(decoding: $0, as: UTF8.self) })"
-        )
-
-        // Then A's writer drains: nothing is left to retire, and no retry is armed.
-        await f.adapter.setWriterBackPressureOverrideForTesting(nil)
-        #expect(await !f.adapter.keeperHasRequestedSyncWorkForTesting())
-        #expect(await f.keeper.inTurnDrainRetryBindingForTesting == nil)
+        #expect(await f.adapter.syncPhasesEnteredForTesting > phasesBefore, "the repair ran its phase through A")
     }
 
     // MARK: The freeze before back-pressure
@@ -275,16 +238,16 @@ struct TransportAdapterRequestedSyncTurnTests {
         #expect(await f.keeper.inTurnDrainRetryBindingForTesting == nil)
     }
 
-    @Test("a keeper never attached closes its bound adapter's output when the land fails; later requests retire")
-    func failureReachesTheBoundRequester() async throws {
-        let f = try await RequestedSyncTurnFixture.make(attached: false)
-        #expect(await f.adapter.syncNowReportingOutcome() != .skipped, "the first request binds the keeper")
+    @Test("a land failure closes the attached adapter's output; later requests retire (#1522 §5.1: the fixture attaches)")
+    func failureReachesTheAttachedAdapter() async throws {
+        let f = try await RequestedSyncTurnFixture.make(attached: true)
+        #expect(await f.adapter.syncNowReportingOutcome() != .skipped, "the attached adapter syncs")
         #expect(!f.adapter.outputGate.isClosed)
         await f.keeper.submitLandFailure(LandFailure(
             kind: .syncEncode, detail: "test failure", position: LandFailurePosition(stage: .syncPhase)
         ))
         #expect(await f.keeper.waitForFailureForTesting())
-        #expect(f.adapter.outputGate.isClosed, "the failure closed the bound adapter's output")
+        #expect(f.adapter.outputGate.isClosed, "the failure closed the attached adapter's output")
         #expect(await f.adapter.syncNowReportingOutcome() == .skipped)
         let failedAdapter = f.adapter
         #expect(await withinHangBound { await failedAdapter.waitForBackgroundSyncsForTesting() }, "a background sync never finished")

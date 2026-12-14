@@ -37,7 +37,7 @@
 // `callOut`, whose checks catch that re-entry at run time. A member is matched by name, not by
 // resolved declaration. The port tracker reads bindings, not types: a local is a port by how
 // it's bound, anywhere in its member, and it doesn't see a port that comes out of an operator
-// (`transport ?? boundSyncRequester`), out of a tuple (`let (gate, port) = …`), or through a
+// (`transport ?? fallback`), out of a tuple (`let (gate, port) = …`), or through a
 // port passed to a helper that isn't a keeper member (`audit(port)`). The run-time check in the debug test suite stays the
 // proof for the paths the tests run. Once the keeper's model moves into the turn core (#700
 // K2-2), a re-entry goes through the core's borrow rule instead; K2-2 decides whether this rule

@@ -139,7 +139,7 @@ private final class CoreSettlePort: LandKeeperSettlePort, @unchecked Sendable {
     func waitForWriterDrainForInTurnSync() async {}
 }
 
-/// A transport whose in-turn witness re-enters its keeper (`syncTurnTicket(via:)`), as a port
+/// A transport whose in-turn witness re-enters its keeper (`syncTurnTicket(attachment:)`), as a port
 /// that binds itself while it is asked would. The keeper's refusal answers nil; it records what
 /// the re-entry got.
 /// On the actor path this re-entry recurses (`syncTurnTicket` asks the witness again); the core
@@ -160,7 +160,7 @@ private final class ReenteringWitnessTransport: LandKeeperTransport, @unchecked 
     func onLandDestroyed() async {}
     func runsSyncPhaseInTurn(of keeper: AnyObject) -> Bool {
         if lock.withLock({ armed }), let keeper = keeper as? LandKeeper<RoutingPinState> {
-            let ticket = keeper.assumeIsolated { $0.syncTurnTicket(via: self) } // lint-allow: turns-isolated: the case is a witness that re-enters its keeper
+            let ticket = keeper.assumeIsolated { $0.syncTurnTicket(attachment: nil) } // lint-allow: turns-isolated: the case is a witness that re-enters its keeper
             lock.withLock { answers.append(ticket != nil) }
         }
         return true
@@ -535,10 +535,10 @@ struct KeeperCorePathTests {
         let transport = CycleTransport()
         let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false, transport: transport)
         try await keeper.join(playerID: p1, clientID: c1, sessionID: s1)
-        #expect(await keeper.syncTurnTicket(via: transport) != nil)
+        #expect(await keeper.syncTurnTicket(attachment: keeper.attachmentForTesting) != nil)
         // The core runs the phase for the port it holds; the keeper's model, with no port bound,
         // would answer `.skipped`.
-        let result = await keeper.syncTurnNow(via: transport, reason: .syncNow)
+        let result = await keeper.syncTurnNow(attachment: keeper.attachmentForTesting, reason: .syncNow)
         #expect(result == .committed(clearDirtyFlags: true), "the core ran the sync turn for its attached port")
         await keeper.forceShutdown()
     }
@@ -546,10 +546,12 @@ struct KeeperCorePathTests {
     @Test("Under .core, settleTurn forwards: a freeze the core holds settles through a settle port; the keeper's own model, never frozen, would refuse it (P-B3)")
     func settleTurnForwards() async throws {
         let keeper = LandKeeper<RoutingPinState>(definition: makeRoutingPinLand(tick: false), initialState: RoutingPinState(), autoStartLoops: false)
+        // #1522: the settle runs on the attached port, for the holder of its attachment.
+        let port = CoreSettlePort()
+        _ = await keeper.attachTransport(port)
         await keeper.awaitInitialization()
         #expect(await keeper.debugFreeze(generation: 1, timeout: .seconds(10)))
-        let port = CoreSettlePort()
-        let outcome = await keeper.settleTurn(via: port, fence: .init(generation: 1, deadline: ContinuousClock.now + .seconds(3600)))
+        let outcome = await keeper.settleTurn(attachment: keeper.attachmentForTesting, fence: .init(generation: 1, deadline: ContinuousClock.now + .seconds(3600)))
         guard case .settled = outcome else {
             Issue.record("the core's freeze didn't settle: \(outcome)"); return
         }
@@ -1622,7 +1624,7 @@ struct KeeperCorePathTests {
         let parked = TestGate()
         parked.open()
         await core.onSyncWorkWaitParkForTesting { Task { await parked.arrive() } }
-        _ = await keeper.syncTurnNow(via: port, reason: .syncNow)
+        _ = await keeper.syncTurnNow(attachment: keeper.attachmentForTesting, reason: .syncNow)
         return (keeper, core, port, parked)
     }
 
@@ -1662,7 +1664,7 @@ struct KeeperCorePathTests {
     /// #953 §4 (Review r2 on #1063, MF2, moved here from the differential suite): a writer-drain
     /// retry abandoned by an attach ends its work in `handleAbandoned`, which no `endOfStep`
     /// follows and no later input wakes. That step answers the parked `.requestedSyncWork` wait.
-    @Test("A requested-sync-work test wait parked on a retry that an attach abandons is answered by the abandonment's own step (#953 §4)")
+    @Test("A requested-sync-work test wait parked on a retry that the land's end abandons is answered by the abandonment's own step (#953 §4; #1522 §5.1: an attach no longer abandons it)")
     func abandonmentAnswersTheParkedTestWait() async throws {
         let (keeper, core, port, parked) = try await heldRetryKeeper("test-wait-abandon")
         defer { port.releaseDrain() }
@@ -1671,21 +1673,15 @@ struct KeeperCorePathTests {
         guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await parked.waitForArrivals(1) }) else {
             Issue.record("the wait didn't park on the core's sync work"); return
         }
-        // The attach cancels the retry left on the old port; its drain stays held, so no input
-        // follows the abandonment.
-        await keeper.setTransport(CoreDiffTraceTransport(CoreDiffTrace()))
-        // The abandonment steps in the attach's own batch (`TurnCore` runs `handleAbandoned`
-        // before the segment ends), so its release shows on the next read, with no wait: a
-        // dropped release fails here, not at the hang bound (Review on #1100).
-        let witness = await core.testWaitWitnessForTesting(.requestedSyncWork)
-        #expect(witness.parks == 1 && witness.exits == 1, "parks \(witness.parks), exits \(witness.exits)")
+        // The land's end abandons the retry left waiting on the port; its drain stays held.
+        let stop = Task { await keeper.forceShutdown() }
         if case .timedOut = await raceDeadline(.seconds(10), { await waiter.value }) {
             Issue.record("the wait stranded after the retry was abandoned"); return
         }
-        await keeper.awaitInitialization()
-        #expect(await core.testWaitsParkedForTesting() == 0)
-        #expect(await core.differentialRead().model.requestedSyncWork == 0)
-        await keeper.forceShutdown()
+        let witness = await core.testWaitWitnessForTesting(.requestedSyncWork)
+        #expect(witness.parks == 1 && witness.exits == 1, "parks \(witness.parks), exits \(witness.exits)")
+        port.releaseDrain()
+        await stop.value
     }
 
     // #953 §3.1: the two kept-stop cases, moved here from the differential suite before the

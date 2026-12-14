@@ -40,7 +40,7 @@ package struct AdapterAccess {
 
     fileprivate init(_ adapter: TransportAdapter) { self.adapter = adapter }
 
-    /// The keeper's sync ticket for this adapter (`AdapterKeeperPort.syncTurnTicket(via:)`).
+    /// The keeper's sync ticket for this adapter (`AdapterKeeperPort.syncTurnTicket(attachment:)`).
     package func syncTurnTicket() -> SyncTurnTicket? {
         adapter.assumeIsolated { $0.keeperSyncTurnTicket() }
     }

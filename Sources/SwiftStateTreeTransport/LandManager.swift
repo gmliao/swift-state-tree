@@ -120,6 +120,9 @@ public actor LandManager<State: StateNodeProtocol>: LandManagerProtocol where St
     private var shutdownListedEpochs: Set<Epoch> = []
     /// The keeper `buildLand` built last (tests: the instance before its publication).
     private(set) weak var lastBuiltKeeperForTesting: LandKeeper<State>?
+    /// Tests (#1522 R8): how many times `buildLand` set the transport's delegate. A land whose
+    /// attach was refused isn't wired, so its creation adds none.
+    package private(set) var delegatesSetForTesting = 0
     /// The adapter of the last instance built (tests).
     private(set) weak var lastBuiltAdapterForTesting: TransportAdapter?
 
@@ -701,11 +704,19 @@ public actor LandManager<State: StateNodeProtocol>: LandManagerProtocol where St
         lastBuiltKeeperForTesting = keeper
         lastBuiltAdapterForTesting = transportAdapter
         await holds.at(.wiring)
-        _ = await keeper.attachTransport(transportAdapter)
-        
+        // The keeper was just built, so its one attach can't be refused as already attached
+        // (#1522 §3.5). A `.landEnded` refusal means the land failed during its build (its
+        // initialization, or a failure posted in the `.wiring` hold's window): the transport isn't
+        // wired, and `createLand`'s publish guard (the land is draining) throws
+        // `.landShuttingDown` and stores nothing.
+        let attached = await keeper.attachTransport(transportAdapter)
+        if case .failure(.alreadyAttached) = attached {
+            assertionFailure("LandManager: a keeper it just built was already attached (#1522 §3.5)")
+        }
         // Only set delegate if we created the transport (own it)
         // If sharedTransport is provided, LandRouter handles delegation
-        if self.sharedTransport == nil {
+        if case .success = attached, self.sharedTransport == nil {
+            delegatesSetForTesting += 1
             await transport.setDelegate(transportAdapter)
         }
         

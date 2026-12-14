@@ -289,14 +289,11 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // Only a re-evaluation keeper gets here (a live one forwarded above), and it takes no
         // transport (K2-3, decision A): its replay runs headless.
         precondition(transport == nil, "LandKeeper: a re-evaluation keeper takes no transport (K2-3, decision A)")
-        if !model.destructionFinished {
-            Self.refuseTransportWithoutInTurnPhase(transport, mode: behavior.config.mode, landID: behavior.config.actualLandID ?? definition.id, keeper: self)
-        }
-        let attached = model.destructionFinished ? releasedTransport : transport
+        // So only the detach is left (#1522 §4: the non-nil branch was dead).
+        let attached: LandKeeperTransport? = model.destructionFinished ? releasedTransport : nil
         self.transport = attached
         turnSide.attachedTransport = attached
-        model.transportRecordsFolds = attached?.recordsInTurnSyncFolds ?? false
-        if transport != nil, !model.destructionFinished { noteTransportBound() }
+        model.transportRecordsFolds = false
     }
 
     /// Stops the process if a live keeper is handed a transport that can't run its sync phase in
@@ -338,6 +335,18 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     var transportForTesting: LandKeeperTransport? {
         if let liveTurns { return forwardSync(to: liveTurns) { $0.attachedTransportForTesting() } }
         return transport
+    }
+
+    /// Tests (#1522 §3.4 point 4): the keeper's current attachment, or nil (nothing attached, or
+    /// a re-evaluation keeper, which takes no transport).
+    package var attachmentForTesting: KeeperAttachment? {
+        guard let liveTurns else { return nil }
+        return forwardSync(to: liveTurns) { $0.attachmentForTesting() }
+    }
+
+    /// Tests (#1522): attaches refused, and whether the keeper's one attach happened.
+    var transportAttachForTesting: (refused: Int, consumed: Bool) {
+        modelOrTrap("transportAttachForTesting") { ($0.transportAttachesRefused, $0.transportAttachConsumed) }
     }
 
     /// Tests: the land's generator now.
@@ -679,7 +688,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     func lifecycleFlagsForTesting() -> KeeperLifecycleFlagsForTesting {
         // The core path reads the core's model and loop driver (Review r1 on #1074).
         let tickLoopConfigured = liveTurns.map { core in forwardSync(to: core) { $0.tickLoopConfiguredAt != nil } } ?? (actorTickLoopConfiguredAt != nil)
-        let hasBoundRequester = boundRequester.object != nil
         return modelOrTrap("lifecycleFlagsForTesting") { m in
             KeeperLifecycleFlagsForTesting(
                 didInitialize: m.didInitialize,
@@ -689,8 +697,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 destructionFinished: m.destructionFinished,
                 pendingInputs: m.pendingItems.count,
                 teardownOwedAfterTick: m.teardownOwedAfterTick,
-                tickLoopConfigured: tickLoopConfigured,
-                hasBoundRequester: hasBoundRequester
+                tickLoopConfigured: tickLoopConfigured
             )
         }
     }
@@ -973,7 +980,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         if mode == .reevaluation { resolvedServices = resolvedServices.removingSinks() }
 
         self.transport = transport
-        if transport != nil { model.hasHeldTransport = true }
+        // `transportAttachConsumed` is set by the init's own `.attachTransport` step (#1522 §3.1),
+        // not here: that step must find it clear.
         self.model.transportRecordsFolds = transport?.recordsInTurnSyncFolds ?? false
         let resolvedLogger = logger ?? createColoredLogger(
             loggerIdentifier: "com.swiftstatetree.runtime",
@@ -988,8 +996,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         self.destroyHandlerOutputsDropped = destroyHandlerOutputsDropped
         let readOnlyHandlerOutputsDropped = LateStepOutputCounter()
         self.readOnlyHandlerOutputsDropped = readOnlyHandlerOutputsDropped
-        let boundRequester = KeeperBoundRequester()
-        self.boundRequester = boundRequester
         let abandonmentCounter = LandAbandonmentCounter()
         self.abandonmentCounter = abandonmentCounter
         let replayFields = mode == .reevaluation ? ReplayFields(reevaluationSink: reevaluationSink) : nil
@@ -1003,7 +1009,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             lateStepOutputs: lateStepOutputs,
             destroyHandlerOutputsDropped: destroyHandlerOutputsDropped,
             readOnlyHandlerOutputsDropped: readOnlyHandlerOutputsDropped,
-            boundRequester: boundRequester,
             abandonmentCounter: abandonmentCounter,
             serverInputs: ServerInputSubmitter { [weak keeperReference] input in
                 guard let keeper = keeperReference?.keeper as? LandKeeper<State> else { return .refused(.draining) }
@@ -1100,8 +1105,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
                 lateStepOutputs: lateStepOutputs,
                 destroyHandlerOutputsDropped: destroyHandlerOutputsDropped,
                 readOnlyHandlerOutputsDropped: readOnlyHandlerOutputsDropped,
-                boundRequester: boundRequester,
-                abandonmentCounter: abandonmentCounter,
+                    abandonmentCounter: abandonmentCounter,
                 // The box is held strongly (nothing else holds it); it holds the core weakly.
                 serverInputs: ServerInputSubmitter { [coreReference] input in
                     guard let core = coreReference.core else { return .refused(.draining) }
@@ -1523,19 +1527,19 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// the adapter's kept-events check own those). A plan that throws ends the land in this turn,
     /// as does a callback into the keeper during the settle's port calls (`.failed`); a settle
     /// requested from such a callback is refused (#700 K1b-5a).
-    package func settleTurn(via port: any LandKeeperTransport, fence: KeeperSettleFence) -> LandSettleTurnOutcome<State> {
-        LandSettleTurnOutcome(coreSettleTurn(via: port, fence: fence))
+    package func settleTurn(attachment: KeeperAttachment?, fence: KeeperSettleFence) -> LandSettleTurnOutcome<State> {
+        LandSettleTurnOutcome(coreSettleTurn(attachment: attachment, fence: fence))
     }
 
-    /// `settleTurn(via:fence:)` with the state erased, for `AdapterKeeperPort`.
-    package func settleTurnErased(via port: any LandKeeperTransport, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome {
+    /// `settleTurn(attachment:fence:)` with the state erased, for `AdapterKeeperPort`.
+    package func settleTurnErased(attachment: KeeperAttachment?, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome {
         FlowTripwire.userCode("LandKeeper.settleTurnErased")
-        return coreSettleTurn(via: port, fence: fence)
+        return coreSettleTurn(attachment: attachment, fence: fence)
     }
 
-    private func coreSettleTurn(via port: any LandKeeperTransport, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome {
+    private func coreSettleTurn(attachment: KeeperAttachment?, fence: KeeperSettleFence) -> KeeperSettleTurnOutcome {
         // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { return forwardSync(to: liveTurns) { $0.settleTurn(via: port, fence: fence) } }
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.settleTurn(attachment: attachment, fence: fence) } }
         // A settle requested while a turn body runs (a callback during a port call) would nest a
         // second body: refused, changing nothing here, and the land ends (`noteReentry`).
         guard sentinel.bodyDepth == 0 else {
@@ -1543,7 +1547,7 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             return .closed(failure)
         }
         return withTurn { m, side, outputs in
-            m.settleBody(behavior, &side, &outputs, port: port, fence: fence)
+            m.settleBody(behavior, &side, &outputs, attachment: attachment, fence: fence)
         }
     }
 
@@ -1804,7 +1808,11 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         }
         landFailuresForTwinForTesting = []
         twinModel.initializationPhase = initialized ? .done : .notStarted
-        twinModel.hasHeldTransport = twinTransport != nil
+        // #1522 §3.1: a twin built with a transport has had its one attach, and issues its
+        // attachment at build (the twin calls no port but the witness at build, so no
+        // `keeperAttached`); one built without has the bit clear, and attaches through its step.
+        twinModel.transportAttachConsumed = twinTransport != nil
+        if twinTransport != nil { twinModel.syncBinding.rebind() }
         twinModel.transportRecordsFolds = twinTransport?.recordsInTurnSyncFolds ?? false
         var side = KeeperTurnSide(
             submissions: ReevaluationSubmissionTracker(),
@@ -1813,7 +1821,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
             lateStepOutputs: LateStepOutputCounter(),
             destroyHandlerOutputsDropped: LateStepOutputCounter(),
             readOnlyHandlerOutputsDropped: LateStepOutputCounter(),
-            boundRequester: KeeperBoundRequester(),
             abandonmentCounter: LandAbandonmentCounter(),
             serverInputs: .unavailable,
             collector: KeeperOutputCollector(),
@@ -1837,7 +1844,11 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         // A guarded entry refused on this keeper while the core steps (they share the sentinel)
         // closes the twin's gate, as the keeper's own refusal closes its transport's.
         // Only a twin with a transport sets the gate, so a later twin without one can't clear it.
-        if twinTransport != nil { behavior.reentrySentinel.twinGateForTesting = twinTransport }
+        if twinTransport != nil {
+            behavior.reentrySentinel.twinGateForTesting = side.sharedAttachedGate
+            // The attachment the twin issued at build (#1522 §3.1), beside its port.
+            side.sharedAttachedGate.attachment = KeeperAttachment(ticket: twinModel.syncBinding.current)
+        }
         let store = KeeperSideStore(side: side)
         var twin = behavior
         twin.sideStore = store
@@ -2660,8 +2671,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// Refuses a synchronous re-entry during a turn body, from an adapter-facing entry. The
     /// entry changes nothing; this:
     /// 1. notes the failure in the set-once mailbox (the first cause noted wins);
-    /// 2. closes the output gate (the attached transport, or else the bound requester), as the
-    ///    adapter's own failure path does, so nothing of the interrupted turn goes out;
+    /// 2. closes the output gate (the keeper's own transport; a re-evaluation keeper takes none),
+    ///    as the adapter's own failure path does, so nothing of the interrupted turn goes out;
     /// 3. counts it.
     /// It calls nothing outside the keeper but the gate's close: the log line is written when
     /// the keeper applies the failure (`applyReentryFailure`), after control is back. The body's
@@ -2670,7 +2681,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     private func noteReentry(through entry: String) {
         let reported = sentinel.noteRefusal(through: entry)
         notePendingFailure(reported)
-        sentinel.closeGate(transport ?? boundSyncRequester, for: reported)
+        // The keeper's own transport: the attached gate by construction (#1522 I6).
+        sentinel.closeAttachedGate(turnSide.sharedAttachedGate, for: reported)
     }
 
 
@@ -2805,17 +2817,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
 
     // MARK: - Requested sync turns (#546 L2a)
 
-    /// The adapter bound by the first sync request of a keeper never attached. Weak: the adapter
-    /// holds this keeper. Cleared at the destruction's end.
-    /// A box the side holds too, so a body and the refusing entries read one binding.
-    private nonisolated let boundRequester: KeeperBoundRequester
-    var boundSyncRequester: (any LandKeeperTransport)? { boundRequester.port }
-
-    private func noteTransportBound() {
-        model.hasHeldTransport = true
-        boundRequester.object = nil
-        model.syncBinding.rebind()
-    }
 
 
     /// The adapter refused a call into its own turn core that would nest in that core's work
@@ -2824,9 +2825,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// and fails the land there; outside one the pending failure is taken at the next step
     /// boundary. `gate`, the refusing adapter, closes now either way, also before the keeper is
     /// attached or a requester bound.
-    package func refuseNestedQuery(through entry: String, closing gate: any LandKeeperTransport) {
+    package func refuseNestedQuery(through entry: String, closing gate: any LandKeeperTransport, attachment: KeeperAttachment?) {
         if let liveTurns {
-            let refusal = forwardSync(to: liveTurns) { $0.refuseNestedQuery(through: entry, closing: gate) }
+            let refusal = forwardSync(to: liveTurns) { $0.refuseNestedQuery(through: entry, closing: gate, attachment: attachment) }
             // Inside a core step, that step fails on the sentinel's cause (`applyReentryFailure`);
             // a post would hand the cause a second consumer at the next boundary (F5-0, plan §3.1
             // (c)). The refusal's own call decided it, with no second read.
@@ -2840,22 +2841,22 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         }
         let reported = sentinel.noteRefusal(through: entry)
         notePendingFailure(reported)
-        sentinel.closeGate(gate, for: reported)
+        sentinel.closeCallerGate(gate, attachment: attachment, box: turnSide.sharedAttachedGate, for: reported)
     }
 
     /// A request's ticket: the binding generation, captured by a delayed request before its delay
-    /// (the repair, the lag timer's). `nil` when `port` may not request on this keeper. Failure
-    /// and the drain are final, so the job reads them directly.
-    package func syncTurnTicket(via port: any LandKeeperTransport) -> SyncTurnTicket? {
+    /// (the repair, the lag timer's). `nil` when `attachment` isn't the keeper's current one
+    /// (#1522 §3.4). Failure and the drain are final, so the job reads them directly.
+    package func syncTurnTicket(attachment: KeeperAttachment?) -> SyncTurnTicket? {
         // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { return forwardSync(to: liveTurns) { $0.syncTurnTicket(via: port) } }
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.syncTurnTicket(attachment: attachment) } }
         // A failed or draining land binds no late requester (it would get `onLandDestroyed` without
         // its outputs closed); the job would reject the request anyway.
         // A re-evaluation keeper binds no requester: its sync phases are replayed (K2-3).
         return nil
     }
 
-    /// One requested sync-only turn through `port`, now, in this job: an outside request
+    /// One requested sync-only turn on the attached port, for the holder of `attachment`, now, in this job: an outside request
     /// (`syncNow()`, the adapter's lag timer and behind-commit repair, the resume). Validated, run and retired here; it never returns early because an
     /// earlier request is pending: it consumes that one (same port) before its phase runs, so the
     /// phase can arm a successor. `ticket`: a delayed request's binding generation, `nil` for an
@@ -2863,13 +2864,13 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
     /// phase; `.deferredBackPressure`: the writer-drain retry, or the next periodic phase;
     /// `.skipped` while frozen: the resume).
     package func syncTurnNow(
-        via port: any LandKeeperTransport,
+        attachment: KeeperAttachment?,
         reason: SyncTurnReason,
         ticket: SyncTurnTicket? = nil
     ) -> InTurnSyncResult {
         FlowTripwire.userCode("LandKeeper.syncTurnNow")
         // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { return forwardSync(to: liveTurns) { $0.syncTurnNow(via: port, reason: reason, ticket: ticket) } }
+        if let liveTurns { return forwardSync(to: liveTurns) { $0.syncTurnNow(attachment: attachment, reason: reason, ticket: ticket) } }
         // A request made while a turn body runs (a callback during a port call) would nest a
         // second body: refused, changing nothing here, and the land ends (`noteReentry`).
         guard sentinel.bodyDepth == 0 else {
@@ -3432,7 +3433,6 @@ struct KeeperLifecycleFlagsForTesting: Sendable, Equatable {
     /// The drain flow's begin is owed to the tick in flight (F5a).
     var teardownOwedAfterTick: Bool
     var tickLoopConfigured: Bool
-    var hasBoundRequester: Bool
 }
 
 /// The fence of a settle turn: the freeze generation it settles and its deadline.
@@ -3465,7 +3465,7 @@ package enum KeeperSettleTurnOutcome: Sendable {
     case failed(LandFailure)
 }
 
-/// What `LandKeeper.settleTurn(via:fence:)` did: the core's outcome with the state typed.
+/// What `LandKeeper.settleTurn(attachment:fence:)` did: the core's outcome with the state typed.
 package enum LandSettleTurnOutcome<State: StateNodeProtocol>: Sendable {
     /// See `KeeperSettleTurnOutcome.settled`.
     case settled(state: State, tickId: Int64, membershipEpoch: UInt64, planned: Bool)
@@ -5566,15 +5566,13 @@ extension KeeperModel {
         side.playerServices.removeAll()
         membership.clearForTeardown()
         endAllLeavesInFlight(&side)
-        // A keeper never attached reaches the adapter bound by its first sync request (#546 L2a).
-        let transport = side.attachedTransport ?? side.sharedBoundRequester.port
-        // #698: the port this failure closes is the teardown's, whatever a later step binds
-        // (an attach whose prologue failed the land binds its port after this, #1425).
-        side.failureClosedPort = transport
+        // The attached port (#1522: a keeper never attached has no sync requester to reach).
+        let transport = side.attachedTransport
         // The output gate closes in the mark: no new state or event frame from here (§3.2 step 4).
-        // The sentinel already closed it for a re-entry when it is the same gate; a second close
-        // outside the sentinel's guard could nest a re-entry through a misbehaving port.
-        if let transport, !(KeeperModel.gateObject(transport).map { $0 === behavior.reentrySentinel.reentryClosedGate } ?? false) {
+        // The sentinel already closed it for a re-entry when the attached box's flag is set
+        // (#1522 I6); a second close outside the sentinel's guard could nest a re-entry through
+        // a misbehaving port.
+        if let transport, !side.sharedAttachedGate.closedForReentry {
             transport.closeOutputs(for: failure) // lint-allow: bare-port: the gate close a land failure performs; a re-entry from it finds the land already failed
         }
         // The teardown runs on the core, from its `.failureTeardown` output (K2-2 commit 1b): a
@@ -5775,33 +5773,6 @@ extension KeeperModel {
         // a draining land (#943).
         endAllLeavesInFlight(&side)
         side.resumeShutdownTurnWaiters()
-    }
-
-    /// `bindSyncRequester`'s answer without its binding: whether `port` is, or would become, the
-    /// port this keeper syncs through.
-    func isSyncPort(_ side: KeeperTurnSide, _ port: any LandKeeperTransport) -> Bool {
-        let identity = ObjectIdentifier(port as AnyObject)
-        if let transport = side.attachedTransport { return ObjectIdentifier(transport as AnyObject) == identity }
-        guard !hasHeldTransport else { return false }
-        guard let bound = side.sharedBoundRequester.object else { return true }
-        return ObjectIdentifier(bound) == identity
-    }
-
-    /// `bindSyncRequester` on the model a turn body holds.
-    mutating func bindSyncRequester(_ behavior: KeeperBehavior, _ side: KeeperTurnSide, _ port: any LandKeeperTransport) -> Bool {
-        let identity = ObjectIdentifier(port as AnyObject)
-        if let transport = side.attachedTransport {
-            return ObjectIdentifier(transport as AnyObject) == identity
-        }
-        guard !hasHeldTransport else { return false }
-        if let bound = side.sharedBoundRequester.object {
-            return ObjectIdentifier(bound) == identity
-        }
-        side.sharedBoundRequester.object = port as AnyObject
-        syncBinding.rebind()
-        // Row c (#1269): the bound requester's entry notice sink is the keeper's from now on.
-        bindEntryNoticeSink(behavior, of: port)
-        return true
     }
 
     mutating func beginRequestedSyncWork() {
@@ -7017,16 +6988,14 @@ extension KeeperModel {
         return .notifyTransport
     }
 
-    /// D5: `onLandDestroyed` returned. The destruction is finished (a later `setTransport`
-    /// attaches the released stand-in), and the bound requester is dropped (#546 L2a). Ends
-    /// #522's exception: this bookkeeping is a turn's.
+    /// D5: `onLandDestroyed` returned. The destruction is finished (a later attach is refused,
+    /// #1522). Ends #522's exception: this bookkeeping is a turn's.
     mutating func drainFinished(
         _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs
     ) {
         assertDrainIsClosed(side)
-        side.sharedBoundRequester.object = nil
         destructionFinished = true
         // The credits retire in `drainEnded`, which follows this on every live drain's end
         // (`drainFlowEndIfDone`): one site, so a row that pins it pins the only one.
@@ -7700,7 +7669,7 @@ extension KeeperModel {
         _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,
         _ outputs: inout TurnOutputs,
-        port: any LandKeeperTransport,
+        attachment: KeeperAttachment?,
         fence: KeeperSettleFence,
         owner: (any AnyObject & Sendable)? = nil
     ) -> KeeperSettleTurnOutcome {
@@ -7717,9 +7686,10 @@ extension KeeperModel {
         }
         guard ContinuousClock.now < fence.deadline else { return .timedOut }
         guard debugFrozen, debugActiveGeneration == fence.generation else { return .released }
-        // The requested turns' rule (`acceptsSyncTurn`): the attached transport or, on a keeper
-        // never attached, its sync requester (#546 L2d). Checked without binding; a settle binds
-        // the requester only once every check has passed, so a refused one changes nothing.
+        // The requested turns' rule (#1522 §3.4): the attached port, for the holder of the
+        // keeper's current attachment, checked before the port is asked anything; a refused
+        // settle changes nothing.
+        guard let port = attachedPort(side, presenting: attachment) else { return .refused(.notCurrent) }
         let markBeforePort = recorderSubmissionCount
         // `owner`: a core's query names the owner, whose side has no keeper reference.
         let runsInTurn: Bool
@@ -7733,10 +7703,9 @@ extension KeeperModel {
         case .answered(let answer):
             runsInTurn = answer
         }
-        guard runsInTurn, let settlePort = port as? any LandKeeperSettlePort, isSyncPort(side, port) else {
+        guard runsInTurn, let settlePort = port as? any LandKeeperSettlePort else {
             return .refused(.notCurrent)
         }
-        _ = bindSyncRequester(behavior, side, port)
         side.probe?("turn-begin")
         inTurnSyncTurnKind = .syncOnly
         defer { inTurnSyncTurnKind = .tick }
@@ -7969,10 +7938,6 @@ extension KeeperModel {
         }
     }
 
-    /// A gate as an object when it is a class instance (`KeeperReentrySentinel.gateObject`).
-    static func gateObject(_ gate: any LandKeeperTransport) -> AnyObject? {
-        KeeperReentrySentinel.gateObject(gate)
-    }
 
     /// The submission trace's name for `record` (tests).
     static func submissionLabel(of record: ReevaluationTickRecord) -> String {

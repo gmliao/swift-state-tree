@@ -292,9 +292,9 @@ struct TransportAdapterSyncBackPressureTests {
     }
 
     /// The shared join binds the keeper once (`bindKeeperOnce`): a binding to the adapter it
-    /// already has leaves a pending writer-drain retry alone. A bare `setTransport` again is a
-    /// rebind, which retires it (the control arm).
-    @Test("the shared join's binding keeps a pending writer-drain retry; a repeat setTransport retires it", arguments: [false, true])
+    /// already has leaves a pending writer-drain retry alone. A repeat attach is refused
+    /// (#1522 §5.1): it changes nothing, so the retry stays armed too.
+    @Test("the shared join's binding keeps a pending writer-drain retry; a repeat attach is refused and keeps it too", arguments: [false, true])
     func sharedJoinBindingKeepsTheDrainRetry(rebind: Bool) async throws {
         let f = try await BPFixture.make("bp-bind-once", encoding: .json, keeperDrivesSync: true)
         defer { f.transport.release() }
@@ -302,14 +302,17 @@ struct TransportAdapterSyncBackPressureTests {
         _ = try await f.blockWithKeeperDrainRetry(blocked: 1, deferred: 2, writer: writer)
         #expect(await f.adapter.keeperHasRequestedSyncWorkForTesting(), "the retry is armed")
         if rebind {
-            await f.keeper.setTransport(f.adapter)
+            let refused = await f.keeper.attachTransport(f.adapter)
+            guard case .failure(.alreadyAttached) = refused else {
+                Issue.record("the repeat attach wasn't refused: \(refused)"); return
+            }
         } else {
             await bindKeeperOnce(f.keeper, to: f.adapter)
         }
         f.transport.release()
         #expect(await f.adapter.waitForSyncQuiescenceForTesting(timeout: testHangBound))
         let delivered = has(f.transport.frames(for: f.session), bpMarker(2)) > 0
-        #expect(delivered == !rebind, rebind ? "the rebind retired the retry: stamp 2 waits for another sync" : "the retry ran after the drain: stamp 2 was sent")
+        #expect(delivered, "the retry ran after the drain: stamp 2 was sent")
     }
 
     @Test("a release ends a debug settle waiting behind a writer that never drains: released, at once, and no wait is left behind")

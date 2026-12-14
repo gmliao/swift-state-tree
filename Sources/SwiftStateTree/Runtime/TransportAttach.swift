@@ -9,3 +9,14 @@ public enum TransportAttachRefusal: Error, Sendable, Equatable {
     /// The land failed, began to drain, or was destroyed.
     case landEnded
 }
+
+/// The token a keeper hands its transport at the attach (#1522 §3.4,
+/// `LandKeeperTransport.keeperAttached(_:)`), presented with each sync request. A request is
+/// accepted while its attachment is the keeper's current one; a detach retires it. Only a keeper
+/// makes one: it has no public initializer.
+public struct KeeperAttachment: Sendable, Equatable {
+    /// The keeper's sync binding generation at the attach.
+    package let ticket: SyncTurnTicket
+
+    package init(ticket: SyncTurnTicket) { self.ticket = ticket }
+}

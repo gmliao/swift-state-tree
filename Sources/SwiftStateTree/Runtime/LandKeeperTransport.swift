@@ -185,6 +185,13 @@ public protocol LandKeeperTransport: Sendable {
     /// end cancels it once the core is ended (`Turn.endAll`, commit 4).
     func waitForWriterDrainForInTurnSync() async
 
+    /// The keeper attached this transport (#1522 §3.4): `attachment` is the token the transport
+    /// presents with each sync request it makes to the keeper (`syncTurnNow`, `syncTurnTicket`,
+    /// a settle). Called once, synchronously, from inside the attach's step, after the witness;
+    /// a call back into the keeper from it is refused and ends the land. A detach retires the
+    /// token. Default: nothing, for a transport that makes no sync requests.
+    func keeperAttached(_ attachment: KeeperAttachment)
+
     /// Whether the transport records in-turn sync folds (`noteInTurnSyncFold`): true only while
     /// it profiles. Read once when the transport is attached, so with profiling off a fold costs
     /// one cached check.
@@ -350,7 +357,7 @@ package protocol LandKeeperSettlePort: LandKeeperTransport {
     ) -> InTurnSyncOutput
 }
 
-/// Why a sync-only turn was requested (`LandKeeper.syncTurnNow(via:reason:ticket:)`): for
+/// Why a sync-only turn was requested (`LandKeeper.syncTurnNow(attachment:reason:ticket:)`): for
 /// diagnostics and tests; no handling depends on it.
 @PlainData
 package enum SyncTurnReason: Hashable, Sendable {
@@ -364,7 +371,7 @@ package enum SyncTurnReason: Hashable, Sendable {
     case behindCommitRepair
     /// The freeze's resume, for the syncs it deferred.
     case resume
-    /// The debug freeze settle (`LandKeeper.settleTurn(via:fence:)`, #546 L2d-1).
+    /// The debug freeze settle (`LandKeeper.settleTurn(attachment:fence:)`, #546 L2d-1).
     case settle
 }
 
@@ -418,6 +425,9 @@ extension LandKeeperTransport {
 
     /// Default: folds are not recorded.
     public var recordsInTurnSyncFolds: Bool { false }
+
+    /// Default: nothing (the transport makes no sync requests).
+    public func keeperAttached(_ attachment: KeeperAttachment) {}
 
     /// Default: nothing.
     public func noteInTurnSyncFold(_ fold: InTurnSyncFold) {}

@@ -845,7 +845,7 @@ struct TransportAdapterDebugFreezeTests {
         try #require(await settle.waitForArrivals(1), "the settle didn't reach its keeper turn")
         // The settle's context rides only in its own phase call: the ordinary phase keeps the
         // frozen defer, so it skips, leaves its sync to the resume and plans nothing.
-        let result = await f.keeper.syncTurnNow(via: f.adapter, reason: .syncNow)
+        let result = await f.keeper.syncTurnNow(attachment: f.keeper.attachmentForTesting, reason: .syncNow)
         #expect(result == .skipped)
         #expect(await f.adapter.debugFreezeState.deferredSyncNow, "the skipped phase left its sync to the resume")
         #expect(await f.isStillDirty(), "the ordinary phase planned nothing")
@@ -984,20 +984,17 @@ struct TransportAdapterDebugFreezeTests {
         await f.adapter.installHolds(nil)
     }
 
-    /// A keeper never attached syncs through the first adapter that asks (`bindSyncRequester`;
-    /// here the fixture's `syncNow()` bound it); its settle takes the same rule as the requested
-    /// turns, so it settles instead of being refused for having no attached transport (#546 L2d).
-    /// The settle's own binding, and that a refused settle binds nothing: SettleFenceBindingTests.
-    @Test("A keeper never attached settles through the adapter it syncs with")
-    func neverAttachedKeeperSettles() async throws {
+    /// #1522 R9's settle arm: a keeper never attached refuses sync requests, its settle included
+    /// (`.refused(.notCurrent)`, which the adapter answers as a released freeze); nothing settles.
+    @Test("#1522 R9: a keeper never attached refuses the adapter's settle")
+    func neverAttachedKeeperRefusesTheSettle() async throws {
         let f = try await Fixture(attach: false)
         #expect(await f.keeper.transportForTesting == nil, "the fixture never attached")
         try await f.makeDirty()
-
-        let freeze = try await f.adapter.debugFreeze()
-        #expect(await !f.isStillDirty(), "the settle committed")
-        #expect((try #require(await f.adapter.debugFreezeState.settled).state as? DebugFreezeAdapterState)?.headline == "unsettled")
-        _ = await f.adapter.debugResume(freezeToken: freeze.freezeToken)
+        await #expect(throws: DebugFreezeError.released) {
+            _ = try await f.adapter.debugFreeze()
+        }
+        #expect(await f.isStillDirty(), "the refused settle planned nothing")
     }
 
     @Test("The fence checks a failed land before the freeze generation: a failed and released land names its failure")

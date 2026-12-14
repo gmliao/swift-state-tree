@@ -79,7 +79,7 @@ struct RequestedSyncTurnKeeperTests {
         await keeper.setTransport(transport)
         #expect(await keeper.hasPeriodicSync == periodic)
 
-        #expect(await keeper.syncTurnNow(via: transport, reason: .syncNow) == .committed(clearDirtyFlags: true))
+        #expect(await keeper.syncTurnNow(attachment: keeper.attachmentForTesting, reason: .syncNow) == .committed(clearDirtyFlags: true))
         #expect(await keeperWaitWithinBound { await keeper.waitForRequestedSyncTurnsForTesting() }, "the requested turns never retired")
         let kept = await keeper.requestedSyncTurnsForTesting[.keptEvents, default: 0]
         if periodic {
@@ -94,8 +94,8 @@ struct RequestedSyncTurnKeeperTests {
         #expect(await !keeper.hasRequestedSyncWorkForTesting)
     }
 
-    @Test("A request through a port that isn't the keeper's binding runs nothing")
-    func requestThroughAnotherPortIsSkipped() async throws {
+    @Test("A request with no attachment, or a retired one, runs nothing (#1522 §5.1)")
+    func requestWithoutACurrentAttachmentIsSkipped() async throws {
         let bound = KeptEventsReportingTransport(keptPhases: 0)
         let other = KeptEventsReportingTransport(keptPhases: 0)
         let keeper = LandKeeper<RequestedSyncTurnKeeperState>(
@@ -104,9 +104,14 @@ struct RequestedSyncTurnKeeperTests {
             autoStartLoops: false
         )
         await keeper.setTransport(bound)
-        #expect(await keeper.syncTurnNow(via: other, reason: .syncNow) == .skipped)
+        #expect(await keeper.syncTurnNow(attachment: nil, reason: .syncNow) == .skipped)
         #expect(other.phaseCount == 0)
-        #expect(await keeper.syncTurnNow(via: bound, reason: .syncNow) == .committed(clearDirtyFlags: true))
+        let attachment = await keeper.attachmentForTesting
+        #expect(await keeper.syncTurnNow(attachment: attachment, reason: .syncNow) == .committed(clearDirtyFlags: true))
+        #expect(bound.phaseCount == 1)
+        // A detach retires the attachment: a request presenting it runs nothing.
+        await keeper.detachTransport()
+        #expect(await keeper.syncTurnNow(attachment: attachment, reason: .syncNow) == .skipped)
         #expect(bound.phaseCount == 1)
     }
 }

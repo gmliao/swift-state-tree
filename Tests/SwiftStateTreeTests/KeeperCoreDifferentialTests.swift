@@ -754,7 +754,7 @@ extension LiveLandTurns {
         store.withSide { $0.actions.jobTask(sequence) }
     }
 
-    // The sync entries (`syncTurnNow(via:reason:ticket:)`, `syncTurnTicket(via:)`) are the
+    // The sync entries (`syncTurnNow(attachment:reason:ticket:)`, `syncTurnTicket(attachment:)`) are the
     // facade's own since K2-2 commit 4d-1 (`KeeperOwner.swift`): the cases call them there.
 
     func ask(_ question: KeeperQuery) -> KeeperAnswer {
@@ -828,7 +828,6 @@ extension LiveLandTurns {
         await tracker.waitForAll()
     }
 
-    /// Whether the twin's side holds a bound sync requester (`bindSyncRequester`, T8b's port).
     /// The turn core's barrier waiters and its cancellation flags now (Review on #983).
     func barrierTables() -> (waiters: Int, cancelled: Int) {
         (core.barrierWaitersForTesting, core.cancelledCallersForTesting)
@@ -855,9 +854,6 @@ extension LiveLandTurns {
         diff.steppedEvents.events.filter { $0 == name }.count
     }
 
-    func hasBoundRequester() -> Bool {
-        store.withSide { side in side.sharedBoundRequester.port != nil }
-    }
 
     /// The twin's own drop counter for the destroy handlers' outputs (`openStepScope`'s
     /// `droppingInto:`, #893), read from its side.
@@ -1237,7 +1233,7 @@ struct CoreDiffDigest: Equatable, Sendable, CustomStringConvertible {
     /// The model fields the two paths set apart by construction, each with its reason; the
     /// fields named in the digest above are compared there.
     static let statedAsymmetries: [String: String] = [
-        "hasHeldTransport": "the twin's copy sets it from the twin's own transport (`coreTwinForTesting`)",
+        "transportAttachConsumed": "the twin's copy sets it from the twin's own transport (`coreTwinForTesting`)",
         "transportRecordsFolds": "the same",
         // K22-Q6: the core's results ride the record effect, so none is held here between
         // steps (`expectClean` checks it).
@@ -1368,7 +1364,7 @@ struct CoreDiffPair {
     func expectClean(_ step: String, sourceLocation: SourceLocation = #_sourceLocation) async {
         let read = await harness.differentialRead()
         let model = read.model
-        #expect(model.hasHeldTransport == transports, "\(step): held transport", sourceLocation: sourceLocation)
+        #expect(model.transportAttachConsumed == transports, "\(step): held transport", sourceLocation: sourceLocation)
         #expect(!model.transportRecordsFolds, "\(step): no fold recording", sourceLocation: sourceLocation)
         #expect(model.inputTurnResults.isEmpty, "\(step): results left: \(model.inputTurnResults.keys.sorted())", sourceLocation: sourceLocation)
         #expect(read.violations.isEmpty, "\(step): \(read.violations)", sourceLocation: sourceLocation)
@@ -2297,42 +2293,39 @@ struct KeeperCoreDifferentialTests {
     @Test("The sync entries on the core: a ticket, a requested sync-only turn with and without it, and a port that isn't the attached transport, skipped (K2-2 plan, commit 3, §9)")
     func syncEntries() async throws {
         let pair = try await TracePair.make("sync-entries")
-        let coreTicket = await pair.harness.syncTurnTicket(via: pair.coreTransport)
+        let coreTicket = await pair.harness.syncTurnTicket(attachment: pair.harness.attachmentForTesting())
         #expect(coreTicket != nil, "the attached port gets a ticket")
-        _ = await pair.harness.syncTurnNow(via: pair.coreTransport, reason: .syncNow)
-        _ = await pair.harness.syncTurnNow(via: pair.coreTransport, reason: .syncNow, ticket: coreTicket)
-        // A port that isn't the attached transport: refused, nothing bound, no phase.
-        let stranger = CoreDiffTraceTransport(CoreDiffTrace())
-        let coreStranger = await pair.harness.syncTurnNow(via: stranger, reason: .syncNow)
+        _ = await pair.harness.syncTurnNow(attachment: pair.harness.attachmentForTesting(), reason: .syncNow)
+        _ = await pair.harness.syncTurnNow(attachment: pair.harness.attachmentForTesting(), reason: .syncNow, ticket: coreTicket)
+        // A stranger presents no attachment (#1522 §5.1): skipped, no phase.
+        let coreStranger = await pair.harness.syncTurnNow(attachment: nil, reason: .syncNow)
         #expect("\(coreStranger)" == "\(InTurnSyncResult.skipped)", "core \(coreStranger)")
         await pair.harness.waitForSubmissions()
         await pair.expectTrace("after the sync entries")
         #expect(await pair.harness.differentialRead().violations.isEmpty)
     }
 
-    @Test("A ticket made stale by a rebind, and a port whose witness refuses the owner, are skipped and bind nothing (Review r2 on #948)")
+    @Test("A ticket made stale by a detach, and a request presenting no attachment, are skipped and run no phase (Review r2 on #948; #1522 §5.1: a stale ticket comes only from a detach)")
     func syncStaleTicketAndRefusingWitness() async throws {
-        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "sync-stale")
+        var pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "sync-stale")
+        pair.transports = true
         _ = await coreJoin(pair, "p1", "c1")
-        // A refusing witness first: skipped, and nothing bound, so a later port still binds.
-        let coreRefusing = CoreDiffTraceTransport(CoreDiffTrace())
-        coreRefusing.witnessAnswer = false
-        let coreRefused = await pair.harness.syncTurnNow(via: coreRefusing, reason: .syncNow)
+        // A request presenting no attachment: skipped before any port is asked, no ticket.
+        let coreRefused = await pair.harness.syncTurnNow(attachment: nil, reason: .syncNow)
         #expect("\(coreRefused)" == "\(InTurnSyncResult.skipped)", "core \(coreRefused)")
-        let coreRefusedTicket = await pair.harness.syncTurnTicket(via: coreRefusing)
-        #expect(coreRefusedTicket == nil)
+        #expect(await pair.harness.syncTurnTicket(attachment: nil) == nil)
 
-        // Port A binds and gets a ticket; it goes away (the binding is weak), port B binds, and
-        // the binding's generation moves: A's ticket is stale.
-        var coreA: CoreDiffTraceTransport? = CoreDiffTraceTransport(CoreDiffTrace())
-        let coreTicket = try #require(await pair.harness.syncTurnTicket(via: coreA!))
-        coreA = nil
-        let coreB = CoreDiffTraceTransport(CoreDiffTrace())
-        let coreStale = await pair.harness.syncTurnNow(via: coreB, reason: .syncNow, ticket: coreTicket)
+        // Port A attaches and gets a ticket; a detach retires the attachment, and A's ticket.
+        let coreA = CoreDiffTraceTransport(CoreDiffTrace())
+        await pair.harness.drive(.attachTransport(coreA, owner: pair.harness.owner))
+        let attachment = await pair.harness.attachmentForTesting()
+        let coreTicket = try #require(await pair.harness.syncTurnTicket(attachment: attachment))
+        let phasesBefore = coreA.trace.all.filter { $0.hasPrefix("runSyncPhaseInTurn") }.count
+        await pair.harness.drive(.detachTransport)
+        let coreStale = await pair.harness.syncTurnNow(attachment: attachment, reason: .syncNow, ticket: coreTicket)
         #expect("\(coreStale)" == "\(InTurnSyncResult.skipped)", "core \(coreStale)")
-        // B is now bound: its current ticket runs a turn.
-        let coreCurrent = await pair.harness.syncTurnTicket(via: coreB)
-        #expect(coreCurrent != nil && coreCurrent != coreTicket)
+        #expect(await pair.harness.syncTurnTicket(attachment: attachment) == nil, "the retired attachment gets no ticket")
+        #expect(coreA.trace.all.filter { $0.hasPrefix("runSyncPhaseInTurn") }.count == phasesBefore, "no phase after the detach")
         await pair.expectClean("after the stale ticket")
     }
 
@@ -2869,12 +2862,13 @@ extension KeeperCoreDifferentialTests {
 
     @Test("A land failure in a query step tears the land down on the core (Review r1 on #969, MF2): a .syncTurnNow whose sync phase re-enters fails the land, the port hears landDidFail, then onLandDestroyed, and the drain finishes; a first stop after it is answered at once (MF1 (b))")
     func queryStepFailureTearsDown() async throws {
-        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "query-fail")
-        let source = try #require(pair.source)
         let coreTrace = CoreDiffTrace()
         let corePort = CoreDiffTraceTransport(coreTrace)
+        // #1522: the port is the twin's attached one (an unattached keeper refuses the query).
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "query-fail", coreTransport: corePort)
+        let source = try #require(pair.source)
         corePort.armReentry(source)
-        _ = await pair.harness.syncTurnNow(via: corePort, reason: .syncNow)
+        _ = await pair.harness.syncTurnNow(attachment: pair.harness.attachmentForTesting(), reason: .syncNow)
         guard await coreTrace.waitFor("onLandDestroyed") else { Issue.record("the core's teardown never reached the port: \(coreTrace.all)"); return }
         guard await pair.harness.drainFinishes.waitFor("drain finished") else { Issue.record("the core's drain never finished"); return }
         let teardown: (String) -> Bool = { $0.hasPrefix("landDidFail") || $0 == "onLandDestroyed" }
@@ -2928,7 +2922,10 @@ extension KeeperCoreDifferentialTests {
 
     @Test("A drain that overtakes a queued tickless shutdown moves the stop on (Review r1 on #969, MF5, m8): the shutdown item is dropped, never applied, and the stop drains with the failure's drain and returns")
     func drainOvertakesQueuedShutdown() async throws {
-        guard let (pair, hold, action) = await heldTicklessBatch("overtake") else { return }
+        // #1522: the port is the twin's attached one, as an unattached keeper refuses the query.
+        let trace = CoreDiffTrace()
+        let port = CoreDiffTraceTransport(trace)
+        guard let (pair, hold, action) = await heldTicklessBatch("overtake", coreTransport: port) else { return }
         defer { hold.release() }
         let source = try #require(pair.source)
         let stop = Task { try await pair.harness.call(.shutdown) }
@@ -2936,14 +2933,12 @@ extension KeeperCoreDifferentialTests {
         let queued = await pair.harness.differentialRead().model
         #expect(queued.stopPhase == .awaitingShutdownTurn && queued.pendingItems.count == 1, "\(queued.stopPhase), \(queued.pendingItems.count)")
         // A failure outside the batch: a sync-only turn whose sync phase re-enters. Its port is
-        // the bound requester, so the drain's notify (T8b) reaches it and is held there.
-        let trace = CoreDiffTrace()
-        let port = CoreDiffTraceTransport(trace)
+        // the attached one, so the drain's notify (T8b) reaches it and is held there.
         let notifyHold = WatermarkGate()
         defer { notifyHold.release() }
         port.destroyedHold.arm(notifyHold)
         port.armReentry(source)
-        _ = await pair.harness.syncTurnNow(via: port, reason: .syncNow)
+        _ = await pair.harness.syncTurnNow(attachment: pair.harness.attachmentForTesting(), reason: .syncNow)
         guard await notifyHold.waitUntilEntered("the drain's onLandDestroyed") else { return }
         let mid = await pair.harness.differentialRead().model
         #expect(!mid.shutdownTurnApplied, "the drain dropped the shutdown item before its turn")
@@ -3298,18 +3293,17 @@ extension KeeperCoreDifferentialTests {
         #expect(coreFailure?.kind == .keeperReentry, "core \(String(describing: coreFailure))")
     }
 
-    @Test("T8b on the core: a land with no transport tells its bound requester that it was destroyed, and the requester is cleared after (Review r1 on #969)")
-    func boundRequesterHearsTheDestruction() async throws {
+    @Test("T8b on the core (#1522 §5.1): an attached port that synced hears the destruction once (Review r1 on #969)")
+    func attachedPortHearsTheDestruction() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "t8b")
         let trace = CoreDiffTrace()
         let port = CoreDiffTraceTransport(trace)
-        _ = await pair.harness.syncTurnNow(via: port, reason: .syncNow)
-        #expect(await pair.harness.hasBoundRequester(), "the sync-only turn bound its port")
+        await pair.harness.drive(.attachTransport(port, owner: pair.harness.owner))
+        _ = await pair.harness.syncTurnNow(attachment: pair.harness.attachmentForTesting(), reason: .syncNow)
         guard case .success(.done)? = await resultWithinHangBound(Task { try await pair.harness.call(.shutdown) }) else {
             Issue.record("the stop wasn't answered"); return
         }
         #expect(trace.all.filter { $0 == "onLandDestroyed" }.count == 1, "\(trace.all)")
-        #expect(await !pair.harness.hasBoundRequester(), "cleared at the drain's end")
     }
 
     @Test("A loop .tickDue the schedule doesn't wait for, on an open tick land after the initialization's loops start, is a no-op; a manual one runs (Review r1 on #969, m2; F6d: the in-flight guard replaces the epoch)")
@@ -3862,13 +3856,17 @@ extension KeeperCoreDifferentialTests {
 
     @Test("The settle asks the port's witness after its fence, through callOut; a re-entry from it ends the land in the settle (Review r2 on #948, MF1)", arguments: SettleCase.allCases)
     func settleWitnessAfterTheFence(_ settleCase: SettleCase) async throws {
-        let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "settle-\(settleCase.rawValue)")
+        var pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "settle-\(settleCase.rawValue)")
+        pair.transports = true
         let source = try #require(pair.source)
         _ = await coreJoin(pair, "p1", "c1")
         #expect(await coreFreeze(pair, 1, .seconds(5)) == true)
         let generation: UInt64 = settleCase == .released ? 2 : 1
         let deadline = settleCase == .timedOut ? ContinuousClock.now - .seconds(1) : ContinuousClock.now + .seconds(3600)
         let corePort = CoreDiffTraceTransport(CoreDiffTrace())
+        // #1522: the settle runs on the attached port, for the holder of its attachment; the
+        // attach asks the witness once, before the re-entry is armed.
+        await pair.harness.drive(.attachTransport(corePort, owner: pair.harness.owner))
         if settleCase == .settleCheck {
             corePort.armWitnessReentry(source)
         }
@@ -3892,7 +3890,7 @@ extension KeeperCoreDifferentialTests {
             case .failed(let failure): "failed \(failure.kind)"
             }
         }
-        guard case let .settle(coreAnswer) = await pair.harness.ask(.settle(port: corePort, owner: pair.harness.owner, generation: generation, deadline: deadline)) else {
+        guard case let .settle(coreAnswer) = await pair.harness.ask(.settle(attachment: pair.harness.attachmentForTesting(), owner: pair.harness.owner, generation: generation, deadline: deadline)) else {
             Issue.record("not a settle answer"); return
         }
         let coreOutcome = describe(coreAnswer)
@@ -3904,8 +3902,8 @@ extension KeeperCoreDifferentialTests {
         case .settleCheck: "failed keeperReentry"
         }
         #expect(coreOutcome == expectedOutcome, "core \(coreOutcome)")
-        // The fence's refusals ask no witness; a held fence asks it once.
-        let expectedWitness = settleCase == .released || settleCase == .timedOut ? 0 : 1
+        // The fence's refusals ask no witness; a held fence asks it once (plus the attach's one).
+        let expectedWitness = 1 + (settleCase == .released || settleCase == .timedOut ? 0 : 1)
         #expect(corePort.witnessCount == expectedWitness, "witness: core \(corePort.witnessCount)")
         guard settleCase == .settleCheck else {
             await pair.expectClean("after the settle (\(settleCase.rawValue))")
@@ -4735,7 +4733,7 @@ struct KeeperCoreSetTransportTests {
         let gate = await pair.harness.attachedGate()
         #expect(gate.name == "CoreDiffTraceTransport" && gate.matches, "the attach writes the gate's copy: \(gate)")
         #expect(attached.model.syncBinding.current != coreBefore, "the attach rebinds on the core")
-        #expect(attached.model.hasHeldTransport)
+        #expect(attached.model.transportAttachConsumed)
         await pair.harness.drive(.tickDue())
         await pair.harness.waitForSubmissions()
         #expect(corePort.witnessCount == 1, "a tick reads the stored binding: \(corePort.witnessCount)")
@@ -4743,8 +4741,8 @@ struct KeeperCoreSetTransportTests {
         #expect(corePhases.count == 1, "core \(corePhases)")
     }
 
-    @Test("A detach (nil) stores no port and a false binding, keeps the sync binding, and the next tick runs no phase (MF1; Review should 1)")
-    func detachKeepsTheBinding() async throws {
+    @Test("A detach (nil) stores no port and a false binding, rebinds (retiring the attachment, #1522 §3.3), and the next tick runs no phase (MF1; Review should 1)")
+    func detachRetiresTheBinding() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "detach")
         let coreTrace = CoreDiffTrace()
         await attach(pair, CoreDiffTraceTransport(coreTrace))
@@ -4754,7 +4752,7 @@ struct KeeperCoreSetTransportTests {
         #expect(detached.attachedTransport == "-" && !detached.attachedSyncsInTurn)
         let gate = await pair.harness.attachedGate()
         #expect(gate.name == "-" && gate.matches, "the detach clears the gate's copy: \(gate)")
-        #expect(detached.model.syncBinding.current == coreBound, "a detach doesn't rebind on the core")
+        #expect(detached.model.syncBinding.current != coreBound, "a detach rebinds, retiring the attachment")
         coreTrace.clear()
         await pair.harness.drive(.tickDue())
         await pair.harness.waitForSubmissions()
@@ -4970,7 +4968,7 @@ extension KeeperCoreDifferentialTests {
         // B's wake is held too, so no worker can change the count before it is read.
         pair.harness.followUpHold.arm(holdB)
         // Consumes A's slot (its work ends) and arms B.
-        _ = await pair.harness.syncTurnNow(via: pair.coreTransport, reason: .syncNow)
+        _ = await pair.harness.syncTurnNow(attachment: pair.harness.attachmentForTesting(), reason: .syncNow)
         // A's record and B's, both wakes held: checked at once, so a `.syncTurnNow` that left
         // A's slot armed (B never made) fails here, not at the hang bound.
         let records = await pair.harness.syncFollowUpRecords
@@ -5000,7 +4998,7 @@ extension KeeperCoreDifferentialTests {
         await harnessTick(pair)
         guard await hold.waitUntilEntered("the first wake") else { return }
         pair.harness.followUpHold.arm(holdB)
-        _ = await pair.harness.syncTurnNow(via: pair.coreTransport, reason: .syncNow)
+        _ = await pair.harness.syncTurnNow(attachment: pair.harness.attachmentForTesting(), reason: .syncNow)
         let records = await pair.harness.syncFollowUpRecords
         guard records == 2 else { Issue.record("follow-up records after .syncTurnNow: \(records), expected A's and B's"); return }
         guard await holdB.waitUntilEntered("B's wake") else { return }
@@ -5020,34 +5018,14 @@ extension KeeperCoreDifferentialTests {
         await noFollowUpLeft(pair.harness)
     }
 
-    @Test("A writer-drain retry waiting on a back-pressured port: an attach of another port cancels its request and its worker (#988), the binding clears and the work ends; the old wake never runs a turn (MF5, the open question's answer)")
-    func attachCancelsTheWriterDrainRetry() async throws {
-        let pair = try await TracePair.make("follow-up-rebind")
-        pair.coreTransport.followUp = .deferred
-        pair.coreTransport.followUpPhasesLeft = 1
-        pair.coreTransport.drainBlocks = true
-        await harnessTick(pair)
-        guard await pair.coreTransport.drainEntered.waitFor("drain entered") else { Issue.record("the retry never waited"); return }
-        #expect(await pair.harness.differentialRead().model.requestedSyncWork == 1)
-        let next = CoreDiffTraceTransport(CoreDiffTrace())
-        await pair.harness.drive(.attachTransport(next, owner: pair.harness.owner))
-        // The attach's step cancels the retry's request at its end: checked at once, so a step
-        // that doesn't fails here instead of at the hang bound.
-        guard await pair.harness.openRequests == 0 else { Issue.record("the attach left the retry's request open"); return }
-        guard await pair.coreTransport.drainEntered.waitFor("drain cancelled") else { Issue.record("the retry's wait wasn't cancelled"); return }
-        // The cancelled worker's wake is a late result (`handleLateResult`), no step.
-        guard await pair.harness.followUpWakes.waitFor("wake 0") else { Issue.record("the cancelled worker never returned"); return }
-        #expect(phases(pair.coreTrace) == 1 && phases(next.trace) == 0, "\(pair.coreTrace.all), \(next.trace.all)")
-        await noFollowUpLeft(pair.harness)
-    }
-
-    @Test("A bound requester's follow-up (a core never attached): the wake runs through the requester's port, the binding acceptsSyncTurn makes (MF5)")
-    func boundRequesterFollowUp() async throws {
+    @Test("An attached port's follow-up (#1522 §5.1, I3): the wake is accepted by the attachment's binding and runs through the attached port (MF5)")
+    func attachedPortFollowUp() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "follow-up-bound")
         let port = CoreDiffTraceTransport(CoreDiffTrace())
         port.followUp = .keptEvents
         port.followUpPhasesLeft = 1
-        _ = await pair.harness.syncTurnNow(via: port, reason: .syncNow)
+        await pair.harness.drive(.attachTransport(port, owner: pair.harness.owner))
+        _ = await pair.harness.syncTurnNow(attachment: pair.harness.attachmentForTesting(), reason: .syncNow)
         guard await pair.harness.waitForInputs(named: "syncFollowUpDue", count: 1) else { return }
         #expect(port.trace.all.filter { $0.hasPrefix("runSyncPhaseInTurn") }.count == 2, "\(port.trace.all)")
         await noFollowUpLeft(pair.harness)
@@ -5129,28 +5107,30 @@ extension KeeperCoreDifferentialTests {
     }
 }
 
-/// Review r1 on #990: the detach keeps a bound requester's retry, a refused port call ends a
-/// tickless turn record, and the `.control` inputs step on a closed intake.
+/// Review r1 on #990: the detach leaves a retry's request open (and retires it at its wake,
+/// #1522), a refused port call ends a tickless turn record, and the `.control` inputs step on a
+/// closed intake.
 extension KeeperCoreDifferentialTests {
-    @Test("A nil attach on a never-attached land keeps a bound requester's writer-drain retry: once the writer drains, the retry runs its sync-only turn, and no work is left (Review r1 on #990, MF2)")
-    func nilAttachKeepsABoundRetry() async throws {
+    @Test("A detach leaves a writer-drain retry's request open; once the writer drains, its wake is refused (the detach retired the attachment, #1522 §3.3), and no work is left (Review r1 on #990, MF2)")
+    func detachRetiresTheRetryAtItsWake() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "nil-attach-retry")
         let corePort = CoreDiffTraceTransport(CoreDiffTrace())
         corePort.followUp = .deferred
         corePort.followUpPhasesLeft = 1
         corePort.drainBlocks = true
-        _ = await pair.harness.syncTurnNow(via: corePort, reason: .syncNow)
+        await pair.harness.drive(.attachTransport(corePort, owner: pair.harness.owner))
+        _ = await pair.harness.syncTurnNow(attachment: pair.harness.attachmentForTesting(), reason: .syncNow)
         guard await corePort.drainEntered.waitFor("drain entered") else {
             Issue.record("the retry never waited"); return
         }
         await pair.harness.drive(.detachTransport)
         guard await pair.harness.waitForInputs(named: "detachTransport", count: 1) else { return }
         // Read at once: a detach that cancels the retry fails here, not at the hang bound.
-        guard await pair.harness.openRequests == 1 else { Issue.record("the nil attach cancelled the core's retry"); return }
+        guard await pair.harness.openRequests == 1 else { Issue.record("the detach cancelled the core's retry"); return }
         corePort.releaseDrain()
         guard await pair.harness.waitForInputs(named: "syncFollowUpDue", count: 1) else { return }
         let phases = corePort.trace.all.filter { $0.hasPrefix("runSyncPhaseInTurn") }.count
-        #expect(phases == 2, "core \(corePort.trace.all)")
+        #expect(phases == 1, "the retired retry ran no phase: \(corePort.trace.all)")
         #expect(corePort.drainEntered.events.contains("drain released"), "\(corePort.drainEntered.events)")
         let read = await pair.harness.differentialRead()
         #expect(read.model.requestedSyncWork == 0 && read.model.inTurnDrainRetryBinding == nil && read.coreWaitsLeft == 0 && read.violations.isEmpty,
@@ -5174,7 +5154,7 @@ extension KeeperCoreDifferentialTests {
         let parked = TestGate()
         parked.open()
         await core.onSyncWorkWaitParkForTesting { Task { await parked.arrive() } }
-        _ = await keeper.syncTurnNow(via: port, reason: .syncNow)
+        _ = await keeper.syncTurnNow(attachment: keeper.attachmentForTesting, reason: .syncNow)
         defer { port.releaseDrain() }
         guard await port.drainEntered.waitFor("drain entered") else { Issue.record("the retry never waited"); return }
         #expect(await keeper.hasRequestedSyncWorkForTesting, "the read missed the core's open retry")
@@ -5216,9 +5196,10 @@ extension KeeperCoreDifferentialTests {
         await keeper.forceShutdown()
     }
 
-    /// Review r2 on #1063, MF2: a writer-drain retry cancelled by an attach ends its work in
+    /// Review r2 on #1063, MF2: a writer-drain retry abandoned by the land's end ends its work in
     /// `handleAbandoned`, not in a step through `handle`: the parked wait is answered there too.
-    @Test("A requested-sync-work wait parked on a retry that an attach abandons returns")
+    /// (#1522 §5.1: an attach no longer abandons it, so the end does.)
+    @Test("A requested-sync-work wait parked on a retry that the land's end abandons returns")
     func abandonedRetryAnswersTheSyncWorkWait() async throws {
         let port = CoreDiffTraceTransport(CoreDiffTrace())
         port.followUp = .deferred
@@ -5232,19 +5213,19 @@ extension KeeperCoreDifferentialTests {
         let parked = TestGate()
         parked.open()
         await core.onSyncWorkWaitParkForTesting { Task { await parked.arrive() } }
-        _ = await keeper.syncTurnNow(via: port, reason: .syncNow)
+        _ = await keeper.syncTurnNow(attachment: keeper.attachmentForTesting, reason: .syncNow)
         guard await port.drainEntered.waitFor("drain entered") else { Issue.record("the retry never waited"); return }
         let waiter = Task { await keeper.waitForRequestedSyncTurnsForTesting() }
         guard case .finished(.success(true)) = await raceDeadline(.seconds(10), { await parked.waitForArrivals(1) }) else {
             Issue.record("the wait didn't park on the core's sync work"); return
         }
-        // The attach cancels the retry left on the old port; its drain stays held.
-        await keeper.setTransport(CoreDiffTraceTransport(CoreDiffTrace()))
+        // The land's end abandons the retry; its drain stays held.
+        let stop = Task { await keeper.forceShutdown() }
         if case .timedOut = await raceDeadline(.seconds(10), { await waiter.value }) {
             Issue.record("the wait stranded after the retry was abandoned"); return
         }
-        #expect(await core.differentialRead().model.requestedSyncWork == 0)
-        await keeper.forceShutdown()
+        port.releaseDrain()
+        await stop.value
     }
 
     @Test("A real detach (after an attach) keeps the retry's request, and the retry's wake refuses the detached port: no turn, and its work ends (Review r1 on #990, MF2)")
@@ -5254,7 +5235,7 @@ extension KeeperCoreDifferentialTests {
         pair.coreTransport.followUpPhasesLeft = 1
         pair.coreTransport.drainBlocks = true
         // A sync-only turn through the attached port, deferred by back-pressure: the retry waits.
-        _ = await pair.harness.syncTurnNow(via: pair.coreTransport, reason: .syncNow)
+        _ = await pair.harness.syncTurnNow(attachment: pair.harness.attachmentForTesting(), reason: .syncNow)
         guard await pair.coreTransport.drainEntered.waitFor("drain entered") else {
             Issue.record("the retry never waited"); return
         }
@@ -5428,22 +5409,17 @@ struct KeeperCoreAttachedGateTests {
         #expect(seeded == ObjectIdentifier(port), "the copy holds the side's transport from the init: \(String(describing: seeded))")
     }
 
-    @Test("A second attach replaces the copy with the new instance; a refused attach after it leaves the old port in both the side and the copy (plan §14.2)")
+    @Test("The attach writes the copy; a second attach is refused (#1522) and leaves the first port in both the side and the copy, asking the second nothing (plan §14.2)")
     func refusedAttachKeepsTheCopy() async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: true, joinResolvers: false, leaveResolver: false), "gate-copy")
-        let source = try #require(pair.source)
         let first = CoreDiffTraceTransport(CoreDiffTrace()), second = CoreDiffTraceTransport(CoreDiffTrace())
         await pair.harness.drive(.attachTransport(first, owner: pair.harness.owner))
+        let attached = await pair.harness.attachedGate()
+        #expect(attached.matches && attached.id == ObjectIdentifier(first), "the attach writes the copy: \(attached)")
         await pair.harness.drive(.attachTransport(second, owner: pair.harness.owner))
-        let replaced = await pair.harness.attachedGate()
-        #expect(replaced.matches && replaced.id == ObjectIdentifier(second), "the second attach writes the copy: \(replaced)")
-        let refused = CoreDiffTraceTransport(CoreDiffTrace())
-        refused.armWitnessReentry(source)
-        let gate = await readHoldingFailureTeardown(pair, step: {
-            await pair.harness.drive(.attachTransport(refused, owner: pair.harness.owner))
-        }, read: { await pair.harness.attachedGate() })
-        #expect(gate.id == ObjectIdentifier(second) && gate.matches, "the refused attach changed nothing: \(gate)")
-        #expect(refused.witnessCount == 1 && second.witnessCount == 1, "witness: refused \(refused.witnessCount), second \(second.witnessCount)")
+        let gate = await pair.harness.attachedGate()
+        #expect(gate.id == ObjectIdentifier(first) && gate.matches, "the refused attach changed nothing: \(gate)")
+        #expect(second.witnessCount == 0, "the refused port was asked nothing: \(second.witnessCount)")
     }
 }
 
@@ -5468,10 +5444,9 @@ struct KeeperFacadeSyncEntryTests {
 
     /// The gate a refusal closes.
     enum Gate: String, CaseIterable, Sendable, CustomTestStringConvertible {
-        /// A port attached: the attached gate's copy holds it.
+        /// A port attached: the attached gate's copy holds it. (#1522 removed the bound
+        /// requester's arm: an unattached keeper refuses sync requests.)
         case attached
-        /// No port attached, a requester bound (`syncTurnTicket`): the requester box holds it.
-        case requester
         var testDescription: String { rawValue }
     }
 
@@ -5508,9 +5483,11 @@ struct KeeperFacadeSyncEntryTests {
     private static func call(_ entry: Entry, on turns: isolated LiveLandTurns, via port: CoreDiffTraceTransport) -> String {
         switch entry {
         case .setTransport: turns.setTransport(nil); return "-"
-        case .syncTurnNow: return "\(turns.syncTurnNow(via: port, reason: .syncNow))"
-        case .settleTurn: return describe(turns.settleTurn(via: port, fence: fence))
-        case .syncTurnTicket: return turns.syncTurnTicket(via: port) == nil ? "nil" : "ticket"
+        // Called during a step, which refuses each entry before it reads the attachment (and a
+        // read of the side would trap there): no attachment is presented.
+        case .syncTurnNow: return "\(turns.syncTurnNow(attachment: nil, reason: .syncNow))"
+        case .settleTurn: return describe(turns.settleTurn(attachment: nil, fence: fence))
+        case .syncTurnTicket: return turns.syncTurnTicket(attachment: nil) == nil ? "nil" : "ticket"
         case .requestJoinSyncTurn: turns.requestJoinSyncTurn(); return "-"
         case .debugResume: turns.debugResume(generation: 1); return "-"
         }
@@ -5526,10 +5503,6 @@ struct KeeperFacadeSyncEntryTests {
         }
         _ = await coreJoin(pair, "p1", "c1")
         #expect(await coreFreeze(pair, 1, .seconds(5)) == true)
-        if gate == .requester {
-            #expect(await pair.harness.syncTurnTicket(via: corePort) != nil)
-            #expect(await pair.harness.hasBoundRequester(), "the requester is bound")
-        }
         return (pair, corePort)
     }
 
@@ -5544,9 +5517,9 @@ struct KeeperFacadeSyncEntryTests {
         _ = await coreJoin(pair, "p1", "c1")
         await pair.expectClean("after the attach and a join")
 
-        let coreTicket = await pair.harness.syncTurnTicket(via: corePort)
+        let coreTicket = await pair.harness.syncTurnTicket(attachment: pair.harness.attachmentForTesting())
         #expect(coreTicket != nil, "core \(String(describing: coreTicket))")
-        _ = await pair.harness.syncTurnNow(via: corePort, reason: .lagTimer, ticket: coreTicket)
+        _ = await pair.harness.syncTurnNow(attachment: pair.harness.attachmentForTesting(), reason: .lagTimer, ticket: coreTicket)
         await pair.expectClean("after a ticketed sync-only turn")
 
         corePort.joinsAwaiting = true
@@ -5557,7 +5530,7 @@ struct KeeperFacadeSyncEntryTests {
         await pair.expectClean("after a join-sync turn")
 
         #expect(await coreFreeze(pair, 1, .seconds(5)) == true)
-        let coreSettle = Self.describe(await pair.harness.settleTurn(via: corePort, fence: Self.fence))
+        let coreSettle = Self.describe(await pair.harness.settleTurn(attachment: pair.harness.attachmentForTesting(), fence: Self.fence))
         #expect(coreSettle == "settled planned=false", "core \(coreSettle)")
         await pair.expectClean("after a settle")
 
@@ -5591,7 +5564,7 @@ struct KeeperFacadeSyncEntryTests {
         // attaches its stand-in.
         var coreOutcome = ""
         let gateAfter = await readHoldingFailureTeardown(pair, step: {
-            coreOutcome = Self.describe(await pair.harness.settleTurn(via: corePort, fence: Self.fence))
+            coreOutcome = Self.describe(await pair.harness.settleTurn(attachment: pair.harness.attachmentForTesting(), fence: Self.fence))
         }, read: { await pair.harness.attachedGate() })
 
         // Read right after the step: a send the facade let through would have stepped by now.
@@ -5636,8 +5609,8 @@ struct KeeperFacadeSyncEntryTests {
         var answer = ""
         let gateAfter = await readHoldingFailureTeardown(pair, step: {
             switch query {
-            case .syncTurnTicket: answer = await pair.harness.syncTurnTicket(via: corePort) == nil ? "nil" : "ticket"
-            case .syncTurnNow: answer = "\(await pair.harness.syncTurnNow(via: corePort, reason: .syncNow))"
+            case .syncTurnTicket: answer = await pair.harness.syncTurnTicket(attachment: pair.harness.attachmentForTesting()) == nil ? "nil" : "ticket"
+            case .syncTurnNow: answer = "\(await pair.harness.syncTurnNow(attachment: pair.harness.attachmentForTesting(), reason: .syncNow))"
             }
         }, read: { await pair.harness.attachedGate() })
 
@@ -5831,33 +5804,30 @@ struct KeeperFacadeSyncEntryTests {
         #expect(failure?.kind == .keeperReentry && failure?.detail == "entrySession was called while a turn body ran", "\(String(describing: failure))")
     }
 
-    @Test("A sync query's refused witness on a recording tickless land with nothing bound: the query binds no requester, and the turn record ends after the failure's (Review r2 on #997, should 3)", arguments: SyncQuery.allCases)
+    @Test("A sync query's refused witness on a recording tickless land: the turn record ends after the failure's (Review r2 on #997, should 3; #1522: the port is attached first, as an unattached keeper refuses before the witness)", arguments: SyncQuery.allCases)
     func refusedWitnessEndsTheTicklessRecord(_ query: SyncQuery) async throws {
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "facade-witness-record-\(query.rawValue)", records: true)
         let tracker = await pair.harness.recorderSubmissions()
         tracker.startTraceForTesting()
         let turns = pair.harness, corePort = CoreDiffTraceTransport(CoreDiffTrace())
         let calledBack = CoreDiffLatest<String>()
+        await pair.harness.drive(.attachTransport(corePort, owner: pair.harness.owner))
         corePort.armWitnessCallback {
             turns.assumeIsolated { calledBack.set(Self.call(.setTransport, on: $0, via: corePort)) } // lint-allow: turns-isolated: a callback from the query's witness into the facade, which the facade refuses
         }
-        let boundBefore = await pair.harness.hasBoundRequester()
-        #expect(!boundBefore)
         var answer = ""
-        // Read while the teardown is held: the drain after it clears the requester box
-        // (Review r3 on #997, S2).
-        let (failure, boundAfter, trace) = await readHoldingFailureTeardown(pair, step: {
+        // Read while the teardown is held (Review r3 on #997, S2).
+        let (failure, trace) = await readHoldingFailureTeardown(pair, step: {
             switch query {
-            case .syncTurnTicket: answer = await pair.harness.syncTurnTicket(via: corePort) == nil ? "nil" : "ticket"
-            case .syncTurnNow: answer = "\(await pair.harness.syncTurnNow(via: corePort, reason: .syncNow))"
+            case .syncTurnTicket: answer = await pair.harness.syncTurnTicket(attachment: pair.harness.attachmentForTesting()) == nil ? "nil" : "ticket"
+            case .syncTurnNow: answer = "\(await pair.harness.syncTurnNow(attachment: pair.harness.attachmentForTesting(), reason: .syncNow))"
             }
-        }, read: { (await pair.harness.differentialRead().failure, await pair.harness.hasBoundRequester(), tracker.traceForTesting) })
+        }, read: { (await pair.harness.differentialRead().failure, tracker.traceForTesting) })
         #expect(calledBack.value == "-")
         // `syncTurnNow` answers the failure its witness's refusal caused, as a refusal in the
         // phase does (K2-3; before, it answered `.skipped`).
         #expect(query == .syncTurnTicket ? answer == "nil" : answer.hasPrefix("landFailed"), "the query's answer: \(answer)")
         #expect(failure?.kind == .keeperReentry, "\(String(describing: failure))")
-        #expect(!boundAfter, "the refused query bound no requester")
         #expect(Array(trace.suffix(2)) == ["terminal", "endTurn"] && trace.filter { $0 == "endTurn" }.count == 1,
                 "the failure's record, then one turn end: \(trace)")
     }
