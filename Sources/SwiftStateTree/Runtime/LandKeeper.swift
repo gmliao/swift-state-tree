@@ -1440,7 +1440,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol, DomainMem
         if let liveTurns { await liveTurns.bindOwned(); return await liveTurns.debugDrain(generation: generation, timeout: timeout) }
         // A closing land isn't frozen again: refused before any state changes (Review r1 on #987).
         if let closed = model.debugDrainClosed(failure: failure, draining: isDraining) { return closed }
-        guard generation > model.debugReleasedGeneration else { return debugDrainAnswer(.released) }
+        // As the core's `freezeStep` (#1312 M4 §2.9): an older generation can't freeze over a newer one.
+        guard generation > model.debugReleasedGeneration, generation >= (model.debugActiveGeneration ?? 0) else { return debugDrainAnswer(.released) }
         model.debugFrozen = true
         model.debugActiveGeneration = generation
         // A pending fold's tick turn doesn't run while frozen; reported after the resume, the

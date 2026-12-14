@@ -1043,6 +1043,29 @@ struct TransportAdapterDebugFreezeTests {
         #expect(await f.isStillDirty(), "the turn's fence planned nothing")
         await f.adapter.installHolds(nil)
     }
+
+    @Test("f11 (#1312 M4 §2.9): a cancelled older drain doesn't freeze the keeper over a newer generation, and the older resume doesn't thaw it")
+    func olderDrainCantFreezeOverANewerOne() async throws {
+        let f = try await Fixture()
+        let keeper = f.keeper
+        let gate = TestGate()
+        defer { gate.open() }
+        // g1's settle drain, submitted after g2's (its caller was cancelled first, as a released
+        // span's worker is: the drain ignores the cancellation).
+        let older = Task {
+            await gate.arrive()
+            return await keeper.debugDrain(generation: 1, timeout: freezeWithoutDeadline)
+        }
+        try #require(await gate.waitForArrivals(1), "the older drain never reached its hold")
+        older.cancel()
+        #expect(await keeper.debugDrain(generation: 2, timeout: freezeWithoutDeadline) == .drained)
+        gate.open()
+        #expect(await older.value == .released, "the older generation froze over the newer one")
+        await keeper.debugResume(generation: 1)
+        #expect(await keeper.isDebugFrozen(), "the older resume thawed the newer freeze")
+        await keeper.debugResume(generation: 2)
+        #expect(await keeper.isDebugFrozen() == false)
+    }
 }
 
 /// Expects `body` to throw a `LandFailure` of `kind`.
