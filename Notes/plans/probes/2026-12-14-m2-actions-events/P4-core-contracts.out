@@ -1,2 +1,9 @@
-# commit 9961ce5dc235b28b792375d06fb7c14c4c6eec07 · not run yet
-Rev 1.1: P4-b's barrier changed (Codex r1 M4), so the run at 0d0e9bd1f no longer matches the source and is superseded. Rerun pending on the cloud worker; this placeholder is replaced by the run's raw lines.
+# commit 12f65bb05f169df27fd41981e93236a7bb6b5b49 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9), macOS arm64 (dev toolchain, not the pinned 6.4.3; P4 source identical at 8bc440d35)
+# mac-mini-1: bash Notes/plans/probes/2026-12-14-m2-actions-events/P4-core-contracts.sh (raw lines relayed by Main)
+swift test --skip-build --filter ProbeM2CoreContracts rc=0
+PROBE m2-a log=["endAll held=false", "start(k)=false request=nil"]
+PROBE m2-d value=Optional(Swift.Result<Swift.Int, Swift.Error>.success(9)) log=["hold caller=true", "endAll held=true", "replied 9"]
+PROBE m2-c value=Optional(Swift.Result<Swift.Int, Swift.Error>.success(7)) log=["hold caller=true", "replied 7"]
+PROBE m2-b returnsNil=true enteredCancelled=true returned=true completed=true log=["requestThenEnd(n) request=id", "no held caller for 0"]
+PROBE m2-b returnsNil=false enteredCancelled=true returned=true completed=true log=["requestThenEnd(r) request=id", "late r", "no held caller for 0"]
+✔ Test run with 4 tests in 1 suite passed after 0.001 seconds.

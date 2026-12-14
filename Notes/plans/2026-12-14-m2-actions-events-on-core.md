@@ -6,7 +6,7 @@ Rev 2, plan only. Base: main at b768e95c.
 - **Codex M1 and Review's M1: the fallback's remover.** The step that ends a `.pending` or `.submitting` entry without an answer key takes the entry and removes it. It replies only to a caller still outstanding, and its consume carries no model entry. x1, x4 and t1 assert zero entries (§2.1, §2.2).
 - **Codex M2 and Review: two missed bridges**, `endSupersededSession` and the writer-ceiling close. The registration refusals are audited and are not bridges. Each bridge has its own mutant (§2.4, P5).
 - **Codex M3: a persistent teardown transition**, `.actionTeardown`, beside `.membershipTeardown`. It closes action and event admission, sweeps the table, answers each held caller once and refuses later intakes. Rows t3 (an intake held between routing and intake across the teardown) and t4 (a repeated teardown) (§2.6).
-- **Codex M4: P4-b's completion barrier.** It waits for the worker's handle to leave. The rerun is pending on the cloud (Probes).
+- **Codex M4: P4-b's completion barrier.** It waits for the worker's handle to leave. Rerun at 12f65bb05: all four tests match (Probes).
 - **Codex S1 and Review's should: the counter counts once per read**, in `perform` right after the read, on every path. That includes a late real result that `handleLateResult` drops (§2.5).
 - **Codex S2: events get their own owner** (`.eventIntake`, a stored caller, a teardown reply). A `LandInputRejection` sends no frame, as today (§2.2).
 - **Codex S3: cancellation prevents application only if it reaches the job first.** x1 and x2 hold the resolver. Row x5 is the already-applied case. k1 is a direct-caller contract row, because NIO's chain never cancels (Review's nit, P5) (§4).
@@ -338,7 +338,7 @@ Under the replay lens (#612; #1531 §5's table), M2 adds no in-step cross-actor 
   - `perform`;
   - today's awaits.
 
-- `Notes/plans/probes/2026-12-14-m2-actions-events/P4-core-contracts.sh` (`.swift`), rev 1 (Codex r0 M5). Rev 2 (Codex r1 M4) gives m2-b a real completion barrier: the worker's handle leaves only after its completion ran on the actor. **Rerun pending (cloud).** The run at 0d0e9bd1f (all four passed) is superseded by that change. Executable probes of the turn core's contracts (a throwaway suite, `ProbeM2CoreContracts`, in `SwiftStateTurnsTests`):
+- `Notes/plans/probes/2026-12-14-m2-actions-events/P4-core-contracts.sh` (`.swift`), rev 1 (Codex r0 M5). Rev 2 (Codex r1 M4) gives m2-b a real completion barrier: the worker's handle leaves only after its completion ran on the actor. **Rerun at 12f65bb05 on mac-mini-1** (Apple Swift 6.4.2, macOS arm64: the dev toolchain, not the pinned 6.4.3). P4's source is identical at 8bc440d35. All four passed, and m2-b now reports `completed=true` before its read. The earlier run at 0d0e9bd1f (cloud, Swift 6.4.3, before the barrier fix) also matched in all four. Executable probes of the turn core's contracts (a throwaway suite, `ProbeM2CoreContracts`, in `SwiftStateTurnsTests`):
   - m2-a: after `endAll`, `start` returns false and `request` returns nil (`start(k)=false request=nil`). This answers §2.1's refusal and its consume, and row x4;
   - m2-b: a request ended in its own step launches a pre-cancelled worker (`enteredCancelled=true`, both cases). A real result steps late (`late r`); a nil doesn't step (no `late n`). This answers §2.1's read-first rule and the `.waiting` entry's terminal owner, and row x3;
   - m2-c: a held caller is answered from a run's result (`success(7)`). This answers §2.1's stored caller;
