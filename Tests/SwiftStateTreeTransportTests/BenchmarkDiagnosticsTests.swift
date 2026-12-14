@@ -201,7 +201,7 @@ struct WebSocketTransportFlushTests {
     }
 }
 
-@Suite("Benchmark diagnostics: an adapter's effective state-update features")
+@Suite("Benchmark diagnostics: an adapter's effective state-update features", .joinBudgetOff)
 struct EffectiveStateUpdateFeaturesTests {
     /// Joins one session declaring every feature, and returns the joinResponse's echo and the
     /// bound land's `effectiveStateUpdateFeatures`.
@@ -246,7 +246,7 @@ struct EffectiveStateUpdateFeaturesTests {
     }
 }
 
-@Suite("Benchmark diagnostics: a land manager with a sync-lag policy")
+@Suite("Benchmark diagnostics: a land manager with a sync-lag policy", .joinBudgetOff)
 struct LandManagerSyncLagTests {
     /// A router over the diagnostics manager, path hashes on, loops off: as a benchmark builds it,
     /// but without row addressing (the benchmark's router default has it on).

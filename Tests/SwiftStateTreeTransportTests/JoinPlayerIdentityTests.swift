@@ -219,7 +219,7 @@ private func reply(_ connection: PathIndexReplyConnection) async throws -> Trans
 /// The rule of #1097 step 6 where a real join gets its flag: `preparePlayerSession` marks a
 /// session verified only with authenticated info, and both wire paths carry that to the keeper.
 /// The lands here declare no `AccessControl`, so they also pin the default (no takeover by name).
-@Suite("A join by name on the wire doesn't push a joined player out (#1097 step 6)", .timeLimit(.minutes(2)))
+@Suite("A join by name on the wire doesn't push a joined player out (#1097 step 6)", .timeLimit(.minutes(2)), .joinBudgetOff)
 struct JoinByNameOnTheWireTests {
     @Test("preparePlayerSession: verified with authenticated info, not with a requested name alone, not for a guest")
     func whoIsVerified() async throws {
@@ -385,7 +385,7 @@ struct JoinByNameOnTheWireTests {
 /// and the stock one refuses it; this is for one that does) never inherits the identity an
 /// earlier connection had under that ID. With #1097 step 6 an inherited identity would also be
 /// a verified one.
-@Suite("A connect replaces the authentication cached for its session ID (#1159)", .timeLimit(.minutes(2)))
+@Suite("A connect replaces the authentication cached for its session ID (#1159)", .timeLimit(.minutes(2)), .joinBudgetOff)
 struct ConnectReplacesCachedAuthenticationTests {
     private func makeAdapter() async -> (LandKeeper<RouterTestState>, TransportAdapter) {
         let definition = Land("identity-cache", using: RouterTestState.self) { Rules {} }
@@ -591,7 +591,7 @@ private func reuseRouter(authenticating: Bool) async throws -> (WebSocketTranspo
     return (transport, router, manager)
 }
 
-@Suite("A reused session ID never joins as the earlier connection's player (#1159)", .timeLimit(.minutes(2)))
+@Suite("A reused session ID never joins as the earlier connection's player (#1159)", .timeLimit(.minutes(2)), .joinBudgetOff)
 struct ReusedIDWhileTheOldDisconnectIsInFlightTests {
     /// The router ends a session in its own segment and forwards the adapter's disconnect from
     /// a Task. A transport that reuses the ID can connect and join in between. The forward is

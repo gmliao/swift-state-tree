@@ -16,6 +16,18 @@ enum JoinTimeoutConfig {
     /// default.
     static let budget: Duration? = parseBudget(environment: ProcessInfo.processInfo.environment)
 
+    /// Tests only: replaces `budget` for joins started in this task and its children (#1536);
+    /// `.zero` disables it. The test targets' `.joinBudgetOff` trait sets it for a suite. The
+    /// router's attempt budget and the adapter's flip-wait fallback both read it through
+    /// `currentBudget`. Set only from Tests/ (`JoinBudgetOffTraitTests` checks Sources).
+    @TaskLocal static var budgetOverrideForTesting: Duration?
+
+    /// The join budget in effect for a join started now: the test override, else `budget`.
+    static var currentBudget: Duration? {
+        guard let override = budgetOverrideForTesting else { return budget }
+        return override == .zero ? nil : override
+    }
+
     /// `JOIN_FLIP_TIMEOUT_MS`, deprecated: when set, it still caps the flip wait inside the
     /// budget. `nil` when unset.
     static let deprecatedFlipTimeout: Duration? = parseDeprecatedFlipTimeout(environment: ProcessInfo.processInfo.environment)
