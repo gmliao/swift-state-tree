@@ -1,5 +1,6 @@
-# commit 719e7dccd6673e70179913a60c093e78d9c35972 · Swift version 6.4.3 (swift-6.4.3-RELEASE), the pinned swift:6.4.3-noble container (Linux x86_64), tree synced from that commit
-# bash Notes/plans/probes/2026-12-14-m3-land-failure/P3-held-close-vs-destroy.sh (the m3-r line; the run copies P6 with P3)
+# commit 835a78b5cb1f48b0be3b694ff110a108aa3c5675 · Swift version 6.4.3 (swift-6.4.3-RELEASE), the pinned swift:6.4.3-noble container (Linux x86_64), tree synced from that commit
+# bash Notes/plans/probes/2026-12-14-m3-land-failure/P3-held-close-vs-destroy.sh (the m3-r lines; the run copies P6 with P3)
 swift test --skip-build --filter ProbeM3HeldClose|ProbeM3RouterForward rc=0
+PROBE m3-r closeCountAfterForward=1 landLogAfterForward=["finalize"]
 PROBE m3-r joinedBefore=true drainedWhileForwardHeld=true finalizeLog=["finalize"] joinedWhileForwardHeld=true connectionLog=["joinResponse", "close:4016"] joinedAfterForward=false
-✔ Test run with 10 tests in 2 suites passed after 0.016 seconds.
+✔ Test run with 10 tests in 2 suites passed after 0.015 seconds.

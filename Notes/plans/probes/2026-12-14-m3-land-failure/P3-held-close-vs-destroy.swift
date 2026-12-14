@@ -36,6 +36,7 @@ private actor ProbeHeldCloseConnection: WebSocketConnection {
     func close(with close: SessionClose) async throws { await hold(close.code) }
 
     private func hold(_ code: UInt16) async {
+        log.append("close-start")
         await entered.arrive()
         await release.arrive()
         closes.append(code)
@@ -90,7 +91,10 @@ struct ProbeM3HeldClose {
         let land = await ProbeFailureLand()
         let hookEntered = TestGate(), hookRelease = TestGate()
         hookEntered.open()
-        defer { hookRelease.open(); land.connection.release.open() }
+        // The connection's gate is open from the start: a close a mutant starts would end at once
+        // instead of parking the drain, and the row asserts that no close started.
+        land.connection.release.open()
+        defer { hookRelease.open() }
         let log = land.log
         await land.adapter.setLandFailureHook { await hookEntered.arrive(); await hookRelease.arrive(); log.append("hook-end"); return true }
         await land.keeper.failLandForTesting(ProbeFailureLand.failure)
@@ -99,7 +103,7 @@ struct ProbeM3HeldClose {
         let closesWhileHeld = await land.connection.closes, startedWhileHeld = land.connection.entered.arrivalCount
         hookRelease.open()
         await land.keeper.waitUntilDrained()
-        print("PROBE m3-b logWhileHeld=\(whileHeld) closeStartedWhileHeld=\(startedWhileHeld) closesWhileHeld=\(closesWhileHeld) logAfter=\(land.log.entries) closes=\(await land.connection.closes)")
+        print("PROBE m3-b logWhileHeld=\(whileHeld) closeStartedWhileHeld=\(startedWhileHeld) closesWhileHeld=\(closesWhileHeld) logAfter=\(land.log.entries) closes=\(await land.connection.closes) closeStartsAfterDrain=\(land.connection.entered.arrivalCount)")
     }
 
     @Test("m3-c: the host branch (hook false): the fallback's close starts only after the hook returned, and the destroy waits for it")
@@ -183,11 +187,14 @@ struct ProbeM3HeldClose {
     func failureThenLagClose() async throws {
         let land = await ProbeFailureLand()
         defer { land.connection.release.open() }
-        await land.adapter.trackDetachedClosesForTesting()
+        // The lag close spawns its own Task (`endAndCloseSession`); `.syncLagClosed` is its end.
+        let lagClosed = TestGate()
+        lagClosed.open()
+        await land.adapter.installHolds(HoldRegistry.at(.syncLagClosed) { await lagClosed.arrive() })
         await land.keeper.failLandForTesting(ProbeFailureLand.failure)
         try #require(await land.connection.entered.waitForArrivals(1), "the 4016 close started")
         await land.adapter.endAndCloseSessionForTesting(land.session, code: SessionClose.Code.slowConsumer)
-        await land.adapter.waitForDetachedClosesForTesting()
+        try #require(await lagClosed.waitForArrivals(1), "the lag close's Task finished")
         land.connection.release.open()
         await land.keeper.waitUntilDrained()
         print("PROBE m3-h closes=\(await land.connection.closes) closeStarts=\(land.connection.entered.arrivalCount)")
@@ -197,9 +204,11 @@ struct ProbeM3HeldClose {
     func lagCloseThenFailure() async throws {
         let land = await ProbeFailureLand()
         land.connection.release.open()
-        await land.adapter.trackDetachedClosesForTesting()
+        let lagClosed = TestGate()
+        lagClosed.open()
+        await land.adapter.installHolds(HoldRegistry.at(.syncLagClosed) { await lagClosed.arrive() })
         await land.adapter.endAndCloseSessionForTesting(land.session, code: SessionClose.Code.slowConsumer)
-        await land.adapter.waitForDetachedClosesForTesting()
+        try #require(await lagClosed.waitForArrivals(1), "the lag close's Task finished")
         await land.keeper.failLandForTesting(ProbeFailureLand.failure)
         await land.keeper.waitUntilDrained()
         print("PROBE m3-i closes=\(await land.connection.closes) closeStarts=\(land.connection.entered.arrivalCount) log=\(land.log.entries)")

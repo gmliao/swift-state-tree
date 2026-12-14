@@ -29,7 +29,8 @@ struct ProbeM3RouterForward {
     func destroyBeforeTheForward() async throws {
         let finalizeLog = EventLog()
         let definition = Land("probe-router", using: RegisterSessionTestState.self) {
-            Rules {}
+            // Rev 1 (Review's should): user code the forwarded leave could run after the destroy.
+            Rules { OnLeave { _, _ in finalizeLog.append("onLeave") } }
             Lifetime { OnFinalize { _, _ in finalizeLog.append("finalize") } }
         }
         let transport = WebSocketTransport()
@@ -74,6 +75,10 @@ struct ProbeM3RouterForward {
         let closedWhileForwardHeld = connection.log.events
         forwarding.open()
         await router.waitForDisconnectForwardsForTesting()
+        // Recheck after the forward: still one close, nothing re-created.
+        let closeCountAfterForward = connection.log.events.filter { $0.hasPrefix("close:") }.count
+        let userCodeLog = finalizeLog.events
+        print("PROBE m3-r closeCountAfterForward=\(closeCountAfterForward) landLogAfterForward=\(userCodeLog)")
         print("PROBE m3-r joinedBefore=\(joinedBefore) drainedWhileForwardHeld=\(drainedWhileForwardHeld) finalizeLog=\(finalizeWhileForwardHeld) joinedWhileForwardHeld=\(joinedWhileForwardHeld) connectionLog=\(closedWhileForwardHeld) joinedAfterForward=\(await adapter.isJoined(sessionID: session))")
     }
 }
