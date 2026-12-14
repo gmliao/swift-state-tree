@@ -1,0 +1,19 @@
+# commit a12a8aee27b41d1f6a4b93559fad0e29ec2e8a50 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+== a frame parks at .inboundRouteCall after its membership and generation were captured
+3887:            await holds.at(.inboundRouteCall)
+== the same-connection registration refusals
+1767:            if !isAnotherConnection(sessionID, generation: acceptedConnectionGeneration) {
+1919:                if !isAnotherConnection(sessionID, generation: acceptedConnectionGeneration) {
+== the post-join overflow: its encode, then the failed branch's close by ID
+3781:            inboundOverflowClosures += 1
+3793:                closeSessionDetached(sessionID, generation: nil)
+== the action-error encoder's fault hook (not reached by the overflow path)
+358:        errorReplyEncodingFaultForTesting = fault
+1042:    private var errorReplyEncodingFaultForTesting = false
+7398:            if errorReplyEncodingFaultForTesting {
+== the destroy: the teardown, then the writer's finish
+131:    public func onLandDestroyed() async {
+132:        endSessionTicketsForTeardown()
+134:        await outboundWriter.finish(timeout: Self.outboundTeardownTimeout)
+== the teardown function
+2163:    package func endSessionTicketsForTeardown() {

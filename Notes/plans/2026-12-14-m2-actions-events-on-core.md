@@ -455,7 +455,14 @@ Both matched in all four tests, but m2-b's nil case wasn't proven by either. Exe
   - the event intake's rejection sends no frame;
   - NIO's inbound chain never cancels.
 
-P1–P3 and P5 are source probes, and P4 is executable. The design's remaining behavioral claims are **assumptions**, settled by §4's rows and mutants. No build ran on the dev Mac for this plan: P4 ran on the cloud worker.
+- `Notes/plans/probes/2026-12-14-m2-actions-events/P6-admission-and-destroy.sh` (`.out`), rev 2.2, at a0a69800. Answers §2.4.1, §2.6's sweep and row b7:
+  - the `.inboundRouteCall` park after the capture;
+  - the same-connection refusals;
+  - the overflow's encode and its failed branch's close by ID;
+  - the action-error encoder's fault hook, which the overflow path doesn't reach;
+  - the destroy's teardown before the writer's `finish`.
+
+P1–P3, P5 and P6 are source probes, and P4 is executable. The design's remaining behavioral claims are **assumptions**, settled by §4's rows and mutants. No build ran on the dev Mac for this plan: P4 ran on the cloud worker.
 
 ## Pull requests
 
