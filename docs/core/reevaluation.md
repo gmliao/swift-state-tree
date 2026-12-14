@@ -28,6 +28,8 @@ In Live mode, `LandKeeper` records only when `enableLiveStateHashRecording` is `
 4. **Server Events** - Events emitted via `ctx.emitEvent()`
 5. **State Hash** - A per-tick hash for verification
 
+A join is recorded only when the land has `OnJoin` (#1318). A land without `OnJoin` leaves no `"join"` lifecycle entry, so a reader of its record can't see when a player joined; the sync stream's seed markers still show each joiner's first view. A join with no handler changes no state, and a handler can't see the keeper's membership (`LandContext` has no player list; `playerCount()` is on `LandKeeper`). A game that needs its players keeps them in State, through `OnJoin`, and replay re-runs `OnJoin`. Recording an empty, numbered join would shift every later sequence of such lands.
+
 ```swift
 // Recording is on only with enableLiveStateHashRecording
 let keeper = LandKeeper(
