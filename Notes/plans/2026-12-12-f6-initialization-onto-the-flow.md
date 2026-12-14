@@ -407,3 +407,5 @@ Probes: none — wording and design from read code (a worker's post-apply trace 
 Rev 0:
 
 Probes: none — the engine behaviors this plan relies on are F5's probes: P1a (a begin-only flow exits at a request seam during a drain) and P1b (a flow on a failed land settles at its next event). Both are in `Notes/plans/probes/2026-12-12-f5-drain-onto-the-flow/P1-teardown-seams.swift`, with its `.out`. The call sites in §1 are read at origin/main, with a worker's trace at 2361ec60. The keeper rows are F6a's red-first cases.
+
+Probes: none — wording only: host and session names replaced with neutral wording; no claim changes.

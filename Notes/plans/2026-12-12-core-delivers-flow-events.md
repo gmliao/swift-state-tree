@@ -128,3 +128,5 @@ Every engine event stays an `M.Input` on the core's queue, as today.
 
 Rev 2 fold-in, after GO:
 Probes: none — wording only. The framed `flowRoute` returns the engine entries' existing `FlowEntryResult` (Flow.swift:1491), which P3's patch already discarded with `_ =`; the `default:` lint adds no design claim.
+
+Probes: none — wording only: host and session names replaced with neutral wording; no claim changes.

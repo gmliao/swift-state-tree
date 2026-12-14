@@ -1523,3 +1523,5 @@ Round 2 (rev 2, NOT GO):
 Round 3 (rev 3, GO with two shoulds, folded in rev 3a):
 - **Should (nesting):** D2c's "never inside an adapter step", backed by P5: the adapter's only synchronous keeper calls are `makeJoin` (a `Task`, so #1431's no-resolver join decides off the stack), a mail post and a sink install; plus a debug assert and r13.
 - **Should (every inserted entry):** the admission mail is posted for `.admitted` and `.notAdmitted` alike, and a `.notAdmitted` one owes the leave; mutant "no mail on `.notAdmitted`" turns r4 and r10 red.
+
+Probes: none — wording only: host and session names replaced with neutral wording; no claim changes.

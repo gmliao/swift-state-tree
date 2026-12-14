@@ -1708,3 +1708,5 @@ Environment, unless a line says otherwise: Swift 6.4.3 (`swift:6.4.3-noble`; per
 
   The core's own `<M: TurnMachine>` helpers (`Turn`, `Runtime`, `ReleasedWait`, …) aren't reported: they are constrained on a machine, not conformers.
 - **Arm CF** (rev 2b: "not yet run"): run in rev 3 as P12.
+
+Probes: none — wording only: host and session names replaced with neutral wording; no claim changes.

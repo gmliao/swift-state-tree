@@ -293,3 +293,5 @@ Assumptions, each checked by a red-first row:
 - a destroy that the host's step 4 cut by its deadline is one of step 5's abandoned lands, so every land's tickets end before step 6 (read from NIOLandHost:893–905; rev 1's r8 assumption went with D3);
 - `handleDisconnection` after `stop` reaches the adapter (r1t);
 - `handleDisconnection`'s first segment ends at :554's await, so a ledger write there precedes `onDisconnect` (M-D1b).
+
+Probes: none — wording only: host and session names replaced with neutral wording; no claim changes.

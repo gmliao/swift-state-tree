@@ -303,3 +303,5 @@ Probes: P4 run (FlowBuilderTests' caller-origin rows, output in the probes folde
 
 Rev 2:
 Probes: none — rev 2 adds call sites and test rows read at 07464011 (a worker's inventory), quoted with their lines in §3.1 items 4, 6 and 7 and in §3.2. No new claim depends on how Swift behaves.
+
+Probes: none — wording only: host and session names replaced with neutral wording; no claim changes.

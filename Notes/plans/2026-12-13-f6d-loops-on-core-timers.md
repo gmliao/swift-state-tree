@@ -218,3 +218,5 @@ Probes: none — the in-flight skip line (D4) states what row n1b pins with a ho
 
   One PR: every commit touches `LiveLandTurns`/`KeeperMachine`'s loop code and the same rows.
 - **The destroy timer.** A follow-up issue with its own plan (D6), not in this PR.
+
+Probes: none — wording only: host and session names replaced with neutral wording; no claim changes.

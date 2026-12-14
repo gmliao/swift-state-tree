@@ -336,3 +336,5 @@ One PR, with commits in this order:
 
 - Q1 (agreed by Review-2): `deep-research/**` data files stay non-prose. Their READMEs fall under `**/*.md`.
 - Q2 (agreed by Review-2): Autobahn takes the gate too. The gate's "a run on `before`" rule covers the prose file inside its `paths`.
+
+Probes: none — wording only: host and session names replaced with neutral wording; no claim changes.

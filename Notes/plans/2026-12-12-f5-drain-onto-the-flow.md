@@ -326,3 +326,5 @@ Probes: none — wording only. The two rows it adds, a failure during an ordinar
 - **Read, not probed**:
   - the half-2 premise's port calls and destroy-handler gate (§3.0; a worker's teardown trace at eedc7bd8 agrees);
   - #698's two reads (§1).
+
+Probes: none — wording only: host and session names replaced with neutral wording; no claim changes.

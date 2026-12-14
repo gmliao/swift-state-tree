@@ -94,3 +94,5 @@ Probes: none — P2 is a code reading at origin/main `8e34477f` (the lines are c
 Probes: none — rev 0.1 folds Review's round (S1, S2, two nits) and moves the payload onto `FlowWorker`, read at `8e34477f`: `FlowWorker` is built in one place, `flowRun` (Flow.swift:2917), and `FlowCall` in one, `stageRequest` (:2203).
 
 Probes: none — rev 0.2 records #1332's review round 0 as landed; the claims it adds are pinned by FlowRequestPayloadTests' rows (MF1's kept-worker row red at 4235de16, green at ff8e2d9a on a Mac mini), not by a separate probe.
+
+Probes: none — wording only: host and session names replaced with neutral wording; no claim changes.

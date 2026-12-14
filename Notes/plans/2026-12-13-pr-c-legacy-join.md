@@ -209,3 +209,5 @@ Rev 0, Review on bf6dd9e0, NOT GO:
 - Should 2 (D3's failure entry): the builder runs in the keeper's join step, in the in-step admission, before OnJoin; the throw closes the gate and posts `landFailure` through `closeAndNoteOutsideTurn`, the keeper's re-read after the admission refuses the step; a full mailbox loses only the cause, not the failure (§3 D3).
 - Should 3 (D1(b)'s bytes and order): the builder keeps the legacy JoinResponse fields and the adapter's encoder, so the bytes don't change in any encoding and the order stays JoinResponse then firstSync; C5 runs it (§3 D1).
 - Should 4 (C2 at main after #1452): rerun at main c4750dd9 in rev 1.1, with C4.
+
+Probes: none — wording only: host and session names replaced with neutral wording; no claim changes.

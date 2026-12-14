@@ -105,3 +105,5 @@ Not probed:
 2. **The keeper and its harness onto it** (SwiftStateTree, SwiftStateTreeTesting, tests), based on F2 (#1339). D1's keeper check, D2's seam with the filing, D3's intake waits and `replied` mark, and §4's census row by row. Removed: `KeeperTestWait.settled`, `.harnessNote`, the three counters, `noteHeldRuns`, and the harness branches in `awaitTest`, `answerTestWaits` and `handleAbandoned`. Before the old settle goes, both implementations are compared on freeze, teardown, takeover and the tickless drain (the spike's migration note).
 
 Order: 1 then 2. PR 2 opens after PR 1 and F2 merge (no stacks).
+
+Probes: none — wording only: host and session names replaced with neutral wording; no claim changes.

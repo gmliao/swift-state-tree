@@ -139,3 +139,5 @@ Issues F2 checked and left open go with their own step there, not with this plan
 Probes: none — the load-bearing claims are call sites and data flow read at 12b115e6 and quoted with their lines in §1 and §3. §5's reachability is an argument from the intake's supersede scope that Review checks in F2, and it names the case that would disprove it.
 
 Probes: none — the F2 revision (§6's flow-records bullet and the "After F3" section) records what F2 deleted and points at #1335's order; it makes no new claim about behavior.
+
+Probes: none — wording only: host and session names replaced with neutral wording; no claim changes.
