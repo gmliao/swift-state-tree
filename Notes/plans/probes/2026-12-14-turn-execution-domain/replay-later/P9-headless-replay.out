@@ -1,0 +1,6 @@
+# commit 82b07ee1ab0802047a90b719ea0f6149755cc25b · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+live: totals 2, 5
+journal: ["exchange(adapter.runSyncPhase: true -> 2)", "exchange(adapter.runSyncPhase: false -> 3)"]
+replay (no callee): totals 2, 5
+replay finished: every journaled call made
+live, no callee: no callee for adapter.runSyncPhase in a live run

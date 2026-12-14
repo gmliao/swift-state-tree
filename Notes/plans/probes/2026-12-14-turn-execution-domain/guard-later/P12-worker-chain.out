@@ -1,0 +1,9 @@
+# commit 82b07ee1ab0802047a90b719ea0f6149755cc25b · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+worker -> segment(adapter) -> enter(keeper) -> ask(adapter): keeper step asked the adapter, frames=2
+  owner: gate closed 0x, posted 0x; journal: ["exchange(runSyncPhase: true -> 2)"]
+worker -> enter(adapter) -> enter(keeper) -> ask(adapter): reentry refused: Adapter is in its step or in a call
+  owner: gate closed 1x, posted 0x; journal: ["failure(reentry refused: Adapter is in its step or in a call)"]
+negative: the machine uses segment on the adapter: refused: Keeper is the machine: it reaches other members with tell and ask, not segment
+  owner: gate closed 1x, posted 0x; journal: ["failure(refused: Keeper is the machine: it reaches other members with tell and ask, not segment)"]
+negative: a callee body (an ask) uses segment on a third member: land ended: refused: Adapter is running as a callee's body, which may not call
+  owner: gate closed 1x, posted 0x; journal: ["failure(refused: Adapter is running as a callee\'s body, which may not call)"]

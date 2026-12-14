@@ -1,0 +1,8 @@
+# commit 82b07ee1ab0802047a90b719ea0f6149755cc25b · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+A binds: weak true, named true
+A binds again: weak true, named true
+B (another instance) while A is bound: weak false, named false
+A released; B binds: weak true, named false (the name never frees)
+C reuses A's name while the name is held: named true (an impostor is admitted under the old name)
+detach: bound still B: true, generation 2
+attach: bound cleared: true, generation 3
