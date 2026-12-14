@@ -11,6 +11,16 @@ extension TransportAdapter: TurnActor {
     @concurrent package nonisolated func perform(_ effect: AdapterMachine.Effect) async -> AdapterMachine.Input? {
         switch effect {
         case .flow(let seam, let call): .result(seam, await flowRun(seam, call, behavior: flowBehavior))
+        // The debug freeze's requests (#1312 M4): reads and keeper calls only; each result is a
+        // step's input, whose step re-reads the record.
+        case .freezeSettle(let generation, let settleDeadline):
+            .freezeSettleResult(generation: generation, await freezeSettleWork(generation: generation, settleDeadline: settleDeadline))
+        case .freezeKeeperResume(let generation):
+            await freezeKeeperResumeWork(generation: generation)
+        case .freezeResumeSync(let generation, let runSyncNow):
+            .freezeResumeSynced(generation: generation, continues: await freezeResumeSyncWork(runSyncNow: runSyncNow))
+        case .freezeJoinSync(let generation):
+            await freezeJoinSyncWork(generation: generation)
         }
     }
 
@@ -18,6 +28,11 @@ extension TransportAdapter: TurnActor {
         for output in outputs {
             switch output {
             case .lagViewNeeded(let epoch): runSyncLagTimerPass(epoch: epoch)
+            case .freezeReleased(let generation):
+                // In the release's segment, as today's release reads it (TA's `runSyncNow`).
+                coreSend("debugFreezeReleased", .freezeResumeStart(generation: generation, keepsEvents: debugFreezeKeepsEventsUnsent))
+            case .freezeAutoResumed(let count):
+                logFreezeAutoResumed(count: count)
             #if DEBUG
             case .nestedEntryProbe:
                 if nestedEntryProbeInRead { core.read { _ in noteNestedEntryProbe() } } else { noteNestedEntryProbe() }

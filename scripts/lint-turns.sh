@@ -207,7 +207,7 @@ Sources/SwiftStateTreeTransport/LandRouter.swift 5 existing at #1253
 Sources/SwiftStateTreeTransport/OutboundWriter.swift 3 existing at #1253
 Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift 3 existing at #1253
 Sources/SwiftStateTreeTransport/TransportAdapter+Profiling.swift 2 existing at #1253
-Sources/SwiftStateTreeTransport/TransportAdapter.swift 14 existing at #1253
+Sources/SwiftStateTreeTransport/TransportAdapter.swift 12 existing at #1253, less the debug freeze settle and auto-resume moved onto the core (#1312 M4)
 Sources/SwiftStateTreeTransport/WebSocketTransport.swift 6 existing at #1253
 Sources/SwiftStateTurns/SettleWait.swift 1 a cancelled settle wait hops onto the actor to withdraw its waiter, as a cancelled quiescence wait does (#1154; a test-harness wait)
 Sources/SwiftStateTurns/TurnActor.swift 10 existing at #1253, plus the edge wake of a mail credit, the same job an ordinary post starts (#546 D0)

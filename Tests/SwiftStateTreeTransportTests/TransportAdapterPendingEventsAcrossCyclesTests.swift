@@ -695,7 +695,7 @@ struct TransportAdapterKeptEventsDebugFreezeTests {
     // The in-turn settle commits in one keeper job (#546 L2b), so its read→cleanup window can't
     // be reached from outside; the marks stay covered by the PendingEventManager unit tests.
     // This test queues its event while the settle is held after its commit, before it publishes,
-    // and checks that the settle's kept-events check leaves it to the resume.
+    // and checks that the release's kept-events check leaves it to the resume (#1312 M4).
     @Test("An event queued after the settle's commit arrives once after resume")
     func eventKeptBySettleArrivesAfterResume() async throws {
         let f = try await KeptEventsFixture.make(.tickless)
@@ -715,7 +715,8 @@ struct TransportAdapterKeptEventsDebugFreezeTests {
         await f.settle()
 
         #expect(count("bc-kept-by-settle", in: f.frames(f.a)) == 0, "a sync ran while frozen")
-        #expect(await f.adapter.debugFreezeState.deferredSyncNow, "no follow-up scheduled for the kept event")
+        // The release samples the kept event in its own segment and runs the resume's sync
+        // (#1312 M4 plan §2.3, P4): the publish no longer sets a deferred bit for it.
 
         _ = await f.adapter.debugResume(freezeToken: token)
         await f.waitForCount("bc-kept-by-settle", f.a)

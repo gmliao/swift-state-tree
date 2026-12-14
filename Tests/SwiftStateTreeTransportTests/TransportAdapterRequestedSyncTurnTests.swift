@@ -199,7 +199,7 @@ struct TransportAdapterRequestedSyncTurnTests {
         let backlogBefore = await f.adapter.syncSkipCounts().outboundBacklog
         #expect(await f.adapter.syncNowReportingOutcome() == .skipped)
         #expect(await f.adapter.syncSkipCounts().outboundBacklog == backlogBefore, "not counted as a backlog skip")
-        #expect(await f.adapter.debugFreezeState.deferredSyncNow, "the resume owns the sync")
+        #expect(await f.adapter.freezeForTesting()?.deferredSyncNow == true, "the resume owns the sync")
         #expect(await !f.adapter.keeperHasRequestedSyncWorkForTesting(), "no writer-drain retry was armed")
 
         await f.adapter.setWriterBackPressureOverrideForTesting(nil)
@@ -207,7 +207,7 @@ struct TransportAdapterRequestedSyncTurnTests {
         _ = await f.adapter.debugResume(freezeToken: token)
         let resumeAdapter = f.adapter
         #expect(await withinHangBound { await resumeAdapter.waitForBackgroundSyncsForTesting() }, "the resume's sync never finished")
-        #expect(await f.adapter.debugFreezeState.deferredSyncNow == false, "the resume ran the deferred sync")
+        #expect(await f.adapter.freezeForTesting()?.deferredSyncNow != true, "the resume ran the deferred sync")
         // The resume requested its turn: the flag alone is cleared before it requests. (The
         // settle already sent stamp 1, and inputs wait while frozen, so no frame tells them apart.)
         #expect(await f.keeper.requestedSyncTurnsForTesting[.resume, default: 0] == resumesBefore + 1)

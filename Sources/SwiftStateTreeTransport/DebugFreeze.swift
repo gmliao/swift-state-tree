@@ -115,39 +115,3 @@ public enum DebugFreezeDefaults: Sendable {
         return .milliseconds(Int64((seconds * 1000).rounded()))
     }
 }
-
-// MARK: - Adapter bookkeeping
-
-/// The key of an adapter's freeze generations (`TransportAdapter.debugFreezeTickets`): one
-/// freeze at a time.
-enum DebugFreezeKey: Hashable, Sendable {
-    case freeze
-}
-
-/// Per-adapter freeze state. Owned by `TransportAdapter`.
-struct DebugFreezeState: Sendable {
-    struct Settled: Sendable {
-        let state: any StateNodeProtocol
-        let tickId: Int64
-        let membershipEpoch: UInt64
-    }
-
-    /// Active references to the current freeze.
-    var count = 0
-    /// Identifies the current (or last) freeze; bumped when a freeze starts from zero references.
-    var generation: UInt64 = 0
-    /// Token of the current freeze, returned to callers and required by resume.
-    var token = ""
-    /// Settle in progress or finished for the current freeze.
-    var settleTask: Task<Settled, Error>?
-    var settled: Settled?
-    /// Syncs requested while frozen, run on resume.
-    var deferredSyncNow = false
-    /// Auto-resume timer; its own generation ignores timers replaced by a later freeze call.
-    var autoResumeTask: Task<Void, Never>?
-    var autoResumeGeneration: UInt64 = 0
-    var autoResumeTimeout: Duration = DebugFreezeDefaults.autoResumeTimeout()
-    /// Deadline for the drain, the writer wait and the wait for the settle (checked when its
-    /// keeper turn starts, so it bounds the wait for the turn, not the turn).
-    var settleDeadline: Duration = .seconds(10)
-}

@@ -923,7 +923,7 @@ struct TransportAdapterJoinFlipTests {
         try await requireCompletion("syncNow never returned") {
             await f.adapter.syncNow()
         }
-        #expect(await f.adapter.debugFreezeState.deferredSyncNow, "the frozen sync is left to the resume")
+        #expect(await f.adapter.freezeForTesting()?.deferredSyncNow == true, "the frozen sync is left to the resume")
 
         let before = await f.keeper.joinSyncRequestTurnsForTesting
         try await resumeLand(f, freeze)
@@ -942,7 +942,7 @@ struct TransportAdapterJoinFlipTests {
         let ready = try await readyUnflippedJoin(f, session: SessionID("s1"), player: PlayerID("p1"))
         defer { ready.cancel() }
         let freeze = try await freezeLand(f)
-        #expect(await !f.adapter.debugFreezeState.deferredSyncNow, "no sync was asked while frozen")
+        #expect(await f.adapter.freezeForTesting()?.deferredSyncNow != true, "no sync was asked while frozen")
 
         let before = await f.keeper.joinSyncRequestTurnsForTesting
         try await resumeLand(f, freeze)

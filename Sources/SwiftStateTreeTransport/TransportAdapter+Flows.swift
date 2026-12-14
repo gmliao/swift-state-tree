@@ -186,6 +186,8 @@ package final class AdapterFlowBehavior: Sendable {
     let joinStartStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let flipTimeoutStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let holds = AdapterHoldBox()
+    /// The debug freeze's settled copy and land-end read (#1312 M4, `AdapterMachine+Freeze.swift`).
+    let freezeSlots = FreezeBehaviorSlots()
     /// Row c's entry notice sink (#546; Review on #1269): here so the core can recover it when it
     /// takes its mailbox (`AdapterMachine.handleMail`). The adapter installs it on the keeper.
     let entryNoticeSink = KeeperEntryNoticeSink()

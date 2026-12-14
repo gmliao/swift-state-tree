@@ -56,6 +56,27 @@ package struct AdapterMachine: FlowHost {
         /// caller is refused); one past its commit is kept, and `joinStartAct`'s `isEnded`
         /// check refuses it.
         case endQueuedJoinStart(itemKey: UInt64)
+        /// The debug freeze (#1312 M4, `AdapterMachine+Freeze.swift`): a caller's second entry,
+        /// answered once span `generation` settled, or with how it ended (plan §2.2).
+        case freezeAwaitSettled(generation: UInt64)
+        /// The last resume's second entry: answered once span `generation`'s resume chain ended.
+        case freezeAwaitResumed(generation: UInt64)
+        /// The settle's result for span `generation` (its request under `.freeze`).
+        case freezeSettleResult(generation: UInt64, Result<FreezeSettled, FreezeOutcome>)
+        /// The auto-resume: `.freeze`'s key timer.
+        case freezeAutoResume
+        /// After a release, from `flush` in the release's segment: whether events are kept that
+        /// only the resume delivers (`debugFreezeKeepsEventsUnsent`). Starts the resume chain.
+        case freezeResumeStart(generation: UInt64, keepsEvents: Bool)
+        /// The resume chain's results (plan §2.4).
+        case freezeKeeperResumed(generation: UInt64)
+        case freezeResumeSynced(generation: UInt64, continues: Bool)
+        case freezeJoinSynced(generation: UInt64)
+        /// Tests: answers once span `generation`'s resume chain ended (or at once), counting no
+        /// caller's second entry.
+        case freezeAwaitResumedForTesting(generation: UInt64)
+        /// Sets the freeze's durations; the next admission reads them (plan §2.1, Codex M5).
+        case setFreezeDurations(autoResume: Duration?, settleDeadline: Duration?)
         /// Tests: answers once no flow is live (`.backgroundIdle`).
         case awaitIdle
         /// Tests: answers once no lag sync of `epoch` is live (`.lagSyncRetired`).
@@ -69,9 +90,19 @@ package struct AdapterMachine: FlowHost {
 
     package enum Effect: Sendable {
         case flow(FlowSeam, FlowCall)
+        /// The debug freeze's settle for span `generation` (plan §2.3).
+        case freezeSettle(generation: UInt64, settleDeadline: Duration)
+        /// The resume chain's three requests (plan §2.4).
+        case freezeKeeperResume(generation: UInt64)
+        case freezeResumeSync(generation: UInt64, runSyncNow: Bool)
+        case freezeJoinSync(generation: UInt64)
     }
 
     package enum Output {
+        /// A freeze span was released: `flush` samples the events it kept and starts the resume.
+        case freezeReleased(generation: UInt64)
+        /// The auto-resume released a span of `count` references: `flush` logs it.
+        case freezeAutoResumed(count: Int)
         /// The lag timer woke: `flush` runs one pass of `epoch` with the actor's facts, as a
         /// `.lagTick` query, and answers it with `.lagTimerAfterPass` (B2-D5).
         case lagViewNeeded(epoch: UInt64)
@@ -108,6 +139,11 @@ package struct AdapterMachine: FlowHost {
         /// After a timer pass of `epoch`: the timer, still of that epoch and running, re-arms one
         /// interval from now when `goesOn`, and lapses otherwise (a later tracking starts it).
         case lagTimerAfterPass(epoch: UInt64, goesOn: Bool, at: TurnInstant)
+        /// The debug freeze's first entries and in-step reads (plan §2.2, §2.6).
+        case freezeAdmit(token: String)
+        case freezeResume(token: String)
+        case freezeIsCurrent(generation: UInt64)
+        case freezeDeferSync
         /// Tests: how many callers wait on `key` (`Turn.waiterCount(on:)`).
         case waiterCountForTesting(BarrierKey)
         /// Row c's fence for a binding of `player` (#546): `.applied(true)` when a read of
@@ -134,6 +170,8 @@ package struct AdapterMachine: FlowHost {
         /// The lag timer stopped or restarted since the wake the query answers.
         case stopped
         case count(Int)
+        case freezeAdmitted(FreezeAdmission)
+        case freezeResumed(FreezeResumeAnswer)
     }
 
     @TurnKey
@@ -144,6 +182,11 @@ package struct AdapterMachine: FlowHost {
         case flow(FlowInstanceID)
         /// The lag timer's wake: live while the timer runs.
         case lagTimer
+        /// The debug freeze: live while a span is held. Its request is the settle; its timer is
+        /// the auto-resume (plan §2.1).
+        case freeze
+        /// A released span's resume chain.
+        case freezeResume(UInt64)
     }
 
     /// What the machine's own barrier waits wait for (tests only).
@@ -157,6 +200,10 @@ package struct AdapterMachine: FlowHost {
         /// one is handed to it (by item ID, unique across sessions): each waiter parks on its own
         /// key, so a handoff wakes exactly one, and its gate re-checks that it owns both.
         case lane(UInt64)
+        /// The callers waiting for span `generation`'s settle.
+        case freezeSettled(UInt64)
+        /// The callers waiting for span `generation`'s resume chain to end.
+        case freezeResumed(UInt64)
     }
 
     /// A wait's answer: `true` once its condition holds.
@@ -212,6 +259,16 @@ package struct AdapterMachine: FlowHost {
     /// Terminal: no read binds after it, an absent entry's included (Review on #1269).
     package var entriesClearedForGood: Bool = false
 
+    /// The debug freeze (#1312 M4, `AdapterMachine+Freeze.swift`): the held span, if any.
+    package var freeze: AdapterFreeze? = nil
+    /// Bumped by each span's first admission; never reset.
+    package var freezeGeneration: UInt64 = 0
+    /// Each released span someone still needs, by generation (plan rev 1.1).
+    package var freezeEnded: [UInt64: FreezeEnded] = [:]
+    /// The freeze's durations: the next admission reads them (Codex M5).
+    package var freezeAutoResumeTimeout: Duration = DebugFreezeDefaults.autoResumeTimeout()
+    package var freezeSettleDeadline: Duration = .seconds(10)
+
     /// The last membership item ID the machine assigned (#1266 intake).
     package var nextMembershipItemID: UInt64 = 0
     /// #1295: join starts a budget's expiry ended before their commit, and those it found past
@@ -238,7 +295,8 @@ package struct AdapterMachine: FlowHost {
 
     package func inputPolicy(for input: Input) -> InputPolicy<Key> {
         switch input {
-        case .awaitIdle, .awaitLagSyncRetired, .membership, .disconnect, .register: .normal(waitsFor: nil, belongsTo: nil)
+        case .awaitIdle, .awaitLagSyncRetired, .membership, .disconnect, .register,
+             .freezeAwaitSettled, .freezeAwaitResumed, .freezeAwaitResumedForTesting: .normal(waitsFor: nil, belongsTo: nil)
         default: .control
         }
     }
@@ -284,6 +342,9 @@ package struct AdapterMachine: FlowHost {
             endMembershipEpoch(&turn)
         case .endQueuedJoinStart(let key):
             endQueuedJoinStart(itemKey: key, &turn)
+        case .freezeAwaitSettled, .freezeAwaitResumed, .freezeSettleResult, .freezeAutoResume, .freezeResumeStart,
+             .freezeKeeperResumed, .freezeResumeSynced, .freezeJoinSynced, .setFreezeDurations, .freezeAwaitResumedForTesting:
+            handleFreeze(input, &turn)
         case .awaitIdle:
             park(on: .backgroundIdle, &turn)
         case .awaitLagSyncRetired(let epoch):
@@ -351,8 +412,9 @@ package struct AdapterMachine: FlowHost {
         switch key {
         case .backgroundIdle: idle
         case .lagSyncRetired(let epoch): !liveEpochs.contains(epoch)
-        // A lane's waiter is released only by its handoff (`drainLanes`).
-        case .lane: false
+        // A lane's waiter is released only by its handoff (`drainLanes`); a freeze waiter only
+        // by the freeze's own steps.
+        case .lane, .freezeSettled, .freezeResumed: false
         }
     }
 
@@ -394,6 +456,8 @@ package struct AdapterMachine: FlowHost {
         case .lagTimerAfterPass(let epoch, let goesOn, let at):
             afterLagPass(epoch: epoch, goesOn: goesOn, endedAt: at, &turn)
             return .done
+        case .freezeAdmit, .freezeResume, .freezeIsCurrent, .freezeDeferSync:
+            return answerFreeze(query, &turn)
         default:
             break
         }

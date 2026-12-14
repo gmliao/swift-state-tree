@@ -26,11 +26,6 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// The delayed follow-up of a dropped initial sync (#564), before its `syncNow()`, so a test
     /// decides when that cycle runs instead of racing its 100 ms delay.
     case failedPlanFollowUp
-    /// The debug freeze's auto-resume timer has fired, before it checks its generation, so a
-    /// test decides when each timer acts instead of racing its timeout (#502).
-    case debugFreezeAutoResumeFired
-    /// A fired auto-resume timer that a newer freeze call or a resume replaced: it does nothing.
-    case debugFreezeAutoResumeStale
     /// A pending action's answer (`finishActionResponse`), before it checks its ticket.
     case actionResponse
     /// A failure found outside a keeper turn (an answer or an event that didn't encode, a
@@ -1068,13 +1063,6 @@ package actor TransportAdapter: TransportDelegate {
     /// Encoded once when queued to avoid per-session re-encoding. Cleared after each sync.
     private var pendingEventManager = PendingEventManager()
 
-    /// Debug freeze bookkeeping (see `TransportAdapter+DebugFreeze.swift`).
-    var debugFreezeState = DebugFreezeState()
-    /// One generation per freeze: issued when a freeze starts from zero references, ended when
-    /// it is released. A settle captures its ticket before its first await and acts only while
-    /// it is current, so a settle of a released freeze never publishes over, or clears, a newer
-    /// freeze's state (#546 L2d-1).
-    var debugFreezeTickets = GenerationTable<DebugFreezeKey>()
 
     /// Whether to merge server events with state update (opcode 107): the state update encoding
     /// is `opcodeMessagePack`. Decided once at init (#521 D10): `StateUpdateEncoder.encoding` is a
@@ -1488,6 +1476,7 @@ package actor TransportAdapter: TransportDelegate {
                 "landID": .string(landID),
             ])
         }
+        installFreezeLandEnd()
     }
 
     // MARK: - Encoding Configuration
@@ -7622,65 +7611,46 @@ package actor TransportAdapter: TransportDelegate {
 /// deadline, or by the auto-resume timer; release never waits for an unfinished settle.
 extension TransportAdapter {
     /// Freeze the land and run the settle cycle; while already frozen, add a reference and return
-    /// the existing token without a new settle. Each call restarts the auto-resume timer.
+    /// the existing token without a new settle. Each call re-arms the auto-resume timer.
+    ///
+    /// Two entries into the adapter's core (#1312 M4, plan §2.2): the admission, then, for a span
+    /// not yet settled, a wait whose step re-checks the span before it parks.
     ///
     /// - Throws: `DebugFreezeError.settleTimedOut` when drain and settle miss their deadline (the
     ///   freeze is released), `DebugFreezeError.released` when the freeze was released (e.g. by
     ///   auto-resume) before its settle finished. A land that failed throws its `LandFailure`
     ///   (also when the settle's own plan fails, which ends the land in the settle's turn), and
-    ///   one that is closing throws `LandInputRejection.landClosed`. Those are the new freeze's
-    ///   answers (and a reference's taken while its settle runs): a reference added after the
-    ///   settle succeeded, while that freeze is still current, returns its token without asking
-    ///   the keeper again, even if the land has closed since.
+    ///   one that is closing throws `LandInputRejection.landClosed`. A failed span's callers are
+    ///   answered once its resume chain ended (plan §2.4). A reference added after the settle
+    ///   succeeded, while that freeze is still current, returns its token without asking the
+    ///   keeper again, even if the land has closed since.
     public func debugFreeze() async throws -> DebugFreezeResponse {
-        if debugFreezeState.count == 0 {
-            debugFreezeState.generation &+= 1
-            debugFreezeState.token = UUID().uuidString
-            debugFreezeState.settled = nil
-            let generation = debugFreezeState.generation
-            let ticket = debugFreezeTickets.issue(.freeze)
-            debugFreezeState.settleTask = Task { try await self.debugSettle(generation: generation, ticket: ticket) }
-        }
-        debugFreezeState.count += 1
-        let reused = debugFreezeState.count > 1
-        let generation = debugFreezeState.generation
-        let token = debugFreezeState.token
-        debugRestartAutoResumeTimer()
-
-        guard let settleTask = debugFreezeState.settleTask else {
+        let token = UUID().uuidString
+        guard case .freezeAdmitted(let admission)? = lagQuery("debugFreeze", .freezeAdmit(token: token)) else {
             throw DebugFreezeError.released
         }
-        let settled: DebugFreezeState.Settled
-        do {
-            // The settle published its result itself, while its ticket was current.
-            settled = try await settleTask.value
-        } catch {
-            // Drop this caller's reference, only if its freeze is still the current one.
-            if debugFreezeState.generation == generation, debugFreezeState.count > 0 {
-                debugFreezeState.count -= 1
-                if debugFreezeState.count == 0 {
-                    await debugReleaseFreeze()
-                }
+        if !admission.settled {
+            do {
+                _ = try await sendAndWait(.freezeAwaitSettled(generation: admission.generation), cancellation: .ignoresCancel)
+            } catch let outcome as FreezeOutcome {
+                throw outcome.error
             }
-            throw error
         }
-        // Released (and maybe frozen again) while settling: this result describes nothing.
-        guard debugFreezeState.generation == generation, debugFreezeState.count > 0 else {
-            throw DebugFreezeError.released
+        // Released (and maybe frozen again) since: this result describes nothing.
+        let held = core.read { machine -> (count: Int, tickId: Int64)? in
+            guard let record = machine.freeze, record.generation == admission.generation, let settled = record.settled else { return nil }
+            return (record.count, settled.tickId)
         }
-        return DebugFreezeResponse(
-            freezeToken: token,
-            tickId: settled.tickId,
-            freezeCount: debugFreezeState.count,
-            reused: reused
-        )
+        guard let held else { throw DebugFreezeError.released }
+        return DebugFreezeResponse(freezeToken: admission.token, tickId: held.tickId, freezeCount: held.count, reused: admission.reused)
     }
 
     /// Projection of the settle copy for `playerID` (broadcast plus that player's view), or the
     /// broadcast-only projection when `playerID` is nil. Side-effect free: uses a fresh
     /// `SyncEngine`, so the adapter's diff caches are untouched.
     public func debugProjection(playerID: PlayerID?) throws -> DebugProjectionResponse {
-        guard debugFreezeState.count > 0, let settled = debugFreezeState.settled else {
+        let record = core.read { $0.freeze }
+        guard let record, record.settled != nil, let settled = flowBehavior.freezeSlots.settledCopy(generation: record.generation) else {
             throw DebugFreezeError.notFrozen
         }
         let engine = SyncEngine(for: stateType)
@@ -7691,123 +7661,186 @@ extension TransportAdapter {
             snapshot = try engine.extractBroadcastSnapshot(from: settled.state, mode: .all)
         }
         return DebugProjectionResponse(
-            freezeToken: debugFreezeState.token,
-            tickId: settled.tickId,
+            freezeToken: record.token,
+            tickId: settled.facts.tickId,
             playerID: playerID?.rawValue,
-            membershipChanged: membershipCoordinator.membershipEpoch != settled.membershipEpoch,
+            membershipChanged: membershipCoordinator.membershipEpoch != settled.facts.membershipEpoch,
             state: snapshot.values
         )
     }
 
     /// Drop one reference of the freeze identified by `freezeToken`. A token of a freeze that was
     /// already released (e.g. by auto-resume) is a no-op, so it cannot release a newer freeze.
-    /// Releasing the last reference resumes the land and runs the syncs deferred while frozen.
+    /// Releasing the last reference resumes the land and runs the syncs deferred while frozen;
+    /// it returns once that resume chain ended (plan §2.2, Codex M2 on #1565).
     public func debugResume(freezeToken: String) async -> DebugResumeResponse {
-        guard debugFreezeState.count > 0, freezeToken == debugFreezeState.token else {
-            return DebugResumeResponse(freezeCount: debugFreezeState.count, resumed: false)
+        guard case .freezeResumed(let answer)? = lagQuery("debugResume", .freezeResume(token: freezeToken)) else {
+            return DebugResumeResponse(freezeCount: 0, resumed: false)
         }
-        debugFreezeState.count -= 1
-        guard debugFreezeState.count == 0 else {
-            return DebugResumeResponse(freezeCount: debugFreezeState.count, resumed: false)
+        switch answer {
+        case .notMatched(let count), .dropped(let count):
+            return DebugResumeResponse(freezeCount: count, resumed: false)
+        case .released(let generation):
+            _ = try? await sendAndWait(.freezeAwaitResumed(generation: generation), cancellation: .ignoresCancel)
+            return DebugResumeResponse(freezeCount: 0, resumed: true)
         }
-        await debugReleaseFreeze()
-        return DebugResumeResponse(freezeCount: 0, resumed: true)
     }
 
     /// Whether at least one freeze reference is held.
     public func isDebugFrozen() -> Bool {
-        debugFreezeState.count > 0
+        core.read { $0.freeze != nil }
     }
 
     /// Override the auto-resume timeout (default from `DEBUG_FREEZE_TIMEOUT_SECONDS`).
-    /// Takes effect at the next freeze call.
+    /// Takes effect at the next freeze call; a held span's timer isn't re-armed.
     public func setDebugFreezeAutoResumeTimeout(_ timeout: Duration) {
-        debugFreezeState.autoResumeTimeout = timeout
+        coreSend("setDebugFreezeAutoResumeTimeout", .setFreezeDurations(autoResume: timeout, settleDeadline: nil))
     }
 
     /// Override the drain + settle deadline (default 10 s). Takes effect at the next freeze.
     public func setDebugFreezeSettleDeadline(_ deadline: Duration) {
-        debugFreezeState.settleDeadline = deadline
+        coreSend("setDebugFreezeSettleDeadline", .setFreezeDurations(autoResume: nil, settleDeadline: deadline))
     }
 
-    /// While frozen, record the request and return true so the caller skips this sync.
+    /// While frozen, record the request and return true so the caller skips this sync. A core
+    /// query from inside the keeper's sync turn: the adapter's core is neither stepping nor
+    /// reading there (plan §2.6, P3).
     func debugDeferSyncIfFrozen() -> Bool {
-        guard debugFreezeState.count > 0 else { return false }
-        debugFreezeState.deferredSyncNow = true
-        return true
+        guard case .applied(let deferred)? = lagQuery("debugDeferSyncIfFrozen", .freezeDeferSync) else { return false }
+        return deferred
     }
 
     private func debugIsCurrent(_ generation: UInt64) -> Bool {
-        debugFreezeState.generation == generation && debugFreezeState.count > 0
+        guard case .applied(let current)? = lagQuery("debugIsCurrent", .freezeIsCurrent(generation: generation)) else { return false }
+        return current
     }
 
-    /// Pause and drain the keeper, then settle (#546 L2d-1, plan §3.8.3): wait for the writer,
+    /// The auto-resume's warning (`flush`, `.freezeAutoResumed`).
+    func logFreezeAutoResumed(count: Int) {
+        logger.warning("Debug freeze auto-resumed after timeout", metadata: [
+            "landID": .string(landID),
+            "freezeCount": .stringConvertible(count),
+        ])
+    }
+
+    /// Tests: the held span's record.
+    func freezeForTesting() -> AdapterFreeze? {
+        core.read { $0.freeze }
+    }
+
+    /// Tests: the last span's generation (held or released).
+    func lastFreezeGenerationForTesting() -> UInt64 {
+        core.read { $0.freezeGeneration }
+    }
+
+    /// Tests: the held span's settled copy.
+    func freezeSettledForTesting() -> FreezeSettled? {
+        guard let record = freezeForTesting() else { return nil }
+        return flowBehavior.freezeSlots.settledCopy(generation: record.generation)
+    }
+
+    /// Tests: returns once span `generation`'s resume chain ended (at once when none runs).
+    func waitForFreezeResumeForTesting(generation: UInt64) async {
+        _ = try? await sendAndWait(.freezeAwaitResumedForTesting(generation: generation), cancellation: .ignoresCancel)
+    }
+
+    /// The settle's work (plan §2.3), the request under `.freeze`: pause and drain the keeper,
     /// then the keeper's settle turn (`LandKeeper.settleTurn`), which checks the fence and runs
-    /// the settle phase (`runSettlePhaseInTurn`), then publish. One deadline covers the drain,
-    /// the writer wait and the wait for the turn (the turn checks it when it starts, not while
-    /// it runs). `ticket` is this freeze's: every check after an await, and the publish, act only
-    /// while it is current.
-    private func debugSettle(
-        generation: UInt64,
-        ticket: Ticket<DebugFreezeKey>
-    ) async throws -> DebugFreezeState.Settled {
-        let deadline = ContinuousClock.now + debugFreezeState.settleDeadline
-        let drain = await keeper.debugDrain(generation: generation, timeout: debugFreezeState.settleDeadline)
-        guard debugFreezeTickets.isCurrent(ticket) else { throw DebugFreezeError.released }
+    /// the settle phase (`runSettlePhaseInTurn`). One deadline covers the drain, the writer wait
+    /// and the wait for the turn. It changes no adapter state: its result is the core's input,
+    /// and a release ends the key, which cancels this work and makes any result late.
+    func freezeSettleWork(generation: UInt64, settleDeadline: Duration) async -> Result<FreezeSettled, FreezeOutcome> {
+        let deadline = ContinuousClock.now + settleDeadline
+        let drain = await keeper.debugDrain(generation: generation, timeout: settleDeadline)
+        if Task.isCancelled { return .failure(.released) }
         switch drain {
         case .drained: break
-        case .timedOut: throw DebugFreezeError.settleTimedOut
-        case .released: throw DebugFreezeError.released
+        case .timedOut: return .failure(.settleTimedOut)
+        case .released: return .failure(.released)
         // A land that ended while the drain waited names that, not a timeout (#730).
-        case .closed(let failure): throw failure ?? LandInputRejection.landClosed
+        case .closed(let failure): return .failure(failure.map { .landFailed($0) } ?? .landClosed)
         }
         let fence = KeeperSettleFence(generation: generation, deadline: deadline)
-        var found: DebugFreezeState.Settled?
-        while found == nil {
+        while true {
             // Wait until earlier phases' frames left the writer, so the settle frames are not
             // queued behind them. Not skipped for back-pressure, and bounded by the deadline.
             if hasPendingStateElement {
                 let writerDrained = await waitForSyncCycleDrain(before: deadline)
-                guard debugFreezeTickets.isCurrent(ticket) else { throw DebugFreezeError.released }
-                guard writerDrained else { throw DebugFreezeError.settleTimedOut }
+                if Task.isCancelled { return .failure(.released) }
+                guard writerDrained else { return .failure(.settleTimedOut) }
             }
             await holds.at(.settleBeforeCommit)
+            // The attachment read at the call, as #1556's settle reads it (plan §2.3, Codex S7).
             let outcome = await keeper.settleTurnErased(attachment: keeperAttachment, fence: fence)
             switch outcome {
             case let .settled(state, tickId, membershipEpoch, _):
-                found = DebugFreezeState.Settled(state: state, tickId: tickId, membershipEpoch: membershipEpoch)
+                await holds.at(.settleBeforePublish)
+                return .success(FreezeSettled(state: state, facts: FreezeSettledFacts(tickId: tickId, membershipEpoch: membershipEpoch)))
             case let .failed(failure):
                 // The land ended in the settle's turn.
-                throw failure
+                return .failure(.landFailed(failure))
             case .timedOut:
-                throw DebugFreezeError.settleTimedOut
+                return .failure(.settleTimedOut)
             case .released, .refused(.notCurrent):
-                throw DebugFreezeError.released
+                return .failure(.released)
             case let .closed(failure):
                 // A failed land names its failure; a draining one is closed.
-                throw failure ?? LandInputRejection.landClosed
+                return .failure(failure.map { .landFailed($0) } ?? .landClosed)
             case .refused(.outputClosed):
-                throw outputGate.failure ?? LandInputRejection.landClosed
+                return .failure(.outputClosed(outputGate.failure))
             case .refused(.writerBusy):
                 // A sync cycle's element entered the writer since the wait: wait again.
-                guard debugFreezeTickets.isCurrent(ticket) else { throw DebugFreezeError.released }
+                if Task.isCancelled { return .failure(.released) }
             }
         }
-        guard let settled = found else { preconditionFailure("the settle loop ends only with a result") }
-        await holds.at(.settleBeforePublish)
-        // Checked after the last await, in the publish's segment, so a release meanwhile is
-        // never published and an older settle never writes over a newer freeze's state.
-        let published = debugFreezeTickets.ifCurrent(ticket) { _ -> Result<DebugFreezeState.Settled, any Error> in
-            // A land that failed or closed since the settle's turn has ended: name the cause
-            // instead of publishing a success for it (#730). All three reads are nonisolated.
-            if let failure = keeper.failure ?? outputGate.failure { return .failure(failure) }
-            if keeper.isDraining { return .failure(LandInputRejection.landClosed) }
-            if debugFreezeKeepsEventsUnsent { debugFreezeState.deferredSyncNow = true }
-            debugFreezeState.settled = settled
-            return .success(settled)
+    }
+
+    /// The resume chain's first request (plan §2.4): the keeper's resume of `generation`.
+    func freezeKeeperResumeWork(generation: UInt64) async -> AdapterMachine.Input {
+        await keeper.debugResume(generation: generation)
+        return .freezeKeeperResumed(generation: generation)
+    }
+
+    /// The resume chain's second request: the deferred sync as one outside request (a full phase
+    /// also covers broadcast-only changes). Whether the chain goes on to the joins' turn.
+    func freezeResumeSyncWork(runSyncNow: Bool) async -> Bool {
+        var deferredSync: InTurnSyncResult?
+        if runSyncNow {
+            deferredSync = await keeper.syncTurnNow(attachment: keeperAttachment, reason: .resume, ticket: nil)
         }
-        guard let published else { throw DebugFreezeError.released }
-        return try published.get()
+        await holds.at(.resumeAfterSync)
+        switch deferredSync {
+        case .deferredBackPressure:
+            // The writer still holds an earlier phase: the writer-drain retry (no periodic
+            // sync) or the next periodic phase delivers the deferred work and flips the ready
+            // joins. A second phase now would only defer again.
+            return false
+        case .failed, .landFailed:
+            // The land ends; nothing more to flip.
+            return false
+        case nil, .committed, .skipped, .notRequested, .unsupported:
+            return true
+        }
+    }
+
+    /// The resume chain's third request: a tickless land's join that became ready during the
+    /// freeze (its sync-only turn was skipped) needs its own turn (#69).
+    func freezeJoinSyncWork(generation: UInt64) async -> AdapterMachine.Input {
+        if hasJoinsAwaitingSyncIsolated() {
+            await keeper.requestJoinSyncTurn()
+        }
+        return .freezeJoinSynced(generation: generation)
+    }
+
+    /// Installs the settle's land-end read on the flow behavior (plan §2.3): the publish's three
+    /// nonisolated reads, read in the settle's success step.
+    nonisolated func installFreezeLandEnd() {
+        let keeper = keeper, outputGate = outputGate
+        flowBehavior.freezeSlots.installLandEnd {
+            if let failure = keeper.failure ?? outputGate.failure { return .landFailed(failure) }
+            if keeper.isDraining { return .landClosed }
+            return nil
+        }
     }
 
     /// Waits until the writer holds no sync cycle element; `false` when `deadline` passed first.
@@ -7889,97 +7922,8 @@ extension TransportAdapter {
     /// Events still queued (kept by the settle's phase, or queued since) that only the resume
     /// delivers: on a land without periodic sync nothing else sends them, and syncs are frozen.
     /// Read in the publish's segment and in the release's, so whichever runs sees them.
-    private var debugFreezeKeepsEventsUnsent: Bool {
+    var debugFreezeKeepsEventsUnsent: Bool {
         pendingEventManager.hasAnyEvents && !keeper.hasPeriodicSync
     }
 
-    /// Release the current freeze generation. Does not wait for an unfinished settle: it cancels
-    /// it, so a settle waiting for the writer or between retries ends at once instead of at its
-    /// deadline. After the ticket ends, so every check after its await sees the release and
-    /// throws `released`. It publishes nothing, and the keeper refuses to freeze a released
-    /// generation again.
-    private func debugReleaseFreeze() async {
-        let generation = debugFreezeState.generation
-        debugFreezeTickets.end(.freeze)
-        debugFreezeState.count = 0
-        debugFreezeState.autoResumeTask?.cancel()
-        debugFreezeState.autoResumeTask = nil
-        debugFreezeState.autoResumeGeneration &+= 1
-        debugFreezeState.settleTask?.cancel()
-        debugFreezeState.settleTask = nil
-        debugFreezeState.settled = nil
-        // Also checked here: a release before the settle's publish ends its ticket, so the
-        // publish never records the events the settle kept (#730).
-        let runSyncNow = debugFreezeState.deferredSyncNow || debugFreezeKeepsEventsUnsent
-        debugFreezeState.deferredSyncNow = false
-
-        await keeper.debugResume(generation: generation)
-
-        // Frozen again meanwhile: that freeze defers syncs itself; keep these for its resume.
-        guard debugFreezeState.count == 0 else {
-            debugFreezeState.deferredSyncNow = debugFreezeState.deferredSyncNow || runSyncNow
-            return
-        }
-        await debugResumeInTurn(runDeferredSync: runSyncNow)
-    }
-
-    /// The resume (#546 L2b, plan §3.4): step 1, the deferred sync as one outside request,
-    /// awaited (a full phase also covers broadcast-only changes); step 2, the join-sync
-    /// request, which branches on step 1's outcome.
-    private func debugResumeInTurn(runDeferredSync: Bool) async {
-        var deferredSync: InTurnSyncResult?
-        if runDeferredSync {
-            deferredSync = await keeper.syncTurnNow(attachment: keeperAttachment, reason: .resume, ticket: nil)
-        }
-        await holds.at(.resumeAfterSync)
-        // Frozen again across step 1: that freeze's resume requests the joins' turn. (A step 1
-        // that met the new freeze was skipped, and its phase deferred its sync again.)
-        guard debugFreezeState.count == 0 else { return }
-        switch deferredSync {
-        case .deferredBackPressure:
-            // The writer still holds an earlier phase: the writer-drain retry (no periodic
-            // sync) or the next periodic phase delivers the deferred work and flips the ready
-            // joins. A second phase now would only defer again.
-            return
-        case .failed, .landFailed:
-            // The land ends; nothing more to flip.
-            return
-        case nil, .committed, .skipped, .notRequested, .unsupported:
-            break
-        }
-        // Step 1 ran without joiners past the budget, or didn't run: a tickless land's join that
-        // became ready during the freeze (its sync-only turn was skipped) needs its own turn (#69).
-        if hasJoinsAwaitingSyncIsolated() {
-            await keeper.requestJoinSyncTurn()
-        }
-    }
-
-    private func debugRestartAutoResumeTimer() {
-        debugFreezeState.autoResumeTask?.cancel()
-        debugFreezeState.autoResumeGeneration &+= 1
-        let timerGeneration = debugFreezeState.autoResumeGeneration
-        let timeout = debugFreezeState.autoResumeTimeout
-        debugFreezeState.autoResumeTask = Task { [weak self] in
-            do {
-                try await safeTaskSleep(for: timeout)
-            } catch {
-                return
-            }
-            await self?.debugAutoResume(timerGeneration: timerGeneration)
-        }
-    }
-
-    private func debugAutoResume(timerGeneration: UInt64) async {
-        await holds.at(.debugFreezeAutoResumeFired)
-        guard debugFreezeState.count > 0,
-              debugFreezeState.autoResumeGeneration == timerGeneration else {
-            await holds.at(.debugFreezeAutoResumeStale)
-            return
-        }
-        logger.warning("Debug freeze auto-resumed after timeout", metadata: [
-            "landID": .string(landID),
-            "freezeCount": .stringConvertible(debugFreezeState.count),
-        ])
-        await debugReleaseFreeze()
-    }
 }

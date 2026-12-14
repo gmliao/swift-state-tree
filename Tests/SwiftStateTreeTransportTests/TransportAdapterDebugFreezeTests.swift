@@ -148,7 +148,13 @@ private actor DebugFreezeRecordingTransport: Transport {
     func clear() { sent.removeAll() }
 }
 
+/// The auto-resume timeout of the rows that fire it with a held clock (#1312 M4).
+private let autoResumeStepSeconds: Double = 5
+private let autoResumeStep: Duration = .seconds(5)
+
 private struct Fixture {
+    /// The adapter core's clock, when the fixture holds it (`heldClock`).
+    let clock: HeldTurnClock?
     let transport = DebugFreezeRecordingTransport()
     let keeper: LandKeeper<DebugFreezeAdapterState>
     let adapter: TransportAdapter
@@ -161,7 +167,11 @@ private struct Fixture {
     /// `attach: false` builds the adapter for the keeper but never calls `setTransport`; the
     /// attached fixture goes through the adapter harness and its in-turn join (#1333).
     /// `encodingConfig` nil keeps the adapter's default (JSON, events sent at once).
-    init(attach: Bool = true, encodingConfig: TransportEncodingConfig? = nil) async throws {
+    /// `heldClock`: the adapter's core runs on a `HeldTurnClock` (`clock`), so the auto-resume
+    /// fires when the test advances it (#1312 M4).
+    init(attach: Bool = true, heldClock: Bool = false, encodingConfig: TransportEncodingConfig? = nil) async throws {
+        let clock: HeldTurnClock? = heldClock ? HeldTurnClock() : nil
+        self.clock = clock
         let envConfig = TransportEnvConfig(
             enableDirtyTracking: true,
             useSnapshotForSync: true,
@@ -174,7 +184,7 @@ private struct Fixture {
             let harness = try await AdapterTestHarness(
                 makeDefinition(), initialState: DebugFreezeAdapterState(), transport: transport,
                 landID: "debug-freeze-adapter", transportEnvConfig: envConfig,
-                adapterOptions: AdapterTestOptions(encodingConfig: encodingConfig)
+                adapterOptions: AdapterTestOptions(encodingConfig: encodingConfig, clock: clock ?? SystemTurnClock())
             ) { adapter in
                 await adapter.setDebugFreezeSettleDeadline(freezeWithoutDeadline)
                 await adapter.setDebugFreezeAutoResumeTimeout(freezeWithoutDeadline)
@@ -241,6 +251,15 @@ private struct Fixture {
     /// Makes the state dirty with no sync after it, so a settle that commits clears the flag
     /// and one that planned nothing leaves it set (the per-player extraction counter can't tell:
     /// with the sync tables on it never moves).
+    /// Fires the held span's auto-resume (the clock moves `seconds` on) and returns once its
+    /// resume chain ended.
+    func fireAutoResume(seconds: Double = autoResumeStepSeconds) async throws {
+        let clock = try #require(clock, "fireAutoResume needs Fixture(heldClock: true)")
+        let generation = try #require(await adapter.freezeForTesting()?.generation, "no span is held")
+        clock.advance(seconds)
+        await adapter.waitForFreezeResumeForTesting(generation: generation)
+    }
+
     func makeDirty() async throws {
         try await update(headline: "unsettled", score: 7)
         try #require(await isStillDirty(), "the update left no dirty flag to observe")
@@ -396,37 +415,23 @@ struct TransportAdapterDebugFreezeTests {
 
     @Test("Auto-resume after the timeout; each freeze call restarts the timer")
     func autoResumeTimeoutResetsOnFreeze() async throws {
-        let f = try await Fixture()
-        // Each timer fires at once and is held where it fired, so the test decides when each one
-        // acts instead of racing its timeout against sleeps (#502).
-        await f.adapter.setDebugFreezeAutoResumeTimeout(.zero)
-        let first = TestGate(), second = TestGate(), stale = TestGate()
-        stale.open()
-        let holds = HoldRegistry<TransportAdapterHoldPoint>()
-            .on(.debugFreezeAutoResumeFired, arrival: 1) { await first.arrive() }
-            .on(.debugFreezeAutoResumeFired, arrival: 2) { await second.arrive() }
-            .on(.debugFreezeAutoResumeStale) { await stale.arrive() }
-        await f.adapter.installHolds(holds.hook)
-
+        let f = try await Fixture(heldClock: true)
+        let clock = try #require(f.clock)
+        // The core's clock decides when each timer fires (#1312 M4): no sleeps, no fire holds.
+        await f.adapter.setDebugFreezeAutoResumeTimeout(autoResumeStep)
+        let start = clock.now
         _ = try await f.adapter.debugFreeze()
-        #expect(await first.waitForArrivals(1), "the first timer did not fire")
-        // The second freeze call restarts the timer: the first one is replaced.
+        // Halfway, a second freeze call re-arms the timer: the first deadline is replaced.
+        clock.advance(2.5)
         _ = try await f.adapter.debugFreeze()
-        #expect(await second.waitForArrivals(1), "the restarted timer did not fire")
-
-        first.open()
-        #expect(await stale.waitForArrivals(1), "the replaced timer did not stand down")
-        // Only the restarted timer, still held, could have resumed.
-        #expect(await f.adapter.isDebugFrozen())
-
-        // The restarted timer's task, taken before it runs: its resume clears the field.
-        let timer = try #require(await f.adapter.debugFreezeState.autoResumeTask)
-        second.open()
-        await timer.value
+        // The first deadline passes. The core then sleeps for the second: its wake at the first
+        // instant, if any, has been handled.
+        clock.advance(2.5)
+        #expect(await clock.waitForSleep(until: start + .milliseconds(7500)), "the re-armed timer isn't the one slept for")
+        #expect(await f.adapter.isDebugFrozen(), "the replaced timer resumed the freeze")
+        try await f.fireAutoResume(seconds: 2.5)
         #expect(await f.adapter.isDebugFrozen() == false, "freeze did not auto-resume")
         #expect(await f.keeper.isDebugFrozen() == false)
-        #expect(holds.arrivalCount(at: .debugFreezeAutoResumeStale) == 1)
-        await f.adapter.installHolds(nil)
     }
 
     @Test("Auto-resume timeout reads DEBUG_FREEZE_TIMEOUT_SECONDS")
@@ -437,18 +442,14 @@ struct TransportAdapterDebugFreezeTests {
 
     @Test("A stale token after auto-resume does not release a newer freeze")
     func staleTokenAfterAutoResume() async throws {
-        let f = try await Fixture()
+        let f = try await Fixture(heldClock: true)
         // The timer fires at once and is held where it fired, so the test decides when it acts.
-        await f.adapter.setDebugFreezeAutoResumeTimeout(.zero)
+        await f.adapter.setDebugFreezeAutoResumeTimeout(autoResumeStep)
         let fired = TestGate()
         let holds = HoldRegistry<TransportAdapterHoldPoint>()
-            .on(.debugFreezeAutoResumeFired) { await fired.arrive() }
         await f.adapter.installHolds(holds.hook)
         let clientA = try await f.adapter.debugFreeze()
-        #expect(await fired.waitForArrivals(1), "the auto-resume timer did not fire")
-        let timer = try #require(await f.adapter.debugFreezeState.autoResumeTask)
-        fired.open()
-        await timer.value
+        try await f.fireAutoResume()
         await f.adapter.installHolds(nil)
         #expect(await f.adapter.isDebugFrozen() == false, "auto-resume did not fire")
 
@@ -510,24 +511,20 @@ struct TransportAdapterDebugFreezeTests {
 
     @Test("A freeze released before its settle commits reports released, not a token, and plans nothing")
     func releasedBeforeSettleFinished() async throws {
-        let f = try await Fixture()
+        let f = try await Fixture(heldClock: true)
         // The auto-resume fires at once; the settle is held between its writer wait and its
         // keeper job, so the release lands there (#546 L2b).
-        await f.adapter.setDebugFreezeAutoResumeTimeout(.zero)
+        await f.adapter.setDebugFreezeAutoResumeTimeout(autoResumeStep)
         let settle = TestGate(), fired = TestGate()
         let holds = HoldRegistry<TransportAdapterHoldPoint>()
             .on(.settleBeforeCommit) { await settle.arrive() }
-            .on(.debugFreezeAutoResumeFired) { await fired.arrive() }
         await f.adapter.installHolds(holds.hook)
         try await f.makeDirty()
 
         let adapter = f.adapter
         let freeze = Task { try await adapter.debugFreeze() }
         #expect(await settle.waitForArrivals(1), "the settle didn't reach its commit")
-        #expect(await fired.waitForArrivals(1), "the auto-resume didn't fire")
-        let timer = try #require(await f.adapter.debugFreezeState.autoResumeTask)
-        fired.open()
-        await timer.value
+        try await f.fireAutoResume()
         #expect(await f.keeper.isDebugFrozen() == false, "the auto-resume released the keeper")
         settle.open()
 
@@ -552,7 +549,7 @@ struct TransportAdapterDebugFreezeTests {
         #expect(await settle.waitForArrivals(1), "the settle didn't reach its commit")
         // Only the keeper's freeze ends: the adapter's generation is still current, so only the
         // keeper's own check can refuse.
-        await f.keeper.debugResume(generation: await f.adapter.debugFreezeState.generation)
+        await f.keeper.debugResume(generation: await f.adapter.lastFreezeGenerationForTesting())
         settle.open()
 
         await #expect(throws: DebugFreezeError.released) {
@@ -602,25 +599,21 @@ struct TransportAdapterDebugFreezeTests {
 
     @Test("A freeze released and frozen again before the first settle's keeper job: the old settle reports released, the new one settles")
     func refreezeBeforeSettleCommit() async throws {
-        let f = try await Fixture()
-        await f.adapter.setDebugFreezeAutoResumeTimeout(.zero)
+        let f = try await Fixture(heldClock: true)
+        await f.adapter.setDebugFreezeAutoResumeTimeout(autoResumeStep)
         // One gate per settle, so each job's outcome is checked on its own.
         let firstSettle = TestGate(), secondSettle = TestGate(), fired = TestGate()
         await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
             .on(.settleBeforeCommit, arrival: 1) { await firstSettle.arrive() }
             .on(.settleBeforeCommit, arrival: 2) { await secondSettle.arrive() }
-            .on(.debugFreezeAutoResumeFired) { await fired.arrive() }
             .hook)
         try await f.makeDirty()
 
         let adapter = f.adapter
         let first = Task { try await adapter.debugFreeze() }
         try #require(await firstSettle.waitForArrivals(1), "the first settle didn't reach its commit")
-        #expect(await fired.waitForArrivals(1), "the auto-resume didn't fire")
-        let timer = try #require(await f.adapter.debugFreezeState.autoResumeTask)
         await f.adapter.setDebugFreezeAutoResumeTimeout(freezeWithoutDeadline)
-        fired.open()
-        await timer.value
+        try await f.fireAutoResume()
         #expect(await f.keeper.isDebugFrozen() == false, "the auto-resume released the first freeze")
 
         // The second freeze, a new generation, reaches the same point and waits there.
@@ -745,7 +738,7 @@ struct TransportAdapterDebugFreezeTests {
 
         // The publish names the cause, not a success for a land that has ended.
         await expectLandFailure(.syncEncode) { try await freeze.value }
-        #expect(await f.adapter.debugFreezeState.settled == nil, "the settle of a failed land was published")
+        #expect(await f.adapter.freezeSettledForTesting() == nil, "the settle of a failed land was published")
         #expect(await f.adapter.isDebugFrozen() == false)
         await f.adapter.installHolds(nil)
     }
@@ -770,7 +763,7 @@ struct TransportAdapterDebugFreezeTests {
         await #expect(throws: LandInputRejection.landClosed) {
             try await freeze.value
         }
-        #expect(await f.adapter.debugFreezeState.settled == nil, "the settle of a closed land was published")
+        #expect(await f.adapter.freezeSettledForTesting() == nil, "the settle of a closed land was published")
         await f.adapter.installHolds(nil)
         await shutdown.value
     }
@@ -778,29 +771,25 @@ struct TransportAdapterDebugFreezeTests {
     @Test("An auto-resume between the settle's turn and its publish still delivers the events the freeze kept, on a land without periodic sync (#730)")
     func autoResumeBeforePublishDeliversKeptEvents() async throws {
         // MessagePack messages: an event waits in the queue for the next merged frame.
-        let f = try await Fixture(encodingConfig: TransportEncodingConfig(message: .messagepack, stateUpdate: .opcodeMessagePack))
+        let f = try await Fixture(heldClock: true, encodingConfig: TransportEncodingConfig(message: .messagepack, stateUpdate: .opcodeMessagePack))
         #expect(f.keeper.hasPeriodicSync == false)
         // The auto-resume fires at once and waits at its hold; the settle waits at its publish.
-        await f.adapter.setDebugFreezeAutoResumeTimeout(.zero)
+        await f.adapter.setDebugFreezeAutoResumeTimeout(autoResumeStep)
         let publish = TestGate(), fired = TestGate()
         defer { publish.open(); fired.open() }
         await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
             .on(.settleBeforePublish) { await publish.arrive() }
-            .on(.debugFreezeAutoResumeFired) { await fired.arrive() }
             .hook)
 
         let adapter = f.adapter
         let freeze = Task { try await adapter.debugFreeze() }
         #expect(await publish.waitForArrivals(1), "the settle didn't reach its publish")
-        #expect(await fired.waitForArrivals(1), "the auto-resume didn't fire")
         // Queued while frozen: nothing sends it before the resume.
         await f.adapter.sendEvent(AnyServerEvent(DebugFreezeNoticeEvent(note: "kept-notice")), to: .all)
         #expect(frames(await f.aliceFrames(), contain: "kept-notice") == false, "the event left while frozen")
 
         // The release runs before the publish, which then finds its ticket ended.
-        let timer = try #require(await f.adapter.debugFreezeState.autoResumeTask)
-        fired.open()
-        await timer.value
+        try await f.fireAutoResume()
         #expect(await f.adapter.isDebugFrozen() == false, "the auto-resume released the freeze")
         // The release awaited the resume's sync; the writer then sends what it queued.
         let writer = await f.adapter.outboundWriter
@@ -847,7 +836,7 @@ struct TransportAdapterDebugFreezeTests {
         // frozen defer, so it skips, leaves its sync to the resume and plans nothing.
         let result = await f.keeper.syncTurnNow(attachment: f.keeper.attachmentForTesting, reason: .syncNow)
         #expect(result == .skipped)
-        #expect(await f.adapter.debugFreezeState.deferredSyncNow, "the skipped phase left its sync to the resume")
+        #expect(await f.adapter.freezeForTesting()?.deferredSyncNow == true, "the skipped phase left its sync to the resume")
         #expect(await f.isStillDirty(), "the ordinary phase planned nothing")
         #expect(patchCount(await f.aliceFrames()) == 0, "nothing was sent while the settle was held")
         settle.open()
@@ -861,36 +850,32 @@ struct TransportAdapterDebugFreezeTests {
 
     @Test("A released and refrozen freeze, the old settle held before its keeper turn: it is refused and publishes nothing over the new one's result")
     func oldSettleWritesNothingAfterRefreeze() async throws {
-        let f = try await Fixture()
-        await f.adapter.setDebugFreezeAutoResumeTimeout(.zero)
+        let f = try await Fixture(heldClock: true)
+        await f.adapter.setDebugFreezeAutoResumeTimeout(autoResumeStep)
         let firstSettle = TestGate(), fired = TestGate()
         defer { firstSettle.open(); fired.open() }
         await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
             .on(.settleBeforeCommit, arrival: 1) { await firstSettle.arrive() }
-            .on(.debugFreezeAutoResumeFired) { await fired.arrive() }
             .hook)
         try await f.makeDirty()
 
         let adapter = f.adapter
         let first = Task { try await adapter.debugFreeze() }
         try #require(await firstSettle.waitForArrivals(1), "the first settle didn't reach its keeper turn")
-        #expect(await fired.waitForArrivals(1), "the auto-resume didn't fire")
-        let timer = try #require(await f.adapter.debugFreezeState.autoResumeTask)
         await f.adapter.setDebugFreezeAutoResumeTimeout(freezeWithoutDeadline)
-        fired.open()
-        await timer.value
+        try await f.fireAutoResume()
 
         // The second freeze settles while the first is still held.
         try await f.update(headline: "second-freeze", score: 9)
         let second = try await f.adapter.debugFreeze()
-        let published = try #require(await f.adapter.debugFreezeState.settled)
+        let published = try #require(await f.adapter.freezeSettledForTesting())
         #expect((published.state as? DebugFreezeAdapterState)?.headline == "second-freeze")
 
         firstSettle.open()
         await #expect(throws: DebugFreezeError.released) {
             try await first.value
         }
-        let after = try #require(await f.adapter.debugFreezeState.settled, "the old settle cleared the new result")
+        let after = try #require(await f.adapter.freezeSettledForTesting(), "the old settle cleared the new result")
         #expect((after.state as? DebugFreezeAdapterState)?.headline == "second-freeze", "the old settle wrote over the new result")
         #expect(try await f.adapter.debugProjection(playerID: nil).state["headline"] == .string("second-freeze"))
         await f.adapter.installHolds(nil)
@@ -899,15 +884,14 @@ struct TransportAdapterDebugFreezeTests {
 
     @Test("A released and refrozen freeze, the old settle held before its publish: it committed, and its publish ticket keeps it off the new one's result")
     func oldSettleHeldAtPublishWritesNothingAfterRefreeze() async throws {
-        let f = try await Fixture()
-        await f.adapter.setDebugFreezeAutoResumeTimeout(.zero)
+        let f = try await Fixture(heldClock: true)
+        await f.adapter.setDebugFreezeAutoResumeTimeout(autoResumeStep)
         let firstPublish = TestGate(), fired = TestGate()
         defer { firstPublish.open(); fired.open() }
         // The auto-resume is held where it fired, so the release lands only after the first
         // settle's keeper turn committed and the settle waits at its publish.
         await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
             .on(.settleBeforePublish, arrival: 1) { await firstPublish.arrive() }
-            .on(.debugFreezeAutoResumeFired) { await fired.arrive() }
             .hook)
         try await f.makeDirty()
 
@@ -915,17 +899,14 @@ struct TransportAdapterDebugFreezeTests {
         let first = Task { try await adapter.debugFreeze() }
         try #require(await firstPublish.waitForArrivals(1), "the first settle didn't reach its publish")
         #expect(await !f.isStillDirty(), "the first settle's keeper turn committed")
-        #expect(await fired.waitForArrivals(1), "the auto-resume didn't fire")
-        let timer = try #require(await f.adapter.debugFreezeState.autoResumeTask)
         await f.adapter.setDebugFreezeAutoResumeTimeout(freezeWithoutDeadline)
-        fired.open()
-        await timer.value
+        try await f.fireAutoResume()
         #expect(await f.adapter.isDebugFrozen() == false, "the auto-resume released the first freeze")
 
         // The second freeze settles while the first waits at its publish.
         try await f.update(headline: "second-freeze", score: 9)
         let second = try await f.adapter.debugFreeze()
-        let published = try #require(await f.adapter.debugFreezeState.settled)
+        let published = try #require(await f.adapter.freezeSettledForTesting())
         #expect((published.state as? DebugFreezeAdapterState)?.headline == "second-freeze")
 
         // Only the publish's ticket check keeps the first settle's copy out.
@@ -933,7 +914,7 @@ struct TransportAdapterDebugFreezeTests {
         await #expect(throws: DebugFreezeError.released) {
             try await first.value
         }
-        let after = try #require(await f.adapter.debugFreezeState.settled, "the old settle cleared the new result")
+        let after = try #require(await f.adapter.freezeSettledForTesting(), "the old settle cleared the new result")
         #expect((after.state as? DebugFreezeAdapterState)?.headline == "second-freeze", "the old settle wrote over the new result")
         #expect(try await f.adapter.debugProjection(playerID: nil).state["headline"] == .string("second-freeze"))
         await f.adapter.installHolds(nil)
@@ -1008,7 +989,7 @@ struct TransportAdapterDebugFreezeTests {
         let adapter = f.adapter
         let freeze = Task { try await adapter.debugFreeze() }
         try #require(await settle.waitForArrivals(1), "the settle didn't reach its keeper turn")
-        await f.keeper.debugResume(generation: await f.adapter.debugFreezeState.generation)
+        await f.keeper.debugResume(generation: await f.adapter.lastFreezeGenerationForTesting())
         await f.keeper.submitLandFailure(LandFailure(
             kind: .syncEncode, detail: "test failure", position: LandFailurePosition(stage: .syncPhase)
         ))
@@ -1034,7 +1015,7 @@ struct TransportAdapterDebugFreezeTests {
         let adapter = f.adapter
         let freeze = Task { try await adapter.debugFreeze() }
         try #require(await settle.waitForArrivals(1), "the settle didn't reach its keeper turn")
-        await f.keeper.debugResume(generation: await f.adapter.debugFreezeState.generation)
+        await f.keeper.debugResume(generation: await f.adapter.lastFreezeGenerationForTesting())
         settle.open()
 
         await #expect(throws: DebugFreezeError.settleTimedOut) {
