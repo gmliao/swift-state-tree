@@ -174,11 +174,11 @@ final class JoinAttemptEnd: @unchecked Sendable {
     private let lock = NSLock()
     private var ended = false
     private var flipped = false
-    private var keeperJoinStarted = false
 
-    var isKeeperJoinStarted: Bool { lock.withLock { keeperJoinStarted } }
-
-    func markKeeperJoinStarted() { lock.withLock { keeperJoinStarted = true } }
+    /// Whether the keeper join started: the stage moved past `mapping` (#546 B3-3d 1c).
+    var isKeeperJoinStarted: Bool {
+        lock.withLock { lifecycle != .mapping && lifecycle != .timedOut }
+    }
 
     var isFlipped: Bool { lock.withLock { flipped } }
 

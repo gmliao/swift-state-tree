@@ -184,6 +184,7 @@ extension LiveLandTurns {
             reply = try await withTaskCancellationHandler {
                 try await callNoted(.join(call), cancellation: .ignoresCancel)
             } onCancel: {
+                self.keeperHolds.joinTaskCancels.add(1, ordering: .relaxed)
                 cancellation.set()
                 // Only a wake: the flag, set first, decides. Through the keeper's standing void
                 // credit once the land started (#546 B3-3d PR 1a, §R5.3); before that, the input.

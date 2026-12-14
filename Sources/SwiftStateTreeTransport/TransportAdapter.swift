@@ -887,9 +887,6 @@ package actor TransportAdapter: TransportDelegate {
         var state: State = .started
         /// The session's disconnect ran before the join's end item, in either state.
         var left = false
-        /// The keeper's join returned, with its outcome or its failure; only the end item is
-        /// left. From here a cancel changes nothing.
-        var keeperReturned = false
         /// The key of the join end that owns this record (`endJoin`), set when the end is begun:
         /// its removal compares it, so an end never removes another attempt's record by the
         /// session's ID alone.
@@ -2399,7 +2396,7 @@ package actor TransportAdapter: TransportDelegate {
     /// done, is left alone (false): the keeper's state already changed or is changing, its
     /// resolvers are bounded by their own deadline, and an in-turn join's flip waits for what is
     /// left of the budget. So is one whose keeper join returned (or threw) before the router saw
-    /// it (`attemptEnd.isKeeperJoinStarted`): the router's handler answers with its outcome.
+    /// it (the attempt's stage past `mapping`): the router's handler answers with its outcome.
     ///
     /// - Parameter connectionGeneration: The connection the router accepted for the session. The
     ///   session was never admitted, so the adapter has none recorded: the final frame and every
@@ -2431,26 +2428,43 @@ package actor TransportAdapter: TransportDelegate {
         attemptEnd: JoinAttemptEnd,
         connectionGeneration: UInt64? = nil
     ) -> JoinBudgetAnswer {
-        // In the keeper's join and not admitted: the join may be waiting for a tick, which no
-        // deadline bounds, so it is cancelled (before its insert the keeper voids it). Its
-        // handler still answers with the outcome. Only the attempt this expiry was given: a
-        // later attempt under a reused session ID isn't its to cancel.
-        // Not once the keeper's join has returned and only its end item waits in the queue:
-        // a cancel changes nothing then, the budget didn't end the join, and a join that
-        // failed by a cancellation of its own must not be read as the budget's void.
-        if let record = joinAttempts[sessionID], record.state == .started, record.isLive, !record.keeperReturned,
-           record.attemptEnd === attemptEnd {
-            record.handle?.cancel()
-            return .cancelled
+        // The attempt's stage decides, in one locked operation (`expire()`, #546 B3-3d 1c, plan
+        // "One lifecycle the budget reads"), after this segment validated the record. The
+        // admission, a disconnect and a replacement are adapter operations too, so none runs
+        // between the validation and the decision.
+        if attemptEnd.stage != .mapping {
+            // In the keeper's join: only a live, matching record still `.started` (the join may
+            // be waiting for a tick, which no deadline bounds). Only the attempt this expiry was
+            // given: a later attempt under a reused session ID isn't its to end.
+            guard let record = joinAttempts[sessionID], record.state == .started, record.isLive,
+                  record.attemptEnd === attemptEnd else { return .leftToHandler }
+            switch attemptEnd.expire() {
+            case .voided:
+                // Ended under the lock, not through a cancel of the join's task: the keeper reads
+                // the flag at each step before its insert, and the wake makes a parked join read
+                // it. The handler still answers with the outcome; a pre-insert void reads as the
+                // timeout.
+                keeper.wakeVoidedJoins()
+                return .cancelled
+            case .leftToHandler(let ensureWake):
+                // `admitted` or later: the budget didn't end the join, and a join that failed by
+                // a cancellation of its own isn't read as the budget's void. Already ended by
+                // another ender at `keeperStarted`: its wake is ensured (the coalescing setter
+                // posts only when no void is pending).
+                if ensureWake { keeper.wakeVoidedJoins() }
+                return .leftToHandler
+            case .timedOut:
+                preconditionFailure("TransportAdapter.answerJoinBudget: timedOut past mapping")
+            }
         }
-        guard !attemptEnd.isKeeperJoinStarted,
-              joinAttempts[sessionID] == nil,
+        guard joinAttempts[sessionID] == nil,
               joiningSessions[sessionID] == nil,
               membershipCoordinator.playerID(for: sessionID) == nil
         else { return .leftToHandler }
+        // `mapping → timedOut`, ended, under the lock: winning it is the timeout's ownership.
         // Not `endedSessions` alone: it evicts its oldest entries, and an admission can stay
         // queued while thousands of the land's sessions end.
-        attemptEnd.markEnded()
+        guard attemptEnd.expire() == .timedOut else { return .leftToHandler }
         // #1295: the attempt's start, if it was queued, ends now (its places freed) unless it is
         // past its commit, where `joinStartAct`'s `isEnded` refuses it. After the mark, in this
         // segment: every order against the grant ends the same way.
@@ -2798,6 +2812,9 @@ package actor TransportAdapter: TransportDelegate {
         // Only a live attempt that hasn't been admitted: one whose connection left or was closed
         // is answered `.notAdmitted`, and its join's end leaves the entry.
         guard let expected = joinAttempts[sessionID], expected.state == .started, expected.isLive else { return .notAdmitted }
+        // `keeperStarted → admitted` under the attempt end's lock (#546 B3-3d 1c, rev 13): false
+        // once any ender ended the attempt, so the ended check and the move are one step.
+        if let attemptEnd = expected.attemptEnd, !attemptEnd.advance(to: .admitted) { return .notAdmitted }
         joinAttempts[sessionID]?.state = .admitted(entryGeneration)
         _ = admitJoining(
             sessionID: sessionID,
@@ -3311,10 +3328,15 @@ package actor TransportAdapter: TransportDelegate {
             pendingJoinStarts[key]?.refusal = .alreadyJoined
             return nil
         }
-        if let joinAttempt { memberJoinAttempts[sessionID] = joinAttempt }
         // In the segment of the checks above: the keeper's outcome answers the attempt from
-        // here (#860).
-        attemptEnd?.markKeeperJoinStarted()
+        // here (#860). `mapping → keeperStarted` under the attempt end's lock (#546 B3-3d 1c):
+        // false when an ender off this actor (the router's `removeSession`) ended the attempt
+        // after the check above, which is then refused as that check refuses it.
+        if let attemptEnd, !attemptEnd.advance(to: .keeperStarted) {
+            staleJoinAttemptsRefused += 1
+            return nil
+        }
+        if let joinAttempt { memberJoinAttempts[sessionID] = joinAttempt }
 
         // The handle exists, and the record is written, before any await: a disconnect, a
         // close or the budget that comes while the join is on its way to its intake finds it.
@@ -3351,8 +3373,10 @@ package actor TransportAdapter: TransportDelegate {
             let ended: Result<KeeperJoinOutcome, any Error>
             do { ended = .success(try await handle.outcome()) } catch { ended = .failure(error) }
             await self.holds.at(.keeperJoinOutcomeBeforeReturn)
-            // On the adapter, in the segment that resumes with the keeper's answer.
-            self.joinAttempts[sessionID]?.keeperReturned = true
+            // On the adapter, in the segment that resumes with the keeper's answer: the outcome's
+            // publication to the attempt (`outcomeReceived`), the linearization point the
+            // budget's expiry reads (#546 B3-3d 1c, rev 13). A direct join has no attempt end.
+            attemptEnd?.advance(to: .outcomeReceived)
             await self.holds.at(.keeperJoinOutcome)
             return try await self.endJoin(ended, clientID: clientID, sessionID: sessionID, playerID: PlayerID(playerSession.playerID))
         }

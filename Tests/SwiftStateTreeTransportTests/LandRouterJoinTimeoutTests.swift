@@ -728,9 +728,11 @@ struct LandRouterJoinTimeoutTests {
     }
 
     /// #954 5c: on the join flow a tick land's join commits at the land's next tick, and the
-    /// budget is the one bound on that wait. Its expiry cancels the keeper's join, which sees
-    /// the cancel at its input turn: the client gets JOIN_DENIED at that tick, not before, and
-    /// no player is inserted.
+    /// budget is the one bound on that wait. Its expiry voids the keeper's join, which sees the
+    /// void at its input turn: the client gets JOIN_DENIED at that tick, not before, and no
+    /// player is inserted.
+    /// r29c-2 (#546 B3-3d 1c, rev 12.1): the expiry at `keeperStarted` ends the attempt under
+    /// its lock and wakes the keeper; it never cancels the join's task (zero cancel handlers).
     @Test(
         "Tick land: a budget that runs out while the join waits for its tick answers JOIN_DENIED at that tick, not before"
     )
@@ -758,11 +760,12 @@ struct LandRouterJoinTimeoutTests {
         #expect(await connection.frames.isEmpty, "the client was answered before the tick")
         #expect(!(await connection.closed))
 
-        // The tick's input turn sees the cancel: the join is void, and the client is answered.
+        // The tick's input turn sees the void: the join is void, and the client is answered.
         await keeper.stepTickOnce()
         await join.value
         await h.expectTimedOut(connection, .admission)
-        #expect(await h.players.isEmpty, "the cancelled join inserted its player")
+        #expect(await h.players.isEmpty, "the voided join inserted its player")
+        #expect(keeper.testPort.joinTaskCancels == 0, "the budget cancelled the join's task")
     }
 
     /// #1329, item 1 (#179, decision a): a debug freeze stops the ticks, and the budget's expiry

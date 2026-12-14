@@ -56,6 +56,11 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
         await core.releaseOwner(owner)
     }
 
+    /// How many join tasks were cancelled on this keeper (their cancel handlers ran).
+    package var joinTaskCancels: Int {
+        keeper.liveTurns?.keeperHolds.joinTaskCancels.load(ordering: .relaxed) ?? 0
+    }
+
     /// The workers parked on a test gate now.
     package func parkedWorkers() async -> Int {
         guard let core = keeper.liveTurns else { return 0 }

@@ -410,6 +410,18 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol {
         }
     }
 
+    /// A join caller's void flag (its `attemptEnded`) was set with no cancel of the join's task:
+    /// the budget's expiry at `keeperStarted` (#546 B3-3d 1c, plan "One lifecycle the budget
+    /// reads"). Only a wake, through the standing void credit (§R5.3); the flag, set first,
+    /// decides, and a parked join reads it at the scan the wake leads to. No credit is armed
+    /// before the land's start, when the join hasn't reached the core and reads the flag at each
+    /// of its steps, or after the retirement, when the drain ends the join with the land; so no
+    /// other wake is needed (the cancel handler's `.joinCallerCancelled` fallback serves a
+    /// keeper let go with its core still stepping, which can't call this).
+    package nonisolated func wakeVoidedJoins() {
+        _ = liveTurns?.keeperBehavior.flowReads?.credits.postVoid()
+    }
+
     /// Tests: the failure noted by `notePendingFailure(_:)`, if any: taken by the core, or posted
     /// and not yet taken.
     package nonisolated var pendingFailureForTesting: LandFailure? { landNotedFailure.failure ?? postedFailureForTesting.failure }

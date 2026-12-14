@@ -139,6 +139,10 @@ final class LiveLandTurnsKeeperHolds: @unchecked Sendable {
     /// production core pays one atomic load per resolver run.
     private let harnessAttached = Atomic<Bool>(false)
     private var harnessStored = KeeperHarnessSeams()
+    /// Tests: how many join tasks were cancelled (`joinReportingAdmission`'s cancel handler).
+    /// The budget's expiry voids a join through its flag and a wake, never through a cancel
+    /// (#546 B3-3d 1c, r29c-2); a disconnect and a close outside the lanes still cancel.
+    let joinTaskCancels = Atomic<Int>(0)
 
     /// The attached harness's seams, or nil when none is attached.
     var harness: KeeperHarnessSeams? {
