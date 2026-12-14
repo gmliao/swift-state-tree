@@ -16,7 +16,8 @@ export interface WebSocketCloseEvent extends WebSocketEvent {
 
 export interface WebSocketMessageEvent extends WebSocketEvent {
   type: 'message'
-  data: string | ArrayBuffer
+  /** A text frame's string, or a binary frame's bytes: an `ArrayBuffer`, or a `Blob` from a port whose `binaryType` is 'blob' (#1488). */
+  data: string | ArrayBuffer | Blob
 }
 
 export interface WebSocketConnection {

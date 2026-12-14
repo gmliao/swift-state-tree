@@ -260,11 +260,25 @@ describe('a binary frame still being read when its socket is dropped (#190)', ()
     registerWebSocketFactory(factory)
   })
 
+  it('is read and decoded on a live socket (#1488)', async () => {
+    const runtime = makeRuntime()
+    const socket = await connectOpen(runtime, 1)
+    const blob = new HeldBlob(undefinedSlotFrame)
+    socket.onmessage?.({ type: 'message', data: blob })
+    await blob.readStarted
+    blob.release()
+    await blob.readEnded
+    // The runtime's check and decode run in the continuation after the read: one macrotask later
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // The frame names a slot never defined: decoding it is what counts the error, so the Blob was read and decoded.
+    expect(runtime.decodeErrorStats()).toMatchObject({ beforeLeave: 1, afterLeave: 0 })
+  })
+
   it('is dropped after disconnect(), not decoded against the cleared key maps', async () => {
     const runtime = makeRuntime()
     const socket = await connectOpen(runtime, 1)
     const blob = new HeldBlob(undefinedSlotFrame)
-    socket.onmessage?.({ type: 'message', data: blob as unknown as ArrayBuffer }) // a port that leaves binaryType as 'blob' delivers a Blob; the port's type names string or ArrayBuffer (#1488)
+    socket.onmessage?.({ type: 'message', data: blob }) // a port that leaves binaryType as 'blob' delivers a Blob (#1488)
     await blob.readStarted
     runtime.disconnect()
     blob.release()
@@ -278,7 +292,7 @@ describe('a binary frame still being read when its socket is dropped (#190)', ()
     const runtime = makeRuntime()
     const first = await connectOpen(runtime, 1)
     const blob = new HeldBlob(undefinedSlotFrame)
-    first.onmessage?.({ type: 'message', data: blob as unknown as ArrayBuffer }) // a port that leaves binaryType as 'blob' delivers a Blob; the port's type names string or ArrayBuffer (#1488)
+    first.onmessage?.({ type: 'message', data: blob }) // a port that leaves binaryType as 'blob' delivers a Blob (#1488)
     await blob.readStarted
     runtime.disconnect()
     await connectOpen(runtime, 2)
