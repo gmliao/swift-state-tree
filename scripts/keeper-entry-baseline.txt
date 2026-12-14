@@ -250,7 +250,7 @@
 1 adapter-init Tests/SwiftStateTreeTransportTests/AdapterErasureGoldenTests.swift
 1 keeper-init Tests/SwiftStateTreeTransportTests/AdapterErasureGoldenTests.swift
 1 keeper-tick Tests/SwiftStateTreeTransportTests/AdapterErasureGoldenTests.swift
-7 adapter-init Tests/SwiftStateTreeTransportTests/AdapterLateRegistrationTests.swift
+5 adapter-init Tests/SwiftStateTreeTransportTests/AdapterLateRegistrationTests.swift
 2 keeper-init Tests/SwiftStateTreeTransportTests/AdapterLateRegistrationTests.swift
 2 keeper-join Tests/SwiftStateTreeTransportTests/AdapterLateRegistrationTests.swift
 3 keeper-leave Tests/SwiftStateTreeTransportTests/AdapterLateRegistrationTests.swift
