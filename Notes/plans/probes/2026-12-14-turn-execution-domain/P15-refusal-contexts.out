@@ -1,0 +1,7 @@
+# commit 82b07ee1ab0802047a90b719ea0f6149755cc25b · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+in the machine's step: land ended: reentry refused: Keeper is in its step or in a call
+  owner: gate closed 1x, posted 0x; land failure: reentry refused: Keeper is in its step or in a call
+outside the machine's step: reentry refused: Adapter is in its step or in a call
+  owner: gate closed 1x, posted 1x; land failure: reentry refused: Adapter is in its step or in a call
+idle, an await hop (no refusal): 1
+  owner: gate closed 0x, posted 0x; land failure: none

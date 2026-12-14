@@ -1,127 +1,142 @@
 # A turn execution domain: actors that share one executor, with in-step calls declared (#1533)
 
-Rev 2 (rev 1.2 at 748ccda2c was NOT GO from the Codex delta: 4 must, 4 should, 5 nit; each point below was probed on 6.4.3 before the text changed; the maintainer's Q1 and Q2 decisions stand). Rev 1.2 (the maintainer decided Q1 (a refused re-entry ends that land, §3 rule 6) and Q2 (two call kinds, `tell` and `ask`, §4); a rev 1.1 GO from Review, 2 nits folded in). Rev 1.1 (rev 0 NOT GO from Review: 2 must, 3 should, folded in rev 1; rev 0 Codex track, read-only: 8 must, 5 should, 5 nit, folded in here). Base: main 2089e502. Plan and probes only: no `Sources/` change. Probes ran on `swift:6.4.3-noble` (Swift 6.4.3, x86_64 Linux, debug), in the pinned Linux dev container. P5 (per-call overhead, release) is not run; it is a named follow-up for a measurement brief (§9).
+Rev 3: **narrowed to the live domain.** The maintainer said replay will be redesigned later and is out of scope for now, so the replay mechanics (the journal, how a failure replays, a headless keeper's gate and full answer, the requester's replay identity, the `machine` member's replay role) moved to §5, "Input to #612", which states each open question and stops. What stays is the live contract: one executor, guarded calls between the members, `tell` and `ask` with plain-data comparable requests, one refusal route that ends the land. History: rev 0 and 1 answered Review and a Codex track on the probes; rev 2 (82b07ee1a) was NOT GO from a second Codex track; rev 3 answers its live points and Review's, each live point probed on the toy on 6.4.3 before the text changed. Base: main 2089e502. Plan and probes only: no `Sources/` change. Probes ran on `swift:6.4.3-noble` (Swift 6.4.3, x86_64 Linux, debug), in the pinned Linux dev container. P5 (the issue's per-call overhead measurement, release build) is not run; it is a named follow-up for a measurement brief.
 
 ## 1. The problem, and what the probes add
 
-A land's keeper, its turn core and its transport adapter run on one serial executor (`LandExecutorHost`, `LiveLandTurns.swift:75`), and code crosses between them with `assumeIsolated`. `SwiftStateTurns` has no notion of it. The issue (#1533) lists six places that depend on the shared executor; §6 maps each to a site and a call kind.
+A land's keeper, its turn core and its transport adapter run on one serial executor (`LandExecutorHost`, `LiveLandTurns.swift:75`), and code crosses between them with `assumeIsolated`. `SwiftStateTurns` has no notion of it. The issue (#1533) lists six places that depend on the shared executor; §6 maps each to a site and a call kind. This change gives the three actors one executor and one place to declare and guard the calls between them.
 
-Codex's core point, which this revision adopts: **sharing an executor is not sharing a replay boundary.** A replayed keeper is headless; adapter activity stays out of keeper replay. The domain gives the three actors one executor and one place to declare and guard calls between them; what a call means for replay depends on which side of the replayed machine it is on (§4).
+What the probes settled (all on the toy, Swift 6.4.3, region isolation included: probes run at `-emit-sil` or as full compiles, never `-typecheck` alone):
 
-What the probes settled (all on 6.4.3, region isolation included: probes run at `-emit-sil` or as full compiles, never `-typecheck` alone):
-
-- **P1, P1b** A call from one member to another inside a step compiles with no `@unchecked`, no `nonisolated(unsafe)` and no `unowned(unsafe)`. The first attempt did not. P1b reproduces why, case by case: (A) the domain's `assumeIsolated` closure captures the non-`Sendable` handle (`sending 'self' risks causing data races`) and a plain body (`sending 'body'`); (B) a plain body alone fails the same way; (C) a `@Sendable` body that touches the caller's isolated state fails (`actor-isolated property 'local' can not be mutated from a nonisolated context`); (C0) a `@Sendable` body over an immutable `Sendable` value passes. Actors are `Sendable`, so capturing one (`let me = self` in P3) is fine; what fails is capturing the non-`Sendable` handle or the caller's state. The constraint is wanted: what crosses is values.
-- **P2** At `-emit-sil`: a synchronous call from nonisolated code (CASE1) fails; a handle sent into a task (CASE2, CASE2b) fails, and so does a handle sent into a task and then reused in the sending isolation (CASE2c); a handle kept in a member and read from nonisolated code (CASE3) fails; the control (CASE0) compiles. Codex expected CASE2b (a detached transfer, then an awaited use) to emit cleanly; it does not: `sending 'near' risks causing data races`. Rev 0 had the opposite error, from `-typecheck`. A handle can leave a member only by a deliberate `sending` result, `Near.handoff` (P3).
-- **P3** Re-entry is refused before the callback's body runs, and the refusal ends the land (Q1): the domain records a `failure` entry, runs the owner's effects (the owner's gate closes), and every later call fails at once (`a later call: A saw: land ended`). The sibling case (the same B twice in one A step) runs in a fresh land and passes. A handle made in one domain and used by a member of another is refused by the per-call domain check; so is making one across domains.
-- **P4** A toy `read` (an `ask`) is served from the journal and its body never runs; a toy `output` (a `tell`) is compared and its body never runs. A replay with an extra call, an omitted call, a reordered call or a step that stops early fails at the first difference, naming both the call made and the journal's entry; the exhaustion check (`finish`) names the next entry never made.
-- **P7** Started inside the keeper's own entry, the chain keeper step, call back out to the adapter passes, and the recursive entry is refused; each scenario runs in its own land, and a refusal closes the owner's gate and journals a `failure` entry, not a successful answer. A callback into a member in its own step (the adapter's own step entering the keeper) is refused too.
-- **P12** The chain that actually runs in the background starts at a flow worker: worker, adapter act, keeper entry, ask the adapter. If the worker's adapter act is a plain `enter` (rev 1.2's census for the 15 `AdapterAccess` rows), the adapter is "in its step" and the keeper's call back is refused: **an ordinary background sync would end the land.** If the act is a guarded segment access (refuses a busy target, marks nothing), the chain passes. The census now says segment access (§6).
-- **P8** Machine code is synchronous value-type code with no isolated parameter, so it cannot use `Near`'s static form. It calls a `Port`, a `Sendable` value, which checks the executor at run time in one place; it compiles clean, and called off the domain's executor it traps with `Incorrect actor executor assumption` (the `.out` of P11 holds that run, a Linux 6.4.3 message). A `Port` is made by a checked construction: a callee of another domain is refused when the port is made, by name (`foreign callee: no Near: target is in another domain`), not by a trap at the first call.
-- **P9** A headless (replay) keeper whose port has no callee replays the same machine code from the journal, with no live/replay branch in the machine; a live run with no callee fails by name. This holds for a machine that calls without a gate; the real keeper gates its calls (P14).
-- **P10** A call that has effects on the callee and returns a value (the toy's `exchange`, the `ask` kind of §4) journals the request and the answer and compares the request on replay: a wrong `includeSync` stops at that call. The toy's `read` is an `ask` with no request beyond its label; its `output` is a `tell`.
-- **P11** `unownedExecutor` forms: forwarded works; an extension-only default **works** (the extension supplies the executor, which rev 0 said it would not); omitted and wrong-executor both trap at the first `assumeIsolated` with `Incorrect actor executor assumption; expected '<type>' executor`.
-- **P13** (1) With the closure form of an `ask`, the journaled request can differ from what the callee receives: live journals `includeSync=true` while the callee ran `false`, and the replay of a step that asks for `true` replays clean. A typed operation (the request value is the thing the callee performs) closes it: a different operation fails at the call. The replayed machine may not `enter` another member (`enter` is not journaled): it is refused and ends the land. (2) A callee's body that calls an idle third member journals the inner entry before the outer one; replay never runs bodies, so the replay fails at the first call. With the leaf rule on, the call is refused and the land ends.
-- **P14** The keeper gates its port calls on physical facts (a transport is attached, `mode == .live`). A headless replay keeper with a physical gate skips the calls, and the journal's calls are never made (`1 journaled call(s) never made`). The same machine code with a **logical gate**, the binding stored from the journaled witness answer, makes them: the answer's `keepsEvents` drives the same follow-up work, and `finish` passes. The answer journaled is the full one (result, `keepsEvents`, settle), not only drafts.
+- **P1, P1b** A call from one member to another inside a step compiles with no `@unchecked`, no `nonisolated(unsafe)` and no `unowned(unsafe)`. P1b reproduces why the first attempt did not, case by case: (A) the domain's `assumeIsolated` closure captures the non-`Sendable` handle (`sending 'self' risks causing data races`) and a plain body (`sending 'body'`); (B) a plain body alone fails the same way; (C) a `@Sendable` body that touches the caller's isolated state fails; (C0) a `@Sendable` body over an immutable `Sendable` value passes. Actors are `Sendable`, so capturing one is fine. The constraint is wanted: what crosses is values.
+- **P2** At `-emit-sil`: a synchronous call from nonisolated code (CASE1), a handle sent into a task (CASE2, CASE2b), a handle sent and then reused (CASE2c) and a handle read from nonisolated code (CASE3) all fail; the control (CASE0) compiles. A handle leaves a member only by a deliberate `sending` result (`Near.handoff`).
+- **P3** Re-entry is refused before the callback's body runs and ends the land (§3 rule 6): a `failure` entry, the owner's gate closes, every later call fails at once. The same B called twice in one step, in a land with no refusal, is not re-entry. A handle made in one domain and used by a member of another, and a `Near` made across domains, are refused by the domain check.
+- **P7** The chain keeper entry (its step) then a call back out to the adapter passes; the recursive entry and a callback into a member in its own step are refused, each ending its own land.
+- **P8** Machine code is synchronous value-type code with no isolated parameter, so it calls through a `Port`, a `Sendable` value, which checks the executor at run time in one place. The port takes the same typed operation and runs the same checks as `Near.ask` (§2 table); a callee of another domain is refused at construction by the port's name; a refusal swallowed inside a callee's body still fails the call and records no success. Off the domain's executor it traps (`Incorrect actor executor assumption`, P11's `.out`; a Linux 6.4.3 message).
+- **P11** `unownedExecutor` forms: forwarded works; an extension-only default **works**; omitted and wrong-executor both trap at the first `assumeIsolated`.
+- **P12** The chain that runs in the background starts at a flow worker: worker, adapter act, keeper entry, ask the adapter. If the worker's act on the adapter is a plain `enter` (rev 1.2's census), the adapter is "in its step" and the keeper's call back is refused: **an ordinary background sync would end the land.** As a guarded `segment` access (refuses a busy target, marks nothing) the chain passes. Negatives next to it: the machine (the keeper) using `segment` is refused (an unrecorded effect), and a callee's body using `segment` on a third member is refused (the leaf rule).
+- **P13** (1) With the closure form of an `ask` the request and the call can differ (the toy records `includeSync=true` while the callee ran `false`); a typed operation, where the request value is the thing the callee performs, closes it. Two operations with the same description are told apart by operation id and target (`opA@Adapter`, `opB@Adapter`). The machine may not `enter` another member. (2) A callee's body that calls an idle third member would record an inner entry before the outer one; with the leaf rule on, the call is refused.
+- **P15** The refusal contexts: in the machine's step the owner sees `machineInStep` and the toy owner closes the gate and posts nothing; outside the machine's step it closes the gate and posts once (§3 rule 6). With no member running, an outside caller reaches a member through an `await`, which is a hop and refuses nothing.
+- **P16** The live requester identity: the weak object identity (today's `KeeperBoundRequester`) lets another instance bind after the first is released, and refuses a second instance while the first is bound; a persistent logical name never frees and admits an impostor under a reused name. Detach rebinds nothing; attach clears the binding and bumps the generation.
 - **Not reproduced:** the host's Swift 6.3.3 `swiftc` exited 132 compiling P1 after a clean `-typecheck`; I did not look further. 6.4.3 compiled and ran it, and the pinned toolchain is the gate.
 
-**Not probed, and marked so wherever it matters (§8):** the integration with the real `TurnActor` and `TurnCore` (MF6's SIL probe: concrete `TurnActor`, the `@inlinable` core step, a `PlainData` machine, the sync port, an isolated adapter). It needs the package built with the real macros; it is PR 2's first test, and §2 states the route it has to prove.
+The replay-side probes (P4, P9, P10, P14) stay in the folder as **evidence for #612**, not as gates of this plan (§5).
 
-## 2. The API sketch
+**Not probed with the real types** (§8): the integration with the real `TurnActor` and `TurnCore` (A1, a condition of PR 2), and the refusal hook against the keeper's real guards (A10, a condition of PR 3).
+
+## 2. The API sketch (the live contract)
 
 The names are provisional. The probes use a toy with this shape; §8 says what the real one must prove again.
 
 ```swift
 /// One serial executor, owned by the domain; also the domain's bookkeeping (isolated state).
-public actor TurnDomain { /* stepping and calling sets, the recorder/replayer seam, mode */ }
+public actor TurnDomain { /* stepping and calling sets, the land's failure, the refusal owner */ }
 
 /// A member runs on its domain's executor. The conformance's extension supplies `unownedExecutor`
-/// (P11: an extension-only default works), so omitting it is impossible; declaring another one in the
-/// actor is what a lint refuses (P11: a wrong executor traps at the first `assumeIsolated`).
+/// (P11), so omitting it is impossible; declaring another one in the actor is what a lint refuses.
 public protocol DomainMember: Actor { nonisolated var domain: TurnDomain { get } }
 
-/// The static layer: actor-method code (the adapter, the keeper's actor methods). The caller is an
-/// `isolated` parameter, so outside code can only reach it through an `await` hop; not `Sendable`.
-public struct Near<B: DomainMember> {
-    init(_ target: B, from caller: isolated some DomainMember) throws        // same-domain check
-    static func handoff(_ target: B, from: isolated some DomainMember) throws -> sending Near<B>
-    /// tell: hand something out; no answer. Replay compares the request and does not run the body.
-    /// All three below take a typed operation, not a closure with a separate request (P13): the
-    /// journaled request is the value the callee performs.
-    func tell<Op: DomainOp>(_ op: Op, from: isolated some DomainMember) throws where Op.Callee == B, Op.Answer == Void
-    /// ask: a request with an answer the step uses; the callee may change. Replay compares the request,
-    /// supplies the recorded answer, and does not run the body.
-    func ask<Op: DomainOp>(_ op: Op, from: isolated some DomainMember) throws -> Op.Answer where Op.Callee == B   // Answer: Journalable & Sendable
-    func enter<R: Sendable>(from: isolated some DomainMember, _ body: @Sendable (isolated B) throws -> R) throws -> R         // a keeper entry; refused from the replayed machine (P13)
-    func segment<R: Sendable>(from: isolated some DomainMember, _ body: @Sendable (isolated B) throws -> R) throws -> R       // guarded access, marks nothing (P12)
+/// A typed operation: the request IS the operation, so the recorded request can't differ from what
+/// the callee performs (P13). `id` names the operation (not a type name); the callee is the logical
+/// target; the fields are plain data and compare structurally (Equatable).
+public protocol DomainOp: Sendable, Equatable {
+    associatedtype Callee: DomainMember
+    associatedtype Answer: Sendable            // plain data
+    static var id: String { get }
+    func perform(on callee: isolated Callee) -> Answer
 }
 
-/// The dynamic layer: machine code (synchronous, value-type, no isolation of its own). A `Sendable`
-/// value with a logical name and an optional callee; the executor is checked at run time, in one place.
-public struct Port<B: DomainMember>: Sendable { let name: String; let callee: B? /* nil when headless */; init(domain:name:callee:) throws /* same-domain check, P8 */ }
+/// The static layer: actor-method code (the adapter, the keeper's actor methods). Not `Sendable`.
+public struct Near<B: DomainMember> {
+    init(_ target: B, from caller: isolated some DomainMember) throws
+    static func handoff(_ target: B, from: isolated some DomainMember) throws -> sending Near<B>
+    func tell<Op: DomainOp>(_ op: Op, from: isolated some DomainMember) throws where Op.Callee == B, Op.Answer == Void
+    func ask<Op: DomainOp>(_ op: Op, from: isolated some DomainMember) throws -> Op.Answer where Op.Callee == B
+    func enter<R: Sendable>(from: isolated some DomainMember, _ body: @Sendable (isolated B) throws -> R) throws -> R    // a keeper entry
+    func segment<R: Sendable>(from: isolated some DomainMember, _ body: @Sendable (isolated B) throws -> R) throws -> R  // guarded access
+}
 
-/// What a land's owner (the keeper) installs, once: the effects of a refused call the domain cannot know.
-public protocol DomainRefusalOwner: Sendable { func refused(_ reason: some Sendable) }
+/// The dynamic layer: machine code (synchronous, value-type, no isolation of its own).
+public struct Port<B: DomainMember>: Sendable {
+    init(domain: TurnDomain, name: String, callee: B?, holder: some DomainMember) throws   // same-domain check
+    func tell<Op: DomainOp>(_ op: Op) throws where Op.Callee == B, Op.Answer == Void
+    func ask<Op: DomainOp>(_ op: Op) throws -> Op.Answer where Op.Callee == B
+}
+
+/// What a land's owner (the keeper) installs, once. The domain reports; the owner decides.
+public protocol DomainRefusalOwner: Sendable { func refused(_ report: DomainRefusal) }
+public struct DomainRefusal: Sendable { let reason: String; let machineInStep: Bool }
 ```
 
-**The route from a real step to a call (MF6).** A machine step is synchronous value-type code run inside the keeper actor's isolated method; it reaches the world through one door, `callOut` (`LandKeeper.swift:5638`): its closure is where a port call is made, after the step's staged outputs flush, with a re-entry sentinel around it. The domain's call goes there: `callOut` takes the call's declared kind, and the closure calls the machine's `Port` (the dynamic layer, P8). Actor-method code (the adapter's entries, the keeper's `forwardSync`) uses `Near` (the static layer). Both layers share one implementation of the checks and the journal. Wrapping `TurnActor.send` alone would miss queries, stale inputs, abandonment and mail (`TurnCore.swift:676–749`), so `inStep` marks the core's step wherever the core marks `isStepping`, not at the actor's entry. The real step keeps its `R: Sendable` bodies only where the toy does; whether the real result types fit is part of §8's A1.
+**The same checks in `Near` and `Port`** (Review asked for the line-by-line diff; P8 and P13 run each row). The shared checks live in one domain function both call:
 
-How the three adopters would join (construction time; PR 3 and PR 4 below):
+| Check, in order | `Near.tell/ask` | `Port.tell/ask` | `Near.enter` | `Near.segment` |
+|---|---|---|---|---|
+| Land alive (else `landEnded`) | each call | each call | each call | each call |
+| Same domain | each call | at construction (`foreignCallee(port:)`) | each call | each call |
+| Callee has an instance | always | `noCallee` if nil | always | always |
+| Target not busy (not stepping, not calling) | yes | yes | yes | yes |
+| Caller not a callee's body (leaf rule) | yes | yes (the holder) | yes | yes |
+| Caller is not the machine | n/a (the machine's calls) | n/a (the holder is the machine) | **refused if it is** | **refused if it is** |
+| Marks the target | `calling` during the body | `calling` during the body | `stepping` during the body | nothing |
+| Land alive again after the body | yes | yes | yes | yes |
+| Records the call | yes (one entry) | yes (one entry) | no | no |
 
-- **`LandKeeper`**: owns `let domain: TurnDomain` in place of `executorHost: LandExecutorHost`; `unownedExecutor` returns `domain.unownedExecutor`. `LandExecutorHost` goes once nothing names it.
-- **`LiveLandTurns`**: `LandExecutorSource.host(...)` becomes `.domain(TurnDomain)`; the core is created with the keeper's domain, as it borrows the host today. `forwardSync` (`KeeperOwner.swift:790`) becomes the domain's entry for the keeper's own core.
-- **`TransportAdapter`**: takes the domain at init (today `keeper.unownedExecutor`, `TransportAdapter.swift:164`). The keeper-instance witness stays (`runsSyncPhaseInTurn(of:)`, §6): the domain's identity test is `adapter.domain === keeper.domain`, but the witness still says which keeper this adapter is attached to. The adapter then refuses a keeper of another domain **at attach**, which today is only the trap inside the first `assumeIsolated`.
+**What a segment body may call next.** A segment is guarded access to a member's own work from a worker or from another member's segment. Its body runs as the target member and may call: `enter` (into the machine, which is the chain worker, adapter act, keeper entry, ask the adapter of P12) and `segment` on another member. It may not `tell` or `ask` (those are the machine's calls; PR 2 refuses them from a non-machine caller; the toy does not, so that is an assumption, §8 A12), and it cannot mark a step: the domain marks `stepping`, from the core's own step entry or from `enter`, and member code that touches the set is what a lint refuses (§8 A4). A segment on a busy target, a segment from the machine, and a segment from a callee's body are refused (P12, P13).
 
-**What enforces "no undeclared synchronous call" (S5).** The types alone do not: `assumeIsolated` and a nonisolated port requirement bypass them. Enforcement is a lint in the SwiftSyntax turn rules (PR 2): `assumeIsolated` outside the domain's own files, a declaration of `unownedExecutor` in a member actor, and a nonisolated requirement of a port protocol that is not marked as an out-of-domain call, are errors. The `isolated` caller parameter says "on a member's executor", not "in a step or a segment": whether a call outside a step or segment is refused is open (§7, Q5); the toy does not refuse it.
+**The route from a real step to a call.** A machine step is synchronous value-type code run inside the keeper actor's isolated method; it reaches the world through one door, `callOut` (`LandKeeper.swift:5638`): its closure is where a port call is made, after the step's staged outputs flush, with a re-entry sentinel around it. The domain's call goes there: the closure calls the machine's `Port` (P8). Actor-method code (the adapter's entries, the keeper's `forwardSync`) uses `Near`. Wrapping `TurnActor.send` alone would miss queries, stale inputs, abandonment and mail (`TurnCore.swift:676–749`), so the stepping mark is set wherever the core marks `isStepping`, not at the actor's entry.
+
+How the three adopters join (construction time; §10):
+
+- **`LandKeeper`**: owns `let domain: TurnDomain` in place of `executorHost: LandExecutorHost`; `unownedExecutor` returns `domain.unownedExecutor`.
+- **`LiveLandTurns`**: `LandExecutorSource.host(...)` becomes `.domain(TurnDomain)`. `forwardSync` (`KeeperOwner.swift:790`) becomes the domain's entry for the keeper's own core.
+- **`TransportAdapter`**: takes the domain at init (today `keeper.unownedExecutor`, `TransportAdapter.swift:164`). The keeper-instance witness stays (`runsSyncPhaseInTurn(of:)`, §6): the domain's identity test is `adapter.domain === keeper.domain`, and the witness still says which keeper this adapter is attached to.
+
+**What enforces "no undeclared synchronous call".** The types alone do not: `assumeIsolated` and a nonisolated port requirement bypass them. Enforcement is a lint in the SwiftSyntax turn rules (PR 2): `assumeIsolated` outside the domain's own files and an explicit allowlist of the bridge sites kept until PR 4 (§10), a declaration of `unownedExecutor` in a member actor, member code that touches the stepping or calling sets, and a nonisolated requirement of a port protocol not marked as an out-of-domain call, are errors.
 
 ## 3. The rules, as probed
 
-1. **Members are on the domain's executor** through the conformance's extension (P11). A member of another domain is refused by the same-domain check on every call (P3), before any body runs. The domain is a value (one per land), so this is a run-time refusal, not a compile error.
-2. **A call out of a step is a declared kind** (§4): no unlabeled synchronous call. The label is what a recorder and a replay driver key on.
-3. **A call into the replayed machine is a keeper entry** (`enter`, §4): it runs as the target's step, so it is refused while the target is in its step or in a call.
-4. **What "busy" means.** Two sets, both on the domain: `stepping` (a member's machine step runs) and `calling` (a callee's body, run for another member's call, is on the stack). A call is refused when its target is in either. A member in its *segment* (a flow worker's act on the adapter, the adapter between steps) is in neither, so a worker's act must be a **guarded segment access** (`segment`: refuses a busy target, marks nothing), not an `enter`: P12 shows that making it an `enter` puts the adapter in `stepping` and the keeper's call back ends the land on an ordinary sync. The core's other states stay the core's: the read borrow (`isReading`), the segment (`isInSegment`) and the collaborator's refusals (`TransportAdapter.swift:4592–4610`) are consulted before the domain call (assumption, §8 A5).
-5. **A callee's body is a leaf**, and the domain enforces it (P13): a call made from inside another call's body is refused. Without the rule the inner call would journal its entry before the outer's, and a replay, which never runs bodies, could not consume it. This matches how the in-step bodies are written today: they get what they need as arguments (`admitJoiningSessionInStep` takes `recordsSyncStream:` so the adapter does not call the keeper) rather than reading the keeper from inside.
-6. **A refused call ends the land through one route** (Q1, decided: (b)). The domain has one `refuse` path for every refusal (a re-entry, a leaf violation, an undeclared `enter` from the replayed machine): it records a terminal `failure` entry in the journal, calls the **owner's hook** (installed once by the keeper, `DomainRefusalOwner`), marks the land ended so every later call fails at once, and does not journal the answer of a call whose body saw a refusal (P3, P7, P12, P13). The hook is called by the domain itself, outside every member's guard, synchronously and without `await`, so a busy member cannot block it. What the hook does is the keeper's today (record the re-entry, close the output gate through `closeOutputs`, set the sentinel `callOut` reads, wake the owner by posting land-failure mail to the core's mailbox, which is nonisolated and needs no await); the core stays generic and knows only the protocol. Today two paths do this separately: the keeper's `refusesDuringStep` answers an adapter's call during a step with nil or `.skipped` and records it, and `callOut` ends the land when the sentinel's count changes after a port call (`LandKeeper.swift:5638`; `KeeperOwner.swift:49–68`). The domain's guard sits before both, so the hook must do what both do; that composition is not probed with the real types (§8 A10). On replay, reaching a journaled `failure` entry ends the land the same way. `fatalError` remains only where no land exists (a toy machine, a test domain); the toy throws as its stand-in.
+1. **Members are on the domain's executor** through the conformance's extension (P11). A member of another domain is refused by the same-domain check (P3, P8) before any body runs. The domain is a value (one per land), so this is a run-time refusal, not a compile error.
+2. **A call out of the machine's step is a declared kind** (§4): `tell` or `ask`, with a typed operation. No unlabeled synchronous call.
+3. **A call into the machine is a keeper entry** (`enter`): it runs as the target's step, so it is refused while the target is in its step or in a call. The machine itself may not `enter` or `segment` (P12, P13).
+4. **What "busy" means.** Two sets, both on the domain: `stepping` (a member's machine step runs) and `calling` (a callee's body, run for another member's call, is on the stack). A call is refused when its target is in either. A member in its *segment* is in neither, so a worker's act must be a guarded `segment` access, not an `enter` (P12). The core's other states stay the core's: the read borrow (`isReading`), the segment (`isInSegment`) and the collaborator's refusals (`TransportAdapter.swift:4592–4610`) are consulted before the domain call (assumption, §8 A5).
+5. **A callee's body is a leaf**, enforced (P13): a call made from inside another call's body is refused. This matches how the in-step bodies are written today: they get what they need as arguments (`admitJoiningSessionInStep` takes `recordsSyncStream:`, so the adapter does not call the keeper) rather than reading the keeper from inside.
+6. **A refused call ends the land through one route** (Q1, decided by the maintainer: (b); `fatalError` only where no land exists). The domain has one `refuse` path for every refusal (a re-entry, a leaf violation, an undeclared `enter` or `segment` from the machine): it marks the land ended so every later call fails at once, does not record the answer of a call whose body saw a refusal (P3, P8), and calls the **owner's hook** with the reason and the context (`machineInStep`). The domain does not decide what to do about it; the owner does, and the live routes differ by context (read in `KeeperOwner.swift:49–68`, `LandKeeper.swift:2762–2790, 5638–5665`):
 
-## 4. Call kinds, from the replayed machine's side
+   | Context | Today's route | What the owner's hook must do |
+   |---|---|---|
+   | The machine is in its step (`core.isStepping`, or a body runs on the sentinel) | `refusesDuringStep` counts the refusal on the sentinel and closes the gate; `callOut` sees the count move and ends the land through `applyReentryFailure`. **No post**: the step fails on the sentinel's cause, and a post would give it a second consumer at the next boundary (`LandKeeper.swift:2775–2777`, #1335 F5-0) | count once, close the gate, post nothing |
+   | Outside the machine's step (an adapter decided: `refuseNestedQuery`) | `notePendingFailure` and `submitLandFailure`: the post wakes a keeper with no step due; the gate closes | count once, close the gate, post the failure and wake |
+   | No member running | an outside caller reaches a member by `await`, a hop, not a refusal | nothing |
 
-The replayed machine is the keeper's turn core. The adapter is never replayed (a reevaluation keeper is headless), so a call is classified by what the replay driver must do with it:
+   P15 shows the toy owner receiving each context and doing the right one. The real hook must keep that distinction (A10, a condition of PR 3), and the domain's guard replaces `refusesDuringStep`'s count, so the two must not both count.
+7. **The requester's live identity is the object, held weakly, as today** (P16). `KeeperBoundRequester.object` is a weak reference compared by identity; the domain adds no identity of its own. A released requester frees the slot (another can bind), a second instance is refused while the first lives, and nothing is stored as a bare `ObjectIdentifier` (an address can be reused after release; a weak reference cannot be: reasoning, not run). Attach clears the bound requester and rebinds (`syncBinding.rebind()`); detach rebinds nothing, as today. A persistent logical name is rejected for the live keeper: it never frees, and admits another instance under a reused name. Names belong to replay (§5).
 
-**A call out of the replayed machine's step** (the keeper into the adapter, K to A) is one of two kinds, journaled and never run on replay. The maintainer decided on #1533 that there are two, not three; the names are mine to propose:
+## 4. Call kinds
 
-| Kind | Live | Replay | Used for |
-|---|---|---|---|
-| **`tell`** (an output) | runs; the request is journaled | not run; the request is compared | frames and events handed out; notes the keeper makes of consumed inputs; a failure signal |
-| **`ask`** (a recorded read) | runs (the callee may change); the request and the answer are journaled | not run; the request is compared and the recorded answer is supplied | a value the step uses, whether or not asking changes the callee: a stale-join check, a "joins awaiting sync" flag, admit and retire (which change the adapter's sessions), `runSyncPhaseInTurn`, `runSettlePhaseInTurn` |
+A call out of the machine's step is one of two kinds, decided by the maintainer on #1533 (names mine):
 
-Why `tell` and `ask` (after Akka's `tell` and `ask`): the second kind must not suggest "no side effects". "Recorded read" does, and four of its rows change the callee; the callee is never replayed, so that change is not the replay's concern, only the answer is. If the maintainer prefers other names, the kinds do not change.
+| Kind | Used for |
+|---|---|
+| **`tell`** | frames and events handed out; notes the keeper makes of consumed inputs; a failure signal; no answer |
+| **`ask`** | a request with an answer the step uses; the callee may change: a "joins awaiting sync" flag, admit and retire (which change the adapter's sessions), `runSyncPhaseInTurn`, `runSettlePhaseInTurn` |
 
-**Both kinds need a plain-data request that can be compared** (and `ask` a plain-data answer that can be journaled). That is a requirement on the types, not on the domain: today's results do not all qualify. `SyncStreamDraft` holds `@Sendable make` closures (`LandKeeperTransport.swift:255–268`), which can be neither journaled nor compared, so a data-only form of what the keeper numbers and records is a prerequisite (§8 A6, a #612 item and a PR before the adopters). P10 is the rule for the request: the comparison on replay is what makes a wrong `includeSync` or retire request fail instead of replaying clean.
+`tell` and `ask` after Akka: the second kind must not suggest "no side effects", and four census rows change the callee. **Both kinds take a typed operation with a plain-data, comparable request** (P13): an operation id (not a type name), the callee's logical name, and fields that compare structurally; an `ask`'s answer is plain data too. That is a requirement on the types, not on the domain: today's results do not all qualify. `SyncStreamDraft` holds `@Sendable make` closures (`LandKeeperTransport.swift:255–268`), which are not plain data, so a data-only form of what the keeper numbers and records is a prerequisite for those calls to become `ask`s (PR 2b, §10). The sync and settle calls' answers carry more than drafts: `InTurnSyncOutput` has `result`, `keepsEvents`, the sync-stream entries and `settle` (`LandKeeperTransport.swift:273–281`), and the keeper's follow-up work depends on `keepsEvents` and `settle` (`LandKeeper.swift:5985–5999`); the request is `includeSync`, the events, the recording descriptor and, for settle, the `InTurnSettle` value. The keeper's `state` argument is not part of the request.
 
-`runSyncPhaseInTurn` enqueues frames on the adapter and returns drafts the keeper numbers in the same turn: one `ask`, whose answer is the draft data. Splitting it into a `tell` and an `ask` would open a gap between the effect and its answer, which the shared segment exists to remove; with two kinds it is not needed.
+`runSyncPhaseInTurn` enqueues frames on the adapter and returns drafts the keeper numbers in the same turn: one `ask`. Splitting it would open a gap between the effect and its answer, which the shared segment exists to remove.
 
-**A call into the replayed machine** (the adapter into the keeper, A to K): these are not calls to be journaled by the domain. They are **keeper entries**: when one changes the keeper, it is the keeper's input and is recorded as such (`syncTurnNow`, `submitSyncStream`, `refuseNestedQuery`, a join, a leave), by the keeper's own input journal, not by the domain's call journal. A call that only reads the keeper (`recordsSyncStream`, `entryRead`) is not part of the replayed machine's step and is not journaled. The domain's job here is the entry and the guard: it enters the keeper on the shared executor, refuses re-entry (the keeper in its step), and the keeper's entry declares itself an input. This settles the issue's open Q3 (`syncTurnNow`): it is a keeper entry that runs a sync-only turn, an input, not an exchange.
+**A call into the machine** (the adapter into the keeper) is a **keeper entry**: it runs as the keeper's step, is refused while the keeper is busy, and when it changes the keeper it is the keeper's input (`syncTurnNow`, `submitSyncStream`, `refuseNestedQuery`, a join, a leave). `syncTurnTicket` is one: it enters a query step, asks the witness through `callOut`, and `bindSyncRequester` can set the bound requester, call `syncBinding.rebind()` and bind the entry notice sink (`KeeperOwner.swift:91–100`, `KeeperMachine.swift:1849–1860`, `LandKeeper.swift:5732–5745`). A call that only reads the keeper (`recordsSyncStream`, `entryRead`) is a read-only entry, and its body must be pure (a read-only view, A3, §8); an `ask`'s body is not pure.
 
-**Purity applies to read-only entries only.** An `ask` may change the callee, so its body is not pure; what is pure is a *read-only entry* (a keeper-side read such as `entryRead`, `recordsSyncStream`), which the real API gives a read-only view (A3, §8).
+## 5. Input to #612 (open questions; not this plan's gate)
 
-**`syncTurnTicket` is a keeper entry, not a pure read** (rev 1.2 said pure; that was wrong). It enters a query step, asks the witness through `callOut`, and `bindSyncRequester` can set `sharedBoundRequester`, call `syncBinding.rebind()` and bind the entry notice sink (`KeeperOwner.swift:91–100`, `KeeperMachine.swift:1849–1860`, `LandKeeper.swift:5732–5745`, read). It changes the keeper, so it is an input and is recorded as one. Headless, the requester cannot be `ObjectIdentifier(port)` (a headless keeper has no port object): the journaled input carries a logical requester name (the `Port`'s name), the binding compares names, and the notice-sink binding (a live-only effect on an adapter object) is not part of the replay. Whether the binding change replays identically from a logical name is not probed (§8 A9).
+Replay is out of scope here. The domain gives #612 a place to hook, because every call out of the machine is declared and has a comparable request; the mechanics are #612's. The questions this plan found and stops at, with the toy records in the probe folder (P4, P9, P10, P14: evidence, not gates):
 
-**The eligibility checks read physical facts, and must read a logical binding** (P14). Today the keeper decides whether to call the port from `attachedTransport != nil`, `holdsLivePort`, identity (`ObjectIdentifier`) and `behavior.config.mode == .live` (`KeeperMachine.swift:2380–2447`, `KeeperTurnSide.swift:344–364`, read). A headless replay keeper has none of them, so it would skip the calls the journal holds. The keeper instead stores a **logical binding**, set by the `setTransport` entry from the witness's journaled answer (`attachedSyncsInTurn`, the fold flag), and the eligibility checks read that; `mode == .live` stops gating the call and the domain's mode (live or replay) decides whether the body runs. That is a change to the keeper's eligibility code (PR 3, §10), and the headless test must go through the real checks (A9).
-
-**The full request and answer for the sync and settle calls.** The answer is not only drafts: `InTurnSyncOutput` carries `result`, `keepsEvents`, the sync-stream entries and `settle` (`LandKeeperTransport.swift:273–281`), and the keeper's follow-up work depends on `keepsEvents` and `settle` (`LandKeeper.swift:5985–5999`); P14 journals and replays the full answer. The request is what makes the call replay-comparable: `includeSync`, the events handed to the sync phase, the recording descriptor (`InTurnSyncRecording`: turn kind and read position) and, for settle, the `InTurnSettle` value. The keeper's `state` argument is **not** journaled: a replay recomputes it, and the existing state-hash comparison covers it. Each of these needs a plain-data, comparable form; the closures in `SyncStreamDraft` and the commit values are the open part (§8 A6).
-
-## 5. How it serves #612's rule
-
-#612 requires that a synchronous cross-actor call inside a step be an output (compared, not run on replay) or a recorded environment read. With the domain API that rule is a property of the call itself, not of the adopter's discipline:
-
-- The **recorder** hooks the domain's one seam: each `tell` or `ask` appends a journal entry keyed by its label, in call order (P4's `journal`; the step ordinal is #612's to add).
-- The **replay driver** sets the domain to replay mode: a `tell` is compared, an `ask` is compared and answered; no member's body runs, so a headless reevaluation keeper needs no adapter (today it is "never behind a transport adapter" by construction).
-- A call out of the step that is not declared cannot be made (rule 2), and an entry into the keeper is its input, so a new in-step call (the adapter move, #1312/#1531) cannot be added without choosing a replay behavior. This is the "needs a place in the core to be enforced" of the issue.
-- A mismatch is reported at the first differing call with both entries (P4, replay 2).
-
-- **A headless keeper has no callee** (P9, P14). The keeper's side holds a `Port` with a logical name; a replay's port has no callee and resolves every call from the journal. The machine code has no live/replay branch, but the keeper's **eligibility checks must read the logical binding** (§4, P14): with the physical gate the keeper skips the calls and `finish` fails. A live run with no callee fails by name.
-- **Journal discipline** (S4): the journal is consumed one entry per call in call order; at the end `finish` fails on entries never made; a mismatch reports the call made and the entry found (P4). A callee's body is a leaf (§3 rule 5).
-
-What it does not do: decide what the journal's on-disk form is, or how the recorder numbers steps. That is #612's plan; this plan gives it the seam and the two kinds.
+- **The journal**: its form, keyed how (P4's toy keys by label in call order), whether a call's request is compared and its body never run, the exhaustion check, and what a `failure` entry replays as (the toy ends the land at the same call).
+- **A headless keeper**: it has no adapter, so a port needs a logical name and no callee (P9). The keeper's eligibility checks read physical facts today (`attachedTransport != nil`, `holdsLivePort`, identity, `mode == .live`: `KeeperMachine.swift:2380–2447`, `KeeperTurnSide.swift:344–364`), so a headless keeper would skip calls a journal holds; P14's toy shows a logical gate (stored from a journaled witness answer) replaying the full answer through the same machine code. The real checks are #612's to change.
+- **The requester's replay identity**: a logical name for a headless keeper, and how the binding change replays from it (live identity is §3 rule 7).
+- **The `machine` member** and its replay role: the live domain declares it only to refuse `enter` and `segment` from it.
+- **Environment reads in a step** that are not calls to a member: the join's cancel callback (`KeeperJoinTypes.swift:44`, `callerCancelled`) is read in the keeper's step from outside the domain; whether today's recorder records it is not probed.
+- **The step ordinal** and the journal's on-disk form.
 
 ## 6. P6: the migration census (main 2089e502)
 
@@ -160,7 +175,7 @@ What it does not do: decide what the journal's on-disk form is, or how the recor
 Two more places where the keeper reads or hands over something from outside the domain, audited rather than skipped:
 
 - **The entry-notice sink binding** (`LandKeeper.swift:5324`, `bindEntryNoticeSink`): at a binding change the keeper takes a stored reference from the adapter (`owner.entryNoticeSink`); the code's own comment says no host code runs. It is wiring, not an in-step call; outside the call kinds.
-- **The join's cancel callback** (`KeeperJoinTypes.swift:44`, `callerCancelled`: `callerCancellation?.isSet`, `attemptEnded?()`): `@Sendable` closures from outside the domain, read inside the keeper's step. This is an environment read in a step, which #612's rule says must be recorded; whether today's recorder journals it is **not probed**. The domain's `Near`/`Port` do not cover it (the callee is no member); it is #612's item (§8 A7).
+- **The join's cancel callback** (`KeeperJoinTypes.swift:44`, `callerCancelled`: `callerCancellation?.isSet`, `attemptEnded?()`): `@Sendable` closures from outside the domain, read inside the keeper's step. This is an environment read in a step; it is outside the call kinds (the callee is no member) and is an input to #612 (§5).
 
 Issue table rows not at an `assumeIsolated`:
 
@@ -175,73 +190,62 @@ Rows 1 to 6 are keeper entries and rows 14 to 28 are segment accesses; Codex's c
 
 ## 7. Questions
 
-Decided by the maintainer:
+Decided by the maintainer on #1533: **Q1** a refused re-entry ends the land (§3 rule 6); **Q2** two call kinds, `tell` and `ask` (§4); replay is out of scope (§5). Open:
 
-- **Q1** Settled by the maintainer (#1533): (b). A refused re-entry inside a domain ends that land, by the keeper's path today; `fatalError` only where no land exists. Not (a), throwing to callers, and not (c), stopping the process. Facts it rests on: the core's own refusal is a `fatalError`, a process crash (`TurnCore.swift:568, 677–678, 745–747`); the keeper intercepts first, records the re-entry, closes the output gate and fails only that land (`KeeperOwner.swift:53–68`; `LandKeeper.swift:2772–2788`); `callOut` already has the sentinel (`LandKeeper.swift:5638`).
-- **Q2** Settled by the maintainer (#1533): two kinds, `tell` and `ask`, as in §4. No question left.
-
-Mine:
-
+- **Q4** Order: PR 2 (the primitive, no adopter) can merge after #546 B3-3d PR 1c as the issue says; the adopter PRs are cut after the adapter move (#1531), because the census changes size when it lands.
 - **Q5** Whether a domain call made outside a step or a segment is refused (the `isolated` parameter says only "on a member's executor"). Recommendation: refuse in debug and assert in release only if P5 says it is free.
-- **Q3** settled in §4: `syncTurnNow` and the other adapter-to-keeper rows are keeper entries (inputs), not call kinds of the domain.
-- **Q4** Order: PR 2 (the primitive, no adopter) can merge after #546 B3-3d PR 1c as the issue says; the adopter PRs are cut after the adapter move (#1531), because the census changes size when it lands. Planned in §10.
 
 ## 8. What the real API must prove again
 
-The probes use a toy `DomainHost` actor and plain actors, not `TurnActor`/`TurnCore`. Marked **assumption** until PR 2's tests run:
+The probes use a toy `DomainHost` actor and plain actors, not `TurnActor`/`TurnCore`. Marked **assumption** until the PR named runs its test:
 
-- **A1** The route in §2: a concrete `TurnActor` with the domain's executor, the `@inlinable` core step, a `PlainData` machine, a sync port through `callOut`, an isolated member, compiled at `-emit-sil`, with the core's `isStepping` and the domain's stepping set agreeing in every entry the core has (send, query, timer, completion, abandonment, mail). **Not probed. It is a condition of merging PR 2** (the primitive): PR 2 is not mergeable without that test in it; if it fails, §2's two layers change before any adopter moves.
-- **A2** Release builds stay specialized. The canary (`TurnsUnspecializedCanary.swift`) is negative only (it reports an unspecialized path); PR 2 adds a positive specialized check on `LiveLandTurns`, and checks that the domain API used in the core's step path is `@inlinable`/`@usableFromInline` where `TurnActor.swift:12–16` requires it.
-- **A3** A read body's purity is enforceable with a read-only view.
-- **A4** Windows and macOS builds; P1 to P10 ran on Linux 6.4.3 only (CI's rerun covers the pinned image).
-- **A5** The domain's refusal composes with the adapter's own matrix (`refusesNestedCoreEntry`, `TransportAdapter.swift:4592–4610`) and with the core's read-borrow and segment rules: the domain adds a check, it does not replace them.
-- **A6** A callee's body is a leaf (§3 rule 5), and a plain-data, comparable form exists for every request and answer: `SyncStreamDraft`'s closures need a data-only form of what the keeper numbers and records (what `make` produces) before the keeper's calls can be `tell`s and `ask`s.
-- **A7** The join's cancel callback and any other environment read inside a step is journaled by today's recorder (#612).
+- **A1** The route in §2: a concrete `TurnActor` with the domain's executor, the `@inlinable` core step, a `PlainData` machine, a sync port through `callOut`, an isolated member, compiled at `-emit-sil`, with the core's `isStepping` and the domain's stepping set agreeing in every entry the core has (send, query, timer, completion, abandonment, mail). **Not probed. A condition of merging PR 2.**
+- **A2** Release builds stay specialized. The canary (`TurnsUnspecializedCanary.swift`) is negative only; PR 2 adds a positive specialized check on `LiveLandTurns`, and checks that the domain API used in the core's step path is `@inlinable`/`@usableFromInline` where `TurnActor.swift:12–16` requires it.
+- **A3** A read-only entry's purity is enforceable with a read-only view.
+- **A4** The lint (§2) catches the bypasses: `assumeIsolated` outside the allowlist, an `unownedExecutor` declaration in a member, member code touching the sets, an unmarked nonisolated port requirement.
+- **A5** The domain's refusal composes with the adapter's own matrix (`refusesNestedCoreEntry`) and with the core's read-borrow and segment rules.
+- **A6** A plain-data, comparable form exists for every request and answer (§4): PR 2b.
 - **A8** `-emit-sil` is what decides region-isolation claims: every probe that depends on one runs at `-emit-sil` or as a full compile.
-- **A9** The logical binding (§4, P14) through the keeper's **real** eligibility checks (`KeeperMachine.swift:2380–2447`, `KeeperTurnSide.swift:344–364`), with a headless keeper and the requester represented by a logical name. P14 proves the shape on a toy gate; the real checks are the test PR 3 adds first.
-- **A10** The refusal route composes with the real guards: the domain's guard sits before the keeper's `refusesDuringStep` and `callOut`'s sentinel check; the owner hook must do what both do (record, close the gate, wake by posting mail), and an adapter call made outside any step must still reach it (`KeeperOwner.swift:49–68`, `LandKeeper.swift:2772–2788`). Not probed with the real types.
-- **A11** The P11 trap text (`Incorrect actor executor assumption`) is Linux Swift 6.4.3's; macOS and Windows differ in wording, not in the trap.
+- **A10** The refusal route against the keeper's real guards: a refusal made inside a step and one made outside any step each reach the real owner hook; the gate closes once and the land fails once, with no double count against `refusesDuringStep`'s record; a post is made only outside the step. **A condition of merging PR 3**, with mutants (§10).
+- **A11** The P11 trap text is Linux Swift 6.4.3's; macOS and Windows differ in wording, not in the trap.
+- **A12** `tell` and `ask` are refused from a non-machine caller, and a segment body can only `enter` and `segment` (§2). The toy does not enforce it.
 
 ## 9. Follow-ups, named
 
-- **P5 (per-call overhead measurement, not run; the issue's numbering. P6 is the census):** per-call overhead of `read`/`output` vs. today's `assumeIsolated`, release build on the measurement host, 6.4.3, the same-toolchain rule of CLAUDE.md. The toy has a `stepping` array append and a pointer compare per call; the real cost is what P5 measures. Not a merge gate (flow rules: a host A/B never gates a merge).
-- A solutions entry if step 1 teaches something (the P1 region-isolation trap is a candidate: "`assumeIsolated` closures that capture non-`Sendable` caller state fail region isolation; make the body `@Sendable`").
+- **P5 (the issue's per-call overhead measurement, not run; P6 is the census):** the overhead of `tell`/`ask` vs. today's `assumeIsolated`, release build on the measurement host, 6.4.3, the same-toolchain rule of CLAUDE.md. The toy's per-call work (two array appends, a few identity compares) is not the real cost. Not a merge gate (flow rules: a host A/B never gates a merge).
+- A solutions entry if PR 2 teaches something (the P1 region-isolation trap is a candidate: `assumeIsolated` closures that capture non-`Sendable` caller state fail region isolation; make the body `@Sendable`).
 
 ## 10. Pull requests
 
-Each is one PR with its tests; none changes behavior of a land.
+Each is one PR with its tests. The sequence below is the one place that says what moves where.
 
 - **PR 1 (this)**: the plan and probes. "Part of #1533".
-- **PR 2**: `TurnDomain`, `DomainMember`, `Near` with `tell` and `ask` in `SwiftStateTurns`, the toy tests ported (P1 to P4 as `@Test`s on the real types, with mutants: re-entry check removed, replay running the body, cross-domain check removed). No adopter. Stands alone.
-- **PR 3**: `LandKeeper` and `LiveLandTurns` join the domain; `LandExecutorHost` removed; census rows 30 and the keeper side of 7 to 13 move.
-- **PR 4**: `TransportAdapter` joins; rows 1 to 29 move; `AdapterKeeperPort`'s `unownedExecutor` becomes `domain`. After the adapter move (#1531) or folded into it if Review prefers.
-- **PR 5**: the recorder/replayer seam, with #612.
+- **PR 2**: `TurnDomain`, `DomainMember`, `DomainOp`, `Near` (`tell`, `ask`, `enter`, `segment`) and `Port` in `SwiftStateTurns`, the refusal-owner protocol, and the lint with an allowlist of the bridge sites that keep `assumeIsolated` until PR 4. The toy's tests ported to the real types (P1 to P3, P7, P8, P12, P13, P15 as `@Test`s), with mutants: re-entry check removed, leaf check removed, same-domain check removed, machine allowed to `enter` or `segment`, the post-body liveness check removed, `Port` and `Near` check lists diverging. No adopter. **Merge condition: A1** (the integration test with the real `TurnActor`, `TurnCore` and a `PlainData` machine is in PR 2).
+- **PR 2b** (before PR 4; a #612 prerequisite too): a data-only, comparable form of the requests and answers: `SyncStreamDraft` without closures, `InTurnSyncOutput`'s `settle`, the recording descriptor, the events. It changes no behavior.
+- **PR 3**: `LandKeeper` and `LiveLandTurns` join the domain; `LandExecutorHost` goes; census row 30 (`forwardSync`) moves; the owner hook is installed (§3 rule 6). The adapter is not touched. **PR 3 must not change a live keeper's eligibility or requester binding**: the gates, the weak requester and attach/detach rebinding stay as today, so a live keeper behaves as before and a reevaluation keeper (no transport attached) still makes no port call. **Merge condition A10**: a refusal inside a step and one outside any step each reach the real hook, the gate closes once and the land fails once, with mutants that drop the gate close, let both paths count, and post inside the step.
+- **PR 4**: the adapter becomes a `DomainMember`; rows 1 to 29 and the five nonisolated requirements move (rows 7 to 13 become `Port` calls; rows 14 to 28 become `segment`; rows 1 to 6 become `enter`); `AdapterKeeperPort`'s `unownedExecutor` becomes `domain`; the allowlist empties. **The PR 3 to PR 4 bridge**: `Port<B: DomainMember>` needs a `DomainMember` callee, which the unmigrated adapter is not until PR 4, so until then every keeper-to-adapter call stays a port-protocol requirement with its `assumeIsolated`, which the lint allowlists, and the compatibility boundary is executor identity: after PR 3 the keeper's `unownedExecutor` is the domain's, the same `UnownedSerialExecutor` value the executor host gave before, so the unmigrated adapter's `keeper.unownedExecutor` and `assumeIsolated` keep working.
 
-PR 3 and PR 4 are separate because 4 touches the adapter-side sites (rows 1 to 29 and the five nonisolated requirements) and needs its own review; PR 2 is separate because it has no adopter and can merge early.
-
-- **PR 2b** (before PR 4, and the prerequisite for any `tell` or `ask` on the keeper's real calls): a data-only, comparable form of the requests and answers: `SyncStreamDraft` without closures (what the keeper numbers and records), `InTurnSyncOutput`'s `settle`, the sync recording descriptor and the events. A #612 item; it changes no behavior.
-
-**The PR 2 merge condition** is A1: the integration test with the real `TurnActor`, `TurnCore` and a `PlainData` machine is in PR 2 itself.
-
-**The PR 3 to PR 4 bridge.** `Port<B: DomainMember>` needs a callee that is a `DomainMember`; the unmigrated `TransportAdapter` is not one until PR 4. So PR 3 uses the domain only for the keeper and its own core (`LandExecutorHost` goes, `forwardSync` becomes the domain's entry) and leaves every keeper-to-adapter call as the port protocol's nonisolated requirements with their `assumeIsolated`; PR 4 makes the adapter a `DomainMember`, turns each requirement into a `Port` call (`tell` or `ask`), and the `AdapterKeeperPort` requirement `unownedExecutor` becomes `domain`. PR 3 also moves the keeper's eligibility checks to the logical binding (§4), which does not depend on the adapter. **The compatibility boundary is executor identity.** After PR 3 the keeper's `unownedExecutor` is the domain's, the same `UnownedSerialExecutor` value the keeper's executor host gave before; the unmigrated adapter still returns `keeper.unownedExecutor` and its `assumeIsolated` calls keep working unchanged (the call sites do not know about the domain). PR 4 changes the adapter to take the domain and the port protocol's `unownedExecutor` requirement to `domain`; PR 3 does not touch either. PR 2's tests are: the toy's P1 to P10 ported to the real types; an omitted, an extra, a reordered and a nested call on replay; the exhaustion check; a headless replay with no callee; and the mutants: re-entry check removed, replay running a body, cross-domain check removed, request not compared, `finish` not checked.
+PR 3 and PR 4 are separate because PR 4 touches the adapter-side sites and needs its own review; PR 2 is separate because it has no adopter and can merge early. The recorder and replay seam is #612's, not a PR here.
 
 ## Probes
 
-All ran against `2089e502` + this branch, `swiftc -swift-version 6` in the pinned Linux dev container (Swift 6.4.3, x86_64 Linux, debug); each `.out` records the output. P1, P3, P4 and P7 to P10 and P12 to P14 are full compiles and are rerun by CI (`scripts/rerun-plan-probes.sh`, checked here in the same container: 10 passed). P1b, P2 and P11 are run per case with flags, include expected compile failures or traps, and carry no marker, so CI does not rerun them; their commands and diagnostics are in the `.out`. The prelude (the toy domain) is the same text in every probe except P1b: diff them. `-typecheck` is never used for a region-isolation claim. The toy's `exchange` is the `ask` kind and its `output` is `tell`; the probe files keep the toy names.
+All ran against `2089e502` + this branch, `swiftc -swift-version 6` in the pinned Linux dev container (Swift 6.4.3, x86_64 Linux, debug); each `.out` records the output. The marked probes are full compiles rerun by CI (`scripts/rerun-plan-probes.sh`, checked here in the same container: 12 passed). P1b, P2 and P11 are run per case with flags, include expected compile failures or traps, and carry no marker, so CI does not rerun them. The prelude (the toy domain) is the same text in every probe except P1b and P16: diff them. `-typecheck` is never used for a region-isolation claim. The toy's `exchange` is the `ask` kind and its `output` is `tell`; the probe files keep the toy names where an operation id is not needed.
 
-- `Notes/plans/probes/2026-12-14-turn-execution-domain/P1-near-call.swift`: two members in one domain call each other in a step; compiles clean, no unsafe annotation.
-- `Notes/plans/probes/2026-12-14-turn-execution-domain/P1b-capture-rules.swift`: which `assumeIsolated` captures Swift 6 accepts (the rev 0 shape fails, a plain body fails, a `@Sendable` body over isolated state fails, one over an immutable value passes).
+**Live probes (this plan's gate):**
+- `Notes/plans/probes/2026-12-14-turn-execution-domain/P1-near-call.swift`: two members call each other in a step; compiles clean, no unsafe annotation.
+- `Notes/plans/probes/2026-12-14-turn-execution-domain/P1b-capture-rules.swift`: which `assumeIsolated` captures Swift 6 accepts.
 - `Notes/plans/probes/2026-12-14-turn-execution-domain/P2-no-outside-reference.swift`: must-not-compile at `-emit-sil`: CASE1, CASE2, CASE2b, CASE2c and CASE3 fail; CASE0 compiles.
-- `Notes/plans/probes/2026-12-14-turn-execution-domain/P3-reentry.swift`: a re-entry ends the land (a `failure` entry, the owner's gate closes, a later call fails at once); sibling calls in a fresh land pass; a foreign handle and a foreign `Near` are refused.
-- `Notes/plans/probes/2026-12-14-turn-execution-domain/P4-output-vs-read.swift`: live and six replays: served reads, compared outputs, the callee untouched; extra, omitted, reordered and short replays fail at the first difference; the exhaustion check.
-- `Notes/plans/probes/2026-12-14-turn-execution-domain/P7-chain.swift`: the chain from a keeper entry passes; the recursive entry and a callback into a member in its own step are refused, each ending its own land with a `failure` entry.
-- `Notes/plans/probes/2026-12-14-turn-execution-domain/P8-machine-port.swift`: a synchronous value-type machine calls through a `Port`; a foreign callee is refused at construction (the off-executor trap, run with `-D TRAP`, is recorded in `P11-executor-forms.out`).
-- `Notes/plans/probes/2026-12-14-turn-execution-domain/P9-headless-replay.swift`: an ungated machine replays with no callee instance; a live run with no callee fails by name.
-- `Notes/plans/probes/2026-12-14-turn-execution-domain/P10-exchange-request.swift`: an `ask` journals and compares the request as well as the answer.
+- `Notes/plans/probes/2026-12-14-turn-execution-domain/P3-reentry.swift`: a re-entry ends the land; sibling calls pass; foreign handles are refused.
+- `Notes/plans/probes/2026-12-14-turn-execution-domain/P7-chain.swift`: the chain from a keeper entry passes; recursion and a callback into a stepping member are refused.
+- `Notes/plans/probes/2026-12-14-turn-execution-domain/P8-machine-port.swift`: a synchronous machine calls through a `Port` with the same typed operation and checks as `Near`; a foreign callee is refused at construction; a swallowed refusal still fails the call.
 - `Notes/plans/probes/2026-12-14-turn-execution-domain/P11-executor-forms.swift`: forwarded and extension-only work; omitted and wrong-executor trap.
-- `Notes/plans/probes/2026-12-14-turn-execution-domain/P12-worker-chain.swift`: worker, segment access, keeper entry, ask the adapter passes; the same chain with `enter` for the worker's act ends the land.
-- `Notes/plans/probes/2026-12-14-turn-execution-domain/P13-typed-op-and-leaf.swift`: the closure form's request can differ from the call (replays clean); a typed operation can't; the replayed machine may not `enter`; a callee body calling a third member breaks replay without the leaf rule and is refused with it.
-- `Notes/plans/probes/2026-12-14-turn-execution-domain/P14-logical-binding.swift`: a physical gate skips the calls on a headless replay (calls never made); a logical gate replays the full answer through the keeper's own eligibility.
-- P5 (per-call overhead): not run (§9). P6 (the census): from `grep -rn assumeIsolated Sources`, a grep of each port requirement's callers, and reading each site at 2089e502 (30 code sites by hand).
+- `Notes/plans/probes/2026-12-14-turn-execution-domain/P12-worker-chain.swift`: the worker chain with segment access passes, with `enter` it ends the land; the machine and a callee body using `segment` are refused.
+- `Notes/plans/probes/2026-12-14-turn-execution-domain/P13-typed-op-and-leaf.swift`: typed operations vs the closure form; operation id and target; the machine may not `enter`; the leaf rule.
+- `Notes/plans/probes/2026-12-14-turn-execution-domain/P15-refusal-contexts.swift`: the owner receives the context: in the machine's step (gate, no post), outside it (gate and post), idle (no refusal).
+- `Notes/plans/probes/2026-12-14-turn-execution-domain/P16-requester-identity.swift`: weak object identity vs a persistent name; attach and detach.
 
-**Verified by a probe, on the toy:** §1's bullets (each by the probe it names) and §3 rules 1 to 6 as behaviors of the toy domain. **Verified by reading the real code at 2089e502:** the file and line of each census row and port-requirement caller (grep), `callOut`'s sentinel, `syncTurnTicket`'s query and binding, the eligibility checks and the `InTurnSyncOutput` fields; Review verified the core's `fatalError` and the keeper's interception. **Assumptions, not verified on the real types:** §8 A1 to A11, the call kind assigned to each census row, that the 15 W rows are not part of any replay (the reevaluation keeper has no adapter), and that the owner hook can do what `refusesDuringStep` and the sentinel do together.
+**Evidence for #612 (not gates):** `P4-output-vs-read.swift` (a toy journal: served, compared, extra, omitted, reordered, short, exhausted), `P9-headless-replay.swift` (a port with no callee), `P10-exchange-request.swift` (the request compared), `P14-logical-binding.swift` (a physical gate vs a logical gate on a headless replay), all in the same folder.
+
+P5 (per-call overhead): not run (§9). P6 (the census): from `grep -rn assumeIsolated Sources`, a grep of each port requirement's callers, and reading each site at 2089e502 (30 code sites by hand).
+
+**Verified by a probe, on the toy:** §1's bullets and §3 rules 1 to 7 as behaviors of the toy domain (rule 7 for the identity choice only). **Verified by reading the real code at 2089e502:** the file and line of each census row and port-requirement caller (grep), `callOut`'s sentinel, the refusal routes in the table, `syncTurnTicket`'s query and binding, the weak requester, the eligibility checks and the `InTurnSyncOutput` fields; Review verified the core's `fatalError` and the keeper's interception. **Assumptions, not verified on the real types:** §8 A1 to A12, the call kind assigned to each census row, that the 15 worker rows are not part of any replay, and that the owner hook can do what `refusesDuringStep` and the sentinel do together.

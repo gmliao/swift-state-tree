@@ -1,11 +1,13 @@
 // probe: swiftc
-// Question (P8, #1533 MF6): how does a machine step, which is synchronous nonisolated value-type
-// code, reach a member through the domain? Here the machine (`Machine.step`) takes no isolated
-// parameter and calls a `Port`; the keeper actor's own isolated method runs it. Compiles clean at
-// Swift 6 with no unsafe annotation; the executor is checked at run time, in one place.
-// (The off-executor trap is P8's second half, `-D TRAP`: see the .out.)
+// Question (P8, #1533): how does a machine step, which is synchronous nonisolated value-type
+// code, reach a member through the domain? The machine (`Machine.step`) takes no isolated
+// parameter and calls a `Port`; the keeper actor's own isolated method runs it. The port takes the
+// same typed operation and runs the same checks as `Near.ask` (admission, the leaf rule, the
+// post-body liveness check, one journal entry per call). Compiles clean at Swift 6 with no unsafe
+// annotation; the executor is checked at run time, in one place (the off-executor trap is
+// `-D TRAP`: see P11's `.out`).
 //
-// ---- prelude: a toy execution domain, identical in P1 and P3 to P15 (diff the files) ----
+// ---- prelude: a toy execution domain, identical in P1 and P3 to P16 (diff the files) ----
 // The shape, not the final API: an actor `DomainHost` owns the serial executor and the domain's
 // bookkeeping (the stepping and calling sets, the journal, the land's failure); members borrow its
 // executor; `Near` is the static way to reach another member synchronously. `Near` is explicitly
@@ -19,6 +21,7 @@ enum DomainError: Error, CustomStringConvertible {
     case leaf(caller: String)
     case landEnded(String)
     case otherDomain
+    case foreignCallee(port: String)
     case undeclared(String)
     case noCallee(String)
     case replayMismatch(String)
@@ -28,6 +31,7 @@ enum DomainError: Error, CustomStringConvertible {
         case let .leaf(caller): "refused: \(caller) is running as a callee's body, which may not call"
         case let .landEnded(why): "land ended: \(why)"
         case .otherDomain: "no Near: target is in another domain"
+        case let .foreignCallee(port): "port \(port): callee is in another domain"
         case let .undeclared(what): "refused: \(what)"
         case let .noCallee(label): "no callee for \(label) in a live run"
         case let .replayMismatch(detail): "replay mismatch: \(detail)"
@@ -50,16 +54,29 @@ enum JournalEntry: Equatable, Sendable, CustomStringConvertible {
     }
 }
 
-/// What a land's owner (the keeper) installs: the effects of a refused call that the domain cannot
-/// know (close the output gate, set the sentinel, wake the owner). Called by the domain itself,
-/// outside every member's guard, synchronously, so no busy member can block it.
+/// What the domain tells the owner about a refusal: the reason and its context. The domain
+/// reports; the owner (the keeper) decides what each context needs.
+struct RefusalReport: Sendable {
+    let reason: String
+    /// Whether the machine member (the keeper) was in its step when the refusal was made.
+    let machineInStep: Bool
+}
+
+/// What a land's owner (the keeper) installs, once. Called by the domain itself, outside every
+/// member's guard, synchronously and without `await`. The toy owner follows the keeper's table
+/// (`refusesDuringStep`, `refuseNestedQuery`): the gate closes in every context; in the machine's
+/// step nothing is posted (the step fails on the sentinel's cause, and a post would give that
+/// cause a second consumer); outside it the failure is posted and the keeper woken.
 final class RefusalOwner: Sendable {
-    let gateClosed = Mutex(false)
+    let gateCloses = Mutex(0)
+    let posts = Mutex(0)
     let reasons = Mutex<[String]>([])
-    func refused(_ reason: String) {
-        gateClosed.withLock { $0 = true }
-        reasons.withLock { $0.append(reason) }
+    func refused(_ report: RefusalReport) {
+        gateCloses.withLock { $0 += 1 }
+        if !report.machineInStep { posts.withLock { $0 += 1 } }
+        reasons.withLock { $0.append(report.reason) }
     }
+    var summary: String { "gate closed \(gateCloses.withLock { $0 })x, posted \(posts.withLock { $0 })x" }
 }
 
 actor DomainHost {
@@ -74,8 +91,9 @@ actor DomainHost {
     /// Set by the first refusal: the land is over, every later call fails at once.
     var landFailure: String?
     let owner: RefusalOwner?
-    /// The replayed machine (the keeper): it may not `enter` another member, only `tell` and `ask`.
-    var replayed: ObjectIdentifier?
+    /// The machine member (the keeper): it reaches other members only with `tell` and `ask`: not
+    /// `enter` (an unjournaled effect) and not `segment` (guarded access for workers).
+    var machine: ObjectIdentifier?
     /// The leaf rule (a callee's body may not call); a probe turns it off to show what it prevents.
     var enforcesLeaf = true
     init(mode: Mode = .live, journal: [JournalEntry] = [], owner: RefusalOwner? = nil) {
@@ -97,7 +115,7 @@ actor DomainHost {
     }
     func busy(_ id: ObjectIdentifier) -> Bool { stepping.contains(id) || calling.contains(id) }
     func isLeaf(_ id: ObjectIdentifier) -> Bool { enforcesLeaf && calling.contains(id) }
-    func declareReplayed(_ id: ObjectIdentifier) { replayed = id }
+    func declareMachine(_ id: ObjectIdentifier) { machine = id }
     func setLeafRule(_ on: Bool) { enforcesLeaf = on }
     /// The one refusal route: record a terminal outcome, run the owner's effects, end the land,
     /// and hand back the error. The caller never gets to decide what the refusal means.
@@ -105,7 +123,7 @@ actor DomainHost {
         if landFailure == nil {
             landFailure = "\(error)"
             journal.append(.failure("\(error)"))
-            owner?.refused("\(error)")
+            owner?.refused(RefusalReport(reason: "\(error)", machineInStep: machine.map { stepping.contains($0) } ?? !stepping.isEmpty))
         }
         return error
     }
@@ -157,11 +175,13 @@ struct Near<B: DomainMember> {
     func segment<R: Sendable>(
         from caller: isolated some DomainMember, _ body: @Sendable (isolated B) throws -> R
     ) throws -> R {
-        let target = self.target
+        let target = self.target, callerName = "\(type(of: caller))"
         guard target.domain === caller.domain else { throw DomainError.otherDomain }
         return try caller.domain.assumeIsolated { host in
-            if let why = host.landFailure { throw DomainError.landEnded(why) }
-            if host.busy(ObjectIdentifier(target)) { throw host.refuse(.reentry(target: "\(B.self)")) }
+            try host.admit(target: ObjectIdentifier(target), targetName: "\(B.self)", caller: ObjectIdentifier(caller), callerName: callerName)
+            if host.machine == ObjectIdentifier(caller) {
+                throw host.refuse(.undeclared("\(callerName) is the machine: it reaches other members with tell and ask, not segment"))
+            }
             let result = try target.assumeIsolated { try body($0) }
             try host.checkAlive()
             return result
@@ -263,8 +283,8 @@ struct Near<B: DomainMember> {
         return try caller.domain.assumeIsolated { host in
             let id = ObjectIdentifier(target)
             try host.admit(target: id, targetName: "\(B.self)", caller: ObjectIdentifier(caller), callerName: callerName)
-            if host.replayed == ObjectIdentifier(caller) {
-                throw host.refuse(.undeclared("\(callerName) is the replayed machine: it reaches other members with tell and ask, not enter"))
+            if host.machine == ObjectIdentifier(caller) {
+                throw host.refuse(.undeclared("\(callerName) is the machine: it reaches other members with tell and ask, not enter"))
             }
             host.stepping.append(id)
             defer { host.stepping.removeLast() }
@@ -272,6 +292,22 @@ struct Near<B: DomainMember> {
             try host.checkAlive()
             return result
         }
+    }
+}
+
+/// A typed operation: the request IS the operation, so the journaled request can't differ from
+/// what the callee performs. `id` names the operation (not a type name), `target` is the callee's
+/// logical name; both are part of what a comparison would check, with the plain-data fields.
+protocol DomainOp: Sendable, LosslessStringConvertible {
+    associatedtype Callee: DomainMember
+    associatedtype Answer: LosslessStringConvertible & Sendable
+    static var id: String { get }
+    func perform(on callee: isolated Callee) -> Answer
+}
+extension Near {
+    /// `ask`: the typed form of an exchange. The journal label is `id@target`.
+    func ask<Op: DomainOp>(_ op: Op, from caller: isolated some DomainMember) throws -> Op.Answer where Op.Callee == B {
+        try exchange("\(Op.id)@\(B.self)", op, from: caller) { op.perform(on: $0) }
     }
 }
 
@@ -284,37 +320,31 @@ struct Near<B: DomainMember> {
 struct Port<B: DomainMember>: Sendable {
     let domain: DomainHost
     let name: String
-    let callee: B?          // nil in a headless (replay) keeper: nothing to call
+    let callee: B?          // nil in a headless keeper (a #612 input): nothing to call
+    let holder: ObjectIdentifier   // the member whose machine holds this port (for the leaf check)
+    let holderName: String
 
-    /// Checked construction: a callee of another domain is refused here, by name, not by a trap later.
-    init(domain: DomainHost, name: String, callee: B?) throws {
-        if let callee, callee.domain !== domain { throw DomainError.otherDomain }
+    /// Checked construction: a callee of another domain is refused here, by name (the port's).
+    init(domain: DomainHost, name: String, callee: B?, holder: some DomainMember) throws {
+        if let callee, callee.domain !== domain { throw DomainError.foreignCallee(port: name) }
         self.domain = domain; self.name = name; self.callee = callee
+        self.holder = ObjectIdentifier(holder); self.holderName = "\(type(of: holder))"
     }
 
-    func exchange<R: LosslessStringConvertible & Sendable>(
-        _ label: String, _ request: some LosslessStringConvertible & Sendable, _ body: @Sendable (isolated B) -> R
-    ) throws -> R {
-        let callee = self.callee
+    /// The same typed operation and the same checks as `Near.ask` (admission, leaf rule, the
+    /// post-body liveness check, one journal entry per call).
+    func ask<Op: DomainOp>(_ op: Op) throws -> Op.Answer where Op.Callee == B {
+        let callee = self.callee, holder = self.holder, holderName = self.holderName, name = self.name
         return try domain.assumeIsolated { host in
-            switch host.mode {
-            case .live:
-                guard let callee else { throw DomainError.noCallee("\(name).\(label)") }
-                let id = ObjectIdentifier(callee)
-                if let why = host.landFailure { throw DomainError.landEnded(why) }
-                if host.busy(id) { throw host.refuse(.reentry(target: name)) }
-                host.calling.append(id)
-                defer { host.calling.removeLast() }
-                let result = callee.assumeIsolated { body($0) }
-                host.journal.append(.exchange(label: "\(name).\(label)", request: "\(request)", result: "\(result)"))
-                return result
-            case .replay:
-                let entry = try host.next(expecting: "\(name).\(label)")
-                guard case let .exchange(l, q, r) = entry, l == "\(name).\(label)", q == "\(request)", let result = R(r) else {
-                    throw DomainError.replayMismatch("the step made \(name).\(label)(\(request)), the journal has \(entry)")
-                }
-                return result
-            }
+            guard let callee else { throw DomainError.noCallee("\(name).\(Op.id)") }
+            let id = ObjectIdentifier(callee)
+            try host.admit(target: id, targetName: name, caller: holder, callerName: holderName)
+            host.calling.append(id)
+            defer { host.calling.removeLast() }
+            let answer = callee.assumeIsolated { op.perform(on: $0) }
+            try host.checkAlive()
+            host.journal.append(.exchange(label: "\(Op.id)@\(name)", request: "\(op)", result: "\(answer)"))
+            return answer
         }
     }
 }
@@ -323,15 +353,27 @@ actor Adapter: DomainMember {
     nonisolated let domain: DomainHost
     nonisolated var unownedExecutor: UnownedSerialExecutor { domain.unownedExecutor }
     var frames = 0
+    var third: Adapter? = nil
+    func setThird(_ a: Adapter) { third = a }
     init(domain: DomainHost) { self.domain = domain }
     func runSyncPhase(_ includeSync: Bool) -> Int { frames += includeSync ? 2 : 1; return frames }
+}
+
+struct RunSyncPhase: DomainOp {
+    typealias Callee = Adapter
+    static let id = "runSyncPhase"
+    let includeSync: Bool
+    init(includeSync: Bool) { self.includeSync = includeSync }
+    init?(_ text: String) { guard text.hasPrefix("includeSync="), let b = Bool(String(text.dropFirst(12))) else { return nil }; includeSync = b }
+    var description: String { "includeSync=\(includeSync)" }
+    func perform(on callee: isolated Adapter) -> Int { callee.runSyncPhase(includeSync) }
 }
 
 /// The machine: a value, synchronous, no isolation of its own.
 struct Machine {
     var total = 0
     mutating func step(adapter: Port<Adapter>, includeSync: Bool) throws {
-        total += try adapter.exchange("runSyncPhase", includeSync) { $0.runSyncPhase(includeSync) }
+        total += try adapter.ask(RunSyncPhase(includeSync: includeSync))
     }
 }
 
@@ -339,24 +381,53 @@ actor Keeper: DomainMember {
     nonisolated let domain: DomainHost
     nonisolated var unownedExecutor: UnownedSerialExecutor { domain.unownedExecutor }
     var machine = Machine()
-    let adapter: Port<Adapter>
-    init(domain: DomainHost, adapter: Port<Adapter>) { self.domain = domain; self.adapter = adapter }
+    var port: Port<Adapter>? = nil
+    init(domain: DomainHost) { self.domain = domain }
+    func wire(_ callee: Adapter?) throws { port = try Port(domain: domain, name: "adapter", callee: callee, holder: self) }
+    func askCatching() throws -> Int {
+        beginStep(); defer { endStep() }
+        return try port!.ask(CatchingOp())
+    }
     func step(includeSync: Bool) throws -> Int {
         beginStep(); defer { endStep() }
-        try machine.step(adapter: adapter, includeSync: includeSync)   // synchronous, same executor
+        try machine.step(adapter: port!, includeSync: includeSync)   // synchronous, same executor
         return machine.total
     }
 }
 
-let domain = DomainHost()
+let owner = RefusalOwner()
+let domain = DomainHost(owner: owner)
 let adapter = Adapter(domain: domain)
-let keeper = Keeper(domain: domain, adapter: try Port(domain: domain, name: "adapter", callee: adapter))
+let keeper = Keeper(domain: domain)
+try await keeper.wire(adapter)
 print("step 1: total \(try await keeper.step(includeSync: true))")
 print("step 2: total \(try await keeper.step(includeSync: false))")
 print("journal: \(await domain.journal.map(\.description))")
 
-// A callee of another domain is refused when the port is made, by name (not by a trap at the first call).
-do { _ = try Port(domain: domain, name: "adapter", callee: Adapter(domain: DomainHost())) } catch { print("foreign callee: \(error)") }
+// A callee of another domain is refused when the port is made, by the port's name.
+do { _ = try Port(domain: domain, name: "adapter", callee: Adapter(domain: DomainHost()), holder: keeper) } catch { print("foreign callee: \(error)") }
+
+// A refusal inside the callee's body that the body catches still ends the land: the call fails
+// and its success is not journaled (the check after the body, as in `Near`).
+let domain2 = DomainHost(owner: RefusalOwner())
+let adapter2 = Adapter(domain: domain2)
+let keeper2 = Keeper(domain: domain2)
+try await keeper2.wire(adapter2)
+await adapter2.setThird(adapter2)
+struct CatchingOp: DomainOp {
+    typealias Callee = Adapter
+    static let id = "catching"
+    init() {}
+    init?(_ text: String) { self.init() }
+    var description: String { "-" }
+    func perform(on callee: isolated Adapter) -> Int {
+        // The body calls the keeper's step member back through a Near and swallows the refusal.
+        guard let third = callee.third else { return -1 }
+        return (try? Near(third, from: callee).read("inner", from: callee) { $0.frames }) ?? -2
+    }
+}
+do { _ = try await keeper2.askCatching() } catch { print("caught inside the body, the call still fails: \(error)") }
+print("journal 2: \(await domain2.journal.map(\.description))")
 
 #if TRAP
 // Off the domain's executor: a plain nonisolated call of the machine.
@@ -364,6 +435,6 @@ func offExecutor(_ port: Port<Adapter>) throws {
     var m = Machine()
     try m.step(adapter: port, includeSync: true)
 }
-try offExecutor(try Port(domain: domain, name: "adapter", callee: adapter))
+try offExecutor(try Port(domain: domain, name: "adapter", callee: adapter, holder: keeper))
 print("unreachable")
 #endif
