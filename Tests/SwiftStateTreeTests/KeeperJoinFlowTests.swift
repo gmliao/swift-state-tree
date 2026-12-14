@@ -452,13 +452,51 @@ struct KeeperJoinFlowTests {
             return
         }
         #expect(secondOutcome == .allowed("p1"))
-        // The settle holds while the closed request's worker is still out (`awaitingRetiredWorkers`,
-        // #1538): the late result is applied in the worker's own return segment, not as mail.
-        let outcome = await keeper.testPort.settle(within: .seconds(10), awaitingRetiredWorkers: true)
+        // The settle holds while the closed request's worker is still out (#1538): the late result
+        // is applied in the worker's own return segment, not as mail.
+        let outcome = await keeper.testPort.settle(within: .seconds(10))
         try #require(outcome == .settled, "the late result never retired the closed request: \(outcome)")
         let tables = await keeper.testPort.flowLateTables()
         #expect(tables.retiring == 0, "the late result left \(tables.retiring) closed request(s) in flows.retiring")
         #expect(tables.lateUnmatched == 0, "a matched late result was counted unmatched: \(tables.lateUnmatched)")
+    }
+
+    /// #1538: a settle doesn't return while a retired request's worker is still out and not parked
+    /// (the supersede moved its request to `flows.retiring`; the worker's late result isn't mail).
+    /// The event is the settle's own registration: a settle that answers at once registers no
+    /// waiter, so the hook never fires and the row names the gap at its bound.
+    @Test("A settle waits while a superseded join's worker is still out, and returns once its late result is applied (#1538)")
+    func settleWaitsForARetiredWorker() async throws {
+        // Client "hA" is held per client; client "c2" passes, so the second join finishes and
+        // only the retired request's worker is out when the settle runs.
+        let (keeper, landID) = makeJoinFlowKeeper(JoinFlowLandShape(clientHeldResolver: true))
+        await keeper.testPort.attach(KeeperHarnessSeams(resolverDeadlinesOff: true))
+        let gate = JoinFlowGates.gate("\(landID):hA")
+        defer { gate.open() }
+        let first = Task { await join(keeper, "p1", client: "hA") }
+        guard await gate.waitForArrivals(1, within: .seconds(10)) else { Issue.record("the first resolver is held: not reached"); return }
+        guard case .finished(.success(.allowed("p1"))) = await raceDeadline(.seconds(10), { await join(keeper, "p1", client: "c2") }) else {
+            Issue.record("the second join never completed while the first worker is held")
+            return
+        }
+        guard case .finished(.success(.other("superseded"))) = await raceDeadline(.seconds(10), { await first.value }) else {
+            Issue.record("the superseded join was never answered while its worker is held")
+            return
+        }
+        try #require(await keeper.testPort.flowLateTables().retiring == 1, "the superseded join's request isn't waiting for its worker")
+        #expect(await keeper.testPort.standing().flowRequestsRetiring == 1, "the standing doesn't report the retiring request")
+        // The held worker is out and not parked, and nothing else is in flight: a settle that
+        // counts it registers a waiter and doesn't answer.
+        let registered = EventLog()
+        await keeper.testPort.onSettleWaitParked { registered.append("registered") }
+        let settle = Task { await keeper.testPort.settle(within: .seconds(10)) }
+        let waited = await registered.waitFor("registered")
+        gate.open()
+        let outcome = await settle.value
+        await keeper.testPort.onSettleWaitParked(nil)
+        #expect(waited, "the settle answered while a retired worker was still out")
+        #expect(outcome == .settled, "the late result's end didn't wake the settle: \(outcome)")
+        #expect(await keeper.testPort.flowLateTables().retiring == 0)
     }
 
     /// F5a (Review on #1362): the land fails while a join's CanJoin resolver is held. The

@@ -1603,7 +1603,7 @@ struct JoinStartEndTests {
         let end = JoinAttemptEnd()
         let join = admit(f.adapter, attemptEnd: end)
         #expect(await keeperJoin.waitForArrivals(1))
-        #expect(end.isKeeperJoinStarted)
+        #expect(end.stage == .keeperStarted)
         #expect(await f.adapter.answerJoinBudget(s3, finalFrame: nil, attemptEnd: end) == .cancelled)
         #expect(await f.adapter.joinStartsEndedByExpiry == 0)
         #expect(await f.adapter.joinStartEndsKeptAfterCommit == 0, "an end input was sent once the keeper's join had started")

@@ -22,21 +22,18 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
     /// is a worker parked on a test gate (`park`), and no teardown is pending. One wait, answered
     /// in the segment that leaves that true. `ended`: the land's core ended. `frozen`: the land is
     /// in a debug freeze, read in the same check. `hung`: `bound` ran out first.
-    ///
-    /// `awaitingRetiredWorkers` (#1538): the wait also holds while a closed flow request's worker
-    /// is still out (`flows.retiring`), for a row that reads the late result's effect.
-    package func settle(within bound: Duration, awaitingRetiredWorkers: Bool = false) async -> KeeperSettleOutcome {
+    package func settle(within bound: Duration) async -> KeeperSettleOutcome {
         guard let core = keeper.liveTurns else { preconditionFailure("KeeperTestPort: a test harness drives a live keeper") }
-        let call = Task { await Self.settle(core, awaitingRetiredWorkers: awaitingRetiredWorkers) }
+        let call = Task { await Self.settle(core) }
         let timer = Task { try? await safeTaskSleep(for: bound); call.cancel() }
         defer { timer.cancel() }
         return await withTaskCancellationHandler { await call.value } onCancel: { call.cancel() } ?? .hung
     }
 
-    private static func settle(_ core: isolated LiveLandTurns, awaitingRetiredWorkers: Bool) async -> KeeperSettleOutcome? {
+    private static func settle(_ core: isolated LiveLandTurns) async -> KeeperSettleOutcome? {
         // Bound first: a deferred-initialization keeper's first entry has an unbound store.
         core.bindOwned()
-        return await core.waitForSettle { KeeperModel.harnessSettle($0, awaitingRetiredWorkers: awaitingRetiredWorkers) }
+        return await core.waitForSettle(KeeperModel.harnessSettle)
     }
 
     /// Parks the calling worker on a test gate under `key` until `release(key)` or
@@ -57,6 +54,17 @@ package struct KeeperTestPort<State: StateNodeProtocol>: Sendable {
     package func releaseOwner(_ owner: UInt64) async {
         guard let core = keeper.liveTurns else { return }
         await core.releaseOwner(owner)
+    }
+
+    /// How many join cancels were requested on this keeper's join handles, counted at the
+    /// request (a cancel of a join that already ended counts).
+    package var joinTaskCancels: Int {
+        keeper.liveTurns?.keeperHolds.joinCancelRequests.count ?? 0
+    }
+
+    /// How many void wakes were requested on this keeper (`wakeVoidedJoins()`).
+    package var voidWakeRequests: Int {
+        keeper.liveTurns?.keeperHolds.voidWakeRequests.count ?? 0
     }
 
     /// The workers parked on a test gate now.
@@ -243,6 +251,8 @@ package struct KeeperHarnessStanding: Sendable, Equatable {
     package var effectsInFlight = 0
     /// Flow requests in flight, parked ones included.
     package var flowRequestsInFlight = 0
+    /// Flow requests closed while their worker is still out (`flows.retiring`, #1538).
+    package var flowRequestsRetiring = 0
     /// Workers parked on a test gate (#1154 D2).
     package var parkedWorkers = 0
     /// Settle waits registered in the core now.
@@ -250,9 +260,10 @@ package struct KeeperHarnessStanding: Sendable, Equatable {
 
     package init() {}
 
-    init(effectsInFlight: Int, flowRequestsInFlight: Int, parkedWorkers: Int, settleWaiters: Int) {
+    init(effectsInFlight: Int, flowRequestsInFlight: Int, flowRequestsRetiring: Int, parkedWorkers: Int, settleWaiters: Int) {
         self.effectsInFlight = effectsInFlight
         self.flowRequestsInFlight = flowRequestsInFlight
+        self.flowRequestsRetiring = flowRequestsRetiring
         self.parkedWorkers = parkedWorkers
         self.settleWaiters = settleWaiters
     }

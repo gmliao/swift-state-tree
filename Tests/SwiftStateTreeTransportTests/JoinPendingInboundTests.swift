@@ -450,8 +450,9 @@ struct JoinPendingInboundTests {
         // `keeper.leave`): wait for the router to finish the failure, then read directly.
         #expect(await handled.waitForArrivals(1), "the router finished the failed join")
         #expect(await h.container.keeper.playerCount() == 0, "the cleanup removed the keeper's player")
-        // wall-clock: router/adapter bookkeeping with no event to await; hang-bounded poll (testHangBound)
-        #expect(await pollUntil { await !h.adapter.isJoining(h.session) })
+        // The router awaited the adapter's `onDisconnect` before that hold, and its leave chain's
+        // detach cleared the joining record (`endSessionOwnState`): read directly (#458).
+        #expect(await !h.adapter.isJoining(h.session), "the failed join's record outlived the router's cleanup")
         // A frame after the failure reaches nothing.
         try await h.send("after")
         #expect(await !h.log.contains("after"))
