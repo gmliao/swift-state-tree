@@ -597,7 +597,7 @@ struct GracefulShutdownTests {
         #expect(await f.server.landRouter.isBound(sessionID: p1) == false)
 
         // A join on the same connection is a join, not "already joined".
-        await f.server.landRouter.onMessage(try f.joinFrame(player: "p1"), from: p1)
+        await sendJoinBudgetOff(f.server.landRouter, try f.joinFrame(player: "p1"), from: p1)
         #expect(await connection.waitUntilFrames { $0.filter { $0.kind == .joinResponse }.count == 2 }, "a second JoinResponse")
         #expect(await f.players().contains("p1"), "rejoined a new instance")
         #expect(await connection.errorCodes.contains(ErrorCode.joinAlreadyJoined.rawValue) == false)
@@ -632,7 +632,7 @@ struct GracefulShutdownTests {
         try #require(await bounded { await router.onMessage(second, from: p1) } != nil, "the second frame's forward returned")
         #expect(await router.isBound(sessionID: p1) == false)
         let rejoin = try f.joinFrame(player: "p1")
-        try #require(await bounded { await router.onMessage(rejoin, from: p1) } != nil, "the rejoin returned")
+        try #require(await bounded { await sendJoinBudgetOff(router, rejoin, from: p1) } != nil, "the rejoin returned")
         #expect(await connection.waitUntilFrames { $0.filter { $0.kind == .joinResponse }.count == 2 }, "rejoined")
         #expect(await router.isBound(sessionID: p1))
 
@@ -1271,7 +1271,7 @@ struct LandStopTests {
         let connection = await f.connect(session)
         let router = f.server.landRouter
         let frame = try f.joinFrame(player: "p1")
-        await router.onMessage(frame, from: session)
+        await sendJoinBudgetOff(router, frame, from: session)
         #expect(await connection.waitUntilFrames { $0.contains { $0.kind == .joinResponse } }, "rejoined")
         let fresh = try #require(await f.server.landManager.getLand(landID: f.landID))
         #expect(fresh.epoch != old.epoch)
@@ -1337,7 +1337,7 @@ struct LandStopTests {
         let p2 = SessionID("s-p2")
         let connection = await f.connect(p2)
         let frame = try f.joinFrame(player: "p2")
-        let join = Task { await router.onMessage(frame, from: p2) }
+        let join = Task { await sendJoinBudgetOff(router, frame, from: p2) }
         #expect(await joinHeld.waitForArrivals(1), "p2's join holds the instance's container")
 
         let server = f.server
@@ -1380,7 +1380,7 @@ struct LandStopTests {
         let connection = await f.connect(p2)
         let frame = try f.joinFrame(player: "p2")
         let router = f.server.landRouter
-        let join = Task { await router.onMessage(frame, from: p2) }
+        let join = Task { await sendJoinBudgetOff(router, frame, from: p2) }
         #expect(await drainWait.waitForArrivals(1), "p2's creation listed the stopping instance")
         // Released only once the creation is parked on the instance's drop: a creation that
         // didn't wait would publish while the stop is still held.
@@ -1413,7 +1413,7 @@ struct LandStopTests {
         let p2 = SessionID("s-p2")
         let connection = await f.connect(p2)
         let frame = try f.joinFrame(player: "p2")
-        let join = Task { await router.onMessage(frame, from: p2) }
+        let join = Task { await sendJoinBudgetOff(router, frame, from: p2) }
         #expect(await admitHeld.waitForArrivals(1), "p2 is bound and its admission pending")
 
         #expect(await f.server.stopLand(landID: f.landID) == .stopped(timedOut: false))
@@ -1548,7 +1548,7 @@ struct LandStopTests {
         _ = await f.connect(p2)
         let frame = try f.joinFrame(player: "p2")
         let router = f.server.landRouter
-        let join = Task { await router.onMessage(frame, from: p2) }
+        let join = Task { await sendJoinBudgetOff(router, frame, from: p2) }
         #expect(await drainWait.waitForArrivals(1), "p2's creation listed the stopping instance")
 
         // Cancelled while held: its bounded wait sees the cancel before it starts the waiter.
@@ -1587,7 +1587,7 @@ struct LandStopTests {
         let connection = await f.connect(p2)
         let frame = try f.joinFrame(player: "p2")
         let router = f.server.landRouter
-        let join = Task { await router.onMessage(frame, from: p2) }
+        let join = Task { await sendJoinBudgetOff(router, frame, from: p2) }
         #expect(await drainWait.waitForArrivals(1), "p2's creation listed the stopping instance")
 
         // The stop finishes and drops the instance (its destroy awaits the drop) before the

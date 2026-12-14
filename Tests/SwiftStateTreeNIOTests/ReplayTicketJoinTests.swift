@@ -117,7 +117,7 @@ private struct Fixture {
             playerID: "p-\(session)", deviceID: nil, metadata: StateUpdateFeature.joinMetadata
         )
         // The land lookup, and so its creation, runs inside onMessage.
-        await router.onMessage(try JSONEncoder().encode(message), from: sessionID)
+        await sendJoinBudgetOff(router, try JSONEncoder().encode(message), from: sessionID)
         let pending = await router.isJoinPending(sessionID)
         let bound = await router.getBoundLandID(for: sessionID)
         return pending || bound != nil
@@ -285,7 +285,7 @@ struct RegisterWithGenericReplayTicketTests {
                 requestID: "j-\(session)", landType: replayLandType, landInstanceId: instanceId,
                 playerID: "p-\(session)", deviceID: nil, metadata: StateUpdateFeature.joinMetadata
             )
-            await router.onMessage(try JSONEncoder().encode(message), from: sessionID)
+            await sendJoinBudgetOff(router, try JSONEncoder().encode(message), from: sessionID)
             // The answer goes out through the session's queue; handshake frames are JSON.
             let answered = await connection.waitUntilFrames { messages in
                 messages.contains { $0.kind == .joinResponse || $0.kind == .error }
