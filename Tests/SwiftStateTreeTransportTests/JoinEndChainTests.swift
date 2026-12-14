@@ -128,7 +128,9 @@ struct JoinEndChainTests {
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
         let answer = await join.result
-        #expect((try? answer.get())??.playerID == nil, "the bind answered success for an ended connection: \(answer)")
+        // A join that flipped before its end answers the flip's own success (round 2 on #1564),
+        // never a bind's: nothing, or a completed-in-turn result.
+        #expect(((try? answer.get()) ?? nil).map(\.completedInTurn) ?? true, "the bind answered success for an ended connection: \(answer)")
         #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty, "the transport mapped a removed connection")
         #expect(await f.adapter.connectionGenerations[f.session] == nil, "no generation for a mapping the transport refused")
         #expect(await f.keeper.currentState().leaves == 1, "the end didn't leave the entry it refused")

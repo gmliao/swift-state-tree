@@ -3845,8 +3845,12 @@ package actor TransportAdapter: TransportDelegate {
         if connectionEnded(plan.acceptedByTransport ?? plan.acceptedGeneration, of: sessionID) {
             endedConnectionBindsRefused += 1
             // No answer reaches a connection the transport removed: the end answers nothing
-            // (as a stale end does), without counting it as stale.
-            if let failure = takeEndedAdmissionFailure(sessionID) {
+            // (as a stale end does), without counting it as stale. A join that flipped first
+            // answers the flip's success (Codex M1, round 2 on #1564): its waiter stays for the
+            // router's in-turn path, which a `.success(nil)` here would read as a denial.
+            if let slot = joinAttempts[sessionID]?.flippedSlot {
+                answerFlippedJoinEnd(key, sessionID: sessionID, playerID: playerID, slot: slot)
+            } else if let failure = takeEndedAdmissionFailure(sessionID) {
                 answerJoinEnd(key, .failure(failure))
             } else {
                 answerJoinEnd(key, .success(nil))
@@ -3858,7 +3862,11 @@ package actor TransportAdapter: TransportDelegate {
         if let previous = membershipCoordinator.playerID(for: sessionID), previous != playerID {
             guard let renewed = sessionTickets.renew(ticket) else {
                 memberJoinAttempts.removeValue(forKey: sessionID)
-                if let failure = takeEndedAdmissionFailure(sessionID) {
+                // A flipped join's binding is its own player, so this branch doesn't meet one; the
+                // check keeps every ended branch of the bind on one rule (round 2 on #1564).
+                if let slot = joinAttempts[sessionID]?.flippedSlot {
+                    answerFlippedJoinEnd(key, sessionID: sessionID, playerID: playerID, slot: slot)
+                } else if let failure = takeEndedAdmissionFailure(sessionID) {
                     answerJoinEnd(key, .failure(failure))
                 } else {
                     refuseJoinEndAsStale(key)

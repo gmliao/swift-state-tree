@@ -324,7 +324,9 @@ struct BindFenceTests {
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
         let answer = await join.result
-        #expect((try? answer.get()) == nil || (try? answer.get())?.map(\.playerID) == nil, "the end answered success for an ended connection: \(answer)")
+        // A join that flipped before its end answers the flip's own success (round 2 on #1564),
+        // never a bind's: nothing, or a completed-in-turn result.
+        #expect(((try? answer.get()) ?? nil).map(\.completedInTurn) ?? true, "the end answered success for an ended connection: \(answer)")
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty, "the end bound an ended connection")
         let forwarded = Task { await delegate.forward() }
         try #require(await withinHangBound { await forwarded.value }, "the disconnect never ended")
@@ -394,7 +396,9 @@ struct BindFenceJoinEndTests {
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
         let answer = await join.result
-        #expect((try? answer.get())??.playerID == nil, "the end answered success for a connection stop removed: \(answer)")
+        // A join that flipped before its end answers the flip's own success (round 2 on #1564),
+        // never a bind's: nothing, or a completed-in-turn result.
+        #expect(((try? answer.get()) ?? nil).map(\.completedInTurn) ?? true, "the end answered success for a connection stop removed: \(answer)")
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty, "the adapter bound a connection stop removed")
         #expect(await f.adapter.endedConnectionBindsRefused == 1)
         closeGate.open()
@@ -494,7 +498,9 @@ struct BindFenceJoinEndTests {
         await f.transport.handleDisconnection(sessionID: f.session)
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
-        #expect((try? await join.result.get())??.playerID == nil, "the bind didn't refuse")
+        // A join that flipped before its end answers the flip's own success (round 2 on #1564),
+        // never a bind's: nothing, or a completed-in-turn result.
+        #expect(((try? await join.result.get()) ?? nil).map(\.completedInTurn) ?? true, "the bind didn't refuse")
         await f.transport.sendBatch([(Data("after".utf8), .player(f.player))])
         let frames = await received.frames
         // The joiner's own flip frames are session frames (#546 B3-3d 1c-2b); no player send
@@ -523,7 +529,9 @@ struct BindFenceJoinEndTests {
         await f.transport.handleDisconnection(sessionID: f.session)
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
-        #expect((try? await join.result.get())??.playerID == nil, "the join bound a connection the transport removed")
+        // A join that flipped before its end answers the flip's own success (round 2 on #1564),
+        // never a bind's: nothing, or a completed-in-turn result.
+        #expect(((try? await join.result.get()) ?? nil).map(\.completedInTurn) ?? true, "the join bound a connection the transport removed")
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
         #expect(await f.adapter.endedConnectionBindsRefused == 1, "the ledger didn't refuse")
         #expect(await f.transport.mappingRecordCountForTesting() == 0)
@@ -543,7 +551,9 @@ struct BindFenceJoinEndTests {
         await f.transport.handleDisconnection(sessionID: f.session)
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
-        #expect((try? await join.result.get())??.playerID == nil, "the end answered success for an ended connection")
+        // A join that flipped before its end answers the flip's own success (round 2 on #1564),
+        // never a bind's: nothing, or a completed-in-turn result.
+        #expect(((try? await join.result.get()) ?? nil).map(\.completedInTurn) ?? true, "the end answered success for an ended connection")
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty, "the adapter bound an ended connection")
         #expect(await f.adapter.endedConnectionBindsRefused == 1)
         await delegate.forward()

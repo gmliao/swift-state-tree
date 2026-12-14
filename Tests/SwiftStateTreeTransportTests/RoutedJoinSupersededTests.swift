@@ -1574,3 +1574,42 @@ extension RoutedJoinSupersededAtFlipTests {
         #expect(!events.contains { $0.hasPrefix("error:") || $0.hasPrefix("close:") }, "the destroy or the join's end answered the connection: \(events)")
     }
 }
+
+#if DEBUG
+extension RoutedJoinSupersededAtFlipTests {
+    /// Codex M1, round 2 on #1564: the end's ledger branch. The join flipped, then the
+    /// transport removed its connection (its liveness ledger records the end) while the
+    /// router's disconnect is held at its entry, so the attempt is still current when the end's
+    /// bind reads the ledger. That branch answers the flip's success too, never `.success(nil)`,
+    /// which the router counts as a denial. Mini-2's probe at e084884e3, red at the denial count.
+    @Test("A routed join that flipped, then whose connection the transport removed before its bind, keeps its success: no denial, no waiter left")
+    func flippedThenConnectionRemovedBeforeItsBind() async throws {
+        let h = try await RoutedSupersedeHarness.make(joinBudget: .zero)
+        let adapter = h.container.transportAdapter
+        let outcome = TestGate(), disconnect = TestGate(), ended = TestGate()
+        defer { outcome.open(); disconnect.open(); ended.open() }
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.keeperJoinOutcome, arrival: 1) { await outcome.arrive() }.hook)
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.disconnectEntry, arrival: 1) { await disconnect.arrive() }.hook)
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routed = try h.startRoutedJoin(session, ended: ended)
+        defer { routed.cancel() }
+        try #require(await outcome.waitForArrivals(1))
+        try #require(await withinHangBound { await connection.waitFor { $0.contains("joinResponse") } })
+        let removal = Task { await h.transport.handleDisconnection(sessionID: session) }
+        defer { removal.cancel() }
+        try #require(await disconnect.waitForArrivals(1))
+        outcome.open()
+        try #require(await ended.waitForArrivals(1))
+        #expect(await h.router.joinsDeniedForTesting == 0, "the ledger branch turned the flip's success into a denial")
+        #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() })
+        #expect(await !adapter.joinEndStateForTesting(session).waiter)
+        disconnect.open()
+        ended.open()
+        await removal.value
+        await routed.value
+    }
+}
+#endif

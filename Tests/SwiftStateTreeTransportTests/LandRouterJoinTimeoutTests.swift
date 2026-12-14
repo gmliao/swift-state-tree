@@ -423,8 +423,12 @@ struct LandRouterJoinTimeoutTests {
         #expect(await h.transport.connectionGeneration(for: b) == nil, "B's queue is gone")
         flipGate.open()
         await bJoin.value
-        // wall-clock: the transport's per-session drop counter has no event; the flip's frames are sent from the adapter's writer after `bJoin` returned
-        #expect(await pollUntil { await h.transport.missingSessionDropsBySession?[b] ?? 0 > 0 }, "B's flip frames dropped")
+        // B flipped in its commit step (#546 B3-3d 1c-2b), before its disconnect, so its frames
+        // reached it; its end, meeting the removed connection, answers the flip's success, so
+        // nothing more is sent to the session the transport dropped (round 2 on #1564: before,
+        // a nil answer there was the router's JOIN_DENIED, the only frame that was dropped).
+        #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "B's flip answer didn't run")
+        #expect(await h.router.joinsDeniedForTesting == 0, "B's flipped join was denied after its JoinResponse")
         bDisconnect.open()
         await bGone.value
         await h.router.waitForDisconnectForwardsForTesting()

@@ -610,22 +610,29 @@ extension TakeoverRetiresOldSessionTests {
         #expect(await !adapter.joinBookkeepingForTesting(id).expectedAdmission)
     }
 
-    @Test("A teardown between the keeper's admission and the join's end: the join is answered the land's closing, and nothing is registered")
-    func teardownStateTwo() async throws {
+    @Test("A teardown between the keeper's admission and the join's end: the join is answered the land's closing, and nothing is registered", arguments: [false, true])
+    func teardownStateTwo(beforeDecide: Bool) async throws {
         let (keeper, adapter, transport) = await direct()
         let id = SessionID("teardown"), client = ClientID("c"), player = PlayerID("p")
+        // A live connection, so the in-step bind writes the mapped generation the end's undo
+        // removes (Review on #1564 round 1: the teardown's exit).
+        await transport.handleConnection(sessionID: id, connection: RetireConnection("teardown", EventLog()))
+        let generation = try #require(await transport.connectionGeneration(for: id))
         let returned = TestGate()
         defer { returned.open() }
         // The flip held (#546 B3-3d 1c-2b): the admission's step registers the join, so only a
         // held flip keeps it admitted and unflipped when the teardown comes.
         await adapter.setJoinFlipHeldForTesting(true)
-        await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await returned.arrive() })
+        // Held after the end's decide (`.keeperJoinReturned`: the teardown meets the bind's
+        // ticket check) or before it (`.keeperJoinOutcome`: the decide meets it).
+        await adapter.installHolds(HoldRegistry.at(beforeDecide ? .keeperJoinOutcome : .keeperJoinReturned) { await returned.arrive() })
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client,
-                                        sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }, joinAttempt: 1)
+                                        sessionID: id, authInfo: nil, connectionGeneration: generation, joinResponse: { _, _ in Data() }, joinAttempt: 1)
         }
         try #require(await returned.waitForArrivals(1))
         try #require(await adapter.isJoining(id), "control: the held flip keeps the join unflipped")
+        try #require(await adapter.connectionGenerations[id] != nil, "control: the in-step bind wrote the connection's generation")
         await adapter.endSessionTicketsForTeardown()
         try #require(await adapter.sessionTicketForTesting(id) == nil)
         returned.open()
