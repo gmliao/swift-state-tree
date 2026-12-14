@@ -78,7 +78,7 @@ struct StepTicksTests {
         // The row's subject is the withdrawn wait, not the tick count, so each call is bounded by
         // its answer (the hang bound is only a backstop), not by `stepTicks`' 16-tick default,
         // which one call of a thousand ran out of once under full-suite load (#1502; unloaded,
-        // each call steps one tick).
+        // a call steps at most one tick, none on the tickless land).
         let keeper = await stepTicksKeeper(tick: tick)
         var left: [String] = []
         for n in 1...1000 {
