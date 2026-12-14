@@ -1,4 +1,4 @@
-# commit bf4d4d79791eac34d480e35fcd42b0c796bccec7 · GNU bash, version 5.2.21(1)-release (x86_64-pc-msys)
+# commit 719e7dccd6673e70179913a60c093e78d9c35972 · GNU bash, version 5.2.21(1)-release (x86_64-pc-msys)
 # bash Notes/plans/probes/2026-12-14-m3-land-failure/P1-reachability-census.sh
 == callers of landDidFail in Sources (a call, not a declaration)
 Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:88:                if let failure = progress.failure { await port?.landDidFail(failure) }
@@ -39,12 +39,31 @@ Sources/SwiftStateTreeTransport/LandRouter.swift:863:                await forwa
 Sources/SwiftStateTreeTransport/TransportAdapterBenchmarkHandle.swift:34:        adapter = TransportAdapter(
 Examples/Demo/Tests/DemoContentTests/SyncTablesFrameIdentityTests.swift:62:        adapter = TransportAdapter(
 Examples/GameDemo/Tests/SyncTablesFrameIdentityTests.swift:77:        adapter = TransportAdapter(
-== where the host's failed-land stop answers false (stopForFailure)
-301:            return true
-318:                return true
-320:            if detachedEpoch == epoch { return true }
-322:            if flight.epoch == epoch { return false }
-326:                return false
+== the host's hook: its installation closure (a gone server answers false) and every answer of stopForFailure (the whole function)
+125:         landManager.landFailureStop.set { [weak landManager, weak landRouter] landID, epoch in
+126:             guard let landManager, let landRouter else { return false }
+127:             return await Self.stopForFailure(
+128:                 landID: landID, epoch: epoch, landManager: landManager, landRouter: landRouter,
+129:                 stops: stops, timeout: stopTimeout, logger: logger
+130:             )
+131:         }
+301:             return true
+318:                 return true
+320:             if detachedEpoch == epoch { return true }
+322:             if flight.epoch == epoch { return false }
+326:                 return false
+== the stop's close code is the land's cause as of each close request (4016 on a failed land)
+253:            keeper.destructionCause == .failed ? .landFailed : .landStopped
+== a host shutdown closes with 1001, not 4016
+433:        await transport.stop(closingWith: .goingAway)
+== zero calls: the guards before the notice (a drain already requested; an ordinary drain the land failed during)
+3176:        guard !drainRequested else { return }
+3250:        guard !drainRequested else { return }
+220:    var teardownStartsOnFailure: Bool = false
+== the port the failure teardown captures (main): failureClosedPort ?? attachedTransport ?? sharedBoundRequester.port
+3251:        guard let (failure, port) = store.withSide({ side in side.failure.map { ($0, side.failureClosedPort ?? side.attachedTransport ?? side.sharedBoundRequester.port) } }) else { return }
+== the public registration API's callers in Sources and Examples (none besides tests)
+none
 == the keeper's only call: the drain flow's failureNotice link
 88:                if let failure = progress.failure { await port?.landDidFail(failure) }
 == the abandoned-destroy path that reaches the adapter's teardown without the keeper
