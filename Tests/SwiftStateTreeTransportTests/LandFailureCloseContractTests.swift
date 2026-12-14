@@ -223,6 +223,7 @@ struct LandFailureCloseContractTests {
         #expect(await land.adapter.teardownTicketEnds == 1)
     }
 
+    #if DEBUG  // `endAndCloseSessionForTesting` exists in debug builds only.
     @Test("f9a: the failure's close first, then a lag close: one physical close, the land's 4016")
     func failureThenLagClose() async throws {
         let land = await FailingLand()
@@ -256,6 +257,7 @@ struct LandFailureCloseContractTests {
         #expect(land.connection.entered.arrivalCount == 1, "a second physical close reached the connection")
         #expect(land.log.entries == ["close-start", "close-end", "finalize"])
     }
+    #endif
 }
 
 // MARK: - Rows behind a router
@@ -532,6 +534,7 @@ private actor RecordingCloseTransport: Transport {
 
 @Suite("A failed land's close marks the join attempt closed (#1312 M3 step 1)", .timeLimit(.minutes(2)))
 struct LandFailureCloseJoinMarkTests {
+    #if DEBUG  // `endAndCloseSessionForTesting` exists in debug builds only.
     @Test("f12: a join admitted before the failure and not yet registered is refused by the attempt's closed mark alone, after the ended-session set evicted the session; without the failure it registers",
           arguments: [true, false])
     func theClosedMarkAloneRefusesTheJoin(failureCloses: Bool) async throws {
@@ -577,4 +580,5 @@ struct LandFailureCloseJoinMarkTests {
         }
         await keeper.forceShutdown()
     }
+    #endif
 }
