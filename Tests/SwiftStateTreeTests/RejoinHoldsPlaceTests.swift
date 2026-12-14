@@ -269,7 +269,12 @@ struct RejoinHoldsPlaceTests {
             }
         }
         #expect(await box.gate.waitForArrivals(1), "the kick is held in OnLeave's resolver")
-        #expect(await deadline.waitForArrivals(1), "the kick's resolver group never began its deadline's wait")
+        // Without the seam the deadline sleeps for its hour: fail at the bound, not hang.
+        guard await deadline.waitForArrivals(1) else {
+            Issue.record("the kick's resolver group never began its deadline's wait")
+            rejoin.cancel()
+            return
+        }
         // Parked: the old entry is gone, the rejoin hasn't inserted, and no deadline has fired.
         #expect(await keeper.playerCount() == 1)
         #expect(metrics.snapshot.timeouts == 0)
