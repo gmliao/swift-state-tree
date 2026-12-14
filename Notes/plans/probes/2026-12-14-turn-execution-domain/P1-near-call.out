@@ -1,0 +1,4 @@
+# commit 2089e50286d828f03d31274524cbe71752dbbefd · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+adapter saw phase 1
+adapter saw phase 2
+journal: ["read(phase=1)", "read(phase=2)"]
