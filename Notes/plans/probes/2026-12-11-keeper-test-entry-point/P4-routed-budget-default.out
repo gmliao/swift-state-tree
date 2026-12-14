@@ -1,0 +1,25 @@
+$ JOIN_TIMEOUT_MS=1 swift test --skip-build --filter P4RoutedBudgetDefault   (at 1f6748bc7, #1547's head, mac-mini-3, macOS debug)
+◇ Test run started.
+◇ Test routedControl() started.
+◇ Test routedDefault() started.
+◇ Test adapterDefault() started.
+P4 adapterDefault: timeouts=0
+✔ Test adapterDefault() passed after 0.217 seconds.
+P4 routedControl: timeouts=1 stillJoining=false env=1
+✔ Test routedControl() passed after 0.224 seconds.
+P4 routedDefault: timeouts=0 stillJoining=true
+✔ Test routedDefault() passed after 0.225 seconds.
+✔ Test run with 3 tests in 1 suite passed after 0.226 seconds.
+
+$ swift test --skip-build --filter P4RoutedBudgetDefault
+◇ Test run started.
+◇ Test routedControl() started.
+◇ Test routedDefault() started.
+◇ Test adapterDefault() started.
+P4 adapterDefault: timeouts=0
+P4 routedDefault: timeouts=0 stillJoining=true
+✔ Test adapterDefault() passed after 0.222 seconds.
+✔ Test routedDefault() passed after 0.222 seconds.
+P4 routedControl: timeouts=0 stillJoining=true env=unset
+✔ Test routedControl() passed after 0.223 seconds.
+✔ Test run with 3 tests in 1 suite passed after 0.223 seconds.
