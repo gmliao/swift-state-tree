@@ -14,12 +14,23 @@ import SwiftStateTreeTestSupport
 
 @Suite("The first member's join committed at a tick replays to its sync output (#954 5c)", .timeLimit(.minutes(2)), .drainsFixtureKeepers)
 struct FirstMemberTickJoinReplayTests {
+    /// Also r32c (§R16.2.4, #1328's acceptance 3): since #546 B3-3d 1c-2b the join flips in its
+    /// commit tick's own pass, the tick's output first and the joiner's seed after it, with no
+    /// sync-only output, and that recording replays passed.
     @Test("A router join of the land's first member, committed in a tick turn, replays equal", arguments: [InTurnEncoding.opcodeJsonArray, .messagepack])
     func firstMemberJoinAtATickReplaysEqual(encoding: InTurnEncoding) async throws {
         let f = await VerifierFixture.makeThroughRouter(encoding: encoding, rowAddressing: false)
         // The join completes at tick 0, the turn that admits its session and then flips it.
         try await f.join(1)
         await f.tick()
+        let stream = try await f.stream()
+        let head = stream.prefix(2).map { entry -> String in
+            switch entry {
+            case .output(let output): return output.turnKind.rawValue
+            case .marker(let marker): return marker.kind.rawValue
+            }
+        }
+        #expect(head == ["tick", "seed"], "\(encoding): the commit tick's output, then the joiner's seed")
         let result = try await f.replay()
         #expect(result.syncOutput.verdict == .passed, "\(encoding): \(result.syncOutput.summary)")
         #expect(result.tickHashes == result.recordedStateHashes, "\(encoding): state hashes")
@@ -38,12 +49,16 @@ struct FirstMemberTickJoinReplayTests {
         // Held after the tick turn that admits p1 and before the sync-only turn that flips it:
         // the tick's plan, the land's first, had no recipient and dirtied only `ticks` and
         // `board`.
+        // The flip held (#546 B3-3d 1c-2b): the admission's step registers p1, which would then
+        // flip in that tick's own plan; held, the plan has no recipient, as this row needs.
         let gate = TestGate()
         defer { gate.open() }
+        await f.adapter.setJoinFlipHeldForTesting(true)
         await f.adapter.installHolds(HoldRegistry.at(.joinSyncRequested) { await gate.arrive() })
         let join = Task { try await f.join(1) }
         #expect(await withinHangBound { await gate.waitForArrivals(1) }, "\(path): the join never reached its sync request")
         try await expectBaselineIsTheShadows(f, path: path)
+        await f.adapter.setJoinFlipHeldForTesting(false, requestingSync: false)
         gate.open()
         try await join.value
         // The flip then sends nothing the baseline already holds.

@@ -307,8 +307,15 @@ extension DifferentialHarness {
             run.holds.keeper.on(.leave) {
                 events.append("scenario leave, writer drained: \(writer.backlog.syncCycleElements == 0)")
             }
+            // The flip held until the first join's end requests its sync turn (#546 B3-3d
+            // 1c-2b): a join its admission's step flips asks for none, so only a held flip
+            // reaches the request this row checks. Its body lifts the hold, and the requested
+            // turn flips the join.
+            let adapter = run.adapter
+            await adapter.setJoinFlipHeldForTesting(true)
             run.holds.adapter.on(.joinSyncRequested) {
                 events.append("scenario joinSync, writer drained: \(writer.backlog.syncCycleElements == 0)")
+                await adapter.setJoinFlipHeldForTesting(false, requestingSync: false)
             }
             let result = try await run.execute()
             let all = events.all
@@ -490,7 +497,14 @@ extension DifferentialHarness {
             // One deferral: the first join's sync turn finds the writer busy once.
             let run = try await DiffRun.make(scenario, cell: cell)
             let busy = OneBusyRead()
-            _ = run.holds.adapter.on(.joinSyncRequested, arrival: 1) { busy.arm() }
+            // The flip held until the first join's end requests its sync turn (#546 B3-3d 1c-2b:
+            // a join its admission's step flips asks for none); the request lifts it.
+            let adapter = run.adapter
+            await adapter.setJoinFlipHeldForTesting(true)
+            _ = run.holds.adapter.on(.joinSyncRequested, arrival: 1) {
+                busy.arm()
+                await adapter.setJoinFlipHeldForTesting(false, requestingSync: false)
+            }
             await run.adapter.setWriterBackPressureOverrideForTesting { busy.take() }
             let deferred = try await run.execute()
             #expect(deferred.diagnostics.syncPhasesDeferredByBackPressure == 1)

@@ -208,14 +208,17 @@ let diffScenarios: [DiffScenario] = [
         cells: .all,
         steps: witnessJoins + [
             .connect("A", session: "s-a"),
+            // The flip held (#546 B3-3d 1c-2b): the admission's step registers A, which would
+            // otherwise flip in its commit step, before the disconnect this scenario puts first.
+            .check("the flip is held") { run in await run.adapter.setJoinFlipHeldForTesting(true) },
             .arm(.adapter(.keeperJoinReturned)),
             .startJoin("A", player: "pa"),
             .reach(.adapter(.keeperJoinReturned)),
             .tick,
             .check("OnJoin's drain is idle") { run in await run.keeper.waitForInputDrainIdleForTesting() },
-            .check("admitted, not registered, not flipped") { run in
-                try expect(await run.adapter.admittedNotRegisteredForTesting(SessionID("s-a")), "A isn't admitted-not-registered")
-                try expect(await !run.adapter.joinFlippedForTesting(attemptA1), "A1 flipped before its registration")
+            .check("admitted, not flipped") { run in
+                try expect(await run.adapter.isJoining(SessionID("s-a")), "A isn't admitted and joining")
+                try expect(await !run.adapter.joinFlippedForTesting(attemptA1), "A1 flipped before its end")
             },
             .observe(.adapter(.membershipQueued)),
             .startDisconnect("A"),
@@ -231,6 +234,7 @@ let diffScenarios: [DiffScenario] = [
                 try expect(await run.keeper.entrySession(for: PlayerID("pa")) == nil, "A's entry wasn't left")
                 try expect(await !run.keeper.currentState().players.contains("pa"), "OnLeave didn't run for A")
             },
+            .check("the flip hold lifted") { run in await run.adapter.setJoinFlipHeldForTesting(false, requestingSync: false) },
             .liveCheckpoint,
             .disconnect("B"),
         ],
