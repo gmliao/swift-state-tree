@@ -368,7 +368,7 @@ struct ShutdownBudgetTests {
 
 // Two minutes: a `pollUntil` hang guard waits up to `testHangBound` (60 s), so a state that never
 // comes fails at its named step, before the suite's limit.
-@Suite("NIOLandHost graceful shutdown (#351)", .serialized, .timeLimit(.minutes(2)))
+@Suite("NIOLandHost graceful shutdown (#351)", .joinBudgetOff, .serialized, .timeLimit(.minutes(2)))
 struct GracefulShutdownTests {
     @Test("shutdown closes every session with 1001 after its leave, then destroys the land through the normal path")
     func leavesThenDestroy() async throws {
@@ -1230,7 +1230,7 @@ private final class StopResultRecorder: @unchecked Sendable {
     var value: StopLandResult? { lock.lock(); defer { lock.unlock() }; return stored }
 }
 
-@Suite("Land stop: the admin DELETE (#102)")
+@Suite("Land stop: the admin DELETE (#102)", .joinBudgetOff)
 struct LandStopTests {
     @Test("a stop runs its sessions' leaves, closes them with 4014, then destroys the land")
     func stopLeavesClosesAndDestroys() async throws {
@@ -1646,6 +1646,7 @@ private final class ProbeLog: @unchecked Sendable {
 
 @Suite(
     "A hosted land that fails (#535), without the host's stop hook",
+    .joinBudgetOff,
     .timeLimit(.minutes(2))
 )
 struct HostedLandFailureTests {
@@ -1794,7 +1795,7 @@ private final class BoundedRace<T: Sendable>: @unchecked Sendable {
     }
 }
 
-@Suite("Land stop: a failed land (#535 B2)", .serialized, .timeLimit(.minutes(2)))
+@Suite("Land stop: a failed land (#535 B2)", .joinBudgetOff, .serialized, .timeLimit(.minutes(2)))
 struct FailedLandStopTests {
     @Test("a failed land is stopped by its host: sessions closed with 4016, no OnLeave, destroyed with .failed, detached")
     func failedLandIsStopped() async throws {
@@ -2109,7 +2110,7 @@ struct FailedLandStopTests {
     }
 }
 
-@Suite("Land stop flights: the sessions-closed latch (#535 B2)")
+@Suite("Land stop flights: the sessions-closed latch (#535 B2)", .joinBudgetOff)
 struct StopLatchTests {
     @Test("latches are by epoch: removing an old epoch's latch keeps a newer one, and a waiter holding a removed latch still returns")
     func latchesAreByEpoch() async {
