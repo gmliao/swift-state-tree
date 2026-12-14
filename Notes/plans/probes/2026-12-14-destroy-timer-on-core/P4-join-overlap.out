@@ -1,0 +1,5 @@
+# commit 95d81b1d75811293a412a3e26d134ae05107d442 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+600:        frame.side.cancelDestroy()
+899:                if case let .result(seam, result) = step, m.joinResultArmsEmptyRoom(seam, result) {
+1421:        let ended = behavior.flowReads?.pruneJoinRows(live: { attempts[$0] != nil }) ?? 0
+1424:        if ended > 0, store.withSide({ $0.destroyFiringIgnored }) {

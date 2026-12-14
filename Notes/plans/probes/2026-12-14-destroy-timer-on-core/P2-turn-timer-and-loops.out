@@ -1,0 +1,9 @@
+# commit 95d81b1d75811293a412a3e26d134ae05107d442 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+242:    /// Arms `key`'s timer: `input` steps as a control input at `instant`. One timer per key; a
+243:    /// new one replaces it. Ending or superseding the key drops it, also when its fire is already
+244:    /// on its way. Does nothing when `key` isn't live. The machine puts the instant into `input`
+2888:        _ = turn.start(.loops)
+2905:        turn.end(.loops)
+2914:        turn.timer(at: next, for: .loops, .loopsDue(at: next))
+1090:                                          clock: KeeperTurnClock.forNewKeepers ?? SystemTurnClock())
+54:    @TaskLocal package static var forNewKeepers: (any TurnClock)?

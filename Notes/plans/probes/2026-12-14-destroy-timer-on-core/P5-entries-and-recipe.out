@@ -1,0 +1,45 @@
+# commit 1c69e1e9563d5220c720da61de3ccf44d8be9693 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+== the core's entries
+747:    mutating func handle(_ input: KeeperInput, _ turn: inout Turn<KeeperModel>) {
+1227:    mutating func handleMail(_ mail: KeeperMail, _ turn: inout MailTurn<KeeperModel>) {
+1274:    mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<KeeperModel>) {
+1386:    mutating func handleLateResult(_ input: KeeperInput, _ turn: inout Turn<KeeperModel>) {
+3519:    mutating func handleWaitEnded(_ ended: ReleasedWait<KeeperModel>, _ why: WaitEnd, _ turn: inout Turn<KeeperModel>) {
+== endOfStep's callers, and the entries that end through runEntryEndingFailedStep
+1158:        endOfStep(behavior, store, &turn, since: stepBaseline)
+1276:        runEntryEndingFailedStep(&turn) { m, turn in m.handleAbandonedRoute(request, why, &turn) }
+1806:        endOfStep(behavior, store, &turn, since: stepBaseline)
+2751:            endOfStep(behavior, store, &turn, since: stepBaseline)
+3521:        runEntryEndingFailedStep(&turn) { m, turn in m.handleWaitEndedRoute(ended, why, &turn) }
+== endOfStep: the two teardown requests and the re-arm between them
+1405: startFailureTeardownIfNeeded(behavior, store, &turn)
+1425: stepUnlessFailed(behavior, store, &turn) { m, side, outputs in m.rearmDestroyAfterIgnoredFiring(behavior, &side, &outputs) }
+1441: startFailureTeardownIfNeeded(behavior, store, &turn)
+== a released flow instance resumes in a later step (the wait-ended entry)
+1408:        // flight is released once that leave's marker is gone or replaced; each released
+3526:        if flowWaitEnded(ended, why, &turn) { return }
+== the teardown returns at once once the drain was requested
+3199:    mutating func startFailureTeardownIfNeeded(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
+3200:         guard !drainRequested else { return }
+== the drain's claim (.drainStart's first step) and its cancel of the timer (drainFlowStart)
+439:        case .drainStart: .drainStart
+1096:        case .drainStart:
+1951:    mutating func drainFlowStart(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
+1953:            side.cancelDestroy()
+== .awaitDrained answers at once while no drain is requested
+1064:            if !drainRequested || drainPhase == .finished || !turn.isLive(.land) {
+== the waits a row uses, and the held clock
+420:    public func waitUntilDrained() async {
+435:    package func waitUntilDrainStartedForTesting() async {
+13:package final class HeldTurnClock: TurnClock, @unchecked Sendable {
+== the turn's now: read once per batch
+29:    /// The core's clock, read at most once per batch: the first use reads it, later uses in
+== test lines: destroyTimerForTesting() calls; lines naming destroyTicket or destroyTimer
+35
+104
+== the differential's ticket witnesses and its fire input
+1226:    var holdsDestroyTicket: Bool
+1281:        "log \(log), players \(players), next sequence \(nextSequence), tick \(lastCommittedTick), reservations \(reservations), pending \(pendingSequences), held \(heldResults), work \(inFlightWork), drain \(inputDrainScheduled), jobs \(actionJobs), services \(playerServices), violations \(violations), destroy ticket \(holdsDestroyTicket), failure \(failure.map(\.description) ?? "-")"
+1311:        holdsDestroyTicket = read.holdsDestroyTicket
+1866:        #expect(!coreRead.holdsDestroyTicket, "core: the join cleared the slot")
+6251:        await pair.harness.drive(.destroyTimerFired(ticket))
