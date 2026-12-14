@@ -1,0 +1,27 @@
+# commit bf4d4d79791eac34d480e35fcd42b0c796bccec7 · GNU bash, version 5.2.21(1)-release (x86_64-pc-msys)
+# bash Notes/plans/probes/2026-12-14-m3-land-failure/P5-close-awaits-the-disconnect.sh
+== closeSession: handleDisconnection runs inside the close, before the connection closes
+874:     package func closeSession(_ sessionID: SessionID, with close: SessionClose, awaitingClosed: Bool) async {
+875:         guard let queue = sessionQueues[sessionID] else { return }
+876:         serverClosedSessions.insert(sessionID)
+877:         await handleDisconnection(sessionID: sessionID)
+878:         if close == .normal {
+879:             try? await queue.connection.close()
+880:         } else {
+881:             try? await queue.connection.close(with: close)
+882:         }
+883:         let deadline = serverCloseConfirmDeadline(for: close)
+== handleDisconnection awaits the delegate
+615:         await delegate?.onDisconnect(sessionID: sessionID, clientID: clientID)
+== the adapter's onDisconnect sends .disconnect and waits for the chain
+1547:            _ = try await sendAndWait(.disconnect(item), cancellation: .ignoresCancel)
+== the disconnect flow acquires the session lane and .membership
+354:             .acquires(MembershipHolds.session, MembershipHolds.land)
+== no other flow definition in the adapter acquires a lane for a close (the failure close has none today)
+317:            .acquires(MembershipHolds.session, MembershipHolds.land)
+354:            .acquires(MembershipHolds.session, MembershipHolds.land)
+426:            .acquires(MembershipHolds.session, MembershipHolds.land)
+517:            .acquires(MembershipHolds.session, MembershipHolds.land)
+548:            .acquires(MembershipHolds.session, MembershipHolds.land)
+== the keeper's drain flow is uncancellable, so landDidFail's caller is never cancelled
+143:            .uncancellable()

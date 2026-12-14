@@ -1,0 +1,153 @@
+# commit bf4d4d79791eac34d480e35fcd42b0c796bccec7 · GNU bash, version 5.2.21(1)-release (x86_64-pc-msys)
+# bash Notes/plans/probes/2026-12-14-m3-land-failure/P2-session-end-records.sh
+== closeSessionsForLandFailure's body
+5153:     func closeSessionsForLandFailure(_ failure: LandFailure) async {
+5154:         let sessions = membershipCoordinator.connectedSessions
+5155:             .union(membershipCoordinator.joinedSessions)
+5156:             .sorted { $0.rawValue < $1.rawValue }
+5157:         var closes: [(SessionID, UInt64?)] = []
+5158:         for sessionID in sessions {
+5159:             let generation = closeGeneration(of: sessionID)
+5160:             closes.append((sessionID, generation))
+5161:             // The close owns the router's answer it ends, with no frame (#546 B3-3d §R6.2).
+5162:             routerAnswerOwed.removeValue(forKey: sessionID)
+5163:             markJoinAttemptClosed(sessionID, generation: generation)
+5164:             endedSessions.insert(sessionID)
+5165:             inboundClosedSessions.insert(sessionID)
+5166:             if let drain = inboundAfterFlip.removeValue(forKey: sessionID) {
+5167:                 inboundDroppedForJoiningSessions += drain.frames.count
+5168:             }
+5169:         }
+5170:         logger.error("Land failed; closing its sessions with 4016", metadata: [
+5171:             "landID": .string(landID),
+5172:             "sessions": .stringConvertible(closes.count),
+5173:             "failure": .string(failure.description),
+5174:         ])
+5175:         let transport = self.transport
+5176:         await withTaskGroup(of: Void.self) { group in
+5177:             for (sessionID, generation) in closes {
+5178:                 group.addTask {
+5179:                     await transport.closeSession(sessionID, with: .landFailed, generation: generation)
+5180:                 }
+5181:             }
+5182:         }
+5183:     }
+5184: 
+5185:     #if DEBUG
+5186:     /// Tests only (#546 B3-3d row r23h, the lag close): the lag close's end and close of
+5187:     /// `sessionID` (`endAndCloseSession`) with no lag decision behind it, in the caller's segment.
+== routerAnswerOwed: every site
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:104:            routerAnswerOwed.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1567:        routerAnswerOwed.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2323:    var routerAnswerOwed: [SessionID: JoinAttemptEnd] = [:]
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2328:        guard let owed = routerAnswerOwed[sessionID], owed === attemptEnd else { return false }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2329:        routerAnswerOwed.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2343:        if let attemptEnd { routerAnswerOwed[sessionID] = attemptEnd }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2611:        let answer = routerAnswerOwed[old].flatMap { owed in
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5162:            routerAnswerOwed.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5202:        routerAnswerOwed.removeValue(forKey: sessionID)
+== markJoinAttemptClosed: every site
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:106:            markJoinAttemptClosed(sessionID, generation: nil)
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:149:        markJoinAttemptClosed(sessionID, generation: generation)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2676:    func markJoinAttemptClosed(_ sessionID: SessionID, generation: UInt64?) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5163:            markJoinAttemptClosed(sessionID, generation: generation)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5203:        markJoinAttemptClosed(sessionID, generation: generation)
+== endedSessions: every site
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:56:        let live = endedSessions.isEmpty ? frames : frames.filter { !endedSessions.contains($0.sessionI
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:107:            endedSessions.insert(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:150:        guard !endedSessions.contains(sessionID) else {
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:161:        endedSessions.insert(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:219:    var endedSessions = EndedSessionSet()
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:230:        endedSessions = EndedSessionSet(capacity: capacity)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:316:        endedSessions.insert(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1564:        endedSessions.insert(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1768:                endedSessions.insert(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1920:                    endedSessions.insert(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2017:        endedSessions.remove(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2450:            endedSessions.insert(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2644:        endedSessions.insert(old)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3637:        endedSessions.remove(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3720:        if endedSessions.contains(sessionID) { return true }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4714:            guard let session = syncLag[recipient.sessionID], !endedSessions.contains(recipient.sessionID) els
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4764:        if tracksSyncLag, !endedSessions.contains(sessionID) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4886:        (endedSessions.contains(sessionID), joinWaiters[sessionID] != nil)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4951:        let ended = Set(tracked.filter { endedSessions.contains($0) })
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5074:            guard !endedSessions.contains(sessionID), joiningSessions[sessionID] == nil,
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5164:            endedSessions.insert(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5206:        endedSessions.insert(sessionID)
+== inboundClosedSessions: every site
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:651:    private var inboundClosedSessions: Set<SessionID> = []
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1575:        inboundClosedSessions.remove(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3743:        if inboundClosedSessions.contains(sessionID) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3785:            inboundClosedSessions.insert(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5165:            inboundClosedSessions.insert(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5207:        inboundClosedSessions.insert(sessionID)
+== inboundAfterFlip: every site
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:647:    var inboundAfterFlip: [SessionID: InboundDrain] = [:]
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:664:    func inboundAfterFlipCount(_ sessionID: SessionID) -> Int? {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:665:        inboundAfterFlip[sessionID]?.frames.count
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1572:        if let drain = inboundAfterFlip.removeValue(forKey: sessionID) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2171:        for drain in inboundAfterFlip.values {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2174:        inboundAfterFlip.removeAll()
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2617:        if let drain = inboundAfterFlip.removeValue(forKey: old) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3751:        if inboundAfterFlip[sessionID] != nil {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3780:        guard var drain = inboundAfterFlip[sessionID] else { return }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3783:            inboundAfterFlip.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3805:        inboundAfterFlip[sessionID] = drain
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3819:            guard var drain = inboundAfterFlip[sessionID], drain.ticket == ticket else { return }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3821:                inboundAfterFlip.removeValue(forKey: sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3826:            inboundAfterFlip[sessionID] = drain
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5166:            if let drain = inboundAfterFlip.removeValue(forKey: sessionID) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5209:        if let drain = inboundAfterFlip.removeValue(forKey: sessionID) {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5855:                inboundAfterFlip[flip.sessionID] = InboundDrain(
+== the disconnect's own-state end (the remover for the records above)
+1560:     private func endSessionOwnState(_ sessionID: SessionID) {
+1561:         // Late frames for this connection (e.g. an action response still in flight) are dropped,
+1562:         // so they cannot reach a later connection that reuses the SessionID.
+1563:         connectionGenerations.removeValue(forKey: sessionID)
+1564:         endedSessions.insert(sessionID)
+1565:         memberJoinAttempts.removeValue(forKey: sessionID)
+1566:         // The disconnect owns the router's answer it ends, with no frame (#546 B3-3d §R6.2).
+1567:         routerAnswerOwed.removeValue(forKey: sessionID)
+1568:         failInTurnJoin(sessionID: sessionID, reason: .disconnected, removeRecord: true)
+1569:         joiningSessions.removeValue(forKey: sessionID)
+1570:         // A drain in progress stops at its next step (its ticket ends below); what it still
+1571:         // holds is dropped now.
+1572:         if let drain = inboundAfterFlip.removeValue(forKey: sessionID) {
+1573:             inboundDroppedForJoiningSessions += drain.frames.count
+1574:         }
+1575:         inboundClosedSessions.remove(sessionID)
+1576:         sessionTickets.end(SessionLifeKey(sessionID))
+1577:         _ = lagQuery("endSyncLag", .lagEnd(sessionID))
+1578:         // Pending action responses: nothing is sent to the closed session. Cancelling a task
+1579:         // cancels its job (its caller stopped waiting); the task still reads the job's slot.
+1580:         actionResponseTickets.end(ActionResponseKey(sessionID))
+1581:         actionResponseTasks.removeValue(forKey: sessionID)?.values.forEach { $0.cancel() }
+1582:     }
+1583: 
+1584:     /// What a player's last session takes with it, after the keeper's leave: the sync cache,
+1585:     /// the per-player tables, the recorded clear, the initial-sync marker and the slot. In
+1586:     /// the segment that reads the player's sessions. Returns false when another session of
+1587:     /// the player keeps them.
+1588:     private func clearPlayerStateIfLastSession(_ playerID: PlayerID, endingAttemptOf ending: SessionID? = nil) -> Bool {
+1589:         guard membershipCoordinator.sessionIDs(for: playerID).isEmpty else { return false }
+1590:         // Clear syncEngine cache for disconnected player
+== the output gate: closed in the failing segment, read before every outbound enqueue
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:113:        outputGate.close(failure)
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:41:        guard !outputGate.isClosed else {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4295:                outputGate.close(failure)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4419:                    guard !outputGate.isClosed else { continue }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4460:            guard !outputGate.isClosed else { return true }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5910:        if !outputGate.isClosed {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:6906:        guard !outputGate.isClosed else {
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7338:        outputGate.close(failure)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7722:        guard !outputGate.isClosed, !outboundWriter.isFinished else { return .refused(.out
+== what the close set is made of
+313:    var connectedSessions: Set<SessionID> {
+314-        Set(sessionToClient.keys).subtracting(Set(sessionToPlayer.keys))
+315-    }
+316-    
+317:    var joinedSessions: Set<SessionID> {
+318-        Set(sessionToPlayer.keys)
+319-    }
+320-    

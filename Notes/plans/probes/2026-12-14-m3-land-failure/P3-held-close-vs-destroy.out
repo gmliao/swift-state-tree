@@ -1,0 +1,10 @@
+# commit bf4d4d79791eac34d480e35fcd42b0c796bccec7 · Swift version 6.4.3 (swift-6.4.3-RELEASE), the pinned swift:6.4.3-noble container (Linux x86_64), tree synced from that commit
+# bash Notes/plans/probes/2026-12-14-m3-land-failure/P3-held-close-vs-destroy.sh
+swift test --skip-build --filter ProbeM3HeldClose rc=0
+✔ Test run with 6 tests in 1 suite passed after 0.012 seconds.
+PROBE m3-a teardownEndsWhileHeld=0 closes=[4016] teardownEndsAfterDrain=1
+PROBE m3-b teardownEndsWhileHeld=0 closesWhileHeld=[] closes=[] teardownEndsAfterDrain=1
+PROBE m3-c closeStartedBeforeHookReturned=0 teardownEndsWhileHeld=0 closes=[4016] teardownEndsAfterDrain=1
+PROBE m3-d teardownEndsWhileHeld=1 closes=[4016] drained=true
+PROBE m3-e lateSessionClosedByFallback=true firstCloses=[4016] lateCloses=[4016]
+PROBE m3-f connectedWhileHeld=false teardownEndsWhileHeld=0 closes=[4016]
