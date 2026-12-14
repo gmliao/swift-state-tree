@@ -1,6 +1,19 @@
 # Plan: actions and client events on the adapter's core (#1312 M2, B2 rows A18, A19)
 
-Rev 2.1, plan only. Base: main at b768e95c.
+Rev 2.2, plan only. Base: main at b768e95c. Line references added in rev 2.2 are at main a0a69800, the branch's merge.
+
+**Rev 2.2, the last prose round.** It folds in the Codex delta on rev 2.1 (72422dd84): 3 must, 3 should and 2 nit. Review had no must or should, and verified P4-b's barrier as valid.
+
+Rev 2.2 decides Codex's two design questions in the text:
+- **M1:** a durable, generation-aware admission rule (§2.4.1);
+- **M2:** the teardown emits the held action's frame in its own flush (§2.6).
+
+The rest become red-first rows with expected outcomes (§4), reviewed as code:
+- M3: b7 faults the overflow encoder itself;
+- S1: b7's generation, and the double bridge;
+- S2: teardown follows f1b; t5 is extended;
+- S3: covered by M1's rule;
+- the nits: the matrix rows, and the line references.
 
 **Rev 2.1** folds in Review's round and the Codex delta on rev 2 (166d888bb):
 - **Codex M1: P4-b's barrier.** A request ended in its own step never gets a worker handle, so rev 2's handle count was no barrier. m2-b now holds "db" until its worker returns, and a `.behind` input that waits on "db" steps only after the completion ran. Rerun at 7e8a31e6: all four tests match (Probes).
@@ -193,7 +206,7 @@ Rows:
 | the writer-ceiling close (rev 2) | the outbound ceiling's loop over `addressed` sessions (`TransportAdapter+Outbound.swift:102–110`), whose close is by ID, so the connection can stay open on a transport that can't close | no |
 | the teardown | `endSessionTicketsForTeardown` (TA:2177): the persistent `.actionTeardown`, not a per-session bridge (§2.6) | no |
 
-**The registration refusals on the same connection are bridges** (rev 2.1, Codex M2; rev 2 had wrongly excluded them).
+**The registration refusals on the same connection are bridges** (rev 2.1, Codex M2; rev 2 had wrongly excluded them). At a0a69800 the sites are TA:1767 and 1919; the overflow is TA:3776–3794, and the teardown TA:2163–2167.
 - Both refusal sites (TA:1781, 1933) insert the session into `endedSessions` when `!isAnotherConnection(sessionID, generation: acceptedConnectionGeneration)`. That includes a re-registration on an already-bound connection, which can have an action waiting.
 - With no disconnect delivered, the answer's key would stay live, and the cancel would never reach the job.
 - So both sites send `.actionSessionEnded(sessionID, acceptedConnectionGeneration)` under the same condition. A refusal for another connection sends nothing, which leaves the live connection alone.
@@ -228,6 +241,36 @@ Rows, each for an entry in `.submitting` and in `.waiting`:
 
 This replaces `actionResponseTickets`, `actionResponseTasks`, `trackActionResponse` and `finishActionResponse`.
 
+### 2.4.1 The admission rule (rev 2.2, Codex M1, S3)
+
+**The gap.** A bridge sweeps only the entries that exist. Take a frame parked at `.inboundRouteCall` (TA:3887), with its membership and generation already captured. It can resume after any of these:
+- a same-connection registration refusal;
+- a post-join overflow;
+- a writer-ceiling close.
+
+It then creates a fresh entry whose `.pending` lives on with no disconnect. Neither guard stops it:
+- `inboundClosedSessions` is checked before the routing;
+- `endedSessions` doesn't remove the membership, and it is bounded (it evicts).
+
+Events have the same gap.
+
+**The rule.** The model keeps `connectionEnds[sessionID]`: the last generation a bridge ended for that session, or `.all` for a nil-generation end.
+- **Written** by `.actionSessionEnded`'s step, for every bridge, the same-connection refusals, the overflow and the ceiling included. `.actionTeardown`'s flag covers the teardown.
+- **Read** by `.actionIntake`'s and `.eventIntake`'s steps. An intake whose captured generation is ended (equal to the recorded one, or any generation under `.all`) is refused at once:
+  - its caller is answered `.ended`, and nothing is sent: the connection is gone;
+  - no entry is created, and no submit runs.
+- **Durable.** The record isn't evicted. It is replaced only when a registration of that session **with a newer generation** binds: the register chain's commit sends `.actionSessionRegistered(sessionID, generation)`, which drops an older record. A nil-generation re-registration clears an `.all` record too. That reuse is outside `handleConnection`'s contract, and #652 owns it.
+- **q1 holds.** A keeper-only leave and rejoin on the same connection runs no bridge, writes no record, and the frame's generation is the live one.
+
+**Rows:**
+- **a1:** a frame held at `.inboundRouteCall` across a same-connection refusal (b6a's order), with no disconnect: refused at its intake; no entry, no submit, no read.
+- **a2:** the same across a post-join overflow (b7's order).
+- **a3:** the same across a writer-ceiling close.
+- **a4:** the same for an event.
+- **a5:** q1's order with a hold at `.inboundRouteCall`: delivered.
+
+With this rule, the guarantee no longer rests on `endedSessions` (Codex S3).
+
 ### 2.5 Order (S3, S5) and the counter (S6)
 
 - **A14.** `handlePlayerMessage` returns at the intake's result, so NIO's chain decodes frame N+1 only after frame N's intake, as today. The routing table's async call (S3) sits before the intake and is unchanged: N is routed and taken in before N+1 is decoded.
@@ -248,11 +291,18 @@ This replaces `actionResponseTickets`, `actionResponseTasks`, `trackActionRespon
   - ends every `.actionAnswer` key and removes the `.waiting` entries;
   - answers each held intake caller once with `.landClosed` and marks it answered, so the entry's later result doesn't reply again.
 - **Later intakes are refused.** Once the flag is set, `.actionIntake`'s and `.eventIntake`'s steps reply `.landClosed` at once and run nothing. An action gets today's `landClosed` error frame through `handleActionError`'s mapping; an event gets nothing.
+- **The sweep emits the frame itself, before the caller resumes** (rev 2.2, Codex M2). `onLandDestroyed` calls `endSessionTicketsForTeardown`, then `outboundWriter.finish` (`TransportAdapter+LandKeeperTransport.swift:131–134`). A resumed caller's own send could run after `finish` and be dropped, so rev 2.1's "exactly one wire reply" couldn't be guaranteed. Instead:
+  - `.actionTeardown`'s step emits `.actionAnswer(entry, .landClosed)` for each held action whose connection is still live;
+  - `send` steps the input inline on an idle core, and the step's flush enqueues the frame. So the frame is in the writer before `endSessionTicketsForTeardown` returns, before `finish` (#1531 §2.2: `TurnActor.send`'s contract);
+  - the caller is then answered `.swept`, which tells `handleActionRequest` to send nothing.
+
+  A held action whose connection already ended (a bridge ran first) gets no frame, only `.swept`. The bullet below is rev 2.1's version, kept for its other points: the generation, the encoder failure and A14.
 - **What a held action's caller sends at the sweep** (rev 2.1, Codex S2). The caller is answered `.landClosed`, and `handleActionRequest` sends today's `landClosed` error frame through `handleActionError`'s mapping:
   - stamped with the entry's original generation;
   - with that path's encode-failure handling: the gate closes and the land's failure is noted.
 
   The entry's later result is then dropped: the caller was already answered, and the entry is ended. So there is one wire reply, never two. An event's caller gets nothing, as today.
+- **Teardown follows f1b** (rev 2.2, Codex S2: decided). One rule: every immediate result of an entry is encoded, and the entry's state decides only delivery. A swept entry's late immediate result is encoded, then dropped. An encode failure closes the gate and notes the failure, harmless on a destroying land. The flush sends no frame and no second reply. Row t5 is extended with this case.
 - **A14's exception** (rev 2.1, Codex S2). Answering a held caller at the sweep resumes it before its intake has finished. NIO's chain may then decode frame N+1 while N's intake still runs at the keeper. N+1 can't overtake N at the keeper, because N+1's intake step finds the flag set and is refused without a submit.
 - **A repeated teardown is a no-op.** Nothing is left to sweep, and no caller is answered twice.
 - **Rows:**
@@ -315,7 +365,13 @@ Each row is red first where today's code allows. Each is an **assumption** until
 | k1 | A direct caller's cancelled task doesn't cancel an intake that started: the action is submitted (rev 1, Codex M3). Unreachable from production: NIO's inbound chain never cancels (P5, Review's nit). It pins the contract for direct callers of the adapter |
 | c2 | A late real result after a bridge ended its key: `handleLateResult` drops it, and the counter still counted its read (rev 2) |
 | t3, t4 | §2.6's teardown transition: an intake held across the teardown is refused; a repeated teardown answers nothing twice (rev 2) |
-| b1–b6 | §2.4's bridges: a close without a disconnect, a land failure on its own, the destruction, a supersede, a writer-ceiling close, and a refused re-registration, each with an entry in `.submitting` and in `.waiting` (rev 1 and rev 2) |
+| t5 | An action and an event, each held in its intake across the teardown, separately and with two teardowns. Expected: no second keeper submit; one completion each; exactly one wire reply for the action (the `landClosed` frame, from the sweep's flush) and none for the event; both tables empty. Rev 2.2 adds a forced encode failure of the action's late immediate result: the gate closes, and no frame and no second reply are sent (rev 2.1 and rev 2.2) |
+| t6 | A real destroy (`onLandDestroyed`) with an open writer and an action held in its intake. Expected: the `landClosed` frame is in the writer before `finish` and reaches the transport. In a variant whose connection already ended, no frame is sent and the caller gets `.swept` (rev 2.2, Codex M2) |
+| a1–a5 | §2.4.1's admission rule. Expected: a frame held at `.inboundRouteCall` across a same-connection refusal, a post-join overflow or a writer-ceiling close, or as an event, is refused at its intake, with no entry, no submit and no read. q1's order with the same hold is delivered (rev 2.2, Codex M1) |
+| b6a–c | A refused re-registration. Expected: on the same connection, with an action waiting, its entry ends, its job is cancelled and its slot is read once (a); under another generation, the live entry is untouched (b); with a nil generation, it ends by ID (c) (rev 2.1) |
+| b7 | A post-join inbound overflow whose error frame fails to encode, with an action outstanding and no disconnect. Rev 2.2 (Codex M3) faults **the overflow encoder itself**: a new test hook on the overflow path's encode (TA:3776–3794), since `errorReplyEncodingFaultForTesting` reaches only the action-error encoder (TA:7397–7403). Expected: a detached close, no final frame, no disconnect, the entry ended, and its slot read once. The bridge sends the **current** generation (`closeGeneration(of:)`, the one the success path's `sendFinalFrameAndClose` resolves), not nil (Codex S1). On the success path, two bridges send the same generation. That is intended and idempotent: the second finds nothing to sweep. A variant asserts no extra read or reply (rev 2.1 and rev 2.2) |
+| f1b | A bridge between the submit and its completion, then a forced encode failure of the ended entry's immediate answer, for both encoders. Expected: the gate closes and the land fails; no frame is sent (rev 2.1) |
+| b1–b5 | §2.4's bridges: a close without a disconnect, a land failure on its own, the destruction, a supersede and a writer-ceiling close, each with an entry in `.submitting` and in `.waiting` (rev 1 and rev 2). b6 and b7 have their own rows |
 | d1 | A disconnect while the intake is held, by a freeze and by a held initialization: the disconnect runs at once, and the intake's eventual result sends nothing |
 | q1 | An ACK held at `.actionSubmitted` across a same-connection keeper-only leave and rejoin is delivered |
 | q2 | A pending answer under generation 1, a registration under generation 2 before the old disconnect: the answer isn't delivered to generation 2. Rev 1 (Codex N1) asserts the mechanism: the answer's `SessionFrame` carried generation 1, and the transport's stale-generation drop counter rose by one. Rev 2 (nit) names the site where both are observed: the transport's `sendSessionFrames` (WebSocketTransport:947–964), where the frame's generation is compared and `framesDroppedStaleGeneration` is bumped |
