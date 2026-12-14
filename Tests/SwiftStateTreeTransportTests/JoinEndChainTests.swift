@@ -391,6 +391,7 @@ struct JoinStartMappingTests {
         #expect(await f.transport.mappingHoldsTaken == 1)
         #expect(await f.transport.mappingHoldsSettled == 0)
         #expect(await f.transport.redundantMappingUndos == 1)
+        #expect(await f.transport.lateMappingCommits == 0, "a hold was committed after its drop")
         let state = await f.keeper.currentState()
         #expect(state.joins == 1)
         #expect(state.leaves == 1, "the refused admission's entry was left \(state.leaves) times")
@@ -434,6 +435,7 @@ struct JoinStartMappingTests {
         #expect(await f.transport.mappingHoldsTaken == 1)
         let settled = await f.transport.mappingHoldsSettled
         #expect(settled == 1, "the \(end) end settled the start's hold \(settled) times")
+        #expect(await f.transport.lateMappingCommits == 0, "a hold was committed twice, or after its undo")
         #expect(await f.transport.redundantMappingUndos == 0, "the \(end) end settled the start's hold twice")
         let record = await f.transport.mappingRecordForTesting(f.session, for: f.player)
         if end == .bound {
@@ -459,6 +461,7 @@ extension JoinStartMappingTests {
         #expect(await f.keeper.currentState().joins == 0)
         #expect(await f.transport.mappingHoldsTaken == 1)
         #expect(await f.transport.mappingHoldsSettled == 1)
+        #expect(await f.transport.lateMappingCommits == 0, "a hold was committed twice, or after its undo")
         #expect(await f.transport.redundantMappingUndos == 0)
         #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player) == nil, "the denied join's hold stayed")
     }
@@ -482,11 +485,13 @@ extension JoinStartMappingTests {
         #expect(await f.adapter.staleJoinAttemptsRefused == refusedBefore + 1)
         #expect(await f.transport.mappingHoldsTaken == 2)
         #expect(await f.transport.mappingHoldsSettled == 1, "the refused start didn't undo its hold")
+        #expect(await f.transport.lateMappingCommits == 0, "a hold was committed twice, or after its undo")
         #expect(await f.transport.redundantMappingUndos == 0)
         outcome.open()
         try #require(await withinHangBound { _ = await first.result }, "the first join never ended")
         #expect(try await first.value?.playerID == f.player)
         #expect(await f.transport.mappingHoldsSettled == 2)
+        #expect(await f.transport.lateMappingCommits == 0, "a hold was committed twice, or after its undo")
         #expect(await f.transport.redundantMappingUndos == 0)
         let record = await f.transport.mappingRecordForTesting(f.session, for: f.player)
         #expect(record.map { $0.holds == 0 && $0.active } == true, "the first join's hold: \(String(describing: record))")

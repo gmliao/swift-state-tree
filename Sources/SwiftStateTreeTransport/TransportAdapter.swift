@@ -3483,11 +3483,14 @@ package actor TransportAdapter: TransportDelegate {
         // item's exit removed it. No such exit is reachable today: the end's begin is a normal
         // input with no key to park behind and the adapter's core is never closed, so it isn't
         // refused; its flow has no generation, its caller ignores cancellation, its links don't
-        // throw, and nothing ends the adapter's flows but the start's expiry and the teardown's
-        // stale sweep, which pass it by (#546 B3-3d 1c-2a, Codex M1 on #1553). Should one appear,
-        // the start's hold on the mapping, which only the bind settles, is undone here too: an
-        // ended chain's acts are refused, so no bind commits it afterwards, and an undo of a hold
-        // already settled changes nothing.
+        // throw, and nothing ends the adapter's membership flows but the start's expiry and
+        // the teardown's stale sweep, which pass it by (the lag sync's end names its own flow) (#546 B3-3d 1c-2a, Codex M1 on #1553). Should one appear,
+        // the start's hold on the mapping, which only the bind settles, is undone here too. An
+        // undo of a hold already committed or undone changes nothing. The other order isn't
+        // safe: a bind worker past its act (at `.registrationBound`) still commits the hold by a
+        // port call, not an act, so an undo landing first makes that commit late, and the session
+        // bound with no routable mapping. Only an ending this comment rules out reaches that
+        // window; 1c-2b, which moves the bind's writes into the in-step admission, must close it.
         if pending?.finished != true {
             assertionFailure("a join end's chain ended before its last act (#546 B3-3d 1c-2a)")
             let owner = joinAttempts[sessionID]?.endKey == key ? joinAttempts[sessionID]?.mappingOwner : nil
