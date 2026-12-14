@@ -129,7 +129,7 @@ Live keeper 在掛載時檢查這一點；若在 `init(transport:)` 傳入 trans
 - **邏輯形式不變：** `StatePatch`、`SnapshotValue`、state hash 與 sync-output hash 都是 keyed，所以紀錄及其驗證與線上格式無關。
 - **開關：** `TransportEncodingConfig.atomicValues` 預設為 `.positional`；`.keyed`（`withAtomicValues(.keyed)`）讓 opcode state update 也送 keyed 值，保留一個版本，給無法與 server 同步更新的 client。
 - **Schema 宣告格式：** schema 根節點帶 `"x-stateTree": {"atomicEncoding": "positional"}`，每個 atomic 定義帶其 `leafOrder`，兩者都計入 schema hash。這個標記表示 client 必須能解碼的格式，所以在 `.keyed` 下也是 `positional`。SDK view 能解碼 positional 與 keyed 值，拒絕不認得的 `atomicEncoding`，並接受沒有標記的 schema。
-- **Schema hash 與舊 client：** positional atomic 值之前建置的 client，schema hash 不同。開啟 `expectedSchemaHash` 時它會在 join 被拒，而不是把 `[x, y]` 當成普通陣列保留。為這類 client 執行 `.keyed` 的部署，在它們更新前保持 `expectedSchemaHash` 關閉。本 repository 的 SDK 與 server 一起發佈：兩者需一起更新。
+- **Schema hash 與舊 client：** positional atomic 值之前建置的 client，schema hash 不同。Server 在 join 時不檢查 schema hash；服務這類 client 的部署，在它們更新前執行 `.keyed`。本 repository 的 SDK 與 server 一起發佈：兩者需一起更新。
 - 位在 atomic 路徑、但 key 不完全等於其宣告 leaf 的值無法編碼；該 patch 走 adapter 既有的 unencodable-patch 路徑，不會送出。
 
 ### Path index
