@@ -1,0 +1,74 @@
+# commit 7fd4aa1661632499bc6e400e6241851689006b65 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== setTransport( call sites (Tests, Examples, Sources)
+Tests 221
+Examples 10
+Sources 11
+== Sources callers
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:818
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:76
+Sources/SwiftStateTree/Runtime/LandKeeper+ReplayLegacy.swift:1034
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:251
+Sources/SwiftStateTree/Runtime/LiveLandTurns.swift:382
+Sources/SwiftStateTreeBenchmarks/TransportAdapterConcurrentStabilityBenchmarkRunner.swift:150
+Sources/SwiftStateTreeBenchmarks/TransportAdapterSyncBenchmarkRunner.swift:254
+Sources/SwiftStateTreeTransport/LandManager.swift:712
+== per-test second attach or attach after an end (python3 census, scratch copy of HEAD)
+total 216 flagged 29
+Tests/SwiftStateTreeTests/InTurnSyncFoldReportTests.swift:479 keeper.setTransport(nil) [multi,detach] in func foldEndsWithAPortlessTickTurn() async throws {
+Tests/SwiftStateTreeTests/InTurnSyncFoldReportTests.swift:482 keeper.setTransport(transport) [multi] in func foldEndsWithAPortlessTickTurn() async throws {
+Tests/SwiftStateTreeTests/InitAndDrainSegmentTests.swift:805 keeper.setTransport(late) [after-end@800] in func attachDuringOnLandDestroyed() async throws {
+Tests/SwiftStateTreeTests/InitAndDrainSegmentTests.swift:1068 keeper.setTransport(late) [after-end@1066] in func transportAttachedDuringAPortlessDrainHears() async throws {
+Tests/SwiftStateTreeTests/InitAndDrainSegmentTests.swift:1088 keeper.setTransport(second) [after-end@1086] in func transportReboundDuringTheTeardownBothHear() async throws {
+Tests/SwiftStateTreeTests/InitAndDrainSegmentTests.swift:1115 keeper.setTransport(second) [after-end@1113] in func transportReboundBeforeTheFailureTeardownBegins() async throws {
+Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift:5238 keeper.setTransport(CoreDiffTraceTransport(CoreDiffTrace())) [after-end@5232] in func abandonedRetryAnswersTheSyncWorkWait() async throws {
+Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift:5537 pair.harness.setTransport(corePort) [multi] in func entriesForwardOutsideAStep() async throws {
+Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift:5560 pair.harness.setTransport(nil) [multi,detach] in func entriesForwardOutsideAStep() async throws {
+Tests/SwiftStateTreeTests/KeeperCorePathTests.swift:778 keeper.setTransport(transport) [after-end@767] in func forceShutdownReleasesTheCycle() async throws {
+Tests/SwiftStateTreeTests/KeeperCorePathTests.swift:1676 keeper.setTransport(CoreDiffTraceTransport(CoreDiffTrace())) [after-end@1669] in func abandonmentAnswersTheParkedTestWait() async throws {
+Tests/SwiftStateTreeTests/PrologueFailedStepTests.swift:228 core.setTransport(port) [after-end@227] in private func postAndAttach(_ core: isolated LiveLandTurns, _ keeper: LandKeeper<PrologueSt
+Tests/SwiftStateTreeTests/PrologueR3RowsTests.swift:56 keeper.setTransport(a) [after-end@51] in private func checkReplacement(
+Tests/SwiftStateTreeTests/PrologueR3RowsTests.swift:94 core.setTransport(b) [after-end@91] in private static func attach(
+Tests/SwiftStateTreeTests/TransportRefusalTests.swift:135 keeper.setTransport(nil) [detach] in func nilIsExempt() async {
+Tests/SwiftStateTreeTests/TransportRefusalTests.swift:150 keeper.setTransport(NonOptingPort()) [after-end@147] in func afterDestructionIsExempt() async {
+Tests/SwiftStateTreeTransportTests/AdapterLateRegistrationTests.swift:459 f.keeper.setTransport(b) [multi] in func registrationFollowsKeeperBindingAcrossARebind() async throws {
+Tests/SwiftStateTreeTransportTests/AdapterLateRegistrationTests.swift:464 f.keeper.setTransport(f.adapter) [multi] in func registrationFollowsKeeperBindingAcrossARebind() async throws {
+Tests/SwiftStateTreeTransportTests/AdapterLateRegistrationTests.swift:485 f.keeper.setTransport(b) [multi] in func readBeforeARebindRefuses() async throws {
+Tests/SwiftStateTreeTransportTests/AdapterLateRegistrationTests.swift:486 f.keeper.setTransport(f.adapter) [multi] in func readBeforeARebindRefuses() async throws {
+Tests/SwiftStateTreeTransportTests/AdapterLateRegistrationTests.swift:545 f.keeper.setTransport(b) [multi,after-end@544] in func shutdownClearSurvivesARebind() async throws {
+Tests/SwiftStateTreeTransportTests/AdapterLateRegistrationTests.swift:546 f.keeper.setTransport(f.adapter) [multi,after-end@544] in func shutdownClearSurvivesARebind() async throws {
+Tests/SwiftStateTreeTransportTests/ClosedGatePendingFailureTests.swift:375 keeper.setTransport(nil) [detach] in func portlessActionHandlerReentryEndsTheLandInTheTurn() async throws {
+Tests/SwiftStateTreeTransportTests/TransportAdapterDebugFreezeTests.swift:977 f.keeper.setTransport(nil) [detach] in func detachedTransportIsRefused() async throws {
+Tests/SwiftStateTreeTransportTests/TransportAdapterOutboundWriterTests.swift:469 keeper.setTransport(nil) [detach] in func consumerDoesNotRetainAdapter() async throws {
+Tests/SwiftStateTreeTransportTests/TransportAdapterRequestedSyncTurnTests.swift:135 f.keeper.setTransport(other) [multi] in func ticketIsStaleAcrossARebind() async throws {
+Tests/SwiftStateTreeTransportTests/TransportAdapterRequestedSyncTurnTests.swift:136 f.keeper.setTransport(f.adapter) [multi] in func ticketIsStaleAcrossARebind() async throws {
+Tests/SwiftStateTreeTransportTests/TransportAdapterRequestedSyncTurnTests.swift:159 f.keeper.setTransport(other) [multi] in func repairArmedBeforeARebindRunsNoPhase() async throws {
+Tests/SwiftStateTreeTransportTests/TransportAdapterRequestedSyncTurnTests.swift:160 f.keeper.setTransport(f.adapter) [multi] in func repairArmedBeforeARebindRunsNoPhase() async throws {
+== identity rule and re-attach-only paths
+Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:135
+Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:291
+Sources/SwiftStateTree/Runtime/KeeperDrainFlow.swift:297
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:1682
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:2415
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:2426
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:2427
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:2429
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:3201
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:3209
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:3217
+Sources/SwiftStateTree/Runtime/KeeperModel.swift:205
+Sources/SwiftStateTree/Runtime/KeeperTurnSide.swift:198
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:927
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1752
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:2760
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:2762
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:5514
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:5726
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:5737
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:5742
+Tests/SwiftStateTreeTests/KeeperCensusTests.swift:183
+Tests/SwiftStateTreeTests/KeeperCensusTests.swift:259
+Tests/SwiftStateTreeTests/KeeperCensusTests.swift:410
+Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift:1240
+Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift:1371
+Tests/SwiftStateTreeTests/KeeperCoreDifferentialTests.swift:4734
+Tests/SwiftStateTreeTransportTests/TransportTestHelpers.swift:12
