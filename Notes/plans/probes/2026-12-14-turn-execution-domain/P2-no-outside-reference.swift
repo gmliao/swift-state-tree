@@ -1,6 +1,8 @@
 // Question (P2, #1533): can code outside the domain make a synchronous call? Each CASEn below
-// is one attempt; the file is compiled once per case with `swiftc -swift-version 6 -typecheck -D CASEn`.
-// CASE0 and CASE2b are the controls (compile). CASE1, CASE2 and CASE3 must not compile.
+// is one attempt; the file is compiled once per case with
+// `swiftc -swift-version 6 -emit-sil -o /dev/null -D CASEn` (`-emit-sil`, not `-typecheck`: region
+// isolation, which decides CASE2b, runs only when SIL is made). CASE0 is the control (compiles).
+// CASE1, CASE2, CASE2b and CASE3 must not compile.
 // CASE4 is the cross-domain attempt, which compiles and is refused at run time (P3's last lines).
 // No `// probe: swiftc` marker on purpose: the rerun script would take the expected failures for
 // failures; the commands and diagnostics are in P2-no-outside-reference.out.
@@ -8,10 +10,10 @@
 // ---- prelude: a toy execution domain, identical in P1, P3 and P4 (diff the files) ----
 // The shape, not the final API: an actor `DomainHost` owns the serial executor and the domain's
 // bookkeeping (the stepping set, the journal); members borrow its executor; `Near` is the only
-// way to call another member synchronously. `Near` is a checked handle, not a capability: it is
-// explicitly not `Sendable`, yet a Near made inside a member can still be sent out (region
-// isolation allows a disconnected value), so what keeps outside code from a synchronous call is
-// the `isolated` caller parameter on every call, plus a same-domain check on every call.
+// way to call another member synchronously. `Near` is explicitly not `Sendable`, so a Near made
+// inside a member can't be sent out of it (P2 CASE2b; the check is region isolation, which
+// `-typecheck` skips: compile with `-emit-sil`). Every call also takes the caller as an
+// `isolated` parameter, and re-checks that both members are in one domain.
 
 enum DomainError: Error, CustomStringConvertible {
     case reentry(target: String)
@@ -180,8 +182,8 @@ extension Adapter {
 #endif
 
 #if CASE2b
-// The same leak, with an `await`: it compiles, and it is an ordinary hop onto the member's
-// executor, not a synchronous call from outside.
+// The same leak, with an `await`: still refused. A non-`Sendable` Near can't be sent into the
+// task at all (`-typecheck` alone passes this case; `-emit-sil` refuses it).
 extension Adapter {
     func leak(_ keeper: Keeper) throws {
         let near = try Near(keeper, from: self)

@@ -1,6 +1,6 @@
 # A turn execution domain: actors that share one executor, with in-step calls declared (#1533)
 
-Rev 0. Base: main 2089e502. Plan and probes only: no `Sources/` change. Probes ran on `swift:6.4.3-noble` (Swift 6.4.3, x86_64 Linux, debug), in `sst-dev64`. P5 (per-call overhead, release) is not run; it is a named follow-up for a measurement brief (§9).
+Rev 1 (rev 0 NOT GO: 2 must, 3 should; folded in below; a Codex track on rev 0 is still to come, rev 1.1). Base: main 2089e502. Plan and probes only: no `Sources/` change. Probes ran on `swift:6.4.3-noble` (Swift 6.4.3, x86_64 Linux, debug), in the pinned Linux dev container. P5 (per-call overhead, release) is not run; it is a named follow-up for a measurement brief (§9).
 
 ## 1. The problem, and what the probes add
 
@@ -9,7 +9,7 @@ A land's keeper, its turn core and its transport adapter run on one serial execu
 What the probes settled (all on 6.4.3):
 
 - **P1** A call from one member to another inside a step compiles under Swift 6 with no `@unchecked`, no `nonisolated(unsafe)` and no `unowned(unsafe)`. A first version did **not** compile: `assumeIsolated` closures that captured the caller's `self` or a non-`Sendable` body failed region isolation (`sending 'self' risks causing data races`). It compiles when the call's body is `@Sendable` and the closure captures only `Sendable` values. A body that captures the caller's non-`Sendable` state is then refused, which is a wanted constraint: what crosses is values.
-- **P2** Outside code cannot make the call synchronously. The control is the `isolated` caller parameter on every call. It is **not** the handle's `Sendable` conformance: a handle explicitly marked non-`Sendable` can still be sent out of the member that made it (region isolation lets a disconnected value move). A leaked handle is harmless because every call needs an `isolated` member, so outside code can only call it with `await` (an ordinary hop). Crossing domains is a runtime refusal, not a compile error (§3.3).
+- **P2** Outside code cannot make the call synchronously, and a handle made inside a member cannot leave it. Both controls hold: the handle (`Near`) is explicitly not `Sendable`, and every call takes the caller as an `isolated` parameter. Rev 0 said the handle *could* leak and that only the `isolated` parameter stopped it; that came from compiling with `-typecheck`, which skips region isolation. At `-emit-sil` (all cases are now run that way) CASE2b, a handle sent into a task, fails with `sending 'near' risks causing data races`. Review found this on 6.4.2; rerun here on 6.4.3 gives the same. Crossing domains is a runtime refusal, not a compile error (§3 rule 3).
 - **P3** Re-entry is catchable with an exact failure mode: B's body calling back into A while A's step runs gets `DomainError.reentry`, thrown before the callback's body runs and before it is journaled; the stepping set is restored on the way out. A sibling call (A to B twice) is not re-entry.
 - **P4** A recorded read is served from the journal on replay and its body is never run; an output is compared with the journal and its body is never run. A changed computation stops the replay at the first differing output and names it. A third kind is needed (§4).
 - **Not reproduced:** the host's Swift 6.3.3 `swiftc` exited 132 (illegal instruction) compiling P1, after a clean `-typecheck`; I did not look further. Swift 6.4.3 compiled and ran it, so by the maintainer's rule (the pinned toolchain is the gate) this is not a finding for the project. It is recorded here because the host toolchain is not the gate.
@@ -56,21 +56,25 @@ How the three adopters would join (all construction-time; no behavior change in 
 1. **Members are on the domain's executor** by their own declaration. A member made with another domain's value never type-checks differently: the check is the same-domain test in `Near` (3).
 2. **A call is a declared kind** (§4): there is no unlabeled synchronous call. The label is what a recorder and a replay driver key on.
 3. **Cross-domain is refused at run time, before any body runs** (P3, last lines). The domain is a value (one per land), so a phantom type per domain cannot express it. This replaces today's `assumeIsolated` trap, which fires only when the executors differ.
-4. **Re-entry is refused**: a call whose target is in its step throws `DomainError.reentry` before the body. Open (Q1): the real API throws, as the probe does, or stops the process as the core's own `isStepping` refusal does (`TurnCore.swift:137–142`), which today ends the land.
+4. **Re-entry is refused**: a call whose target is in its step is caught before the body runs (P3). What the refusal does is Q1 (§7), three options: throw to the caller; end the land (what the adapter's `refuseNestedQuery` does today: the keeper counts a re-entry and the land ends, the process continues); stop the process (what the core's own refusal does, `TurnCore.swift:137–142`).
 
-## 4. Call kinds, and the one the census forces
+## 4. Call kinds, from the replayed machine's side
 
-The issue names two kinds. The census (§6) finds a third that most K-to-A rows need.
+The replayed machine is the keeper's turn core. The adapter is never replayed (a reevaluation keeper is headless), so a call is classified by what the replay driver must do with it:
+
+**A call out of the replayed machine's step** (the keeper into the adapter, K to A): `Near.read/output/exchange`, journaled and not run on replay.
 
 | Kind | Live | Replay | Used for |
 |---|---|---|---|
-| **output** (void) | runs, payload journaled | not run; payload compared | frames and events handed out; a failure signal |
-| **recorded read** | runs, value journaled | not run; value served from the journal | a value the step uses: entry read, config, flags |
-| **recorded exchange** (proposed) | runs (it has effects on the callee), result journaled | not run; result served | a call that has effects on the callee and returns a value the step uses |
+| **output** (void) | runs, payload journaled | not run; payload compared | frames and events handed out; notes the keeper makes of consumed inputs |
+| **recorded read** | runs, value journaled | not run; value served | a value the step uses: a stale-join check, a "joins awaiting sync" flag |
+| **recorded exchange** | runs (it has effects on the callee), result journaled | not run; result served | a call that has effects on the adapter and returns a value the step uses |
 
-`runSyncPhaseInTurn` returns drafts the keeper numbers in the same turn, and enqueues frames on the adapter: it is an output (the frames) and a recorded read (the drafts) in one call. `admitJoiningSessionInStep` returns the admission and the clears. Splitting each into two calls would put a gap between the effect and its answer, which is what the shared segment exists to remove. So the choice is Q2: a third kind, or split the call into an output plus a read made in the same step with no `await` between. Recommendation: the third kind, because the one-segment property is the thing this change protects.
+`runSyncPhaseInTurn` returns drafts the keeper numbers in the same turn and enqueues frames on the adapter: an output (the frames) and a read (the drafts) in one call. `admitJoiningSessionInStep`, `retireSessionInStep` and `runSettlePhaseInTurn` have the same shape. Splitting each into two calls would open a gap between the effect and its answer, which the shared segment exists to remove. That leaves Q2: a third kind, or a split. It affects four rows (7, 8, 12, 13).
 
-A read's body must be pure. The probe does not enforce it (a read body can mutate); the real API gets a read-only view type for read bodies (open: how, §8 step 1).
+**A call into the replayed machine** (the adapter into the keeper, A to K): these are not calls to be journaled by the domain. They are **keeper entries**: when one changes the keeper, it is the keeper's input and is recorded as such (`syncTurnNow`, `submitSyncStream`, `refuseNestedQuery`, a join, a leave), by the keeper's own input journal, not by the domain's call journal. A call that only reads the keeper (`recordsSyncStream`, `entryRead`) is not part of the replayed machine's step and is not journaled. The domain's job here is the entry and the guard: it enters the keeper on the shared executor, refuses re-entry (the keeper in its step), and the keeper's entry declares itself an input. This settles the issue's open Q3 (`syncTurnNow`): it is a keeper entry that runs a sync-only turn, an input, not an exchange.
+
+A read's body must be pure. The probe does not enforce it (a read body can mutate); the real API gets a read-only view type for read bodies (A3, §8).
 
 ## 5. How it serves #612's rule
 
@@ -78,49 +82,63 @@ A read's body must be pure. The probe does not enforce it (a read body can mutat
 
 - The **recorder** hooks the domain's one seam: each `read`/`output`/`exchange` appends a journal entry keyed by label and step ordinal (P4's `journal`).
 - The **replay driver** sets the domain to replay mode: a read is served, an output is compared, an exchange is served; no member's body runs, so a headless reevaluation keeper needs no adapter (today it is "never behind a transport adapter" by construction).
-- A call that is not declared cannot be made (rule 2), so a new in-step call (the adapter move, #1312/#1531) cannot be added without choosing a replay behavior. This is the "needs a place in the core to be enforced" of the issue.
+- A call out of the step that is not declared cannot be made (rule 2), and an entry into the keeper is its input, so a new in-step call (the adapter move, #1312/#1531) cannot be added without choosing a replay behavior. This is the "needs a place in the core to be enforced" of the issue.
 - A mismatch is reported at the first differing call with both entries (P4, replay 2).
 
 What it does not do: decide what the journal's on-disk form is, or how the recorder numbers steps. That is #612's plan; this plan gives it the seam and the three kinds.
 
 ## 6. P6: the migration census (main 2089e502)
 
-`assumeIsolated` appears on 45 lines of `Sources/`; 15 are comments, so there are **30 code sites**. Directions: A to K is adapter into keeper, K to A is keeper into adapter, W is a flow worker into the adapter on the shared executor, K to C is the keeper into its own core.
+`assumeIsolated` appears on 45 lines of `Sources/`; 15 are comments, so there are **30 code sites**. Directions: A to K is the adapter into the keeper (a keeper entry, §4), K to A is the keeper into the adapter (a call out of the step), W is a flow worker into the adapter on the shared executor, K to C is the keeper into its own core.
 
-| # | Site | Dir | What it does | Target kind |
+| # | Site (the adapter-side method; `TransportAdapter.swift` rows cite the `assumeIsolated` line) | Dir | What it does | Target |
 |---|---|---|---|---|
-| 1 | `TransportAdapter.swift:4608` `refuseNestedQuery` | A to K | the adapter refuses a nested entry; the keeper ends the land | output (failure signal), or the stop itself (Q1) |
-| 2 | `TransportAdapter.swift:4653` `syncTurnTicket` | A to K | the keeper's sync ticket | recorded read |
-| 3 | `TransportAdapter.swift:4658` `syncTurnNow` | A to K | one sync-only keeper turn; returns its result | exchange (it is a nested keeper turn: Q3) |
-| 4 | `TransportAdapter.swift:5348` `recordsSyncStream` | A to K | whether the keeper records | recorded read (a constant of the run) |
-| 5 | `TransportAdapter.swift:5379` `submitSyncStream` | A to K | legacy drafts submitted | output |
-| 6 | `TransportAdapter.swift:5530` `submitSyncStream` | A to K | clear draft submitted | output |
-| 7 | `LandKeeperTransport.swift:23` `admitJoiningSessionInStep` | K to A | issue table row 2: admission and clears, returned | exchange |
-| 8 | `LandKeeperTransport.swift:34` `retireSessionInStep` | K to A | issue table row 3: retirement and clear drafts | exchange |
-| 9 | `LandKeeperTransport.swift:43` `refusesStaleJoin` | K to A | CanJoin's stale-join read | recorded read |
-| 10 | `LandKeeperTransport.swift:50` `noteJoinInputsConsumed` | K to A | the join inputs' results | output |
-| 11 | `LandKeeperTransport.swift:57` `hasJoinsAwaitingSync` | K to A | a read in the turn | recorded read |
-| 12 | `LandKeeperTransport.swift:94` `runSyncPhaseInTurn` | K to A | issue table row 1: frames out, drafts back | exchange |
-| 13 | `LandKeeperTransport.swift:106` `runSettlePhaseInTurn` | K to A | issue table row 4: the settle turn | exchange |
-| 14–28 | `TransportAdapter+Flows.swift:45–118` (`AdapterAccess`, 15 acts: `syncTurnTicket`, `syncTurnNow`, `disconnectDetach`, `disconnectClear`, `registerCheck`, `registerBind`, `flipTimeoutAct`, `joinStartAct`, `joinEndDecide`, `joinEndAdmit`, `joinEndBind`, `joinEndUndoClosed`, `joinEndClearPlayer`, `logJoinEndLeaveFailure`, `joinEndFinish`) | W | the adapter's own state, entered from a link worker on the shared executor; two of them (`syncTurnTicket`, `syncTurnNow`) continue into rows 2 and 3 | **adapter-own entry** (not a member-to-member call, not in a keeper replay): a plain `enter`, still refused on re-entry |
+| 1 | `TransportAdapter.swift:4608` `refuseNestedQuery` | A to K | the adapter refuses a nested entry; the keeper counts a re-entry and ends the land | keeper entry (a land-failure input) |
+| 2 | `TransportAdapter.swift:4653` `syncTurnTicket` | A to K | the keeper's sync ticket | keeper entry; to check: whether taking a ticket changes keeper state (assumption) |
+| 3 | `TransportAdapter.swift:4658` `syncTurnNow` | A to K | one sync-only keeper turn | keeper entry (input); settles Q3 |
+| 4 | `TransportAdapter.swift:5348` `recordsSyncStream` | A to K | whether the keeper records | read of the keeper, not journaled |
+| 5 | `TransportAdapter.swift:5379` `submitSyncStream` | A to K | legacy drafts submitted | keeper entry (input) |
+| 6 | `TransportAdapter.swift:5530` `submitSyncStream` | A to K | clear draft submitted | keeper entry (input) |
+| 7 | `TransportAdapter+LandKeeperTransport.swift:22` `admitJoiningSessionInStep` | K to A | issue table row 2: admission and clears, returned | exchange |
+| 8 | `TransportAdapter+LandKeeperTransport.swift:33` `retireSessionInStep` | K to A | issue table row 3: retirement and clear drafts | exchange |
+| 9 | `TransportAdapter+LandKeeperTransport.swift:42` `refusesStaleJoin` | K to A | the stale-join check | recorded read |
+| 10 | `TransportAdapter+LandKeeperTransport.swift:49` `noteJoinInputsConsumed` | K to A | the join inputs' results | output |
+| 11 | `TransportAdapter+LandKeeperTransport.swift:56` `hasJoinsAwaitingSync` | K to A | a flag read in the turn | recorded read |
+| 12 | `TransportAdapter+LandKeeperTransport.swift:88` `runSyncPhaseInTurn` | K to A | issue table row 1: frames out, drafts back | exchange |
+| 13 | `TransportAdapter+LandKeeperTransport.swift:101` `runSettlePhaseInTurn` | K to A | issue table row 4: the settle turn | exchange |
+| 14–28 | `TransportAdapter+Flows.swift:45–118` (`AdapterAccess`, 15 acts, listed in the file) | W | the adapter's own state, entered from a link worker on the shared executor; `syncTurnTicket` and `syncTurnNow` continue into rows 2 and 3 | adapter-own entry: a plain `enter`, refused on re-entry; not in a keeper replay |
 | 29 | `TransportAdapter+Flows.swift:630` | test | a probe for a nested entry | test hook; keeps `assumeIsolated` or moves to `enter` |
 | 30 | `KeeperOwner.swift:790` `forwardSync` | K to C | the keeper's entries run on its own core | keeper-own entry (`enter`) |
 
-Sites that depend on the shared executor without `assumeIsolated` (issue table):
+**K to A calls that have no `assumeIsolated`** (the port's nonisolated members, `TransportAdapter+LandKeeperTransport.swift`, read at 2089e502; rev 0's census missed them). They share the executor by convention, not by an isolation check, and each needs a class under the domain:
+
+| Site | What it is | Target |
+|---|---|---|
+| `runsSyncPhaseInTurn(of:)` / `isAttached(to:)` (`:16`, `TransportAdapter.swift:169`) | the witness: is this keeper the adapter's own | the domain identity test, `adapter.domain === keeper.domain`; it replaces the executor comparison |
+| `recordsInTurnSyncFolds`, `noteInTurnSyncFold`, `noteInTurnJoinSyncTick` (`:65`, `:67`, `:71`) | the profiler's counters (`profilerCounters`) | diagnostics, not replay input: stay nonisolated, outside the call kinds |
+| `closeOutputs(for:)` (`:112`) | closes the output gate on a land failure; nonisolated so it works off the executor | an output, declared; stays callable from outside the domain, so it is the one call kind that must not require the domain's isolation |
+| the async port calls (`sendEventToTransport`, `onLandDestroyed`, `landDidFail`, `waitForWriterDrainForInTurnSync`) | hops, not synchronous | out of scope: they stay asynchronous |
+
+Issue table rows not at an `assumeIsolated`:
 
 | Issue row | Site | Target |
 |---|---|---|
-| Registration's entry read (B2 row A9) | `TransportAdapter+Flows.swift:387` `await keeper.entryRead(for:)` against `LandKeeper.swift:1309` | recorded read. Today it is an `await` that does not suspend because the executor is shared; "read and bind in one segment" holds by that convention. The domain's `read` has no `await` in it, so the invariant becomes a property of the call. |
+| Registration's entry read (B2 row A9) | `TransportAdapter+Flows.swift:387` `await keeper.entryRead(for:)` against `LandKeeper.swift:1309` | read of the keeper (§4), not journaled. Today an `await` that does not suspend because the executor is shared; "read and bind in one segment" holds by that convention. The domain's read has no `await` in it, so the invariant becomes a property of the call. |
 | `isStepping` refusal | `TurnCore.swift:137–142`; adapter side `TransportAdapter.swift:4596` `refusesNestedCoreEntry` | the domain's stepping set answers "is this member in its step"; the adapter's check and the core's `isStepping` become one rule (Q1) |
 
-Counts for Q4's sizing: 6 A to K, 7 K to A, 15 W, 1 test, 1 K to C. The 15 W rows are the bulk of the lines and the least interesting: they are one `enter` that goes through the domain.
+Counts: 6 A to K, 7 K to A with `assumeIsolated` (4 of them exchanges), 15 W, 1 test, 1 K to C, plus the 5 nonisolated K to A members above.
 
-## 7. Questions for the maintainer
+## 7. Questions
 
-- **Q1** Re-entry: throw `DomainError.reentry` (the caller must handle it, and a swallowed error is possible: P3's output shows `A: poke returned` after B's body swallowed it) or stop the process like the core's `isStepping` refusal (no swallowing, the land ends). Recommendation: stop, with the throw kept for tests, because a caller that can ignore a refusal re-opens the hole the domain closes.
-- **Q2** Call kinds: add the recorded exchange (§4), or split the call. Recommendation: the exchange.
-- **Q3** `syncTurnNow` (rows 3, 14–28's `syncTurnNow`) starts a nested keeper turn from the adapter's segment. Is it a call kind of its own (a "turn entry" that the domain allows only when the target is idle), or an exchange? Recommendation: an exchange whose body is the keeper's turn entry, with the idle check being the re-entry rule; no fourth kind unless the recorder needs to see the turn boundary.
-- **Q4** Order: after #546 B3-3d PR 1c, as the issue says; the census changes size when the adapter move (#1531) lands, so the adopter PRs (§10) are cut after it.
+For the maintainer (Main asks):
+
+- **Q1** What a re-entry does. (a) Throw `DomainError.reentry` to the caller: P3 shows the caller can swallow it (B's body caught it, and A's step then returned normally). (b) End the land: the keeper counts the re-entry and fails the land, as `refuseNestedQuery` does today; the process continues, and the other lands are unaffected. (c) Stop the process, as the core's own refusal does. Recommendation: (b) in production, with (a) kept as the test seam; (c) takes every land down for one land's bug.
+- **Q2** Call kinds: add the recorded exchange (§4), or split each of rows 7, 8, 12 and 13 into an output plus a read made with no `await` between. Recommendation: the exchange; the one-segment property is what this change protects.
+
+Mine:
+
+- **Q3** settled in §4: `syncTurnNow` is a keeper entry (an input), not a call kind of the domain.
+- **Q4** Order. PR 2 (the primitive, no adopter) needs nothing and can merge after #546 B3-3d PR 1c as the issue says. The adopter PRs (3, 4) are cut after the adapter move (#1531), because the census changes size when it lands. Planned in §10.
 
 ## 8. What the real API must prove again
 
@@ -146,16 +164,16 @@ Each is one PR with its tests; none changes behavior of a land.
 - **PR 4**: `TransportAdapter` joins; rows 1 to 29 move; `AdapterKeeperPort`'s `unownedExecutor` becomes `domain`. After the adapter move (#1531) or folded into it if Review prefers.
 - **PR 5**: the recorder/replayer seam, with #612.
 
-PR 3 and PR 4 are separate because 4 touches the 29 adapter-side sites (rows 1 to 29) and needs its own review; PR 2 is separate because it has no adopter and can merge early.
+PR 3 and PR 4 are separate because 4 touches the adapter-side sites (rows 1 to 29 and the five nonisolated members) and needs its own review; PR 2 is separate because it has no adopter and can merge early.
 
 ## Probes
 
-All ran against `2089e502` + this branch, `swiftc -swift-version 6` in `sst-dev64` (Swift 6.4.3, x86_64 Linux, debug); the `.out` files record the output. P1, P3 and P4 are rerun by CI (`scripts/rerun-plan-probes.sh`, checked here in the same container: 3 passed). The prelude (the toy domain) is the same text in P1 to P4: diff them.
+All ran against `2089e502` + this branch, `swiftc -swift-version 6` in the pinned Linux dev container (Swift 6.4.3, x86_64 Linux, debug); the `.out` files record the output. P1, P3 and P4 are full compiles (SIL and region isolation included); P2 runs at `-emit-sil -o /dev/null`, because `-typecheck` skips region isolation (rev 0's P2 error). P1, P3 and P4 are rerun by CI (`scripts/rerun-plan-probes.sh`, checked here in the same container: 3 passed). The prelude (the toy domain) is the same text in P1 to P4: diff them.
 
 - `Notes/plans/probes/2026-12-14-turn-execution-domain/P1-near-call.swift`: two actors in one domain call each other in a step; compiles clean under Swift 6, no unsafe annotation; first attempt failed region isolation (§1).
-- `Notes/plans/probes/2026-12-14-turn-execution-domain/P2-no-outside-reference.swift`: must-not-compile cases. CASE1 (sync call from nonisolated code), CASE2 (a leaked handle called without `await`), CASE3 (a handle stored in a member read from nonisolated code) fail; CASE0 and CASE2b (with `await`) compile. Not rerun by CI on purpose (the expected failures would read as failures); the diagnostics are in the `.out`.
+- `Notes/plans/probes/2026-12-14-turn-execution-domain/P2-no-outside-reference.swift`: must-not-compile cases. CASE1 (sync call from nonisolated code), CASE2 (a leaked handle called without `await`), CASE2b (a handle sent into a task, with `await`: `sending 'near' risks causing data races`), CASE3 (a handle stored in a member read from nonisolated code) fail; CASE0, the control, compiles. Not rerun by CI on purpose (the expected failures would read as failures); the diagnostics are in the `.out`.
 - `Notes/plans/probes/2026-12-14-turn-execution-domain/P3-reentry.swift`: B calls back into A: refused with `reentry`, journal has no callback entry, set restored, sibling calls pass, cross-domain refused at run time.
 - `Notes/plans/probes/2026-12-14-turn-execution-domain/P4-output-vs-read.swift`: live then two replays: reads served, outputs compared, the callee untouched (`touched=0`); a changed cart stops at its first output.
 - P5: not run (§9). P6: the census above, from `grep -rn assumeIsolated Sources` and reading each site at 2089e502; 30 code sites counted by hand from that list.
 
-**Verified** claims: §1's four bullets, §3's rules 1 to 3. **Assumptions:** §8 A1 to A4, the call kind assigned to each census row (by reading the site, not by running it), and that the 15 W rows are not part of any replay (they enter the adapter's own state; the reevaluation keeper has no adapter).
+**Verified** claims: §1's four bullets, §3's rules 1 to 3, the file and line of each census row (read at 2089e502). **Assumptions:** §8 A1 to A4, the call kind assigned to each census row (by reading the site, not by running it; row 2's ticket may change keeper state), and that the 15 W rows are not part of any replay (they enter the adapter's own state; the reevaluation keeper has no adapter).

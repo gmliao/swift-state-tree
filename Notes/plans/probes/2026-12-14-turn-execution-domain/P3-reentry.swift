@@ -9,10 +9,10 @@
 // ---- prelude: a toy execution domain, identical in P1, P3 and P4 (diff the files) ----
 // The shape, not the final API: an actor `DomainHost` owns the serial executor and the domain's
 // bookkeeping (the stepping set, the journal); members borrow its executor; `Near` is the only
-// way to call another member synchronously. `Near` is a checked handle, not a capability: it is
-// explicitly not `Sendable`, yet a Near made inside a member can still be sent out (region
-// isolation allows a disconnected value), so what keeps outside code from a synchronous call is
-// the `isolated` caller parameter on every call, plus a same-domain check on every call.
+// way to call another member synchronously. `Near` is explicitly not `Sendable`, so a Near made
+// inside a member can't be sent out of it (P2 CASE2b; the check is region isolation, which
+// `-typecheck` skips: compile with `-emit-sil`). Every call also takes the caller as an
+// `isolated` parameter, and re-checks that both members are in one domain.
 
 enum DomainError: Error, CustomStringConvertible {
     case reentry(target: String)

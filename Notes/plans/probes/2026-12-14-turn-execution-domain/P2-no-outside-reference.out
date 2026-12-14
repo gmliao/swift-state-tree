@@ -1,15 +1,17 @@
-# commit 2089e50286d828f03d31274524cbe71752dbbefd · Swift version 6.4.3 (swift-6.4.3-RELEASE)
-$ swiftc -swift-version 6 -typecheck -D CASE0 P2-no-outside-reference.swift
+# commit 05c10facb4373d7b4f50ab0aad0bf16bb334c9de · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+$ swiftc -swift-version 6 -emit-sil -o /dev/null -D CASE0 P2-no-outside-reference.swift
 exit=0
-$ swiftc -swift-version 6 -typecheck -D CASE1 P2-no-outside-reference.swift
+$ swiftc -swift-version 6 -emit-sil -o /dev/null -D CASE1 P2-no-outside-reference.swift
 exit=1
 error: call to actor-isolated initializer 'init(_:from:)' in a synchronous nonisolated context [#ActorIsolatedCall]
 error: call to actor-isolated instance method 'read(_:from:_:)' in a synchronous nonisolated context [#ActorIsolatedCall]
-$ swiftc -swift-version 6 -typecheck -D CASE2 P2-no-outside-reference.swift
+$ swiftc -swift-version 6 -emit-sil -o /dev/null -D CASE2 P2-no-outside-reference.swift
 exit=1
 error: actor-isolated instance method 'read(_:from:_:)' cannot be called from outside of the actor
-$ swiftc -swift-version 6 -typecheck -D CASE2b P2-no-outside-reference.swift
-exit=0
-$ swiftc -swift-version 6 -typecheck -D CASE3 P2-no-outside-reference.swift
+$ swiftc -swift-version 6 -emit-sil -o /dev/null -D CASE2b P2-no-outside-reference.swift
+exit=1
+error: passing closure as a 'sending' parameter risks causing data races between 'self'-isolated code and concurrent execution of the closure [#RegionIsolation::SendingClosureRisksDataRace]
+error: sending 'near' risks causing data races [#RegionIsolation::SendingRisksDataRace]
+$ swiftc -swift-version 6 -emit-sil -o /dev/null -D CASE3 P2-no-outside-reference.swift
 exit=1
 error: actor-isolated property 'kept' can not be referenced from a nonisolated context
