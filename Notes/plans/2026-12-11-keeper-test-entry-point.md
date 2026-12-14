@@ -1,6 +1,6 @@
 # One test entry point for a keeper (#1319)
 
-Rev 0.2. Rev 0.2 (Review, during H1): keeper hold points stay raw in H1, and a per-point harness hold comes with M1's first user (§3.1, §5). Rev 0.1 records Review's answers to Q1 and Q3, Main's to Q2, and adds a worker rule for joins under a hold (§5). Rev 0: It follows #1136's harness plan (`2026-12-08-keeper-test-harness.md`, rev 5.1): `KeeperTestHarness` is that plan's harness. This plan makes the harness the one way a test builds and drives a keeper, and holds the tests to it with a lint whose allowance list only shrinks. Work starts after #1314 (#954 F1) merges, so the migration doesn't collide with F1's test edits.
+Rev 0.3. Rev 0.3 (#1543, Main, 2026-12-14): the join budget is off by default in the adapter-attached form, a routed form for the router and manager fixtures replaces Q3's helper-only answer, and the lint gets a budget-row marker (§3.2, §3.2.1, §4, §5, Q3, P4). Rev 0.2 (Review, during H1): keeper hold points stay raw in H1, and a per-point harness hold comes with M1's first user (§3.1, §5). Rev 0.1 records Review's answers to Q1 and Q3, Main's to Q2, and adds a worker rule for joins under a hold (§5). Rev 0: It follows #1136's harness plan (`2026-12-08-keeper-test-harness.md`, rev 5.1): `KeeperTestHarness` is that plan's harness. This plan makes the harness the one way a test builds and drives a keeper, and holds the tests to it with a lint whose allowance list only shrinks. Work starts after #1314 (#954 F1) merges, so the migration doesn't collide with F1's test edits.
 
 ## 1. Problem and decision
 
@@ -65,7 +65,18 @@ There are 93 files that build a `TransportAdapter` over the keeper. The harness'
 
 It lives in `SwiftStateTreeTestSupport`, which already depends on `SwiftStateTreeTransport`, and gains a dependency on `SwiftStateTreeTesting`. Transport, NIO and allocation tests then reach the harness through `SwiftStateTreeTestSupport` (P2: they already depend on it).
 
-The router-driven fixtures (`LandManager`, `LandRouter`) keep their own builders. Their keepers aren't built by the test, and their joins go through the router. They get one helper that steps a routed join's tick on the land the router made, the form F1 wrote as `routedJoinOnRetireTickLand` (Q3). A routed join is sent through the transport and isn't a keeper `join(playerID:` or `join(session:` call, so the lint's label rules don't count it, and it needs no allowance.
+**The join budget is off by default (rev 0.3, #1543).** The form calls `adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil)` after it builds the adapter and before `configure`. `.zero` means no flip timeout (`TransportAdapter.joinFlipTimeout`), and the per-instance setting wins over the environment's `JOIN_TIMEOUT_MS` and over the test-scoped `JoinTimeoutConfig.budgetOverrideForTesting` (#1536). So a join through the form never fails because a loaded runner passed the 12 s wall-clock budget, which today happens only by chance (#1543's straggler rows). A budget row opts back in through `configure`, which runs after the default: `configure: { await $0.setJoinFlipLimitsForTesting(timeout: .milliseconds(100), budget: nil) }`.
+
+#### 3.2.1 The routed form (rev 0.3)
+
+The router-driven fixtures (`LandManager`, `LandRouter`) don't build their keepers: the router makes the land inside the join. Rev 0.1's answer (Q3) gave them one helper that steps a routed join's tick (`routedJoinOnRetireTickLand`) and left their builders in each file. #1543's census counts 17 per-file helpers and 15 test bodies that construct a `LandRouter`, and #1136's manager-level rows (`LandManagerSingleFlightTests`, #1431's case) are outside the keeper harness too. Each of those builders reads the join budget from the environment, and none can be reached before the join. Rev 0.3 replaces the helper-only answer with one routed form, `RoutedLandHarness`, in `SwiftStateTreeTestSupport`.
+
+- **Shape.** `RoutedLandHarness(landFactory:initialState:allowAutoCreateOnJoin:transportEnvConfig:)` builds a `WebSocketTransport`, the `LandTypeRegistry`, the `LandManager` and the `LandRouter`, in that order, and sets the router as the transport's delegate. It exposes `transport`, `manager` and `router`, and `container(for: session)`, the land the router bound the session to.
+- **Join.** `begin(join:landType:instance:session:)` connects the session and sends the join frame through the router. `reply(of:)` steps the routed land's tick until the router has answered, with the step and hang bounds of §3.1. This is the step `routedJoinOnRetireTickLand` does today, which it replaces.
+- **Budget off by default.** The form calls `router.setJoinTimeoutForTesting(.zero)` after it builds the router. The router then hands the adapter no deadline, so the adapter's flip wait falls back to `JoinTimeoutConfig.currentBudget`. The router made that adapter inside the join, so no per-instance call reaches it first. The form therefore sends each join frame inside `JoinTimeoutConfig.$budgetOverrideForTesting.withValue(.zero)`, which reaches the adapter the router made (#1536's controls pin both reads, and P4 pins this path).
+- **Opting back in.** `RoutedLandHarness(…, joinBudget: .milliseconds(20))` sets the router's budget to that value and sends the join without the task-local, as `LandRouterJoinTimeoutTests`' `TimeoutHarness` does today.
+- **Manager rows.** `manager` is exposed for the create, recreate and drain rows. Their waits keep their own gates until a batch adds a bounded manager wait, as §3.1 does for holds.
+- **Batch.** M5 (router fixtures, NIO, allocation) moves onto it. The NIO `Fixture.make` keeps its server, and gets the same two default calls inside its own builder.
 
 ### 3.3 Replay
 
@@ -97,6 +108,10 @@ The probe P3 (`P3-call-labels.sh`) shows that the first label separates the keep
 
 **Deliberate raw calls.** A raw call outside the baseline carries `// keeper-entry: allow <reason>` on its line. A marker without a reason fails.
 
+**A deliberate join budget (rev 0.3).** Two more rules count direct transport construction in `Tests/`, with their own baseline lines: `adapter-init` (`TransportAdapter(` or `TransportAdapter<…>(`) and `router-init` (`LandRouter(` or `LandRouter<…>(`), outside `AdapterTestHarness.swift` and the routed form's file. A migration batch lowers them as it moves fixtures onto the forms.
+
+A row whose subject is the join budget sets its budget through the form (`configure`, `joinBudget:`). A raw construction it keeps carries `// keeper-entry: allow join-budget <reason>` on the construction line, like any other allowed raw call. Its budget then comes from the row and not from the environment.
+
 **Where it runs.** `scripts/pre-push-checks.sh` and the lint workflow run it. It has a `--self-test` and a `--write-baseline`.
 
 The first pull request writes the baseline from the tree. Every migration batch lowers its files' lines.
@@ -116,7 +131,7 @@ The batches follow P1's per-target counts, split by area:
 | M2 | SwiftStateTreeTests: replay and record (`Replay*`, `Reevaluation*`, `InitializeTwoStageTests`) | `replay(record:)` replaces `stepRecordedTicks`. |
 | M3 | SwiftStateTreeTests: the rest (actions, events, sync, freeze, failure) | Mechanical. |
 | M4 | SwiftStateTreeTransportTests: the adapter-attached fixtures (`InTurnSync*`, `TransportAdapter*`, `Adapter*`) | Needs §3.2. |
-| M5 | SwiftStateTreeTransportTests: router fixtures, NIO, allocation | Needs Q3's answer. |
+| M5 | SwiftStateTreeTransportTests: router fixtures and manager rows (onto §3.2.1's routed form), NIO (`Fixture.make` gets the budget defaults), allocation | Needs §3.2.1 (rev 0.3). Each moved suite drops its `.joinBudgetOff` tag (#1544, #1547). |
 
 **Rules for a worker.**
 - **Mechanical only.** A fixture's `LandKeeper(…)` becomes a harness init, a `keeper.join(…)` becomes `land.join(…)`, and an `if tick { stepTickOnce() }` after a join goes.
@@ -144,6 +159,7 @@ The end state is #1136's: direct `LandKeeper(…)`, `join`, `leave` and `stepTic
 - **Q1, decided (Review, rev 0.1): yes.** The lint counts `stepTickOnce(` from H1 (`keeper-tick`, §4).
 - **Q2, decided (Main, rev 0.1): as recommended.** The 16 `DestroyWhenEmpty` files stay raw in H1, with allow markers, and a follow-up issue covers a manual empty-room timer in the harness.
 - **Q3, decided (Review, rev 0.1): the helper now.** A router harness comes only if M5 finds more than five fixtures that step routed ticks themselves. Router joins don't match the keeper-label rules, so they need no allow-listing (§3.2).
+  **Rev 0.3 (Main, for #1543):** the routed form comes before M5, not on M5's count. The reason is the join budget, not tick stepping: 17 router helpers and 15 test bodies each read `JOIN_TIMEOUT_MS`, and only a form that owns the construction can turn it off deterministically (§3.2.1).
 
 ## 9. Probes
 
@@ -156,3 +172,6 @@ Probes: none — rev 0.2's §3.2 note says the adapter-attached form (d72a6a3e) 
 - `Notes/plans/probes/2026-12-11-keeper-test-entry-point/P1-scope.sh` (`P1-scope.out`): the scope at 815a13a4. 572 test files; 187 construct `LandKeeper`; 856 join and 145 leave lines; and what the constructing files use that the harness lacks.
 - `Notes/plans/probes/2026-12-11-keeper-test-entry-point/P2-targets.py` (`P2-targets.out`): only two test targets can import `SwiftStateTreeTesting`, while the Transport, NIO and allocation tests can import `SwiftStateTreeTestSupport`. 39 files join without constructing a keeper, 23 of them through a `LandManager` or a container.
 - `Notes/plans/probes/2026-12-11-keeper-test-entry-point/P3-call-labels.sh` (`P3-call-labels.out`): a call's first label separates the keeper's `join` and `leave` from the harness's and other APIs'. The lint needs no syntax tree.
+
+**Probes (rev 0.3).**
+- `Notes/plans/probes/2026-12-11-keeper-test-entry-point/P4-routed-budget-default.swift` (`P4-routed-budget-default.out`): under `JOIN_TIMEOUT_MS=1`, a routed join whose flip is held isn't timed out when the router's override is `.zero` and its frame goes in under the `.zero` task-local (§3.2.1). With the router override alone, the router-made adapter's fallback reads the environment and times out (the control). `AdapterTestHarness` with the flip limit `.zero` in `configure` isn't timed out either (§3.2). A throwaway row; it sleeps 200 ms before reading the counts, which is acceptable for a probe and not for a test.
