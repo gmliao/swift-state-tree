@@ -1240,6 +1240,58 @@ struct TransportAdapterDebugFreezeTests {
         #expect(await f.keeper.isDebugFrozen() == false)
     }
 
+    @Test("f0b: a resume whose deferred sync fails returns at its chain's end")
+    func f0bResumeChainEndsOnAFailedSync() async throws {
+        let f = try await Fixture()
+        let token = try await f.adapter.debugFreeze().freezeToken
+        // Frozen: a requested sync is deferred to the resume, whose plan then fails once. (An
+        // action would wait for the resume: the keeper holds inputs while frozen.)
+        await f.adapter.syncNow()
+        #expect(await f.adapter.freezeForTesting()?.deferredSyncNow == true, "the sync wasn't deferred")
+        let fired = EventLog()
+        await f.adapter.setSyncPlanFaultForTesting {
+            guard !fired.events.contains("fault") else { return }
+            fired.append("fault")
+            throw DebugFreezePlanFault()
+        }
+        let adapter = f.adapter
+        let resume = Task { await adapter.debugResume(freezeToken: token) }
+        let returned = await withinHangBound { _ = await resume.value }
+        #expect(returned, "the chain didn't end on the failed sync")
+        guard returned else { return }
+        #expect(fired.events.contains("fault"), "the resume's sync didn't plan")
+        #expect(await resume.value == DebugResumeResponse(freezeCount: 0, resumed: true))
+        #expect(await f.keeper.isDebugFrozen() == false)
+        await f.adapter.setSyncPlanFaultForTesting(nil)
+    }
+
+    @Test("f0b: a resume with a join that became ready while frozen returns once the join flipped")
+    func f0bResumeChainEndsAfterTheJoinFlipped() async throws {
+        let f = try await Fixture()
+        let token = try await f.adapter.debugFreeze().freezeToken
+        let carol = (session: SessionID("s-carol"), client: ClientID("c-carol"), player: PlayerID("carol"))
+        await f.adapter.onConnect(sessionID: carol.session, clientID: carol.client)
+        let registered = TestGate()
+        registered.open()
+        await f.adapter.installHolds(HoldRegistry.at(.joinSyncRequested) { await registered.arrive() })
+        let adapter = f.adapter, keeper = f.keeper
+        let join = Task {
+            try await simulateRouterJoin(
+                adapter: adapter, keeper: keeper,
+                sessionID: carol.session, clientID: carol.client, playerID: carol.player
+            )
+        }
+        defer { join.cancel() }
+        try #require(await registered.waitForArrivals(1, within: testHangBound), "carol's join never registered")
+        #expect(await f.adapter.isJoining(carol.session), "flipped while frozen")
+
+        #expect(await f.adapter.debugResume(freezeToken: token) == DebugResumeResponse(freezeCount: 0, resumed: true))
+        // Read right after the return, before the join's own task is awaited.
+        #expect(await !f.adapter.isJoining(carol.session), "debugResume returned before the join flipped")
+        try await join.value
+        await f.adapter.installHolds(nil)
+    }
+
     @Test("f0b: the last debugResume returns only once the keeper resumed")
     func f0bResumeReturnsAfterTheChain() async throws {
         let f = try await Fixture()
@@ -1275,3 +1327,6 @@ private func expectLandFailure(
         Issue.record("expected a land failure of kind \(kind), got \(error)", sourceLocation: sourceLocation)
     }
 }
+
+/// The fault a failed-sync row's plan throws.
+private struct DebugFreezePlanFault: Error {}
