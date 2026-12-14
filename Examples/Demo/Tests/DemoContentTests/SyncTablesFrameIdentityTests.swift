@@ -69,7 +69,7 @@ private struct FrameIdentityRun<State: StateNodeProtocol> {
             suppressMissingPathHashesWarning: true
         )
         await transport.setDelegate(adapter)
-        await keeper.setTransport(adapter)
+        _ = await keeper.attachTransport(adapter)
     }
 
     func join(_ name: String) async throws {

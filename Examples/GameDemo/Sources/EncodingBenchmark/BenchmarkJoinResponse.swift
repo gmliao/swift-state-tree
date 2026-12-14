@@ -22,7 +22,7 @@ func benchmarkJoinResponse(landID: String) -> @Sendable (PlayerID, Int32) -> Dat
 
 /// Joins one player with the builder join, stepping the keeper's ticks until it is answered, and
 /// exits unless the join completed in a turn (#1333). A keeper not bound to `adapter`
-/// (`setTransport`) takes the builder-less fallback: nothing is sent to the session and every sync
+/// (`attachTransport`) takes the builder-less fallback: nothing is sent to the session and every sync
 /// skips it, so a run would measure rooms that send nothing.
 @discardableResult
 func benchmarkJoin<State: StateNodeProtocol>(
