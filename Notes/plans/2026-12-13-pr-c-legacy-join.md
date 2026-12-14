@@ -97,7 +97,7 @@ A fourth route needs no joining entry at all: the package `registerSession` (tes
 
 ## 4. Pull requests
 
-- **PR C-0 (mini-3, prerequisite, not redone here):** Benchmarks runners and Examples (EncodingBenchmark, both `SyncTablesFrameIdentityTests`) onto the builder join. The deprecated API stays until PR C-3.
+- **PR C-0 (a worker, prerequisite, not redone here):** Benchmarks runners and Examples (EncodingBenchmark, both `SyncTablesFrameIdentityTests`) onto the builder join. The deprecated API stays until PR C-3.
 - **PR C-1, the nil builder (D3):** the throwing builder, the router's `try`, the land failure, the permanent row. Small, independent of the rest; it closes the only production route to LR:1251. Own PR because it changes a failure answer (maintainer trade-off in D3).
 - **PR C-2, tests off the path:** every row in §5 onto a builder join or retired, with the replacement rows (SyncPhase cache atomicity, the LateRegistration refusal). Tests only, so the path is test-dead after it; it lands before C-3 so C-3's deletion is a pure deletion against green rows. It runs in parts: part 1 (#1462), part 2 (#1465), part 3 (#1474, the setup rows), part 4 (#1479, the join-end and `joinDeadline` versions of D7's kept rows), part 5 (#1480, SyncPhase and SyncDeferredLeaveSync).
 - **PR C-D1, the adapter's join frame (D1 (a)):** the 46 frame rows move to the router or retire where the router covers them, then `enableLegacyJoin` and the frame path are deleted (Sources and their tests in one PR, the moves before the deletion). It stays a draft until the maintainer confirms (a).
@@ -163,7 +163,7 @@ TransportAdapterRegisterSession (the 22 rows that register):
 
 **The rebind rule** (Review on rev 1.2, written before the probe): `joinEndBind`'s rebind branch (TA:3507, `previous != playerID`) stays, with the rows above moved onto it, if and only if a production join path reaches it. A production path is the router's join or a builder `admitJoin`/`performJoin`; the direct calls count, because they are public API. Otherwise the branch goes in D6, and the rows die with the registration.
 
-**The answer** (mini-1's probe at 4cb8e094, raw logs kept off the repository, with markers at both rebind branches; probe C7 at b3b3c4f9 gives the same join outcome): no production path reaches it.
+**The answer** (a worker's probe at 4cb8e094, raw logs kept off the repository, with markers at both rebind branches; probe C7 at b3b3c4f9 gives the same join outcome): no production path reaches it.
 - The router refuses a second join of a bound session (`sessionToBound`, `JOIN_ALREADY_JOINED`).
 - `makeJoinStart` refuses a second join while the first is in flight (`joinAttempts[sessionID] != nil`, :3174).
 - A builder join of a joined session as another player, after the first join ended, is admitted, but the admission rebinds before the join end: `admitJoiningSessionIsolated` (:2694) → `admitJoining` (:2206) calls `registerPlayer` and issues a new session ticket. So at `joinEndBind` the session already names the new player, and the branch doesn't run (a marker at :3507 never printed). Its registration twin (:1937) goes with D7.
@@ -174,7 +174,7 @@ So the branch goes in D6, for two reasons: no builder join reaches it today (the
 - The check goes in `makeJoinStart` (TA:3140), next to the in-flight check (:3174): `membershipCoordinator.playerID(for: sessionID)` is set and isn't the requested player.
 - Its row: s1 joins as p1; then a builder join of s1 as p2 is refused with `joinAlreadyJoined`. p1 is still joined on s1, OnJoin ran once, and the keeper holds p1 only (no orphan).
 - Done in #1470 (c6827245): the check in `makeJoinStart`, its rows in `JoinAsAnotherPlayerRefusalTests`, the new `JOIN_ALREADY_JOINED` message ("Already joined: retry after the earlier session ends"), the FAQ's line, and JoinPlayerIdentity's #1040 row re-pinned. #546 B3-3d cites it.
-- Check, unprobed (mini-1's guess): whether a same-player builder rejoin skips the first binding's lag end. Answer (mini-3's probe, 2026-12-13, logs kept off the repository): a same-player builder rejoin of a joined session is refused by the keeper with `alreadyJoined` (KeeperJoinFlow :418–420), and the session's lag entry is unchanged. Nothing reaches the rebind branch, which stays in D6.
+- Check, unprobed (a worker's guess): whether a same-player builder rejoin skips the first binding's lag end. Answer (a worker's probe, 2026-12-13, logs kept off the repository): a same-player builder rejoin of a joined session is refused by the keeper with `alreadyJoined` (KeeperJoinFlow :418–420), and the session's lag entry is unchanged. Nothing reaches the rebind branch, which stays in D6.
 
 Other suites:
 - IntakeAdmittedMembership: T6t (:655) and T6d (:669) die (the unfenced binding and its never-downgrade). T6r (:726; rev 1.3 called it T7): setup, moved in #1474. "Every end of the binding removes the ticket" (:796) calls `MembershipCoordinator.unregisterSession`, not the adapter's `registerSession`: not a D7 row.
@@ -209,3 +209,5 @@ Rev 0, Review on bf6dd9e0, NOT GO:
 - Should 2 (D3's failure entry): the builder runs in the keeper's join step, in the in-step admission, before OnJoin; the throw closes the gate and posts `landFailure` through `closeAndNoteOutsideTurn`, the keeper's re-read after the admission refuses the step; a full mailbox loses only the cause, not the failure (§3 D3).
 - Should 3 (D1(b)'s bytes and order): the builder keeps the legacy JoinResponse fields and the adapter's encoder, so the bytes don't change in any encoding and the order stays JoinResponse then firstSync; C5 runs it (§3 D1).
 - Should 4 (C2 at main after #1452): rerun at main c4750dd9 in rev 1.1, with C4.
+
+Probes: none — wording only: host and session names replaced with neutral wording; no claim changes.

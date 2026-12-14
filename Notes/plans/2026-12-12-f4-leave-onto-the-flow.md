@@ -1,8 +1,8 @@
 # F4: the keeper's leave onto the flow, with OnLeaveFailed (#1335 §3, #1326)
 
-Status: rev 3.3, F4c as built (§3.4, corrected). F4-0 merged (#1360, 3e011f45). Rev 3 rewrites §3.2 for F4a against the engine as it stands after F5c (#1411): two flow definitions instead of one with two start values, the drain exit (which ends the leave's window), no scope claim, and the selector; it folds in mac-mini-3's premise read at 3e011f45. Rev 2 answered Review on rev 1: the reply to a failed leave, the takeover's start, the counter, the record wiring, `description`'s stability, and who reads the leave's outcome. Umbrella: #1335 §3 (F4a, F4b, F4c; checked at F4: #1326, #1069, #993; #1097 row 4.7.1). After #1238 PR 2: the leave flow is written against the core's router, not hand forwarding.
+Status: rev 3.3, F4c as built (§3.4, corrected). F4-0 merged (#1360, 3e011f45). Rev 3 rewrites §3.2 for F4a against the engine as it stands after F5c (#1411): two flow definitions instead of one with two start values, the drain exit (which ends the leave's window), no scope claim, and the selector; it folds in a worker's premise read at 3e011f45. Rev 2 answered Review on rev 1: the reply to a failed leave, the takeover's start, the counter, the record wiring, `description`'s stability, and who reads the leave's outcome. Umbrella: #1335 §3 (F4a, F4b, F4c; checked at F4: #1326, #1069, #993; #1097 row 4.7.1). After #1238 PR 2: the leave flow is written against the core's router, not hand forwarding.
 
-## 1. What exists (read at origin/main 8919214e; mac-mini-3's inventory at e8aeb23d)
+## 1. What exists (read at origin/main 8919214e; a worker's inventory at e8aeb23d)
 
 Every live leave already runs inside core steps, as drive code: the plain leave, a leave by entry, a disconnect, a takeover's leave inside the join flow, and drain/shutdown. The reevaluation keeper's leave is the exception: it is actor code (`driveLeave`), and it stays with #612.
 
@@ -200,7 +200,7 @@ Rev 3.3 corrects this section. The earlier list ("`leaveDrive`, `continueAfterLe
 - `KeeperLeaveFlowAnswer.request` converts the three flow outcomes into the matching non-resolver `KeeperLeaveRequest` cases (`.done`, `.awaitInputTurn`, `.droppedByDrain`);
 - a tickless answer waits through `awaitCoreInputTurn(…, .leave(continuation))`.
 
-What F4c deletes (inventory by 7600x-windows at f037e66d):
+What F4c deletes (inventory by a worker at f037e66d):
 - the selector `KeeperLeavePath` and `KEEPER_LEAVE_PATH`, and its two readers, the core's and the twin's declarations, which now always declare the leave flows;
 - the input `.leaveStepped` (its case, its route and its handler, with the stale "the maintainer's choice is open" comment of #1326);
 - the effect `.leave(KeeperLeaveRequest, KeeperContinuation)` and its perform arm, the drive's untracked OnLeave run;
@@ -278,7 +278,7 @@ F4-0 doesn't depend on #1238; F4a does (PR 2).
 - `Notes/plans/probes/2026-12-12-f4-leave-onto-the-flow/P1-optional-failure-field.swift`: a nil `resolverFailure` leaves an encoded record byte-identical, with both of the recorder's `JSONEncoder` settings. An old record decodes in the new shape, and a record with the field decodes in the old shape with the field ignored. Compiled and run.
 - P2, not probed: what an older reader does with the field. P1 (c) shows it decodes and ignores the field. The record's minor rules (ActionRecorder.swift:255-298) make a 3.7 reader refuse a 3.8 record. Hence §3.1 item 6's bump, a maintainer item.
 - P3, not probed: a request whose failure becomes the next link's value. The `run` closure is host code (KeeperJoinFlow.swift:486), and the resolver deadline throws inside the worker (LiveLandTurns.swift:809-818). F4a's first red-first row (a throwing resolve link reaching the append link) checks it before any other F4a code.
-- P4 (rev 3), run: the engine refuses a begin whose caller doesn't match the definition's origin. `FlowBuilderTests`' rows `callersFlowBegunWithNoCaller` and `triggersFlowBegunWithACaller`, run on mac-mini-1 at cfb8df1d (51 tests in the suite, all passed); output in `Notes/plans/probes/2026-12-12-f4-leave-onto-the-flow/P4-caller-origin.out`.
+- P4 (rev 3), run: the engine refuses a begin whose caller doesn't match the definition's origin. `FlowBuilderTests`' rows `callersFlowBegunWithNoCaller` and `triggersFlowBegunWithACaller`, run on a Mac mini at cfb8df1d (51 tests in the suite, all passed); output in `Notes/plans/probes/2026-12-12-f4-leave-onto-the-flow/P4-caller-origin.out`.
 - P5 (rev 3), read at cfb8df1d, not run: a scope claim supersedes the latest instance of that scope whatever its definition (`endSupersededByClaims`, Flow.swift:2507-2524, keyed by `flows.latest[scope]`; the commit sets it, :2824). F4a's no-supersede row checks it on the keeper.
 
 The call sites in §1 are read at 8919214e.
@@ -287,19 +287,21 @@ Rev 3.3, F4c as built:
 Probes: `Notes/plans/probes/2026-12-12-f4-leave-onto-the-flow/P6-reevaluation-keeper-has-no-core.swift`, run: a reevaluation keeper has no core, so X1's guard is not a reevaluation gate (output beside it). The deletion is checked by the full `swift test` on the dev Mac.
 
 Rev 3.2, F4b as built:
-Probes: none — the flip is a default, not a claim about how Swift behaves. It is checked by two full `swift test` runs on the dev Mac (debug, Swift 6.4.3), one under the new default (flow) and one under `KEEPER_LEAVE_PATH=drive`. Before that, mac-mini-1's full run on #1434 at 1d8ce11c with `KEEPER_INITIALIZATION_PATH=flow KEEPER_LEAVE_PATH=flow` passed with 0 failures.
+Probes: none — the flip is a default, not a claim about how Swift behaves. It is checked by two full `swift test` runs on the dev Mac (debug, Swift 6.4.3), one under the new default (flow) and one under `KEEPER_LEAVE_PATH=drive`. Before that, a worker's full run on #1434 at 1d8ce11c with `KEEPER_INITIALIZATION_PATH=flow KEEPER_LEAVE_PATH=flow` passed with 0 failures.
 
 Rev 3.1, F4a as built:
-Probes: none — rev 3.1 records F4a as built, and each of its claims is a named test row in F4a's own pull request, run red first on the dev Mac (debug, Swift 6.4.3), not a plan probe. The rows: `drainFlagMeansNoPlayersAndNoLeaves` (mac-mini-3's stop-then-leave premise does not hold), `failureDuringTakeoverIntake` and `failureInTakeoverIntakeRetiresNothing` (#1414), `failedLandDuringTheResolvers`, `takeoverLeaveAppliesItsFailure`, `droppedPendingLeaveCounts`, `stopDuringTheResolvers` and `x1ReportsALeaveWithNoOwner`.
+Probes: none — rev 3.1 records F4a as built, and each of its claims is a named test row in F4a's own pull request, run red first on the dev Mac (debug, Swift 6.4.3), not a plan probe. The rows: `drainFlagMeansNoPlayersAndNoLeaves` (a worker's stop-then-leave premise does not hold), `failureDuringTakeoverIntake` and `failureInTakeoverIntakeRetiresNothing` (#1414), `failedLandDuringTheResolvers`, `takeoverLeaveAppliesItsFailure`, `droppedPendingLeaveCounts`, `stopDuringTheResolvers` and `x1ReportsALeaveWithNoOwner`.
 
 Rev 3, Review's interim NOT GO (review 6312597311):
 Probes: none — the three drain exits, the tickless reply through the host's existing core input wait, and the handoff guard are read at 3e011f45 with their lines in §3.2; no claim depends on how Swift behaves. F4a's drain-exit rows check each exit, and the owner invariant is a probe F4a runs report-only before it is taken.
 
 Rev 3, the premise read at 3e011f45:
-Probes: none — mac-mini-3's read at 3e011f45 (the drain window gap, the guard against a second leave, the stale rows, and the live leave callers: KeeperMachine.swift:918, :923 and KeeperJoinFlow.swift:475; LandKeeper.swift:2100, :2114 are #612's actor leave) cites lines, and no claim depends on how Swift behaves; F4a's stop-then-leave row checks the gap.
+Probes: none — a worker's read at 3e011f45 (the drain window gap, the guard against a second leave, the stale rows, and the live leave callers: KeeperMachine.swift:918, :923 and KeeperJoinFlow.swift:475; LandKeeper.swift:2100, :2114 are #612's actor leave) cites lines, and no claim depends on how Swift behaves; F4a's stop-then-leave row checks the gap.
 
 Rev 3:
 Probes: P4 run (FlowBuilderTests' caller-origin rows, output in the probes folder); P5 read at cfb8df1d, checked by F4a's no-supersede row.
 
 Rev 2:
-Probes: none — rev 2 adds call sites and test rows read at 07464011 (mac-mini-3's inventory), quoted with their lines in §3.1 items 4, 6 and 7 and in §3.2. No new claim depends on how Swift behaves.
+Probes: none — rev 2 adds call sites and test rows read at 07464011 (a worker's inventory), quoted with their lines in §3.1 items 4, 6 and 7 and in §3.2. No new claim depends on how Swift behaves.
+
+Probes: none — wording only: host and session names replaced with neutral wording; no claim changes.

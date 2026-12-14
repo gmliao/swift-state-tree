@@ -157,7 +157,7 @@ struct LandFailureMailTests {
     /// binds its side store (the bind is lazy: the init's eager start task or the first forwarded
     /// entry, whichever runs first), so the failure's
     /// input must wait for `.startLand`, as the submit's input did before F5-0. Stepped at once,
-    /// it borrowed the unbound side and trapped the process (mini-1's serial runs on #1371).
+    /// it borrowed the unbound side and trapped the process (a worker's serial runs on #1371).
     @Test("A failure submitted before the keeper's first forwarded entry waits for the land's start, then fails the land")
     func failureSubmittedBeforeTheFirstEntryWaitsForTheStart() async throws {
         let definition = Land("failure-mail-before-start", using: FailureMailState.self) { Rules {} }

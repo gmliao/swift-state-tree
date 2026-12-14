@@ -69,7 +69,7 @@ which goes through the allocator above.
 
 ## 3. The groups
 
-From mini-3's inventory of every `KeeperModel` field and its direct writers at `7f2e46a5`,
+From a worker's inventory of every `KeeperModel` field and its direct writers at `7f2e46a5`,
 ranked by readiness. "Leaks" are writes from outside the group's own functions that must
 become returned results first.
 
@@ -373,7 +373,7 @@ Action jobs follow once their two leaks return results.
   probe on Swift 6.4.2.
 
 - `Notes/plans/probes/keeper-submodels/P3-membership-invariants-full-suite.md`: I1–I4 checked
-  at the end of every core step over the full suite (a throwaway patch, mac-mini-1, debug,
+  at the end of every core step over the full suite (a throwaway patch, a Mac mini, debug,
   exit 0). Only I1 fired: 18 lines on 9 lands, in the drain, shutdown and input-drain steps,
   each an attempt's place that the teardown's clear had unreserved. I2, I3 and I4 held
   everywhere. This confirms the read in §7, and §3's table stands.
@@ -381,7 +381,7 @@ Action jobs follow once their two leaks return results.
 Probes: none for the protocol and macro (§5) — the maintainer's decision fixes their shape,
 and the pilot pull request's macro tests are their acceptance tests.
 
-The groups, invariants and co-writes in §3 come from mini-3's inventory and co-write read at
+The groups, invariants and co-writes in §3 come from a worker's inventory and co-write read at
 `7f2e46a5`; the pilot pull request re-derives the ones it touches from the code.
 
 ## Pull requests

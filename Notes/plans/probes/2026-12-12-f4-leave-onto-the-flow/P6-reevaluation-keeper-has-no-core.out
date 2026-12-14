@@ -1,5 +1,5 @@
 # commit ffa1f7a0e303686e69fe0a7f3ed288eb943e31f8 · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
-# mac-mini-3: swift test --filter probeReevaluationKeeperHasNoCore 2>&1 | grep -E 'PROBE|✘'
+# a Mac mini: swift test --filter probeReevaluationKeeperHasNoCore 2>&1 | grep -E 'PROBE|✘'
 # The fact: liveTurnsIsNil=true and the replay applied the join and the leave. The ✘ is the probe's own guess at playerCount (a replay keeper counts no player), not the fact.
 PROBE f4c liveTurnsIsNil=true playersAfterJoin=0 playersAfterLeave=0 log=["join:p1", "tick", "leave:p1", "tick"]
 ✘ Test "PROBE f4c: a reevaluation keeper replays a join and a leave with no core" recorded an issue at ShutdownTurnTests.swift:736:9: Expectation failed: keeper.liveTurns == nil && joined == 1 && left == 0

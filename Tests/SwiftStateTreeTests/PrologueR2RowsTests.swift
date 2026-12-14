@@ -1,4 +1,4 @@
-// Codex r2's findings on #1430 (#1425 M1), as rows from mac-mini-2's probes at 21b975f5: the
+// Codex r2's findings on #1430 (#1425 M1), as rows from a worker's probes at 21b975f5: the
 // empty room's re-arm after the step's teardown request (F3), a sync due on a failed land (F4),
 // and a resume's kick wait on a land its step failed (F5). F2 and F6 are in
 // PrologueFailedStepTests and PrologueHelperRowsTests.

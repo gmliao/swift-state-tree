@@ -62,7 +62,7 @@ Both are closed. Neither shipped the spike's prerequisite pieces: no per-attempt
 
 ## 4. PR 2's census: every reader of the counters and the count-keyed settle
 
-At `e8aeb23d`. mac-mini-3's census matches it: 3 counters; 16 `settle(joinsBegun:)` callers, 2 of them in Sources. Each reader gets a named replacement:
+At `e8aeb23d`. A worker's census matches it: 3 counters; 16 `settle(joinsBegun:)` callers, 2 of them in Sources. Each reader gets a named replacement:
 
 | Reader | Where | Replacement |
 |---|---|---|
@@ -105,3 +105,5 @@ Not probed:
 2. **The keeper and its harness onto it** (SwiftStateTree, SwiftStateTreeTesting, tests), based on F2 (#1339). D1's keeper check, D2's seam with the filing, D3's intake waits and `replied` mark, and §4's census row by row. Removed: `KeeperTestWait.settled`, `.harnessNote`, the three counters, `noteHeldRuns`, and the harness branches in `awaitTest`, `answerTestWaits` and `handleAbandoned`. Before the old settle goes, both implementations are compared on freeze, teardown, takeover and the tickless drain (the spike's migration note).
 
 Order: 1 then 2. PR 2 opens after PR 1 and F2 merge (no stacks).
+
+Probes: none — wording only: host and session names replaced with neutral wording; no claim changes.

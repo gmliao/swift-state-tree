@@ -202,7 +202,7 @@ Codex on rev 1 (gpt-6.3-astra, effort low, read-only; unprobed at the time) and 
 - **B6 (should):** a nil accepted generation that the transport maps. D1 reads the ledger for `acceptedByTransport ?? acceptedGeneration` and keeps the both-unknown case. Rows r2b and r2c, mutant M-D1e. r2b keeps the ledger the only failing predicate, as Codex's r11 note asked.
 
 **Moved to B3-3d's rev 2 plan, not answered here:**
-- B1: a full mailbox refuses a post; admission mail, `.joinAnswered` and `.sessionLagEnded` are obligations. Main's input: mini-2's mailbox-overflow inventory and a reserved channel as its own core step.
+- B1: a full mailbox refuses a post; admission mail, `.joinAnswered` and `.sessionLagEnded` are obligations. Main's input: a worker's mailbox-overflow inventory and a reserved channel as its own core step.
 - B2: `abandonJoining` isn't the closed-connection undo.
 - B3: the ticket and the attempt have two owners.
 - B4: B3-3d removes the worker that acquires and settles the transport mapping.
@@ -293,3 +293,5 @@ Assumptions, each checked by a red-first row:
 - a destroy that the host's step 4 cut by its deadline is one of step 5's abandoned lands, so every land's tickets end before step 6 (read from NIOLandHost:893–905; rev 1's r8 assumption went with D3);
 - `handleDisconnection` after `stop` reaches the adapter (r1t);
 - `handleDisconnection`'s first segment ends at :554's await, so a ledger write there precedes `onDisconnect` (M-D1b).
+
+Probes: none — wording only: host and session names replaced with neutral wording; no claim changes.

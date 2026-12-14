@@ -1,4 +1,4 @@
-// Codex r3 on #1430 (#1425), as rows from mac-mini-2's probes at 51772ba6: a port bound to a
+// Codex r3 on #1430 (#1425), as rows from a worker's probes at 51772ba6: a port bound to a
 // failed land gets its gate closed (1a: the failure applied in the attach's step; 1b: in an
 // earlier step), a re-arm whose late re-entry failed the land requests the teardown (3(i)), and a
 // failure the takeover waits' release takes into the flow engine is applied and torn down in the
