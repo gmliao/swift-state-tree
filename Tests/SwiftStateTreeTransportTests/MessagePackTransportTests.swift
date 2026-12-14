@@ -149,81 +149,10 @@ private func messagePackMapToDict(_ map: [MessagePackValue: MessagePackValue]) t
     return dict
 }
 
-@Test("TransportAdapter accepts MessagePack join and responds in MessagePack")
-func testMessagePackTransportAdapterJoin() async throws {
-    let definition = Land("mp-test", using: MessagePackTestState.self) {
-        Rules { }
-    }
-    let keeper = LandKeeper<MessagePackTestState>(definition: definition, initialState: MessagePackTestState())
-    let transport = WebSocketTransport()
-    // Use TransportEncodingConfig with messagepack encoding
-    let encodingConfig = TransportEncodingConfig(
-        message: .messagepack,
-        stateUpdate: .jsonObject
-    )
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "mp-test",
-        enableLegacyJoin: true,
-        encodingConfig: encodingConfig
-    )
-    await transport.setDelegate(adapter)
-    // A host binds the keeper to its adapter (#1333: the in-turn join needs it).
-    await keeper.setTransport(adapter)
-
-    let sessionID = SessionID("session-1")
-    let connection = RecordingWebSocketConnection()
-    await transport.handleConnection(sessionID: sessionID, connection: connection)
-
-    // For join messages from client, use opcode array format (same as opcodeJsonArray)
-    // Encode join message as opcode array with MessagePack
-    let encoder = MessagePackTransportMessageEncoder()
-    let joinMessage = TransportMessage.join(
-        requestID: "join-1",
-        landType: "mp-test",
-        landInstanceId: nil,
-        playerID: "player-1",
-        deviceID: nil,
-        metadata: nil
-    )
-    let joinData = try encoder.encode(joinMessage)
-    await transport.handleIncomingMessage(sessionID: sessionID, data: joinData)
-    await adapter.waitForOutboundIdleForTesting()
-
-    // The writer's drain means the frames reached the transport. WebSocketTransport then
-    // hands them to the connection from its own per-session task, so wait for that too.
-    let messages = await waitForRecordedMessages(connection)
-    let firstMessage = try #require(messages.first, "Expected at least one response message")
-
-    // Decode join response (should be MessagePack opcode array format)
-    let unpacked = try unpack(firstMessage)
-    guard case .array(let array) = unpacked, array.count >= 1,
-          case .int(let opcode) = array[0],
-          opcode == 105 else { // 105 = joinResponse opcode
-        Issue.record("Expected MessagePack joinResponse array")
-        return
-    }
-    
-    // Convert to JSON array for OpcodeTransportMessageDecoder
-    let jsonArray = try array.map { value -> Any in
-        switch value {
-        case .int(let v): return v
-        case .uint(let v): return Int(v)
-        case .string(let v): return v
-        case .bool(let v): return v ? 1 : 0
-        case .nil: return NSNull()
-        default: throw NSError(domain: "TestError", code: 1, userInfo: [NSLocalizedDescriptionKey: "Unsupported value type"])
-        }
-    }
-    let jsonData = try JSONSerialization.data(withJSONObject: jsonArray)
-    let decoder = OpcodeTransportMessageDecoder()
-    let joinResponse = try decoder.decode(from: jsonData)
-    #expect(joinResponse.kind == MessageKind.joinResponse)
-    if case .joinResponse(let payload) = joinResponse.payload {
-        #expect(payload.requestID == "join-1")
-    }
-}
+// "TransportAdapter accepts MessagePack join and responds in MessagePack" retired with the adapter's join frame (#1333 PR C, D1): a client's join goes
+// through the router, which takes a JSON join only. LandRouterTests' "Handshake phase rejects
+// MessagePack format" and "JSON join succeeds in messagepack mode" cover the join in a
+// MessagePack land.
 
 /// Waits for the connection to record its first frame: the transport's per-session task hands it
 /// over after the writer's idle, and the connection reports the arrival.

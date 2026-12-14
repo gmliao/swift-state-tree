@@ -40,6 +40,12 @@ struct TestMessageEvent: ServerEventPayload {
 
 // MARK: - TransportAdapter Tests
 
+// MARK: - TransportAdapter Tests
+
+// The rows below join through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+// "TransportAdapter handles connection and disconnection" retired: LandRouterTests' "Disconnect
+// after join cleans up both LandRouter and TransportAdapter state" covers it.
+
 @Test("TransportAdapter forwards events to LandKeeper")
 func testTransportAdapterForwardsEvents() async throws {
     // Arrange
@@ -63,158 +69,44 @@ func testTransportAdapterForwardsEvents() async throws {
             }
         }
     }
-
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<TestState>(definition: definition, initialState: TestState())
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "test-land",
-        enableLegacyJoin: true
-    )
-    await transport.setDelegate(adapter)
-    // A host binds the keeper to its adapter (#1333: the in-turn join needs it).
-    await keeper.setTransport(adapter)
-
+    let h = try await RouterJoinHarness.make(definition, initialState: { TestState() })
     let sessionID = SessionID("sess-1")
-    let clientID = ClientID("cli-1")
+    await h.connect(sessionID)
+    try await h.join(sessionID)
+    // The router's handler returns at the admission; an event before the flip is deferred and
+    // applied after it (#1487 review). Settle, so the event follows a completed join.
+    await h.settle()
+    #expect(await h.adapter.isJoined(sessionID: sessionID))
 
-    // Act: Connect
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID)
-
-    // Act: Join
-    let joinRequest = TransportMessage.join(
-        requestID: "join-1",
-        landType: "test-land",
-        landInstanceId: nil,
-        playerID: nil,
-        deviceID: nil,
-        metadata: nil
-    )
-    let joinData = try JSONEncoder().encode(joinRequest)
-    await adapter.onMessage(joinData, from: sessionID)
-
-    // `onMessage` returns once the join was handled: nothing to wait for.
-
-    // Act: Send event
+    // Act: Send event, through the router as a client's frame goes after its join.
     let incrementEvent = AnyClientEvent(TestIncrementEvent())
     let transportMsg = TransportMessage.event(event: .fromClient(event: incrementEvent))
     let data = try JSONEncoder().encode(transportMsg)
-
-    await adapter.onMessage(data, from: sessionID)
+    await h.router.onMessage(data, from: sessionID)
 
     // Assert: the event handler ran inside `onMessage` (a tickless land).
-    let state = await keeper.currentState()
+    let state = await h.keeper.currentState()
     #expect(state.count == 1)
-}
-
-@Test("TransportAdapter handles connection and disconnection")
-func testTransportAdapterConnectionLifecycle() async throws {
-    // Arrange
-    let definition = Land(
-        "test-land",
-        using: TestState.self
-    ) {
-        Rules {
-            OnJoin { state, ctx in
-                state.players[ctx.playerID] = "Joined"
-            }
-            OnLeave { state, ctx in
-                state.players.removeValue(forKey: ctx.playerID)
-            }
-        }
-    }
-
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<TestState>(definition: definition, initialState: TestState())
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "test-land",
-        enableLegacyJoin: true
-    )
-    await transport.setDelegate(adapter)
-    // A host binds the keeper to its adapter (#1333: the in-turn join needs it).
-    await keeper.setTransport(adapter)
-
-    let sessionID = SessionID("sess-1")
-    let clientID = ClientID("cli-1")
-
-    // Act: Connect
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID)
-
-    // Act: Join
-    let joinRequest = TransportMessage.join(
-        requestID: "join-1",
-        landType: "test-land",
-        landInstanceId: nil,
-        playerID: nil,
-        deviceID: nil,
-        metadata: nil
-    )
-    let joinData = try JSONEncoder().encode(joinRequest)
-    await adapter.onMessage(joinData, from: sessionID)
-
-    // `onMessage` returns once the join was handled: nothing to wait for.
-
-    // Assert: Player should be in state
-    var state = await keeper.currentState()
-    let playerID = PlayerID(sessionID.rawValue)
-    #expect(state.players[playerID] == "Joined")
-
-    // Act: Disconnect
-    await adapter.onDisconnect(sessionID: sessionID, clientID: clientID)
-
-    // Assert: Player should be removed
-    state = await keeper.currentState()
-    #expect(state.players[playerID] == nil)
 }
 
 @Test("TransportAdapter syncs state")
 func testTransportAdapterSyncNow() async throws {
-    // Arrange
     let definition = Land(
         "test-land",
         using: TestState.self
     ) {
         Rules { }
     }
-
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<TestState>(definition: definition, initialState: TestState())
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "test-land",
-        enableLegacyJoin: true
-    )
-    await transport.setDelegate(adapter)
-    // A host binds the keeper to its adapter (#1333: the in-turn join needs it).
-    await keeper.setTransport(adapter)
-
+    let h = try await RouterJoinHarness.make(definition, initialState: { TestState() })
     let sessionID = SessionID("sess-1")
-    let clientID = ClientID("cli-1")
+    let connection = await h.connect(sessionID)
+    try await h.join(sessionID)
+    #expect(await h.adapter.isJoined(sessionID: sessionID))
 
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID)
-
-    // Join
-    let joinRequest = TransportMessage.join(
-        requestID: "join-1",
-        landType: "test-land",
-        landInstanceId: nil,
-        playerID: nil,
-        deviceID: nil,
-        metadata: nil
-    )
-    let joinData = try JSONEncoder().encode(joinRequest)
-    await adapter.onMessage(joinData, from: sessionID)
-
-    // `onMessage` returns once the join was handled: nothing to wait for.
-
-    // Act: Trigger sync
-    await adapter.syncNow()
-
-    // Note: In a real test, we would verify the state snapshot was sent
-    // For now, we just verify no errors occurred
-    #expect(Bool(true))
+    // A sync after the join's flip runs without error and leaves the session joined.
+    await h.settle()
+    await h.adapter.syncNow()
+    await h.settle()
+    #expect(await h.adapter.isJoined(sessionID: sessionID))
+    #expect(await connection.messages.contains { $0.kind == .joinResponse }, "no JoinResponse was sent")
 }

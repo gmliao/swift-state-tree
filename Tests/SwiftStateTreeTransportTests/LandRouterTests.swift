@@ -2,8 +2,9 @@
 
 import Foundation
 import Testing
+import SwiftStateTreeMessagePack
 @testable import SwiftStateTree
-@testable import SwiftStateTreeTransport
+@_spi(Diagnostics) @testable import SwiftStateTreeTransport
 import SwiftStateTreeTestSupport
 
 // MARK: - Test State
@@ -29,6 +30,15 @@ private func joinFlipped(_ router: LandRouter<RouterTestState>, sourceLocation: 
     if case .timedOut = await raceDeadline(testHangBound, { await router.waitForNoPendingFlipForTesting() }) {
         Issue.record("the join's flip never ended", sourceLocation: sourceLocation)
     }
+}
+
+/// Whether `frame` is a successful JSON JoinResponse that advertises the messagepack encoding.
+/// The JoinResponse is JSON, as the client's join was; the land's frames after it are
+/// MessagePack.
+private func joinResponseAdvertisesMessagePack(_ frame: Data) -> Bool {
+    guard let message = try? JSONDecoder().decode(TransportMessage.self, from: frame),
+          case .joinResponse(let response) = message.payload else { return false }
+    return response.success && response.encoding == "messagepack"
 }
 
 @Suite("LandRouter Tests")
@@ -365,6 +375,7 @@ struct LandRouterTests {
         // Assert: TransportAdapter should have session
         let joinedBefore = await adapter.isJoined(sessionID: sessionID)
         #expect(joinedBefore, "TransportAdapter should have session joined")
+        #expect(await container.keeper.currentState().players[PlayerID("player-1")] == "Joined", "OnJoin didn't add the player")
 
         // 3. Disconnect
         await router.onDisconnect(sessionID: sessionID, clientID: clientID)
@@ -531,7 +542,10 @@ struct LandRouterTests {
         let landManager = LandManager<RouterTestState>(
             landFactory: { landID in registry.getLandDefinition(landType: landID.landType, landID: landID) },
             initialStateFactory: { landID in registry.initialStateFactory(landID.landType, landID) },
-            transport: transport
+            transport: transport,
+            // The land runs MessagePack too, as a host's does: the router's encoding alone would
+            // leave the land on JSON (#1487 review R1).
+            transportEncoding: TransportEncodingConfig(message: .messagepack, stateUpdate: .opcodeMessagePack)
         )
         
         // Router configured with messagepack encoding
@@ -548,7 +562,8 @@ struct LandRouterTests {
         await transport.setDelegate(router)
         
         let sessionID = SessionID("sess-1")
-        await router.onConnect(sessionID: sessionID, clientID: ClientID("cli-1"))
+        let connection = PathIndexReplyConnection()
+        await transport.handleConnection(sessionID: sessionID, connection: connection, authInfo: nil)
         
         // Send JSON join (should succeed even though server is configured for messagepack)
         let joinMsg = TransportMessage.join(
@@ -569,6 +584,22 @@ struct LandRouterTests {
         let boundID = await router.getBoundLandID(for: sessionID)
         #expect(boundID != nil, "JSON join should succeed during handshake even in messagepack mode")
         #expect(boundID?.landType == "basic-test")
+        // The answer and the first sync: a JSON JoinResponse that advertises messagepack, then a
+        // MessagePack state update (opcode array, first element 1).
+        // The flip's frames leave the adapter's writer in its own task: wait for the writer,
+        // then for the transport's session queue.
+        if let boundID {
+            await landManager.getLand(landID: boundID)?.transportAdapter.waitForOutboundIdleForTesting()
+        }
+        await transport.flushSessionQueues()
+        let frames = await connection.messages
+        try #require(frames.count >= 2, "expected a JoinResponse and a firstSync, got \(frames.count) frame(s)")
+        #expect(joinResponseAdvertisesMessagePack(frames[0]), "the JoinResponse doesn't advertise messagepack")
+        guard case .array(let update) = try unpack(frames[1]), case .int(let opcode) = update.first else {
+            Issue.record("the frame after the JoinResponse isn't a MessagePack state update")
+            return
+        }
+        #expect(opcode == 1, "the frame after the JoinResponse isn't a firstSync (opcode \(opcode))")
     }
     
     // MARK: - Encoding Mode Tests

@@ -248,7 +248,7 @@ private func decodeOnceRules() -> LandRules<DecodeOnceState, NoServices> {
 ///
 /// `deliveryHold`: armed on the transport before the join, so the join's frames are queued but
 /// not recorded until the gate opens.
-private func makeFixture(_ choice: DecodeOnceCodec, legacyJoin: Bool = false, tick: Bool = false, recording: Bool = false, deliveryHold: TestGate? = nil) async throws -> DecodeOnceFixture {
+private func makeFixture(_ choice: DecodeOnceCodec, tick: Bool = false, recording: Bool = false, deliveryHold: TestGate? = nil) async throws -> DecodeOnceFixture {
     let definition = tick
         ? Land("decode-once", using: DecodeOnceState.self) {
             ClientEvents { Register(DecodeOnceEvent.self) }
@@ -271,9 +271,9 @@ private func makeFixture(_ choice: DecodeOnceCodec, legacyJoin: Bool = false, ti
     )
     let adapter: TransportAdapter
     if let config = choice.config {
-        adapter = TransportAdapter(keeper: keeper, transport: sent, landID: "decode-once", enableLegacyJoin: legacyJoin, encodingConfig: config)
+        adapter = TransportAdapter(keeper: keeper, transport: sent, landID: "decode-once", encodingConfig: config)
     } else {
-        adapter = TransportAdapter(keeper: keeper, transport: sent, landID: "decode-once", enableLegacyJoin: legacyJoin, codec: choice.codec)
+        adapter = TransportAdapter(keeper: keeper, transport: sent, landID: "decode-once", codec: choice.codec)
     }
     await sent.setDelegate(adapter)
     await keeper.setTransport(adapter)
@@ -299,11 +299,12 @@ private func countingWalks(_ body: (PayloadNesting.WalkCounter) async throws -> 
 
 @Suite("A live input is decoded once, at intake, from its frame's source (#521 PR 2)", .timeLimit(.minutes(2)))
 struct InputDecodeOnceTests {
-    @Test("An action and a client event are walked once each, with or without the legacy join",
-          arguments: DecodeOnceCodec.all, [false, true])
-    func walkedOncePerInput(choice: DecodeOnceCodec, legacyJoin: Bool) async throws {
+    // The legacy-join arm retired with the adapter's join frame (#1333 PR C, D1): it differed
+    // only in the join's decode, not in the inputs after it.
+    @Test("An action and a client event are walked once each", arguments: DecodeOnceCodec.all)
+    func walkedOncePerInput(choice: DecodeOnceCodec) async throws {
         try await countingWalks { walks in
-            let fixture = try await makeFixture(choice, legacyJoin: legacyJoin)
+            let fixture = try await makeFixture(choice)
             await fixture.adapter.onMessage(try fixture.eventFrame("e", deep: [[Any]()]), from: fixture.session)
             await fixture.adapter.onMessage(try fixture.actionFrame("a", deep: [[Any]()]), from: fixture.session)
             #expect(await fixture.keeper.currentState().hits == ["event:e", "action:a"])

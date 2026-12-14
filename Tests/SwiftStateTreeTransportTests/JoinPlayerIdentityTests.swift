@@ -158,69 +158,11 @@ struct JoinPlayerIdentityTests {
         #expect(await container.keeper.currentState().players == [PlayerID("p2"): "Joined"])
     }
 
-    // MARK: Legacy adapter path
-
-    private func legacyAdapter(authenticatesPlayers: Bool = false) async -> (TransportAdapter, LandKeeper<RouterTestState>, WebSocketTransport) {
-        let definition = Land("identity-legacy", using: RouterTestState.self) {
-            Rules {
-                OnJoin { state, ctx in
-                    state.players[ctx.playerID] = "Joined"
-                }
-            }
-        }
-        let transport = WebSocketTransport()
-        let keeper = LandKeeper<RouterTestState>(definition: definition, initialState: RouterTestState())
-        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "identity-legacy", authenticatesPlayers: authenticatesPlayers, enableLegacyJoin: true)
-        await keeper.setTransport(adapter)
-        await transport.setDelegate(adapter)
-        return (adapter, keeper, transport)
-    }
-
-    private func legacyJoin(playerID: String?) -> Data {
-        try! JSONEncoder().encode(TransportMessage.join(requestID: "join-1", landID: "identity-legacy", playerID: playerID, deviceID: nil, metadata: StateUpdateFeature.joinMetadata))
-    }
-
-    @Test("Legacy join: a JWT for p1 joining as p2 is rejected with JOIN_PLAYER_MISMATCH")
-    func legacyRejectsMismatch() async throws {
-        let (adapter, keeper, transport) = await legacyAdapter()
-        let session = SessionID("s-legacy-mismatch")
-        let connection = IdentityReplyConnection()
-        await transport.handleConnection(sessionID: session, connection: connection, authInfo: token)
-        await transport.handleIncomingMessage(sessionID: session, data: legacyJoin(playerID: "p2"))
-
-        #expect(await connection.waitForMessage())
-        let reply = try #require(await connection.messages.first)
-        #expect(errorCode(reply) == ErrorCode.joinPlayerMismatch.rawValue)
-        #expect(await adapter.isJoined(sessionID: session) == false)
-        #expect(await keeper.currentState().players.isEmpty)
-    }
-
-    @Test("Legacy join, land that authenticates players: without a JWT, a join as p2 is rejected")
-    func legacyAuthenticatingLandRejectsTokenless() async throws {
-        let (adapter, keeper, transport) = await legacyAdapter(authenticatesPlayers: true)
-        let session = SessionID("s-legacy-tokenless")
-        let connection = IdentityReplyConnection()
-        await transport.handleConnection(sessionID: session, connection: connection, authInfo: nil)
-        await transport.handleIncomingMessage(sessionID: session, data: legacyJoin(playerID: "p2"))
-        #expect(await connection.waitForMessage())
-        let reply = try #require(await connection.messages.first)
-        #expect(errorCode(reply) == ErrorCode.joinPlayerMismatch.rawValue)
-        #expect(await adapter.isJoined(sessionID: session) == false)
-        #expect(await keeper.currentState().players.isEmpty)
-    }
-
-    @Test("Legacy join: a JWT for p1 joins as p1 with playerID p1 or none; no JWT joins as p2", arguments: [
-        ("p1", true, "p1"), (nil, true, "p1"), ("p2", false, "p2"),
-    ] as [(String?, Bool, String)])
-    func legacyResolution(requested: String?, withToken: Bool, expected: String) async throws {
-        let (adapter, keeper, transport) = await legacyAdapter()
-        let session = SessionID("s-legacy")
-        await transport.handleConnection(sessionID: session, connection: IdentityReplyConnection(), authInfo: withToken ? token : nil)
-        await transport.handleIncomingMessage(sessionID: session, data: legacyJoin(playerID: requested))
-
-        #expect(await pollUntil { await adapter.isJoined(sessionID: session) })
-        #expect(await keeper.currentState().players == [PlayerID(expected): "Joined"])
-    }
+    // The legacy adapter rows retired with the adapter's join frame (#1333 PR C, D1); the router
+    // rows above cover them: the mismatch ("Router: a JWT for p1 joining as p2 is rejected"), the
+    // tokenless join on an authenticating land ("Router, land that authenticates players"), and
+    // the resolution ("Router: a JWT for p1 joins as p1 with playerID p1 or none", "Router:
+    // without a JWT, a join as p2 joins as p2").
 }
 
 /// A router like `LandRouterTests.setupRouter`, for a land type that authenticates players.
@@ -412,45 +354,9 @@ struct JoinByNameOnTheWireTests {
         #expect(await container.keeper.currentState().players == [PlayerID("p1"): "Joined"])
     }
 
-    @Test("Legacy adapter join, no authentication: a second connection naming a joined player gets JOIN_ALREADY_JOINED")
-    func legacyRefusesAJoinByName() async throws {
-        let definition = Land("identity-legacy", using: RouterTestState.self) {
-            Rules {
-                OnJoin { state, ctx in state.players[ctx.playerID] = "Joined" }
-            }
-        }
-        let transport = WebSocketTransport()
-        let keeper = LandKeeper<RouterTestState>(definition: definition, initialState: RouterTestState())
-        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "identity-legacy", enableLegacyJoin: true)
-        await keeper.setTransport(adapter)
-        await transport.setDelegate(adapter)
-        func legacyJoin() -> Data {
-            try! JSONEncoder().encode(TransportMessage.join(requestID: "join-1", landID: "identity-legacy", playerID: "p2", deviceID: nil, metadata: StateUpdateFeature.joinMetadata))
-        }
-
-        let first = SessionID("s-legacy-first")
-        let firstConnection = PathIndexReplyConnection()
-        await transport.handleConnection(sessionID: first, connection: firstConnection, authInfo: nil)
-        await transport.handleIncomingMessage(sessionID: first, data: legacyJoin())
-        guard case .joinResponse = try await reply(firstConnection).payload else {
-            Issue.record("the first join didn't succeed")
-            return
-        }
-
-        let second = SessionID("s-legacy-second")
-        let connection = PathIndexReplyConnection()
-        await transport.handleConnection(sessionID: second, connection: connection, authInfo: nil)
-        await transport.handleIncomingMessage(sessionID: second, data: legacyJoin())
-        guard case .error(let payload) = try await reply(connection).payload else {
-            Issue.record("the join by name wasn't refused")
-            return
-        }
-        #expect(payload.code == ErrorCode.joinAlreadyJoined.rawValue)
-        #expect(payload.message == "Already joined: retry after the earlier session ends")
-        #expect(await adapter.isJoined(sessionID: first))
-        #expect(await adapter.isJoined(sessionID: second) == false)
-        #expect(await keeper.currentState().players == [PlayerID("p2"): "Joined"])
-    }
+    // "Legacy adapter join, no authentication: a second connection naming a joined player gets
+    // JOIN_ALREADY_JOINED" retired with the adapter's join frame (#1333 PR C, D1); "Router, no
+    // authentication: a second connection naming a joined player gets JOIN_ALREADY_JOINED" covers it.
 }
 
 // MARK: - A connect replaces the cached authentication (#1159)

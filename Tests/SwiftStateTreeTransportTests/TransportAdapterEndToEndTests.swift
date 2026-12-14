@@ -51,16 +51,9 @@ func testCompleteJWTFlow() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<EndToEndTestState>(definition: definition, initialState: EndToEndTestState())
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "e2e-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { EndToEndTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     let sessionID = SessionID("sess-jwt-1")
     let clientID = ClientID("cli-1")
@@ -75,7 +68,7 @@ func testCompleteJWTFlow() async throws {
             "level": "10"
         ]
     )
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID, authInfo: authInfo)
+    await h.connect(sessionID, clientID: clientID, authInfo: authInfo)
 
     // Step 2: Send join request
     let joinRequest = TransportMessage.join(
@@ -86,7 +79,7 @@ func testCompleteJWTFlow() async throws {
         metadata: nil  // Use JWT payload
     )
     let joinData = try JSONEncoder().encode(joinRequest)
-    await adapter.onMessage(joinData, from: sessionID)
+    await h.send(joinData, from: sessionID)
 
 
     // Step 3: Verify join
@@ -130,22 +123,15 @@ func testCompleteGuestFlow() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<EndToEndTestState>(definition: definition, initialState: EndToEndTestState())
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "e2e-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { EndToEndTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     let sessionID = SessionID("sess-guest-1")
     let clientID = ClientID("cli-guest-1")
 
     // Step 1: Connect without JWT payload (guest mode)
-    await adapter.onConnect(sessionID: sessionID, clientID: clientID, authInfo: nil)
+    await h.connect(sessionID, clientID: clientID, authInfo: nil)
 
     // Step 2: Send join request
     let joinRequest = TransportMessage.join(
@@ -156,7 +142,7 @@ func testCompleteGuestFlow() async throws {
         metadata: nil
     )
     let joinData = try JSONEncoder().encode(joinRequest)
-    await adapter.onMessage(joinData, from: sessionID)
+    await h.send(joinData, from: sessionID)
 
 
     // Step 3: Verify join
@@ -198,16 +184,9 @@ func testMixedJWTAndGuestUsers() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<EndToEndTestState>(definition: definition, initialState: EndToEndTestState())
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "e2e-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { EndToEndTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     // Step 1: JWT user joins
     let jwtSessionID = SessionID("sess-jwt-1")
@@ -217,7 +196,7 @@ func testMixedJWTAndGuestUsers() async throws {
         deviceID: "device-jwt-456",
         metadata: ["username": "alice"]
     )
-    await adapter.onConnect(sessionID: jwtSessionID, clientID: jwtClientID, authInfo: jwtAuthInfo)
+    await h.connect(jwtSessionID, clientID: jwtClientID, authInfo: jwtAuthInfo)
 
     let jwtJoinRequest = TransportMessage.join(
         requestID: "join-jwt-1",
@@ -227,12 +206,12 @@ func testMixedJWTAndGuestUsers() async throws {
         metadata: nil
     )
     let jwtJoinData = try JSONEncoder().encode(jwtJoinRequest)
-    await adapter.onMessage(jwtJoinData, from: jwtSessionID)
+    await h.send(jwtJoinData, from: jwtSessionID)
 
     // Step 2: Guest user joins
     let guestSessionID = SessionID("sess-guest-1")
     let guestClientID = ClientID("cli-guest-1")
-    await adapter.onConnect(sessionID: guestSessionID, clientID: guestClientID, authInfo: nil)
+    await h.connect(guestSessionID, clientID: guestClientID, authInfo: nil)
 
     let guestJoinRequest = TransportMessage.join(
         requestID: "join-guest-1",
@@ -242,7 +221,7 @@ func testMixedJWTAndGuestUsers() async throws {
         metadata: nil
     )
     let guestJoinData = try JSONEncoder().encode(guestJoinRequest)
-    await adapter.onMessage(guestJoinData, from: guestSessionID)
+    await h.send(guestJoinData, from: guestSessionID)
 
 
     // Step 3: Verify both users are in state

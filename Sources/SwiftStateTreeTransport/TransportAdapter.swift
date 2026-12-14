@@ -529,7 +529,6 @@ package actor TransportAdapter: TransportDelegate {
     /// engine's per-player cache (`SyncEngine.perPlayerCacheRetired`).
     private let perPlayerTables: (any SyncTablePerPlayerDiffing)?
     private let logger: Logger
-    private let enableLegacyJoin: Bool
     
     /// Message decoding pipeline (centralizes all decoding logic).
     private let decodingPipeline: MessageDecodingPipeline
@@ -1131,7 +1130,7 @@ package actor TransportAdapter: TransportDelegate {
     ///
     /// **Core**: `keeper`, `transport`, `landID` (`transportSendQueue` is ignored and deprecated:
     /// every send goes through the adapter's ordered `OutboundWriter`)
-    /// **Join / lifecycle**: `createGuestSession`, `onLandDestroyed`, `enableLegacyJoin`
+    /// **Join / lifecycle**: `createGuestSession`, `onLandDestroyed`
     /// **Encoding**: Prefer `encodingConfig` (message + state encoding); otherwise use `codec`, `stateUpdateEncoder`, and optional `pathHashes` / `eventHashes` / `clientEventHashes`
     /// **Tuning**: `enableDirtyTracking`, `syncStrategy`, `expectedSchemaHash`; `transportEnvConfig` replaces the env lookup (tests/benchmarks), except `USE_SYNC_TABLES`, which a config takes from the environment unless it sets the property
     /// **Logging**: `logger` (optional). When provided, uses the same logger as the app (e.g. LandManager) for unified logging; when nil, creates a default colored logger. Benchmarks often pass a high log-level logger (e.g. .error) to reduce noise.
@@ -1145,7 +1144,6 @@ package actor TransportAdapter: TransportDelegate {
         createGuestSession: (@Sendable (SessionID, ClientID) -> PlayerSession)? = nil,
         authenticatesPlayers: Bool = false,
         onLandDestroyed: (@Sendable () async -> Void)? = nil,
-        enableLegacyJoin: Bool = false,
         enableDirtyTracking: Bool = true,
         syncStrategy: SyncStrategy = .delta,
         transportEnvConfig: TransportEnvConfig? = nil,
@@ -1162,7 +1160,7 @@ package actor TransportAdapter: TransportDelegate {
         self.init(
             keeper: keeper, transport: transport, transportSendQueue: transportSendQueue, landID: landID,
             createGuestSession: createGuestSession, authenticatesPlayers: authenticatesPlayers,
-            onLandDestroyed: onLandDestroyed, enableLegacyJoin: enableLegacyJoin,
+            onLandDestroyed: onLandDestroyed,
             enableDirtyTracking: enableDirtyTracking, syncStrategy: syncStrategy,
             transportEnvConfig: transportEnvConfig, expectedSchemaHash: expectedSchemaHash, codec: codec,
             stateUpdateEncoder: stateUpdateEncoder, encodingConfig: encodingConfig, pathHashes: pathHashes,
@@ -1184,7 +1182,6 @@ package actor TransportAdapter: TransportDelegate {
         createGuestSession: (@Sendable (SessionID, ClientID) -> PlayerSession)? = nil,
         authenticatesPlayers: Bool = false,
         onLandDestroyed: (@Sendable () async -> Void)? = nil,
-        enableLegacyJoin: Bool = false,
         enableDirtyTracking: Bool = true,
         syncStrategy: SyncStrategy = .delta,
         transportEnvConfig: TransportEnvConfig? = nil,
@@ -1310,7 +1307,6 @@ package actor TransportAdapter: TransportDelegate {
             self.stateUpdateFeatures = []
         }
 
-        self.enableLegacyJoin = enableLegacyJoin
 
         self.enableDirtyTracking = envConfig.enableDirtyTracking
         self.useSnapshotForSync = envConfig.useSnapshotForSync
@@ -1381,8 +1377,7 @@ package actor TransportAdapter: TransportDelegate {
 
         self.decodingPipeline = MessageDecodingPipeline(
             codec: self.codec,
-            opcodeDecoder: OpcodeTransportMessageDecoder(),
-            enableLegacyJoin: enableLegacyJoin
+            opcodeDecoder: OpcodeTransportMessageDecoder()
         )
         self.routingTable = MessageRoutingTable()
         self.encodingPipeline = EncodingPipeline(
@@ -2858,8 +2853,8 @@ package actor TransportAdapter: TransportDelegate {
     ///   `.unauthenticated` (fail closed; it could otherwise take over an authenticated player
     ///   through newest-wins, #92). One that names none joins as a guest.
     /// - Otherwise the join's `playerID` is used.
-    /// Both join paths (`LandRouter` and `handleJoinRequest`) check it before their first await,
-    /// and answer either reason with `JOIN_PLAYER_MISMATCH`.
+    /// `LandRouter`'s join checks it before its first await and answers either reason with
+    /// `JOIN_PLAYER_MISMATCH`.
     public static func joinIdentityRejection(
         requestedPlayerID: String?,
         authInfo: AuthenticatedInfo?,
@@ -2878,7 +2873,7 @@ package actor TransportAdapter: TransportDelegate {
     /// exempts a sender under them from its membership check, so no member may take one, with
     /// or without authentication. Checked at four points, each answered with `JOIN_DENIED`
     /// (`JoinError.custom` past the wire):
-    /// - both wire join paths, before any land is looked up: the player the request names
+    /// - the router's join, before any land is looked up: the player the request names
     ///   (the token's when there is one, else the requested one), the session and the client;
     /// - `admitJoin`, before the keeper's join: the session a host built (its own
     ///   `createGuestSession`, a prebuilt `PlayerSession`);
@@ -2902,7 +2897,7 @@ package actor TransportAdapter: TransportDelegate {
     /// naming another player is rejected before this, see `playerIDMismatch`). The deviceID and
     /// metadata keep the order join message > JWT payload > guest session.
     ///
-    /// This is shared logic used by both LandRouter and TransportAdapter.handleJoinRequest.
+    /// `LandRouter`'s join prepares its session here.
     public func preparePlayerSession(
         sessionID: SessionID,
         clientID: ClientID,
@@ -2992,7 +2987,6 @@ package actor TransportAdapter: TransportDelegate {
     }
 
     /// Perform the core join operation: keeper.join, registerSession, and syncStateForNewPlayer.
-    /// This is shared logic used by both LandRouter and TransportAdapter.handleJoinRequest.
     ///
     /// - Parameters:
     ///   - playerSession: The PlayerSession to join with
@@ -3045,9 +3039,8 @@ package actor TransportAdapter: TransportDelegate {
     }
 
     /// A join without a JoinResponse builder: it doesn't complete in a turn, so the caller sends
-    /// the JoinResponse itself and then calls `syncStateForNewPlayer` (#1333). Tests, the
-    /// benchmarks and the adapter's own join-frame path (`finalizeJoinRequest`, through
-    /// `performJoinAnyPath`) join this way; the router joins in turn.
+    /// the JoinResponse itself and then calls `syncStateForNewPlayer` (#1333). Tests and the
+    /// benchmarks join this way; the router joins in turn.
     @available(*, deprecated, message: "join through LandRouter, or pass joinResponse: so the join completes in a turn (#1333)")
     public func performJoin(
         playerSession: PlayerSession,
@@ -3303,8 +3296,8 @@ package actor TransportAdapter: TransportDelegate {
         }
         // A joined session joins again only as its own player (#1469): as another player, the
         // admission would rebind it and leave the first player's entry in the keeper with no
-        // session. Refused before the keeper's join, as the router (`sessionToBound`) and the
-        // adapter's join frame (`hasPlayer(sessionID:)`) refuse a joined session.
+        // session. Refused before the keeper's join, as the router (`sessionToBound`) refuses a
+        // joined session.
         if let bound = membershipCoordinator.playerID(for: sessionID), bound != PlayerID(playerSession.playerID) {
             logger.warning("Join refused: the session is already joined as another player", metadata: [
                 "sessionID": .string(sessionID.rawValue),
@@ -3957,35 +3950,9 @@ package actor TransportAdapter: TransportDelegate {
 
     // MARK: - Message Routing Handlers
     
-    /// Handle join message (legacy mode only).
+    /// A join frame that reaches the adapter: the router takes every join (#1333 PR C, D1).
     func handleJoinMessage(_ message: TransportMessage, from sessionID: SessionID) async {
-        // If legacy join is enabled, handle it directly (for Single Room Mode)
-        if enableLegacyJoin {
-            if case .join(let payload) = message.payload {
-                // Extract landID from payload
-                // The payload landID might include "standard:..." prefixes if using new client
-                // But for legacy mode we expect the raw ID or we handle validation inside handleJoinRequest
-                // Reconstruct landID
-                let requestLandID: String
-                if let instance = payload.landInstanceId, !instance.isEmpty {
-                    requestLandID = "\(payload.landType):\(instance)"
-                } else {
-                    requestLandID = payload.landType
-                }
-
-                await handleJoinRequest(
-                    requestID: payload.requestID,
-                    landID: requestLandID,
-                    sessionID: sessionID,
-                    requestedPlayerID: payload.playerID,
-                    deviceID: payload.deviceID,
-                    metadata: payload.metadata
-                )
-            }
-        } else {
-            // Join is now handled by LandRouter
-            logger.warning("Received Join message in TransportAdapter (should be handled by Router)", metadata: ["sessionID": .string(sessionID.rawValue)])
-        }
+        logger.warning("Received Join message in TransportAdapter (should be handled by Router)", metadata: ["sessionID": .string(sessionID.rawValue)])
     }
     
     /// Handle join response from client (unexpected).
@@ -7494,279 +7461,6 @@ package actor TransportAdapter: TransportDelegate {
         }
     }
 
-    /// Handle join request from client
-    private func handleJoinRequest(
-        requestID: String,
-        landID: String,
-        sessionID: SessionID,
-        requestedPlayerID: String?,
-        deviceID: String?,
-        metadata: [String: AnyCodable]?
-    ) async {
-        guard let clientID = await validateJoinRequest(
-            requestID: requestID,
-            requestLandID: landID,
-            sessionID: sessionID,
-            requestedPlayerID: requestedPlayerID,
-            metadata: metadata
-        ) else {
-            return
-        }
-
-        let (playerSession, jwtAuthInfo) = prepareJoinRequestContext(
-            sessionID: sessionID,
-            clientID: clientID,
-            requestedPlayerID: requestedPlayerID,
-            deviceID: deviceID,
-            metadata: metadata
-        )
-
-        // A duplicate login is handled in the admission segment (newest wins, `admitJoining`).
-        await finalizeJoinRequest(
-            requestID: requestID,
-            sessionID: sessionID,
-            clientID: clientID,
-            playerSession: playerSession,
-            jwtAuthInfo: jwtAuthInfo
-        )
-    }
-
-    private func validateJoinRequest(
-        requestID: String,
-        requestLandID: String,
-        sessionID: SessionID,
-        requestedPlayerID: String?,
-        metadata: [String: AnyCodable]?
-    ) async -> ClientID? {
-        guard let clientID = membershipCoordinator.clientID(for: sessionID) else {
-            logger.warning("Join request from unknown session: \(sessionID.rawValue)")
-            await sendJoinError(
-                requestID: requestID,
-                sessionID: sessionID,
-                code: .joinSessionNotConnected,
-                message: "Session not connected"
-            )
-            return nil
-        }
-
-        if membershipCoordinator.hasPlayer(sessionID: sessionID) {
-            logger.warning("Join request from already joined session: \(sessionID.rawValue)")
-            await sendJoinError(
-                requestID: requestID,
-                sessionID: sessionID,
-                code: .joinAlreadyJoined,
-                message: "Already joined"
-            )
-            return nil
-        }
-
-        guard requestLandID == self.landID else {
-            logger.warning("Join request with mismatched landID: expected=\(self.landID), received=\(requestLandID)")
-            await sendJoinError(
-                requestID: requestID,
-                sessionID: sessionID,
-                code: .joinLandIDMismatch,
-                message: "Land ID mismatch",
-                details: [
-                    "expected": AnyCodable(self.landID),
-                    "received": AnyCodable(requestLandID)
-                ]
-            )
-            return nil
-        }
-
-        if let expected = expectedSchemaHash {
-            let clientSchemaHash = metadata?["schemaHash"]?.base as? String
-            if clientSchemaHash != expected {
-                logger.warning("Join request with mismatched schemaHash: expected=\(expected), received=\(clientSchemaHash ?? "nil")")
-                await sendJoinError(
-                    requestID: requestID,
-                    sessionID: sessionID,
-                    code: .joinSchemaHashMismatch,
-                    message: "Schema version mismatch",
-                    details: [
-                        "expected": AnyCodable(expected),
-                        "received": AnyCodable(clientSchemaHash ?? "nil")
-                    ]
-                )
-                return nil
-            }
-        }
-
-        if let missing = StateUpdateFeatureNegotiation.missingStateUpdateFeatures(required: stateUpdateFeatures, metadata: metadata) {
-            logger.warning("Join request without required state-update features: missing=\(missing)")
-            await sendJoinError(
-                requestID: requestID,
-                sessionID: sessionID,
-                code: .joinStateUpdateFeatureMissing,
-                message: StateUpdateFeatureNegotiation.missingFeaturesMessage(missing),
-                details: [
-                    "required": AnyCodable(stateUpdateFeatures),
-                    "missing": AnyCodable(missing)
-                ]
-            )
-            return nil
-        }
-
-        // An authenticated session joins as its token's player; on a land that authenticates
-        // players, a session without a token can't name one (#209).
-        if let rejection = Self.joinIdentityRejection(
-            requestedPlayerID: requestedPlayerID,
-            authInfo: membershipCoordinator.authInfo(for: sessionID),
-            authenticatesPlayers: authenticatesPlayers
-        ) {
-            rejection.log(logger, sessionID: sessionID, requestedPlayerID: requestedPlayerID)
-            await sendJoinError(
-                requestID: requestID,
-                sessionID: sessionID,
-                code: .joinPlayerMismatch,
-                message: rejection.message
-            )
-            return nil
-        }
-
-        // No member joins under the framework's own IDs (#1062).
-        if let message = Self.reservedSystemIDRejection(
-            playerID: membershipCoordinator.authInfo(for: sessionID)?.playerID ?? requestedPlayerID,
-            sessionID: sessionID,
-            clientID: clientID
-        ) {
-            logger.warning("Join refused: it would use an ID reserved for the server", metadata: [
-                "sessionID": .string(sessionID.rawValue),
-                "clientID": .string(clientID.rawValue),
-                "requestedPlayerID": .string(requestedPlayerID ?? ""),
-                "reason": .string(message),
-            ])
-            await sendJoinError(
-                requestID: requestID,
-                sessionID: sessionID,
-                code: .joinDenied,
-                message: message
-            )
-            return nil
-        }
-
-        return clientID
-    }
-
-    private func prepareJoinRequestContext(
-        sessionID: SessionID,
-        clientID: ClientID,
-        requestedPlayerID: String?,
-        deviceID: String?,
-        metadata: [String: AnyCodable]?
-    ) -> (playerSession: PlayerSession, jwtAuthInfo: AuthenticatedInfo?) {
-        let jwtAuthInfo = membershipCoordinator.authInfo(for: sessionID)
-        let playerSession = preparePlayerSession(
-            sessionID: sessionID,
-            clientID: clientID,
-            requestedPlayerID: requestedPlayerID,
-            deviceID: deviceID,
-            metadata: metadata,
-            authInfo: jwtAuthInfo
-        )
-
-        if let jwtAuthInfo = jwtAuthInfo, logger.logLevel <= .debug {
-            logger.debug("Using JWT payload for join", metadata: [
-                "sessionID": .string(sessionID.rawValue),
-                "jwtPlayerID": .string(jwtAuthInfo.playerID),
-                "jwtMetadataCount": .string("\(jwtAuthInfo.metadata.count)"),
-                "finalPlayerID": .string(playerSession.playerID),
-                "finalMetadataCount": .string("\(playerSession.metadata.count)")
-            ])
-        }
-
-        return (playerSession, jwtAuthInfo)
-    }
-
-    private func finalizeJoinRequest(
-        requestID: String,
-        sessionID: SessionID,
-        clientID: ClientID,
-        playerSession: PlayerSession,
-        jwtAuthInfo: AuthenticatedInfo?
-    ) async {
-        var joinSucceeded = false
-        var playerID: PlayerID?
-        // The connection this join is for, read before the join's await: a supersede's final
-        // frame and close must not reach a later connection under the ID (#947). `nil` while the
-        // session isn't registered yet: the close then goes to the ID's connection at the time.
-        let connectionGeneration = connectionGenerations[sessionID]
-
-        defer {
-            if !joinSucceeded, let pid = playerID {
-                membershipCoordinator.removeJoinedPlayer(sessionID: sessionID)
-                logger.warning("Rolled back join state for session \(sessionID.rawValue), player \(pid.rawValue)")
-            }
-        }
-
-        do {
-            if let joinResult = try await performJoinAnyPath(
-                playerSession: playerSession,
-                clientID: clientID,
-                sessionID: sessionID,
-                authInfo: jwtAuthInfo
-            ) {
-                playerID = joinResult.playerID
-                joinSucceeded = true
-                await completeJoinSuccess(
-                    requestID: requestID,
-                    sessionID: sessionID,
-                    playerSession: playerSession,
-                    joinResult: joinResult
-                )
-            } else {
-                logger.warning("Join denied for session \(sessionID.rawValue)")
-                await sendJoinError(
-                    requestID: requestID,
-                    sessionID: sessionID,
-                    code: .joinDenied,
-                    message: "Join denied"
-                )
-            }
-        } catch {
-            logger.error("Join failed for session \(sessionID.rawValue): \(error)")
-            let (errorCode, errorMessage) = AdapterErrorMapping.mapJoinFailure(error)
-            if case .superseded? = error as? JoinError {
-                // A newer join of the player replaced this one: the error is the session's last
-                // frame, with the 4017 close behind it, as the router answers it (#861, #947), so
-                // the client doesn't rejoin into a kick loop.
-                if let errorData = joinErrorData(requestID: requestID, code: errorCode, message: errorMessage) {
-                    sendFinalFrameAndClose(errorData, kind: messageEncoder.encoding.frameKind, to: sessionID, generation: connectionGeneration, close: .superseded)
-                } else {
-                    closeSessionDetached(sessionID, generation: connectionGeneration, with: .superseded)
-                }
-                return
-            }
-            await sendJoinError(
-                requestID: requestID,
-                sessionID: sessionID,
-                code: errorCode,
-                message: errorMessage
-            )
-        }
-    }
-
-    private func completeJoinSuccess(
-        requestID: String,
-        sessionID: SessionID,
-        playerSession: PlayerSession,
-        joinResult: JoinResult
-    ) async {
-        _ = await withInitialSync(for: joinResult.playerID, sessionID: joinResult.sessionID) { ticket in
-            await sendJoinResponse(
-                requestID: requestID,
-                sessionID: sessionID,
-                success: true,
-                playerID: joinResult.playerID.rawValue,
-                playerSlot: joinResult.playerSlot
-            )
-            await _syncStateForNewPlayer(playerID: joinResult.playerID, sessionID: joinResult.sessionID, ticket: ticket)
-        }
-
-        logger.info("Client joined: session=\(sessionID.rawValue), player=\(joinResult.playerID.rawValue), playerID=\(playerSession.playerID)")
-    }
-
     // MARK: - State Query Methods
 
     /// Check if a session is connected (but may not have joined)
@@ -7789,102 +7483,6 @@ package actor TransportAdapter: TransportDelegate {
         membershipCoordinator.sessionIDs(for: playerID)
     }
 
-    /// Send join error to client using unified error format
-    private func sendJoinError(
-        requestID: String,
-        sessionID: SessionID,
-        code: ErrorCode,
-        message: String,
-        details: [String: AnyCodable]? = nil
-    ) async {
-        do {
-            let errorData = try encodeJoinError(requestID: requestID, code: code, message: message, details: details)
-            enqueueOutbound(errorData, to: sessionID, kind: messageEncoder.encoding.frameKind)
-
-            if logger.logLevel <= .debug {
-                logger.debug("📤 Sent join error", metadata: [
-                    "requestID": "\(requestID)",
-                    "sessionID": "\(sessionID.rawValue)",
-                    "code": "\(code.rawValue)"
-                ])
-            }
-        } catch {
-            logger.error("❌ Failed to send join error", metadata: [
-                "requestID": .string(requestID),
-                "sessionID": .string(sessionID.rawValue),
-                "error": .string("\(error)")
-            ])
-        }
-    }
-
-    /// A join error frame in the adapter's encoding: `requestID` and `landID` in its details.
-    private func encodeJoinError(
-        requestID: String,
-        code: ErrorCode,
-        message: String,
-        details: [String: AnyCodable]? = nil
-    ) throws -> Data {
-        var errorDetails = details ?? [:]
-        errorDetails["requestID"] = AnyCodable(requestID)
-        errorDetails["landID"] = AnyCodable(landID)
-        let errorPayload = ErrorPayload(code: code, message: message, details: errorDetails)
-        return try messageEncoder.encode(TransportMessage.error(errorPayload))
-    }
-
-    /// `encodeJoinError`, or `nil` (logged) when it doesn't encode.
-    private func joinErrorData(requestID: String, code: ErrorCode, message: String) -> Data? {
-        do {
-            return try encodeJoinError(requestID: requestID, code: code, message: message)
-        } catch {
-            logger.error("❌ Failed to encode join error", metadata: [
-                "requestID": .string(requestID),
-                "error": .string("\(error)")
-            ])
-            return nil
-        }
-    }
-
-    /// Send join response to client
-    private func sendJoinResponse(
-        requestID: String,
-        sessionID: SessionID,
-        success: Bool,
-        playerID: String? = nil,
-        playerSlot: Int32? = nil,
-        reason: String? = nil
-    ) async {
-        do {
-            // Include encoding in join response so client knows which format to use
-            let encoding = messageEncoder.encoding.rawValue
-            let response = TransportMessage.joinResponse(
-                requestID: requestID,
-                success: success,
-                playerID: playerID,
-                playerSlot: playerSlot,
-                encoding: encoding,
-                reason: reason,
-                stateUpdateFeatures: success && !stateUpdateFeatures.isEmpty ? stateUpdateFeatures : nil
-            )
-            let responseData = try messageEncoder.encode(response)
-            enqueueOutbound(responseData, to: sessionID, kind: messageEncoder.encoding.frameKind)
-
-            if logger.logLevel <= .debug {
-                logger.debug("📤 Sent join response", metadata: [
-                    "requestID": "\(requestID)",
-                    "sessionID": "\(sessionID.rawValue)",
-                    "success": "\(success)",
-                    "playerID": "\(playerID ?? "nil")",
-                    "playerSlot": "\(playerSlot.map { String($0) } ?? "nil")"
-                ])
-            }
-        } catch {
-            logger.error("❌ Failed to send join response", metadata: [
-                "requestID": "\(requestID)",
-                "sessionID": "\(sessionID.rawValue)",
-                "error": "\(error)"
-            ])
-        }
-    }
 }
 
 // MARK: - Debug Freeze

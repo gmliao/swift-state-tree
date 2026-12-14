@@ -307,12 +307,8 @@ enum ClientFrameTargets {
         }
     }
 
-    static func pipeline(_ encoding: FrameEncoding, legacyJoin: Bool) -> MessageDecodingPipeline {
-        MessageDecodingPipeline(
-            codec: codec(encoding),
-            opcodeDecoder: OpcodeTransportMessageDecoder(),
-            enableLegacyJoin: legacyJoin
-        )
+    static func pipeline(_ encoding: FrameEncoding) -> MessageDecodingPipeline {
+        MessageDecodingPipeline(codec: codec(encoding), opcodeDecoder: OpcodeTransportMessageDecoder())
     }
 
     /// T5 on a decoded message: an action's or a client event's payload decoded as every
@@ -392,7 +388,7 @@ struct ClientFrameFuzzTests {
                 continue
             }
             do {
-                let message = try ClientFrameTargets.pipeline(frame.encoding, legacyJoin: false).decode(data)
+                let message = try ClientFrameTargets.pipeline(frame.encoding).decode(data)
                 #expect(message.kind.rawValue == (frame.kind == "clientEvent" ? "event" : frame.kind), "\(frame.name)")
             } catch {
                 Issue.record("\(frame.name) \(frame.encoding): \(error)")
@@ -409,7 +405,7 @@ struct ClientFrameFuzzTests {
         let seeds = T5Seeds.frames.filter { $0.encoding == encoding }
         #expect(seeds.count == expected.count)
         for frame in seeds {
-            let message = try ClientFrameTargets.pipeline(encoding, legacyJoin: false).decode(Data(frame.bytes))
+            let message = try ClientFrameTargets.pipeline(encoding).decode(Data(frame.bytes))
             var outcomes = PayloadOutcomes()
             ClientFrameTargets.decodePayloads(of: message, outcomes: &outcomes)
             let name = try #require(expected[frame.name])
@@ -480,10 +476,11 @@ struct ClientFrameFuzzTests {
         payloads.expectReached(target)
     }
 
-    @Test("T3: the adapter's decoding pipeline, legacy join off and on", arguments: encodings, [false, true])
-    func adapterPipelineDecode(encoding: FrameEncoding, legacyJoin: Bool) async {
-        let pipeline = ClientFrameTargets.pipeline(encoding, legacyJoin: legacyJoin)
-        let target = "T3-pipeline-\(encoding)-\(legacyJoin)"
+    // The legacy-join arm retired with the adapter's join frame (#1333 PR C, D1).
+    @Test("T3: the adapter's decoding pipeline", arguments: encodings)
+    func adapterPipelineDecode(encoding: FrameEncoding) async {
+        let pipeline = ClientFrameTargets.pipeline(encoding)
+        let target = "T3-pipeline-\(encoding)"
         var payloads = PayloadOutcomes()
         let outcome = await ClientFrameFuzzer.run(target: target, seeds: ClientFrameCorpus.frames(encoding).map(\.bytes)) { data, mutated in
             payloads.mutated = mutated
@@ -497,7 +494,7 @@ struct ClientFrameFuzzTests {
 
     @Test("T5: mutations of the fixture payloads reach their field decoders", arguments: encodings)
     func fixturePayloadFields(encoding: FrameEncoding) async {
-        let pipeline = ClientFrameTargets.pipeline(encoding, legacyJoin: false)
+        let pipeline = ClientFrameTargets.pipeline(encoding)
         let target = "T5-fields-\(encoding)"
         var payloads = PayloadOutcomes()
         // Mutated from the T5 seeds only: in the whole corpus a fixture type's seed is one frame
@@ -545,7 +542,7 @@ struct ClientFrameFuzzTests {
     @Test("T4: random bytes, not mutated from the corpus", arguments: encodings)
     func randomBytes(encoding: FrameEncoding) async {
         let target = "T4-random-\(encoding)"
-        let pipeline = ClientFrameTargets.pipeline(encoding, legacyJoin: false)
+        let pipeline = ClientFrameTargets.pipeline(encoding)
         var generator = FuzzGenerator.forTarget(target, seed: ClientFrameFuzzConfig.seed)
         var recorder = FuzzInputRecorder(target: target)
         var pipelineOutcome = FuzzOutcome()

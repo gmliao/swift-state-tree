@@ -42,8 +42,7 @@ func testConnectedSessionsComputedProperty() async throws {
     let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
-        landID: "state-management-test",
-        enableLegacyJoin: true
+        landID: "state-management-test"
     )
     await keeper.setTransport(adapter)
     await transport.setDelegate(adapter)
@@ -83,19 +82,9 @@ func testJoinedSessionsComputedProperty() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<StateManagementTestState>(
-        definition: definition,
-        initialState: StateManagementTestState()
-    )
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "state-management-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { StateManagementTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     let session1 = SessionID("sess-1")
     let session2 = SessionID("sess-2")
@@ -103,8 +92,8 @@ func testJoinedSessionsComputedProperty() async throws {
     let client2 = ClientID("cli-2")
 
     // Act: Connect and join both sessions
-    await adapter.onConnect(sessionID: session1, clientID: client1)
-    await adapter.onConnect(sessionID: session2, clientID: client2)
+    await h.connect(session1, clientID: client1)
+    await h.connect(session2, clientID: client2)
 
     // Join session 1
     let joinRequest1 = TransportMessage.join(
@@ -116,7 +105,7 @@ func testJoinedSessionsComputedProperty() async throws {
         metadata: nil
     )
     let joinData1 = try JSONEncoder().encode(joinRequest1)
-    await adapter.onMessage(joinData1, from: session1)
+    await h.send(joinData1, from: session1)
 
     // Join session 2
     let joinRequest2 = TransportMessage.join(
@@ -128,7 +117,7 @@ func testJoinedSessionsComputedProperty() async throws {
         metadata: nil
     )
     let joinData2 = try JSONEncoder().encode(joinRequest2)
-    await adapter.onMessage(joinData2, from: session2)
+    await h.send(joinData2, from: session2)
 
     // Assert: Both should be joined
     #expect(await adapter.isJoined(sessionID: session1), "Session 1 should be joined")
@@ -151,25 +140,15 @@ func testSessionToPlayerSyncWithKeeperPlayers() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<StateManagementTestState>(
-        definition: definition,
-        initialState: StateManagementTestState()
-    )
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "state-management-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { StateManagementTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     let session1 = SessionID("sess-1")
     let client1 = ClientID("cli-1")
 
     // Act: Connect and join
-    await adapter.onConnect(sessionID: session1, clientID: client1)
+    await h.connect(session1, clientID: client1)
 
     let joinRequest = TransportMessage.join(
         requestID: "join-1",
@@ -180,7 +159,7 @@ func testSessionToPlayerSyncWithKeeperPlayers() async throws {
         metadata: nil
     )
     let joinData = try JSONEncoder().encode(joinRequest)
-    await adapter.onMessage(joinData, from: session1)
+    await h.send(joinData, from: session1)
 
     // Assert: Player should be in both adapter and keeper
     let playerID = await adapter.getPlayerID(for: session1)
@@ -206,19 +185,9 @@ func testStateQueryMethods() async throws {
         }
     }
 
-    let transport = WebSocketTransport()
-    let keeper = LandKeeper<StateManagementTestState>(
-        definition: definition,
-        initialState: StateManagementTestState()
-    )
-    let adapter = TransportAdapter(
-        keeper: keeper,
-        transport: transport,
-        landID: "state-management-test",
-        enableLegacyJoin: true
-    )
-    await keeper.setTransport(adapter)
-    await transport.setDelegate(adapter)
+    // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+    let h = try await RouterJoinHarness.make(definition, initialState: { StateManagementTestState() })
+    let keeper = h.keeper, adapter = h.adapter
 
     let session1 = SessionID("sess-1")
     let session2 = SessionID("sess-2")
@@ -226,8 +195,8 @@ func testStateQueryMethods() async throws {
     let client2 = ClientID("cli-2")
 
     // Act: Connect both, join only session1
-    await adapter.onConnect(sessionID: session1, clientID: client1)
-    await adapter.onConnect(sessionID: session2, clientID: client2)
+    await h.connect(session1, clientID: client1)
+    await h.connect(session2, clientID: client2)
 
     let joinRequest = TransportMessage.join(
         requestID: "join-1",
@@ -238,7 +207,7 @@ func testStateQueryMethods() async throws {
         metadata: nil
     )
     let joinData = try JSONEncoder().encode(joinRequest)
-    await adapter.onMessage(joinData, from: session1)
+    await h.send(joinData, from: session1)
 
     // Assert: Query methods should return correct values
     let connected1 = await adapter.isConnected(sessionID: session1)
@@ -247,7 +216,9 @@ func testStateQueryMethods() async throws {
     let joined2 = await adapter.isJoined(sessionID: session2)
 
     #expect(connected1, "Session 1 should be connected")
-    #expect(connected2, "Session 2 should be connected")
+    // Behind the router, an unjoined connection is the router's alone: the land's adapter
+    // learns of a session at its join.
+    #expect(!connected2, "Session 2 isn't the land's before it joins")
     #expect(joined1, "Session 1 should be joined")
     #expect(!joined2, "Session 2 should not be joined")
 
@@ -284,8 +255,7 @@ func testStateQueryMethodsAcrossReconnectLifecycle() async throws {
     let adapter = TransportAdapter(
         keeper: keeper,
         transport: transport,
-        landID: "state-management-test",
-        enableLegacyJoin: true
+        landID: "state-management-test"
     )
     await keeper.setTransport(adapter)
     await transport.setDelegate(adapter)

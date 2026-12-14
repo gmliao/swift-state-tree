@@ -73,17 +73,21 @@ private func legacyJoin(playerID: String) -> Data {
     ))
 }
 
-private func legacyAdapter() async -> (TransportAdapter, LandKeeper<RouterTestState>, WebSocketTransport) {
-    let definition = Land("reserved-legacy", using: RouterTestState.self) {
+private func reservedLegacyLand() -> LandDefinition<RouterTestState> {
+    Land("reserved-legacy", using: RouterTestState.self) {
         Rules {
             OnJoin { state, ctx in
                 state.players[ctx.playerID] = "Joined"
             }
         }
     }
+}
+
+/// An adapter over its own keeper, for the rows that register or join it directly.
+private func legacyAdapter() async -> (TransportAdapter, LandKeeper<RouterTestState>, WebSocketTransport) {
     let transport = WebSocketTransport()
-    let keeper = LandKeeper<RouterTestState>(definition: definition, initialState: RouterTestState())
-    let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "reserved-legacy", enableLegacyJoin: true)
+    let keeper = LandKeeper<RouterTestState>(definition: reservedLegacyLand(), initialState: RouterTestState())
+    let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "reserved-legacy")
     await keeper.setTransport(adapter)
     await transport.setDelegate(adapter)
     return (adapter, keeper, transport)
@@ -121,21 +125,9 @@ struct ReservedSystemIDJoinTests {
         #expect(await manager.listLands().isEmpty, "refused before any land is created")
     }
 
-    @Test("Legacy join: a reserved player, session or client ID is refused, and nothing joins", arguments: ReservedSlot.allCases)
-    func legacyRefuses(_ slot: ReservedSlot) async throws {
-        let (adapter, keeper, transport) = await legacyAdapter()
-        let ids = JoinIDs(slot, tag: "legacy")
-        let clientID = ids.clientID
-        await transport.setClientIDSupplierForTesting { _ in clientID }
-        let connection = PathIndexReplyConnection()
-        await transport.handleConnection(sessionID: ids.sessionID, connection: connection, authInfo: nil)
-        await transport.handleIncomingMessage(sessionID: ids.sessionID, data: legacyJoin(playerID: ids.playerID))
-
-        let code = replyCode(await connection.firstMessage())
-        #expect(code == ErrorCode.joinDenied.rawValue, "\(slot): the join's reply is \(code)")
-        #expect(await adapter.isJoined(sessionID: ids.sessionID) == false, "\(slot): the session joined")
-        #expect(await keeper.currentState().players.isEmpty, "\(slot): a player joined")
-    }
+    // "Legacy join: a reserved player, session or client ID is refused, and nothing joins"
+    // retired with the adapter's join frame (#1333 PR C, D1); "Router join: a reserved player,
+    // session or client ID is refused" above covers it.
 
     @Test("registerSession: a reserved player, session or client ID isn't registered", arguments: ReservedSlot.allCases)
     func registerSessionRefuses(_ slot: ReservedSlot) async throws {
@@ -174,7 +166,7 @@ private func allowingLegacyAdapter(
     let keeper = LandKeeper<RouterTestState>(definition: allowingLand("reserved-legacy"), initialState: RouterTestState())
     let adapter = TransportAdapter(
         keeper: keeper, transport: transport, landID: "reserved-legacy",
-        createGuestSession: createGuestSession, enableLegacyJoin: true
+        createGuestSession: createGuestSession
     )
     await keeper.setTransport(adapter)
     await transport.setDelegate(adapter)
@@ -193,18 +185,21 @@ private let reservedPlayerMessage = "playerID \"_system\" is reserved for the se
 @Suite("A join admitted under the reserved player is refused, wherever the player comes from (#1062, #1247 review)", .timeLimit(.minutes(2)))
 struct ReservedSystemIDAdmissionTests {
 
-    @Test("Legacy join: a host guest factory that names _system is refused with JOIN_DENIED, and nothing joins")
+    @Test("Router join: a host guest factory that names _system is refused with JOIN_DENIED, and nothing joins")
     func guestFactory() async throws {
-        let (adapter, keeper, transport) = await allowingLegacyAdapter(createGuestSession: { _, clientID in
+        // Through the router (#1333 PR C, D1: the adapter's own join frame is gone); the land
+        // manager hands the factory to the land's adapter, as a host's does.
+        let h = try await RouterJoinHarness.make(allowingLand("reserved-legacy"), initialState: { RouterTestState() }, createGuestSession: { _, clientID in
             PlayerSession(playerID: reserved, deviceID: clientID.rawValue, isGuest: true)
         })
+        let adapter = h.adapter, keeper = h.keeper
         let session = SessionID("s-guest")
         let connection = PathIndexReplyConnection()
-        await transport.handleConnection(sessionID: session, connection: connection, authInfo: nil)
-        await transport.handleIncomingMessage(sessionID: session, data: try JSONEncoder().encode(TransportMessage.join(
+        await h.transport.handleConnection(sessionID: session, connection: connection, authInfo: nil)
+        await h.send(try JSONEncoder().encode(TransportMessage.join(
             requestID: "join-1", landID: "reserved-legacy", playerID: nil, deviceID: nil,
             metadata: StateUpdateFeature.joinMetadata
-        )))
+        )), from: session)
 
         let reply = await connection.firstMessage()
         #expect(replyCode(reply) == ErrorCode.joinDenied.rawValue, "the join's reply is \(replyCode(reply))")
@@ -245,13 +240,15 @@ struct ReservedSystemIDAdmissionTests {
 struct RegistrationRefusalGenerationTests {
     /// A session joined as p1 on its first connection (generation 1).
     private func joinedSession() async throws -> (TransportAdapter, SessionID, ClientID) {
-        let (adapter, _, transport) = await legacyAdapter()
+        // Joins through the router (#1333 PR C, D1: the adapter's own join frame is gone).
+        let h = try await RouterJoinHarness.make(reservedLegacyLand(), initialState: { RouterTestState() })
+        let adapter = h.adapter
         let session = SessionID("s-live")
         let client = ClientID("c-live")
-        await transport.setClientIDSupplierForTesting { _ in client }
+        h.nextClientID.set(client)
         let connection = PathIndexReplyConnection()
-        await transport.handleConnection(sessionID: session, connection: connection, authInfo: nil)
-        await transport.handleIncomingMessage(sessionID: session, data: legacyJoin(playerID: "p1"))
+        await h.transport.handleConnection(sessionID: session, connection: connection, authInfo: nil)
+        await h.send(legacyJoin(playerID: "p1"), from: session)
         #expect(replyCode(await connection.firstMessage()) == "not an error: joinResponse")
         #expect(await adapter.isJoined(sessionID: session))
         return (adapter, session, client)
