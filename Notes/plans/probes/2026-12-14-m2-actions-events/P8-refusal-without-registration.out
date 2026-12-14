@@ -1,0 +1,12 @@
+# commit a12a8aee27b41d1f6a4b93559fad0e29ec2e8a50 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+2690:    func isAnotherConnection(_ sessionID: SessionID, generation: UInt64?) -> Bool {
+2691:         guard let generation else { return false }
+2692:         if let current = connectionGenerations[sessionID] { return current != generation }
+2693:         if let record = joinAttempts[sessionID], let own = record.connectionGeneration {
+2694:             return record.isLive ? generation != own : generation < own
+2695:         }
+2696:         return false
+2697:     }
+2698: 
+2699:     func closeGeneration(of sessionID: SessionID) -> UInt64? {
+2700:         connectionGenerations[sessionID] ?? joinAttempts[sessionID].flatMap { $0.isLive ? $0.connectionGeneration : nil }

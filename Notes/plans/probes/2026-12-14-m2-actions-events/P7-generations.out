@@ -1,0 +1,14 @@
+# commit a12a8aee27b41d1f6a4b93559fad0e29ec2e8a50 · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+== the transport mints every connection's generation from one counter
+234:    private var lastConnectionGeneration: UInt64 = 0
+549:        lastConnectionGeneration += 1
+550:        let generation = lastConnectionGeneration
+== the adapter's current generation: written at the registration and the in-turn bind, removed at the disconnect and the supersede
+1563:        connectionGenerations.removeValue(forKey: sessionID)
+2019:            connectionGenerations[sessionID] = generation
+2618:        connectionGenerations.removeValue(forKey: old)
+3633:            if let generation = plan.acceptedByTransport { connectionGenerations[sessionID] = generation }
+3635:            connectionGenerations[sessionID] = generation
+== sendAndWait submits inside its continuation's closure, before it suspends
+58:    @inlinable public func sendAndWait(_ input: M.Input, cancellation: CallerCancellation) async throws -> M.Reply {
+66:                self.submit(input, caller: id)
