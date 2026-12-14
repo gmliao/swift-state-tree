@@ -507,9 +507,7 @@ public enum DeterminismCheck {
     static func canonicalEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        encoder.nonConformingFloatEncodingStrategy = .convertToString(
-            positiveInfinity: "+inf", negativeInfinity: "-inf", nan: "nan"
-        )
+        encoder.nonConformingFloatEncodingStrategy = .readableNonFiniteTokens
         return encoder
     }
 
