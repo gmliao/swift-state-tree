@@ -7,7 +7,6 @@ Tests/SwiftStateTreeNIOTests/GracefulShutdownTests.swift bare-sleep 4
 Tests/SwiftStateTreeNIOTests/InboundTaskChainTests.swift bare-sleep 1
 Tests/SwiftStateTreeNIOTests/NIOLandHostTests.swift bare-sleep 1
 Tests/SwiftStateTreeNIOTests/WebSocketSessionHandlerInboundBacklogTests.swift bare-sleep 1
-Tests/SwiftStateTreeNIOTests/WebSocketSessionHandlerOrderTests.swift bare-sleep 1
 Tests/SwiftStateTreeTestSupport/EventLog.swift bare-sleep 1
 Tests/SwiftStateTreeTestSupport/RecordingConnection.swift bare-sleep 2
 Tests/SwiftStateTreeTestSupport/TestGate.swift bare-sleep 1

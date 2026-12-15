@@ -107,6 +107,7 @@ struct WebSocketSessionHandlerOrderTests {
         _ = try? channel.finish()
 
         // The connect is still held: nothing after it may have reached the delegate.
+        // wall-clock: no event for 'behind the connect' without a Sources seam (an InboundTaskChain pending count, #1399); the sleep gives a misordered delivery time to show
         try await Task.sleep(for: .milliseconds(100))
         #expect(delegate.events == ["connect-start:s1"])
 
