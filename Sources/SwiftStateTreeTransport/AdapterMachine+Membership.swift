@@ -460,6 +460,9 @@ package enum JoinEndFailure: Equatable, Sendable {
         case let error as LandFailure: self = .landFailed(error)
         case KeeperJoinRefusal.reevaluationKeeper: self = .reevaluationKeeper
         case is CancellationError: self = .cancelled
+        // A resolver's failure: the framework's wrapper around the user's error (KeeperJoinFlow's
+        // `.refused(error)`, :401), kept as an object as the user's own error is.
+        case is ResolverExecutionError: self = .thrown
         default:
             // The framework's own modules are censused; any other module's error is a user's.
             let type = String(reflecting: Swift.type(of: error))
@@ -472,6 +475,8 @@ package enum JoinEndFailure: Equatable, Sendable {
         }
     }
 
+    /// The modules whose errors census P16.4-b lists: an error type from any of them that isn't
+    /// a case above is a new framework producer (the tripwire). Any other module's error is a user's.
     static let frameworkModules = ["SwiftStateTree", "SwiftStateTurns", "SwiftStateTreeTransport", "Swift"]
 
     /// The error the join's caller is thrown, equal to the one the keeper's join threw. `.thrown`
