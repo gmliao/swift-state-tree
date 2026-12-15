@@ -1,8 +1,8 @@
 # A DEBUG-only turn journal on the replay recorder's capture path (#612)
 
-Status: rev 0.3 (Codex on rev 0.2: M5, S6–S10; the full report was lost, so S6–S10 are folded from its summary, each marked *reading* where the detail is this note's own). Rev 0.2, a design note. The implementation comes with #612's redesign, after the adapter's paths are all on turns (#546 B3, #1312 M1–M4). This note fixes what those migrations must keep, so the journal needs no rework later.
+Status: rev 0.4, a design note (Review on rev 0.3: two probed musts, two shoulds; Codex's M6, M7 and S11–S14, each probed here; rev 0.3 folded M5 and S6–S10). The implementation comes with #612's redesign, after the adapter's paths are all on turns (#546 B3, #1312 M1–M4). This note fixes what those migrations must keep, so the journal needs no rework later.
 
-Line numbers are at `origin/main` 5ad807b09 (rev 0), #1568's head bcddf430a (rev 0.2's probe P2) and 089b8addb (rev 0.3's probes P3, P4).
+Line numbers are at `origin/main` 5ad807b09 (rev 0), #1568's head bcddf430a (rev 0.2's probe P2), 089b8addb (rev 0.3's P3, P4) and ca03d4022 (rev 0.4's P5–P10).
 
 ## 0. The premise
 
@@ -47,20 +47,28 @@ Today the two layers don't share a recorder.
 | Mid-step mail take (position, contents) | `Turn.swift:40–47` | injected |
 | Boundary mail (each mail, its index) | `TurnActor.swift:290–302` | injected |
 | Query and its answer; mutating queries (`AdapterMachine.swift:384–401`, for example `.lagTimerAfterPass`) | `TurnCore.swift:744–752` | injected (input), verified (answer) |
-| Wait ended (caller, barrier entry, reason) | `Barrier.swift:441–447` | injected |
-| Request completion (identity, hold retirement, stale or nil) | `TurnActor.swift:513–546` | injected |
+| Wait ended by a caller's cancel or a barrier's release (caller, entry, reason) | `Barrier.swift:441–447` | injected |
+| Wait ended by the core itself (a key's end or a close generating the ending) | `TurnActor.swift:1154, 1235` | consequence (rev 0.4, S11) |
+| Request completion: its identity, its position among the core's inputs, its result | `TurnActor.swift:513–546` | injected |
+| Request completion: current or stale, and the hold it retires, given that position | `TurnActor.swift:513–546` | consequence (rev 0.4, S11) |
 | Timer or deadline wake (grouping, ticket, kind) | `TurnActor.swift:606–609, 679–729` | injected |
 | Follow-up gate return: its identity, its position among the core's other inputs, its result input (rev 0.3, M5) | `TurnActor.swift:1287–1303` (the gate's task), `:870–908` (`gateReturned`) | injected |
+| Continuation job: its position among the core's inputs (rev 0.4, M6) | `TurnActor.swift:225–232` (the job, held at `:226` in DEBUG), `:805–840` (`continueBatch`), `:1034–1043` (scheduled) | injected |
 | Follow-up eligibility and the queued follow-up's identity, given the gate's return | `TurnActor.swift:897–908`, `:1059–1064` (re-checked before it steps) | consequence |
+| Withdraw token as read when a parked input is released (rev 0.4, M7) | `Values.swift:87–103`; read at release, `Barrier.swift:292–379` | injected |
 | Cancellation (withdrawal position; the flags a flow reads) | `TurnActor.swift:69–75, 350–386`; `KeeperFlows.swift:114–116`; `KeeperJoinTypes.swift:38–45` | injected |
 | The step's clock reading | `Turn.swift:29–33`; `TurnCore.swift:605` | injected |
 | Synchronous cross-actor calls and their answers | `TransportAdapter+LandKeeperTransport.swift:22–57` | injected (the answer) |
 | Flow-link visits, several per step | `Flow.swift:2346` | diagnostic (label), consequence (effect) |
 | A sink read after a mailbox take | `AdapterMachine.swift:405–408`, read at `TransportAdapter.swift:1879` | injected |
 
-#612's precondition covers all the injected rows, not only mail.
+#612's precondition covers all the injected rows, not only mail. **Host reads outside the step's sampled clock** (rev 0.4, S12): the step's clock is sampled once and cached (`TurnCore.swift:605–611`), but some decisions read the clock or a flag outside it: the freeze fence's deadline (`LandKeeper.swift:7688`), an action job's cancel flag (`:5110`), a membership wait budget (`TransportAdapter+Membership.swift:66`), the drain deadlines (`TransportAdapter+Outbound.swift:238–313`). Each is injected (its result recorded as read); P8 is the census, with the diagnostic and test-only reads classed apart.
 
 **Why the gate's return is injected (rev 0.3, M5).** The gate runs as a task (`TurnActor.swift:1298`) and returns whenever it returns, so its position among the core's other inputs is not decided by any step. The follow-up's fate depends on that position: `gateReturned` marks the follow-up due only if its arm is still waiting (`:897–906`), and the driver re-checks before stepping it (`:1059–1064`). A gate result that ends the key closes the follow-up (`FollowUpTests.swift:353–364`, test 24). Probe P3 runs the same inputs with only the gate's return placed before or after the key's `.end`: the follow-up runs in one order and not in the other. Replay must therefore feed the gate's return back at its recorded position; recomputing it from the step that armed it is not enough.
+
+**Scheduler-owned entries and release-time reads are injected too (rev 0.4, M6, M7).** Replay is piecewise deterministic: a step is a function of its injected inputs, so every entry whose timing the scheduler or another actor owns is recorded at its position, whatever produced it.
+- **M6, the continuation job.** An `.afterBatch` follow-up steps in the continuation job (`TurnActor.swift:805–840`), which the core schedules as its own task (`:1034–1043`). Probe P9 holds the job at its start and sends `.end(1)` before or after it: the same inputs give `early: 1 ["armed A", "ran A"]` and `late: 0 ["armed A", "abandoned A keyEnded"]`. So the job's position is injected, like M5's gate return; no step decided it.
+- **M7, the withdraw token at release.** A parked input's `WithdrawToken` is read when the input is released (`Barrier.swift:292–379`), not when it was admitted. Probe P10 parks the same input behind a held key and withdraws its token while parked, or not: `kept: stepped [..., "parked P"]`, `withdrawn: not stepped`. So the token's state at release is an injected observation, beyond the flags a flow reads (`KeeperFlows.swift:114–116`).
 
 **External causes and derived events (rev 0.3, S6; reading).** The table mixes two kinds, and the record keeps them apart:
 - an **external cause** comes from outside the core's steps: an arriving input, a mail post, a gate's or request's return, a timer firing, a cancellation, a clock reading. Replay injects it at its recorded position.
@@ -90,7 +98,7 @@ Probe P2 `uniqueOrdinal` is red on this. **Each core gets its own monotonic jour
 **Naming rules:**
 1. An input, query or mail label is `<machine>.<route>`. The route comes from a declared `String`-backed, `CaseIterable` enum with a census.
 2. A flow link is labelled `<flow>/<link>`. Labels stay descriptive. Whether a rename is a format change is decided when the journal has a persisted format.
-3. A request is labelled by its key's case name plus the `RequestID`.
+3. A request is labelled by its key's case name plus the `RequestID`. A primitive key (`Int`, `String`, allowed by `TurnKey.swift:81–89`) is labelled by its type name, never its value: `<machine>.key.Int#<RequestID>`.
 4. Each component is an ASCII identifier; `.` and `/` are the only separators.
 
 **No route today:**
@@ -131,11 +139,13 @@ Exact equality can't cover today's shapes:
 `Hashable` refines `Equatable`, so a hash can't serve as the fallback for a type without equality.
 
 **Contract:** each field compares to one of three results: `unchanged`, `changed` or `unknown`.
-- In DEBUG, the macro generates a structural comparison where the field type supports it, **in this order** (rev 0.3, S8):
-  1. floating-point (`Float`, `Double`, `Float16`) by bit pattern, before anything else, because a float is `Equatable` and `NaN != NaN` (probe P4: `Double ==` false, `bitPattern ==` true on two NaNs; `+0 == -0` true with different bits, so a real write of `-0` still shows);
-  2. a participating `@PlainData` declaration, by recursion into its fields, before its own `==`: a synthesized `==` compares a nested float with `==` again (P4: `Pos(x: .nan) == Pos(x: .nan)` is false, the structural comparison is equal);
-  3. any other `Equatable` type, with its `==`;
+- In DEBUG, the macro generates a structural comparison where the field type supports it, **in this order** (rev 0.3, S8; rev 0.4 extends step 2):
+  1. floating-point (`Float`, `Double`, `Float16`) by bit pattern, at every depth (IEEE 754-2008 §5.10 `totalOrder`'s identity; Rust `f64::total_cmp`);
+  2. **recursively through the containers** (rev 0.4, Review must 1): `Optional`, `Array`, `ContiguousArray`, `Dictionary` (by key, values recursively) and `Result`, down to their leaves, so a float inside any of them is compared by bits. A `Set`'s elements are compared by the set's own equality (documented: a set of floats reports `unknown`). A participating `@PlainData` declaration is walked field by field, before its own `==`;
+  3. any other `Equatable` leaf, with its `==`;
   4. everything else `unknown`.
+
+  Without step 2, `==` on a container compares its floats with `==` again (probe P5): `[+0] == [-0]` is true, so a real write of `-0` inside an array, an optional, a dictionary or a nested struct reads `unchanged`, breaking the contract; and `[nan] == [nan]` is false for separate buffers but true for a shared one, so a live diff (one buffer) and a replay comparison (two) disagree. P5's hand-written walk gives the same answer for both and sees `-0` in every container.
 - It marks every other field `unknown`, explicitly.
 - A fingerprint is optional and stated as probabilistic.
 - `unknown` is never reported as `unchanged`.
@@ -163,16 +173,20 @@ The alternatives lose:
 
 The release layout and SIL are checked by a probe when the storage representation exists (§7).
 
-**The release contract, as checks (rev 0.3, S10; reading).** The implementation's first step proves, on the pinned toolchain, in a release build:
-- the journal's capture calls are absent from a step's SIL (a `-emit-sil -O` probe on a core with a journaled machine; `-typecheck` alone skips SIL);
-- `MemoryLayout<TurnCore<M>>.size` grows by at most one reference against main;
+**Two contracts, not one (rev 0.4, S13).** #612's replay capture is a production feature, run-time gated (`LandKeeper.swift:1028`); it stays in release. "Zero in release" applies to the **journal-only** code: labels, the diff, the ring, the dump. So the checks below run in two settings, replay recording off and on: with it off, no capture call on a step's path; with it on, only the replay capture's calls, none of the journal's.
+
+**The release contract, as checks** (rev 0.3, S10; rev 0.4 replaces the layout check). The implementation's first step proves, on the pinned toolchain, in a release build:
+- the journal's capture calls are absent from a step's SIL in both settings (a `-emit-sil -O` probe on a core with a journaled machine; `-typecheck` alone skips SIL);
+- **the journal's storage is one struct field of the core, and `MemoryLayout` of that struct is at most one reference.** `MemoryLayout<TurnCore<M>>.size` can't serve: `TurnCore` is a final class (`TurnCore.swift:86`), so it is a reference's size whatever the class stores (probe P6: 8 bytes for one stored property and for four). P6 shows the struct check failing when a second field is added (16 > 8);
 - a DEBUG consumer links against release-built `SwiftStateTurns` (the mixed-configuration case `TurnCore.swift:426–436` exists for).
 
-**The failure lifecycle (rev 0.3, S10; reading).** Who holds the journal when something ends:
-- a step that traps: the ring is in the dead process; DEBUG writes it from a crash handler only if one exists, so this is out of scope, and the test sees the trap;
-- a land failure: the terminal snapshot (§6) is taken in the failing step's flush, before the teardown clears state;
-- a core retired by the turn core's own teardown (`endCore`): its ring moves to the harness or host that owned the core, so a dump after teardown still has it;
-- a test failure after teardown: the harness dumps what it moved out.
+**The failure lifecycle** (rev 0.3, S10; rev 0.4: Review should 3, Codex S14). Who holds the journal when something ends, and what each case leaves:
+- **a step that traps:** the ring is in the dead process. Out of scope; the test sees the trap.
+- **a land failure:** the terminal snapshot is taken **where the terminal entry is enqueued** (`LandKeeper.swift:5557`), before the inline clears that follow it in the same segment (`:5558–5567`): pending inputs dropped, action jobs cancelled, players and membership cleared. A snapshot in the failing step's flush would see the cleared state (probe P7, the source order).
+- **a core ended through the keeper's `endCore`:** a keeper operation, not a hook of every `TurnCore`. The keeper hands its core's ring to its host before ending it, so a dump after teardown has it.
+- **a core whose actor is released without `endCore`:** its ring goes with it; a harness that wants it keeps a reference to the ring, not the core.
+- **a failure before the core is registered** (an initialization that throws): no journal exists; the dump says "no journal" rather than an empty one.
+- **a Swift Testing `#expect` failure that doesn't throw through the harness wrapper:** the wrapper never sees it. The harness's scope checks `Test.current`'s recorded issues when its body returns, and dumps then; a failure after the scope ends gets no dump.
 
 **History, not just a ring:**
 - An entry is compact: label, sequence, coordinates, product labels and changed fields. It never holds the typed input. Payloads can hold references or callbacks (`KeeperJoinTypes.swift:38–45`), so a payload is kept only through an explicit retention and redaction rule.
@@ -212,7 +226,7 @@ The release layout and SIL are checked by a probe when the storage representatio
   - **The first keeper case** is a mid-step `.landFailure` that stops the final commit (`KeeperMachine.swift:1300–1324`). Its oracle (rev 0.3, S9; reading), all of these, compared between the live run and the replay:
     - the keeper model after every step, by the §3 diff, with no field `changed` and every `unknown` field listed in the test (not silently passed);
     - the ordered product lists of every step (§2): outputs, requests, replies;
-    - the live record's terminal record (`LandKeeper.swift:5554–5557`): its failure and its hashes;
+    - the live record's terminal record (`LandKeeper.swift:5554–5557`): its failure, which must be present and equal. It carries no state hash (`ReevaluationTickRecord(tickId:landFailure:)` leaves `stateHash` nil, `ActionRecorder.swift:581–583`; probe P7), so the hashes compared are the last committed tick record's (`LandKeeper.swift:6700`) and the initialization record's (`:7549`), recorded with `enableLiveStateHashRecording` on, and **required non-nil on both sides**: two nils would agree vacuously (rev 0.4, Review should 4);
     - structural replay clean: every recorded take served at its key, none left over at `finishReplay()`;
     - and a negative control: the same record with the failure mail removed replays to a committed step, and the test sees the difference.
   - **`joinVoided` is a later, harder case.** It is a wake-up, not the decision: callers set their flag before posting, posts coalesce (`KeeperCredits.swift:59–76`), and the consumer re-arms and queues `.joinCallerCancelled` (`KeeperMachine.swift:1313–1315`), whose handler scans the flags (`:1008–1014`). Its replay must record and reproduce the cancellation observations (§1).
@@ -262,6 +276,13 @@ The implementation's first step (with #612):
 
 - `Notes/plans/probes/2026-12-14-turn-journal/P3-gate-return-position.md` (rev 0.3, M5): an opt-in test runs the same inputs with only a follow-up gate's return placed before or after the key's `.end`; the follow-up runs in one order and not in the other, so the gate's return position is injected (§1).
 - `Notes/plans/probes/2026-12-14-turn-journal/P4-float-precedence.swift` (rev 0.3, S8): two NaNs are `==`-unequal and bit-equal, a synthesized `==` on a struct holding one is false while a structural bit comparison is equal, and `+0`/`-0` are `==`-equal with different bits; this is the comparison order in §3.
+
+- `Notes/plans/probes/2026-12-14-turn-journal/P5-container-floats.swift` (rev 0.4, Review must 1): `==` on `Optional`, `Array`, `Dictionary` and `[Pos]` reads `+0`/`-0` as equal and NaN as unequal (equal for a shared array buffer); a hand-written walk to the float leaves by bits gives the same answer for shared and separate storage and sees `-0` in every container (§3, step 2).
+- `Notes/plans/probes/2026-12-14-turn-journal/P6-layout-check.swift` (rev 0.4, Review must 2): `MemoryLayout` of a final class is 8 bytes for one stored property and for four, so it can't check the core; `MemoryLayout` of a one-field storage struct is 8, and 16 once a second field is added, so that check fails on growth (§4).
+- `Notes/plans/probes/2026-12-14-turn-journal/P7-terminal-record.md` (rev 0.4, Review shoulds 3 and 4): the source order of the failing segment (terminal entry at `LandKeeper.swift:5557`, then the inline clears `:5558–5567`) and the terminal entry's nil `stateHash`, with the keeper's hash sources (§4, §5).
+- `Notes/plans/probes/2026-12-14-turn-journal/P8-host-reads.md` (rev 0.4, Codex S12): the census of clock and flag reads outside the step's sampled clock, classed injected, diagnostic or test-only (§1).
+- `Notes/plans/probes/2026-12-14-turn-journal/P9-continuation-position.md` (rev 0.4, Codex M6): red, `early: 1`, `late: 0`: the continuation job's position changes whether an `.afterBatch` follow-up runs (§1).
+- `Notes/plans/probes/2026-12-14-turn-journal/P10-withdraw-while-parked.md` (rev 0.4, Codex M7): red, `kept: stepped`, `withdrawn: not stepped`: the withdraw token is read at release (§1).
 
 ## Pull requests
 

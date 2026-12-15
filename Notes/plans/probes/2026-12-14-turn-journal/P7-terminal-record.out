@@ -1,0 +1,24 @@
+# commit ca03d40220bfaca8fa0f6270d57c7a102c334f4f · git 2.42.0 (source excerpt)
+$ git show HEAD:Sources/SwiftStateTree/Runtime/LandKeeper.swift | sed -n 5554,5567p
+        // The terminal entry (#535 D9), in the failing segment: before every teardown entry. It
+        // goes into the frame of the executing tick (frame 0 on a tickless land), where replay
+        // stops.
+        enqueueRecorderSubmission(behavior, side, ReevaluationTickRecord(tickId: frame, landFailure: failure))
+        dropPendingInputs(behavior, &side, reason: "landFailed")
+        cancelAllActionJobs(behavior, &side)
+        // OnInitialize's resolvers, if they run (#955): their await returns now, and the
+        // segment after it ends the initialization with this failure (`initializeEndedByDrain`).
+        behavior.flowReads?.initialization.cancelResolvers()
+        releaseHeldInputsForDrain(behavior, &side)
+        side.resumeShutdownTurnWaiters()
+        players.removeAll()
+        noteEntriesCleared(behavior)
+        side.playerServices.removeAll()
+$ git grep -n "stateHash: \|var stateHash" -- Sources/SwiftStateTree/Runtime/LandKeeper.swift
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:2654:    public var stateHashUnavailableCount: Int {
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:6700:        var stateHash: String?
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:7549:            stateHash: behavior.config.enableLiveStateHashRecording ? liveStateHash(behavior, tickId: tickId).hash : nil
+$ git show HEAD:Sources/SwiftStateTree/Runtime/ActionRecorder.swift | sed -n 581,583p
+    public init(
+        tickId: Int64,
+        stateHash: String? = nil,
