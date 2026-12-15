@@ -583,7 +583,8 @@ struct LandRouterJoinTimeoutTests {
         #expect(!(await h.adapter.isJoined(sessionID: session)))
         // The owner, released earlier, ended; the ended start never joined.
         _ = await owner.value
-        #expect(await h.players.isEmpty, "the ended start joined: \(await h.players)")
+        let players = await h.players
+        #expect(players.isEmpty, "the ended start joined: \(players)")
         #expect(await h.adapter.membershipLanesForTesting().allFree)
     }
 
