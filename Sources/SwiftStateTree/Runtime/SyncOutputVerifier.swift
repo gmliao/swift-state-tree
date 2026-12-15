@@ -118,11 +118,13 @@ public enum SyncOutputSkipReason: String, Sendable, CaseIterable, Comparable {
     /// An opcode 107 output without an events hash, and no events drop recorded.
     case eventsHashMissing = "events hash missing"
     /// A per-player output that didn't address a departed player (#1275): the output lists the
-    /// player in `perPlayerUnverified`, the record holds the player's leave in the output's turn,
-    /// and the player's clear is the stream's next word on it, before the next output. Its
-    /// sessions ended before its clear (#553), which the record states, so nothing is left
-    /// unexplained. Benign. Sync lag's pause (#572) has no clear there and stays unverifiable.
-    case playerDeparted = "per-player output not addressed: the player left in its turn, its clear follows"
+    /// player in `perPlayerUnverified`, and a clear of the player follows it, before the next
+    /// output and with no seed of the player in between. Every clear ends the player's view,
+    /// whatever ended it (a leave, a supersede, a keeper takeover), so its sessions had ended
+    /// before its clear (#553), which the record states: nothing is left unexplained. Benign.
+    /// Sync lag's pause (#572) has no clear there and stays unverifiable; a seed in between (the
+    /// player back before the next output) keeps it unverifiable too.
+    case playerDeparted = "per-player output not addressed: the player's clear follows it"
 
     /// The reasons that allow `passed`.
     public static let benign: Set<SyncOutputSkipReason> = [.perPlayerResent, .viewSentLater, .playerDeparted]
@@ -467,8 +469,8 @@ package struct SyncOutputShadow<State: StateNodeProtocol> {
                 if unverified.contains(playerID.rawValue), !unverifiableViews.contains(playerID),
                    !uncommitted.contains(playerID.rawValue) {
                     if departed.contains(playerID.rawValue) {
-                        // The record states why: the player's leave in this turn, its clear
-                        // next (#1275).
+                        // The record states why: its clear follows, before the next output and
+                        // with no seed of it in between (#1275).
                         skip(.playerDeparted, \.perPlayer)
                     } else {
                         noteUnverifiable(playerID, at: position, "listed in perPlayerUnverified with a verifiable view: the output didn't address the player (its sessions ended before its clear, #553, or sync lag left them out, #572); the record states no further reason")
@@ -798,8 +800,6 @@ package struct SyncOutputReplayDriver<State: StateNodeProtocol> {
     private var initializeApplied = false
     private let hasInitializeMarker: Bool
     private var lastSteppedTick: Int64 = -1
-    /// The players whose recorded leave is in each stepped tick's turn (#1275).
-    private var leftAt: [Int64: Set<String>] = [:]
     private let skipReason: String?
     /// A tickless land's record from 3.4 on: entries are located by the pass they read after
     /// (`afterPass`, #563), stepped per pass (`steppedPass`), not by tick.
@@ -876,18 +876,10 @@ package struct SyncOutputReplayDriver<State: StateNodeProtocol> {
         drain()
     }
 
-    /// The replay stepped `tickId`: its state, the server events it emitted, and the players
-    /// whose recorded leave is in its turn (`leaves`, the record's lifecycle events of kind
-    /// `leave`; they let an output that didn't address a departed player count as such, #1275).
-    package mutating func stepped(
-        tickId: Int64,
-        state: State,
-        events: [ReevaluationRecordedServerEvent],
-        leaves: Set<String> = []
-    ) {
+    /// The replay stepped `tickId`: its state and the server events it emitted.
+    package mutating func stepped(tickId: Int64, state: State, events: [ReevaluationRecordedServerEvent]) {
         // A record located by pass is stepped per pass (`steppedPass`).
         guard !locatesByPass else { return }
-        if !leaves.isEmpty { leftAt[tickId] = leaves }
         step(key: tickId, state: state, events: events)
     }
 
@@ -1009,7 +1001,7 @@ package struct SyncOutputReplayDriver<State: StateNodeProtocol> {
                 malformed = "sync output \(output.index) has no observedTickId"
                 return
             }
-            shadow.output(output, observedTickId: observed, state: state, departed: departedPlayers(of: output, observed: observed))
+            shadow.output(output, observedTickId: observed, state: state, departed: departedPlayers(of: output))
         case .marker(let marker):
             switch marker.kind {
             case .initialize:
@@ -1031,20 +1023,24 @@ package struct SyncOutputReplayDriver<State: StateNodeProtocol> {
     }
 
     /// The players the output at `entries[next]` lists in `perPlayerUnverified` that the record
-    /// shows departing (#1275): each has a recorded leave in the output's turn, and a leave's
-    /// clear (not a rejoin's) for it among the markers between this output and the next one.
-    private func departedPlayers(of output: ReevaluationRecordedSyncOutput, observed: Int64) -> Set<String> {
-        guard let listed = output.perPlayerUnverified, !listed.isEmpty,
-              let left = leftAt[observed], !left.isEmpty else { return [] }
+    /// shows departing (#1275): a clear of the player among the markers between this output and
+    /// the next one, and no seed of the player there (back before the next output: not departed).
+    private func departedPlayers(of output: ReevaluationRecordedSyncOutput) -> Set<String> {
+        guard let listed = output.perPlayerUnverified, !listed.isEmpty else { return [] }
         var cleared: Set<String> = []
+        var seeded: Set<String> = []
         var index = next + 1
         while index < entries.count, case .marker(let marker) = entries[index] {
-            if marker.kind == .clear, !marker.rejoin, let player = marker.playerID {
-                cleared.insert(player)
+            if let player = marker.playerID {
+                switch marker.kind {
+                case .clear: cleared.insert(player)
+                case .seed: seeded.insert(player)
+                default: break
+                }
             }
             index += 1
         }
-        return Set(listed).intersection(left).intersection(cleared)
+        return Set(listed).intersection(cleared).subtracting(seeded)
     }
 
     /// The key of the state the entry reads (`step`); nil when it reads none (clear,

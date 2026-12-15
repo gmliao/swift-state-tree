@@ -1509,39 +1509,29 @@ private func degradingFirstSeed(of player: PlayerID) -> (inout [ReevaluationTick
 /// The outputs skipped because their player departed (#1275), read by the reason's text so the
 /// test also builds without that reason and fails there on the verdict.
 private func departedSkips(_ sync: SyncOutputVerification) -> Int {
-    sync.skipReasons.first { $0.key.rawValue.contains("player left in its turn") }?.value ?? 0
+    sync.skipReasons.first { $0.key.rawValue.contains("clear follows it") }?.value ?? 0
 }
 
 /// #1275's incident made deterministic. Live, a tick's sync ran after `player`'s sessions ended
-/// and before its clear: the tick output of the turn that holds the player's leave lists it in
-/// `perPlayerUnverified` (it didn't address the player), and the player's clear comes next. The
-/// rewrite lists the player on that output; when the fixture's clear came first, it also moves
-/// the clear to right after the output (the entries between move up one stream index; the stream
-/// stays dense).
+/// and before its clear: that output lists the player in `perPlayerUnverified` (it didn't address
+/// the player), and the player's clear comes next. The fixture's clear comes first, so the rewrite
+/// takes the first tick output after the player's first clear (live, it left the player out
+/// already), lists the player on it and moves the clear to right after it (the entries between
+/// move up one stream index; the stream stays dense). Needs no leave event: a land without an
+/// OnLeave records none (#1275 P5).
 private func departingBeforeItsClear(_ player: PlayerID) -> (inout [ReevaluationTickFrame]) -> Void {
     { frames in
-        guard let leaveTick = frames.first(where: { frame in
-            frame.lifecycleEvents.contains { $0.kind == "leave" && $0.playerID == player.rawValue }
-        })?.tickId else {
-            Issue.record("no leave of \(player.rawValue)")
-            return
-        }
-        let outputs = frames.flatMap(\.syncOutputs)
         let markers = frames.flatMap(\.syncMarkers)
-        guard let output = outputs.first(where: { $0.turnKind == .tick && $0.observedTickId == leaveTick }),
-              let clear = markers.first(where: { $0.kind == .clear && !$0.rejoin && $0.playerID == player.rawValue }) else {
-            Issue.record("no tick output at the leave's tick \(leaveTick), or no clear of \(player.rawValue)")
+        guard let clear = markers.filter({ $0.kind == .clear && $0.playerID == player.rawValue }).min(by: { $0.streamIndex < $1.streamIndex }),
+              let output = frames.flatMap(\.syncOutputs).filter({ $0.turnKind == .tick && $0.streamIndex > clear.streamIndex })
+                .min(by: { $0.streamIndex < $1.streamIndex }) else {
+            Issue.record("no clear of \(player.rawValue), or no tick output after it")
             return
         }
-        // The output's own index after the move; the clear is then the next entry.
-        let movesClear = clear.streamIndex < output.streamIndex
         let (from, to) = (clear.streamIndex, output.streamIndex)
-        let listedAt = movesClear ? to - 1 : to
-        if !movesClear {
-            #expect(outputs.allSatisfy { $0.streamIndex <= to || $0.streamIndex > from }, "an output between the leave's output and the clear")
-        }
+        // The output's index after the move; the clear is then the next entry.
+        let listedAt = to - 1
         func moved(_ index: UInt64) -> UInt64 {
-            guard movesClear else { return index }
             if index == from { return to }
             return index > from && index <= to ? index - 1 : index
         }
@@ -1708,9 +1698,13 @@ struct SyncOutputVerifierOldDropTests {
         #expect(sync.perPlayer.skipped == 0)
     }
 
-    @Test("A player listed in perPlayerUnverified on its leave's turn, its clear next, departed: a benign skip, the record passes (#1275)")
-    func listedOnItsLeavesTurnBeforeItsClear() async throws {
-        let f = await VerifierFixture.make(encoding: .json, definition: makeVerifierLandWithOnLeave())
+    @Test(
+        "A player listed in perPlayerUnverified with its clear next, departed: a benign skip, the record passes, with or without an OnLeave (#1275)",
+        arguments: [true, false]
+    )
+    func listedBeforeItsClear(withOnLeave: Bool) async throws {
+        // Without an OnLeave the keeper records no leave (#1275 P5): the clear alone is the evidence.
+        let f = await VerifierFixture.make(encoding: .json, definition: withOnLeave ? makeVerifierLandWithOnLeave() : makeVerifierLand())
         try await f.join(1)
         await f.tick()
         try await f.join(2)
@@ -1723,7 +1717,69 @@ struct SyncOutputVerifierOldDropTests {
         #expect(sync.perPlayer.skipped == 1)
         #expect(departedSkips(sync) == 1)
         #expect(sync.unverifiedOutputs.isEmpty)
-        #expect(sync.summary.contains("player left in its turn"), "\(sync.summary)")
+        #expect(sync.summary.contains("clear follows it"), "\(sync.summary)")
+    }
+
+    @Test(
+        "A clear followed by the player's seed before the next output (back at once, as a rejoin, a supersede or a takeover does) keeps the listed output unverifiable (#1275)",
+        arguments: [true, false]
+    )
+    func clearThenSeedBeforeTheNextOutput(rejoins: Bool) async throws {
+        let f = await VerifierFixture.make(encoding: .json)
+        try await f.join(1)
+        await f.tick()
+        try await f.join(2)  // a seed with a view hash
+        await f.tick(2)
+        let between = [f.tickID(1), f.tickID(2)]
+        // After the second listed output: p2's clear, and with `rejoins` its new seed, then the
+        // next output. A supersede or a takeover writes the same pair: a clear, then a seed.
+        await f.leave(2)
+        if rejoins { try await f.join(2) }
+        await f.tick()
+        // The hash of player 1 alone, as live recorded it for an output that left player 2 out.
+        let alone = await VerifierFixture.make(encoding: .json)
+        try await alone.join(1)
+        while await alone.keeper.debugLastCommittedTickId() < between[1] { await alone.tick() }
+        var aloneHashes: [Int64: UInt64?] = [:]
+        for output in try await tickOutputs(alone) {
+            if let tick = output.observedTickId { aloneHashes[tick] = output.perPlayerHash }
+        }
+        let player2 = VerifierFixture.player(2).rawValue
+        let listed = editingTickOutputs { output in
+            guard let tick = output.observedTickId, between.contains(tick), let hash = aloneHashes[tick] else { return nil }
+            return (hash, [player2], output.extractionDrops, output.encodeDropScopes)
+        }
+        let sync = try await f.replay(rewrite: listed).syncOutput
+        #expect(sync.verdict == .partial, "\(sync.summary)")
+        // The first listed output has the second right after it: no clear, unverifiable either way.
+        #expect(sync.perPlayer.unverifiable == (rejoins ? 2 : 1), "\(sync.summary)")
+        #expect(departedSkips(sync) == (rejoins ? 0 : 1), "\(sync.summary)")
+        #expect(sync.unverifiedOutputs.map(\.observedTickId) == (rejoins ? between : [between[0]]))
+    }
+
+    @Test("After a departed skip, the rejoin and its seed, a later per-player change is still caught (#1275)")
+    func laterChangeAfterTheDepartureIsCaught() async throws {
+        let f = await VerifierFixture.make(encoding: .json, definition: makeVerifierLandWithOnLeave())
+        try await f.join(1)
+        await f.tick()
+        try await f.join(2)
+        await f.tick(2)
+        await f.leave(2)
+        await f.tick(2)
+        try await f.join(2)
+        await f.tick()
+        let target = f.tickID(5)
+        let departing = departingBeforeItsClear(VerifierFixture.player(2))
+        let tampered = editingTickOutputs { output in
+            guard output.observedTickId == target, let hash = output.perPlayerHash else { return nil }
+            return (hash ^ 1, output.perPlayerUnverified, output.extractionDrops, output.encodeDropScopes)
+        }
+        let sync = try await f.replay(rewrite: { frames in departing(&frames); tampered(&frames) }).syncOutput
+        guard case .failed(let mismatch) = sync.verdict else {
+            Issue.record("a changed per-player hash after the departure must fail: \(sync.summary)")
+            return
+        }
+        #expect(mismatch.observedTickId == target, "\(mismatch.summary)")
     }
 
     @Test("A per-player encode drop makes a seeded player unverifiable until a seed with a view hash")
