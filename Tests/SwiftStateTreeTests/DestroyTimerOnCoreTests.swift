@@ -187,6 +187,39 @@ struct DestroyTimerOnCoreTests {
         await keeper.forceShutdown()
     }
 
-    // e2, o3: drafted against the live core in the build slot (their seams need a run:
-    // the failing-join arm at KM:900, the due-but-undelivered wake's order, the claim window).
+    /// o3: a fire in the window between a drain's claim and its start (a shutdown held at
+    /// `.drainStart`) starts nothing new, and the one drain finishes (M5: the fire step drains
+    /// without checking `drainRequested` → a second drain start).
+    @Test("o3: a fire while a shutdown's drain is held before its start starts no second drain")
+    func fireInTheClaimWindow() async throws {
+        let clock = HeldTurnClock()
+        let keeper = timerKeeper(clock, "o3")
+        let drain = TestGate()
+        defer { drain.open() }
+        await keeper.installHolds(holdsDrainStart: true) { point in
+            guard point == .drainStart else { return }
+            await drain.arrive()
+        }
+        let probes = EventLog()
+        await keeper.setInTurnProbeForTesting { label in probes.append(label) }
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s1"))
+        try await keeper.leave(playerID: p1, clientID: c1)
+        let deadline = try #require(await keeper.destroyDeadlineForTesting(), "the last leave arms the timer")
+        let shutdown = Task { await keeper.forceShutdown() }
+        try #require(await drain.waitForArrivals(1), "the shutdown's drain never reached its start")
+        // The claim leaves the key live until the drain's start ends it: its fire can land here.
+        try #require(await keeper.destroyDeadlineForTesting() != nil, "the claim ended the key: no window to fire in")
+        clock.advance(to: deadline)
+        try #require(await withinHangBound { await keeper.waitForDestroyTimerFiresForTesting(1) }, "the fire never stepped")
+        let claimsAtFire = probes.events.filter { $0 == "drain-claim" }.count
+        drain.open()
+        try #require(await withinHangBound { _ = await shutdown.value }, "the shutdown never returned")
+        try #require(await withinHangBound { await keeper.waitUntilDrained() }, "the drain never ended")
+        #expect(probes.events.filter { $0 == "drain-claim" }.count == claimsAtFire, "the fire claimed a second drain: \(probes.events)")
+        #expect(await keeper.destroyTimerFiresForTesting() == 1)
+        #expect(await keeper.destroyDeadlineForTesting() == nil)
+    }
+
+    // e2's frame arm is e3's first step (the failed join's deadline is that step's now + delay).
+    // Its `handleWaitEnded` variant isn't a row yet: see the pull request.
 }
