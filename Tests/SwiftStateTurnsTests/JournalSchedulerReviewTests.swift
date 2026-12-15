@@ -36,24 +36,22 @@ struct JournalSchedulerReviewTests {
     }
 
     /// M7: an input parked behind a held key, with a withdraw token; the token withdrawn while
-    /// it is parked, or not. The admitted input is the same value both times.
+    /// it is parked, or not. The admitted input is the same value both times. `.tokened` replies
+    /// to no caller, so it is sent, not awaited: whether it stepped is read from the log
+    /// ("parked P"). The hold's gate is opened at the end so the core reaches quiescence.
     static func parked(withdrawWhileParked: Bool) async -> (outcome: String, log: [String]) {
         let f = Fixture()
         let a = MailboxActor(fixture: f, maxReleasesPerBatch: 64, mailboxCapacity: 8)
         await a.send(.script([.start(1), .hold(gate: "h", key: 1)]))
         let token = WithdrawToken()
-        let p = Task { try await a.sendAndWait(.tokened("P", token), cancellation: .ignoresCancel) }
+        await a.send(.tokened("P", token))
         _ = await f.reach("park #1")
         if withdrawWhileParked { token.withdraw() }
         await a.send(.script([.end(1)]))
-        let result = await p.result
-        let outcome: String
-        switch result {
-        case .success: outcome = "stepped"
-        case .failure(let error): outcome = "\(error)"
-        }
+        f.open("h")
         _ = await bounded { await a.waitForQuiescence() }
-        return (outcome, await a.log)
+        let log = await a.log
+        return (log.contains("parked P") ? "stepped" : "not stepped", log)
     }
 
     @Test func withdrawWhileParked() async {
