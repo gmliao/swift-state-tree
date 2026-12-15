@@ -748,11 +748,12 @@ extension KeeperModel {
     /// `TurnError.closed`.
     /// The resume, the teardown and the initialization's two owner sends are `.control`: a closed
     /// or full queue must never refuse the input that opens the freeze's barriers, ends the land,
-    /// or answers the initialization's waiters (Review on #948, on #966). The empty-room timer's
-    /// firing too. No keeper input waits behind a key (every `.normal` one has `waitsFor: nil`),
-    /// so a full queue refuses nothing here; `.control` matters once the intake is closed, where
-    /// a refused firing would leave the `.destroyTimer` key live with no fire left to run. Its
-    /// step re-checks the room (Review r4 on #1037; the key replaced the ticket, #1446). The choice
+    /// or answers the initialization's waiters (Review on #948, on #966). No keeper input waits
+    /// behind a key (every `.normal` one has `waitsFor: nil`), so a full queue refuses nothing
+    /// here; `.control` matters once the intake is closed. The empty-room timer's own fire never
+    /// passes this policy (#1446): its key's timer steps it from the core's deadlines. Only a
+    /// test's sent fire does (`fireDestroyTimerForTesting`), and `.control` admits it on a closed
+    /// intake as the key's own fire is. The choice
     /// depends on the input alone, as `TurnMachine.inputPolicy` requires.
     func inputPolicy(for input: KeeperInput) -> InputPolicy<KeeperKey> {
         switch input {

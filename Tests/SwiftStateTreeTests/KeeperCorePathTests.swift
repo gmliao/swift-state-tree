@@ -299,6 +299,8 @@ extension LiveLandTurns {
         store.withSide { side in side.coreInputReplies.closesIntakeForTesting = true }
         _ = try? await callNoted(.awaitInitialized, cancellation: .ignoresCancel)
     }
+    /// The turn core's live keys (#1446, tests): a key a step should have ended still counts.
+    func liveKeyCountForTesting() -> Int { core.stats.liveKeys }
     /// Whether the empty-room timer's `.destroyTimer` key is armed on the core (#1446, tests).
     func destroyTimerArmedForTesting() -> Bool { store.withSide { $0.destroyTimerArmedOnCore } }
     /// The armed empty-room timer's fire, sent as its timer sends it (#1446, tests): a row calls
@@ -2007,7 +2009,7 @@ struct KeeperCoreDestroyTimerTests {
 
     /// After the core ended (`.endCoreForTesting`; the owner's end later), an armed timer's
     /// firing answers at once instead of parking in `drainEnded`, which nothing answers again,
-    /// and the end cancels the armed ticket's task (Review r4 on #1037; P-B11).
+    /// and the end ended the `.destroyTimer` key (Review r4 on #1037; P-B11; #1446).
     @Test("A destroy-timer firing after the core ended returns, and the end cancels the armed timer")
     func firingAfterEndCoreReturns() async throws {
         let definition = Land("core-destroy-timer-ended", using: DemoLandState.self) {
@@ -2037,7 +2039,7 @@ struct KeeperCoreDestroyTimerTests {
         try await keeper.leave(playerID: playerID, clientID: clientID)
         let stale = try #require(await keeper.destroyDeadlineForTesting())
         // The old wake is due and undelivered across the rejoin and the leave.
-        #expect(await clock.waitForSleep(until: stale), "the core never slept until the first deadline")
+        #expect(await clock.waitForParked(1), "the core's sleep until the first deadline never parked")
         clock.move(to: stale)
 
         try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)

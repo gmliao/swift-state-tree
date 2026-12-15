@@ -6194,6 +6194,12 @@ extension KeeperCoreDifferentialTests {
         let hold = WatermarkGate()
         defer { hold.release() }
         pair.harness.armedDrainStartGate.arm(hold)
+        // The key armed first (#1446): the sent fire stands for the key's own.
+        await armDestroyKeyForTesting(pair.harness)
+        await pair.harness.drive(.requestJoinSyncTurn)
+        let armed = await pair.harness.differentialRead().model
+        try #require(armed.destroyTimerDeadline != nil, "control: the twin's key is armed")
+        #expect(armed.pendingItems.count == 1, "control: arming applied no input")
         await pair.harness.drive(.destroyTimerFired)
         guard await hold.waitUntilEntered("the timer's drain start") else { return }
         let drainSteps = await pair.harness.steppedCount("inputDrainDue")
@@ -6212,3 +6218,9 @@ extension KeeperCoreDifferentialTests {
 }
 
 /// Arms the core's empty-room ticket, as a last leave does, on the core's executor.
+
+/// Stages an arm of the empty-room timer on the twin's side (#1446): the next step's end starts
+/// the `.destroyTimer` key, as a last leave's would.
+private func armDestroyKeyForTesting(_ core: isolated KeeperCoreHarness) {
+    core.store.withSide { $0.destroyTimerIntent = .arm(.seconds(3600)) }
+}

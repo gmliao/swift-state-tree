@@ -1002,7 +1002,7 @@ func testDestroyWhenEmptyStaleTimerDoesNotDrain() async throws {
     try await keeper.leave(playerID: playerID, clientID: clientID)
     let stale = try #require(await keeper.destroyDeadlineForTesting())
     // The old wake is due and undelivered across the rejoin and the leave.
-    #expect(await clock.waitForSleep(until: stale), "the core never slept until the first deadline")
+    #expect(await clock.waitForParked(1), "the core's sleep until the first deadline never parked")
     clock.move(to: stale)
 
     // A rejoin ends the key, and a leave arms it again.

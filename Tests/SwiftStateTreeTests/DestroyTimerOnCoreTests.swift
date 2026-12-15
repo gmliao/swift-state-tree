@@ -77,11 +77,16 @@ struct DestroyTimerOnCoreTests {
     func rejoinEndsTheKey() async throws {
         let clock = HeldTurnClock()
         let keeper = timerKeeper(clock, "e1")
+        let core = try #require(keeper.liveTurns)
         try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s1")) // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
+        let keysJoined = await core.liveKeyCountForTesting()
         try await keeper.leave(playerID: p1, clientID: c1) // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
         let deadline = try #require(await keeper.destroyDeadlineForTesting(), "the last leave arms the timer")
+        #expect(await core.liveKeyCountForTesting() == keysJoined + 1, "control: the arm started one key")
         try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s2")) // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
         #expect(await keeper.destroyDeadlineForTesting() == nil, "the rejoin's commit left the key live")
+        // The key itself ended, not only the deadline the model keeps (MX2: `turn.end` dropped).
+        #expect(await core.liveKeyCountForTesting() == keysJoined, "the rejoin's commit left the `.destroyTimer` key live")
         clock.advance(to: deadline + .seconds(1))
         // A step after the advance, so a fire the advance woke has stepped before the read.
         _ = await keeper.playerCount()
@@ -174,11 +179,15 @@ struct DestroyTimerOnCoreTests {
         try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s1")) // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
         try await keeper.leave(playerID: p1, clientID: c1) // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
         let deadline = try #require(await keeper.destroyDeadlineForTesting(), "the last leave arms the timer")
-        #expect(await clock.waitForSleep(until: deadline), "the core never slept until the deadline")
+        #expect(await clock.waitForParked(1), "the core's sleep until the deadline never parked")
         clock.move(to: deadline + .seconds(1))
+        let core = try #require(keeper.liveTurns)
+        let keysArmed = await core.liveKeyCountForTesting()
         try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s2")) // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
         let firesAtCommit = await keeper.destroyTimerFiresForTesting()
+        #expect(firesAtCommit == 0, "the due wake was delivered before the commit")
         #expect(await keeper.destroyDeadlineForTesting() == nil, "the rejoin's commit left the key live")
+        #expect(await core.liveKeyCountForTesting() == keysArmed - 1, "the rejoin's commit left the `.destroyTimer` key live")
         clock.advance(to: deadline + .seconds(1))
         _ = await keeper.playerCount()
         #expect(await keeper.destroyTimerFiresForTesting() == firesAtCommit, "the late wake stepped a fire after the commit")
