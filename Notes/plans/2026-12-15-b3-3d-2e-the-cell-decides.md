@@ -1,6 +1,6 @@
 # B3-3d 1c-2e: the cell decides every join answer (#546)
 
-Rev 0.1, plan only. Part of #546. The code it changes is 1c-2c's (the credited `.joinAnswered` and its decision); line numbers are 1c-2c's head 8edb192cd, where the probes ran. It lands after 1c-2c and 1c-2d.
+Rev 0.1.1, plan only (0.1.1: §6 says how the probes move to main). Part of #546. The code it changes is 1c-2c's (the credited `.joinAnswered` and its decision); line numbers are 1c-2c's head 8edb192cd, where the probes ran. It lands after 1c-2c and 1c-2d.
 
 ## 1. What decides today
 
@@ -77,6 +77,8 @@ The two rows that name the oracle (`TransportAdapterJoinFlipTests:464`, the disa
 
 One PR after 1c-2c and 1c-2d merge, Part of #546: the decision as §2–§3, the deletions, the census row, §5's mutants, P4 rerun on its head (0 disagreements is then the old path's absence, so the PR keeps P4's table as the record and the rows as the guard).
 
+**The probes' commit.** P1–P4 ran at 8edb192cd, on 1c-2c's branch. 1c-2c merges first, by squash, so that commit won't be on main. Once it lands, P1–P4 are **rerun** on main's merged commit and the new `.out` files committed, each naming the commit it ran at. The old outputs' headers are never edited: a header names the commit its output came from.
+
 ## Pull requests
 
 - 2e (after 1c-2c and 1c-2d merge, Part of #546): the decision as §2–§3, the deletions, the census row, §5's mutants; §6.
@@ -84,3 +86,5 @@ One PR after 1c-2c and 1c-2d merge, Part of #546: the decision as §2–§3, the
 ## Probes
 
 Probes: all four at 1c-2c's head 8edb192cd, built and run on another macOS machine (Swift 6.4.3, debug), relayed; each patches `decideJoinAnswer` for the run and restores it. P1 — `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P1-cells.sh`, output `P1-cells.out`: decisions per cell and combination. P2 — `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P2-cells-rows.sh`, output `P2-cells-rows.out`, serial: the rows per divergent combination, with the old answer. P3 — `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P3-answer-equivalence-v1.sh`, output `P3-answer-equivalence-v1.out`: §3 without Z, 1 disagreement (C-M4). P4 — `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P4-answer-equivalence-v2.sh`, output `P4-answer-equivalence-v2.out`: §3 as written, 0 disagreements over 3266.
+
+Probes: none — rev 0.1.1 is wording only: §6 states that P1–P4 are rerun on main's merged commit after 1c-2c lands; no new output.
