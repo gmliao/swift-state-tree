@@ -438,9 +438,9 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     private func flipWaitEnded() {
         pendingFlipWaits -= 1
         guard pendingFlipWaits == 0 else { return }
-        let waiters = noPendingFlipWaiters.values // unordered: per-session-bookkeeping
+        let waiters = noPendingFlipWaiters.values // unordered: concurrent-order-not-observable
         noPendingFlipWaiters.removeAll()
-        for waiter in waiters { waiter.resume() } // unordered: per-session-bookkeeping
+        for waiter in waiters { waiter.resume() } // unordered: concurrent-order-not-observable
     }
 
     /// Tests: the flip waits in progress.
@@ -534,6 +534,9 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         // Every session's cleanup in this one segment, the same as `onDisconnect`'s: the
         // transport's own callback for the close below then finds no session here and does
         // nothing, and a disconnect that arrives meanwhile finds nothing to forward twice.
+        // The leaves below run as task-group children: their order is set by the group's scheduling,
+        // and it reaches land state through OnLeave. The keeper records the order it applied, so
+        // replay follows the recording; sorting this loop wouldn't make the order deterministic.
         let sessions = sessionToClient.map { (sessionID: $0.key, clientID: $0.value, bound: removeSession($0.key)) } // unordered: concurrent-order-not-observable
         var leaves: [(sessionID: SessionID, clientID: ClientID, adapter: TransportAdapter?)] = []
         for session in sessions {
