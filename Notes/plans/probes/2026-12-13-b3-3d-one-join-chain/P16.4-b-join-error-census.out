@@ -1,4 +1,4 @@
-# commit a57be8d9ac2a6c0c0c7b6b333ba48a44ba096639 · git grep / sed at that commit, no build
+# commit ebf6354b444788da291c8d2f73326f1d2e7cbfd0 · git grep at that commit, no build (rev 16.4.1: corrected census)
 $ git grep -n 'func outcome() async throws' -- Sources/SwiftStateTree/Runtime/KeeperJoinTypes.swift
 Sources/SwiftStateTree/Runtime/KeeperJoinTypes.swift:150:    package func outcome() async throws -> KeeperJoinOutcome { try await task.value }
 $ git grep -n 'throw KeeperJoinRefusal\|throw JoinError.landShuttingDown\|throw error$\|throw keeperBehavior.joinLandEndAnswers\|return try result.get()' -- Sources/SwiftStateTree/Runtime/LandKeeper.swift Sources/SwiftStateTree/Runtime/KeeperOwner.swift
@@ -10,16 +10,40 @@ Sources/SwiftStateTree/Runtime/KeeperOwner.swift:335:            return try resu
 Sources/SwiftStateTree/Runtime/KeeperOwner.swift:350:        return try result.get()
 Sources/SwiftStateTree/Runtime/KeeperOwner.swift:372:        return try result.get()
 Sources/SwiftStateTree/Runtime/KeeperOwner.swift:384:            return try result.get()
-Sources/SwiftStateTree/Runtime/LandKeeper.swift:1685:        throw KeeperJoinRefusal.reevaluationKeeper
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1700:        throw KeeperJoinRefusal.reevaluationKeeper
 $ git grep -n '\.join(\.success\|\.join(\.failure' -- Sources
 Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:130:            .join(.success(.inserted(entryGeneration: committed.entryGeneration, admitted: admitted)))
 Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:132:            .join(.success(.notInserted(.deny(reason: reason))))
 Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:134:            .join(.success(.notInserted(.allow, refusedStale: true)))
-$ git grep -n 'case join(Result' -- Sources/SwiftStateTree/Runtime/KeeperMachine.swift
-Sources/SwiftStateTree/Runtime/KeeperMachine.swift:690:    case join(Result<KeeperJoinOutcome, any Error>)
-$ git grep -n -B1 'public struct LandFailure: Error\|package enum FlowError\|public enum JoinError\|package enum KeeperJoinRefusal' -- Sources
-Sources/SwiftStateTree/Land/JoinTypes.swift-64-/// `superseded`).
-Sources/SwiftStateTree/Land/JoinTypes.swift:65:public enum JoinError: Error, Sendable {
+$ git grep -n '\.refused(\|\.refuse(\|\.failed(' -- Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:394:            .onDrain { _, _ in .refused(JoinError.landShuttingDown) }
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:395:            .onSuperseded { _, _ in .refused(JoinError.superseded) }
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:396:            .onCancelled { _, _ in .failed(CancellationError()) }
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:401:                default: .refused(error)
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:412:        if refusesUnverifiedFlowJoin(behavior, call, of: call.requested) { return .refuse(JoinError.alreadyJoined) }
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:419:            return .refuse(JoinError.alreadyJoined)
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:531:        if membership.joinAttempts[call.attempt]?.sessionLeft == true { return .refuse(JoinError.superseded) }
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:543:                return .refuse(error)
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:546:        if case let .deny(reason) = decision { return .refuse(KeeperJoinFlowRefusal.denied(reason: reason)) }
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:549:        if player == behavior.config.systemPlayerID { return .refuse(KeeperJoinFlowRefusal.stale(player: player)) }
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:558:        if frame.side.isDraining { return .refuse(JoinError.landShuttingDown) }
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:560:        if membership.joinAttempts[call.attempt]?.sessionLeft == true { return .refuse(JoinError.superseded) }
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:561:        if refusesUnverifiedFlowJoin(behavior, call, of: player) { return .refuse(JoinError.alreadyJoined) }
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:564:        if players[player] != nil || membership.leavesInFlight[player] != nil { return .refuse(JoinError.alreadyJoined) }
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:575:                    return .refuse(JoinError.roomIsFull)
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:653:        let reentered = FlowHandoff(caller: handoff.caller, reply: .refused(JoinError.landShuttingDown))
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:655:        let refused = FlowHandoff(caller: handoff.caller, reply: .refused(mailboxRefusal))
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:670:                return .refused(reentered)
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:676:                    if behavior.reentrySentinel.reentryViolations != before { return .refused(reentered) }
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:684:        if side.sharedNotedFailure.failure != nil || side.failure != nil { return .refused(refused) }
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:694:            if side.sharedNotedFailure.failure != nil || side.failure != nil { return .refused(refused) }
+$ git grep -n 'let mailboxRefusal' -- Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:654:        let mailboxRefusal: any Error = behavior.isTickless ? LandInputRejection.landClosed : JoinError.landShuttingDown
+$ git grep -n 'public enum ResolverExecutionError' -- Sources/SwiftStateTree/Resolver/ResolverContext.swift
+Sources/SwiftStateTree/Resolver/ResolverContext.swift:136:public enum ResolverExecutionError: Error, Sendable {
+$ git grep -n -B1 'public enum JoinError\|package enum FlowError\|package enum KeeperJoinRefusal\|public struct LandFailure: Error' -- Sources
+Sources/SwiftStateTree/Land/JoinTypes.swift-65-@PlainData
+Sources/SwiftStateTree/Land/JoinTypes.swift:66:public enum JoinError: Error, Sendable, Equatable {
 --
 Sources/SwiftStateTree/Runtime/KeeperJoinTypes.swift-8-/// A join a keeper refuses before any of its handlers runs.
 Sources/SwiftStateTree/Runtime/KeeperJoinTypes.swift:9:package enum KeeperJoinRefusal: Error, Equatable, Sendable {
@@ -29,3 +53,6 @@ Sources/SwiftStateTree/Runtime/LandFailure.swift:12:public struct LandFailure: E
 --
 Sources/SwiftStateTurns/Flow.swift-71-/// The engine's own failures.
 Sources/SwiftStateTurns/Flow.swift:72:package enum FlowError: Error, Equatable, Sendable {
+
+$ git grep -n "case .deny(let\|\.deny(reason: let" -- Sources/SwiftStateTreeTransport
+(exit 1: no match)
