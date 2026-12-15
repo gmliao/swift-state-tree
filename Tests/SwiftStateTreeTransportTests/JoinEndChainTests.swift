@@ -204,15 +204,9 @@ struct JoinEndChainTests {
         #expect(await f.adapter.membershipLanesForTesting().allFree)
         #expect(await !f.adapter.joinBookkeepingForTesting(f.session).expectedAdmission, "the refused start left its record")
         #expect(await f.adapter.pendingChainRendezvousCountForTesting() == 0)
-        // Nothing half-started: no record of the attempt is left (the act writes it). A record
-        // would refuse the next start of the session (one attempt per session at a time), so a
-        // fresh join of the session, after the teardown, is admitted once. The teardown ended
-        // the epoch the first start began under, not the next one's.
-        entry.open()
-        let again = f.admit()
-        try #require(await withinHangBound { _ = await again.result }, "the second start never ended")
-        #expect(try await again.value != nil, "a record of the refused start blocked the next one")
-        #expect(await f.keeper.currentState().joins == 1)
+        // Nothing half-started: the two checks above show no record of the attempt is left. No
+        // second join follows: an adapter isn't reused after `endSessionTicketsForTeardown`, which
+        // runs only at the land's destroy and at host shutdown (#1588).
     }
 
     /// S2: the teardown comes after the start's act and after the keeper's in-step admission,
@@ -626,13 +620,12 @@ struct JoinOwedCommandEndsTests {
         #expect(credits.count == LandTurnCoreLimits.queueLimit, "a refused start kept a credit: \(credits.count) free")
     }
 
-    /// x2: the teardown's ticket end while the keeper's join is held. The owed command still
-    /// posts, and the answer's step runs after it (the credit keeps the adapter alive): the
-    /// record goes, the hold is settled once, and no answer state is left. The keeper's join
-    /// had started before the teardown, so its in-step admission binds it, as on main
-    /// (characterized at 9e6e3848c: answer p1, the mapping active, one hold settled). Pins
-    /// today's behaviour; #548 changes it.
-    @Test("x2: a teardown's ticket end during the keeper's join: the answer's step still runs, the record goes, the hold is settled once")
+    /// x2: the teardown's ticket end while the keeper's join is held (#548). The keeper's join
+    /// had started before the teardown, and its in-step admission still admits it; the answer's
+    /// step then reads the teardown's latch (Z) and takes 4a's cleanup: nothing is bound, the
+    /// start's hold is undone, the entry is left by its generation, and the caller is answered
+    /// the land's closing. On main and before this, the join bound (#548's PROBE-MAIN x2).
+    @Test("x2: a teardown during the keeper's join binds nothing: the caller gets landClosed, no mapping, the entry left")
     func teardownDuringTheKeeperJoin() async throws {
         let f = await JoinEndChainFixture()
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
@@ -640,15 +633,22 @@ struct JoinOwedCommandEndsTests {
         defer { gate.open() }
         await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 1) { await gate.arrive() }.hook)
         let join = f.admit()
-        try #require(await gate.waitForArrivals(1), "the keeper's join never started")
+        try #require(await gate.waitForArrivals(1, within: .seconds(2)), "the keeper's join never started")
         await f.adapter.endSessionTicketsForTeardown()
         gate.open()
-        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
-        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        let ended = await raceDeadline(.seconds(2)) { await join.result }
+        guard case .finished(let result) = ended else { Issue.record("the join never ended within 2 s: \(ended)"); return }
+        _ = await raceDeadline(.seconds(2)) { await f.adapter.waitForJoinAnswerOwedIdleForTesting() }
+        let mapping = await f.transport.mappingRecordForTesting(f.session, for: f.player)
+        let entry = await f.keeper.entrySession(for: f.player)
+        print("X2 result=\(result) mapping=\(String(describing: mapping)) entry=\(String(describing: entry)) settled=\(await f.transport.mappingHoldsSettled) late=\(await f.transport.lateMappingCommits)")
+        // `raceDeadline` wraps the task's own result: the inner one is the caller's answer.
+        #expect(throws: JoinFlipError.landClosed) { try result.get().get() }
+        #expect(mapping?.active != true, "the torn-down join's mapping is active")
+        #expect(entry == nil, "the torn-down join's entry was not left")
+        #expect(await f.keeper.currentState().leaves == 1, "the entry wasn't left once")
         #expect(await !f.adapter.joinBookkeepingForTesting(f.session).expectedAdmission, "the attempt's record stayed")
-        #expect(try await join.value?.playerID == f.player, "as on main, the started join binds")
-        #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player).map { $0.holds == 0 && $0.active } == true)
-        #expect(await f.transport.mappingHoldsSettled == 1)
+        #expect(await f.transport.mappingHoldsSettled == 1, "the start's hold wasn't settled once")
         #expect(await f.transport.lateMappingCommits == 0)
         #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
     }

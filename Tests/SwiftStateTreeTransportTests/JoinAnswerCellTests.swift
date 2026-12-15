@@ -17,7 +17,7 @@ struct JoinAnswerCellTests {
         for f in Self.allFlags {
             let cell = JoinAnswerCell.of(f)
             let expected: JoinAnswerCell
-            switch (f.inserted, f.admitted, f.ticketCurrent, f.closed, f.left, f.failed, f.waiterFailed) {
+            switch (f.inserted, f.admitted, f.ticketCurrent, f.closed, f.left, f.failed, f.waiterFailed || f.landClosing) {
             case (false, _, _, _, _, _, _): expected = .notInserted
             case (true, true, false, _, _, _, _): expected = .retired
             case (true, true, true, true, _, _, _): expected = .terminalAdmitted
@@ -32,12 +32,13 @@ struct JoinAnswerCellTests {
         }
     }
 
-    @Test("Z (the land closing) is reply-only: it changes no cell")
+    @Test("Z (the land closing) changes only an admitted, current, open answer's cell, to 4a (#548)")
     func landClosingChangesNoCell() {
         for f in Self.allFlags where !f.landClosing {
             var z = f
             z.landClosing = true
-            #expect(JoinAnswerCell.of(z) == JoinAnswerCell.of(f), "\(f)")
+            let movesTo4a = f.inserted && f.admitted && f.ticketCurrent && !f.closed
+            #expect(JoinAnswerCell.of(z) == (movesTo4a ? .waiterFailed : JoinAnswerCell.of(f)), "\(f)")
         }
     }
 
