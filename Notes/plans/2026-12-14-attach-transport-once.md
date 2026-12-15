@@ -279,7 +279,7 @@ The reentry row (an attach from a port call inside a step ends the land with `.k
 
 - **MA1:** the attach-once check removed, so a second attach is accepted. R1, R4, R6 and the rebind rows of §5.1 go red.
 - **MA2:** the ended check removed. R2, R3, T8 and :1068 go red.
-- **MA3:** the ended check placed before the prologue, reading the failure before the step. R3's #1425 arm goes red.
+- **MA3:** the ended check placed before the prologue, reading the failure before the step. R2 goes red (the refused count).
 - **MA4:** the forwarder sends `nil` to `attachTransport` (as a no-op), not to the detach. R6 goes red.
 - **MA5:** a detach on an ended land clears the port. R7 goes red, which shows D3's deletion needs §3.3.
 - **MA6:** the witness checked before the refusal. R1 goes red (B asked once).
@@ -291,7 +291,7 @@ The reentry row (an attach from a port call inside a step ends the land with `.k
 - **MA12:** the box flag never set. R10b goes red (the gate closed twice).
 - **MA13:** the dedupe checks the box flag for every gate, not only the attached gate's closes. R10's A-then-B arm goes red (B's gate skipped).
 - **MA14:** the attach step commits before it reads `keeperAttached`'s `callOut` result. R11 goes red.
-- **MA15:** `attachTransport` doesn't call `bindOwned()` before it submits. R4 goes red (the later attach steps before the init's).
+- **MA15:** `attachTransport` doesn't call `bindOwned()` before it submits. R4b goes red (the later attach steps before the init's).
 
 ## 6. Pull requests
 
@@ -308,6 +308,7 @@ A solutions entry goes with commit 2: "a stage's upstream is attached once; iden
 
 - **P1, attach census at 7fd4aa16:** `Notes/plans/probes/attach-transport-once/P1-census.md`, output in `Notes/plans/probes/attach-transport-once/P1-census.out`.
 - The §4 proofs are reads of the cited lines at 7fd4aa16. The rows R2, R3 and R7 check them in the PR, and MA2, MA3 and MA5 check the rows.
+- Probes: none — MA3's and MA15's killers named from a read of TransportAttachOnceTests (R2's `refused == 1`, R4b's `attachAsTheFirstEntryBindsFirst`); no design claim.
 - Probes: none — implementation note on #1556: MA8's killer corrected from the mutant run on the measurement host (a test-row name, no design claim).
 - Probes: none — rev 0.3 is reads at 7fd4aa16, cited inline: `noteReentry` (LK:2610–2619), the core twin's build (LK:1740–1790), the early init reads (LK:926–928, LK:1102–1103), `forwardSync` (KeeperOwner:785–797), KeeperJoinFlowTests:240–256, the output gate (LandOutputGate:1–22), `gateObject` (KeeperModel:453–458), the differential rows (KeeperCoreDifferentialTests:2300–2338, 5512–5530, 5615–5646), and LandManager:608–616.
 - Probes: none — rev 0.2 is reads at 7fd4aa16, cited inline: the sentinel's gate close (TA:4526, KeeperOwner:50–67, LK:2768–2790, KeeperModel:438–451, LK:5505–5520), the init transport and its attach step (KeeperTurnSide:322–329, LK:920–927, LiveLandTurns:360–383, KM:2370–2431), `setTransport` (LK:250–266), the follow-up wake and staging (LiveLandTurns:436–450, LK:5858–5912, KM:2328–2340), `createLand`'s guard and `buildLand`'s wiring (LandManager:488–512, :696–730), T8 (InitAndDrainSegmentTests:793–816), KeeperTurnSkeletonTests:398–410, and the keeper-level census, `git grep -c -E "(syncTurnNow|syncTurnTicket|settleTurn)\(via:" 7fd4aa16 -- Tests` (SwiftStateTreeTests: 61 lines in 8 files). Rev 0.2's one assumption, the adapter's gate keeping its first close, is a citation in rev 0.3 (LandOutputGate:4–21).
