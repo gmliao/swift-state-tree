@@ -185,7 +185,8 @@ extension LiveLandTurns {
         admitThroughTransport: Bool,
         intake: KeeperJoinIntake? = nil,
         attemptEnded: (@Sendable () -> Bool)? = nil,
-        inserted: (@Sendable () -> Void)? = nil
+        inserted: (@Sendable () -> Void)? = nil,
+        routerAttempt: UInt64? = nil
     ) async throws -> KeeperJoinOutcome {
         do {
             try await ensureInitialized()
@@ -199,7 +200,8 @@ extension LiveLandTurns {
         // (#555's harness on the core, K2-3).
         await keeperHolds.holds.at(.join)
         let cancellation = KeeperCallerCancellation()
-        let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, callerCancellation: cancellation, intake: intake, attemptEnded: attemptEnded, inserted: inserted, harnessMarks: KeeperHarnessJoinMarks(keeperHolds.harness, session: sessionID))
+        var call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, callerCancellation: cancellation, intake: intake, attemptEnded: attemptEnded, inserted: inserted, harnessMarks: KeeperHarnessJoinMarks(keeperHolds.harness, session: sessionID))
+        call.routerAttempt = routerAttempt
         let reply: KeeperReply
         do {
             reply = try await withTaskCancellationHandler {

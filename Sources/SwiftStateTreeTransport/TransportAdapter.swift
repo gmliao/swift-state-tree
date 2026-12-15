@@ -3548,7 +3548,8 @@ package actor TransportAdapter: TransportDelegate {
             services: LandServices(),
             admitThroughTransport: true,
             attemptEnded: attemptEnded,
-            inserted: inserted
+            inserted: inserted,
+            routerAttempt: joinAttempt
         )
         var record = JoinAttemptRecord(
             handle: handle, authInfo: authInfo, joinResponse: joinResponse, joinDeadline: joinDeadline,

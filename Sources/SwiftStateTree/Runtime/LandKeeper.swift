@@ -1661,12 +1661,13 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol, DomainMem
         services: LandServices,
         admitThroughTransport: Bool,
         attemptEnded: (@Sendable () -> Bool)? = nil,
-        inserted: (@Sendable () -> Void)? = nil
+        inserted: (@Sendable () -> Void)? = nil,
+        routerAttempt: UInt64? = nil
     ) -> KeeperJoinHandle {
         let intake = KeeperJoinIntake()
         let task = Task {
             defer { intake.fire() }
-            return try await self.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded, inserted: inserted)
+            return try await self.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded, inserted: inserted, routerAttempt: routerAttempt)
         }
         var handle = KeeperJoinHandle(task: task, intake: intake)
         handle.cancelRequests = liveTurns?.keeperHolds.joinCancelRequests
@@ -1691,10 +1692,11 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol, DomainMem
         admitThroughTransport: Bool,
         intake: KeeperJoinIntake?,
         attemptEnded: (@Sendable () -> Bool)?,
-        inserted: (@Sendable () -> Void)?
+        inserted: (@Sendable () -> Void)?,
+        routerAttempt: UInt64? = nil
     ) async throws -> KeeperJoinOutcome {
         // The core path (4d-5 step 3a): the facade twin answers.
-        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded, inserted: inserted) }
+        if let liveTurns { await liveTurns.startOwned(); return try await liveTurns.joinReportingAdmission(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, intake: intake, attemptEnded: attemptEnded, inserted: inserted, routerAttempt: routerAttempt) }
         // A re-evaluation keeper takes no join (#828): its replay applies the recorded joins on
         // its own path, and only the replay runner builds one.
         throw KeeperJoinRefusal.reevaluationKeeper
