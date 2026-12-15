@@ -1332,7 +1332,8 @@ extension KeeperModel {
     mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<KeeperModel>) {
         defer { reportSubModels(turn.behavior, route: "abandoned") }
         runEntryEndingFailedStep(&turn) { m, turn in m.handleAbandonedRoute(request, why, &turn) }
-        // A flow link this entry ran may have armed or cancelled the timer without `endOfStep`.
+        // Defensive, as in `handleWaitEnded` (#1446 D2): no `endOfStep` here, so a staged intent
+        // would be applied here; the same probe found none at this point (#1578).
         if let store = turn.behavior.sideStore { applyDestroyTimerIntent(store, &turn) }
     }
 
@@ -3647,8 +3648,11 @@ extension KeeperModel {
     mutating func handleWaitEnded(_ ended: ReleasedWait<KeeperModel>, _ why: WaitEnd, _ turn: inout Turn<KeeperModel>) {
         defer { reportSubModels(turn.behavior, route: "waitEnded") }
         runEntryEndingFailedStep(&turn) { m, turn in m.handleWaitEndedRoute(ended, why, &turn) }
-        // A released join flow's links (a takeover's `leaveBegin`, the commit's insert) arm or
-        // cancel the timer here, without `endOfStep` (#1446 D2).
+        // Defensive (#1446 D2): this entry runs no `endOfStep`, so an intent a body staged here
+        // is applied here. None is known to: a gate `Turn.release` frees continues in the step
+        // that released it, whose `endOfStep` applies the intent, and this entry runs only for a
+        // wait that ended without a release. A probe over the SST, Testing, Transport and NIO
+        // suites found no intent at this point (#1578).
         if let store = turn.behavior.sideStore { applyDestroyTimerIntent(store, &turn) }
     }
 
