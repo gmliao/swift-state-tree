@@ -107,6 +107,8 @@ func makeVerifierLandWithOnLeave() -> LandDefinition<VerifierState> {
                 state.board["t\(state.ticks)"] = state.ticks
                 ctx.requestSyncNow()
             }
+        }
+        Rules {
             OnLeave { state, ctx in state.scores.removeValue(forKey: ctx.playerID) }
         }
     }
