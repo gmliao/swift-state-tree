@@ -272,8 +272,9 @@ final class MembershipCoordinator: Sendable {
         sessionToAuthInfo[sessionID]
     }
     
-    /// The client's session; with several (#531 makes that possible), the lowest session ID, so
-    /// the answer doesn't follow the dictionary's per-process order (#1580).
+    /// The client's session; should a client ever hold several, the lowest session ID, so the
+    /// answer doesn't follow the dictionary's per-process order (#1580). Today each connection
+    /// gets its own client ID (WebSocketTransport's per-connection prefix), so there is one.
     func sessionID(for clientID: ClientID) -> SessionID? {
         sessionToClient.filter { $0.value == clientID }.keys.sorted { $0.rawValue < $1.rawValue }.first
     }

@@ -365,13 +365,15 @@ public actor WebSocketTransport: Transport {
         // this stop has already walked. The client IDs stay until the closes are done: a
         // disconnect callback that a close delivers reports the ID its connect was given.
         isStopped = true
-        let queues = sessionQueues
+        // By session ID (#1580): the closes and the disconnects below run one after another, so
+        // the map's per-process order would reach the wire and the delegate.
+        let queues = sessionQueues.sorted { $0.key.rawValue < $1.key.rawValue }
         // Each session's disconnect is this stop's to deliver (#1460), with the client ID its
         // connect was given, as `closeSession` delivers it: marked server-closed in this segment,
         // so the connection's own callback after the close (the NIO handler's) is a no-op
         // instead of a second leave under the client "disconnected".
-        let clientIDs = queues.keys.map { ($0, sessionToClientID[$0] ?? ClientID("disconnected")) }
-        serverClosedSessions.formUnion(queues.keys)
+        let clientIDs = queues.map { ($0.key, sessionToClientID[$0.key] ?? ClientID("disconnected")) }
+        serverClosedSessions.formUnion(queues.map(\.key))
         sessionQueues.removeAll()
         liveConnections.withLock { $0.removeAll() }
         playerSessions.removeAll()
@@ -730,7 +732,7 @@ public actor WebSocketTransport: Transport {
     }
 
     /// Tests: how many mapping records the transport keeps.
-    func mappingRecordCountForTesting() -> Int { mappingRecords.values.reduce(0) { $0 + $1.count } }
+    func mappingRecordCountForTesting() -> Int { mappingRecords.values.reduce(0) { $0 + $1.count } } // unordered: count-contains
 
     /// Whether the connection of `generation` is `sessionID`'s live one (#1272, #546 B3-4 D1),
     /// read from the ledger without awaiting this actor: true live, false ended or replaced.
