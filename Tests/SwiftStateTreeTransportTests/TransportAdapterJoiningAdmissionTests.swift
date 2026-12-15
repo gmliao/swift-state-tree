@@ -118,8 +118,9 @@ private func makeFixture(
     return Fixture(keeper: keeper, adapter: adapter, sent: sent)
 }
 
-/// The builder-less join, kept for `joinBeforeSetTransport` only: a keeper without its transport
-/// has no in-turn join (#1333 PR C decides that row).
+/// The builder-less join, kept for `unattachedJoinIsRefused` only: a keeper without its
+/// transport has no in-turn join, and since #546 B3-3d 1c-2c refuses it `.notAttached`
+/// (it retired `joinBeforeSetTransport`, which admitted it).
 private func legacyJoin(
     _ fixture: Fixture,
     session: SessionID,
@@ -290,16 +291,6 @@ struct TransportAdapterJoiningAdmissionTests {
         _ = try await flip(fixture, join)
         #expect(await withinHangBound { await adapter.waitForOutboundIdleForTesting() }, "outbound writer never went idle")
         #expect(await fixture.sent.kinds(for: s1) == ["joinResponse", "firstSync"])
-    }
-
-    @Test("A join before the keeper has its transport is admitted by the adapter")
-    func joinBeforeSetTransport() async throws {
-        let fixture = await makeFixture(tick: true, attachTransport: false)
-        let s1 = SessionID("s1")
-        _ = try await legacyJoin(fixture, session: s1, client: ClientID("c1"), player: PlayerID("p1"))
-        #expect(await fixture.adapter.inTurnAdmissionCountForTesting == 0)
-        #expect(await fixture.adapter.isJoining(s1))
-        #expect(await fixture.adapter.membershipSessionIDs(for: PlayerID("p1")) == [s1])
     }
 
     /// §R16.4.8 (#546 B3-3d 1c-2c, red first): an adapter that isn't its keeper's transport

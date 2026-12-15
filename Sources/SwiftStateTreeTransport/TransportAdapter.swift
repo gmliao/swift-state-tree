@@ -3643,12 +3643,23 @@ package actor TransportAdapter: TransportDelegate {
         var plan = joinEndDecide(item)
         var followUp: JoinEndFollowUp?
         if plan.needsEntryRead {
-            // Not admitted in the keeper's step: the adapter isn't its keeper's transport
-            // (§R16.4.8). Refused, and the entry the keeper inserted is left by its generation.
+            // Inserted, not admitted in the keeper's step. The entry is left by its generation
+            // on every branch, and nothing is admitted (#546 B3-3d 1c-2c deletes `joinEndAdmit`).
             plan.needsEntryRead = false
             memberJoinAttempts.removeValue(forKey: sessionID)
             plan.leaveGeneration = plan.entryGeneration
-            answerJoinEnd(key, .failure(JoinFlipError.notAttached))
+            if joinAttempts[sessionID]?.mayBeAdmitted == false {
+                // The router ended the attempt: the stale refusal, as `joinEndAdmit` answered it.
+                refuseJoinEndAsStale(key)
+            } else if let record = joinAttempts[sessionID], mappedConnectionEnded(record, of: sessionID) {
+                // The admission's ledger read refused it in the keeper's step (D2d step 2): no
+                // answer reaches a connection the transport removed.
+                answerJoinEnd(key, .success(nil))
+            } else {
+                // The keeper had no transport to admit through: the adapter isn't attached
+                // (§R16.4.8).
+                answerJoinEnd(key, .failure(JoinFlipError.notAttached))
+            }
         } else if plan.proceeds {
             let bound = joinEndBind(plan)
             if bound.undoClosed { joinEndUndoClosed(plan) }

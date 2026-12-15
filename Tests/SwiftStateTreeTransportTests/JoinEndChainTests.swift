@@ -77,20 +77,20 @@ private struct JoinEndChainFixture {
         await keeper.setTransport(adapter)
     }
 
-    /// Connects the session (generation 1) and holds the join's end before its bind, where its
-    /// transport step was until the mapping moved to the start (#546 B3-3d 1c-2a).
+    /// Connects the session (generation 1) and holds the join's answer before its decision
+    /// (`.joinAnswerStep`, #546 B3-3d 1c-2c; the end chain's transport step until then).
     func connectAndHoldTheTransportStep() async -> TestGate {
         _ = await transport.handleConnection(sessionID: session, connection: JoinEndChainConnection())
         let gate = TestGate()
-        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationGeneration, arrival: 1) { await gate.arrive() }.hook)
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) { await gate.arrive() }.hook)
         return gate
     }
 
-    /// Holds the join's end just before its bind; the start's mapping is already made (#546 B3-3d
-    /// 1c-2a).
+    /// Holds the join's answer before its decision (`.joinAnswerStep`, #546 B3-3d 1c-2c), which
+    /// binds; the start's mapping is already made (#546 B3-3d 1c-2a).
     func holdAfterTheTransportAnswer() async -> TestGate {
         let gate = TestGate()
-        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationTransportAnswered, arrival: 1) { await gate.arrive() }.hook)
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) { await gate.arrive() }.hook)
         return gate
     }
 

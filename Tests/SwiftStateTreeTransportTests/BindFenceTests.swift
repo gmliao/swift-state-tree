@@ -107,6 +107,14 @@ private struct BindFenceFixture {
         return gate
     }
 
+    /// Holds the next join's answer before its decision, which binds (`.joinAnswerStep`, #546
+    /// B3-3d 1c-2c; until then the join end's `.registrationTransportAnswered`).
+    func holdTheJoinAnswer() async -> TestGate {
+        let gate = TestGate()
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) { await gate.arrive() }.hook)
+        return gate
+    }
+
     /// The in-turn join of the fixture's session as its player (a builder `admitJoin`, as the
     /// router makes it), whose end goes through the same transport link and bind fence as a
     /// registration (#1333 PR C §5.1: the join-end versions of the registration's rows).
@@ -310,7 +318,7 @@ struct BindFenceTests {
         let delegate = NotingDelegate(f.adapter, forwards: false)
         await f.transport.setDelegate(delegate)
         await f.connect()
-        let gate = await f.holdAfterTheTransportAnswer()
+        let gate = await f.holdTheJoinAnswer()
         defer { gate.open() }
         let join = Task { [adapter = f.adapter, player = f.player, session = f.session, client = f.client] in
             try await adapter.admitJoin(
@@ -387,7 +395,7 @@ struct BindFenceJoinEndTests {
         let closeGate = TestGate()
         defer { closeGate.open() }
         await f.connect(closeGate: closeGate)
-        let gate = await f.holdAfterTheTransportAnswer()
+        let gate = await f.holdTheJoinAnswer()
         defer { gate.open() }
         let join = f.join(generation: 1)
         try #require(await gate.waitForArrivals(1), "the join's end never reached the transport's answer")
@@ -460,7 +468,7 @@ struct BindFenceJoinEndTests {
         let f = await BindFenceFixture()
         let received = ReceivedFrames()
         _ = await f.transport.handleConnection(sessionID: f.session, connection: RecordingConnection(received))
-        let gate = await f.holdAfterTheTransportAnswer()
+        let gate = await f.holdTheJoinAnswer()
         defer { gate.open() }
         let join = f.join(generation: 1)
         try #require(await gate.waitForArrivals(1), "the join's end never reached the transport's answer")
@@ -482,7 +490,7 @@ struct BindFenceJoinEndTests {
         let f = await BindFenceFixture()
         let received = ReceivedFrames()
         _ = await f.transport.handleConnection(sessionID: f.session, connection: RecordingConnection(received))
-        let gate = await f.holdAfterTheTransportAnswer()
+        let gate = await f.holdTheJoinAnswer()
         defer { gate.open() }
         let join = f.join(generation: 1)
         try #require(await gate.waitForArrivals(1), "the join's end never reached the transport's answer")
@@ -523,7 +531,7 @@ struct BindFenceJoinEndTests {
         await f.connect()
         let gate = TestGate()
         defer { gate.open() }
-        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationGeneration, arrival: 1) { await gate.arrive() }.hook)
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) { await gate.arrive() }.hook)
         let join = f.join(generation: 1)
         try #require(await gate.waitForArrivals(1), "the join's end never reached its transport step")
         await f.transport.handleDisconnection(sessionID: f.session)
@@ -544,7 +552,7 @@ struct BindFenceJoinEndTests {
         let delegate = NotingDelegate(f.adapter, forwards: false)
         await f.transport.setDelegate(delegate)
         await f.connect()
-        let gate = await f.holdAfterTheTransportAnswer()
+        let gate = await f.holdTheJoinAnswer()
         defer { gate.open() }
         let join = f.join(generation: nil)
         try #require(await gate.waitForArrivals(1), "the join's end never reached the transport's answer")
