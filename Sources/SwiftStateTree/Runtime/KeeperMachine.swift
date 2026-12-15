@@ -751,8 +751,8 @@ extension KeeperModel {
     /// or answers the initialization's waiters (Review on #948, on #966). The empty-room timer's
     /// firing too. No keeper input waits behind a key (every `.normal` one has `waitsFor: nil`),
     /// so a full queue refuses nothing here; `.control` matters once the intake is closed, where
-    /// a refused firing would leave its ticket current with no timer left to run. Its step
-    /// re-checks the ticket and the room (Review r4 on #1037). The choice
+    /// a refused firing would leave the `.destroyTimer` key live with no fire left to run. Its
+    /// step re-checks the room (Review r4 on #1037; the key replaced the ticket, #1446). The choice
     /// depends on the input alone, as `TurnMachine.inputPolicy` requires.
     func inputPolicy(for input: KeeperInput) -> InputPolicy<KeeperKey> {
         switch input {
@@ -873,11 +873,10 @@ extension KeeperModel {
             } else if players.isEmpty {
                 store.withSide { $0.destroyFiringIgnored = true }
             }
-            // The keeper's timer task ends after the destruction it started (`shutdownIfIdle`
-            // awaits the drain), and callers rely on it (`destroyTimerForTesting`'s value): a
-            // drain this firing started, or found running, answers once it ends, as
-            // `.awaitDrained` does (Review r2 on #1037). A stale ticket or a room no longer
-            // empty answers at once.
+            // A caller of the fire (the test fire, `fireDestroyTimerForTesting`; the key's own
+            // fire has none): a drain this firing started, or found running, answers once it
+            // ends, as `.awaitDrained` does (Review r2 on #1037). A room no longer empty answers
+            // at once.
             if let caller = turn.input {
                 if drains {
                     parkPlainWait(caller, on: .drainEnded, behavior, store, &turn)

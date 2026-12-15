@@ -119,7 +119,8 @@ package struct ActionResultUnavailable: Error, Equatable {
     package let sequence: Int64
 }
 
-/// The empty-land destroy timer's handle (D16). A start staged in a turn body installs its task
+/// The reevaluation keeper's empty-land destroy timer handle (D16; a live keeper's timer is the
+/// core's `.destroyTimer` key since #1446). A start staged in a turn body installs its task
 /// here at the flush; a cancel before that marks the ticket, and the install then cancels the
 /// task. Decided under the lock, cancelled after it: `cancel()` can run cancellation handlers
 /// synchronously, and the lock isn't recursive.
@@ -7914,7 +7915,8 @@ extension KeeperModel {
         }
     }
 
-    /// The empty-land destroy timer. Its cancellation check runs before the hop to the keeper,
+    /// The reevaluation keeper's empty-land destroy timer (a live keeper's is the core's
+    /// `.destroyTimer` key, #1446). Its cancellation check runs before the hop to the keeper,
     /// so a rejoin (which cancels the ticket) and a new leave (which arms another) can both land
     /// between the check and the hop. The keeper then checks the ticket itself, in the segment
     /// that starts the drain (`destroyTimerFired`).

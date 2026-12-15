@@ -30,6 +30,43 @@ private func timerKeeper(_ clock: HeldTurnClock, _ name: String, box: PrologueKe
     }
 }
 
+/// The lands whose CanJoin resolver throws, by land ID (e3).
+private enum FailingJoinLands {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var failing: Set<String> = []
+    static func fail(_ landID: String) { lock.withLock { _ = failing.insert(landID) } }
+    static func fails(_ landID: String) -> Bool { lock.withLock { failing.contains(landID) } }
+}
+
+private struct TimerJoinFailure: Error {}
+
+@PlainData
+struct TimerJoinOutput: ResolverOutput {
+    let value: Int
+}
+
+/// Throws once its land is marked (`FailingJoinLands.fail`): the join's resolvers fail.
+struct TimerJoinResolver: ContextResolver {
+    typealias Output = TimerJoinOutput
+    static func resolve(ctx: ResolverContext) async throws -> TimerJoinOutput {
+        if FailingJoinLands.fails(ctx.landID) { throw TimerJoinFailure() }
+        return TimerJoinOutput(value: 1)
+    }
+}
+
+/// A tickless land whose CanJoin has a resolver, `DestroyWhenEmpty(after: 10 s)` on `clock`.
+private func failingJoinKeeper(_ clock: HeldTurnClock, landID: String) -> LandKeeper<DemoLandState> {
+    let definition = Land("e3", using: DemoLandState.self) {
+        Rules {
+            CanJoin(resolvers: TimerJoinResolver.self) { _, _, _, _ in .allow }
+        }
+        Lifetime { DestroyWhenEmpty(after: .seconds(10)) { _, _ in } }
+    }
+    return onHeldClock(clock) {
+        LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false, landID: landID)
+    }
+}
+
 @Suite("The empty-room timer on a core timer key (#1446)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct DestroyTimerOnCoreTests {
     private let p1 = PlayerID("p1"), c1 = ClientID("c1")
@@ -100,6 +137,56 @@ struct DestroyTimerOnCoreTests {
         try #require(await withinHangBound { await keeper.waitUntilDrained() }, "the land never drained")
     }
 
-    // e2, e3, o1, o3: drafted against the live core in the build slot (their seams need a run:
+    /// e3: a re-arm on a live key supersedes. The room empties at t0; at t1 a join whose
+    /// resolvers fail re-arms (the `.flowStep` handler's F-c arm): no player came back, so nothing
+    /// ended the key. The deadline moves to t1 + delay; t0 + delay passes with no fire, and t1 +
+    /// delay drains (M3: the arm skipped while the key is live → the deadline stays t0 + delay).
+    @Test("e3: a failed join's re-arm on a live key moves the deadline; the old one passes with no fire")
+    func rearmOnALiveKeySupersedes() async throws {
+        let clock = HeldTurnClock()
+        let landID = "e3:\(UUID().uuidString)"
+        let keeper = failingJoinKeeper(clock, landID: landID)
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s1"))
+        try await keeper.leave(playerID: p1, clientID: c1)
+        let first = try #require(await keeper.destroyDeadlineForTesting(), "the last leave arms the timer")
+        clock.advance(4)
+        FailingJoinLands.fail(landID)
+        await #expect(throws: (any Error).self) {
+            try await keeper.join(playerID: PlayerID("p2"), clientID: ClientID("c2"), sessionID: SessionID("s2"))
+        }
+        let second = try #require(await keeper.destroyDeadlineForTesting(), "the failed join left no timer")
+        #expect(second == first + .seconds(4), "the failed join's re-arm didn't move the deadline")
+        clock.advance(to: first)
+        #expect(await clock.waitForSleep(until: second), "the core never slept until the moved deadline")
+        #expect(await keeper.destroyTimerFiresForTesting() == 0, "a fire stepped at the old deadline")
+        #expect(!keeper.isDraining)
+        try await fireDestroyTimerAndAwaitDrain(keeper, clock)
+        #expect(await keeper.destroyTimerFiresForTesting() == 1)
+    }
+
+    /// o1: a commit before a due wake is delivered. The clock passes the deadline without
+    /// waking the core's sleep (`move(to:)`); a rejoin commits and ends the key; then the wake is
+    /// delivered: no fire steps (M1: the commit's cancel removed → the fire steps and drains).
+    @Test("o1: a rejoin committed while the deadline's wake is due but undelivered: the late wake steps no fire")
+    func commitBeforeADueWake() async throws {
+        let clock = HeldTurnClock()
+        let keeper = timerKeeper(clock, "o1")
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s1"))
+        try await keeper.leave(playerID: p1, clientID: c1)
+        let deadline = try #require(await keeper.destroyDeadlineForTesting(), "the last leave arms the timer")
+        #expect(await clock.waitForSleep(until: deadline), "the core never slept until the deadline")
+        clock.move(to: deadline + .seconds(1))
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s2"))
+        let firesAtCommit = await keeper.destroyTimerFiresForTesting()
+        #expect(await keeper.destroyDeadlineForTesting() == nil, "the rejoin's commit left the key live")
+        clock.advance(to: deadline + .seconds(1))
+        _ = await keeper.playerCount()
+        #expect(await keeper.destroyTimerFiresForTesting() == firesAtCommit, "the late wake stepped a fire after the commit")
+        #expect(!keeper.isDraining, "the late wake drained a room with a player")
+        #expect(await keeper.playerCount() == 1)
+        await keeper.forceShutdown()
+    }
+
+    // e2, o3: drafted against the live core in the build slot (their seams need a run:
     // the failing-join arm at KM:900, the due-but-undelivered wake's order, the claim window).
 }
