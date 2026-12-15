@@ -1,0 +1,6 @@
+# commit f74db384e324a23e29e57f2aa0a6749d13785d31 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# swift test --filter Probe1069Tests, with the .swift placed under Tests/SwiftStateTreeTransportTests/ (macOS)
+P1069 joined=s1 bound=true members=[s1] entry=Optional((clientID: Optional(c1), sessionID: Optional(s1), generation: epoch 1))
+P1069 after keeper-only leave: bound=true members=[s1] entry=nil leaves=1 rejectionsBefore=0
+✘ Test "PROBE #1069: a keeper-only leave leaves the adapter's session bound" recorded an issue at Probe1069Tests.swift:31:9: Expectation failed: await !adapter.isJoined(sessionID: s1)
+✘ Test run with 1 test in 1 suite failed after 0.017 seconds with 1 issue.
