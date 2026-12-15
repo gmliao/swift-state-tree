@@ -1001,13 +1001,15 @@ func testDestroyWhenEmptyStaleTimerDoesNotDrain() async throws {
     try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID) }
     try await keeper.leave(playerID: playerID, clientID: clientID)
     let stale = try #require(await keeper.destroyDeadlineForTesting())
+    // The old wake is due and undelivered across the rejoin and the leave.
+    #expect(await clock.waitForSleep(until: stale), "the core never slept until the first deadline")
+    clock.move(to: stale)
 
-    // A rejoin ends the key, and a leave five seconds later arms it again.
+    // A rejoin ends the key, and a leave arms it again.
     try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID) }
-    clock.advance(5)
     try await keeper.leave(playerID: playerID, clientID: clientID)
     let current = try #require(await keeper.destroyDeadlineForTesting())
-    #expect(current == stale + .seconds(5))
+    #expect(current == stale + .seconds(10))
 
     // The old deadline passes: the core goes back to sleep until the current one, no fire.
     clock.advance(to: stale)

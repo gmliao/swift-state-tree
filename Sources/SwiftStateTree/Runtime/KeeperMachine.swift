@@ -855,6 +855,9 @@ extension KeeperModel {
             // One fire, then the key ends, whatever the step decides: a later arm starts it fresh.
             // The fire reached this step only while the key was live with its timer (#1446), so it
             // is the current one.
+            // Tests: whether the fire found its key live (a test's sent fire may not).
+            let armed = turn.isLive(.destroyTimer)
+            store.withSide { $0.probe?(armed ? "destroy-timer-fire-armed" : "destroy-timer-fire-unarmed") }
             endDestroyTimer(store, &turn)
             destroyTimerFires += 1
             var drains = false

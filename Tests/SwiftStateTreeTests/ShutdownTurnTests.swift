@@ -469,6 +469,8 @@ struct ShutdownTurnTests {
         let stopReturned = EventLog()
         let shutdown = Task { await keeper.forceShutdown(); stopReturned.append("stop returned") }
         guard await drainStart.waitUntilEntered("the timer's drain starts") else { return }
+        // The sent fire found the key live: it stands for the key's own fire (#1446).
+        #expect(signals.count("destroy-timer-fire-armed") == 1, "the fire after the stop's step found no armed key")
         #expect(signals.count("shutdown-queued") == 1, "the stop never queued its shutdown input")
         #expect(await core.shutdownTurnAppliedForTesting() == false, "the shutdown input applied before the drain")
         // Read on the core (Review r2 on #1092): the stop is parked, still waiting for its turn,
@@ -648,12 +650,13 @@ private func failAfterTheLeaveStep(_ core: isolated LiveLandTurns, _ failure: La
 }
 
 /// At the end of the stop's step (`onInputSteppedForTesting`, step "shutdown"), posts the empty
-/// room timer's firing with `ticket` as the core's next input: it steps before the input drain the
+/// room timer's firing as the core's next input: it steps before the input drain the
 /// stop queued behind it.
 /// Posts the failure mail and the timer's firing in one segment on the core: no step runs
 /// between them, so the firing's step is the first that can see the mail.
 private func postFailureThenFireTimer(_ core: isolated LiveLandTurns, _ keeper: LandKeeper<ShutdownTurnState>, _ failure: LandFailure) {
     keeper.notePendingFailure(failure)
+    #expect(core.store.withSide { $0.destroyTimerArmedOnCore }, "the key wasn't armed at the fire's send")
     core.sendNoted(.destroyTimerFired)
 }
 
@@ -662,6 +665,7 @@ private func fireTimerAfterTheStopStep(_ core: isolated LiveLandTurns) {
     core.store.withSide { side in
         side.onInputSteppedForTesting = { [unowned core] name in
             guard name == "shutdown", fired.take() else { return }
+            // The side is borrowed by the stop's step here: the key's arm is read by the row, before.
             core.assumeIsolated { $0.sendNoted(.destroyTimerFired) } // lint-allow: turns-isolated: the post-step hook runs on the core inside the stop's step; it posts the timer's firing as the next input
         }
     }

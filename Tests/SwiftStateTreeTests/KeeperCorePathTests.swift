@@ -304,7 +304,11 @@ extension LiveLandTurns {
     /// The armed empty-room timer's fire, sent as its timer sends it (#1446, tests): a row calls
     /// it only after `destroyTimerArmedForTesting()` held. Awaited: a fire that started a drain
     /// or found one running answers once that drain ends.
-    func fireDestroyTimerForTesting() async {
+    func fireDestroyTimerForTesting(expectingArmed: Bool = true, sourceLocation: SourceLocation = #_sourceLocation) async {
+        // At the send, in this isolation: the key's own fire comes only while it is live.
+        if expectingArmed {
+            #expect(store.withSide { $0.destroyTimerArmedOnCore }, "the key wasn't armed at the fire's send", sourceLocation: sourceLocation)
+        }
         _ = try? await callNoted(.destroyTimerFired, cancellation: .ignoresCancel)
     }
     /// The callers waiting in the core's barrier (tests).
@@ -1984,18 +1988,21 @@ struct KeeperCoreDestroyTimerTests {
         let definition = Land("core-destroy-timer-closed-intake", using: DemoLandState.self) {
             Lifetime { DestroyWhenEmpty(after: .seconds(600)) { _, _ in } }
         }
-        let keeper = LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false)
+        let clock = HeldTurnClock()
+        let keeper = onHeldClock(clock) {
+            LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false)
+        }
         let playerID = PlayerID("p1"), clientID = ClientID("c1")
         try await keeper.join(playerID: playerID, clientID: clientID, sessionID: SessionID("s1"))
         try await keeper.leave(playerID: playerID, clientID: clientID)
         let core = try #require(keeper.liveTurns)
-        try #require(await core.destroyTimerArmedForTesting(), "the last leave arms the timer")
+        let deadline = try #require(await keeper.destroyDeadlineForTesting(), "the last leave arms the timer")
         await core.closeIntakeForTesting()
         #expect(!keeper.isDraining)
-        if case .timedOut = await raceDeadline(.seconds(10), { await core.fireDestroyTimerForTesting() }) {
-            Issue.record("the firing never returned"); return
-        }
-        #expect(keeper.isDraining, "the closed intake refused the firing")
+        // The key's own delivery (#1446), not a sent input: the clock reaches the deadline.
+        clock.advance(to: deadline)
+        try #require(await withinHangBound { await keeper.waitForDestroyTimerFiresForTesting(1) }, "the closed intake refused the key's fire")
+        #expect(keeper.isDraining, "the fire stepped but drained nothing")
     }
 
     /// After the core ended (`.endCoreForTesting`; the owner's end later), an armed timer's
@@ -2014,7 +2021,7 @@ struct KeeperCoreDestroyTimerTests {
         try #require(await core.destroyTimerArmedForTesting(), "the last leave arms the timer")
         await core.endCoreForTesting()
         #expect(await keeper.destroyDeadlineForTesting() == nil, "the end left the armed timer's key live (#1446)")
-        if case .timedOut = await raceDeadline(.seconds(10), { await core.fireDestroyTimerForTesting() }) {
+        if case .timedOut = await raceDeadline(.seconds(10), { await core.fireDestroyTimerForTesting(expectingArmed: false) }) {
             Issue.record("the firing after the end parked its caller")
         }
     }
@@ -2029,12 +2036,14 @@ struct KeeperCoreDestroyTimerTests {
         try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
         try await keeper.leave(playerID: playerID, clientID: clientID)
         let stale = try #require(await keeper.destroyDeadlineForTesting())
+        // The old wake is due and undelivered across the rejoin and the leave.
+        #expect(await clock.waitForSleep(until: stale), "the core never slept until the first deadline")
+        clock.move(to: stale)
 
         try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
-        clock.advance(5)
         try await keeper.leave(playerID: playerID, clientID: clientID)
         let current = try #require(await keeper.destroyDeadlineForTesting())
-        #expect(current == stale + .seconds(5))
+        #expect(current == stale + .seconds(10))
 
         clock.advance(to: stale)
         #expect(await clock.waitForSleep(until: current), "the core never slept until the current deadline")

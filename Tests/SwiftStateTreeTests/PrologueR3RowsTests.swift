@@ -107,6 +107,8 @@ struct PrologueR3RowsTests {
         let snapshot = try await Self.fireAndStepRearm(core, keeper: keeper)
         try #require(snapshot.failure?.kind == .keeperReentry, "\(snapshot)")
         #expect(snapshot.drainRequested, "\(snapshot)")
+        // The re-arm's intent reached the step's end on a land its body failed: dropped (#1446).
+        #expect(!snapshot.destroyKeyLive, "an arm on a failed land started the key: \(snapshot)")
         try #require(await withinHangBound { await keeper.waitUntilDrained() }, "The land did not drain")
     }
 
@@ -142,6 +144,7 @@ struct PrologueR3RowsTests {
         _ core: isolated LiveLandTurns, keeper: LandKeeper<PrologueState>
     ) throws -> StepEnd {
         try #require(core.core.read { $0.hasJoinInFlight })
+        #expect(core.store.withSide { $0.destroyTimerArmedOnCore }, "the key wasn't armed at the fire's send")
         core.sendNoted(.destroyTimerFired)
         try #require(core.store.withSide { $0.destroyFiringIgnored })
         return observeStep(core, keeper, .tickDue()) { label in
@@ -171,7 +174,8 @@ struct PrologueR3RowsTests {
         core.setInTurnProbeForTesting(nil)
         let end = StepEnd(
             failure: keeper.failure, flowFailure: core.core.read { $0.flows.landFailure },
-            drainRequested: core.core.read { $0.drainRequested }
+            drainRequested: core.core.read { $0.drainRequested },
+            destroyKeyLive: core.core.read { $0.destroyTimerDeadline != nil }
         )
         // The teardown runs on the next control step, after the tested step's state was read.
         core.sendNoted(.requestJoinSyncTurn)
@@ -182,9 +186,10 @@ struct PrologueR3RowsTests {
         let failure: LandFailure?
         let flowFailure: String?
         let drainRequested: Bool
+        let destroyKeyLive: Bool
 
         var description: String {
-            "keeperFailure=\(failure?.description ?? "nil"), flowFailure=\(flowFailure ?? "nil"), drainRequested=\(drainRequested)"
+            "keeperFailure=\(failure?.description ?? "nil"), flowFailure=\(flowFailure ?? "nil"), drainRequested=\(drainRequested), destroyKeyLive=\(destroyKeyLive)"
         }
     }
 }

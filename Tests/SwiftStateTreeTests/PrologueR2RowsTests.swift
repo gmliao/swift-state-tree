@@ -123,6 +123,7 @@ private func fireAndReadPruningStep(
     _ core: isolated LiveLandTurns, _ keeper: LandKeeper<PrologueState>
 ) throws -> (failure: String?, drainRequested: Bool) {
     try #require(core.core.read { $0.hasJoinInFlight })
+    #expect(core.store.withSide { $0.destroyTimerArmedOnCore }, "the key wasn't armed at the fire's send")
     core.sendNoted(.destroyTimerFired)
     try #require(core.store.withSide { $0.destroyFiringIgnored })
     // Step only the tick so no queued input can request teardown before the snapshot.

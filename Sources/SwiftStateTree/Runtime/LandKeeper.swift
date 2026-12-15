@@ -1857,6 +1857,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol, DomainMem
         side.playerServices = source.playerServices
         // The source's test holds, so a staged start on the core reaches the same hold points.
         side.holdPoints = source.holdPoints
+        // The twin's empty-room timer is the `.destroyTimer` key, as its source's core's (#1446).
+        side.destroyTimerOnCore = true
         // The source's mid-step audit of the action tables (tests turn it on for both paths).
         side.actions.auditOn = source.auditOn
         // A guarded entry refused on this keeper while the core steps (they share the sentinel)
