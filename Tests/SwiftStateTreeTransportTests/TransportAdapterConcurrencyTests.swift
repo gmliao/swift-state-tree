@@ -305,37 +305,6 @@ struct JoinDuringLeaveResolver: ContextResolver {
     }
 }
 
-/// The adapter core's parks, seen at each segment's end (`observeParksForTesting`), as in
-/// `TransportAdapterJoinFlipTests`: a gate's park is an event here.
-private final class JoinDuringLeaveParks: @unchecked Sendable {
-    private let lock = NSLock()
-    private var last = 0
-    private var waits: [(above: Int, gate: TestGate, fired: Bool)] = []
-
-    /// The parked count at the latest segment end.
-    var current: Int { lock.withLock { last } }
-
-    /// A gate that gets one arrival at the first segment end with more than `above` parked.
-    func whenAbove(_ above: Int) -> TestGate {
-        let gate = TestGate()
-        gate.open()
-        lock.withLock { waits.append((above, gate, false)) }
-        return gate
-    }
-
-    func note(_ parked: Int) {
-        var fired: [TestGate] = []
-        lock.withLock {
-            last = parked
-            for index in waits.indices where !waits[index].fired && parked > waits[index].above {
-                waits[index].fired = true
-                fired.append(waits[index].gate)
-            }
-        }
-        for gate in fired { Task { await gate.arrive() } }
-    }
-}
-
 @Test("Join during leave maintains state consistency", .joinBudgetOff, .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 func testJoinDuringLeave() async throws {
     // Arrange
@@ -395,14 +364,12 @@ func testJoinDuringLeave() async throws {
     await h.settle()
     #expect(await adapter.isJoined(sessionID: session1), "Session 1 should be joined")
 
-    // Holds the second join's item at `.membershipQueued`, before its lane gate: the leave's
-    // item is the queue's first arrival from here, the join's the second.
-    let joinQueued = TestGate()
-    defer { joinQueued.open() }
-    await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued, arrival: 2) { await joinQueued.arrive() }.hook)
-    let parks = JoinDuringLeaveParks()
-    // Debug builds only: a release build has no park hook, and skips the park wait below.
-    let parksObserved = await adapter.observeParksForTesting { parked, _ in parks.note(parked) }
+    // The second join's intake, as an event: the keeper's begin step took it in (#546 B3-3d D1,
+    // 1c-2d: a join's start no longer queues behind another session's leave on the adapter's
+    // `.membership`; the keeper's intake orders it behind the player's leave in flight).
+    let joinTaken = TestGate()
+    joinTaken.open()
+    keeper.testPort.attach(KeeperHarnessSeams(joinTaken: { [session2 = SessionID("sess-2")] in if $0 == session2 { Task { await joinTaken.arrive() } } }))
 
     // Act: the first session's leave starts, and is held in its OnLeave resolver. Its end is
     // reported through a gate, so the test never awaits a call a regression could park.
@@ -418,8 +385,8 @@ func testJoinDuringLeave() async throws {
         return
     }
 
-    // Act: while the leave is in flight, a second session joins as the same player. Its item
-    // queues behind the leave in the adapter's membership queue, and parks at its lane gate.
+    // Act: while the leave is in flight, a second session joins as the same player. The keeper's
+    // intake finds the player's leave in flight and parks the join behind its end (`.awaitLeave`).
     await h.connect(session2, clientID: client2)
     let joinRequest2 = TransportMessage.join(
         requestID: "join-2",
@@ -437,19 +404,12 @@ func testJoinDuringLeave() async throws {
         await joinEnded.arrive()
     }
     defer { joinTask.cancel() }
-    guard await joinQueued.waitForArrivals(1) else {
-        Issue.record("the second join never reached the membership queue during the leave")
+    guard await joinTaken.waitForArrivals(1) else {
+        Issue.record("the second join never reached the keeper's intake during the leave")
         return
     }
-    // Released into its lane gate: it parks there, behind the held leave, before anything is read.
-    let joinParked = parks.whenAbove(parks.current)
-    joinQueued.open()
-    if parksObserved {
-        guard await joinParked.waitForArrivals(1) else {
-            Issue.record("the second join never parked at its lane gate behind the leave")
-            return
-        }
-    }
+    // Parked in the intake's step, behind the leave's end, before anything is read.
+    #expect(await keeper.leaveEndWaiterCountForTesting(pid) == 1, "the second join isn't waiting for the leave's end")
     // The leave is held: the second join's OnJoin hasn't run, and the first's OnLeave isn't applied.
     let during = await keeper.currentState()
     #expect(during.joinCount == 1, "the second join's OnJoin ran during the leave")

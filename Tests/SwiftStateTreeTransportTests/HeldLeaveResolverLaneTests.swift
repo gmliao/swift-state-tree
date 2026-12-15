@@ -1,10 +1,11 @@
 // Tests/SwiftStateTreeTransportTests/HeldLeaveResolverLaneTests.swift
 //
 // #363: a held OnLeave resolver of one player, and what other players' joins and leaves do
-// meanwhile. At the keeper they proceed. Through the adapter they queue behind the leave on the
-// land-wide membership lane (`landLane`), so a slow resolver holds them up to its deadline.
-// The adapter rows pin the second as a known issue; whether leaves should leave the lane is a
-// design choice (#363).
+// meanwhile. At the keeper they proceed. Through the adapter a leave queues behind the leave on
+// the land-wide membership lane (`landLane`), so a slow resolver holds it up to its deadline; a
+// join no longer does (#546 B3-3d D1: a join's start takes only its session's lane). The adapter
+// row pins the leave as a known issue; whether leaves should leave the lane is a design choice
+// (#363).
 
 import Foundation
 import Testing
@@ -77,7 +78,7 @@ struct HeldLeaveResolverLaneTests {
     /// `.membershipQueued` (the second arrival after the setup: A's leave is the first), and
     /// the lanes' snapshot then says whether it waits behind A: the land lane owned by A's
     /// leave with the op queued. Nothing is timed: the lanes are read at that event.
-    @Test("adapter: while player A's OnLeave resolver is held, another player's op is queued behind it (known issue #363)",
+    @Test("adapter: while player A's OnLeave resolver is held, another player's leave is queued behind it (known issue #363); a join isn't (#546 D1)",
           arguments: ["join", "leave"])
     func adapterQueuesBehindTheLeave(op: String) async throws {
         let gate = TestGate()
@@ -114,8 +115,13 @@ struct HeldLeaveResolverLaneTests {
         }
         #expect(await opQueued.waitForArrivals(1), "the other player's op reached the membership queue")
         let lanes = await adapter.membershipLanesForTesting()
-        withKnownIssue("#363: the op queues behind A's held leave resolver on the land lane") {
-            #expect(lanes.land.queue.isEmpty, "the op waits behind A's leave: land lane owner \(String(describing: lanes.land.owner)), queue \(lanes.land.queue.count)")
+        if op == "join" {
+            // Since #546 B3-3d D1 (1c-2d) a join's start takes only its session's lane.
+            #expect(lanes.land.queue.isEmpty, "the join waits behind A's leave: land lane owner \(String(describing: lanes.land.owner)), queue \(lanes.land.queue.count)")
+        } else {
+            withKnownIssue("#363: the leave queues behind A's held leave resolver on the land lane") {
+                #expect(lanes.land.queue.isEmpty, "the op waits behind A's leave: land lane owner \(String(describing: lanes.land.owner)), queue \(lanes.land.queue.count)")
+            }
         }
         gate.open()
         _ = await aLeave.value
