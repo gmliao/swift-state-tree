@@ -23,6 +23,11 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// it returned (#546 B3-3d 1c, r29f): the join admitted (or refused), its outcome not yet
     /// published to the attempt.
     case keeperJoinOutcomeBeforeReturn
+    /// The owed command with its answer in hand, before its credited post (#546 B3-3d 1c-2c,
+    /// §R16.4.7): the keeper's join returned, and the answer's decision hasn't run. Replaces the
+    /// end chain's `.keeperJoinReturned` and its join-end `.registrationGeneration` and
+    /// `.registrationTransportAnswered`.
+    case joinAnswerStep
     /// The delayed follow-up of a dropped initial sync (#564), before its `syncNow()`, so a test
     /// decides when that cycle runs instead of racing its 100 ms delay.
     case failedPlanFollowUp
@@ -3564,6 +3569,7 @@ package actor TransportAdapter: TransportDelegate {
             attemptEnd?.advance(to: .outcomeReceived)
             await self.holds.at(.keeperJoinOutcome)
             let answer = JoinAnswer(identity: identity, playerID: playerID, ended: ended, inserted: nil)
+            await self.holds.at(.joinAnswerStep)
             return try await withCheckedThrowingContinuation { continuation in
                 self.awaitJoinAnswer(answer, thrown: thrown, clientID: clientID, credit: credit, continuation: continuation)
             }
