@@ -67,7 +67,7 @@ Each source of §3 keeps a row that reaches it (P2). 2e's PR runs a mutant per s
 | | `eventOverflow` (W before Z) | r26h | Z before W |
 | | `JoinFlipError` (reconnect) | the router variant ×2 | the waiter skipped |
 | Z on a stale exit | `landClosed` | C-M4 | Z ignored (P3's v1 is this mutant, red there) |
-| ledger fallback | nil, not stale | differential "every scenario" ×6; final-frame close through the router; outbound-ceiling close; close outside the queue | the ledger counted as stale |
+| ledger fallback | nil, not stale | differential "every scenario" ×6; final-frame close through the router; outbound-ceiling close; close outside the queue; r2h (added in 2e: none of these reads the stale count, so the mutant survived them) | the ledger counted as stale |
 | mark fallback | nil, stale, answered by close | the pinned leave-sync row; f12 failureCloses; final-frame close at `.joinAnswerStep` and `.keeperJoinOutcome` | `markAnsweredByClose` dropped |
 | unadmitted, not live / router's end | nil (stale) | the cell-7 row; attempt ended between insert and admission; M8 (the router's end after the insert). 1c-2d's `voidBySupersede` is a new writer of the same end, between insert and admission: M8 covers the branch, and 2e adds a void-after-insert row once 1c-2d lands | the router's end skipped |
 | unadmitted, ledger | nil | r19b; H1 retry; H1b; M8 | the ledger skipped |
@@ -118,3 +118,5 @@ Probes: none — rev 0.2.3 names the three serial failures behind rev 0.1's outp
 Probes: none — rev 0.2.4 states #1588's re-anchor of the three rows at a22d5a971 (Main's relay of Review and Code-1's triage); no new output.
 
 Probes: P1–P4 rerun at 24cde0f11 (1c-2d's head: main, 1c-2c, 1c-2d), macOS, Swift 6.4.2, debug; the same four scripts, their outputs replaced: `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P1-cells.sh` (output `P1-cells.out`: the green rerun, then the first run with its ✘), `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P2-cells-rows.sh` (`P2-cells-rows.out`), `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P3-answer-equivalence-v1.sh` (`P3-answer-equivalence-v1.out`), `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P4-answer-equivalence-v2.sh` (`P4-answer-equivalence-v2.out`).
+
+Probes: none — rev 0.3.1 adds r2h to §5's ledger row: the 2e mutant run showed the ledger-as-stale mutant surviving every row listed there (none reads the stale count); r2h kills it. No new probe output.
