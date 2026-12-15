@@ -64,10 +64,11 @@ Receivers (#1591): a member read `x.name` (also `self.x.name`, `x?.name`, `a.b.n
 declared type or bound to a type's initializer (`let x = Foo(…)`), or a stored or computed
 property of the enclosing type, extensions and the imported modules' types included. On an
 optional dictionary member a call after a plain `.` is Optional's (`plan.heldEvents.flatMap`),
-`?.` reaches the dictionary. A member read isn't shadowed by a local of its spelling. Otherwise
-(a receiver that is a call, a subscript, `$0`, a closure parameter, a local whose type is
-inferred from anything but an initializer, a member the type inherits or gets from a protocol,
-or a generic parameter's member) the spelling decides, with the precedence above: one module
+`?.` reaches the dictionary. A typealias of a type (`Foo`, `Foo<T>`) is followed one level; an
+alias of an alias, or of a collection or a tuple, falls back. A member read isn't shadowed by a
+local of its spelling. Otherwise (a receiver that is a call, a subscript, `$0`, a closure
+parameter, a local whose type is inferred from anything but an initializer, a member the type
+inherits or gets from a protocol, or a generic parameter's member) the spelling decides, with the precedence above: one module
 declaration of `name` as something else then still hides a dependency's dictionary `name` read
 through that receiver; the self-test pins that fallback.
 Shapes it still misses (#1105 n2; none occurs in the module today): a typealias'd dictionary, a
@@ -359,6 +360,7 @@ def own_ordered_names(text: str, names: set) -> set:
 TYPE_HEAD = re.compile(r"\b(?:struct|class|actor|enum|extension|protocol)\s+([\w.]+)")
 TYPED = re.compile(r"\b(?:var|let)\s+(\w+)\s*:\s*([^={]+?)\s*(?:[={]|$)")
 CONSTRUCTED = re.compile(r"\b(?:var|let)\s+(\w+)\s*=\s*(?:try\s+|await\s+)*([A-Z]\w*)(?:<[^>]*>)?\(")
+TYPEALIAS = re.compile(r"\btypealias\s+(\w+)(?:<[^>]*>)?\s*=\s*(.+)")
 PARAM_TYPED = re.compile(r"[(,]\s*(?:\w+\s+)?(\w+)\s*:\s*" + OWNERSHIP + r"(?:@\w+\s+)*([^,()={]+)")
 
 
@@ -426,8 +428,9 @@ def type_scopes(codes):
 
 
 def index_types(texts):
-    """Every type's members across `texts`, extensions merged: {type: {member: (kind, type)}}."""
-    types = {}
+    """Every type's members across `texts`, extensions merged: {type: {member: (kind, type)}}. A
+    typealias of a type reads as that type, one level (`typealias LA = L`)."""
+    types, aliases = {}, {}
     for text in texts:
         codes = [code_of(line) for line in text.splitlines()]
         blocks, inner = type_scopes(codes)
@@ -435,11 +438,18 @@ def index_types(texts):
         depth = 0
         for i, code in enumerate(codes):
             b = inner[i]
+            for m in TYPEALIAS.finditer(code):
+                target = type_name(m.group(2))
+                if target:
+                    aliases.setdefault(m.group(1), target)
             if b is not None and i != b[0] and depth == b[3] + 1 and not holding[i]:
                 members = types.setdefault(b[2].group(1).split(".")[-1], {})
                 for name, kind, of in member_kind(code):
                     members.setdefault(name, (kind, of))
             depth += code.count("{") - code.count("}")
+    for alias, target in aliases.items():
+        if alias not in types and target in types:
+            types[alias] = types[target]
     return types
 
 
@@ -709,6 +719,9 @@ def self_test() -> int:
         # dictionary (TA's `plan.heldEvents.flatMap { … }`).
         "struct Q {\n    var held: [Int: Int]?\n}\nfunc g(q: Q) {\n    let a = q.held.flatMap { $0 }\n}\n": (0, 0),
         "struct Q {\n    var held: [Int: Int]?\n}\nfunc g(q: Q) {\n    let a = q.held?.map { $0 }\n}\n": (1, 0),
+        # A typealias of a type is followed one level (#1594 review n1).
+        "struct L {\n    var byID: [Int]\n}\nstruct Other {\n    var byID: [Int: Int]\n}\ntypealias LA = L\n"
+        "func g(l: LA) {\n    for x in l.byID { use(x) }\n}\n": (0, 0),
         # An unknown receiver, or a known type without the member, falls back to the spelling.
         "func g() {\n    for (k, v) in mystery.byID { use(k, v) }\n}\n": (1, 0),
         "struct L {\n    var n: Int\n}\nfunc g(l: L) {\n    for (k, v) in l.byID { use(k, v) }\n}\n": (1, 0),
