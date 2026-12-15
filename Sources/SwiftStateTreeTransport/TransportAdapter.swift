@@ -5949,7 +5949,7 @@ package actor TransportAdapter: TransportDelegate {
         return held
     }
 
-    /// This cycle's recipients, in membership order.
+    /// This cycle's recipients, in membership order (sorted by player, then session: #1105).
     private func syncPhaseRecipients() -> [SyncPhaseRecipient] {
         var recipients: [SyncPhaseRecipient] = []
         recipients.reserveCapacity(membershipCoordinator.joinedCount())
