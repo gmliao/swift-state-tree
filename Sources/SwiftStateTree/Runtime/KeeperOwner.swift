@@ -548,6 +548,16 @@ extension LiveLandTurns {
         return core.read { KeeperAttachment(ticket: $0.syncBinding.current, provenance: $0.attachmentProvenance) }
     }
 
+    /// `LandKeeper.destroyDeadlineForTesting` (#1446): the `.destroyTimer` key's instant.
+    func destroyDeadlineForTesting() -> TurnInstant? {
+        core.read { $0.destroyTimerDeadline }
+    }
+
+    /// `LandKeeper.destroyTimerFiresForTesting` (#1446): the fires that stepped.
+    func destroyTimerFiresForTesting() -> Int {
+        core.read { $0.destroyTimerFires }
+    }
+
     /// `LandKeeper.hasTickLoopForTesting` / `hasSyncLoopForTesting`: the loops' schedule.
     func hasLoopsForTesting() -> (tick: Bool, sync: Bool) {
         let loops = loopScheduleForTesting()

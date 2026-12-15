@@ -632,16 +632,33 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol, DomainMem
     }
 
 
-    /// The empty-room destroy timer, if one is armed (tests only): awaiting its value waits for
-    /// the timer and the destruction it starts, or returns at once once it was cancelled.
+    /// The reevaluation keeper's empty-room destroy timer, if one is armed (tests only):
+    /// awaiting its value waits for the timer and the destruction it starts, or returns at once
+    /// once it was cancelled. A live keeper's timer is a core key with no task (#1446): nil;
+    /// read `destroyDeadlineForTesting` instead.
     func destroyTimerForTesting() -> Task<Void, Never>? {
-        if let liveTurns {
-            // A read: `forwardSync` binds, and like the actor accessor it initializes nothing.
-            return forwardSync(to: liveTurns) { core in
-                core.store.withSide { $0.destroyTicket?.installedTask }
-            }
-        }
+        if liveTurns != nil { return nil }
         return turnSide.destroyTicket?.installedTask
+    }
+
+    /// A live keeper's armed empty-room timer instant (#1446): the arming batch's `now + delay`,
+    /// nil while `.destroyTimer` isn't live. Nil on the actor path (tests only).
+    func destroyDeadlineForTesting() -> TurnInstant? {
+        guard let liveTurns else { return nil }
+        return forwardSync(to: liveTurns) { $0.destroyDeadlineForTesting() }
+    }
+
+    /// A live keeper's empty-room timer fires that stepped, whatever each decided (#1446, tests).
+    func destroyTimerFiresForTesting() -> Int {
+        guard let liveTurns else { return 0 }
+        return forwardSync(to: liveTurns) { $0.destroyTimerFiresForTesting() }
+    }
+
+    /// Returns once a live keeper's empty-room timer has stepped `count` fires (#1446, tests):
+    /// the event a "no drain" row waits on instead of a quiet period.
+    func waitForDestroyTimerFiresForTesting(_ count: Int, within bound: Duration? = nil) async {
+        guard let liveTurns else { return }
+        await liveTurns.waitForWaitCountForTesting(.destroyTimerFires, atLeast: count, within: bound)
     }
 
     /// Whether the tick loop has been started (tests only).
@@ -1117,12 +1134,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol, DomainMem
                 notedFailure: landNotedFailure,
                 transport: transport
             )
-            // The empty-room timer reports to the core (the side's keeper reference stays empty),
-            // reached through a weak reference filled once the core exists.
-            coreSide.destroyTimerTarget = { [coreReference] ticket in
-                guard let core = coreReference.core else { return }
-                await core.destroyTimerFired(ticket)
-            }
+            // The empty-room timer is the core's `.destroyTimer` key (#1446): bodies record an
+            // intent that the core applies at the entry's end.
+            coreSide.destroyTimerOnCore = true
             self.transport = nil
             self.turnSide.attachedTransport = nil
             let store = KeeperSideStore(side: coreSide)
@@ -5167,19 +5181,19 @@ extension KeeperModel {
         // cancelled any armed ticket (`drainBegin`).
         guard !side.isDraining else { return }
         guard players.isEmpty, let delay = behavior.ops.config.destroyWhenEmptyAfter else { return }
+        // The core path (#1446): the arm is an intent, applied at the entry's end as the
+        // `.destroyTimer` key's timer. A new arm resets an ignored firing, as a new ticket did.
+        if side.destroyTimerOnCore {
+            side.destroyTimerIntent = .arm(delay)
+            side.destroyFiringIgnored = false
+            return
+        }
+        // The reevaluation keeper's actor path: its ticket and Task (until #612).
         let ticket = side.replaceDestroyTicket()
         // A copy, so the timer doesn't hop to the keeper for it.
         let holds = side.holdPoints
         let keeperReference = side.keeperReference
         let probe = side.probe
-        if let target = side.destroyTimerTarget {
-            // The core path: the firing is the core's input, after the side's hold point.
-            outputs.stage {
-                ticket.install(KeeperModel.destroyTimer(after: delay, ticket: ticket, holds: holds, target: target))
-                probe?("destroy-timer-installed")
-            }
-            return
-        }
         outputs.stage { [weak keeperReference] in
             let keeper = keeperReference?.keeper as? any KeeperOwnerIdentity
             ticket.install(KeeperModel.destroyTimer(after: delay, keeper: keeper, ticket: ticket, holds: holds))
@@ -7917,26 +7931,6 @@ extension KeeperModel {
             guard !Task.isCancelled else { return }
             await holds.at(.destroyTimerFired)
             await keeper?.destroyTimerFired(ticket)
-        }
-    }
-
-    /// The core path's timer (4d-5): the same sleep and cancellation check, the side's hold
-    /// point, then `target`, which sends the core `.destroyTimerFired`.
-    static func destroyTimer(
-        after delay: Duration,
-        ticket: DestroyTicket,
-        holds: HoldPoints<LandKeeperHoldPoint>,
-        target: @escaping @Sendable (DestroyTicket) async -> Void
-    ) -> Task<Void, Never> {
-        Task {
-            do {
-                try await safeTaskSleep(for: delay)
-            } catch {
-                return
-            }
-            guard !Task.isCancelled else { return }
-            await holds.at(.destroyTimerFired)
-            await target(ticket)
         }
     }
 

@@ -17,6 +17,11 @@ enum KeeperKey: Hashable, Sendable {
     /// earlier of the next sync and the next tick (`armLoops`). The drain's start and the
     /// failure teardown end it (`endLoops`).
     case loops
+    /// The empty-room destroy timer (#1446): live from an arm to its fire's step, a cancel (a
+    /// rejoin's insert, the drain's start), the failure teardown or the core's end. One timer,
+    /// at the arming batch's `now + delay`; a re-arm supersedes it. A fire already on its way
+    /// is dropped with the key, which is what the ticket did by hand before.
+    case destroyTimer
 }
 
 /// What a caller waits on in the core's barrier (#953, `Turn.wait`).
@@ -147,6 +152,8 @@ enum KeeperWaitCount: Hashable, Sendable {
     /// 5c). A runner that can't settle the land (it holds another input's resolver) learns that
     /// the join's tick is due.
     case joinsAwaitingTick
+    /// The empty-room timer's fires that stepped (#1446, `destroyTimerFires`).
+    case destroyTimerFires
 }
 
 /// What a waiting caller holds; it comes back once, released or ended.
@@ -296,14 +303,12 @@ enum KeeperInput: Sendable {
     /// send `.awaitInitialized` first, and answer `.refused(.draining)` when the initialization
     /// failed; a closed intake (`TurnError.closed`) is `.refused(.draining)` too, not a throw.
     case serverInput(any ServerInputPayload)
-    /// The empty-room timer fired (4d-5): the keeper's `destroyTimerFired`, on the core.
-    /// Its step drains only while `ticket` is still the side's current one (#896). A stale ticket
-    /// or a room that isn't empty answers `.done` at once; a firing that started a drain or found
-    /// one running parks its caller in `drainEnded`, so the timer's task ends after that drain,
-    /// as the keeper's `shutdownIfIdle` awaits it (Review r2 on #1037, MF-a). The core side's
-    /// keeper reference is empty by design, so the timer reaches the core through this input,
-    /// not the keeper.
-    case destroyTimerFired(DestroyTicket)
+    /// The empty-room timer fired (#1446): `.destroyTimer`'s timer input. It reaches the step
+    /// only while the key is live with that timer: a rejoin, a re-arm, the drain's start, the
+    /// failure teardown or the core's end dropped any fire on its way (#896's stale ticket, now
+    /// by construction). The step ends the key, then drains an empty room with nothing in
+    /// flight. A `.control` input.
+    case destroyTimerFired
     /// A land failure found outside the keeper, queued by its `landFailure` mail's step
     /// (`handleMail`, #1335 F5-0), which noted it first. As the keeper's: on a live land not yet
     /// ending, a pending `.landFailure` item at the next sequence, applied by the next input turn
@@ -840,16 +845,18 @@ extension KeeperModel {
             withUnsafeMutablePointer(to: &turn) { t in
                 stepTakingOnFailure(behavior, store, t) { m, side, outputs in m.syncFollowUpDueBody(behavior, &side, &outputs, id: id) }
             }
-        case let .destroyTimerFired(ticket):
+        case .destroyTimerFired:
             // After the core ended (`endCore`, `.land` not live), nothing answers `drainEnded`
             // again: answered at once (Review r4 on #1037).
             guard turn.isLive(.land) else {
                 if let caller = turn.input { turn.reply(to: caller, .success(.done)) }
                 break
             }
-            // As the keeper's `destroyTimerFired`: the ticket check and the drain's start are one
-            // step. A stale ticket (a rejoin cancelled it, a later leave replaced it) drains nothing.
-            let current = store.withSide { $0.destroyTicket === ticket }
+            // One fire, then the key ends, whatever the step decides: a later arm starts it fresh.
+            // The fire reached this step only while the key was live with its timer (#1446), so it
+            // is the current one.
+            endDestroyTimer(store, &turn)
+            destroyTimerFires += 1
             var drains = false
             // A reservation is a player on its way back in (a takeover between its kick and its
             // insert, #1097 step 6): the room isn't empty for the timer while one is held. The
@@ -860,10 +867,10 @@ extension KeeperModel {
             // A join in flight is the same (#954 5c): on a tick land the join flow commits at the
             // next tick, and only the commit inserts the player and cancels the timer. The
             // attempt's end re-arms it (`endOfStep`, `pruneJoinRows`).
-            if current, players.isEmpty, membership.rejoinReservations.isEmpty, membership.leavesInFlight.isEmpty, !hasJoinInFlight {
+            if players.isEmpty, membership.rejoinReservations.isEmpty, membership.leavesInFlight.isEmpty, !hasJoinInFlight {
                 startDrainIfIdle(behavior, store, &turn, cause: .emptyTimeout)
                 drains = drainRequested && drainPhase != .finished
-            } else if current, players.isEmpty {
+            } else if players.isEmpty {
                 store.withSide { $0.destroyFiringIgnored = true }
             }
             // The keeper's timer task ends after the destruction it started (`shutdownIfIdle`
@@ -1326,6 +1333,8 @@ extension KeeperModel {
     mutating func handleAbandoned(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<KeeperModel>) {
         defer { reportSubModels(turn.behavior, route: "abandoned") }
         runEntryEndingFailedStep(&turn) { m, turn in m.handleAbandonedRoute(request, why, &turn) }
+        // A flow link this entry ran may have armed or cancelled the timer without `endOfStep`.
+        if let store = turn.behavior.sideStore { applyDestroyTimerIntent(store, &turn) }
     }
 
     private mutating func handleAbandonedRoute(_ request: RequestID, _ why: Abandonment, _ turn: inout Turn<KeeperModel>) {
@@ -1402,7 +1411,7 @@ extension KeeperModel {
         withTestHooks(behavior) { $0.testWaitReleaseScans += 1 }
         var leaveEndWaiters: [PlayerID: Int]?
         for kind in kinds {
-            let work = requestedSyncWork, inFlight = debugInFlightWork, drainScheduled = inputDrainScheduled
+            let work = requestedSyncWork, inFlight = debugInFlightWork, drainScheduled = inputDrainScheduled, fires = destroyTimerFires
             let arrivals = withTestHooks(behavior) { ($0.initializationArrivals, $0.freezeArrivals) }
             let initialization = (arrivals.0, didInitialize), freezes = arrivals.1
             if kind == .waitCount, leaveEndWaiters == nil { leaveEndWaiters = leaveEndWaiterCounts(&turn) }
@@ -1415,7 +1424,8 @@ extension KeeperModel {
                 case .inputDrainIdle: return !drainScheduled
                 case let .requestedSyncWork(atMost): return work <= atMost
                 case let .waitCount(count, atLeast):
-                    return Self.waitCountReached(count, atLeast: atLeast, initialization: initialization, freezes: freezes, joinsAwaitingTick: joinsAwaitingTick, leaveEndWaiters: counts)
+                    return Self.waitCountReached(count, atLeast: atLeast, initialization: initialization, freezes: freezes, joinsAwaitingTick: joinsAwaitingTick, leaveEndWaiters: counts,
+                                                 destroyTimerFires: fires)
                 }
             }, &turn)
             endTestWaits(released, behavior)
@@ -1442,6 +1452,7 @@ extension KeeperModel {
         // next entry that does.
         // A flow's request closed before its worker returned (#954): it only retires.
         flowRouteLate(input)
+        assert(turn.behavior.sideStore?.withSide({ $0.destroyTimerIntent }) == nil, "#1446: a late result ran a body that set the destroy timer's intent")
     }
 
     mutating func endOfStep(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>, since stepBaseline: Int) {
@@ -1491,6 +1502,10 @@ extension KeeperModel {
             _ = failureMailBackstop(behavior, store)
         }
         startFailureTeardownIfNeeded(behavior, store, &turn)
+        // The empty-room timer's intent (#1446 D2), after its last producer (the join rows' re-arm
+        // above) and the teardown's second request, so an arm on a land that just failed is
+        // dropped.
+        applyDestroyTimerIntent(store, &turn)
         answerDroppedCoreInputWaits(behavior, store, &turn)
         let closesIntake = makeStagedSyncFollowUps(behavior, store, &turn)
         // After every place in the step that ends a follow-up's work, the staging included (a
@@ -1725,12 +1740,10 @@ extension KeeperModel {
         for (sequence, caller) in stranded {
             if let caller { turn.reply(to: caller, .success(.input(.failure(ActionResultUnavailable(sequence: sequence))))) }
         }
-        // The armed empty-room timer would fire into an ended core: cancelled here, as the
-        // keeper's deinit cancels its own (Review r4 on #1037). The ticket stays in its slot,
-        // cancelled: the slot is the core's record of the last arm, which a test reads
-        // (`destroyTimerForTesting()?.isCancelled`), and no step reads it after the end. A late
-        // firing that was already in flight finds `.land` ended and returns.
-        store.withSide { $0.destroyTicket?.cancel() }
+        // The armed empty-room timer ends with every key (`endAll`, below): its fire is dropped
+        // (#1446). The deadline and the mirror are cleared here, as the key's other ends do.
+        destroyTimerDeadline = nil
+        store.withSide { $0.destroyTimerArmedOnCore = false; $0.destroyTimerIntent = nil }
         // The engine's end (#954 5b-2a): it drops the flow items still pending, each in its own
         // step (MF-4), ends every instance, and calls `turn.endAll()` itself.
         flowEndAll(&turn)
@@ -1742,7 +1755,8 @@ extension KeeperModel {
     func waitCountReached(_ kind: KeeperWaitCount, atLeast: Int, arrivals: (initialization: Int, freezes: Int), _ turn: inout Turn<KeeperModel>) -> Bool {
         let leaveEndWaiters = leaveEndWaiterCounts(&turn)
         return Self.waitCountReached(kind, atLeast: atLeast, initialization: (arrivals.initialization, didInitialize),
-                                     freezes: arrivals.freezes, joinsAwaitingTick: joinsAwaitingTick(leaveEndWaiters: leaveEndWaiters), leaveEndWaiters: leaveEndWaiters)
+                                     freezes: arrivals.freezes, joinsAwaitingTick: joinsAwaitingTick(leaveEndWaiters: leaveEndWaiters), leaveEndWaiters: leaveEndWaiters,
+                                     destroyTimerFires: destroyTimerFires)
     }
 
     /// The joins a tick would move on (`KeeperWaitCount.joinsAwaitingTick`): the join flow's input
@@ -1765,9 +1779,11 @@ extension KeeperModel {
     }
 
     private static func waitCountReached(
-        _ kind: KeeperWaitCount, atLeast: Int, initialization: (arrivals: Int, ended: Bool), freezes: Int, joinsAwaitingTick: Int, leaveEndWaiters: [PlayerID: Int]
+        _ kind: KeeperWaitCount, atLeast: Int, initialization: (arrivals: Int, ended: Bool), freezes: Int, joinsAwaitingTick: Int, leaveEndWaiters: [PlayerID: Int],
+        destroyTimerFires: Int
     ) -> Bool {
         switch kind {
+        case .destroyTimerFires: destroyTimerFires >= atLeast
         case .initialization: initialization.arrivals >= atLeast || initialization.ended
         case .freezeRegistrations: freezes >= atLeast
         case let .leaveEnd(player): (leaveEndWaiters[player] ?? 0) >= atLeast
@@ -2983,6 +2999,40 @@ extension KeeperModel {
         armLoops(&turn)
     }
 
+    /// Ends the empty-room timer's key (#1446), with a fire already on its way; clears its
+    /// deadline and the side's mirror. A key that isn't live is left as it is.
+    mutating func endDestroyTimer(_ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
+        if turn.isLive(.destroyTimer) { turn.end(.destroyTimer) }
+        destroyTimerDeadline = nil
+        store.withSide { $0.destroyTimerArmedOnCore = false }
+    }
+
+    /// The one consumer of a body's destroy-timer intent (#1446 D2), at its entry's end: a
+    /// cancel ends the key; an arm starts it with a timer at the batch's `now + delay`, unless
+    /// the land failed, a drain was requested, or `.land` isn't live, where the arm is dropped
+    /// (the teardown ended the key in this step and nothing would end it again).
+    mutating func applyDestroyTimerIntent(_ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
+        guard let intent = store.withSide({ side -> DestroyTimerIntent? in
+            defer { side.destroyTimerIntent = nil }
+            return side.destroyTimerIntent
+        }) else { return }
+        switch intent {
+        case .cancel:
+            endDestroyTimer(store, &turn)
+        case let .arm(delay):
+            let failedOrDraining = store.withSide { $0.failure != nil || $0.isDraining }
+            guard turn.isLive(.land), !failedOrDraining, !drainRequested else { return }
+            _ = turn.start(.destroyTimer)
+            let deadline = turn.now + delay
+            turn.timer(at: deadline, for: .destroyTimer, .destroyTimerFired)
+            destroyTimerDeadline = deadline
+            store.withSide { side in
+                side.destroyTimerArmedOnCore = true
+                side.probe?("destroy-timer-installed")
+            }
+        }
+    }
+
     /// Ends the loops (plan §D5): the key, with a fire already on its way; the schedule; the fold.
     mutating func endLoops(_ turn: inout Turn<KeeperModel>) {
         turn.end(.loops)
@@ -3282,8 +3332,10 @@ extension KeeperModel {
     mutating func startFailureTeardownIfNeeded(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
         guard !drainRequested else { return }
         guard let (failure, port) = store.withSide({ side in side.failure.map { ($0, side.attachedTransport) } }) else { return }
-        // The failed land's loops end in the step that requests its teardown (plan §D5, S2).
+        // The failed land's loops end in the step that requests its teardown (plan §D5, S2), and
+        // so does the empty-room timer (#1446 D3): a pending arm is dropped at the entry's end.
         endLoops(&turn)
+        endDestroyTimer(store, &turn)
         drainRequested = true
         store.withSide { $0.sharedDrainFlag.noteDrainRequested() }
         // The drain flow tells the port itself, in its notice link (F5a).
@@ -3596,6 +3648,9 @@ extension KeeperModel {
     mutating func handleWaitEnded(_ ended: ReleasedWait<KeeperModel>, _ why: WaitEnd, _ turn: inout Turn<KeeperModel>) {
         defer { reportSubModels(turn.behavior, route: "waitEnded") }
         runEntryEndingFailedStep(&turn) { m, turn in m.handleWaitEndedRoute(ended, why, &turn) }
+        // A released join flow's links (a takeover's `leaveBegin`, the commit's insert) arm or
+        // cancel the timer here, without `endOfStep` (#1446 D2).
+        if let store = turn.behavior.sideStore { applyDestroyTimerIntent(store, &turn) }
     }
 
     private mutating func handleWaitEndedRoute(_ ended: ReleasedWait<KeeperModel>, _ why: WaitEnd, _ turn: inout Turn<KeeperModel>) {

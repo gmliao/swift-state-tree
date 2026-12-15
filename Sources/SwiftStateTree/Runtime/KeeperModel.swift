@@ -270,6 +270,12 @@ struct KeeperModel: FlowHost {
     /// later start joins it (the keeper's `drainTask`, set before its task's first await, and
     /// never cleared).
     var drainRequested: Bool = false
+    /// The empty-room timer's instant while `.destroyTimer` is live (#1446): the arming batch's
+    /// `now + delay`. Nil once the key ended. Tests read it (`destroyDeadlineForTesting`).
+    var destroyTimerDeadline: TurnInstant?
+    /// The empty-room timer's fires that stepped, whatever each decided (#1446): a row that
+    /// expects no drain waits on this count, not on a quiet period.
+    var destroyTimerFires: Int = 0
     /// The tick and sync loops' schedule (#762, F6d): nil while no loop runs. Their one timer is
     /// the `.loops` key's, armed at the earlier of the next sync and the next tick (`armLoops`).
     var loops: LoopSchedule?
