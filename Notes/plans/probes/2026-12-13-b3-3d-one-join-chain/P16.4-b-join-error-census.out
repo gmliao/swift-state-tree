@@ -1,0 +1,31 @@
+# commit a57be8d9ac2a6c0c0c7b6b333ba48a44ba096639 · git grep / sed at that commit, no build
+$ git grep -n 'func outcome() async throws' -- Sources/SwiftStateTree/Runtime/KeeperJoinTypes.swift
+Sources/SwiftStateTree/Runtime/KeeperJoinTypes.swift:150:    package func outcome() async throws -> KeeperJoinOutcome { try await task.value }
+$ git grep -n 'throw KeeperJoinRefusal\|throw JoinError.landShuttingDown\|throw error$\|throw keeperBehavior.joinLandEndAnswers\|return try result.get()' -- Sources/SwiftStateTree/Runtime/LandKeeper.swift Sources/SwiftStateTree/Runtime/KeeperOwner.swift
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:194:            throw JoinError.landShuttingDown
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:218:            throw JoinError.landShuttingDown
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:227:            throw keeperBehavior.joinLandEndAnswers?.answer(error) ?? error
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:232:        return try result.get()
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:335:            return try result.get()
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:350:        return try result.get()
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:372:        return try result.get()
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:384:            return try result.get()
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1685:        throw KeeperJoinRefusal.reevaluationKeeper
+$ git grep -n '\.join(\.success\|\.join(\.failure' -- Sources
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:130:            .join(.success(.inserted(entryGeneration: committed.entryGeneration, admitted: admitted)))
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:132:            .join(.success(.notInserted(.deny(reason: reason))))
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:134:            .join(.success(.notInserted(.allow, refusedStale: true)))
+$ git grep -n 'case join(Result' -- Sources/SwiftStateTree/Runtime/KeeperMachine.swift
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:690:    case join(Result<KeeperJoinOutcome, any Error>)
+$ git grep -n -B1 'public struct LandFailure: Error\|package enum FlowError\|public enum JoinError\|package enum KeeperJoinRefusal' -- Sources
+Sources/SwiftStateTree/Land/JoinTypes.swift-64-/// `superseded`).
+Sources/SwiftStateTree/Land/JoinTypes.swift:65:public enum JoinError: Error, Sendable {
+--
+Sources/SwiftStateTree/Runtime/KeeperJoinTypes.swift-8-/// A join a keeper refuses before any of its handlers runs.
+Sources/SwiftStateTree/Runtime/KeeperJoinTypes.swift:9:package enum KeeperJoinRefusal: Error, Equatable, Sendable {
+--
+Sources/SwiftStateTree/Runtime/LandFailure.swift-11-@PlainData
+Sources/SwiftStateTree/Runtime/LandFailure.swift:12:public struct LandFailure: Error, Sendable, Equatable, Codable, CustomStringConvertible {
+--
+Sources/SwiftStateTurns/Flow.swift-71-/// The engine's own failures.
+Sources/SwiftStateTurns/Flow.swift:72:package enum FlowError: Error, Equatable, Sendable {

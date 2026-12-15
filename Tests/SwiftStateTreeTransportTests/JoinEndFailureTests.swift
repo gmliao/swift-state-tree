@@ -1,0 +1,94 @@
+import Foundation
+import Testing
+@testable import SwiftStateTree
+@testable import SwiftStateTreeTransport
+import SwiftStateTreeTestSupport
+import SwiftStateTurnsTesting
+
+@StateNodeBuilder
+struct JoinEndFailureState: StateNodeProtocol {
+    @Sync(.broadcast)
+    var joins: Int = 0
+}
+
+/// What a join's caller got: the error's type and description, or the answer's player.
+private enum CallerAnswer: Equatable, CustomStringConvertible {
+    case returned(PlayerID?)
+    case threw(type: String, description: String)
+
+    init(_ result: Result<TransportAdapter.JoinResult?, any Error>) {
+        switch result {
+        case .success(let value): self = .returned(value?.playerID)
+        case .failure(let error): self = .threw(type: String(reflecting: type(of: error)), description: String(describing: error))
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .returned(let player): "returned \(player.map(\.rawValue) ?? "nil")"
+        case let .threw(type, description): "threw \(type): \(description)"
+        }
+    }
+}
+
+/// #546 B3-3d 1c-2c (P16.4-b): the keeper join's failures reach the join's caller as the same
+/// error after the answer becomes plain data (`JoinEndFailure`). Each row holds the join at the
+/// keeper's facade (`.join`, before its call goes in), makes the failure, releases, and checks
+/// the caller's answer against today's. Green before and after 2c's change.
+@Suite("#546 B3-3d 1c-2c: a keeper join's failure reaches its caller unchanged", .serialized, .timeLimit(.minutes(2)))
+struct JoinEndFailureTests {
+    private static func harness() async throws -> AdapterTestHarness<JoinEndFailureState> {
+        let definition = Land("join-end-failure", using: JoinEndFailureState.self) {
+            Rules { OnJoin { state, _ in state.joins += 1 } }
+        }
+        return try await AdapterTestHarness(definition, initialState: JoinEndFailureState(), landID: "join-end-failure")
+    }
+
+    /// Starts a join held at the keeper's facade; returns its task once it arrived there.
+    private static func heldJoin(_ h: AdapterTestHarness<JoinEndFailureState>, gate: TestGate) async throws -> Task<TransportAdapter.JoinResult?, any Error> {
+        await h.land.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 1) { await gate.arrive() }.hook)
+        let session = SessionID("s"), client = ClientID("c")
+        await h.adapter.onConnect(sessionID: session, clientID: client)
+        let adapter = h.adapter
+        let task = Task {
+            try await adapter.admitJoin( // keeper-entry: allow a raw join held at the keeper's facade
+                playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: session, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: "join-end-failure"))
+        }
+        try #require(await gate.waitForArrivals(1), "the join never reached the keeper's facade")
+        return task
+    }
+
+    // No shutdown row: `forceShutdown` waits behind a join held at the keeper's facade, so its
+    // turn never applies first (run 12-15: `.shutdownTurnApplied` not reached in 60 s). The
+    // land's failure closes the intake instead, and its row shows `landShuttingDown`.
+
+    @Test("The land failed while the join is held: the closed intake throws JoinError.landShuttingDown")
+    func landFailed() async throws {
+        let h = try await Self.harness()
+        let gate = TestGate()
+        defer { gate.open() }
+        let join = try await Self.heldJoin(h, gate: gate)
+        await h.land.keeper.failLandForTesting(LandFailure(kind: .responseEncode, detail: "probe", position: LandFailurePosition(stage: .actionResponse)))
+        gate.open()
+        let answer = CallerAnswer(await join.result)
+        print("P16.4-c landFailed:", answer)
+        #expect(answer == .threw(type: "SwiftStateTree.JoinError", description: "landShuttingDown"), "\(answer)")
+    }
+
+    @Test("The session disconnected while the join is held: the cancelled join is the stale refusal, answered nil")
+    func disconnectCancels() async throws {
+        let h = try await Self.harness()
+        let gate = TestGate()
+        defer { gate.open() }
+        let join = try await Self.heldJoin(h, gate: gate)
+        await h.adapter.onDisconnect(sessionID: SessionID("s"), clientID: ClientID("c"))
+        print("P16.4-c disconnect: disconnected")
+        gate.open()
+        let answered = await withinHangBound { _ = await join.result }
+        try #require(answered, "the cancelled join never answered its caller")
+        let answer = CallerAnswer(await join.result)
+        print("P16.4-c disconnect:", answer)
+        #expect(answer == .returned(nil), "\(answer)")
+    }
+}
