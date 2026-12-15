@@ -3531,7 +3531,9 @@ package actor TransportAdapter: TransportDelegate {
         // item. It runs to its end whatever becomes of the join's caller or of the land.
         let completion = Task { () async throws -> JoinResult? in
             let ended: Result<KeeperJoinOutcome, any Error>
-            do { ended = .success(try await handle.outcome()) } catch { ended = .failure(error) }
+            // The failure as the plain data the answer carries (`JoinEndFailure`, P16.4-b): the
+            // caller is thrown the value it rebuilds, equal to the keeper's.
+            do { ended = .success(try await handle.outcome()) } catch { ended = .failure(JoinEndFailure(error).error) }
             await self.holds.at(.keeperJoinOutcomeBeforeReturn)
             // On the adapter, in the segment that resumes with the keeper's answer: the outcome's
             // publication to the attempt (`outcomeReceived`), the linearization point the

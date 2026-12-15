@@ -3111,6 +3111,18 @@ extension FlowInstanceID: PlainData { package static func _plainDataCheck() {} }
 extension FlowInstanceID: TurnKey { package static func _turnKeyCheck() {} }
 extension FlowScope: PlainData { package static func _plainDataCheck() {} }
 extension FlowSeam: PlainData { package static func _plainDataCheck() {} }
+// The engine's failure and its place (#546 B3-3d 1c-2c): plain, so a host's model can hold a
+// join's failure as data (`JoinEndFailure`). Their cases carry `Int`, `String` and the place.
+extension FlowPlace.Phase: PlainData { package static func _plainDataCheck() {} }
+extension FlowPlace: PlainData {
+    package static func _plainDataCheck() {
+        func fields(_ place: FlowPlace) {
+            PlainDataCheck.field(place.link)
+            PlainDataCheck.field(place.phase)
+        }
+    }
+}
+extension FlowError: PlainData { package static func _plainDataCheck() {} }
 extension FlowSeamPassage.Entry: PlainData { package static func _plainDataCheck() {} }
 extension FlowSeamPassage.Verdict: PlainData { package static func _plainDataCheck() {} }
 extension FlowSeamPassage: PlainData {

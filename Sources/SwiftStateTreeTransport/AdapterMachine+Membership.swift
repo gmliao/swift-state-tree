@@ -420,19 +420,70 @@ package struct JoinAttemptIdentity: Hashable, Sendable {
 /// error a failure carries stays on the actor, by the attempt's identity, for the caller's
 /// answer (`TransportAdapter.joinAnswerErrors`); the decision reads only these facts.
 @PlainData
-package enum JoinAnswerEnd: Hashable, Sendable {
+package enum JoinAnswerEnd: Equatable, Sendable {
     /// The keeper answered: allowed (with the inserted entry's generation) or not.
     case answered(allowed: Bool, admitted: Bool, refusedStale: Bool, entryGeneration: Epoch?)
-    /// The keeper's join threw; `cancelled`: a `CancellationError`.
-    case failed(cancelled: Bool)
+    /// The keeper's join threw.
+    case failed(JoinEndFailure)
     /// The owed command ended before the keeper answered (X2, X3).
     case notAnswered
+}
+
+/// A keeper join's failure as plain data (#546 B3-3d 1c-2c, P16.4-b): every error the keeper's
+/// join throws is a framework value (KeeperOwner's arms, `LandKeeper.joinReportingAdmission`),
+/// so the model holds it as one of these, and `error` rebuilds a value equal to the one thrown.
+@PlainData
+package enum JoinEndFailure: Equatable, Sendable {
+    case landShuttingDown
+    case landClosed
+    case turn(TurnError)
+    case flow(FlowError)
+    case landFailed(LandFailure)
+    case reevaluationKeeper
+    case cancelled
+    /// An error outside the census: none is known (P16.4-b), and a debug build traps on it, so a
+    /// new producer is found; release keeps its description.
+    case unexpected(String)
+
+    package init(_ error: any Error) {
+        switch error {
+        case JoinError.landShuttingDown: self = .landShuttingDown
+        case LandInputRejection.landClosed: self = .landClosed
+        case let error as TurnError: self = .turn(error)
+        case let error as FlowError: self = .flow(error)
+        case let error as LandFailure: self = .landFailed(error)
+        case KeeperJoinRefusal.reevaluationKeeper: self = .reevaluationKeeper
+        case is CancellationError: self = .cancelled
+        default:
+            assertionFailure("a keeper join threw an error outside census P16.4-b: \(error)")
+            self = .unexpected(String(describing: error))
+        }
+    }
+
+    /// The error the join's caller is thrown, equal to the one the keeper's join threw.
+    package var error: any Error {
+        switch self {
+        case .landShuttingDown: JoinError.landShuttingDown
+        case .landClosed: LandInputRejection.landClosed
+        case .turn(let error): error
+        case .flow(let error): error
+        case .landFailed(let failure): failure
+        case .reevaluationKeeper: KeeperJoinRefusal.reevaluationKeeper
+        case .cancelled: CancellationError()
+        case .unexpected(let description): JoinEndUnexpectedError(description: description)
+        }
+    }
+}
+
+/// The error a join's caller gets for `JoinEndFailure.unexpected`.
+package struct JoinEndUnexpectedError: Error, Sendable, CustomStringConvertible {
+    package let description: String
 }
 
 /// A join attempt's answer (#546 B3-3d 1c-2c, plan §R5.1, D2e): what its owed command learned,
 /// posted on the credit its intake reserved, by the command's one exit.
 @PlainData
-package struct JoinAnswer: Hashable, Sendable {
+package struct JoinAnswer: Equatable, Sendable {
     package let identity: JoinAttemptIdentity
     package let playerID: PlayerID
     package var ended: JoinAnswerEnd
