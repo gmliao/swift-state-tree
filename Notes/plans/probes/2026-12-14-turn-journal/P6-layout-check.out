@@ -1,0 +1,6 @@
+# commit ca03d40220bfaca8fa0f6270d57c7a102c334f4f · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+$ swiftc -parse-as-library P6-layout-check.swift && ./P6-layout-check
+MemoryLayout<Small<Int>>.size: 8
+MemoryLayout<Big<Int>>.size: 8
+JournalStorage: 8 within one reference: true
+JournalStorageGrown: 16 within one reference: false
