@@ -145,8 +145,9 @@ struct PrologueR3RowsTests {
         core.sendNoted(.destroyTimerFired)
         try #require(core.store.withSide { $0.destroyFiringIgnored })
         return observeStep(core, keeper, .tickDue()) { label in
-            if label == "destroy-timer-installed" {
-                keeper.assumeIsolated { _ = $0.currentState() } // lint-allow: turns-isolated: deliberately reenter during the rearm flush
+            // The re-arm's body stages the arm (#1446: the key starts at the step's end).
+            if label == "destroy-timer-arm-staged" {
+                keeper.assumeIsolated { _ = $0.currentState() } // lint-allow: turns-isolated: deliberately reenter during the re-arm's body
             }
         }
     }

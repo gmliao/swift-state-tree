@@ -68,17 +68,19 @@ struct PrologueHelperRowsTests {
 
     /// Finding 9: the empty room's drain claim whose prologue fails the land joins the
     /// failure's teardown (the claim's step sets the drain's cause, so before it a failure
-    /// applies). The real timer fires, held at `.destroyTimerFired`; the failure is posted at the
-    /// claim, inside the firing's entry, so the entry's prologue saw none (Codex r2 F6 on #1430).
+    /// applies). The real timer fires: the core's `.destroyTimer` key on a held clock (#1446); the
+    /// failure is posted at the claim, inside the firing's step, so the step's prologue saw none
+    /// (Codex r2 F6 on #1430).
     @Test("the empty room's drain claim whose prologue failed the land becomes the failure's teardown")
     func drainClaimJoinsTheFailureTeardown() async throws {
         let definition = Land("row-drain-claim", using: PrologueState.self) {
             Rules {}
-            Lifetime { DestroyWhenEmpty(after: .milliseconds(1)) { _, _ in } }
+            Lifetime { DestroyWhenEmpty(after: .seconds(10)) { _, _ in } }
         }
         let port = PrologueCountingTransport()
         let labels = EventLog()
-        let keeper = LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false, transport: port) // keeper-entry: allow the row posts from the keeper's in-turn probe (#1425)
+        let clock = HeldTurnClock()
+        let keeper = onHeldClock(clock) { LandKeeper(definition: definition, initialState: PrologueState(), autoStartLoops: false, transport: port) } // keeper-entry: allow the row posts from the keeper's in-turn probe (#1425)
         await keeper.awaitInitialization()
         let postedAtClaim = RowFlag()
         await keeper.setInTurnProbeForTesting { [weak keeper] label in
@@ -88,18 +90,13 @@ struct PrologueHelperRowsTests {
                 keeper?.notePendingFailure(rowFailure("at the drain's claim"))
             }
         }
-        let fired = WatermarkGate()
-        defer { fired.release() }
-        await keeper.installHolds { point in
-            guard point == .destroyTimerFired else { return }
-            await fired.enterAndWait()
-        }
         let (p, c, s) = (PlayerID("p1"), ClientID("c1"), SessionID("s1"))
         try await keeper.join(playerID: p, clientID: c, sessionID: s) // keeper-entry: allow the row's player, whose leave empties the room (#1425)
         try await keeper.leave(playerID: p, clientID: c, sessionID: s) // keeper-entry: allow the leave that arms the empty-room timer (#1425)
-        guard await fired.waitUntilEntered("the empty-room timer fires") else { return }
-        #expect(keeper.failure == nil, "control: no failure before the timer's entry")
-        fired.release()
+        let deadline = try #require(await keeper.destroyDeadlineForTesting(), "the leave arms the timer")
+        #expect(keeper.failure == nil, "control: no failure before the timer's step")
+        clock.advance(to: deadline)
+        try #require(await withinHangBound { await keeper.waitForDestroyTimerFiresForTesting(1) }, "the timer's fire never stepped")
         try #require(await withinHangBound { await keeper.waitUntilDrained() }, "the land never drained")
         #expect(labels.events.contains("drain-claim"), "the claim was reached: \(labels.events)")
         #expect(postedAtClaim.isSet, "the failure was posted at the claim, inside the firing's entry")

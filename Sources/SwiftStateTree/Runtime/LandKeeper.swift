@@ -5186,6 +5186,8 @@ extension KeeperModel {
         if side.destroyTimerOnCore {
             side.destroyTimerIntent = .arm(delay)
             side.destroyFiringIgnored = false
+            // Tests: inside the arming body, so a re-entry here is the body's (PrologueR3).
+            side.probe?("destroy-timer-arm-staged")
             return
         }
         // The reevaluation keeper's actor path: its ticket and Task (until #612).

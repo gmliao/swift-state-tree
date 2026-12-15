@@ -495,7 +495,7 @@ struct ShutdownTurnTests {
         await keeper.setInTurnProbeForTesting(signals.probe)
         try await join(keeper, path, [(p1, c1, s1)])
         guard await signals.waitForInputDrainIdle(keeper) else { return }
-        #expect(await keeper.destroyTimerForTesting() == nil, "a timer was armed before the leave")
+        #expect(await keeper.destroyDeadlineForTesting() == nil, "a timer was armed before the leave")
         // The drain cancels a timer armed before it starts (`drainBegin`), so the arm itself is
         // counted, not only the timer left at the end.
         let armedBefore = signals.count("destroy-timer-installed")
@@ -516,14 +516,14 @@ struct ShutdownTurnTests {
         if dropped {
             #expect(ended as? LandInputRejection == .landClosed, "the leave \(String(describing: ended))")
             #expect(signals.count("destroy-timer-installed") == armedBefore, "a closing land armed the destroy timer")
-            #expect(await keeper.destroyTimerForTesting() == nil, "a destroy timer is left on a closing land")
+            #expect(await keeper.destroyDeadlineForTesting() == nil, "a destroy timer is left on a closing land")
             // The OnLeave never applied (the failure's teardown may have run OnFinalize).
             let log = await keeper.currentState().log
             #expect(!log.contains("leave:p1"), "log \(log)")
         } else {
             #expect(ended == nil, "the leave threw \(String(describing: ended))")
             #expect(signals.count("destroy-timer-installed") == armedBefore + 1, "the applied leave armed no timer")
-            #expect(await keeper.destroyTimerForTesting() != nil, "the applied leave left no timer")
+            #expect(await keeper.destroyDeadlineForTesting() != nil, "the applied leave left no timer")
             let log = await keeper.currentState().log
             #expect(log == ["join:p1", "leave:p1"], "log \(log)")
         }

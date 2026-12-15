@@ -221,28 +221,17 @@ func ticklessLandWithAHeldLeave(destroyAfter: Duration) -> LandDefinition<Takeov
     }
 }
 
-/// Holds a keeper's empty-room timer firings at `.destroyTimerFired`: the first one passes (its
-/// gate is open), every later one waits on `later`. A test reads the timer's slot while a later
-/// firing is held, so the read doesn't race the firing it reads.
-private final class TakeoverTimerHolds: @unchecked Sendable {
-    let later = TestGate()
-    private let lock = NSLock()
-    private var arrivals = 0
+/// The empty-room timer on a held clock (#1446: the core's `.destroyTimer` key): the armed
+/// deadline's fire, waited for by its step's count (`fires` in all).
+private func fireTheArmedTimer(_ keeper: LandKeeper<TakeoverState>, _ clock: HeldTurnClock, fires: Int, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+    let deadline = try #require(await keeper.destroyDeadlineForTesting(), "no empty-room timer is armed", sourceLocation: sourceLocation)
+    clock.advance(to: deadline)
+    try #require(await withinHangBound { await keeper.waitForDestroyTimerFiresForTesting(fires) }, "the timer's fire never stepped", sourceLocation: sourceLocation)
+}
 
-    func hold() async {
-        let index = lock.withLock { () -> Int in
-            arrivals += 1
-            return arrivals
-        }
-        if index > 1 { await later.arrive() }
-    }
-
-    func install(on keeper: LandKeeper<TakeoverState>) async {
-        await keeper.installHolds { [self] point in
-            guard point == .destroyTimerFired else { return }
-            await hold()
-        }
-    }
+/// A takeover land's keeper on `clock` (#1446).
+private func keeperOnClock(_ clock: HeldTurnClock, _ make: () -> LandKeeper<TakeoverState>) -> LandKeeper<TakeoverState> {
+    KeeperTurnClock.$forNewKeepers.withValue(clock) { make() }
 }
 
 @Suite("#1097 step 6: takeover eligibility", .timeLimit(.minutes(5)))
@@ -565,12 +554,13 @@ struct JoinTakeoverStep6Tests {
     /// A keeper built by hand, its loops off: the harness refuses a land with `DestroyWhenEmpty`
     /// (a wall-clock timer), and these cases are about that timer. p1 is joined as "a", and a
     /// verified takeover as "b" waits for the kick's leave, which needs a tick nobody stepped.
-    private func soleTakeoverWaitingForItsTick(_ holds: TakeoverTimerHolds = TakeoverTimerHolds()) async throws -> (LandKeeper<TakeoverState>, Task<JoinDecision, any Error>)? {
-        let keeper = LandKeeper<TakeoverState>(
-            definition: takeoverLand(tick: true, destroyAfter: .milliseconds(1)), initialState: TakeoverState(),
-            autoStartLoops: false, landID: "takeover-timer:\(UUID().uuidString)"
-        )
-        await holds.install(on: keeper)
+    private func soleTakeoverWaitingForItsTick(_ clock: HeldTurnClock) async throws -> (LandKeeper<TakeoverState>, Task<JoinDecision, any Error>)? {
+        let keeper = keeperOnClock(clock) {
+            LandKeeper<TakeoverState>(
+                definition: takeoverLand(tick: true, destroyAfter: .seconds(10)), initialState: TakeoverState(),
+                autoStartLoops: false, landID: "takeover-timer:\(UUID().uuidString)"
+            )
+        }
         // On the join flow a tick land's join commits at a tick (#954 5c): stepped here.
         _ = try await joinSteppingTicksOnTickLand(keeper) {
             try await keeper.join(session: PlayerSession(playerID: "p1", isVerified: true), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
@@ -584,12 +574,8 @@ struct JoinTakeoverStep6Tests {
             return nil
         }
         #expect(await keeper.playerCount() == 0, "control: the kick removed the only player")
-        // The timer's task ends once its firing was answered: at once when it drains nothing.
-        let timer = try #require(await keeper.destroyTimerForTesting(), "the queued leave of the last player arms the timer")
-        guard case .finished = await raceDeadline(testHangBound, { await timer.value }) else {
-            Issue.record("the timer's firing wasn't answered: it waits for a drain it started")
-            return nil
-        }
+        // The queued leave of the last player armed the timer; its fire steps and drains nothing.
+        try await fireTheArmedTimer(keeper, clock, fires: 1)
         return (keeper, rejoin)
     }
 
@@ -599,7 +585,7 @@ struct JoinTakeoverStep6Tests {
     /// when it is shorter than the tick, and must do nothing.
     @Test("a sole player's takeover with the empty-room timer shorter than the tick: the timer's firing doesn't destroy the land while the join waits for the leave's tick")
     func emptyRoomTimerRespectsTheTakeoversReservation() async throws {
-        guard let (keeper, rejoin) = try await soleTakeoverWaitingForItsTick() else { return }
+        guard let (keeper, rejoin) = try await soleTakeoverWaitingForItsTick(HeldTurnClock()) else { return }
         #expect(!keeper.isDraining, "the timer destroyed the land during a takeover")
         // The leave's tick; on the join flow the takeover then commits at a tick of its own.
         if keeper.testPort.isTickLand {
@@ -623,9 +609,8 @@ struct JoinTakeoverStep6Tests {
     /// applies in the next tick (#1167: a leave in flight holds the room like a reservation).
     @Test("a sole player's takeover abandoned after the empty-room timer fired: the timer starts over once the kick's OnLeave applies, and the land is destroyed")
     func emptyRoomTimerStartsOverAfterAnAbandonedTakeover() async throws {
-        let holds = TakeoverTimerHolds()
-        defer { holds.later.open() }
-        guard let (keeper, rejoin) = try await soleTakeoverWaitingForItsTick(holds) else { return }
+        let clock = HeldTurnClock()
+        guard let (keeper, rejoin) = try await soleTakeoverWaitingForItsTick(clock) else { return }
         #expect(!keeper.isDraining, "the timer destroyed the land during a takeover")
         rejoin.cancel()
         do {
@@ -639,26 +624,16 @@ struct JoinTakeoverStep6Tests {
         // The kick's OnLeave applies: the last leave in flight ends.
         await keeper.stepTickOnce()
         #expect(await keeper.currentState().left.count == 1, "the kick's OnLeave never applied")
-        // A second timer. Its firing is held, so the slot is read with the timer still in it:
-        // once the firing drains the land, the drain's start empties the slot.
-        guard await holds.later.waitForArrivals(1, within: .seconds(10)) else {
-            Issue.record("no empty-room timer fired after the abandoned takeover")
-            await keeper.forceShutdown()
-            return
-        }
-        guard let second = await keeper.destroyTimerForTesting(), !second.isCancelled else {
+        // A second timer, from the full delay at the OnLeave's step.
+        guard let second = await keeper.destroyDeadlineForTesting() else {
             Issue.record("no empty-room timer is armed after the abandoned takeover")
             await keeper.forceShutdown()
             return
         }
-        #expect(!keeper.isDraining, "the land is draining before the restarted timer's firing was let go")
-        holds.later.open()
-        // Its task ends after the drain its firing started.
-        guard case .finished = await raceDeadline(testHangBound, { await second.value }) else {
-            Issue.record("the second timer never ended")
-            await keeper.forceShutdown()
-            return
-        }
+        #expect(second == clock.now + .seconds(10))
+        #expect(!keeper.isDraining, "the land is draining before the restarted timer fired")
+        clock.advance(to: second)
+        try #require(await withinHangBound { await keeper.waitUntilDrainStartedForTesting() }, "the second timer never started the drain")
         #expect(keeper.isDraining, "the empty land wasn't destroyed after the abandoned takeover")
     }
 
@@ -670,10 +645,12 @@ struct JoinTakeoverStep6Tests {
     @Test("a rejoin cancelled while the last player's OnLeave resolver still runs arms no empty-room timer: the OnLeave applies before the land is destroyed")
     func cancelledRejoinArmsNoTimerBeforeTheLeaveIsQueued() async throws {
         let landID = "takeover-held-leave:\(UUID().uuidString)"
-        let keeper = LandKeeper<TakeoverState>(
-            definition: ticklessLandWithAHeldLeave(destroyAfter: .milliseconds(1)), initialState: TakeoverState(),
-            autoStartLoops: false, landID: landID
-        )
+        let keeper = keeperOnClock(HeldTurnClock()) {
+            LandKeeper<TakeoverState>(
+                definition: ticklessLandWithAHeldLeave(destroyAfter: .seconds(10)), initialState: TakeoverState(),
+                autoStartLoops: false, landID: landID
+            )
+        }
         let gate = TakeoverGates.gate(for: "\(landID):leave")
         defer { gate.open() }
         let p1 = PlayerSession(playerID: "p1", isVerified: true)
@@ -692,10 +669,7 @@ struct JoinTakeoverStep6Tests {
         } catch {
             Issue.record("the cancelled rejoin threw \(error)")
         }
-        let timer = await keeper.destroyTimerForTesting()
-        #expect(timer == nil || timer?.isCancelled == true, "the cancelled rejoin armed the empty-room timer while OnLeave's resolver still runs")
-        // Had a timer been armed, its firing would be answered by now or soon; give it its step.
-        if let timer { _ = await raceDeadline(testHangBound, { await timer.value }) }
+        #expect(await keeper.destroyDeadlineForTesting() == nil, "the cancelled rejoin armed the empty-room timer while OnLeave's resolver still runs")
         #expect(!keeper.isDraining, "the land is being destroyed with the OnLeave not applied")
         gate.open()
         _ = try await leave.value
@@ -740,13 +714,13 @@ struct JoinTakeoverStep6Tests {
     /// the kicks' leaves to end (#1167): their OnLeave applies in the next tick.
     @Test("two takeovers abandoned after one ignored firing of the empty-room timer: the first one's end arms nothing, the kicks' OnLeave tick after the last one starts the timer over")
     func emptyRoomTimerStartsOverOnlyAtTheLastReservationsEnd() async throws {
-        let keeper = LandKeeper<TakeoverState>(
-            definition: takeoverLand(tick: true, destroyAfter: .milliseconds(1)), initialState: TakeoverState(),
-            autoStartLoops: false, landID: "takeover-timer-two:\(UUID().uuidString)"
-        )
-        let holds = TakeoverTimerHolds()
-        defer { holds.later.open() }
-        await holds.install(on: keeper)
+        let clock = HeldTurnClock()
+        let keeper = keeperOnClock(clock) {
+            LandKeeper<TakeoverState>(
+                definition: takeoverLand(tick: true, destroyAfter: .seconds(10)), initialState: TakeoverState(),
+                autoStartLoops: false, landID: "takeover-timer-two:\(UUID().uuidString)"
+            )
+        }
         @Sendable func session(_ player: String) -> PlayerSession { PlayerSession(playerID: player, isVerified: true) }
         _ = try await joinSteppingTicksOnTickLand(keeper) {
             try await keeper.join(session: session("p1"), clientID: ClientID("a"), sessionID: SessionID("a"), services: LandServices())
@@ -759,36 +733,27 @@ struct JoinTakeoverStep6Tests {
         let second = Task { try await keeper.join(session: session("p2"), clientID: ClientID("d"), sessionID: SessionID("d"), services: LandServices()) }
         try #require(await withinHangBound { await keeper.waitForLeaveEndWaitersForTesting(PlayerID("p2"), count: 1) })
         #expect(await keeper.playerCount() == 0, "control: both kicks removed their players")
-        let fired = try #require(await keeper.destroyTimerForTesting(), "the queued leave of the last player arms the timer")
-        guard case .finished = await raceDeadline(testHangBound, { await fired.value }) else {
-            Issue.record("the timer's firing wasn't answered")
-            await keeper.forceShutdown()
-            return
-        }
+        // The queued leave of the last player armed the timer; its fire drains nothing.
+        try await fireTheArmedTimer(keeper, clock, fires: 1)
         #expect(!keeper.isDraining, "the timer destroyed the land during two takeovers")
 
         first.cancel()
         _ = await first.result
-        #expect(await keeper.destroyTimerForTesting() == fired, "the first reservation's end armed a timer while another reservation stands")
+        #expect(await keeper.destroyDeadlineForTesting() == nil, "the first reservation's end armed a timer while another reservation stands")
         #expect(!keeper.isDraining)
 
         second.cancel()
         _ = await second.result
-        #expect(await keeper.destroyTimerForTesting() == fired, "the last reservation's end armed a timer while the kicks' leaves are in flight")
+        #expect(await keeper.destroyDeadlineForTesting() == nil, "the last reservation's end armed a timer while the kicks' leaves are in flight")
         #expect(!keeper.isDraining)
         // The kicks' OnLeave inputs apply: the last leave in flight ends.
         await keeper.stepTickOnce()
-        // The restarted timer's firing is held, so the slot is read with the timer still in it.
-        try #require(await holds.later.waitForArrivals(1, within: .seconds(10)), "the end of the last reservation and leave didn't start the timer over: no second firing")
-        let restarted = try #require(await keeper.destroyTimerForTesting())
-        #expect(restarted != fired, "the last reservation's end didn't start the timer over")
-        #expect(!keeper.isDraining, "the land is draining before the restarted timer's firing was let go")
-        holds.later.open()
-        guard case .finished = await raceDeadline(testHangBound, { await restarted.value }) else {
-            Issue.record("the restarted timer never ended")
-            await keeper.forceShutdown()
-            return
-        }
+        let restarted = try #require(await keeper.destroyDeadlineForTesting(), "the end of the last reservation and leave didn't start the timer over")
+        #expect(restarted == clock.now + .seconds(10), "the restart runs the full delay from the OnLeave's step")
+        #expect(!keeper.isDraining, "the land is draining before the restarted timer fired")
+        clock.advance(to: restarted)
+        try #require(await withinHangBound { await keeper.waitUntilDrainStartedForTesting() }, "the restarted timer never started the drain")
+        #expect(await keeper.destroyTimerFiresForTesting() == 2)
         #expect(keeper.isDraining, "the empty land wasn't destroyed after both takeovers were abandoned")
     }
 

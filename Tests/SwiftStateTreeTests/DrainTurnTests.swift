@@ -306,16 +306,19 @@ private final class DestroyHoldTransport: LandKeeperTransport, @unchecked Sendab
 
 private func makeLifecycleKeeper(
     gateKey: Int,
-    transport: (any LandKeeperTransport)? = nil
+    transport: (any LandKeeperTransport)? = nil,
+    clock: HeldTurnClock? = nil
 ) async -> LandKeeper<DrainTestState> {
-    let keeper = LandKeeper<DrainTestState>(
-        definition: makeLifecycleDrainDefinition(),
-        initialState: DrainTestState(),
-        autoStartLoops: false,
-        landID: "drain-lifecycle:\(gateKey)",
-        transport: transport
-    )
-    return keeper
+    // On `clock` when given (#1446): the empty-room timer fires when the case advances it.
+    KeeperTurnClock.$forNewKeepers.withValue(clock) {
+        LandKeeper<DrainTestState>(
+            definition: makeLifecycleDrainDefinition(),
+            initialState: DrainTestState(),
+            autoStartLoops: false,
+            landID: "drain-lifecycle:\(gateKey)",
+            transport: transport
+        )
+    }
 }
 
 private func plainAction(_ amount: Int) -> ActionEnvelope {
@@ -436,7 +439,8 @@ struct DrainTurnTests {
     func leaveHeldAcrossEmptyDestroy() async throws {
         let transport = DestroyHoldTransport()
         let key = DeliveryGates.freshKey()
-        let keeper = await makeLifecycleKeeper(gateKey: key, transport: transport)
+        let clock = HeldTurnClock()
+        let keeper = await makeLifecycleKeeper(gateKey: key, transport: transport, clock: clock)
         let p2 = PlayerID("p2"), c2 = ClientID("c2"), s2 = SessionID("s2")
         try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: heldLeaver, clientID: c1, sessionID: s1) }
         try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: p2, clientID: c2, sessionID: s2) }
@@ -445,15 +449,14 @@ struct DrainTurnTests {
         guard await DeliveryGates.gate(key).waitUntilEntered() else { return }
         // p2's leave empties the land and arms the timer; its firing finds a leave in flight.
         try await keeper.leave(playerID: p2, clientID: c2, sessionID: s2)
-        let timer = try #require(await keeper.destroyTimerForTesting())
-        if case .timedOut = await raceDeadline(.seconds(10), { await timer.value }) {
-            Issue.record("the timer never ended")
-        }
+        try await fireDestroyTimerExpectingNoDrain(keeper, clock)
         #expect(!keeper.isDraining, "the land drained with a leave in flight")
 
         DeliveryGates.gate(key).release()
         try await leave.value
         // The held leave's end starts the timer over; its drain finalizes.
+        let restarted = try #require(await keeper.destroyDeadlineForTesting(), "the held leave's end didn't start the timer over")
+        clock.advance(to: restarted)
         guard await transport.gate.waitUntilEntered() else { return }
         transport.gate.release()
 
