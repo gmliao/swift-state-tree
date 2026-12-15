@@ -10,22 +10,23 @@
 /// Sorted keys and their values in two parallel arrays, found by binary search: lookup is
 /// O(log n), insert and remove O(n) (a shift), iteration a walk of the arrays. Made for the
 /// small maps the framework keeps (one land's sessions); measured on #1580 against `Dictionary`
-/// at 5, 50 and 500 entries.
+/// at 5, 50 and 500 entries. Its operations are `@inlinable`, so a client in another module gets
+/// them specialized for its own key and value types.
 @PlainData
 public struct SortedMap<Key: Comparable, Value> {
     /// Ascending, no duplicates. `values[i]` belongs to `sortedKeys[i]`.
-    private var sortedKeys: [Key]
-    private var sortedValues: [Value]
+    @usableFromInline var sortedKeys: [Key]
+    @usableFromInline var sortedValues: [Value]
 
     /// An empty map.
-    public init() {
+    @inlinable public init() {
         sortedKeys = []
         sortedValues = []
     }
 
     /// A map of the given pairs, in any order. Every key must be unique: a duplicate stops the
     /// process, as `Dictionary(uniqueKeysWithValues:)` does.
-    public init<S: Sequence>(uniqueKeysWithValues pairs: S) where S.Element == (Key, Value) {
+    @inlinable public init<S: Sequence>(uniqueKeysWithValues pairs: S) where S.Element == (Key, Value) {
         let sorted = pairs.sorted { $0.0 < $1.0 }
         sortedKeys = []
         sortedValues = []
@@ -41,19 +42,19 @@ public struct SortedMap<Key: Comparable, Value> {
     }
 
     /// The number of entries.
-    public var count: Int { sortedKeys.count }
+    @inlinable public var count: Int { sortedKeys.count }
 
     /// Whether the map has no entries.
-    public var isEmpty: Bool { sortedKeys.isEmpty }
+    @inlinable public var isEmpty: Bool { sortedKeys.isEmpty }
 
     /// The keys, ascending.
-    public var keys: [Key] { sortedKeys }
+    @inlinable public var keys: [Key] { sortedKeys }
 
     /// The values, in their keys' ascending order.
-    public var values: [Value] { sortedValues }
+    @inlinable public var values: [Value] { sortedValues }
 
     /// The value for `key`, or nil. Setting nil removes the entry.
-    public subscript(key: Key) -> Value? {
+    @inlinable public subscript(key: Key) -> Value? {
         get {
             let index = lowerBound(key)
             return index < sortedKeys.count && sortedKeys[index] == key ? sortedValues[index] : nil
@@ -68,7 +69,7 @@ public struct SortedMap<Key: Comparable, Value> {
     }
 
     /// Sets `key`'s value, keeping the key order. Returns the value it replaced, or nil.
-    @discardableResult
+    @inlinable @discardableResult
     public mutating func updateValue(_ value: Value, forKey key: Key) -> Value? {
         let index = lowerBound(key)
         if index < sortedKeys.count && sortedKeys[index] == key {
@@ -82,7 +83,7 @@ public struct SortedMap<Key: Comparable, Value> {
     }
 
     /// Removes `key`'s entry. Returns its value, or nil when there was none.
-    @discardableResult
+    @inlinable @discardableResult
     public mutating func removeValue(forKey key: Key) -> Value? {
         let index = lowerBound(key)
         guard index < sortedKeys.count && sortedKeys[index] == key else { return nil }
@@ -91,7 +92,7 @@ public struct SortedMap<Key: Comparable, Value> {
     }
 
     /// The first index whose key is not less than `key`.
-    private func lowerBound(_ key: Key) -> Int {
+    @inlinable func lowerBound(_ key: Key) -> Int {
         var low = 0
         var high = sortedKeys.count
         while low < high {
@@ -105,21 +106,21 @@ public struct SortedMap<Key: Comparable, Value> {
 extension SortedMap: Sequence {
     /// Entries in ascending key order.
     public struct Iterator: IteratorProtocol {
-        private let map: SortedMap
-        private var index = 0
+        @usableFromInline let map: SortedMap
+        @usableFromInline var index = 0
 
-        fileprivate init(_ map: SortedMap) { self.map = map }
+        @inlinable init(_ map: SortedMap) { self.map = map }
 
-        public mutating func next() -> (key: Key, value: Value)? {
+        @inlinable public mutating func next() -> (key: Key, value: Value)? {
             guard index < map.sortedKeys.count else { return nil }
             defer { index += 1 }
             return (map.sortedKeys[index], map.sortedValues[index])
         }
     }
 
-    public func makeIterator() -> Iterator { Iterator(self) }
+    @inlinable public func makeIterator() -> Iterator { Iterator(self) }
 
-    public var underestimatedCount: Int { count }
+    @inlinable public var underestimatedCount: Int { count }
 }
 
 extension SortedMap: Sendable where Key: Sendable, Value: Sendable {}
