@@ -29,6 +29,6 @@ related:
 **Fix.** The bind only marks the close: `PendingRegistration.closesForLandFailure` with the generation. Its caller, `_registerSessionQueued`, issues the close with `closeSessionDetached` once `sendAndWait(.register)` has returned and the lanes are released, the same way the reserved-ID refusal already closes. Nothing on the register path awaits the close (#1569, 01c79929a).
 
 **Prevention.**
-- Never await a transport close, or any call that can come back as a delegate callback, inside a membership chain link. Carry it out of the chain: mark it in the chain's data and issue it from the caller after the chain, or post it as an owed effect.
+- Never await, inside a membership chain link, a call whose completion waits on a delegate callback that takes this chain's lanes (a transport close with the adapter as the delegate is one). Carry it out of the chain: mark it in the chain's data and issue it from the caller after the chain, or post it as an owed effect.
 - Pin it with a row that sets the adapter as the transport's delegate (f13d in `LandFailureCloseContractTests`). The same row without a delegate is green on the broken code.
 - When a test holds a chain at a hold point with the adapter as the delegate, every close's disconnect, even another session's, waits for that chain. Such a row can't observe a close while the chain is held. Release the hold on a state that doesn't need a close, such as `outputGate.isClosed`.
