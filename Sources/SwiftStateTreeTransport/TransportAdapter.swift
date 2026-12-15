@@ -4268,12 +4268,23 @@ package actor TransportAdapter: TransportDelegate {
         ])
     }
 
-    /// Whether router join `attempt` of `sessionID` is stale in the membership queue's order
-    /// (#97): its session's disconnect already ran here, or `playerID`'s member session joined
-    /// with a newer attempt. Admitting it would supersede that newer session.
+    /// Whether router join `attempt` of `sessionID` is stale (#97): its session's disconnect
+    /// already ran here, or `playerID`'s member session joined with a newer attempt. Admitting it
+    /// would supersede that newer session.
     ///
-    /// Checked before the keeper's join, in the membership queue's order. (Until #954 F2 the
+    /// Checked in the start's act, before the keeper's join. (Until #954 F2 the
     /// keeper asked again at CanJoin's decision, through `refusesStaleJoin`, #234.)
+    private func staleJoinAttempt(_ attempt: UInt64, sessionID: SessionID, playerID: PlayerID) -> Bool {
+        if endedSessions.contains(sessionID) { return true }
+        if membershipCoordinator.sessionIDs(for: playerID).contains(where: { member in
+            member != sessionID && (memberJoinAttempts[member] ?? 0) > attempt
+        }) { return true }
+        // A newer attempt of the player that is still in flight (#1097, I1): not a member yet.
+        return joinAttempts.contains { other, record in
+            other != sessionID && record.isLive && (record.attempt ?? 0) > attempt && record.names(playerID)
+        }
+    }
+
     /// Ends the player's older router attempts on other sessions still short of their admission
     /// (#546 B3-3d D1, 1c-2d), in the act of the newer attempt, before its keeper join. With the
     /// start off the land lane, an older attempt can pass its own stale check and then reach the
@@ -4296,18 +4307,6 @@ package actor TransportAdapter: TransportDelegate {
     /// Older router attempts a newer one of their player ended before their admission
     /// (`voidOlderAttempts`, #546 B3-3d D1).
     package private(set) var olderAttemptsVoidedByNewer = 0
-
-    private func staleJoinAttempt(_ attempt: UInt64, sessionID: SessionID, playerID: PlayerID) -> Bool {
-        if endedSessions.contains(sessionID) { return true }
-        if membershipCoordinator.sessionIDs(for: playerID).contains(where: { member in
-            member != sessionID && (memberJoinAttempts[member] ?? 0) > attempt
-        }) { return true }
-        // A newer attempt of the player that is still in flight (#1097, I1): not a member yet.
-        return joinAttempts.contains { other, record in
-            other != sessionID && record.isLive && (record.attempt ?? 0) > attempt && record.names(playerID)
-        }
-    }
-
 
     /// Inbound ingress: decides where a frame goes, and dispatches it only when its session has
     /// no queue (#69). A joining session's frames are deferred to its flip; a flipped session

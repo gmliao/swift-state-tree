@@ -23,9 +23,13 @@ extension TransportAdapter {
     ///
     /// The realtime adapter's rule applies, as for a join: newest wins, and the player's older
     /// sessions are logged out (superseded and closed, #92, #531). It runs in the adapter's
-    /// membership queue, ordered with joins and disconnects. When the keeper's entry for the
-    /// player names another session or client (a newer keeper join), the registration is
-    /// refused and the session closed.
+    /// membership order, behind its session's earlier items and ordered with other sessions'
+    /// registrations and disconnects. It isn't ordered with another session's join (#546 B3-3d
+    /// D1): beside a join of the same player still in the keeper, a registration that runs
+    /// before the join's insert finds no entry and registers, and the join's bind then
+    /// supersedes it (closed with 4017); one that runs after the insert is refused
+    /// (`.entryReplaced`). When the keeper's entry for the player names another session or
+    /// client (a newer keeper join), the registration is refused and the session closed.
     ///
     /// The session's input is bound to the keeper entry it finds (#1055): the keeper refuses
     /// the session's input once that entry ends. With no entry for the player, the input is

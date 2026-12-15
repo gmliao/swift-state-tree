@@ -315,7 +315,7 @@ struct TransportAdapterRegisterSessionTests {
     /// inserts S1's entry and binds S1, newest wins: S1 is the player's one member, and S2 is
     /// superseded.
     @Test("A registration issued while a library join is held at the keeper's facade runs at once; the join's bind wins")
-    func registrationWaitsForQueuedJoin() async throws {
+    func registrationBesideAHeldJoinRunsAndTheBindWins() async throws {
         let f = await RegisterSessionFixture()
         let joinGate = TestGate()
         await f.keeper.installHolds(HoldRegistry.at(.join) { await joinGate.arrive() })

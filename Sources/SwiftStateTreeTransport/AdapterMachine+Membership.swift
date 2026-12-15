@@ -266,10 +266,11 @@ extension AdapterMachine {
 
     /// The teardown (G1): the epoch moves, so a join start admitted under the old one ends at
     /// its begin (the admission's stamp, #1266), and the sweep ends every join start before its
-    /// commit (`run`): it releases what it holds or leaves the queues it waits in (`.membership`
-    /// included), and its caller is refused. Only join starts are fenced (the flow's
-    /// `.generation` reads nil for every other kind: the cleanup a teardown still needs,
-    /// disconnects and join ends, goes on), and a start past its commit is its body's to refuse.
+    /// commit (`run`): it releases its session's lane or leaves that lane's queue (a start has
+    /// no `.membership` place since #546 B3-3d D1), and its caller is refused. Only join starts
+    /// are fenced (the flow's `.generation` reads nil for every other kind: the cleanup a
+    /// teardown still needs, disconnects, goes on), and a start past its commit is its body's
+    /// to refuse.
     /// #1295: ends the join start whose item has `key`, if it is still before its commit. A
     /// start past its commit (granted and resumed) is kept and counted: its body's `isEnded`
     /// check refuses it before any keeper call.
