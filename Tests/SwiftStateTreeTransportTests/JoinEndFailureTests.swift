@@ -15,6 +15,11 @@ private func mark(_ text: String) {
     FileHandle.standardError.write(Data("P16.4-c disconnect: \(text)\n".utf8))
 }
 
+/// A user's error with an identity, so a row can check the caller got the same object.
+final class CanJoinProbeError: Error, @unchecked Sendable, CustomStringConvertible {
+    var description: String { "the probe's CanJoin refuses" }
+}
+
 /// What a join's caller got: the error's type and description, or the answer's player.
 private enum CallerAnswer: Equatable, CustomStringConvertible {
     case returned(PlayerID?)
@@ -100,5 +105,34 @@ struct JoinEndFailureTests {
         let answer = CallerAnswer(await join.result)
         mark("\(answer)")
         #expect(answer == .returned(nil), "\(answer)")
+    }
+
+    /// P16.4-b, corrected: a user's error isn't plain data, so the adapter keeps the object, by
+    /// the attempt's identity, and the join's caller is thrown that same object (the public
+    /// `performJoin`'s contract). The router answers it by its description, so its frame is the
+    /// same too.
+    @Test("A CanJoin that throws its own error: the caller gets the identical object, and the adapter keeps none after")
+    func canJoinThrowsUserError() async throws {
+        let thrown = CanJoinProbeError()
+        let definition = Land("join-end-failure", using: JoinEndFailureState.self) {
+            Rules {
+                CanJoin { _, _, _ in throw thrown }
+                OnJoin { state, _ in state.joins += 1 }
+            }
+        }
+        let h = try await AdapterTestHarness(definition, initialState: JoinEndFailureState(), landID: "join-end-failure")
+        let session = SessionID("s"), client = ClientID("c")
+        await h.adapter.onConnect(sessionID: session, clientID: client)
+        var caught: (any Error)?
+        do {
+            _ = try await h.adapter.admitJoin( // keeper-entry: allow a raw join whose CanJoin throws
+                playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: session, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: "join-end-failure"))
+        } catch {
+            caught = error
+        }
+        #expect((caught as? CanJoinProbeError) === thrown, "the caller got \(String(describing: caught))")
+        #expect(await h.adapter.joinAnswerThrownCountForTesting == 0, "the adapter kept the user's error after the answer")
+        #expect(await h.adapter.membershipSessionIDs(for: PlayerID("p")).isEmpty)
     }
 }
