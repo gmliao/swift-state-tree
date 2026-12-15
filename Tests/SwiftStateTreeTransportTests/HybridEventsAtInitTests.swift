@@ -186,7 +186,7 @@ struct HybridEventsAtInitTests {
             guard point == .landFailedTeardown else { return }
             await teardown.arrive()
         }
-        await f.keeper.stepTickOnce()
+        await f.keeper.stepTickOnce() // keeper-entry: allow the failing tick must run on this raw keeper, as the row above it does, so its teardown reaches the hold
         try #require(await teardown.waitForArrivals(1), "the failure's teardown never reached its hold")
         #expect(f.adapter.outputGate.failure?.position.stage == .syncPhase, "not the in-turn site: \(String(describing: f.adapter.outputGate.failure))")
         let late = SessionID("late")
