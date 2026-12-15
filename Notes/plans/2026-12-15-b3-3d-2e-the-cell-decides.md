@@ -1,6 +1,6 @@
 # B3-3d 1c-2e: the cell decides every join answer (#546)
 
-Rev 0.2, plan only (0.2: Review's interim on rev 0.1 folded: §6's rerun before 2e's code, the three oracle rows' fates, cell 6 inherited from #1588, five shoulds; 0.1.1: §6 says how the probes move to main). Part of #546. The code it changes is 1c-2c's (the credited `.joinAnswered` and its decision); line numbers are 1c-2c's head 8edb192cd, where the probes ran. It lands after 1c-2c and 1c-2d.
+Rev 0.2.1, plan only (0.2.1: Review's delta read on rev 0.2: the 4a row's witness, three nits; 0.2: Review's interim on rev 0.1 folded: §6's rerun before 2e's code, the three oracle rows' fates, cell 6 inherited from #1588, five shoulds; 0.1.1: §6 says how the probes move to main). Part of #546. The code it changes is 1c-2c's (the credited `.joinAnswered` and its decision); line numbers are 1c-2c's head 8edb192cd, where the probes ran. It lands after 1c-2c and 1c-2d.
 
 ## 1. What decides today
 
@@ -17,17 +17,16 @@ So in production the cell decides 4a and 7's clear; everywhere else it is an ora
 The decision becomes the cell's, in full:
 - **the obligations** are the cell's (`owesLeave`, `commitsHold`, `owesLastSessionClear`), already checked against the old path on every decision the suites reach;
 - **the answer** is one function shared by every cell (§3), read from the state before any write;
-- **the bind's writes** (registration, the rebind's ticket renewal, the supersede, the session's generation) run in cell 5 (`bound`) only. The rebind's `sessionTickets.renew` failure inside `bound` (TA:4134–4145) is unreachable by a read (a flipped join's binding is its own player); it keeps an `assertionFailure` with today's answer in release, never a silent success;
+- **the bind's writes** (registration, the rebind's ticket renewal, the supersede, the session's generation) run in cell 5 (`bound`) only. The rebind's `sessionTickets.renew` failure inside `bound` (TA:4134–4145) is unreachable by a read: `resolve` (TA:4076) and `renew` run in one segment, so the ticket `resolve` just returned can't end before `renew`; it keeps an `assertionFailure` with today's answer in release, never a silent success;
 - **the undo** of the in-step bind (`undoBindInStep`), the closed admission's undo (`joinEndUndoClosed`) and the abandoned joining mark run by cell, as the old exits ran them.
 
 Deleted: `joinEndDecide`, `joinEndBind`, `pendingJoinEnds` and `PendingJoinEnd`, `nextJoinEndKey`, the `MembershipItem` the decision builds for the old chain, `JoinEndPlan`'s `needsEntryRead` and `proceeds`, `PendingJoinEnd`'s `finished` and `bindActRan`, `joinEndFinish`, `checkJoinAnswerCell` and its handler. `answerJoinEnd` and `refuseJoinEndAsStale` stop being key-based writers; their side records (the stale count, `markAnsweredByClose`, `endedConnectionBindsRefused`) move into the answer function's fallbacks. A census row checks that none of the deleted names is left.
 
-**The callers at the core's end.** With the rendezvous gone, `joinAnswerCallers` is the one place a join's caller waits. 2e resumes every caller left in it when the adapter's core ends, with `MembershipItemRefused.ended` (the answer the decision's own missing-answer exit gives, TA:3634), and adds a row: a join whose answer is held when the core ends returns, and no continuation leaks.
+**The callers at the core's end.** With the rendezvous gone, `joinAnswerCallers` is the one place a join's caller waits. Nothing in the Transport sources ends the adapter's core today, so no caller can be stranded by an end. 2e adds no production end. It adds a census guard instead: no Transport source ends the adapter's core. Whoever adds such an end later must resume every caller left in `joinAnswerCallers` there, with `MembershipItemRefused.ended` (the answer the decision's own missing-answer exit gives, TA:3634); the guard's message says so.
 
 ## 3. The answer function (option (b), v2)
 
-For an inserted entry (the keeper allowed the join and returned an entry generation), from the state before the decision writes. 2e inherits M-1's provenance fix from #1588: the flags' provenance is the one the function reads. W and flipped together can't occur (Review's read of every exit): a flip resolves the waiter with success.
-
+For an inserted entry (the keeper allowed the join and returned an entry generation), from the state before the decision writes. W and flipped together can't occur (Review's read of every exit): a flip resolves the waiter with success.
 
 1. **Admitted** (the record is `.admitted`):
    1. cell `bound` → the bind's success;
@@ -41,7 +40,7 @@ For an inserted entry (the keeper allowed the join and returned an entry generat
    2. else the ledger refused the mapped generation → nil;
    3. else → `notAttached` (the keeper had no transport to admit through).
 
-A not-inserted answer is the keeper's own (a deny, the stale refusal at CanJoin, a thrown error, a void that lost to the cancel) and keeps today's mapping. H1 stays: a refusal whose entry is left by its generation is answered after that leave.
+A not-inserted answer is the keeper's own (a deny, the stale refusal at CanJoin, a thrown error, a void that lost to the cancel) and keeps today's mapping. A not-inserted thrown answer keeps today's mapping through `JoinEndFailure` as fixed by M-1 in #1588 (user stdlib errors pass through unchanged). H1 stays: a refusal whose entry is left by its generation is answered after that leave.
 
 **Why one function and not more flags.** Every exit of the old bind answers by this one precedence (flipped, the waiter, the fallback), so a lookup per cell would repeat it nine times. Two of its inputs aren't flags: the waiter's failure is a value, and which C it was decides only the side record, not what the caller gets. Adding them as flags would grow the table past nine cells without changing any answer.
 
@@ -80,7 +79,7 @@ Each source of §3 keeps a row that reaches it (P2). 2e's PR runs a mutant per s
 
 | Row | What the oracle does there | Fate in 2e |
 |---|---|---|
-| `TransportAdapterJoinFlipTests:464`, flip timeout while the answer is held | records disagreements and expects none; its mutant (the 4a gate dropped) bound the timed-out join and only the oracle saw it | **oracle-free witness**: the row checks the join's answer (`.timeout`), no member of the session and no mapping, at the answer's end. 2e's mutant on cell 4a's branch (bind instead) must be red on those checks |
+| `TransportAdapterJoinFlipTests:464`, flip timeout while the answer is held | records disagreements and expects none; its mutant (the 4a gate dropped) bound the timed-out join and only the oracle saw it | **oracle-free witness**, the row's own checks: `.timeout` answered; the keeper's entry gone (:497, where round-2 mutant R1 went red); `sent.kinds(for: s1) == []` (no join response, the session not flipped). Not "no member": a direct 4a join keeps its membership, slot and ticket until its disconnect (`failInTurnJoin`'s contract, TA:2606–2609). Not "no mapping": the fixture's transport is `FlipFrames`, not a `WebSocketTransport`, so that check would be vacuous. Optionally a disconnect after, then no member and the slot released. 2e's mutant on cell 4a's branch (bind instead) must be red on these checks |
 | `JoinEndChainTests:757`, cell 7's takeover | silences the oracle so the row's own checks decide | **the silencing line is removed**; the row stays as is. Round-2 mutant R5 (the owed clear dropped) stays equivalent on this row, as its doc says (the close already released the slot) |
 | `JoinAnswerLedgerSnapshotTests:61`, C-F6 | the row's whole subject: the flags and the old bind read the ledger at two moments and the oracle saw a disagreement no code made; its mutant kill reads the oracle at :78 | **retired, with a reason**: the race was between two readers of the ledger in one decision. With `joinEndBind` deleted, the cell's flags are the snapshot's only reader, so there is no second read to disagree with. 2e's census checks that `decideJoinAnswer` reads the ledger once (the snapshot) |
 
@@ -101,3 +100,5 @@ Probes: all four at 1c-2c's head 8edb192cd, built and run on another macOS machi
 Probes: none — rev 0.1.1 is wording only: §6 states that P1–P4 are rerun on main's merged commit after 1c-2c lands; no new output.
 
 Probes: none — rev 0.2 folds Review's interim on rev 0.1; the oracle rows' fates read the three tests at 8edb192cd (`git show`), no new output.
+
+Probes: none — rev 0.2.1 folds Review's delta read on rev 0.2; the 4a row's witness reads `TransportAdapterJoinFlipTests` at 8edb192cd (`git show`: its checks at :491–500, its fixture's `FlipFrames` transport), no new output.
