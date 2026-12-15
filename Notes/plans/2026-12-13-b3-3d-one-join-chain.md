@@ -1287,6 +1287,8 @@ B3-3d needs #1333, B3-4's code (the ledger read at step 2 of D2d, the hold token
 
 ## Probes
 
+Probes: none — rev 16.4.1's cell cut (§R16.4.10) rests on kept rows in the test targets and on throwaway rows at ebf6354b4 whose output the pull request quotes; no probe file was added.
+
 `Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P16.4-b-join-error-census.md`, output `P16.4-b-join-error-census.out`, `git grep` at 2c's head: the errors a keeper join's outcome can throw, corrected after rev 16.4's list (the owner's arms only) missed the join flow's refusals; a user's error reaches the caller, so it is kept as an object (§R16.4.10).
 
 `Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P16.4-a-remover-census.md`, output `P16.4-a-remover-census.out`, `git grep` at b450bcd8a: the adapter's attempt records have one remover, their own end (`TransportAdapter.swift:3586`), the table is never cleared wholesale, and the start refuses a session with a record (`:2506`), so two attempts of one session never overlap (§R16.4.1).

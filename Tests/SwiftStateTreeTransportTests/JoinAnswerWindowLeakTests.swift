@@ -59,7 +59,7 @@ struct JoinAnswerWindowLeakTests {
             _ = await transport.handleConnection(sessionID: session, connection: AnswerWindowConnection(log: AnswerWindowFrames()))
             let generation = try #require(await transport.connectionGeneration(for: session))
             return Task {
-                try await adapter.performJoin(playerSession: PlayerSession(playerID: player), clientID: ClientID(client), sessionID: session,
+                try await adapter.performJoin(playerSession: PlayerSession(playerID: player), clientID: ClientID(client), sessionID: session, // keeper-entry: allow Review-2's window setup, joins driven by hand
                                               authInfo: nil, connectionGeneration: generation, joinResponse: testJoinResponseBuilder(landID: landID))
             }
         }
