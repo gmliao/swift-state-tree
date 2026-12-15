@@ -48,7 +48,11 @@ package enum JoinAnswerCell: String, Hashable, Sendable, CaseIterable {
     case terminalAdmitted
     /// 4a: I ∧ A ∧ T ∧ ¬C ∧ W: the waiter failed (overflow); W outranks F.
     case waiterFailed
-    /// 4b: I ∧ A ∧ T ∧ ¬C ∧ F ∧ ¬W: failed after the admission, connection open.
+    /// 4b: I ∧ A ∧ T ∧ ¬C ∧ F ∧ ¬W: failed after the admission, connection open. In production
+    /// (#546 B3-3d 1c-2c, Codex C-F1) a keeper join fails after its insert only when the land
+    /// fails (KeeperJoinFlow's drain: a re-entry, or a failure in the mailbox), and the failed
+    /// land's teardown settles its players; the decision's flags read I from a successful answer
+    /// only, so 4b is a cell of the table that production doesn't reach.
     case failedAfterAdmission
     /// 5: I ∧ A ∧ T ∧ ¬C ∧ ¬F ∧ ¬W.
     case bound

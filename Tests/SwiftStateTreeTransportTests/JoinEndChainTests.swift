@@ -743,6 +743,39 @@ struct JoinAnswerRetryableCellTests {
         #expect(state.leaves == 1)
     }
 
+    /// Cell 7 (§R6.3, C-M5): p1 joined on s1; a takeover join of p1 on s2 is inserted (retiring
+    /// s1) but not admitted, and s2 is closed outside the lanes before its answer's step. The
+    /// entry is left and nothing of p1 stays: the slot s2's live attempt kept is released. The
+    /// close's own end of the attempt already releases it, and an unadmitted attempt set nothing
+    /// else the last-session clear removes, so the cell's owed clear is idempotent here (round-2
+    /// mutant R5 survives this row; only the debug oracle sees it).
+    @Test("Cell 7: an inserted, unadmitted join of a closed connection leaves its entry and keeps no slot")
+    func closedUnadmittedTakeoverReleasesTheSlot() async throws {
+        let f = await JoinEndChainFixture()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        // The oracle records instead of trapping, so a mutant is caught by this row's own checks.
+        await f.adapter.setJoinAnswerCellDisagreementForTesting { _ in }
+        let first = f.admit()
+        #expect(try await first.value?.sessionID == f.session)
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        try #require(await f.adapter.getPlayerSlot(for: f.player) != nil, "control: p1 holds a slot")
+        let s2 = SessionID("s2")
+        _ = await f.transport.handleConnection(sessionID: s2, connection: JoinEndChainConnection())
+        let attemptEnd = JoinAttemptEnd()
+        await f.adapter.setBeforeAdmissionAdvanceForTesting { if $0 == s2 { attemptEnd.markEnded() } }
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) { await gate.arrive() }.hook)
+        let second = f.admit(attemptEnd: attemptEnd, session: s2, client: ClientID("c2"))
+        try #require(await gate.waitForArrivals(1), "s2's answer never reached its step")
+        await f.adapter.sendFinalFrameAndClose(Data(), kind: .text, to: s2)
+        gate.open()
+        _ = await second.result
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(await f.keeper.entrySession(for: f.player) == nil, "s2's inserted entry stayed")
+        #expect(await f.adapter.getPlayerSlot(for: f.player) == nil, "cell 7 didn't clear the player: its slot stayed")
+    }
+
     /// Z (Codex C-M4, red at ebf6354b4 with `staleJoinAttemptsRefused` 0 → 1 and a nil
     /// answer): a join that doesn't complete in a turn, its answer held before its post, then the
     /// teardown: the answer is the land's closing, not the stale refusal. The latch is set

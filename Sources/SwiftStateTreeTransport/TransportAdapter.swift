@@ -3653,6 +3653,10 @@ package actor TransportAdapter: TransportDelegate {
         item.clientID = caller.clientID
         // §R6.3's cell, from the state before the old path's checks change it: it decides the
         // cleanup obligations (the leave by generation, commit or undo, the last-session clear).
+        // One observation of the transport's ledger for the whole decision (C-F6): it is read
+        // off this actor, so the cell's flags and the bind must not read it twice.
+        joinAnswerLedgerEnded = joinAttempts[sessionID].map { connectionEnded($0.mappedGeneration ?? $0.connectionGeneration, of: sessionID) } ?? false
+        defer { joinAnswerLedgerEnded = nil }
         let cell = JoinAnswerCell.of(joinAnswerFlags(sessionID, answer.ended))
         var plan = joinEndDecide(item)
         var followUp: JoinEndFollowUp?
@@ -3703,6 +3707,9 @@ package actor TransportAdapter: TransportDelegate {
         let answerResult = pending?.answer ?? .failure(MembershipItemRefused.ended)
         // H1: an answer whose entry is left by its generation waits for that leave, so a caller
         // that retries on the same session finds the entry gone (as the end chain answered).
+        // Only the decision's own leave counts here: every follow-up leave (the bind's, the
+        // closed admission's) belongs to a session that ended, where no retry on the same
+        // session can come (Codex C-F4).
         if cell != .bound, plan.leaveGeneration != nil, answerResult.isRefusal {
             runJoinAnswerOwed(plan, followUp, clearAfterLeave: clearAfterLeave, answerAfterLeave: (caller.continuation, answerResult))
         } else {
@@ -3730,7 +3737,7 @@ package actor TransportAdapter: TransportDelegate {
             }
         }
         var closed = record?.closed == true
-        if let record, !closed, connectionEnded(record.mappedGeneration ?? record.connectionGeneration, of: sessionID) { closed = true }
+        if record != nil, !closed, joinAnswerLedgerEnded == true { closed = true }
         var waiterFailed = false
         if let result = joinWaiters[sessionID]?.result, case .failure(let reason) = result, reason != .disconnected { waiterFailed = true }
         return JoinAnswerFlags(
@@ -3804,6 +3811,8 @@ package actor TransportAdapter: TransportDelegate {
         logJoinEndLeaveFailure(plan, failure)
     }
 
+    /// The decision's one read of the transport's ledger (C-F6), set for its segment only.
+    private var joinAnswerLedgerEnded: Bool?
     /// Z (§R6.3): the teardown's latch, set before its core send (C-M4).
     private var landClosingLatch = false
     /// What a disagreement between the old path and the cell does: a debug assertion; a test
@@ -4106,7 +4115,7 @@ package actor TransportAdapter: TransportDelegate {
         // removed the connection after its answer. The end undoes the admission as for a close
         // outside the lanes (the entry by its generation, then the player's state), so the
         // disconnect that removal sends finds no member and leaves nothing a second time.
-        if connectionEnded(plan.acceptedByTransport ?? plan.acceptedGeneration, of: sessionID) {
+        if joinAnswerLedgerEnded ?? connectionEnded(plan.acceptedByTransport ?? plan.acceptedGeneration, of: sessionID) {
             endedConnectionBindsRefused += 1
             // No answer reaches a connection the transport removed: the end answers nothing
             // (as a stale end does), without counting it as stale. A join that flipped first
