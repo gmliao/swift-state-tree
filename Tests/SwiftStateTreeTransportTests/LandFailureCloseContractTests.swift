@@ -195,6 +195,41 @@ struct LandFailureCloseContractTests {
         #expect(await land.connection.closes.isEmpty)
     }
 
+    /// #1563: one rule for both branches. On the host branch (hook true) the adapter closes
+    /// nothing itself, so a session that connects while the host's stop runs would stay open;
+    /// the door closes it once, and the host's close of the instance's sessions by ID (modeled
+    /// by the hook) finds no connection left to close a second time.
+    @Test("f14 (#1563): the host branch (hook true): a session that connects while the host's stop runs is closed once with 4016; the host's close adds no second close")
+    func hostBranchLateConnectIsClosedOnce() async throws {
+        let land = await FailingLand()
+        let late = HeldCloseConnection(log: FailureLog())
+        let lateSession = SessionID("contract-host-late")
+        late.release.open()
+        land.connection.release.open()
+        let hookEntered = TestGate(), hookRelease = TestGate()
+        hookEntered.open()
+        defer { hookRelease.open() }
+        let transport = land.transport
+        await land.adapter.setLandFailureHook {
+            await hookEntered.arrive()
+            await hookRelease.arrive()
+            await transport.closeSession(lateSession, with: .landFailed, generation: nil)
+            return true
+        }
+        await land.keeper.failLandForTesting(testFailure)
+        try #require(await hookEntered.waitForArrivals(1), "the hook started")
+        _ = await land.transport.handleConnection(sessionID: lateSession, connection: late, authInfo: nil)
+        await land.adapter.onConnect(sessionID: lateSession, clientID: ClientID("contract-host-late-c"))
+        #expect(await !land.adapter.isConnected(sessionID: lateSession), "the failed adapter holds the late session")
+        #expect(late.entered.arrivalCount == 1, "the late session wasn't closed when it connected")
+        hookRelease.open()
+        try await awaitDestroy(land.keeper, land.log)
+        let lateCloses = await late.closes
+        #expect(lateCloses == [SessionClose.Code.landFailed], "the late session's closes: \(lateCloses)")
+        #expect(late.entered.arrivalCount == 1, "a second physical close reached the late connection")
+        #expect(land.connection.entered.arrivalCount == 0, "the adapter closed a session the host's stop owns")
+    }
+
     @Test("f3: the host branch (hook false): the fallback's close starts after the hook ended, and the destroy waits for it")
     func hookFalseFallsThroughToTheClose() async throws {
         let land = await FailingLand()
@@ -464,6 +499,48 @@ private func failThroughTheCall(_ adapter: TransportAdapter, sourceLocation: Sou
 
 @Suite("A failed land's closes behind a router (#1312 M3 step 1)", .timeLimit(.minutes(2)), .resolverDeadlinesOff, .joinBudgetOff)
 struct LandFailureCloseRoutedContractTests {
+    /// #1563 probe: can a router join reach its bind (`joinEndBind`) after the close set was
+    /// read, with its session outside that set? The join is held after the transport's answer,
+    /// before its bind; the land fails; the first session's close shows the set was read; then
+    /// the bind runs. Whatever the path, the late session ends closed once with 4016, not bound.
+    @Test("f15 (#1563): a router join held before its bind while the land fails ends closed once with 4016 and not bound")
+    func routerJoinBindAfterTheSetRead() async throws {
+        let land = try await RoutedFailingLand.make()
+        let forwarding = await land.holdDisconnectForward()
+        let closeEntered = TestGate(), closeRelease = TestGate(), bindHeld = TestGate()
+        closeEntered.open()
+        bindHeld.open()
+        let bindRelease = TestGate()
+        defer { closeRelease.open(); forwarding.open(); bindRelease.open() }
+        try await land.join(flipped: true)
+        await land.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.registrationTransportAnswered, arrival: 1) { await bindHeld.arrive(); await bindRelease.arrive() }
+            .hook)
+        let late = RoutedContractConnection()
+        let lateSession = SessionID("contract-routed-late-join")
+        _ = await land.transport.handleConnection(sessionID: lateSession, connection: late, authInfo: nil)
+        let join = try JSONEncoder().encode(TransportMessage.join(
+            requestID: "join-late", landType: "land-failure-routed", landInstanceId: "one",
+            playerID: "p-late", deviceID: nil, metadata: StateUpdateFeature.joinMetadata
+        ))
+        let transport = land.transport
+        let joining = Task { await transport.handleIncomingMessage(sessionID: lateSession, data: join) }
+        defer { joining.cancel() }
+        try #require(await bindHeld.waitForArrivals(1), "the late join never reached its bind")
+        let connectedBeforeFailure = await land.adapter.isConnected(sessionID: lateSession)
+        land.connection.setOnClose { await closeEntered.arrive(); await closeRelease.arrive() }
+        await land.keeper.failLandForTesting(testFailure)
+        try #require(await closeEntered.waitForArrivals(1), "the first session's 4016 close started: the set was read")
+        let endedAtRead = await land.adapter.joinEndStateForTesting(lateSession).ended
+        print("PROBE1563-f15 connectedBeforeFailure=\(connectedBeforeFailure) endedAtSetRead=\(endedAtRead)")
+        bindRelease.open()
+        closeRelease.open()
+        try #require(await withinHangBound { await joining.value }, "the late join never returned")
+        try await awaitDestroy(land.keeper, land.log)
+        #expect(await !land.adapter.isJoined(sessionID: lateSession), "the failed adapter bound the late join")
+        #expect(late.closes == ["close:\(SessionClose.Code.landFailed)"], "the late session's closes: \(late.closes)")
+    }
+
     @Test("f4b: behind a router the close doesn't wait for the disconnect: the destroy runs while the forward is held, and the forward leaves nothing behind")
     func destroyBeforeTheForward() async throws {
         let land = try await RoutedFailingLand.make()

@@ -24,6 +24,10 @@ actor HybridCountingTestTransport: Transport {
     func sendBatch(_ updates: [(Data, SwiftStateTreeTransport.EventTarget)]) async {
         for (data, _) in updates { frames.append(data) }
     }
+    private(set) var closes: [SessionID: [UInt16]] = [:]
+    func closeSession(_ sessionID: SessionID, with close: SessionClose) async {
+        closes[sessionID, default: []].append(close.code)
+    }
 }
 
 /// The hybrid golden land, but each tick emits an untyped dictionary under the registered event's
@@ -168,5 +172,30 @@ struct HybridEventsAtInitTests {
         #expect(f.adapter.outputGate.isClosed)
         await f.adapter.waitForOutboundIdleForTesting()
         #expect(await f.transport.frames.count == before, "the failing turn sends nothing")
+    }
+
+    /// #1563, the gate's in-turn close site (`runSyncPhaseInTurnResult`): the teardown is held
+    /// before the port hears of the failure, so no close set was read. A session that connects
+    /// now is closed with 4016 at once, and the land's own closes don't close it again.
+    @Test("#1563: after an in-turn event loss closed the gate, a late connect is closed once with 4016 when it connects")
+    func lateConnectAfterAnInTurnEventLoss() async throws {
+        let f = try await Self.make(.messagepack, definition: makeUntypedEmitLand())
+        let teardown = TestGate()
+        defer { teardown.open() }
+        await f.keeper.installHolds { point in
+            guard point == .landFailedTeardown else { return }
+            await teardown.arrive()
+        }
+        await f.keeper.stepTickOnce()
+        try #require(await teardown.waitForArrivals(1), "the failure's teardown never reached its hold")
+        #expect(f.adapter.outputGate.failure?.position.stage == .syncPhase, "not the in-turn site: \(String(describing: f.adapter.outputGate.failure))")
+        let late = SessionID("late")
+        await f.adapter.onConnect(sessionID: late, clientID: ClientID("late-c"))
+        #expect(await !f.adapter.isConnected(sessionID: late), "the closed adapter took the late session")
+        #expect(await f.transport.closes[late] == [SessionClose.Code.landFailed], "not closed when it connected")
+        teardown.open()
+        try #require(await withinHangBound { await f.keeper.waitUntilDrained() }, "the land never drained")
+        let lateCloses = await f.transport.closes[late]
+        #expect(lateCloses == [SessionClose.Code.landFailed], "closes: \(String(describing: lateCloses))")
     }
 }
