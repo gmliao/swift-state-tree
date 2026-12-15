@@ -713,10 +713,29 @@ struct RoutedJoinSupersededAfterFlipFailureTests {
         #expect(events == supersededAnswer, "\(events)")
     }
 
-    @Test("r23c: held-event overflow, superseded before the router drops the waiter: JOIN_DENIED, then 4017")
+    /// #546 B3-3d 1c-2c (§R6.3 cell 4a, Codex C-M3): the overflow fails the waiter in the commit
+    /// that admits the join, before the answer's decision, so the join is never bound: the newer
+    /// join of the player has no bound session to supersede, and the router answers the join's
+    /// own failure, as r30 does. Before 1c-2c the end bound it anyway and the supersede answered.
+    @Test("r23c: held-event overflow in the admitting commit, then a newer join: the overflow's answer, then close 1000 (the join was never bound)")
     func overflowThenSupersedeBeforeForget() async throws {
-        let events = try await failThenSupersede(.eventOverflow, at: .beforeForget)
-        #expect(events == supersededAnswer, "\(events)")
+        let h = try await RoutedSupersedeHarness.make(joinEvents: 3)
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        await adapter.setHeldEventsLimitForTesting(count: 2, bytes: 1 << 20)
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        #expect(closed, "the session wasn't closed")
+        // The newer join of the player, after the answer: nothing of the old join to supersede.
+        _ = await h.directJoin()
+        await adapter.setJoinFlipHeldForTesting(false)
+        let events = await connection.events
+        #expect(events == ["error:JOIN_EVENT_OVERFLOW:Too many events were held for the joining session", "close:1000"], "\(events)")
     }
 
     @Test("r23d: inbound overflow, superseded after the router dropped the waiter: JOIN_DENIED, then 4017")

@@ -485,6 +485,10 @@ struct TransportAdapterJoinFlipTests {
             let result = try await joinCompletion(join)
             #expect(throws: JoinFlipError.timeout) { try result.get() }
             await releaseFlips(fixture, held)
+            // §R6.3 cell 4a (Codex C-M3, red at ebf6354b4: the answer bound the timed-out join,
+            // kept its entry and requested its join sync): nothing bound, the entry left.
+            await fixture.adapter.waitForJoinAnswerOwedIdleForTesting()
+            #expect(await fixture.keeper.entrySession(for: PlayerID("p1")) == nil, "the timed-out join's entry stayed")
         }
         #expect(await fixture.adapter.pendingChainRendezvousCountForTesting() == 0)
         try await waitForOutboundIdle(fixture)

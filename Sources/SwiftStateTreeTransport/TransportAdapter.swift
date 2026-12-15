@@ -2278,6 +2278,9 @@ package actor TransportAdapter: TransportDelegate {
     /// sync) commits nothing for the destroyed land.
     package func endSessionTicketsForTeardown() {
         teardownTicketEnds += 1
+        // Z (§R6.3): latched before the core send, which steps pending mail first, so a join
+        // answer decided in that step reads the land as closing (C-M4).
+        landClosingLatch = true
         sessionTickets.endAll()
         // The membership epoch ends (G1): a join start that hasn't run never runs.
         coreSend("endSessionTicketsForTeardown", .membershipTeardown)
@@ -3626,12 +3629,17 @@ package actor TransportAdapter: TransportDelegate {
     /// bind then read the actor's state as it is now, in this one segment, and answer the caller.
     /// What needs an await is owed after the segment (`runJoinAnswerOwed`) and decides nothing.
     func decideJoinAnswer(_ identity: JoinAttemptIdentity) {
-        guard case .joinAnswer(let taken)? = lagQuery("decideJoinAnswer", .takeJoinAnswer(identity)), let answer = taken else {
-            assertionFailure("a join answer's decision found no answer (#546 B3-3d 1c-2c)")
-            return
-        }
+        // The caller first (N1): every exit resumes it.
         guard let caller = joinAnswerCallers.removeValue(forKey: identity) else {
             assertionFailure("a join answer has no caller (#546 B3-3d 1c-2c)")
+            _ = lagQuery("decideJoinAnswer", .takeJoinAnswer(identity))
+            joinAnswerThrown.removeValue(forKey: identity)
+            return
+        }
+        guard case .joinAnswer(let taken)? = lagQuery("decideJoinAnswer", .takeJoinAnswer(identity)), let answer = taken else {
+            assertionFailure("a join answer's decision found no answer (#546 B3-3d 1c-2c)")
+            joinAnswerThrown.removeValue(forKey: identity)
+            caller.continuation.resume(throwing: MembershipItemRefused.ended)
             return
         }
         nextJoinEndKey += 1
@@ -3644,8 +3652,12 @@ package actor TransportAdapter: TransportDelegate {
         item.key = key
         item.playerID = answer.playerID
         item.clientID = caller.clientID
+        // §R6.3's cell, from the state before the old path's checks change it: it decides the
+        // cleanup obligations (the leave by generation, commit or undo, the last-session clear).
+        let cell = JoinAnswerCell.of(joinAnswerFlags(sessionID, answer.ended))
         var plan = joinEndDecide(item)
         var followUp: JoinEndFollowUp?
+        var clearAfterLeave = false
         if plan.needsEntryRead {
             // Inserted, not admitted in the keeper's step. The entry is left by its generation
             // on every branch, and nothing is admitted (#546 B3-3d 1c-2c deletes `joinEndAdmit`).
@@ -3664,25 +3676,93 @@ package actor TransportAdapter: TransportDelegate {
                 // (§R16.4.8).
                 answerJoinEnd(key, .failure(JoinFlipError.notAttached))
             }
+        } else if plan.proceeds, cell == .waiterFailed {
+            // 4a (C-M3): the waiter already failed (a flip timeout or an overflow beside the
+            // held answer): nothing is bound, the start's hold is undone, the entry is left.
+            memberJoinAttempts.removeValue(forKey: sessionID)
+            if let record = joinAttempts[sessionID] { undoBindInStep(record, sessionID: sessionID) }
+            plan.leaveGeneration = plan.entryGeneration
+            // The caller is answered the waiter's failure (a timeout, an overflow, the land's
+            // closing): the join never completed, and nothing waits on its flip after this.
+            if let failure = takeEndedAdmissionFailure(sessionID) {
+                answerJoinEnd(key, .failure(failure))
+            } else {
+                refuseJoinEndAsStale(key)
+            }
+            followUp = JoinEndFollowUp(undoMapping: plan.mappingOwner != nil)
         } else if plan.proceeds {
             let bound = joinEndBind(plan)
             if bound.undoClosed { joinEndUndoClosed(plan) }
             followUp = bound
         }
+        // 7 (C-M5): an inserted, unadmitted entry of a closed connection owes the player's
+        // last-session clear after its leave, as a closed admission does.
+        if cell.owesLastSessionClear, followUp?.undoClosed != true { clearAfterLeave = true }
+        checkJoinAnswerCell(cell, plan, followUp, clearAfterLeave)
         joinEndFinish(plan)
         let pending = pendingJoinEnds.removeValue(forKey: key)
-        caller.continuation.resume(with: pending?.answer ?? .failure(MembershipItemRefused.ended))
-        runJoinAnswerOwed(plan, followUp)
+        let answerResult = pending?.answer ?? .failure(MembershipItemRefused.ended)
+        // H1: an answer whose entry is left by its generation waits for that leave, so a caller
+        // that retries on the same session finds the entry gone (as the end chain answered).
+        if cell != .bound, plan.leaveGeneration != nil, answerResult.isRefusal {
+            runJoinAnswerOwed(plan, followUp, clearAfterLeave: clearAfterLeave, answerAfterLeave: (caller.continuation, answerResult))
+        } else {
+            caller.continuation.resume(with: answerResult)
+            runJoinAnswerOwed(plan, followUp, clearAfterLeave: clearAfterLeave, answerAfterLeave: nil)
+        }
+    }
+
+    /// §R6.3's flags for the answer of `sessionID`, read before the decision's checks.
+    private func joinAnswerFlags(_ sessionID: SessionID, _ ended: JoinAnswerEnd) -> JoinAnswerFlags {
+        let record = joinAttempts[sessionID]
+        var inserted = false, failed = false
+        switch ended {
+        case let .answered(allowed, _, _, entryGeneration): inserted = allowed && entryGeneration != nil
+        case .failed: failed = true
+        case .notAnswered: break
+        }
+        var admitted = false, ticketCurrent = false
+        if case .admitted(let generation)? = record?.state {
+            admitted = true
+            let memberUnderEntry = membershipCoordinator.admittedTicket(for: sessionID) == SenderTicket.entry(generation)
+            if record?.flippedSlot != nil {
+                ticketCurrent = memberUnderEntry && sessionTickets.ticket(for: SessionLifeKey(sessionID)) != nil
+            } else if let joining = joiningSessions[sessionID] {
+                ticketCurrent = memberUnderEntry && sessionTickets.resolve(joining.ticket) != nil
+            }
+        }
+        var closed = record?.closed == true
+        if let record, !closed, connectionEnded(record.mappedGeneration ?? record.connectionGeneration, of: sessionID) { closed = true }
+        var waiterFailed = false
+        if let result = joinWaiters[sessionID]?.result, case .failure(let reason) = result, reason != .disconnected { waiterFailed = true }
+        return JoinAnswerFlags(
+            inserted: inserted, admitted: admitted, ticketCurrent: ticketCurrent, closed: closed,
+            left: record?.left == true, failed: failed, waiterFailed: waiterFailed, landClosing: landClosingLatch)
+    }
+
+    /// The old path's obligations against the cell's (debug only; release never traps): a
+    /// disagreement is a bug in one of them (#546 B3-3d 1c-2c, the cell cut).
+    private func checkJoinAnswerCell(_ cell: JoinAnswerCell, _ plan: JoinEndPlan, _ followUp: JoinEndFollowUp?, _ clearAfterLeave: Bool) {
+        let leaves = plan.leaveGeneration != nil || followUp?.leaveGeneration != nil || followUp?.undoClosed == true
+        let commits = plan.leaveGeneration == nil && (followUp.map { !$0.undoMapping && !$0.undoClosed && $0.leaveGeneration == nil } ?? false)
+        let clears = clearAfterLeave || followUp?.undoClosed == true
+        guard leaves != cell.owesLeave || commits != cell.commitsHold || clears != cell.owesLastSessionClear else { return }
+        joinAnswerCellDisagreement("cell \(cell): leaves \(leaves), commits \(commits), clears \(clears)")
     }
 
     /// The calls a join answer's decision owes, in the chain's order, after its segment: the
     /// leave by generation, the hold's commit or undo, the bind's leave, the closed admission's
     /// leave and its last-session clear, the join's sync. None decides anything.
-    private func runJoinAnswerOwed(_ plan: JoinEndPlan, _ followUp: JoinEndFollowUp?) {
+    private func runJoinAnswerOwed(
+        _ plan: JoinEndPlan, _ followUp: JoinEndFollowUp?, clearAfterLeave: Bool,
+        answerAfterLeave: (CheckedContinuation<JoinResult?, any Error>, Result<JoinResult?, any Error>)?
+    ) {
         let keeper = keeper, transport = transport, holds = holds
         joinAnswerOwedInFlight += 1
         Task {
             if let generation = plan.leaveGeneration { await self.leaveForJoinAnswer(keeper, plan, generation) }
+            if clearAfterLeave { await self.sendJoinAnswerLeaveCompleted(plan) }
+            if let (continuation, result) = answerAfterLeave { continuation.resume(with: result) }
             if let followUp {
                 if let owner = plan.mappingOwner, let webSocketTransport = transport as? WebSocketTransport {
                     if followUp.undoMapping {
@@ -3725,6 +3805,13 @@ package actor TransportAdapter: TransportDelegate {
         guard let failure = await Self.leaveEntryForJoinEnd(keeper: keeper, playerID: plan.playerID, generation: generation) else { return }
         logJoinEndLeaveFailure(plan, failure)
     }
+
+    /// Z (§R6.3): the teardown's latch, set before its core send (C-M4).
+    private var landClosingLatch = false
+    /// What a disagreement between the old path and the cell does: a debug assertion; a test
+    /// replaces it to observe one.
+    private var joinAnswerCellDisagreement: (String) -> Void = { print("CELL-DISAGREE \($0)") } // TEMP-PROBE
+    func setJoinAnswerCellDisagreementForTesting(_ handler: @escaping (String) -> Void) { joinAnswerCellDisagreement = handler }
 
     /// Owed join-answer calls in flight (tests wait for zero).
     private var joinAnswerOwedInFlight = 0
@@ -3802,6 +3889,12 @@ package actor TransportAdapter: TransportDelegate {
 
     /// The stale refusal: counted, and answered nil.
     private func refuseJoinEndAsStale(_ key: UInt64) {
+        // Z (§R6.3, Codex C-M4): after the teardown's latch the answer is the land's closing,
+        // not a stale refusal (the teardown ended the tickets the staleness was read from).
+        if landClosingLatch {
+            answerJoinEnd(key, .failure(JoinFlipError.landClosed))
+            return
+        }
         staleJoinAttemptsRefused += 1
         answerJoinEnd(key, .success(nil))
     }
@@ -8237,4 +8330,15 @@ extension TransportAdapter {
         pendingEventManager.hasAnyEvents && !keeper.hasPeriodicSync
     }
 
+}
+
+extension Result where Success == TransportAdapter.JoinResult?, Failure == any Error {
+    /// A join's answer that joined nothing: nil, or a failure (H1: such an answer waits for the
+    /// owed leave of the entry it inserted).
+    fileprivate var isRefusal: Bool {
+        switch self {
+        case .success(let result): result == nil
+        case .failure: true
+        }
+    }
 }
