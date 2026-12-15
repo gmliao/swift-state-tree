@@ -327,12 +327,18 @@ func pollUntil(_ condition: () async -> Bool) async -> Bool { true }
 SWIFT
   # A one-line loop with other statements around its yield is still a yield-poll (#1571); a
   # one-line loop without a yield, and a yield in a closure on a non-loop line, are not.
+  # Line 6 over-counts (its yield is after the loop's `}`); mark such a line with a wall-clock
+  # marker if it ever appears. Stopping the match at the first `}` would drop it, but would miss
+  # line 7, a closure before the yield inside the loop: a silent miss is worse than a markable
+  # over-count (#1572 review).
   cat > "$tmp/t/Tests/A/OneLine.swift" <<'SWIFT'
 func b() async throws {
     while !f() { try Task.checkCancellation(); await Task.yield() }
     while !f() { await Task.yield(); tick() }
     for x in xs { send(x) }
     let t = Task { await Task.yield() }
+    while f() { tick() }; await Task.yield()
+    while !f() { g { y() }; await Task.yield() }
 }
 SWIFT
   # A file's own polling helper (#472): each call counts, the first one above the declaration. A
@@ -467,6 +473,8 @@ Tests/A/Helpers.swift:42: [helper-poll] func wrapperUser() async { _ = await pol
 Tests/A/Helpers.swift:51: [helper-poll] func emptyReasonUser() async throws { try await emptyReason() }
 Tests/A/OneLine.swift:2: [yield-poll] while !f() { try Task.checkCancellation(); await Task.yield() }
 Tests/A/OneLine.swift:3: [yield-poll] while !f() { await Task.yield(); tick() }
+Tests/A/OneLine.swift:6: [yield-poll] while f() { tick() }; await Task.yield()
+Tests/A/OneLine.swift:7: [yield-poll] while !f() { g { y() }; await Task.yield() }
 Tests/A/Polls.swift:2: [clock-poll] while ContinuousClock.now < deadline {
 Tests/A/Polls.swift:3: [sleep-poll] try? await Task.sleep(for: .milliseconds(5))
 Tests/A/Polls.swift:6: [yield-poll] while await !keeper.isDone() { await Task.yield() }
@@ -492,7 +500,7 @@ OUT
   # The baseline as written passes.
   write_baseline "$tmp/t" > /dev/null
   set +e; out=$(lint "$tmp/t" ""); status=$?; set -e
-  if [[ $status -ne 0 || "$out" != "lint-wall-clock-tests: 32 hit(s), 32 in the baseline" ]]; then
+  if [[ $status -ne 0 || "$out" != "lint-wall-clock-tests: 34 hit(s), 34 in the baseline" ]]; then
     echo "lint-wall-clock-tests self-test FAILED: at the baseline (exit $status)"; echo "$out"
     return 1
   fi
