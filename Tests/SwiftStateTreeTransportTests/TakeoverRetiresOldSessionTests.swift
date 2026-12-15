@@ -623,9 +623,9 @@ extension TakeoverRetiresOldSessionTests {
         // The flip held (#546 B3-3d 1c-2b): the admission's step registers the join, so only a
         // held flip keeps it admitted and unflipped when the teardown comes.
         await adapter.setJoinFlipHeldForTesting(true)
-        // Held after the end's decide (`.keeperJoinReturned`: the teardown meets the bind's
+        // Held after the end's decide (`.joinAnswerStep`: the teardown meets the bind's
         // ticket check) or before it (`.keeperJoinOutcome`: the decide meets it).
-        await adapter.installHolds(HoldRegistry.at(beforeDecide ? .keeperJoinOutcome : .keeperJoinReturned) { await returned.arrive() })
+        await adapter.installHolds(HoldRegistry.at(beforeDecide ? .keeperJoinOutcome : .joinAnswerStep) { await returned.arrive() })
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client,
                                         sessionID: id, authInfo: nil, connectionGeneration: generation, joinResponse: { _, _ in Data() }, joinAttempt: 1)
@@ -702,9 +702,9 @@ extension TakeoverRetiresOldSessionTests {
 
     /// Staged at both holds: `.keeperJoinOutcome` is the window a close really lands in (between
     /// the keeper's admitting step and the end item, an await in production);
-    /// `.keeperJoinReturned` is inside the end item, where production passes straight through.
+    /// `.joinAnswerStep` is inside the end item, where production passes straight through.
     @Test("A final-frame close between the keeper's admission and the join's registration: the session isn't registered",
-          arguments: [TransportAdapterHoldPoint.keeperJoinOutcome, .keeperJoinReturned])
+          arguments: [TransportAdapterHoldPoint.keeperJoinOutcome, .joinAnswerStep])
     func finalFrameClose(at point: TransportAdapterHoldPoint) async throws {
         let (keeper, adapter, transport) = await direct()
         let id = SessionID("final-frame-\(point)"), player = PlayerID("p"), returned = TestGate()
@@ -878,7 +878,7 @@ extension TakeoverRetiresOldSessionTests {
         // The flip held (#546 B3-3d 1c-2b): the admission's step registers the join, so only a
         // held flip keeps it unflipped when the close comes, the order this row tests.
         await adapter.setJoinFlipHeldForTesting(true)
-        await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await returned.arrive() })
+        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await returned.arrive() })
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: ClientID("c"),
                                         sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }, joinAttempt: 1)
@@ -945,7 +945,7 @@ extension TakeoverRetiresOldSessionTests {
         // The flip held (#546 B3-3d 1c-2b): only a held flip keeps the in-step-registered join
         // admitted and unflipped when the close comes.
         await adapter.setJoinFlipHeldForTesting(true)
-        await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await gate.arrive() })
+        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await gate.arrive() })
         let stepper = joinTickStepper(keeper, session: id)
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client,
@@ -995,7 +995,7 @@ extension TakeoverRetiresOldSessionTests {
         defer { returned.open() }
         await transport.handleConnection(sessionID: id, connection: RetireConnection("current", EventLog()))
         let generation = try #require(await transport.connectionGeneration(for: id))
-        await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await returned.arrive() })
+        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await returned.arrive() })
         let stepper = joinTickStepper(keeper, session: id)
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client,
@@ -1022,7 +1022,7 @@ extension TakeoverRetiresOldSessionTests {
         // The flip held (#546 B3-3d 1c-2b): the admission's step registers the join, so only a
         // held flip keeps it unflipped while the end's bind runs; the teardown then comes first.
         await adapter.setJoinFlipHeldForTesting(true)
-        await adapter.installHolds(HoldRegistry.at(.registrationGeneration) { await gate.arrive() })
+        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await gate.arrive() })
         let stepper = joinTickStepper(keeper, session: id)
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: ClientID("c"),
@@ -1099,7 +1099,7 @@ extension TakeoverRetiresOldSessionTests {
         // The teardown ends the admission's ticket before the join's end registers it (the
         // admission then throws the flip waiter's failure), or during the registration's
         // transport call (the admission returns, and the flip's waiter answers).
-        await adapter.installHolds(HoldRegistry.at(throwFromAdmission ? .keeperJoinReturned : .registrationGeneration) { await registration.arrive() })
+        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await registration.arrive() })
         // The answer is held after the router read the connection it is for, before the send.
         await router.installHolds(HoldRegistry.at(.flipFailed) { await sending.arrive() })
         let stepper = joinTickStepper(container.keeper, session: id)
@@ -1819,7 +1819,7 @@ extension TakeoverRetiresOldSessionTests {
             .on(.keeperJoinOutcome, arrival: 1) { await aOutcome.arrive() }
             .on(.keeperJoinOutcome, arrival: 2) { await bOutcome.arrive() }
             .on(.membershipQueued) { await queued.arrive() }
-            .on(.registrationGeneration, arrival: 2) { await secondRegistration.arrive() }
+            .on(.joinAnswerStep, arrival: 2) { await secondRegistration.arrive() }
             .hook)
 
         let first = startDirect(adapter, a, player: "a", client: ClientID("a"))

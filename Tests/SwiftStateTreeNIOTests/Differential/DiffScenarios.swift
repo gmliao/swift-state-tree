@@ -211,9 +211,9 @@ let diffScenarios: [DiffScenario] = [
             // The flip held (#546 B3-3d 1c-2b): the admission's step registers A, which would
             // otherwise flip in its commit step, before the disconnect this scenario puts first.
             .check("the flip is held") { run in await run.adapter.setJoinFlipHeldForTesting(true) },
-            .arm(.adapter(.keeperJoinReturned)),
+            .arm(.adapter(.joinAnswerStep)),
             .startJoin("A", player: "pa"),
-            .reach(.adapter(.keeperJoinReturned)),
+            .reach(.adapter(.joinAnswerStep)),
             .tick,
             .check("OnJoin's drain is idle") { run in await run.keeper.waitForInputDrainIdleForTesting() },
             .check("admitted, not flipped") { run in
@@ -223,7 +223,7 @@ let diffScenarios: [DiffScenario] = [
             .observe(.adapter(.membershipQueued)),
             .startDisconnect("A"),
             .reach(.adapter(.membershipQueued)),
-            .release(.adapter(.keeperJoinReturned)),
+            .release(.adapter(.joinAnswerStep)),
             .awaitDisconnectForwards,
             .awaitJoin("A"),
             .settleDisconnects,
@@ -313,13 +313,13 @@ let diffScenarios: [DiffScenario] = [
             // unflipped, and its end requests the sync turn this scenario holds; the hold is
             // lifted once the writer is held, so only the deferred phase's retry flips B.
             .check("hold B's flip") { run in await run.adapter.setJoinFlipHeldForTesting(true) },
-            .arm(.adapter(.keeperJoinReturned)),
+            .arm(.adapter(.joinAnswerStep)),
             .arm(.adapter(.joinSyncRequested)),
             .startJoin("B", player: "pb"),
-            .reach(.adapter(.keeperJoinReturned)),
+            .reach(.adapter(.joinAnswerStep)),
             .tickUnsynced,
             .check("B's OnJoin drain is idle") { run in await run.keeper.waitForInputDrainIdleForTesting() },
-            .release(.adapter(.keeperJoinReturned)),
+            .release(.adapter(.joinAnswerStep)),
             .reach(.adapter(.joinSyncRequested)),
             .check("hold the writer") { run in
                 await run.adapter.setWriterBackPressureOverrideForTesting { true }

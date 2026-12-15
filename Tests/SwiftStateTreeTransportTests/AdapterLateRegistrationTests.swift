@@ -135,7 +135,7 @@ struct AdapterLateRegistrationTests {
         await f.connect(s2)  // c2, generation 2
         let gate = TestGate()
         defer { gate.open() }
-        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationTransportAnswered, arrival: 1) { await gate.arrive() }.hook)
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) { await gate.arrive() }.hook)
         let adapter = f.adapter, player = player
         let join = Task {
             try await adapter.admitJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join

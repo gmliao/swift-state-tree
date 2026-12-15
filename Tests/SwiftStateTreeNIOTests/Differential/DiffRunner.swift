@@ -280,7 +280,7 @@ final class DiffRun: @unchecked Sendable {
         // OnJoin waits for the tick. Registered first, so it runs before a scenario's own hold
         // there.
         if cell.land == .tickless {
-            run.holds.adapter.on(.keeperJoinReturned) { [weak keeper = container.keeper] in
+            run.holds.adapter.on(.joinAnswerStep) { [weak keeper = container.keeper] in
                 await keeper?.waitForInputDrainIdleForTesting()
             }
         }

@@ -374,7 +374,7 @@ struct DifferentialHarnessHooksTests {
         await h.adapter.captureJoinCommitsForTesting()
         #endif
         let gate = TestGate()
-        await h.adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await gate.arrive() })
+        await h.adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await gate.arrive() })
         let session = SessionID("s-real-attempt")
         _ = await h.connect(session)
         let join = Task { try await h.join(session, player: "p1") }

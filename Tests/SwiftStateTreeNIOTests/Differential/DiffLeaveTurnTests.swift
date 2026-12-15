@@ -71,13 +71,13 @@ extension DifferentialHarness {
                     // The flip held until A's end requests its sync turn (#546 B3-3d 1c-2b): the
                     // admission's step registers A, which would otherwise flip in that step.
                     .check("the flip is held") { run in await run.adapter.setJoinFlipHeldForTesting(true) },
-                    .arm(.adapter(.keeperJoinReturned)),
+                    .arm(.adapter(.joinAnswerStep)),
                     .startJoin("A", player: "pa"),
-                    .reach(.adapter(.keeperJoinReturned)),
+                    .reach(.adapter(.joinAnswerStep)),
                     .tick,
                     .check("OnJoin's drain is idle") { run in await run.keeper.waitForInputDrainIdleForTesting() },
                     .arm(.adapter(.joinSyncRequested)),
-                    .release(.adapter(.keeperJoinReturned)),
+                    .release(.adapter(.joinAnswerStep)),
                     .reach(.adapter(.joinSyncRequested)),
                     .check("the flip hold lifted, A's own sync turn to flip it") { run in await run.adapter.setJoinFlipHeldForTesting(false, requestingSync: false) },
                     .check("registered, not flipped") { run in

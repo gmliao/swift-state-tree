@@ -34,11 +34,11 @@ struct JoinBudgetFormsTests {
         try await JoinTimeoutConfig.$budgetOverrideForTesting.withValue(.milliseconds(1)) {
             let land = try await AdapterTestHarness(joinBudgetFormsLand("budget-adapter-form"), initialState: JoinBudgetFormsState())
             await land.adapter.setJoinFlipHeldForTesting(true)
-            // The join's end reaches `.keeperJoinReturned` after its admission recorded the join, and
+            // The join's end reaches `.joinAnswerStep` after its admission recorded the join, and
             // before the session is registered with the transport: an open gate observes the arrival.
             let returned = TestGate()
             returned.open()
-            await land.adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await returned.arrive() })
+            await land.adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await returned.arrive() })
             let call = land.begin(join: "p1", session: "s1")
             let adapter = land.adapter
             let admitted = await returned.waitForArrivals(1, within: .seconds(10))
@@ -67,7 +67,7 @@ struct JoinBudgetFormsTests {
             await adapter.setJoinFlipHeldForTesting(true)
             let returned = TestGate()
             returned.open()
-            await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await returned.arrive() })
+            await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await returned.arrive() })
             let call = try await routed.begin(join: "p2", session: "s2", instance: landID.instanceId)
             let admitted = await returned.waitForArrivals(1, within: .seconds(10))
             #expect(admitted, "the second join never returned from the keeper admitted")
