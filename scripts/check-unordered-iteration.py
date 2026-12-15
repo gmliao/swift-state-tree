@@ -57,11 +57,19 @@ property that shares a name with a dictionary property elsewhere in the module i
 or binds it to something else; a local inside a computed property's or a closure's body is read
 as file-level, and a call's argument label (`f(name: [1])`) reads as an array parameter. A
 closure's parameter that shares a spelling with a module dictionary reads as that dictionary
-(`{ entries in … entries.map … }`): tag it, or rename it. Precedence isn't scoped to the receiver:
-a member read `x.name` isn't resolved against `x`'s type, so one module declaration of `name` as
-something else (an array field of an unrelated type) hides every read of a dependency's dictionary
-`name` through any receiver (`flows.retiring`, if the module ever declared a `retiring` array);
-the self-test pins that miss.
+(`{ entries in … entries.map … }`): tag it, or rename it.
+
+Receivers (#1591): a member read `x.name` (also `self.x.name`, `x?.name`, `a.b.name`) is decided by
+`name` on x's declared type when that type is known: `x` is `self`, a parameter or local with a
+declared type or bound to a type's initializer (`let x = Foo(…)`), or a stored or computed
+property of the enclosing type, extensions and the imported modules' types included. On an
+optional dictionary member a call after a plain `.` is Optional's (`plan.heldEvents.flatMap`),
+`?.` reaches the dictionary. A member read isn't shadowed by a local of its spelling. Otherwise
+(a receiver that is a call, a subscript, `$0`, a closure parameter, a local whose type is
+inferred from anything but an initializer, a member the type inherits or gets from a protocol,
+or a generic parameter's member) the spelling decides, with the precedence above: one module
+declaration of `name` as something else then still hides a dependency's dictionary `name` read
+through that receiver; the self-test pins that fallback.
 Shapes it still misses (#1105 n2; none occurs in the module today): a typealias'd dictionary, a
 bare `: Set =`, `reduce(into: [:])`, `[K: V](…)` with arguments and `.union` results, tuple
 destructuring, and a dictionary passed to a generic `Sequence` function. A chain split by more
@@ -346,10 +354,188 @@ def own_ordered_names(text: str, names: set) -> set:
     return ordered - unordered
 
 
-def iterates(code: str, names: set, prev: str = "", local: set = frozenset()) -> bool:
+# Receiver-scoped resolution (#1591): a type's head, its stored or computed members, a typed
+# parameter, and a local bound to a type's initializer.
+TYPE_HEAD = re.compile(r"\b(?:struct|class|actor|enum|extension|protocol)\s+([\w.]+)")
+TYPED = re.compile(r"\b(?:var|let)\s+(\w+)\s*:\s*([^={]+?)\s*(?:[={]|$)")
+CONSTRUCTED = re.compile(r"\b(?:var|let)\s+(\w+)\s*=\s*(?:try\s+|await\s+)*([A-Z]\w*)(?:<[^>]*>)?\(")
+PARAM_TYPED = re.compile(r"[(,]\s*(?:\w+\s+)?(\w+)\s*:\s*" + OWNERSHIP + r"(?:@\w+\s+)*([^,()={]+)")
+
+
+def block_ranges(codes, head):
+    """(first line, last line, the head's match, the depth outside it) of every block whose head
+    `head` matches."""
+    ranges, open_, pending, depth = [], [], None, 0
+    for i, code in enumerate(codes):
+        if pending is not None and i != pending[0] and depth == pending[1] and DECL_START.match(code):
+            pending = None
+        m = head.search(code)
+        if pending is None and m:
+            pending = (i, depth, m)
+        for ch in code:
+            if ch == "{":
+                if pending is not None and depth == pending[1]:
+                    open_.append(pending)
+                    pending = None
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if open_ and depth == open_[-1][1]:
+                    start, outside, match = open_.pop()
+                    ranges.append((start, i, match, outside))
+    return ranges
+
+
+def type_name(text: str):
+    """A declared type's name (`Foo` from `Foo<T>?`, `any Mod.Foo`), or None for a collection, a
+    tuple, a function type or anything else."""
+    t = re.sub(r"^\s*(?:(?:any|some|borrowing|consuming|inout|sending)\s+|@\w+\s+)*", "", text).strip()
+    t = t.rstrip("?! ")
+    t = t.split("<", 1)[0].strip()
+    if not re.fullmatch(r"[\w.]+", t):
+        return None
+    return t.split(".")[-1]
+
+
+def member_kind(code: str):
+    """(name, 'unordered', 'unordered?' (an optional one) or 'other', its type's name or None) for
+    each member declared on a line."""
+    out = []
+    if SORTED.search(code):
+        return out
+    for m in TYPED.finditer(code):
+        kind = "unordered" if re.match(r"\s*(?:\w+\.)?" + UNORDERED_TYPE, m.group(2)) else "other"
+        if kind == "unordered" and m.group(2).rstrip().endswith("?"):
+            kind = "unordered?"
+        out.append((m.group(1), kind, None if kind != "other" else type_name(m.group(2))))
+    for m in DECL_INIT.finditer(code):
+        out.append((m.group(1), "unordered", None))
+    for m in CONSTRUCTED.finditer(code):
+        out.append((m.group(1), "other", m.group(2)))
+    return out
+
+
+def type_scopes(codes):
+    """Each type block (a declaration or an extension) and, per line, the innermost one holding it."""
+    blocks = sorted(block_ranges(codes, TYPE_HEAD))
+    inner = [None] * len(codes)
+    for b in blocks:
+        for i in range(b[0], b[1] + 1):
+            inner[i] = b
+    return blocks, inner
+
+
+def index_types(texts):
+    """Every type's members across `texts`, extensions merged: {type: {member: (kind, type)}}."""
+    types = {}
+    for text in texts:
+        codes = [code_of(line) for line in text.splitlines()]
+        blocks, inner = type_scopes(codes)
+        holding = scopes_of(codes)
+        depth = 0
+        for i, code in enumerate(codes):
+            b = inner[i]
+            if b is not None and i != b[0] and depth == b[3] + 1 and not holding[i]:
+                members = types.setdefault(b[2].group(1).split(".")[-1], {})
+                for name, kind, of in member_kind(code):
+                    members.setdefault(name, (kind, of))
+            depth += code.count("{") - code.count("}")
+    return types
+
+
+def local_types(codes, holding):
+    """Each function's typed parameters and locals: {range: {name: type}}."""
+    out = {}
+    for r in {r for rs in holding for r in rs}:
+        own = out.setdefault(r, {})
+        signature = True
+        for i in range(r[0], r[1] + 1):
+            if holding[i][-1] != r:
+                continue
+            code = codes[i]
+            if signature:
+                head = code.split("{", 1)[0] if "{" in code else code
+                for m in PARAM_TYPED.finditer(head):
+                    t = type_name(m.group(2))
+                    if t:
+                        own.setdefault(m.group(1), t)
+                signature = "{" not in code
+            for m in TYPED.finditer(code):
+                t = type_name(m.group(2))
+                if t:
+                    own.setdefault(m.group(1), t)
+            for m in CONSTRUCTED.finditer(code):
+                own.setdefault(m.group(1), m.group(2))
+    return out
+
+
+def receiver_path(line: str, at: int):
+    """The bare dotted path before the member read at `at` (`s?.list` for `s?.list.byID`), or None
+    when it starts at a call, a subscript, a literal or `$0`."""
+    path, k = [], at - 1
+    while k >= 0 and line[k] == ".":
+        k -= 1
+        while k >= 0 and line[k] in "?!":
+            k -= 1
+        end = k + 1
+        while k >= 0 and (line[k].isalnum() or line[k] == "_"):
+            k -= 1
+        ident = line[k + 1:end]
+        if not ident or ident[0].isdigit() or (k >= 0 and line[k] == "$"):
+            return None
+        path.insert(0, ident)
+    return path or None
+
+
+class Receivers:
+    """Resolves `x.name` on a line: whether `name` on x's declared type is a dictionary or a Set
+    (True), something else (False), or unknown (None: the spelling decides)."""
+
+    def __init__(self, types, codes, holding):
+        self.types = types
+        self.locals = local_types(codes, holding)
+        _, self.inner = type_scopes(codes)
+        self.holding = holding
+
+    def __call__(self, line: str, at: int, row: int, name: str):
+        path = receiver_path(line, at)
+        if not path or not self.types:
+            return None
+        enclosing = self.inner[row]
+        enclosing = enclosing[2].group(1).split(".")[-1] if enclosing else None
+        head, t = path[0], None
+        if head == "self":
+            t = enclosing
+        else:
+            for r in reversed(self.holding[row]):
+                t = self.locals.get(r, {}).get(head)
+                if t:
+                    break
+            if not t and enclosing:
+                member = self.types.get(enclosing, {}).get(head)
+                t = member[1] if member else None
+        for part in path[1:]:
+            member = self.types.get(t, {}).get(part) if t else None
+            t = member[1] if member else None
+        member = self.types.get(t, {}).get(name) if t else None
+        if member is None:
+            return None
+        if member[0] == "unordered?":
+            # A call after a plain `.` is Optional's (`map`, `flatMap`); `?.` reaches the value.
+            return line[at + len(name):at + len(name) + 1] != "."
+        return member[0] == "unordered"
+
+
+def iterates(code: str, names: set, prev: str = "", local: set = frozenset(), receivers=None,
+             row: int = 0, prev_row: int = 0) -> bool:
     """Whether `code` iterates a candidate: a name in `names` read anywhere, or one in `local`
-    read bare (a member read of its spelling is another value's)."""
+    read bare (a member read of its spelling is another value's). A member read whose receiver's
+    type is known is decided by that type's member instead (`receivers`, #1591)."""
     def named(name: str, at: int, line: str) -> bool:
+        if at > 0 and line[at - 1] == "." and receivers is not None:
+            known = receivers(line, at, row if line is code else prev_row, name)
+            if known is not None:
+                return known
         return name in names or (name in local and (at == 0 or line[at - 1] != "."))
 
     if re.match(r"\s*\??\.(?:" + CALLS + r")\b", code):
@@ -373,28 +559,29 @@ def iterates(code: str, names: set, prev: str = "", local: set = frozenset()) ->
     return False
 
 
-def scan(text: str, names: set):
+def scan(text: str, names: set, types=None):
     """(untagged iteration lines, lines whose tag is outside the set or on no iteration)."""
     untagged, bad = [], []
     names = names - own_ordered_names(text, names)
     codes = [code_of(line) for line in text.splitlines()]
     holding = scopes_of(codes)
     local, shadow = local_names(codes, holding, names)
-    prev = ""
+    receivers = Receivers(types, codes, holding) if types else None
+    prev, prev_row = "", 0
     for i, line in enumerate(text.splitlines(), 1):
         code = codes[i - 1]
         tag = TAG.search(line)
         scopes = holding[i - 1]
         visible = set().union(*(local.get(r, set()) for r in scopes))
         hidden = set().union(*(shadow.get(r, set()) for r in scopes)) - visible
-        found = iterates(code, names - hidden if hidden else names, prev, visible)
+        found = iterates(code, names - hidden if hidden else names, prev, visible, receivers, i - 1, prev_row)
         if tag:
             if tag.group(1) not in TAGS or not found:
                 bad.append(i)
         elif found and not SORTED.search(code):
             untagged.append(i)
         if code.strip():
-            prev = code
+            prev, prev_row = code, i - 1
     return untagged, bad
 
 
@@ -412,7 +599,9 @@ def check(root: pathlib.Path, out=sys.stdout) -> int:
     module = root / MODULE
     texts = [p.read_text(encoding="utf-8") for p in sorted(module.rglob("*.swift"))]
     dependencies = [root / d for d in DEPENDENCIES if (root / d).is_dir()]
-    names = declared_names(texts, [p.read_text(encoding="utf-8") for d in dependencies for p in sorted(d.rglob("*.swift"))])
+    dependency_texts = [p.read_text(encoding="utf-8") for d in dependencies for p in sorted(d.rglob("*.swift"))]
+    names = declared_names(texts, dependency_texts)
+    types = index_types(texts + dependency_texts)
     failures = 0
     for name in sorted(PENDING):
         if not (module / name).exists():
@@ -424,7 +613,7 @@ def check(root: pathlib.Path, out=sys.stdout) -> int:
     for path in scope_files(root):
         if path.name in PENDING:
             continue
-        untagged, bad = scan(path.read_text(encoding="utf-8"), names)
+        untagged, bad = scan(path.read_text(encoding="utf-8"), names, types)
         rel = path.relative_to(root)
         for n in untagged:
             print(f"FAIL: {rel}:{n}: unordered iteration without `.sorted(` or `// unordered: <tag>`", file=out)
@@ -504,11 +693,30 @@ def self_test() -> int:
         # level (file-wide), as TA's `let snapshot: StateSnapshot` beside a module dictionary.
         "func g() {\n    let seen: Snapshot = s\n    for x in seen.values { use(x) }\n}\n": (0, 0),
         "struct S {\n    let byID: Snapshot\n}\nfunc g(s: S) { for x in s.byID.values { use(x) } }\n": (0, 0),
+        # #1591, receiver-scoped: `x.name` reads `name` on x's declared type when that is known.
+        # Through a computed property: L's `byID` is an array, whatever Other's is.
+        "struct L {\n    var byID: [Int]\n}\nstruct Other {\n    var byID: [Int: Int]\n}\nstruct S {\n    var list: L { L() }\n}\n"
+        "func g(s: S) {\n    for x in s.list.byID { use(x) }\n}\n": (0, 0),
+        # Through an optional receiver.
+        "struct L {\n    var byID: [Int]\n}\nstruct Other {\n    var byID: [Int: Int]\n}\n"
+        "func g(s: L?) {\n    for x in s?.byID ?? [] { use(x) }\n}\n": (0, 0),
+        # A member read isn't shadowed by a local of its spelling: P's `events` is a dictionary.
+        "struct P {\n    var events: [Int: Int]\n}\nfunc g(p: P) {\n    let events = 1\n    for (k, v) in p.events { use(k, v) }\n}\n": (1, 0),
+        # Through self and an implicit self, in an extension of the type.
+        "struct L {\n    var byID: [Int]\n}\nstruct Other {\n    var byID: [Int: Int]\n}\nstruct T {\n    var list: L\n}\n"
+        "extension T {\n    func g() {\n        for x in self.list.byID { use(x) }\n        for x in list.byID { use(x) }\n    }\n}\n": (0, 0),
+        # An optional dictionary member: a call after a plain `.` is Optional's, `?.` reaches the
+        # dictionary (TA's `plan.heldEvents.flatMap { … }`).
+        "struct Q {\n    var held: [Int: Int]?\n}\nfunc g(q: Q) {\n    let a = q.held.flatMap { $0 }\n}\n": (0, 0),
+        "struct Q {\n    var held: [Int: Int]?\n}\nfunc g(q: Q) {\n    let a = q.held?.map { $0 }\n}\n": (1, 0),
+        # An unknown receiver, or a known type without the member, falls back to the spelling.
+        "func g() {\n    for (k, v) in mystery.byID { use(k, v) }\n}\n": (1, 0),
+        "struct L {\n    var n: Int\n}\nfunc g(l: L) {\n    for (k, v) in l.byID { use(k, v) }\n}\n": (1, 0),
     }
     failures = 0
     for body, expected in cases.items():
         names = declared_names([decls, body])
-        untagged, bad = scan(body, names)
+        untagged, bad = scan(body, names, index_types([decls, body]))
         got = (len(untagged), len(bad))
         if got != expected:
             print(f"self-test FAIL: {body!r}: expected {expected}, got {got}")
@@ -560,13 +768,18 @@ def self_test() -> int:
         if check(root, sink) != 0:
             print("self-test FAIL: a dependency's dictionary outranked the module's own array of its spelling")
             failures += 1
-        # Known limit, pinned: the precedence isn't scoped to the receiver, so the module's
-        # unrelated array of the spelling also hides a dependency's dictionary read through
-        # another receiver (`flows.events.values`). A receiver-scoped version flips this to 1.
+        # Receiver-scoped (#1591): the module's unrelated array of the spelling doesn't hide a
+        # dependency's dictionary read through a receiver of the dependency's type.
+        (root / MODULE / "SyncPlanning.swift").write_text(
+            "func g(flows: P) {\n    let a = flows.events.values.map { $0 }\n}\n", encoding="utf-8")
+        if check(root, sink) != 1:
+            print("self-test FAIL: a dependency's dictionary read through a receiver of its type was hidden")
+            failures += 1
+        # An untyped receiver keeps the spelling's precedence (the documented fallback).
         (root / MODULE / "SyncPlanning.swift").write_text(
             "func g() {\n    let a = flows.events.values.map { $0 }\n}\n", encoding="utf-8")
         if check(root, sink) != 0:
-            print("self-test FAIL: the receiver-blind precedence's known miss changed; update the header")
+            print("self-test FAIL: an untyped receiver's fallback changed; update the header")
             failures += 1
         (root / MODULE / "Digest.swift").unlink()
         (root / MODULE / "SyncPlanning.swift").write_text(decls, encoding="utf-8")
@@ -582,7 +795,7 @@ def self_test() -> int:
         finally:
             PENDING["LandRouter.swift"] = saved
         sink.close()
-    print("unordered-iteration self-test: " + ("FAIL" if failures else f"OK ({len(cases) + 9} cases)"))
+    print("unordered-iteration self-test: " + ("FAIL" if failures else f"OK ({len(cases) + 10} cases)"))
     return 1 if failures else 0
 
 
