@@ -39,3 +39,14 @@ Sources/SwiftStateTreeTransport/TransportAdapter.swift:7816:        let remainin
 $ git show HEAD:Sources/SwiftStateTree/Runtime/LandKeeper.swift | sed -n 5109,5110p
             outcome = .failure(error)
         case .success where jobTask?.callerCancelled.isSet == true:
+$ git show HEAD:Sources/SwiftStateTree/Runtime/KeeperMachine.swift | sed -n 3504,3506p
+        // The keeper reads `Task.isCancelled` here, after `debugWaitWhileFrozen`: the send's read,
+        // or the flag the caller's `onCancel` set since, synchronously (#948 round 3).
+        let callerCancelled = cancelled || cancellation?.isSet == true
+$ git show HEAD:Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift | sed -n 266,266p
+        while !Task.isCancelled {
+$ git show HEAD:Sources/SwiftStateTreeTransport/TransportAdapter.swift | sed -n 7754p; sed -n 7816,7818p
+        let deadline = ContinuousClock.now + debugFreezeState.settleDeadline
+        let remaining = deadline - ContinuousClock.now
+        guard remaining > .zero else { return false }
+        let writer = outboundWriter

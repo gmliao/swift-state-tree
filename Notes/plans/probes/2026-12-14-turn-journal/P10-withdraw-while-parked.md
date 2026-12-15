@@ -1,6 +1,6 @@
 # P10-withdraw-while-parked (#1568 rev 0.4, Codex M7)
 
-A throwaway opt-in Swift Testing suite on branch `probe/1568-m6-m7` (`Tests/SwiftStateTurnsTests/JournalSchedulerReviewTests.swift`, verbatim below), run once on the dev Mac and not merged. an input parked behind a held key carries a `WithdrawToken` (`Values.swift:87–103`), read when the input is released (`Barrier.swift:292–379`). The admitted input is the same value in both runs; only whether the token was withdrawn while it was parked differs, and the input steps in one run and not the other. So the token's state at release is injected, not only the flags a flow reads.
+A throwaway opt-in Swift Testing suite on branch `probe-archive/1568-m6-m7` (pushed as `probe/1568-m6-m7`, renamed so the commit stays reachable) (`Tests/SwiftStateTurnsTests/JournalSchedulerReviewTests.swift`, verbatim below), run once on the dev Mac and not merged. An input parked behind a held key carries a `WithdrawToken` (`Values.swift:87–103`), read when the input is released (`TurnActor.swift:1046–1054`; its admission-time read is `:437`). The admitted input is the same value in both runs; only whether the token was withdrawn while it was parked differs, and the input steps in one run and not the other. So the token's state at release is injected, not only the flags a flow reads.
 
 Run after `swift build --build-tests` at the branch's head:
 

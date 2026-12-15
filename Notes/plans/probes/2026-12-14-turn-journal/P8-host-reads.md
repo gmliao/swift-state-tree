@@ -10,6 +10,10 @@ and cached (`TurnCore.swift:605–611`); these reads are outside it. Classified 
 | `LandKeeper.swift:5110` (`jobTask?.callerCancelled.isSet`) | the action's outcome becomes `CancellationError` | injected: record the flag as read |
 | `TransportAdapter+Membership.swift:66` (a wait budget from a deadline) | how long a membership item may wait | injected (the budget as computed) |
 | `TransportAdapter+Outbound.swift:238–313` (drain deadlines) | whether a close waits for the drain | injected where it decides an output; host-only otherwise |
+| `KeeperMachine.swift:3502–3512` (`cancellation?.isSet` after the freeze barrier, action intake; rev 0.5) | the action's `callerCancelled` | injected: the flag as read |
+| `TransportAdapter+Outbound.swift:266–298` (`Task.isCancelled` in the drain loop; rev 0.5) | whether a drain wait ends early | host-only: its result decides no output replay doesn't already inject (the close it gates is injected as the transport's answer) |
+| `TransportAdapter.swift:7754`, `:7816–7822` (the debug settle's deadline and budget; rev 0.5) | whether a debug freeze settles | injected where it decides the freeze's outcome; a debug-only path |
+| `TransportAdapter.swift:7207` (an action's handling start time; rev 0.5, in the `.out` and now in the table) | a profiler/log duration | diagnostic |
 | `LandKeeper.swift:2557–2588`, `:3051–3072` (tick and sync loops) | when `.tickDue`/`.syncDue` are sent | none: their inputs are injected at their positions |
 | `TransportAdapter.swift:5430`, `:5681` (log rate limits) | whether a log line is written | diagnostic |
 | `TransportAdapter.swift:4000–4005, 5391–5423, 6135–6208`; `+Profiling.swift:26` | profiler samples | diagnostic |

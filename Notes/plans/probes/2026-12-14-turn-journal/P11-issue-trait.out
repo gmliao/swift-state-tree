@@ -1,0 +1,11 @@
+# commit 1d5a3f80f1db2d537b573c1705935a2ab6aea98f · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+$ JOURNAL_REVIEW=1 swift test --skip-build --filter JournalIssueTraitProbeTests
+✘ Test nonThrowing() recorded an issue at JournalIssueTraitProbeTests.swift:21:9: Expectation failed: 1 == 2
+PROBE inside body after #expect, flag: ["nonThrowing: Expectation failed: 1 == 2 (error): probe: a non-throwing expectation fails"]
+✘ Test nonThrowing() failed after 0.001 seconds with 1 issue.
+━ Test known() recorded a known issue at JournalIssueTraitProbeTests.swift:30:26: Expectation failed: 1 == 2
+↳ probe: a known issue
+PROBE inside body after withKnownIssue, flag: ["nonThrowing: Expectation failed: 1 == 2 (error): probe: a non-throwing expectation fails", "known: Expectation failed: 1 == 2 (error): probe: a known issue"]
+━ Test known() passed after 0.001 seconds with 1 known issue.
+✘ Suite JournalIssueTraitProbeTests failed after 0.001 seconds with 2 issues (including 1 known issue).
+✘ Test run with 2 tests in 1 suite failed after 0.001 seconds with 2 issues (including 1 known issue).

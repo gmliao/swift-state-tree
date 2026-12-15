@@ -1,6 +1,6 @@
 # P9-continuation-position (#1568 rev 0.4, Codex M6)
 
-A throwaway opt-in Swift Testing suite on branch `probe/1568-m6-m7` (`Tests/SwiftStateTurnsTests/JournalSchedulerReviewTests.swift`, verbatim below), run once on the dev Mac and not merged. an `.afterBatch` follow-up steps in the continuation job (`TurnActor.swift:225–232, 805–840, 1034–1043`), a job the scheduler owns. Held at its start (`onContinuationHoldForTesting`, `:226`), the same inputs are run with `.end(1)` before or after the job: the follow-up runs in one order and is abandoned in the other. So the continuation job's position is injected, as M5's gate return is.
+A throwaway opt-in Swift Testing suite on branch `probe-archive/1568-m6-m7` (pushed as `probe/1568-m6-m7`, renamed so the commit stays reachable) (`Tests/SwiftStateTurnsTests/JournalSchedulerReviewTests.swift`, verbatim below), run once on the dev Mac and not merged. An `.afterBatch` follow-up steps in the continuation job (`TurnActor.swift:225–232, 805–840, 1034–1043`), a job the scheduler owns. Held at its start (`onContinuationHoldForTesting`, `:226`), the same inputs are run with `.end(1)` before or after the job: the follow-up runs in one order and is abandoned in the other. So the continuation job's position is injected, as M5's gate return is.
 
 Run after `swift build --build-tests` at the branch's head:
 

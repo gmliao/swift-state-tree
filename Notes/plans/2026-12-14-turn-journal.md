@@ -1,8 +1,8 @@
 # A DEBUG-only turn journal on the replay recorder's capture path (#612)
 
-Status: rev 0.4, a design note (Review on rev 0.3: two probed musts, two shoulds; Codex's M6, M7 and S11–S14, each probed here; rev 0.3 folded M5 and S6–S10). The implementation comes with #612's redesign, after the adapter's paths are all on turns (#546 B3, #1312 M1–M4). This note fixes what those migrations must keep, so the journal needs no rework later.
+Status: rev 0.5, a design note (Review on rev 0.4: two probed musts, P5's unordered cases and P11; five shoulds). Rev 0.4 answered Review on rev 0.3 and Codex's M6, M7, S11–S14. The implementation comes with #612's redesign, after the adapter's paths are all on turns (#546 B3, #1312 M1–M4). This note fixes what those migrations must keep, so the journal needs no rework later.
 
-Line numbers are at `origin/main` 5ad807b09 (rev 0), #1568's head bcddf430a (rev 0.2's probe P2), 089b8addb (rev 0.3's P3, P4) and ca03d4022 (rev 0.4's P5–P10).
+Line numbers are at `origin/main` 5ad807b09 (rev 0), #1568's head bcddf430a (rev 0.2's probe P2), 089b8addb (rev 0.3's P3, P4) and ca03d4022 (rev 0.4's P5–P10) and 1d5a3f80f (rev 0.5's P5 extension and P11).
 
 ## 0. The premise
 
@@ -47,15 +47,15 @@ Today the two layers don't share a recorder.
 | Mid-step mail take (position, contents) | `Turn.swift:40–47` | injected |
 | Boundary mail (each mail, its index) | `TurnActor.swift:290–302` | injected |
 | Query and its answer; mutating queries (`AdapterMachine.swift:384–401`, for example `.lagTimerAfterPass`) | `TurnCore.swift:744–752` | injected (input), verified (answer) |
-| Wait ended by a caller's cancel or a barrier's release (caller, entry, reason) | `Barrier.swift:441–447` | injected |
-| Wait ended by the core itself (a key's end or a close generating the ending) | `TurnActor.swift:1154, 1235` | consequence (rev 0.4, S11) |
+| Wait ended without a release: the caller's cancel or withdrawal, a deadline wake (caller, entry, reason, position) | `Barrier.swift:441–447` | injected |
+| Wait released by the machine's own `Turn.release(where:)` in a step; `.answered` from a published reply; `.ended` from `endAll()` | `Barrier.swift:324, 414`; `TurnActor.swift:1235, 1154` | consequence (rev 0.4, S11; rev 0.5: the release moved here) |
 | Request completion: its identity, its position among the core's inputs, its result | `TurnActor.swift:513–546` | injected |
 | Request completion: current or stale, and the hold it retires, given that position | `TurnActor.swift:513–546` | consequence (rev 0.4, S11) |
 | Timer or deadline wake (grouping, ticket, kind) | `TurnActor.swift:606–609, 679–729` | injected |
 | Follow-up gate return: its identity, its position among the core's other inputs, its result input (rev 0.3, M5) | `TurnActor.swift:1287–1303` (the gate's task), `:870–908` (`gateReturned`) | injected |
 | Continuation job: its position among the core's inputs (rev 0.4, M6) | `TurnActor.swift:225–232` (the job, held at `:226` in DEBUG), `:805–840` (`continueBatch`), `:1034–1043` (scheduled) | injected |
 | Follow-up eligibility and the queued follow-up's identity, given the gate's return | `TurnActor.swift:897–908`, `:1059–1064` (re-checked before it steps) | consequence |
-| Withdraw token as read when a parked input is released (rev 0.4, M7) | `Values.swift:87–103`; read at release, `Barrier.swift:292–379` | injected |
+| Withdraw token as read when a parked input is released (rev 0.4, M7) | `Values.swift:87–103`; read at release, `TurnActor.swift:1046–1054`, and at admission, `:437` | injected |
 | Cancellation (withdrawal position; the flags a flow reads) | `TurnActor.swift:69–75, 350–386`; `KeeperFlows.swift:114–116`; `KeeperJoinTypes.swift:38–45` | injected |
 | The step's clock reading | `Turn.swift:29–33`; `TurnCore.swift:605` | injected |
 | Synchronous cross-actor calls and their answers | `TransportAdapter+LandKeeperTransport.swift:22–57` | injected (the answer) |
@@ -68,7 +68,7 @@ Today the two layers don't share a recorder.
 
 **Scheduler-owned entries and release-time reads are injected too (rev 0.4, M6, M7).** Replay is piecewise deterministic: a step is a function of its injected inputs, so every entry whose timing the scheduler or another actor owns is recorded at its position, whatever produced it.
 - **M6, the continuation job.** An `.afterBatch` follow-up steps in the continuation job (`TurnActor.swift:805–840`), which the core schedules as its own task (`:1034–1043`). Probe P9 holds the job at its start and sends `.end(1)` before or after it: the same inputs give `early: 1 ["armed A", "ran A"]` and `late: 0 ["armed A", "abandoned A keyEnded"]`. So the job's position is injected, like M5's gate return; no step decided it.
-- **M7, the withdraw token at release.** A parked input's `WithdrawToken` is read when the input is released (`Barrier.swift:292–379`), not when it was admitted. Probe P10 parks the same input behind a held key and withdraws its token while parked, or not: `kept: stepped [..., "parked P"]`, `withdrawn: not stepped`. So the token's state at release is an injected observation, beyond the flags a flow reads (`KeeperFlows.swift:114–116`).
+- **M7, the withdraw token at release.** A parked input's `WithdrawToken` is read when the input is released (`TurnActor.swift:1046–1054`, `if let token = parked.token, token.isWithdrawn`), and again apart from its admission-time read (`:437`). Probe P10 parks the same input behind a held key and withdraws its token while parked, or not: `kept: stepped [..., "parked P"]`, `withdrawn: not stepped`. So the token's state at release is an injected observation, beyond the flags a flow reads (`KeeperFlows.swift:114–116`).
 
 **External causes and derived events (rev 0.3, S6; reading).** The table mixes two kinds, and the record keeps them apart:
 - an **external cause** comes from outside the core's steps: an arriving input, a mail post, a gate's or request's return, a timer firing, a cancellation, a clock reading. Replay injects it at its recorded position.
@@ -141,7 +141,7 @@ Exact equality can't cover today's shapes:
 **Contract:** each field compares to one of three results: `unchanged`, `changed` or `unknown`.
 - In DEBUG, the macro generates a structural comparison where the field type supports it, **in this order** (rev 0.3, S8; rev 0.4 extends step 2):
   1. floating-point (`Float`, `Double`, `Float16`) by bit pattern, at every depth (IEEE 754-2008 §5.10 `totalOrder`'s identity; Rust `f64::total_cmp`);
-  2. **recursively through the containers** (rev 0.4, Review must 1): `Optional`, `Array`, `ContiguousArray`, `Dictionary` (by key, values recursively) and `Result`, down to their leaves, so a float inside any of them is compared by bits. A `Set`'s elements are compared by the set's own equality (documented: a set of floats reports `unknown`). A participating `@PlainData` declaration is walked field by field, before its own `==`;
+  2. **recursively through the containers** (rev 0.4, Review must 1): `Optional`, `Array`, `ContiguousArray`, `Dictionary` (by key, values recursively) and `Result`, down to their leaves, so a float inside any of them is compared by bits. A `Set` whose element type, or a `Dictionary` whose key type, contains a float at any depth reports `unknown` (rev 0.5, Review must 1): its members are matched by their own hashing and `==`, which read `-0` as `+0` (P5: `Set([Pos(+0)]) == Set([Pos(-0)])` and `[+0: 1] == [-0: 1]` are true). Other sets and keys are compared with their own equality. A participating `@PlainData` declaration is walked field by field, before its own `==`;
   3. any other `Equatable` leaf, with its `==`;
   4. everything else `unknown`.
 
@@ -186,7 +186,7 @@ The release layout and SIL are checked by a probe when the storage representatio
 - **a core ended through the keeper's `endCore`:** a keeper operation, not a hook of every `TurnCore`. The keeper hands its core's ring to its host before ending it, so a dump after teardown has it.
 - **a core whose actor is released without `endCore`:** its ring goes with it; a harness that wants it keeps a reference to the ring, not the core.
 - **a failure before the core is registered** (an initialization that throws): no journal exists; the dump says "no journal" rather than an empty one.
-- **a Swift Testing `#expect` failure that doesn't throw through the harness wrapper:** the wrapper never sees it. The harness's scope checks `Test.current`'s recorded issues when its body returns, and dumps then; a failure after the scope ends gets no dump.
+- **a Swift Testing `#expect` failure that doesn't throw through the harness wrapper:** the wrapper never sees it, and `Test` has no public accessor for its recorded issues. The harness ships a suite and test trait built on `.compactMapIssues` (`IssueHandlingTrait`), whose closure sets the scope's flag and returns the issue unchanged; the scope dumps when it ends if the flag is set (rev 0.5, Review must 2). Probe P11: the closure runs synchronously, so the body's next line already sees the flag. A known issue reaches the closure too (`Issue` has no public `isKnown`), so a passing test with known issues also dumps: an extra dump, never a missed one. A failure after the scope ends gets no dump.
 
 **History, not just a ring:**
 - An entry is compact: label, sequence, coordinates, product labels and changed fields. It never holds the typed input. Payloads can hold references or callbacks (`KeeperJoinTypes.swift:38–45`), so a payload is kept only through an explicit retention and redaction rule.
@@ -214,7 +214,7 @@ The release layout and SIL are checked by a probe when the storage representatio
   | Empty records; released resources; no outstanding work | at an explicit completion or teardown |
 
   Intermediate diagnostics use `FlowHarness.handOffs` (`FlowHarness.swift:228–279`).
-- **A dump on failure.** `HarnessFailure` (`TurnDriver.swift:20`) is a shared error type, not an interception point; its throw sites are independent. The harness entry points wrap their bodies and dump on a thrown failure. A failure before a core exists, or after its teardown, dumps the pinned terminal snapshot (§6).
+- **A dump on failure.** `HarnessFailure` (`TurnDriver.swift:20`) is a shared error type, not an interception point; its throw sites are independent. The harness entry points wrap their bodies and dump on a thrown failure. A failure after a core's teardown dumps the pinned terminal snapshot (§6); a failure before a core exists dumps "no journal" (§4's lifecycle, rev 0.5: one answer).
 - **The precondition's acceptance tests** (#612's journal step, first rows):
   - **Structural replay.** It detects an unconsumed entry, a misplaced entry and a leftover entry. Today a missing take reads as an empty take with no divergence: `TurnCore.swift:662–666` returns `[]` on a key mismatch, `MailReplayTests.swift:1009–1023`, and probe P2 `missingTake` is red. Cases:
     - empty takes before a nonempty take;
@@ -226,7 +226,7 @@ The release layout and SIL are checked by a probe when the storage representatio
   - **The first keeper case** is a mid-step `.landFailure` that stops the final commit (`KeeperMachine.swift:1300–1324`). Its oracle (rev 0.3, S9; reading), all of these, compared between the live run and the replay:
     - the keeper model after every step, by the §3 diff, with no field `changed` and every `unknown` field listed in the test (not silently passed);
     - the ordered product lists of every step (§2): outputs, requests, replies;
-    - the live record's terminal record (`LandKeeper.swift:5554–5557`): its failure, which must be present and equal. It carries no state hash (`ReevaluationTickRecord(tickId:landFailure:)` leaves `stateHash` nil, `ActionRecorder.swift:581–583`; probe P7), so the hashes compared are the last committed tick record's (`LandKeeper.swift:6700`) and the initialization record's (`:7549`), recorded with `enableLiveStateHashRecording` on, and **required non-nil on both sides**: two nils would agree vacuously (rev 0.4, Review should 4);
+    - the live record's terminal record (`LandKeeper.swift:5554–5557`): its failure, which must be present and equal. It carries no state hash (`ReevaluationTickRecord(tickId:landFailure:)` leaves `stateHash` nil, `ActionRecorder.swift:581–583`; probe P7), so the hashes compared are the last committed tick record's (`LandKeeper.swift:6700`) and the initialization record's (`:7549`), recorded with `enableLiveStateHashRecording` on, and **required present, not an unavailable-hash marker, and equal** on both sides: two nils would agree vacuously, and `liveStateHash` returns a marker string when the calculation fails (`LandKeeper.swift:4801–4812`), which `ReevaluationEngine.isUnavailableHash` recognizes (`:626`; rev 0.4, Review should 4; rev 0.5). The fixture has an initialization handler and one committed tick before the failure, since initialization recording is conditional (`LandKeeper.swift:7466–7480`);
     - structural replay clean: every recorded take served at its key, none left over at `finishReplay()`;
     - and a negative control: the same record with the failure mail removed replays to a committed step, and the test sees the difference.
   - **`joinVoided` is a later, harder case.** It is a wake-up, not the decision: callers set their flag before posting, posts coalesce (`KeeperCredits.swift:59–76`), and the consumer re-arms and queues `.joinCallerCancelled` (`KeeperMachine.swift:1313–1315`), whose handler scans the flags (`:1008–1014`). Its replay must record and reproduce the cancellation observations (§1).
@@ -277,7 +277,8 @@ The implementation's first step (with #612):
 - `Notes/plans/probes/2026-12-14-turn-journal/P3-gate-return-position.md` (rev 0.3, M5): an opt-in test runs the same inputs with only a follow-up gate's return placed before or after the key's `.end`; the follow-up runs in one order and not in the other, so the gate's return position is injected (§1).
 - `Notes/plans/probes/2026-12-14-turn-journal/P4-float-precedence.swift` (rev 0.3, S8): two NaNs are `==`-unequal and bit-equal, a synthesized `==` on a struct holding one is false while a structural bit comparison is equal, and `+0`/`-0` are `==`-equal with different bits; this is the comparison order in §3.
 
-- `Notes/plans/probes/2026-12-14-turn-journal/P5-container-floats.swift` (rev 0.4, Review must 1): `==` on `Optional`, `Array`, `Dictionary` and `[Pos]` reads `+0`/`-0` as equal and NaN as unequal (equal for a shared array buffer); a hand-written walk to the float leaves by bits gives the same answer for shared and separate storage and sees `-0` in every container (§3, step 2).
+- `Notes/plans/probes/2026-12-14-turn-journal/P11-issue-trait.md` (rev 0.5, Review must 2): a `.compactMapIssues` trait's closure runs synchronously on a non-throwing `#expect` failure (the body's next line sees the flag) and on a known issue (§4's lifecycle).
+- `Notes/plans/probes/2026-12-14-turn-journal/P5-container-floats.swift` (rev 0.4, Review must 1; rev 0.5 adds `Set([Pos(+0)]) == Set([Pos(-0)])`, `Set([+0.0]) == Set([-0.0])` and `[+0: 1] == [-0: 1]`, all true, so such sets and keys are `unknown`): `==` on `Optional`, `Array`, `Dictionary` and `[Pos]` reads `+0`/`-0` as equal and NaN as unequal (equal for a shared array buffer); a hand-written walk to the float leaves by bits gives the same answer for shared and separate storage and sees `-0` in every container (§3, step 2).
 - `Notes/plans/probes/2026-12-14-turn-journal/P6-layout-check.swift` (rev 0.4, Review must 2): `MemoryLayout` of a final class is 8 bytes for one stored property and for four, so it can't check the core; `MemoryLayout` of a one-field storage struct is 8, and 16 once a second field is added, so that check fails on growth (§4).
 - `Notes/plans/probes/2026-12-14-turn-journal/P7-terminal-record.md` (rev 0.4, Review shoulds 3 and 4): the source order of the failing segment (terminal entry at `LandKeeper.swift:5557`, then the inline clears `:5558–5567`) and the terminal entry's nil `stateHash`, with the keeper's hash sources (§4, §5).
 - `Notes/plans/probes/2026-12-14-turn-journal/P8-host-reads.md` (rev 0.4, Codex S12): the census of clock and flag reads outside the step's sampled clock, classed injected, diagnostic or test-only (§1).
