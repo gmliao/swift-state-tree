@@ -32,6 +32,10 @@
 #               @TurnMachine, each outside its exact list, as does each use of the macro's
 #               opt-out (#1097 §8.1, #954 step 2b)
 #               (CI: build › Generic turn machines)
+#   unordered-iteration  scripts/check-unordered-iteration.py --self-test, then the output-path
+#               files of SwiftStateTreeTransport: every Dictionary or Set iteration is sorted
+#               or carries `// unordered: <tag>` from a fixed set (#1580)
+#               (CI: build › Unordered iteration)
 #   submodels   scripts/lint-submodels.py --self-test, then the repository: no whole replacement of
 #               a keeper sub-model, and no side, behavior, logger, probe or fileprivate in a
 #               sub-model's file (#1382) (CI: build › Keeper sub-models)
@@ -423,6 +427,7 @@ run order-proxies bash -c 'python3 -I scripts/check-order-proxies.py --self-test
 run timelimit-hangbound bash -c 'python3 -I scripts/check-timelimit-hangbound.py --self-test && python3 -I scripts/check-timelimit-hangbound.py'
 run turns-doc-blocks bash -c 'python3 scripts/check-turns-doc-blocks.py --self-test && python3 scripts/check-turns-doc-blocks.py'
 run turns-generic bash -c 'python3 -I scripts/check-turns-generic-machines.py --self-test && python3 -I scripts/check-turns-generic-machines.py'
+run unordered-iteration bash -c 'python3 -I scripts/check-unordered-iteration.py --self-test && python3 -I scripts/check-unordered-iteration.py'
 run submodels bash -c 'python3 -I scripts/lint-submodels.py --self-test && python3 -I scripts/lint-submodels.py'
 run plan-index bash -c 'scripts/check-plan-index.sh --self-test && scripts/check-plan-index.sh'
 run plan-probes plan_probes

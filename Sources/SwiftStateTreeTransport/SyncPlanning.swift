@@ -83,8 +83,8 @@ enum SyncPlanning {
     /// the one-pass extraction the caller keeps its separate modes and doesn't call this.
     /// `dirtyFields` as for `computeSyncModes`.
     static func onePassModes(dirtyFields: Set<String>?) -> (broadcast: SnapshotMode, perPlayer: SnapshotMode) {
-        let fullMode: SnapshotMode = dirtyFields.map { .dirtyTracking($0) } ?? .all
-        return (fullMode, fullMode)
+        guard let dirtyFields else { return (.all, .all) }
+        return (.dirtyTracking(dirtyFields), .dirtyTracking(dirtyFields))
     }
 }
 
@@ -99,7 +99,7 @@ extension SyncPhasePlan {
     /// same way: it holds the committed tables, which the shared frame then brings to live.
     mutating func putResyncSnapshotsFirst() {
         let views = Set(frames.filter(\.isFullViewBeforeSharedFrame).map(\.sessionID))
-        for sessionID in Set(syncLag.resyncs.keys).union(views) {
+        for sessionID in Set(syncLag.resyncs.keys).union(views) { // unordered: per-session-bookkeeping
             // No snapshot (it didn't encode whole), or it is already the session's first frame.
             guard let first = frames.firstIndex(where: { $0.sessionID == sessionID }),
                   let snapshot = frames.firstIndex(where: {

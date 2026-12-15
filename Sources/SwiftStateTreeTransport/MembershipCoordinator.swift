@@ -272,16 +272,17 @@ final class MembershipCoordinator: Sendable {
         sessionToAuthInfo[sessionID]
     }
     
+    /// The client's session; with several (#531 makes that possible), the lowest session ID, so
+    /// the answer doesn't follow the dictionary's per-process order (#1580).
     func sessionID(for clientID: ClientID) -> SessionID? {
-        sessionToClient.first(where: { $0.value == clientID })?.key
+        sessionToClient.filter { $0.value == clientID }.keys.sorted { $0.rawValue < $1.rawValue }.first
     }
 
-    func firstSession(for playerID: PlayerID) -> SessionID? {
-        sessionToPlayer.first(where: { $0.value == playerID })?.key
-    }
-    
+    /// The player's sessions, sorted by session ID (#1580): a `.player` target's expansion and
+    /// a supersede's closes follow this order, which must not follow the dictionary's
+    /// per-process order.
     func sessionIDs(for playerID: PlayerID) -> [SessionID] {
-        sessionToPlayer.filter { $0.value == playerID }.map { $0.key }
+        sessionToPlayer.filter { $0.value == playerID }.keys.sorted { $0.rawValue < $1.rawValue }
     }
     
     func hasClient(sessionID: SessionID) -> Bool {
@@ -298,31 +299,22 @@ final class MembershipCoordinator: Sendable {
     /// process hand their frames to the transport in the same order. One in-place sort of the
     /// joined sessions per call (one allocation, as the map alone).
     func allJoinedEntries() -> [(sessionID: SessionID, playerID: PlayerID)] {
-        var entries = sessionToPlayer.map { (sessionID: $0.key, playerID: $0.value) }
+        var entries = sessionToPlayer.map { (sessionID: $0.key, playerID: $0.value) } // unordered: sorted-after
         entries.sort { ($0.playerID.rawValue, $0.sessionID.rawValue) < ($1.playerID.rawValue, $1.sessionID.rawValue) }
         return entries
-    }
-
-    func joinedPlayerIDs() -> [PlayerID] {
-        Array(sessionToPlayer.values)
     }
 
     func joinedCount() -> Int {
         sessionToPlayer.count
     }
 
-    func firstJoined(where predicate: (SessionID, PlayerID) -> Bool) -> (sessionID: SessionID, playerID: PlayerID)? {
-        sessionToPlayer.first(where: { predicate($0.key, $0.value) }).map {
-            (sessionID: $0.key, playerID: $0.value)
-        }
-    }
     
     var connectedSessions: Set<SessionID> {
-        Set(sessionToClient.keys).subtracting(Set(sessionToPlayer.keys))
+        Set(sessionToClient.keys).subtracting(Set(sessionToPlayer.keys)) // unordered: into-set-or-dict
     }
     
     var joinedSessions: Set<SessionID> {
-        Set(sessionToPlayer.keys)
+        Set(sessionToPlayer.keys) // unordered: into-set-or-dict
     }
     
     var isEmpty: Bool {

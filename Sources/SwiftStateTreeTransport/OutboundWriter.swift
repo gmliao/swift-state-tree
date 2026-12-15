@@ -116,7 +116,7 @@ private final class OutboundWriterCounters: @unchecked Sendable {
         bytes -= sentBytes
         var waiters: [CheckedContinuation<Void, Never>] = []
         if elements == 0, !idleWaiters.isEmpty {
-            waiters = Array(idleWaiters.values)
+            waiters = Array(idleWaiters.values) // unordered: concurrent-order-not-observable
             idleWaiters = [:]
         }
         // After `releaseWaiters` the count was settled to 0: a send that returns late from a
@@ -124,7 +124,7 @@ private final class OutboundWriterCounters: @unchecked Sendable {
         if isSyncCycle, !consumerEnded {
             syncCycleElements -= 1
             if syncCycleElements == 0 {
-                waiters += syncCycleDrainWaiters.values
+                waiters += syncCycleDrainWaiters.values // unordered: concurrent-order-not-observable
                 syncCycleDrainWaiters = [:]
             }
         }
@@ -138,10 +138,10 @@ private final class OutboundWriterCounters: @unchecked Sendable {
         lock.lock()
         consumerEnded = true
         syncCycleElements = 0
-        var waiters = Array(syncCycleDrainWaiters.values)
+        var waiters = Array(syncCycleDrainWaiters.values) // unordered: concurrent-order-not-observable
         syncCycleDrainWaiters = [:]
         if !idleWaiters.isEmpty {
-            waiters += idleWaiters.values
+            waiters += idleWaiters.values // unordered: concurrent-order-not-observable
             idleWaiters = [:]
         }
         lock.unlock()
