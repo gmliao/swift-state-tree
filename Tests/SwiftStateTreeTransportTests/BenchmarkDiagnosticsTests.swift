@@ -107,6 +107,8 @@ private struct HeldFlush {
     let markersQueued = TestGate()
     /// Open: arrived when the flush returns.
     let returned = TestGate()
+    /// "parked" each time the flush's waiter parks on a session's marker (#1399).
+    let parks = EventLog()
     let task: Task<Void, Never>
 
     init(_ transport: WebSocketTransport) async {
@@ -115,6 +117,8 @@ private struct HeldFlush {
         let returned = self.returned
         returned.open()
         await transport.setFlushMarkersQueuedForTesting { await markersQueued.arrive() }
+        let parks = self.parks
+        await transport.setFlushParkedForTesting { parks.append("parked") }
         task = Task {
             await transport.flushSessionQueues()
             await returned.arrive()
@@ -144,8 +148,9 @@ struct WebSocketTransportFlushTests {
         #expect(await transport.pendingFlushMarkersForTesting() == 1)
         flush.markersQueued.open()
         // Only the drain reaching the marker resumes the flush, and the drain is held in the
-        // frame's send: the flush can't have returned, nor the frame been delivered.
-        await Task.yield()
+        // frame's send: once the flush is parked on its marker, it can't have returned, nor the
+        // frame been delivered (#1399: the park, not a yield, orders these reads).
+        #expect(await flush.parks.waitFor { $0 == ["parked"] }, "the flush never parked on its marker")
         #expect(flush.returned.arrivalCount == 0)
         #expect(connection.received.isEmpty)
 

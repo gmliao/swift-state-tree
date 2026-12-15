@@ -29,6 +29,13 @@ private final class SessionFlushWaiters: @unchecked Sendable {
     private var entries: [UInt64: Entry] = [:]
     private var nextID: UInt64 = 0
     private var ended = false
+    /// Tests: run once a waiter is parked on its pending marker (`wait` stored it).
+    private var onParked: (@Sendable () -> Void)?
+
+    /// Tests: `hook` runs each time a waiter parks on a pending marker.
+    func setOnParked(_ hook: (@Sendable () -> Void)?) {
+        lock.withLock { onParked = hook }
+    }
 
     /// A new pending marker's ID; nil once the queue is retired or its drain has ended.
     func register() -> UInt64? {
@@ -52,13 +59,15 @@ private final class SessionFlushWaiters: @unchecked Sendable {
     /// Returns once marker `id` is done (at once if it is already).
     func wait(_ id: UInt64) async {
         await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
-            let stored: Bool = lock.withLock {
-                guard case .pending = entries[id] else { return false }
+            let (stored, parked): (Bool, (@Sendable () -> Void)?) = lock.withLock {
+                guard case .pending = entries[id] else { return (false, nil) }
                 entries[id] = .waiting(waiter)
-                return true
+                return (true, onParked)
             }
             if !stored {
                 waiter.resume()
+            } else {
+                parked?()
             }
         }
     }
@@ -762,6 +771,15 @@ public actor WebSocketTransport: Transport {
 
     func setFlushMarkersQueuedForTesting(_ hook: (@Sendable () async -> Void)?) {
         flushMarkersQueuedForTesting = hook
+    }
+
+    /// Tests (#1399): `hook` runs each time a flush's waiter parks on a current session's
+    /// pending marker, so a row can read "the flush hasn't returned" after the park, not after
+    /// a yield. Sessions connected later don't get it.
+    func setFlushParkedForTesting(_ hook: (@Sendable () -> Void)?) {
+        for queue in sessionQueues.values {
+            queue.flushWaiters.setOnParked(hook)
+        }
     }
 
     /// Flush markers registered over every current session and not yet done (tests).
