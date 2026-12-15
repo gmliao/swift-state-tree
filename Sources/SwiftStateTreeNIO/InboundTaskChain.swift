@@ -14,15 +14,26 @@ import Foundation
 final class InboundTaskChain: @unchecked Sendable {
     private let lock = NSLock()
     private var tail: Task<Void, Never>?
+    /// Operations enqueued and not yet finished, the running one included.
+    private var unfinished = 0
 
     func enqueue(_ operation: @escaping @Sendable () async -> Void) {
         lock.lock()
         defer { lock.unlock() }
         let previous = tail
+        unfinished += 1
         tail = Task {
             await previous?.value
             await operation()
+            self.lock.withLock { self.unfinished -= 1 }
         }
+    }
+
+    /// Operations enqueued and not yet finished (tests): set in `enqueue`'s own segment, so a
+    /// read on the event loop right after an enqueue counts it. While the first one is held,
+    /// every other one counted is queued behind it.
+    var unfinishedCount: Int {
+        lock.withLock { unfinished }
     }
 
     /// Waits until every operation enqueued so far has finished.
