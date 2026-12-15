@@ -3199,6 +3199,10 @@ package actor TransportAdapter: TransportDelegate {
     ///   `JoinFlipError`. The membership queue is not held while it waits.
     /// Transport-level `.player` routing (`WebSocketTransport.send(_:to: .player(_))`) starts at
     /// the session mapping's commit, which runs after this returns (#546 B3-3d 1c-2c).
+    ///
+    /// Two joins of one player without a `joinAttempt` (the router passes one) are ordered by
+    /// their arrival at the land's join intake, not by their call order: the one that arrives
+    /// last takes the player over (#546 B3-3d D1). Join through `LandRouter` for call order.
     public func performJoin(
         playerSession: PlayerSession,
         clientID: ClientID,
@@ -3272,6 +3276,10 @@ package actor TransportAdapter: TransportDelegate {
     /// refused (nil), having done nothing, if its deadline's wake is delivered before the order
     /// is handed to it. A hand-off that comes first wins, even past the deadline (release
     /// first, as a registration's `deadline:`).
+    ///
+    /// Two joins of one player without a `joinAttempt` (the router passes one) are ordered by
+    /// their arrival at the land's join intake, not by their call order: the one that arrives
+    /// last takes the player over (#546 B3-3d D1). Join through `LandRouter` for call order.
     ///
     /// `sessionID` is never reused across connections: a host or transport passes a fresh ID for every connection, also after the old one is fully gone (the contract, #652).
     /// Transport-level `.player` routing (`WebSocketTransport.send(_:to: .player(_))`) starts at
