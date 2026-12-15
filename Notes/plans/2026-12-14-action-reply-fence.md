@@ -1,5 +1,9 @@
 # Plan: the adapter's remaining actor paths onto its core (#1312, B2 rows A15–A18, A29, A30)
 
+Rev 3, plan only. Base: main at 7d11329f6 for §5.1; rev 2.1's base (2089e502) for the rest.
+
+**Rev 3** starts M2's revision (§5): §5.1 reads today's action reply fence at 7d11329f6 (P11) and pins which of its layers stops which race, by mutants on the rows that pin it (P12). It settles nothing of M2's open questions yet; it is the base M2's shape is checked against.
+
 Rev 2.1, plan only. Base: main at 2089e502.
 
 **Rev 2.1** folds in Review's NOT GO on rev 2 (a7d663741):
@@ -169,6 +173,28 @@ Each needs its own plan revision, with probes, before its pull request. Each ope
   - **q1:** an ACK held across a same-connection keeper-only leave and rejoin is delivered;
   - **q2:** an old connection's pending answer isn't sent after a new connection took its `SessionID` before the old disconnect ran.
 
+### 5.1 M2: the action reply's fence today (rev 3, P11 at 7d11329f6)
+
+**What it guards.** A client's action gets its answer (an ACK, a response or an error) from the adapter. An action with resolvers on a tick land comes back pending, and a task answers it later. The fence: no answer of an old connection reaches a later connection that took the same `SessionID`, also though the ID contract (#652) says a transport never reuses one.
+
+**The ticket** (`actionResponseTickets`, a `GenerationTable<ActionResponseKey>`, TA:623):
+- **issued** per request, at `handleActionRequest`'s entry, reusing the session's live ticket or issuing one (TA:7385);
+- **ended** in `endSessionOwnState` (TA:1630), which also cancels and drops the session's pending tasks (:1631). Two callers: the disconnect's act (TA:1688) and a join end that found its connection closed (`joinEndUndoClosed`, TA:3986);
+- **checked** in three layers:
+  1. the pending task's registration, in the segment `submitAction` returned in (TA:7476): a disconnect during that await means no task is tracked;
+  2. the pending answer, after its hold `.actionResponse` (TA:7494, 7496): a stale task answers nothing and untracks nothing;
+  3. each send, in the send's own segment (`ifCurrent`, TA:7629 for a response, TA:7736 for an error), so a send after an await is still fenced.
+
+**The rows that pin it** (TransportAdapterActionJobTests): `disconnectDropsPendingResponses` (:260), `staleAnswerAfterReconnect` (:283, M2's q2), `disconnectDuringSubmitReturn` (:325), `staleIntakeAnswer` (:347, both arguments).
+
+**Which layer stops which race (P12, mutants on those rows).** Expected, to be replaced by P12's raw lines:
+- M2-e (the end not called): `staleAnswerAfterReconnect` and `staleIntakeAnswer` red: the old request's ticket stays current, and the new connection's request reuses it.
+- M2-f (layer 2 removed): green: layer 3 still drops the stale send.
+- M2-s (layer 3 removed): `staleIntakeAnswer` red (an intake answer has no layer 2); `staleAnswerAfterReconnect` green (layer 2 drops it).
+- M2-fs (layers 2 and 3 removed): `staleAnswerAfterReconnect` red.
+
+These are **assumptions** until P12 runs. What they mean for M2's shape: the end is the one load-bearing write; a core fence must end at the same two sites and keep a check in the send's own segment, since both the pending answer and the intake's answer reach the send after an await.
+
 **M3: land-failure closes (A30).**
 - **Shape:** the per-session state ends in a core step.
 - **Open questions:**
@@ -221,6 +247,8 @@ Each needs its own plan revision, with probes, before its pull request. Each ope
 - **Neither touches** the ingress's checks or the routing table.
 
 ## Probes
+
+Probes: P11 — `Notes/plans/probes/2026-12-14-action-reply-fence/P11-reply-fence-sites.sh`, output `P11-reply-fence-sites.out`, git grep at main 7d11329f6, no build (rev 3): §5.1's sites and rows. P12 — `P12-reply-fence-mutants.sh`, the mutant runner for §5.1's table; it needs a build and has not run yet: §5.1's layer table is an assumption until its `.out` is in.
 
 - `Notes/plans/probes/2026-12-14-action-reply-fence/P1-answer-sites.sh` through `P4-connection-scope.sh` (`.out`), rev 0 and rev 0.1: today's answer sites and fences.
 - `Notes/plans/probes/2026-12-14-action-reply-fence/P5-a-table-audit.sh` (`.out`), rev 1 at 2089e502: the source locations for §1.
