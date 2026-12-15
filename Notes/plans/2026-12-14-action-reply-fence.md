@@ -187,13 +187,22 @@ Each needs its own plan revision, with probes, before its pull request. Each ope
 
 **The rows that pin it** (TransportAdapterActionJobTests): `disconnectDropsPendingResponses` (:260), `staleAnswerAfterReconnect` (:283, M2's q2), `disconnectDuringSubmitReturn` (:325), `staleIntakeAnswer` (:347, both arguments).
 
-**Which layer stops which race (P12, mutants on those rows).** Expected, to be replaced by P12's raw lines:
-- M2-e (the end not called): `staleAnswerAfterReconnect` and `staleIntakeAnswer` red: the old request's ticket stays current, and the new connection's request reuses it.
-- M2-f (layer 2 removed): green: layer 3 still drops the stale send.
-- M2-s (layer 3 removed): `staleIntakeAnswer` red (an intake answer has no layer 2); `staleAnswerAfterReconnect` green (layer 2 drops it).
-- M2-fs (layers 2 and 3 removed): `staleAnswerAfterReconnect` red.
+**Which layer stops which race** (P12 at main 7d11329f6, macOS debug; each mutant built and run on the four rows, then reverted):
 
-These are **assumptions** until P12 runs. What they mean for M2's shape: the end is the one load-bearing write; a core fence must end at the same two sites and keep a check in the send's own segment, since both the pending answer and the intake's answer reach the send after an await.
+| Mutant | `disconnectDropsPendingResponses` | `staleAnswerAfterReconnect` (q2) | `disconnectDuringSubmitReturn` | `staleIntakeAnswer` (both) |
+|---|---|---|---|---|
+| none (control) | ✔ | ✔ | ✔ | ✔ |
+| M2-e: the end not called | ✔ | ✘ :313, :318 (A's answer reaches the new connection) | ✘ :339 (a task is tracked for the ended connection) | ✘ :369 ×2 |
+| M2-f: layer 2 removed | ✔ | ✔ | ✔ | ✔ |
+| M2-s: layer 3 removed | ✔ | ✔ | ✔ | ✘ :369 ×2 |
+| M2-fs: layers 2 and 3 removed | ✔ | ✘ :313, :318 | ✔ | ✘ :369 ×2 |
+
+What it says:
+- **The end is the one load-bearing write.** Without it the old request's ticket stays current, and the new connection's request reuses it (`ticket(for:) ?? issue`), so every check passes for the old answer.
+- **Layers 2 and 3 back each other up for a pending answer**: either one alone drops it (M2-f and M2-s green on q2; M2-fs red). **An intake's answer has only layer 3**: it is sent from `handleActionRequest` after `submitAction`'s await, with no task, so M2-s alone turns `staleIntakeAnswer` red.
+- **Layer 1** (the registration check) has no row of its own: under M2-e, `disconnectDuringSubmitReturn` goes red at the task count, which is layer 1's effect, but no mutant removes layer 1 alone. M2's revision either adds that mutant or folds the layer into the core's shape.
+
+For M2's shape: a core fence must end at the same two sites (the disconnect's act and `joinEndUndoClosed`), and it must check in the send's own segment, because both the pending answer and the intake's answer reach the send after an await.
 
 **M3: land-failure closes (A30).**
 - **Shape:** the per-session state ends in a core step.
@@ -248,7 +257,7 @@ These are **assumptions** until P12 runs. What they mean for M2's shape: the end
 
 ## Probes
 
-Probes: P11 — `Notes/plans/probes/2026-12-14-action-reply-fence/P11-reply-fence-sites.sh`, output `P11-reply-fence-sites.out`, git grep at main 7d11329f6, no build (rev 3): §5.1's sites and rows. P12 — `P12-reply-fence-mutants.sh`, the mutant runner for §5.1's table; it needs a build and has not run yet: §5.1's layer table is an assumption until its `.out` is in.
+Probes: P11 — `Notes/plans/probes/2026-12-14-action-reply-fence/P11-reply-fence-sites.sh`, output `P11-reply-fence-sites.out`, git grep at main 7d11329f6, no build (rev 3): §5.1's sites and rows. P12 — `Notes/plans/probes/2026-12-14-action-reply-fence/P12-reply-fence-mutants.sh`, output `P12-reply-fence-mutants.out`, at main 7d11329f6, built and run (macOS debug, Swift 6.4.2): §5.1's layer table.
 
 - `Notes/plans/probes/2026-12-14-action-reply-fence/P1-answer-sites.sh` through `P4-connection-scope.sh` (`.out`), rev 0 and rev 0.1: today's answer sites and fences.
 - `Notes/plans/probes/2026-12-14-action-reply-fence/P5-a-table-audit.sh` (`.out`), rev 1 at 2089e502: the source locations for §1.

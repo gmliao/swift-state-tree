@@ -1,0 +1,43 @@
+# commit 7d11329f64efa11a6e657642609cd5bf9694f23a · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# Sources and Tests as main (the plan branch adds only Notes/); GNU bash 3.2.57; debug, macOS
+== control (no mutant)
+✔ Test "A disconnect with held actions: nothing is sent to the session, no task stays tracked, the keeper's slots are read" passed.
+✔ Test "A disconnect while submitAction returns a pending job: no task is tracked, nothing is sent, the slot is read" passed.
+✔ Test "An ACK or an intake error held on its way back from the keeper across a disconnect and a reconnect is dropped" with 2 test cases passed.
+✔ Test "An old connection's pending answer, held until the SessionID reconnected with a new pending action, is dropped" passed.
+✔ Test run with 4 tests in 1 suite passed.
+== M2-e
+✘ Test "A disconnect while submitAction returns a pending job: no task is tracked, nothing is sent, the slot is read" recorded an issue at TransportAdapterActionJobTests.swift:339:9: Expectation failed: await f.adapter.actionResponseTaskCountForTesting() == 0
+✘ Test "A disconnect while submitAction returns a pending job: no task is tracked, nothing is sent, the slot is read" failed with 1 issue.
+✘ Test "An ACK or an intake error held on its way back from the keeper across a disconnect and a reconnect is dropped" recorded an issue with 1 argument unregistered → true at TransportAdapterActionJobTests.swift:369:9: Expectation failed: await f.answers(for: s1) == rejoined
+✔ Test "A disconnect with held actions: nothing is sent to the session, no task stays tracked, the keeper's slots are read" passed.
+✘ Test "An ACK or an intake error held on its way back from the keeper across a disconnect and a reconnect is dropped" recorded an issue with 1 argument unregistered → false at TransportAdapterActionJobTests.swift:369:9: Expectation failed: await f.answers(for: s1) == rejoined
+✘ Test "An ACK or an intake error held on its way back from the keeper across a disconnect and a reconnect is dropped" with 2 test cases failed with 2 issues.
+✘ Test "An old connection's pending answer, held until the SessionID reconnected with a new pending action, is dropped" recorded an issue at TransportAdapterActionJobTests.swift:313:9: Expectation failed: await f.answers(for: s1) == baseline
+✘ Test "An old connection's pending answer, held until the SessionID reconnected with a new pending action, is dropped" recorded an issue at TransportAdapterActionJobTests.swift:318:9: Expectation failed: await f.answers(for: s1) == baseline + ["B"]
+✘ Test "An old connection's pending answer, held until the SessionID reconnected with a new pending action, is dropped" failed with 2 issues.
+✘ Test run with 4 tests in 1 suite failed with 5 issues.
+== M2-f
+✔ Test "A disconnect while submitAction returns a pending job: no task is tracked, nothing is sent, the slot is read" passed.
+✔ Test "An ACK or an intake error held on its way back from the keeper across a disconnect and a reconnect is dropped" with 2 test cases passed.
+✔ Test "A disconnect with held actions: nothing is sent to the session, no task stays tracked, the keeper's slots are read" passed.
+✔ Test "An old connection's pending answer, held until the SessionID reconnected with a new pending action, is dropped" passed.
+✔ Test run with 4 tests in 1 suite passed.
+== M2-s
+✔ Test "A disconnect while submitAction returns a pending job: no task is tracked, nothing is sent, the slot is read" passed.
+✔ Test "A disconnect with held actions: nothing is sent to the session, no task stays tracked, the keeper's slots are read" passed.
+✘ Test "An ACK or an intake error held on its way back from the keeper across a disconnect and a reconnect is dropped" recorded an issue with 1 argument unregistered → true at TransportAdapterActionJobTests.swift:369:9: Expectation failed: await f.answers(for: s1) == rejoined
+✘ Test "An ACK or an intake error held on its way back from the keeper across a disconnect and a reconnect is dropped" recorded an issue with 1 argument unregistered → false at TransportAdapterActionJobTests.swift:369:9: Expectation failed: await f.answers(for: s1) == rejoined
+✘ Test "An ACK or an intake error held on its way back from the keeper across a disconnect and a reconnect is dropped" with 2 test cases failed with 2 issues.
+✔ Test "An old connection's pending answer, held until the SessionID reconnected with a new pending action, is dropped" passed.
+✘ Test run with 4 tests in 1 suite failed with 2 issues.
+== M2-fs
+✔ Test "A disconnect with held actions: nothing is sent to the session, no task stays tracked, the keeper's slots are read" passed.
+✔ Test "A disconnect while submitAction returns a pending job: no task is tracked, nothing is sent, the slot is read" passed.
+✘ Test "An ACK or an intake error held on its way back from the keeper across a disconnect and a reconnect is dropped" recorded an issue with 1 argument unregistered → true at TransportAdapterActionJobTests.swift:369:9: Expectation failed: await f.answers(for: s1) == rejoined
+✘ Test "An ACK or an intake error held on its way back from the keeper across a disconnect and a reconnect is dropped" recorded an issue with 1 argument unregistered → false at TransportAdapterActionJobTests.swift:369:9: Expectation failed: await f.answers(for: s1) == rejoined
+✘ Test "An ACK or an intake error held on its way back from the keeper across a disconnect and a reconnect is dropped" with 2 test cases failed with 2 issues.
+✘ Test "An old connection's pending answer, held until the SessionID reconnected with a new pending action, is dropped" recorded an issue at TransportAdapterActionJobTests.swift:313:9: Expectation failed: await f.answers(for: s1) == baseline
+✘ Test "An old connection's pending answer, held until the SessionID reconnected with a new pending action, is dropped" recorded an issue at TransportAdapterActionJobTests.swift:318:9: Expectation failed: await f.answers(for: s1) == baseline + ["B"]
+✘ Test "An old connection's pending answer, held until the SessionID reconnected with a new pending action, is dropped" failed with 2 issues.
+✘ Test run with 4 tests in 1 suite failed with 4 issues.
