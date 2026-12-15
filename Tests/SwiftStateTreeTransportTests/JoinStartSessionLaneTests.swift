@@ -61,8 +61,8 @@ private struct JoinStartLaneFixture {
             }
         }
         transport = JoinStartLaneTransport()
-        keeper = LandKeeper(definition: definition, initialState: JoinStartLaneState(), autoStartLoops: false)
-        adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "join-start-lane")
+        keeper = LandKeeper(definition: definition, initialState: JoinStartLaneState(), autoStartLoops: false)  // keeper-entry: allow the fixture holds the keeper's own join facade (`.join`)
+        adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "join-start-lane")  // keeper-entry: allow join-budget the rows hold joins past any budget; the router-free adapter has none
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
     }
