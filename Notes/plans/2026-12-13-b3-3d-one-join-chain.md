@@ -1228,7 +1228,7 @@ Rev 3: `Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P4-homes.sh`, output 
 **Carried to PR 1** (rev 16; Codex on rev 15 says nothing here needs another ownership decision):
 - r29c and r23h count take attempts (zero, one, a duplicate);
 - r29c-a1, a2 and b split the authorization from the delivery. In a2, nothing goes to g2, and there is one generation-addressed authorization. The expiry's win comes before the router's removal, and a missing-queue variant is kept;
-- the prose at the plan's §R6.12 rows and the counted refusal's text get Codex's wording edits, plus its six nits (a worker `~/sst-runs/codex-1454-rev15/findings.md`).
+- the prose at the plan's §R6.12 rows and the counted refusal's text get Codex's wording edits, plus its six nits.
 
 Probes: none — rev 16.3 records #1508's head 4762ce7fc: the retirement moved to `drainEnded` alone (KeeperMachine:1966–1972, `drainFlowEndIfDone` at :2117), read at that commit; its mutant evidence is #1508's cloud job, not this plan.
 
@@ -1288,7 +1288,7 @@ These are reads, not runs: the obligation doesn't exist on main, so its behaviou
 Probes: P10 — `Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P10-rev8.sh`, output `P10-rev8.out`, git grep at main 0649db09, no build (rev 8). It reads:
 - **B3: held.** `makeJoin` returns a `KeeperJoinHandle` at once (LandKeeper:1587, :1593). `outcome()` awaits the task, and its doc says "The awaiting task's cancel is not forwarded" (KeeperJoinTypes:138–140). `cancel()` cancels the task (:144), whose handler sets the caller flag and wakes the keeper (KeeperOwner:187, :189). `markEnded` only flips a flag (JoinTimeout:154).
 
-  So cancelling the awaiter of `outcome()` leaves the keeper's join running. Rev 9 adds a run that confirms this, relayed from a worker's probe at main 0649db09 (4 rows, debug, Swift 6.4.3; source and log on a Mac mini `~/sst-runs/probe-joinhandle-1454-rev8.md`):
+  So cancelling the awaiter of `outcome()` leaves the keeper's join running. Rev 9 adds a run that confirms this, relayed from a worker's probe at main 0649db09 (4 rows, debug, Swift 6.4.3):
   - (a) the awaiting Task cancelled while the keeper's join is held at `.join` (KeeperOwner:179), then released: `awaiter=allow second=allow inserted=true playerCount=1`;
   - (b) `handle.cancel()` while held: `CancellationError` for both awaiters, `inserted=false playerCount=0`;
   - (c) `markEnded()` while held, before the insert: the same as (b);
@@ -1305,9 +1305,9 @@ Probes: P9 — `Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P9-rev7.sh`, 
 - B1: the keeper's `turn.start(.land)` at :806;
 - M3b: `sendFinalFrameAndClose`'s `endedSessions` guard reduces the frame to a close, and lists the `endedSessions.insert` sites.
 
-Also relayed from a worker's behaviour probe at main bb78ea2d, three identical runs, logs on a Mac mini `~/sst-runs/pM3b/`: a held-event overflow through the router gives frame[0] `{"kind":"error",…"code":"JOIN_EVENT_OVERFLOW",…"requestID":"join-1"…}`, then close 1000, with no `JOIN_DENIED`. `failInTurnJoin` doesn't touch `endedSessions`.
+Also relayed from a worker's behaviour probe at main bb78ea2d, three identical runs: a held-event overflow through the router gives frame[0] `{"kind":"error",…"code":"JOIN_EVENT_OVERFLOW",…"requestID":"join-1"…}`, then close 1000, with no `JOIN_DENIED`. `failInTurnJoin` doesn't touch `endedSessions`.
 
-Probes: none — this push runs no probe of its own. It relays a worker's behaviour probes for Codex's B4 and B6c: at main b3b3c4f9, debug, throwaway tests, reverted (logs on a Mac mini, `~/sst-runs/pB3-3d/`), as Main relayed them:
+Probes: none — this push runs no probe of its own. It relays a worker's behaviour probes for Codex's B4 and B6c: at main b3b3c4f9, debug, throwaway tests, reverted, as Main relayed them:
 - **B4:** three runs gave the same order, `stepped mail P, stepped mail A, applied Y (sent from P's flush), applied X (sent from A's flush), Y's follow-on`. A flush's send lands after later mail (§R6.11).
 - **B6c:** a budget-expired builder join with an open connection gives `admitJoin threw CancellationError`, `inTurnAdmissionCount 0`, `mapping nil`, `joins 0`. Same result with the mark alone and in the production sequence (§R6.12).
 
@@ -1324,7 +1324,7 @@ Probes: P8 — `Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P8-rev6.sh`, 
   - B6c: `isLive` is `!left && !closed`, and `isEnded` is separate (§R6.12). The read held, but the defect didn't: a worker's behaviour probe found the keeper's own read (KeeperJoinTypes:44);
   - B7b: the close's guard compares `sessionQueues[sessionID]?.generation` (§R6.13).
 
-  A worker ran behaviour probes for B4 and B6c at b3b3c4f9 (logs on a Mac mini, `~/sst-runs/pB3-3d/`):
+  A worker ran behaviour probes for B4 and B6c at b3b3c4f9:
   - **B4 holds:** a send from a flush lands after later mail. Three runs gave the same order: mail P, mail A, Y (sent from P's flush), X (sent from A's flush).
   - **B6c doesn't hold as a defect**, as above.
 
