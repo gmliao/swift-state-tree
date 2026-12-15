@@ -173,6 +173,8 @@ struct JoinEndChainTests {
 
         let forwarded = Task { await deferred.forward() }
         try #require(await withinHangBound { await forwarded.value }, "the disconnect never ended")
+        // The leave by generation is an owed call of the join's answer: wait for it before reading the keeper.
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
         let state = await f.keeper.currentState()
         #expect(state.leaves == state.joins, "an entry of the join was left \(state.leaves) of \(state.joins) times")
     }

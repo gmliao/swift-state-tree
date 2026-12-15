@@ -739,6 +739,8 @@ extension TakeoverRetiresOldSessionTests {
         #expect(await adapter.joinEndStateForTesting(id).ended)
         #expect(await !transport.playerSessionsForTesting(player).contains(id))
         #expect(await adapter.membershipSessionIDs(for: player).isEmpty)
+        // The leave by generation is an owed call of the join's answer: wait for it before reading the keeper.
+        await adapter.waitForJoinAnswerOwedIdleForTesting()
         #expect(await keeper.entrySession(for: player) == nil, "the closed admission's entry stayed in the keeper")
         await keeper.forceShutdown()
     }
@@ -983,6 +985,8 @@ extension TakeoverRetiresOldSessionTests {
         gate.open()
         let outcome = try await join.value
         #expect(outcome == nil)
+        // The leave by generation is an owed call of the join's answer: wait for it before reading the keeper.
+        await adapter.waitForJoinAnswerOwedIdleForTesting()
         #expect(await keeper.entrySession(for: player) == nil)
         #expect(await adapter.membershipSessionIDs(for: player).isEmpty)
         #expect(await adapter.getPlayerSlot(for: player) == nil)
@@ -1652,6 +1656,8 @@ extension TakeoverRetiresOldSessionTests {
         await adapter.waitForOutboundIdleForTesting()
         #expect(log.events.filter { $0.hasPrefix("closed says") } == ["closed says the last frame"], "a second answer followed the session's last frame: \(log.events)")
         #expect(await adapter.membershipSessionIDs(for: PlayerID("p1")).isEmpty)
+        // The leave by generation is an owed call of the join's answer: wait for it before reading the keeper.
+        await adapter.waitForJoinAnswerOwedIdleForTesting()
         #expect(await land.keeper.entrySession(for: PlayerID("p1")) == nil)
         await land.keeper.forceShutdown()
     }
