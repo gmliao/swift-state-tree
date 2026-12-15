@@ -70,7 +70,12 @@ if ! swift build --build-tests > "$LOG" 2>&1; then
   git checkout -- "$TA"; exit 1
 fi
 swift test --skip-build --no-parallel --filter "SwiftStateTreeTransportTests|SwiftStateTreeNIOTests" > "$OUT" 2>&1
-echo "== suites: $(grep -E "Test run with" "$OUT" | tail -1)"
+# Every bundle's summary line and every failed test, not the last line alone: a green
+# summary of the last bundle hid failures in an earlier one (Review on #1589).
+echo "== suites (every bundle's summary)"
+grep -E "Test run with" "$OUT"
+echo "== failed tests (✘)"
+grep -E "✘" "$OUT" || echo "(none)"
 echo "== compared decisions, by cell and verdict"
 grep -o "JOINANSWER .*" "$OUT" | awk '{print $2, $3}' | sort | uniq -c | sort -rn
 echo "== disagreements, with the test that last started"

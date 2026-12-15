@@ -1,6 +1,6 @@
 # B3-3d 1c-2e: the cell decides every join answer (#546)
 
-Rev 0.2.1, plan only (0.2.1: Review's delta read on rev 0.2: the 4a row's witness, three nits; 0.2: Review's interim on rev 0.1 folded: §6's rerun before 2e's code, the three oracle rows' fates, cell 6 inherited from #1588, five shoulds; 0.1.1: §6 says how the probes move to main). Part of #546. The code it changes is 1c-2c's (the credited `.joinAnswered` and its decision); line numbers are 1c-2c's head 8edb192cd, where the probes ran. It lands after 1c-2c and 1c-2d.
+Rev 0.2.2, plan only (0.2.2: the reruns record every summary and every ✘; 0.2.1: Review's delta read on rev 0.2: the 4a row's witness, three nits; 0.2: Review's interim on rev 0.1 folded: §6's rerun before 2e's code, the three oracle rows' fates, cell 6 inherited from #1588, five shoulds; 0.1.1: §6 says how the probes move to main). Part of #546. The code it changes is 1c-2c's (the credited `.joinAnswered` and its decision); line numbers are 1c-2c's head 8edb192cd, where the probes ran. It lands after 1c-2c and 1c-2d.
 
 ## 1. What decides today
 
@@ -79,13 +79,15 @@ Each source of §3 keeps a row that reaches it (P2). 2e's PR runs a mutant per s
 
 | Row | What the oracle does there | Fate in 2e |
 |---|---|---|
-| `TransportAdapterJoinFlipTests:464`, flip timeout while the answer is held | records disagreements and expects none; its mutant (the 4a gate dropped) bound the timed-out join and only the oracle saw it | **oracle-free witness**, the row's own checks: `.timeout` answered; the keeper's entry gone (:497, where round-2 mutant R1 went red); `sent.kinds(for: s1) == []` (no join response, the session not flipped). Not "no member": a direct 4a join keeps its membership, slot and ticket until its disconnect (`failInTurnJoin`'s contract, TA:2606–2609). Not "no mapping": the fixture's transport is `FlipFrames`, not a `WebSocketTransport`, so that check would be vacuous. Optionally a disconnect after, then no member and the slot released. 2e's mutant on cell 4a's branch (bind instead) must be red on these checks |
+| `TransportAdapterJoinFlipTests:464`, flip timeout while the answer is held | records disagreements and expects none; its mutant (the 4a gate dropped) bound the timed-out join, and the oracle and the entry check at :497 saw it | **oracle-free witness**, the row's own checks: `.timeout` answered; the keeper's entry gone (:497, where round-2 mutant R1 went red); `sent.kinds(for: s1) == []` (no join response, the session not flipped). Not "no member": a direct 4a join keeps its membership, slot and ticket until its disconnect (`failInTurnJoin`'s contract, TA:2606–2609). Not "no mapping": the fixture's transport is `FlipFrames`, not a `WebSocketTransport`, so that check would be vacuous. Optionally a disconnect after, then no member and the slot released. 2e's mutant on cell 4a's branch (bind instead) must be red on these checks |
 | `JoinEndChainTests:757`, cell 7's takeover | silences the oracle so the row's own checks decide | **the silencing line is removed**; the row stays as is. Round-2 mutant R5 (the owed clear dropped) stays equivalent on this row, as its doc says (the close already released the slot) |
 | `JoinAnswerLedgerSnapshotTests:61`, C-F6 | the row's whole subject: the flags and the old bind read the ledger at two moments and the oracle saw a disagreement no code made; its mutant kill reads the oracle at :78 | **retired, with a reason**: the race was between two readers of the ledger in one decision. With `joinEndBind` deleted, the cell's flags are the snapshot's only reader, so there is no second read to disagree with. 2e's census checks that `decideJoinAnswer` reads the ledger once (the snapshot) |
 
 ## 6. Pull request
 
 **The probes before the code.** P1–P4 ran at 8edb192cd, on 1c-2c's branch, which is squash-merged, so that commit won't be on main. P4 can't run after 2e: with the old path gone there is nothing to compare with. So once 1c-2c and 1c-2d are on main (the old path still there, M-1's fix in), P1–P4 are **rerun** on main's commit, and their new `.out` files, each naming that commit, replace these as the plan's evidence before 2e's code changes start. The line numbers here are re-anchored at that rerun. A header is never edited: it names the commit its output came from.
+
+**What a rerun records.** Each rerun's `.out` records every bundle's summary line and every ✘ line: the scripts grep them, not `tail -1`. A ✘ in the run is explained in the plan (a known issue named, or fixed first) before its counts are quoted. The `.out` files committed at rev 0.1 came from the scripts' earlier form, which printed only the last bundle's summary (NIO's, green); that line hid failures in the serial Transport runs. Their counts stand as a reading of the decisions the run printed, not as a green run; the rerun on main is the evidence. P1–P4's scripts now have the fixed form (rev 0.2.2); git history holds the form that made today's outputs.
 
 **The PR.** One PR after that rerun, Part of #546: the decision as §2–§3, the deletions, the census rows, the callers' end row, §5's mutants and the three oracle rows' fates. The PR guards with §5's rows and mutants, not with P4.
 
@@ -102,3 +104,5 @@ Probes: none — rev 0.1.1 is wording only: §6 states that P1–P4 are rerun on
 Probes: none — rev 0.2 folds Review's interim on rev 0.1; the oracle rows' fates read the three tests at 8edb192cd (`git show`), no new output.
 
 Probes: none — rev 0.2.1 folds Review's delta read on rev 0.2; the 4a row's witness reads `TransportAdapterJoinFlipTests` at 8edb192cd (`git show`: its checks at :491–500, its fixture's `FlipFrames` transport), no new output.
+
+Probes: none — rev 0.2.2 changes P1–P4's summary lines (every bundle's summary and every ✘, for the rerun on main) and §6's rule; the committed outputs are rev 0.1's, from the earlier form, as §6 says; no new output.
