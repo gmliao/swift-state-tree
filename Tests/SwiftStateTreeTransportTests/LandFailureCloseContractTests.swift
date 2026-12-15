@@ -625,7 +625,7 @@ struct LandFailureCloseRoutedContractTests {
         defer { closeRelease.open(); forwarding.open(); bindRelease.open() }
         try await land.join(flipped: true)
         await land.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
-            .on(.registrationTransportAnswered, arrival: 1) { await bindHeld.arrive(); await bindRelease.arrive() }
+            .on(.joinAnswerStep, arrival: 1) { await bindHeld.arrive(); await bindRelease.arrive() }
             .hook)
         let late = RoutedContractConnection()
         let lateSession = SessionID("contract-routed-late-join")

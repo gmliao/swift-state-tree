@@ -3691,9 +3691,9 @@ package actor TransportAdapter: TransportDelegate {
                 if let generation = followUp.leaveGeneration { await self.leaveForJoinAnswer(keeper, plan, generation) }
                 if followUp.undoClosed {
                     if let generation = plan.entryGeneration { await self.leaveForJoinAnswer(keeper, plan, generation) }
-                    // The leave's completion: the player's state, in a segment that reads its
-                    // sessions now.
-                    await self.joinEndClearPlayer(plan)
+                    // The leave's completion is an input (§R5.5): its flush clears the player's
+                    // state in a segment that reads the player's sessions then.
+                    await self.sendJoinAnswerLeaveCompleted(plan)
                 }
                 if followUp.requestSync {
                     await holds.at(.joinSyncRequested)
@@ -3705,6 +3705,15 @@ package actor TransportAdapter: TransportDelegate {
             }
             await self.joinAnswerOwedEnded()
         }
+    }
+
+    /// The flush of `.clearPlayerAfterJoinLeave`: the closed admission's last-session clear.
+    func clearPlayerAfterJoinLeave(_ session: SessionID, _ player: PlayerID) {
+        _ = clearPlayerStateIfLastSession(player, endingAttemptOf: session)
+    }
+
+    private func sendJoinAnswerLeaveCompleted(_ plan: JoinEndPlan) {
+        _ = coreSend("joinAnswerLeaveCompleted", .joinAnswerLeaveCompleted(plan.sessionID, plan.playerID))
     }
 
     private func leaveForJoinAnswer(_ keeper: any AdapterKeeperPort, _ plan: JoinEndPlan, _ generation: Epoch) async {
@@ -4083,7 +4092,7 @@ package actor TransportAdapter: TransportDelegate {
     /// session (#1097, I1). No disconnect may follow such a close, and one that does finds no
     /// member, so the end undoes the whole admission, in the disconnect's order: what is the
     /// session's own before the keeper's leave (this act, in the bind's worker), the entry by
-    /// its generation, then the player's (`joinEndClearPlayer`). What it doesn't take from the
+    /// its generation, then the player's (`clearPlayerAfterJoinLeave`). What it doesn't take from the
     /// disconnect: the public leave and the profiler's disconnect count.
     func joinEndUndoClosed(_ plan: JoinEndPlan) {
         let sessionID = plan.sessionID
@@ -4095,12 +4104,6 @@ package actor TransportAdapter: TransportDelegate {
         joinWaiters.removeValue(forKey: sessionID)
         membershipCoordinator.invalidateMembership(sessionID: sessionID, playerID: plan.playerID)
         membershipCoordinator.unregisterSession(sessionID: sessionID)
-    }
-
-    /// The closed admission's undo, its last part, after the keeper's leave: the player's state,
-    /// in the segment that reads its sessions.
-    func joinEndClearPlayer(_ plan: JoinEndPlan) {
-        _ = clearPlayerStateIfLastSession(plan.playerID, endingAttemptOf: plan.sessionID)
     }
 
     /// A join end's last act: the record goes, and the slot is released. Every exit of a chain

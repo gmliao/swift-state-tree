@@ -51,6 +51,10 @@ package struct AdapterMachine: FlowHost {
         /// The teardown's epoch end (G1): the epoch moves, and every join start that hasn't
         /// started its body ends.
         case membershipTeardown
+        /// A join answer's owed leave of a closed admission's entry returned (#546 B3-3d 1c-2c,
+        /// §R5.5 terminal): the player's last-session clear is its completion, made by the flush
+        /// in a segment that reads the player's sessions then.
+        case joinAnswerLeaveCompleted(SessionID, PlayerID)
         /// A router join's budget expired with its start not yet started (#1295): the start whose
         /// item has `itemKey` ends if it is still before its commit (it leaves its queues, and its
         /// caller is refused); one past its commit is kept, and `joinStartAct`'s `isEnded`
@@ -115,6 +119,8 @@ package struct AdapterMachine: FlowHost {
         /// A join attempt's answer was taken: `flush` decides it from the actor's state and
         /// applies the decision (plan §R5.4, §R6.11).
         case decideJoinAnswer(JoinAttemptIdentity)
+        /// The closed admission's last-session clear after its owed leave (`clearPlayerAfterJoinLeave`).
+        case clearPlayerAfterJoinLeave(SessionID, PlayerID)
         #if DEBUG
         /// Tests: `flush` runs the nested-entry probe inside the core's segment.
         case nestedEntryProbe
@@ -371,6 +377,9 @@ package struct AdapterMachine: FlowHost {
             beginMembership(item, &turn)
         case .membershipTeardown:
             endMembershipEpoch(&turn)
+        case let .joinAnswerLeaveCompleted(session, player):
+            if !turn.isLive(.joinAnswers) { _ = turn.start(.joinAnswers) }
+            turn.emit(.clearPlayerAfterJoinLeave(session, player), for: .joinAnswers)
         case .endQueuedJoinStart(let key):
             endQueuedJoinStart(itemKey: key, &turn)
         case .freezeAwaitSettled, .freezeAwaitResumed, .freezeSettleResult, .freezeAutoResume, .freezeResumeStart,

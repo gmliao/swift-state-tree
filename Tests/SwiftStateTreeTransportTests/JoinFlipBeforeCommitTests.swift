@@ -269,7 +269,7 @@ struct AnsweredBeforeCommitAction: ActionPayload {
 }
 
 extension JoinFlipBeforeCommitTests {
-    /// #546 B3-3d 1c-2c, Main's probe on the answer-before-owed-calls order (§R5.4, §R5.5): the
+    /// #546 B3-3d 1c-2c, a probe of the answer-before-owed-calls order (§R5.4, §R5.5): the
     /// join's caller is answered at its answer's decision, and the hold's commit is owed after.
     /// In that window, held at `.registrationBound` (before `commitMapping`), the joiner's first
     /// action is handled as the bound player's: the session's binding and its sender ticket are

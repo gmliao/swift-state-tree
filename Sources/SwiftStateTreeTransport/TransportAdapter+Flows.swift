@@ -94,7 +94,7 @@ package struct JoinEndFollowUp: Sendable, Equatable {
     package var undoMapping = false
     /// Leave the keeper's entry of this generation: the admission ended (Review 6291879680 S).
     package var leaveGeneration: Epoch? = nil
-    /// Undo the closed admission (`joinEndUndoClosed`, the entry's leave, `joinEndClearPlayer`).
+    /// Undo the closed admission (`joinEndUndoClosed`, the entry's leave, `clearPlayerAfterJoinLeave`, the leave's completion input).
     package var undoClosed = false
     /// Request the in-turn join's sync (`requestJoinSyncTurn`).
     package var requestSync = false

@@ -1846,7 +1846,7 @@ struct FailedLandStopTests {
         let bind = Gate()
         defer { bind.open() }
         await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
-            .on(.registrationTransportAnswered, arrival: 1) { await bind.arrive() }
+            .on(.joinAnswerStep, arrival: 1) { await bind.arrive() }
             .hook)
         let (s2, c2, joined) = try await f.startJoin("p2")
         try #require(await bind.waitForArrivals(1), "p2's join never reached its bind")
