@@ -1,6 +1,6 @@
 # #1069: a keeper-only leave unbinds the adapter's session (#1335 F4's last check, with #1586)
 
-Status: rev 0.1, first cut, plan only. Against main f74db384e.
+Status: rev 0.2, plan only. Rev 0.2 folds a second reader's GO with five musts (a spike on main, below) and aligns with #1592 round 2 (`leaveEntryOrIdentity`). Rev 0.1 against main f74db384e.
 
 ## Problem
 
@@ -20,13 +20,33 @@ P1069 after keeper-only leave: bound=true members=[s1] entry=nil leaves=1
 
 So #1069's option 1 ("tell the adapter") needs no new protocol: the notice is there, and its reader is in the turn core.
 
-## Proposal (first cut)
+## Proposal
 
-1. `handleMail(.entryRemoved(p, g))` also emits an output `.retireSessionsOfEntry(p, g)` (on a key that is always live, as `.decideJoinAnswer` is), in the mail's step.
-2. Its flush ends, in one segment, every session the membership coordinator holds under `SenderTicket.entry(g)` for `p`: the same ending as a takeover's `supersedeSessions` (invalidate the stamp, unregister, end its own state), then closes it with a reason, or leaves it connected and unjoined (a decision for the maintainer).
-3. Idempotent by construction: the adapter's own leaves and disconnects, and a takeover's kick, already unbound the session before the notice is stepped, so the flush finds no session under `.entry(g)` and does nothing. The ticket compare is by generation, so a newer entry of the same player (a rejoin) is untouched.
+1. **The output and its key.** `handleMail(.entryRemoved(p, g))` also emits `.retireSessionsOfEntry(p, g)` for a new key `.entryRetires`, which the same step starts when it isn't live (`if !turn.isLive(.entryRetires) { _ = turn.start(.entryRetires) }`) and nothing ever ends while the adapter lives: the pattern of 1c-2c's `.joinAnswers`. There is no always-live key on main: `.land` is started only by a debug probe (AdapterMachine:372), and an output for a key that isn't live is dropped, counted in `droppedOutputs` (a second reader's spike hit exactly that). A row asserts `droppedOutputs` unchanged across a retire, as r31b does for the join answer.
+2. **What the retire ends.** Its flush, in one segment, takes every session the membership coordinator holds under `SenderTicket.entry(g)` for `p` and runs the parts of `endSupersededSession` (TransportAdapter, `supersedeSessions`) that end a session's own state:
+   - `failInTurnJoin(sessionID:reason:removeRecord: true)`, with a reason for a keeper-only removal (a new `JoinFlipError` case or `.superseded`; the maintainer's close question decides);
+   - the inbound drain dropped (`inboundAfterFlip`), counted as for a supersede;
+   - `invalidateMembership`, `unregisterSession`;
+   - `sessionTickets.end`, the lag state's end (`.lagEnd`), `connectionGenerations` removed;
+   - `endedSessions`, `memberJoinAttempts` removed;
+   - a router answer still owed is taken first, as the supersede takes it (#1451), so it is answered exactly once;
+   - the close (or not): pending the maintainer's question. A supersede closes with 4017 behind the queued frames; a keeper-only leave would close with its own code, or leave the connection open and unjoined.
+3. **The player's own state.** When the retired session was the player's last, the flush also runs `clearPlayerStateIfLastSession(p)` (sync caches, per-player tables, the sync stream's clear, the initial-sync mark, the slot): a supersede doesn't (its player has the new session), and the spike used it. A player with another session bound keeps its state.
+4. **Idempotent by generation.** The adapter's own leaves and disconnects and a takeover's kick have already unbound the session before the notice is stepped, so the flush finds no session under `.entry(g)`; a newer entry of the player is untouched. The spike: with the adapter's disconnect first, the retire found nothing; with the notice held while the adapter disconnects, and in the other order, one end and one OnLeave either way; with g1's notice held while p1 rejoined under g2, s2 stayed bound, and a mutant without the generation compare unbound s2 while the keeper still had p1. That mutant's red is a kept row.
+5. **Out of scope.** An `.unfenced` binding (`registerSession`'s, which carries no entry generation) isn't retired: no notice names it.
+6. **Phase.** After 1c-2c (#1588: `.joinAnswers` and a mail case in the same `handleMail`, and the membership code) and 2d (the lanes).
 
-Rows (red first on main): P1 as a kept row (unbound, and its next action is not refused one by one); a keeper-only leave while a newer entry of the player is bound (untouched); the adapter's own disconnect (no second ending, nothing closed twice); a notice overflow (the sink's recovery: a missed notice can't unbind, and a later read must not either).
+Rows (red first on main): P1 kept (the session unbound after a keeper-only leave, its next action not refused one by one); a newer entry of the player untouched (red under the no-generation-compare mutant); the adapter's own disconnect before and after the notice (one end, one OnLeave); the router's owed answer taken once; the player's state cleared when the session was its last; `droppedOutputs` unchanged across the retire; a notice overflow (a missed notice can't retire, and a read after the recovery doesn't either).
+
+### The same rule as #1592, from the other side
+
+#1592 round 2 adds `leaveEntryOrIdentity(playerID, generation, clientID, sessionID)` for the adapter's disconnect: the keeper leaves the entry of that generation whatever IDs it carries, and an entry that moved on goes through the identity checks with the plan's IDs, decided in the keeper's own step. The fallback is there because the disconnect is a keeper call and the keeper's entry can move under the adapter (a host's keeper-only leave and rejoin under the session's own IDs moves it to a new generation).
+
+The retire uses **no identity fallback**: it calls no keeper; it ends the adapter's own binding, which names exactly one entry (`SenderTicket.entry(g)`). A fallback by IDs would retire a binding the notice doesn't name.
+
+One interaction to pin. #1592's R2 (`rejoinedEntryUnderTheSameIDsIsLeftByDisconnect`): a host's keeper-only leave and rejoin under s1's own IDs, then s1's disconnect leaves the new entry (main: `players=0`; #1592's numbers, read, not re-probed here). With the retire, g1's removal unbinds s1 before g2's insert is stepped, so the later disconnect finds no member and leaves nothing: the g2 entry would stay (`players=1`). Two ways out, decided with the close question:
+- **Close** on retire: the connection ends at the retire, and the host's rejoin under its IDs is the host's (as `registerSession`'s contract says for a keeper-only rejoin). R2's expectation changes; the PR names it.
+- **Keep open, keep the identity**: the retire records the session's (player, client) as a detached identity, and that session's disconnect leaves by identity (`leaveEntryOrIdentity` with no generation), so R2 stays green.
 
 ## #1586, the neighbour
 
@@ -42,5 +62,8 @@ Rows (red first on main): P1 as a kept row (unbound, and its next action is not 
 Pull requests: none — first cut, plan only; the cut into pull requests follows the maintainer's two answers.
 
 ## Probes
+
+Probes: none — rev 0.2 folds a second reader's throwaway spike on main (its numbers quoted in §Proposal 4) and #1592's own rows (read); no probe file was added.
+
 
 `Notes/plans/probes/2026-12-15-1069-keeper-only-leave/P1-keeper-only-leave.swift`, output `P1-keeper-only-leave.out`, main f74db384e: the session stays bound after a keeper-only leave.
