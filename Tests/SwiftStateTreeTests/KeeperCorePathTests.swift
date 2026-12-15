@@ -1954,8 +1954,6 @@ struct KeeperCoreDestroyTimerTests {
             try #require(await keeper.destroyDeadlineForTesting() != nil, "the last leave arms the timer")
             released = keeper
         }
-        // Bounded by yields, not time: the core's release runs as the last reference goes.
-        for _ in 0..<10_000 where released != nil { await Task.yield() }
         #expect(released == nil, "the dropped keeper was kept alive by its armed timer")
     }
 

@@ -25,7 +25,7 @@ private func timerKeeper(_ clock: HeldTurnClock, _ name: String, box: PrologueKe
         Lifetime { DestroyWhenEmpty(after: .seconds(10)) { _, _ in } }
     }
     return onHeldClock(clock) {
-        LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false,
+        LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false, // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
                                   landID: "\(name):\(UUID().uuidString)")
     }
 }
@@ -63,7 +63,7 @@ private func failingJoinKeeper(_ clock: HeldTurnClock, landID: String) -> LandKe
         Lifetime { DestroyWhenEmpty(after: .seconds(10)) { _, _ in } }
     }
     return onHeldClock(clock) {
-        LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false, landID: landID)
+        LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false, landID: landID) // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
     }
 }
 
@@ -77,10 +77,10 @@ struct DestroyTimerOnCoreTests {
     func rejoinEndsTheKey() async throws {
         let clock = HeldTurnClock()
         let keeper = timerKeeper(clock, "e1")
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s1"))
-        try await keeper.leave(playerID: p1, clientID: c1)
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s1")) // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
+        try await keeper.leave(playerID: p1, clientID: c1) // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
         let deadline = try #require(await keeper.destroyDeadlineForTesting(), "the last leave arms the timer")
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s2"))
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s2")) // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
         #expect(await keeper.destroyDeadlineForTesting() == nil, "the rejoin's commit left the key live")
         clock.advance(to: deadline + .seconds(1))
         // A step after the advance, so a fire the advance woke has stepped before the read.
@@ -103,8 +103,8 @@ struct DestroyTimerOnCoreTests {
             guard point == .landFailedTeardown else { return }
             await teardown.arrive()
         }
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s1"))
-        try await keeper.leave(playerID: p1, clientID: c1)
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s1")) // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
+        try await keeper.leave(playerID: p1, clientID: c1) // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
         try #require(await keeper.destroyDeadlineForTesting() != nil, "the last leave arms the timer")
         await keeper.failLandForTesting(timerFailure)
         try #require(await teardown.waitForArrivals(1), "the teardown never reached its hold")
@@ -127,9 +127,9 @@ struct DestroyTimerOnCoreTests {
             guard point == .landFailedTeardown else { return }
             await teardown.arrive()
         }
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s1"))
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s1")) // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
         box.set { [weak keeper] failure in keeper?.notePendingFailure(failure) }
-        _ = try? await keeper.leave(playerID: p1, clientID: c1)
+        _ = try? await keeper.leave(playerID: p1, clientID: c1) // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
         try #require(await teardown.waitForArrivals(1), "the OnLeave's failure never reached the teardown")
         #expect(keeper.failure?.detail == timerFailure.detail)
         #expect(await keeper.destroyDeadlineForTesting() == nil, "an arm on a failed land started the key")
@@ -146,13 +146,13 @@ struct DestroyTimerOnCoreTests {
         let clock = HeldTurnClock()
         let landID = "e3:\(UUID().uuidString)"
         let keeper = failingJoinKeeper(clock, landID: landID)
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s1"))
-        try await keeper.leave(playerID: p1, clientID: c1)
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s1")) // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
+        try await keeper.leave(playerID: p1, clientID: c1) // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
         let first = try #require(await keeper.destroyDeadlineForTesting(), "the last leave arms the timer")
         clock.advance(4)
         FailingJoinLands.fail(landID)
         await #expect(throws: (any Error).self) {
-            try await keeper.join(playerID: PlayerID("p2"), clientID: ClientID("c2"), sessionID: SessionID("s2"))
+            try await keeper.join(playerID: PlayerID("p2"), clientID: ClientID("c2"), sessionID: SessionID("s2")) // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
         }
         let second = try #require(await keeper.destroyDeadlineForTesting(), "the failed join left no timer")
         #expect(second == first + .seconds(4), "the failed join's re-arm didn't move the deadline")
@@ -171,12 +171,12 @@ struct DestroyTimerOnCoreTests {
     func commitBeforeADueWake() async throws {
         let clock = HeldTurnClock()
         let keeper = timerKeeper(clock, "o1")
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s1"))
-        try await keeper.leave(playerID: p1, clientID: c1)
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s1")) // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
+        try await keeper.leave(playerID: p1, clientID: c1) // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
         let deadline = try #require(await keeper.destroyDeadlineForTesting(), "the last leave arms the timer")
         #expect(await clock.waitForSleep(until: deadline), "the core never slept until the deadline")
         clock.move(to: deadline + .seconds(1))
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s2"))
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s2")) // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
         let firesAtCommit = await keeper.destroyTimerFiresForTesting()
         #expect(await keeper.destroyDeadlineForTesting() == nil, "the rejoin's commit left the key live")
         clock.advance(to: deadline + .seconds(1))
@@ -202,8 +202,8 @@ struct DestroyTimerOnCoreTests {
         }
         let probes = EventLog()
         await keeper.setInTurnProbeForTesting { label in probes.append(label) }
-        try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s1"))
-        try await keeper.leave(playerID: p1, clientID: c1)
+        try await keeper.join(playerID: p1, clientID: c1, sessionID: SessionID("s1")) // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
+        try await keeper.leave(playerID: p1, clientID: c1) // keeper-entry: allow the harness refuses a DestroyWhenEmpty land (a wall-clock timer); these rows drive its key on a held clock
         let deadline = try #require(await keeper.destroyDeadlineForTesting(), "the last leave arms the timer")
         let shutdown = Task { await keeper.forceShutdown() }
         try #require(await drain.waitForArrivals(1), "the shutdown's drain never reached its start")
