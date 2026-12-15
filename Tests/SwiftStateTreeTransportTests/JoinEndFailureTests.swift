@@ -11,6 +11,10 @@ struct JoinEndFailureState: StateNodeProtocol {
     var joins: Int = 0
 }
 
+private func mark(_ text: String) {
+    FileHandle.standardError.write(Data("P16.4-c disconnect: \(text)\n".utf8))
+}
+
 /// What a join's caller got: the error's type and description, or the answer's player.
 private enum CallerAnswer: Equatable, CustomStringConvertible {
     case returned(PlayerID?)
@@ -76,19 +80,25 @@ struct JoinEndFailureTests {
         #expect(answer == .threw(type: "SwiftStateTree.JoinError", description: "landShuttingDown"), "\(answer)")
     }
 
-    @Test("The session disconnected while the join is held: the cancelled join is the stale refusal, answered nil")
-    func disconnectCancels() async throws {
+    /// The disconnect is lane-ordered behind the join's start, so it can't land while the join
+    /// is held at the keeper's facade (run 12-15: `onDisconnect` didn't return in the hang bound,
+    /// and after the release the join answered its player). A close outside the lanes can: the
+    /// router's final frame and close (`sendFinalFrameAndClose`, Outbound:149), which marks the
+    /// attempt closed and cancels the keeper's join (`markJoinAttemptClosed`, TA:2749).
+    @Test("A close outside the lanes while the join is held: today's caller answer")
+    func closeCancels() async throws {
         let h = try await Self.harness()
         let gate = TestGate()
         defer { gate.open() }
         let join = try await Self.heldJoin(h, gate: gate)
-        await h.adapter.onDisconnect(sessionID: SessionID("s"), clientID: ClientID("c"))
-        print("P16.4-c disconnect: disconnected")
+        await h.adapter.sendFinalFrameAndClose(Data("bye".utf8), kind: .text, to: SessionID("s"))
+        mark("closed while held")
         gate.open()
         let answered = await withinHangBound { _ = await join.result }
+        mark("join answered: \(answered)")
         try #require(answered, "the cancelled join never answered its caller")
         let answer = CallerAnswer(await join.result)
-        print("P16.4-c disconnect:", answer)
+        mark("\(answer)")
         #expect(answer == .returned(nil), "\(answer)")
     }
 }
