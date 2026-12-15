@@ -8,6 +8,8 @@
 // Rev 0.5 (Review must 1): a Set's elements and a Dictionary's keys are matched by their own
 // hashing and `==`, so a float inside them can't be walked by bits position by position: `+0`
 // and `-0` hash and compare equal. The rule marks such a Set or Dictionary `unknown`.
+// "rule: unknown" below is a printed literal: the plan's policy for these cases, not something
+// this probe computes. The equality results printed beside it are real.
 
 /// What the generator would emit, by hand: a structural walk to float leaves.
 protocol BitwiseSame { func bitwiseSame(_ other: Self) -> Bool }

@@ -45,8 +45,12 @@ $ git show HEAD:Sources/SwiftStateTree/Runtime/KeeperMachine.swift | sed -n 3504
         let callerCancelled = cancelled || cancellation?.isSet == true
 $ git show HEAD:Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift | sed -n 266,266p
         while !Task.isCancelled {
-$ git show HEAD:Sources/SwiftStateTreeTransport/TransportAdapter.swift | sed -n 7754p; sed -n 7816,7818p
+$ git show HEAD:Sources/SwiftStateTreeTransport/TransportAdapter.swift | sed -n '7754p;7816,7818p'
         let deadline = ContinuousClock.now + debugFreezeState.settleDeadline
         let remaining = deadline - ContinuousClock.now
         guard remaining > .zero else { return false }
         let writer = outboundWriter
+$ git show 20eebc91959d324bb98231f81cd3e235c2eeed12:Sources/SwiftStateTreeTransport/TransportAdapter.swift | sed -n '6226p;6228p;6247p'
+            if let perPlayerStart { perPlayerTime = ContinuousClock.now - perPlayerStart }
+            let perPlayerStart: ContinuousClock.Instant? = timed ? ContinuousClock.now : nil
+            if let perPlayerStart { perPlayerTime = ContinuousClock.now - perPlayerStart }
