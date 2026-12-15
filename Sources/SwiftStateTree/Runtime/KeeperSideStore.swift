@@ -80,13 +80,6 @@ final class KeeperSideStore: @unchecked Sendable {
         owner.preconditionIsolated("KeeperSideStore: a core step off its owner's executor")
     }
 
-    /// The owner's deinit (#700 4d-5): cancels the armed empty-room timer, whose sleeping task
-    /// holds its ticket. Nothing holds the owner then, so no step can run, and the side is read
-    /// without the executor check.
-    func cancelDestroyTimerAtRelease() {
-        side.destroyTicket?.cancel()
-    }
-
     /// Runs `body` with the side borrowed `inout`. Only on the owner's executor, and never
     /// nested: the borrow ends when `body` returns, and `body` can't keep it.
     func withSide<R>(_ body: (inout KeeperTurnSide) throws -> R) rethrows -> R {
@@ -158,7 +151,8 @@ struct KeeperDifferentialRead: Sendable {
             + replies.syncFollowUps.count + replies.stagedSyncFollowUps.count
             + barrier.waiters
             + abs(model.testWaitsParked - barrier.tests) + abs(model.actionJobWaitsParked - barrier.actionJobs)
-        holdsDestroyTicket = side.destroyTicket != nil
+        // The core path's "armed" is its key's mirror (#1446); the actor path's, its ticket.
+        holdsDestroyTicket = side.destroyTicket != nil || side.destroyTimerArmedOnCore
         lastDestroyTicket = side.lastDestroyTicketForTesting
         failure = side.failure
         collectedEventSequences = side.sharedCollector.emittedEvents.map(\.sequence)

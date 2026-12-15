@@ -100,13 +100,15 @@ struct PrologueR3RowsTests {
         try await keeper.leave(playerID: player, clientID: client) // keeper-entry: allow arm the empty-room timer
         await keeper.stepTickOnce() // keeper-entry: allow apply the leave
         let core = try #require(keeper.liveTurns)
-        let ticket = try #require(await core.destroyTicketForTesting())
+        try #require(await core.destroyTimerArmedForTesting())
         let join = Self.startJoin(keeper)
         await join.waitForIntake()
         try #require(await keeper.testPort.settle(within: testHangBound) == .settled)
-        let snapshot = try await Self.fireAndStepRearm(core, keeper: keeper, ticket: ticket)
+        let snapshot = try await Self.fireAndStepRearm(core, keeper: keeper)
         try #require(snapshot.failure?.kind == .keeperReentry, "\(snapshot)")
         #expect(snapshot.drainRequested, "\(snapshot)")
+        // The re-arm's intent reached the step's end on a land its body failed: dropped (#1446).
+        #expect(!snapshot.destroyKeyLive, "an arm on a failed land started the key: \(snapshot)")
         try #require(await withinHangBound { await keeper.waitUntilDrained() }, "The land did not drain")
     }
 
@@ -139,14 +141,16 @@ struct PrologueR3RowsTests {
     }
 
     private static func fireAndStepRearm(
-        _ core: isolated LiveLandTurns, keeper: LandKeeper<PrologueState>, ticket: DestroyTicket
+        _ core: isolated LiveLandTurns, keeper: LandKeeper<PrologueState>
     ) throws -> StepEnd {
         try #require(core.core.read { $0.hasJoinInFlight })
-        core.sendNoted(.destroyTimerFired(ticket))
+        #expect(core.store.withSide { $0.destroyTimerArmedOnCore }, "the key wasn't armed at the fire's send")
+        core.sendNoted(.destroyTimerFired)
         try #require(core.store.withSide { $0.destroyFiringIgnored })
         return observeStep(core, keeper, .tickDue()) { label in
-            if label == "destroy-timer-installed" {
-                keeper.assumeIsolated { _ = $0.currentState() } // lint-allow: turns-isolated: deliberately reenter during the rearm flush
+            // The re-arm's body stages the arm (#1446: the key starts at the step's end).
+            if label == "destroy-timer-arm-staged" {
+                keeper.assumeIsolated { _ = $0.currentState() } // lint-allow: turns-isolated: deliberately reenter during the re-arm's body
             }
         }
     }
@@ -170,7 +174,8 @@ struct PrologueR3RowsTests {
         core.setInTurnProbeForTesting(nil)
         let end = StepEnd(
             failure: keeper.failure, flowFailure: core.core.read { $0.flows.landFailure },
-            drainRequested: core.core.read { $0.drainRequested }
+            drainRequested: core.core.read { $0.drainRequested },
+            destroyKeyLive: core.core.read { $0.destroyTimerDeadline != nil }
         )
         // The teardown runs on the next control step, after the tested step's state was read.
         core.sendNoted(.requestJoinSyncTurn)
@@ -181,9 +186,10 @@ struct PrologueR3RowsTests {
         let failure: LandFailure?
         let flowFailure: String?
         let drainRequested: Bool
+        let destroyKeyLive: Bool
 
         var description: String {
-            "keeperFailure=\(failure?.description ?? "nil"), flowFailure=\(flowFailure ?? "nil"), drainRequested=\(drainRequested)"
+            "keeperFailure=\(failure?.description ?? "nil"), flowFailure=\(flowFailure ?? "nil"), drainRequested=\(drainRequested), destroyKeyLive=\(destroyKeyLive)"
         }
     }
 }

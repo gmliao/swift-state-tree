@@ -872,10 +872,6 @@ extension LiveLandTurns {
         store.withSide { side in side.sharedDrainFlag.set(cause: cause) }
     }
 
-    func keepLastDestroyTicket() {
-        store.withSide { side in side.keepsLastDestroyTicketForTesting = true }
-    }
-
     /// Installs the side's flush trace.
     func setFlushTrace(_ trace: @escaping @Sendable (String) -> Void) {
         store.withSide { side in side.flushTraceForTesting = trace }
@@ -1348,8 +1344,6 @@ struct CoreDiffPair {
         await beforeTwin?(twinSource)
         let harness = KeeperCoreHarness(await twinSource.coreTwinForTesting(transport: coreTransport, initialized: initializes), clock: clock)
         await harness.start()
-        // The destroy-timer cases read the last ticket after a cancel.
-        await harness.keepLastDestroyTicket()
         return CoreDiffPair(harness: harness, landID: landID, source: twinSource)
     }
 
@@ -1406,18 +1400,6 @@ private func firstSignal(_ signal: AsyncStream<Void>, withinSeconds seconds: Int
     }
 }
 
-private func boundedEnd(_ task: Task<Void, Never>, seconds: Int) async -> Bool {
-    await withTaskGroup(of: Bool.self) { group in
-        group.addTask { await task.value; return true }
-        group.addTask { try? await safeTaskSleep(for: .seconds(seconds)); return false }
-        let first = await group.next() ?? false
-        // Cancelling the waiter doesn't cancel the unstructured task it waits on, so a timeout
-        // cancels the task itself, or the group would wait for it (Review round 3 on #938).
-        if !first { task.cancel() }
-        group.cancelAll()
-        return first
-    }
-}
 private func caller(_ player: String, _ client: String) -> KeeperCaller {
     KeeperCaller(playerID: PlayerID(player), clientID: ClientID(client), sessionID: SessionID(client), ticket: .unfenced)
 }
@@ -1855,40 +1837,31 @@ struct KeeperCoreDifferentialTests {
         let coreOrder = CoreDiffTrace()
         await pair.harness.setProbe { if $0.hasPrefix("destroy-timer-") { coreOrder.append($0) } }
         let again = await coreJoin(pair, "p1", "c2")
-        #expect(coreOrder.all == ["destroy-timer-installed", "destroy-timer-cancelled"], "core: \(coreOrder.all)")
+        // The twin's timer is the `.destroyTimer` key (#1446): L1's body stages the arm, its
+        // step's end starts the key, and J3's cancel ends it.
+        #expect(coreOrder.all == ["destroy-timer-arm-staged", "destroy-timer-installed", "destroy-timer-cancelled"], "core: \(coreOrder.all)")
         #expect(again == .joined(allowed: true, admitted: false), "\(again)")
         await pair.expectClean("after the kick and the join")
         let coreRead = await pair.harness.differentialRead()
         #expect(!coreRead.holdsDestroyTicket, "core: the join cleared the slot")
-        let ticket = try #require(coreRead.lastDestroyTicket, "core: L1 staged the timer")
-        let task = try #require(ticket.installedTask, "core: the staged start installed its task")
-        #expect(task.isCancelled, "core: J3 cancelled it")
-        // A cancelled 1 h timer ends at once; a live one wouldn't end within the bound.
-        let ended = await boundedEnd(task, seconds: 5)
-        #expect(ended, "core: the timer's task ended")
+        #expect(coreRead.model.destroyTimerDeadline == nil, "core: J3 ended the key")
+        #expect(coreRead.model.destroyTimerFires == 0, "core: a fire stepped after the cancel")
         #expect(fires.value == 0, "a cancelled timer reached .destroyTimerFired \(fires.value) time(s)")
     }
 
     @Test("The control: the last player's leave installs the destroy timer, and with no rejoin it fires", arguments: [false, true])
     func uncancelledDestroyTimerFires(tick: Bool) async throws {
-        // The fire is observed by the hold, not by time (Review round 2).
-        let coreFires = CoreDiffCounter()
-        let (fired, firedContinuation) = AsyncStream<Void>.makeStream()
-        let pair = await CoreDiffPair.make(CoreDiffShape(tick: tick, joinResolvers: false, leaveResolver: false, noOnLeave: true, destroysWhenEmpty: true), "destroy-fires",
-                                           holds: { point in
-                                               guard point == .destroyTimerFired else { return }
-                                               coreFires.increment()
-                                               firedContinuation.yield()
-                                           })
+        // The fire is the key's, on the case's clock, observed by its step (#1446), not by time.
+        let clock = CoreDiffClock()
+        let pair = await CoreDiffPair.make(CoreDiffShape(tick: tick, joinResolvers: false, leaveResolver: false, noOnLeave: true, destroysWhenEmpty: true, destroyDelay: .seconds(3600)), "destroy-fires",
+                                           clock: clock)
         _ = await coreJoin(pair, "p1", "c1")
         #expect(await coreLeave(pair, "p1", "c1") == "done")
         let read = await pair.harness.differentialRead()
-        let ticket = try #require(read.lastDestroyTicket, "core: the leave staged the timer")
-        #expect(ticket.installedTask != nil, "core: installed")
-        // One fire: the core's, whose staged hop finds no keeper (K2-1).
-        var fireEvents = fired.makeAsyncIterator()
-        _ = await fireEvents.next()
-        #expect(coreFires.value == 1, "fires: core \(coreFires.value)")
+        try #require(read.model.destroyTimerDeadline != nil, "core: the leave armed the key")
+        clock.advance(by: .seconds(3600))
+        guard await pair.harness.waitForInputs(named: "destroyTimerFired", count: 1) else { return }
+        #expect(await pair.harness.differentialRead().model.destroyTimerFires == 1, "core: one fire")
     }
 
     @Test("A failure item in a tickless input turn fails the land, up to the drain's start (§16 item 13's K2-1 part)")
@@ -6221,8 +6194,13 @@ extension KeeperCoreDifferentialTests {
         let hold = WatermarkGate()
         defer { hold.release() }
         pair.harness.armedDrainStartGate.arm(hold)
-        let ticket = await armDestroyTicketForTesting(pair.harness)
-        await pair.harness.drive(.destroyTimerFired(ticket))
+        // The key armed first (#1446): the sent fire stands for the key's own.
+        await armDestroyKeyForTesting(pair.harness)
+        await pair.harness.drive(.requestJoinSyncTurn)
+        let armed = await pair.harness.differentialRead().model
+        try #require(armed.destroyTimerDeadline != nil, "control: the twin's key is armed")
+        #expect(armed.pendingItems.count == 1, "control: arming applied no input")
+        await pair.harness.drive(.destroyTimerFired)
         guard await hold.waitUntilEntered("the timer's drain start") else { return }
         let drainSteps = await pair.harness.steppedCount("inputDrainDue")
         await pair.harness.drive(.inputDrainDue)
@@ -6240,6 +6218,9 @@ extension KeeperCoreDifferentialTests {
 }
 
 /// Arms the core's empty-room ticket, as a last leave does, on the core's executor.
-private func armDestroyTicketForTesting(_ core: isolated KeeperCoreHarness) -> DestroyTicket {
-    core.store.withSide { $0.replaceDestroyTicket() }
+
+/// Stages an arm of the empty-room timer on the twin's side (#1446): the next step's end starts
+/// the `.destroyTimer` key, as a last leave's would.
+private func armDestroyKeyForTesting(_ core: isolated KeeperCoreHarness) {
+    core.store.withSide { $0.destroyTimerIntent = .arm(.seconds(3600)) }
 }

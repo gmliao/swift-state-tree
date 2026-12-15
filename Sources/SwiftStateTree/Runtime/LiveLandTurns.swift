@@ -350,13 +350,6 @@ actor LiveLandTurns: TurnActor, DomainMember {
         _ = try? await callNoted(.awaitDrained, cancellation: .ignoresCancel)
     }
 
-    deinit {
-        // The core's side holds the armed empty-room timer's ticket: a released core cancels
-        // it, as the keeper's deinit cancels its own (Review r2 on #1037), or a long
-        // `DestroyWhenEmpty` delay keeps the task asleep until its deadline.
-        store.cancelDestroyTimerAtRelease()
-    }
-
     /// Whether `bindOwned` ran: a core a live keeper builds is bound once (#700 4d-5).
     private var ownedBind = false
     /// Whether `startOwned` sent `.initialize`: once.
@@ -380,13 +373,6 @@ actor LiveLandTurns: TurnActor, DomainMember {
         if let owner = ownerKeeper, let transport = store.withSide({ $0.attachedTransport }) {
             sendNoted(.attachTransport(transport, owner: owner))
         }
-    }
-
-    /// The empty-room timer fired (4d-5): an awaited `.control` call, so a closed intake still
-    /// admits it. The timer's task ends once the core answered: after the drain this firing
-    /// started or found running, at once for a stale ticket or a room that isn't empty.
-    func destroyTimerFired(_ ticket: DestroyTicket) async {
-        _ = try? await callNoted(.destroyTimerFired(ticket), cancellation: .ignoresCancel)
     }
 
     /// The start of a core a live keeper built: `bindOwned`, then `.initialize`, once. The keeper

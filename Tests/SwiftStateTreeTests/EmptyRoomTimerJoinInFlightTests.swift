@@ -6,7 +6,8 @@
 // player waited for its tick drained the land and refused that join `landClosed`. A live join
 // attempt (`joinAttempts`, the join flow's table) now holds the room open, and the attempt's
 // end starts an ignored firing over, as a reservation's and a leave's end do (#1097, #1167).
-// The firing is held at `.destroyTimerFired` and the tick stepped by hand, never by timing.
+// The timer is the core's `.destroyTimer` key on a held clock (#1446): the case advances the
+// clock to its deadline and steps the tick by hand, never by timing.
 
 import Foundation
 import Testing
@@ -22,26 +23,9 @@ struct JoinInFlightTimerState: StateNodeProtocol {
     public init() {}
 }
 
-/// Holds the destroy timers at `.destroyTimerFired`: the first arrival on `first`, every later
-/// one on `later`.
-private final class JoinInFlightTimerHolds: @unchecked Sendable {
-    let first = TestGate()
-    let later = TestGate()
-    private let lock = NSLock()
-    private var arrivals = 0
-
-    func hold() async {
-        let index = lock.withLock { () -> Int in
-            arrivals += 1
-            return arrivals
-        }
-        await (index == 1 ? first : later).arrive()
-    }
-}
-
-/// A tick land (a one-hour tick the case steps by hand) with `DestroyWhenEmpty(after: 1 ms)`;
-/// CanJoin refuses the player "refused".
-private func makeKeeper() async -> (LandKeeper<JoinInFlightTimerState>, JoinInFlightTimerHolds) {
+/// A tick land (a one-hour tick the case steps by hand) with `DestroyWhenEmpty(after: 10 s)` on
+/// `clock`; CanJoin refuses the player "refused".
+private func makeKeeper(_ clock: HeldTurnClock) -> LandKeeper<JoinInFlightTimerState> {
     let definition = Land("join-in-flight-timer-test", using: JoinInFlightTimerState.self) {
         Rules {
             CanJoin { _, session, _ in
@@ -54,32 +38,28 @@ private func makeKeeper() async -> (LandKeeper<JoinInFlightTimerState>, JoinInFl
         }
         Lifetime {
             Tick(every: .seconds(3600)) { _, _ in }
-            DestroyWhenEmpty(after: .milliseconds(1)) { _, _ in }
+            DestroyWhenEmpty(after: .seconds(10)) { _, _ in }
         }
     }
-    let keeper = LandKeeper<JoinInFlightTimerState>(
-        definition: definition,
-        initialState: JoinInFlightTimerState(),
-        autoStartLoops: false,
-        landID: "join-in-flight-timer:\(UUID().uuidString)"
-    )
-    let holds = JoinInFlightTimerHolds()
-    await keeper.installHolds { point in
-        guard point == .destroyTimerFired else { return }
-        await holds.hold()
+    return onHeldClock(clock) {
+        LandKeeper<JoinInFlightTimerState>(
+            definition: definition,
+            initialState: JoinInFlightTimerState(),
+            autoStartLoops: false,
+            landID: "join-in-flight-timer:\(UUID().uuidString)"
+        )
     }
-    return (keeper, holds)
 }
 
 /// An empty room with its timer armed: p0 joins and leaves, and the tick that applies the
 /// leave arms the timer.
-private func emptyRoomWithTimer(_ keeper: LandKeeper<JoinInFlightTimerState>) async throws -> Task<Void, Never> {
+private func emptyRoomWithTimer(_ keeper: LandKeeper<JoinInFlightTimerState>) async throws {
     try await joinSteppingTicksOnTickLand(keeper) {
         try await keeper.join(playerID: PlayerID("p0"), clientID: ClientID("c0"), sessionID: SessionID("s0"))
     }
     try await keeper.leave(playerID: PlayerID("p0"), clientID: ClientID("c0"))
     await keeper.stepTickOnce()
-    return try #require(await keeper.destroyTimerForTesting(), "the leave's apply arms the timer")
+    try #require(await keeper.destroyDeadlineForTesting() != nil, "the leave's apply arms the timer")
 }
 
 /// Begins `player`'s join without stepping a tick and waits until it arrived and settled: on
@@ -100,61 +80,55 @@ private func beginJoin(_ keeper: LandKeeper<JoinInFlightTimerState>, _ player: S
 struct EmptyRoomTimerJoinInFlightTests {
     @Test("a firing while the room's next player waits for its tick drains nothing; the tick commits the join")
     func firingWaitsForJoinInFlight() async throws {
-        let (keeper, holds) = await makeKeeper()
-        defer { holds.first.open(); holds.later.open() }
-        let timer = try await emptyRoomWithTimer(keeper)
+        let clock = HeldTurnClock()
+        let keeper = makeKeeper(clock)
+        try await emptyRoomWithTimer(keeper)
         let join = await beginJoin(keeper, "p1")
         guard keeper.testPort.isTickLand else {
-            // The drive path inserted p1 at once, which cancelled the timer: no firing comes.
+            // The drive path inserted p1 at once, which ended the timer's key: no firing comes.
             try await join.value
+            #expect(await keeper.destroyDeadlineForTesting() == nil)
             #expect(!keeper.isDraining)
             return
         }
 
         // The firing, while p1's join waits for its tick.
-        #expect(await holds.first.waitForArrivals(1))
-        holds.first.open()
-        if case .timedOut = await raceDeadline(.seconds(10), { await timer.value }) {
-            Issue.record("the timer never ended")
-        }
+        try await fireDestroyTimerExpectingNoDrain(keeper, clock)
         #expect(!keeper.isDraining, "the timer drained the land while p1's join was in flight")
 
         await keeper.stepTickOnce()
         try await join.value
         #expect(await keeper.currentState().joined == ["p0", "p1"])
         #expect(!keeper.isDraining)
+        #expect(await keeper.destroyDeadlineForTesting() == nil, "the committed join left a timer armed")
     }
 
     @Test("a join refused at its tick ends its attempt, and the ignored firing starts over and drains once")
     func refusedJoinStartsTheTimerOver() async throws {
-        let (keeper, holds) = await makeKeeper()
-        defer { holds.first.open(); holds.later.open() }
-        let timer = try await emptyRoomWithTimer(keeper)
+        let clock = HeldTurnClock()
+        let keeper = makeKeeper(clock)
+        try await emptyRoomWithTimer(keeper)
         let join = await beginJoin(keeper, "refused")
-
-        #expect(await holds.first.waitForArrivals(1))
-        holds.first.open()
-        if case .timedOut = await raceDeadline(.seconds(10), { await timer.value }) {
-            Issue.record("the timer never ended")
-        }
         guard keeper.testPort.isTickLand else {
             // The drive path refused the join at once: nothing was in flight at the firing.
+            try await fireDestroyTimerAndAwaitDrain(keeper, clock)
             #expect(keeper.isDraining)
             await #expect(throws: (any Error).self) { try await join.value }
             return
         }
+        try await fireDestroyTimerExpectingNoDrain(keeper, clock)
         #expect(!keeper.isDraining, "the timer drained the land while the join was in flight")
 
-        // The tick refuses the join; the attempt's end starts the spent firing over.
+        // The tick refuses the join; the attempt's end starts the spent firing over, with the
+        // full delay from that step.
         await keeper.stepTickOnce()
         let refusal = await #expect(throws: JoinError.self) { try await join.value }
         #expect("\(String(describing: refusal))".contains("roomIsFull"), "\(String(describing: refusal))")
-        try #require(await holds.later.waitForArrivals(1, within: .seconds(10)), "the refused join's end didn't start the timer over: the room is never destroyed")
-        holds.later.open()
-        if case .timedOut = await raceDeadline(.seconds(10), { await keeper.waitUntilDrained() }) {
-            Issue.record("the drain never ended")
-        }
+        let rearmed = try #require(await keeper.destroyDeadlineForTesting(), "the refused join's end didn't start the timer over: the room is never destroyed")
+        #expect(rearmed == clock.now + .seconds(10))
+        try await fireDestroyTimerAndAwaitDrain(keeper, clock)
         #expect(keeper.isDraining)
-        #expect(await holds.later.waitForArrivals(2, within: .milliseconds(50)) == false, "the timer fired again after its drain")
+        #expect(await keeper.destroyTimerFiresForTesting() == 2)
+        #expect(await keeper.destroyDeadlineForTesting() == nil, "a timer is armed after the drain")
     }
 }

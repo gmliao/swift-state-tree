@@ -464,7 +464,7 @@ struct ResolverDeadlineTests {
         try await withDeadline(generous, metrics: metrics) {
             try await keeper.join(playerID: player, clientID: client, sessionID: SessionID("s-leavefail-\(key)"))
         }
-        #expect(await keeper.destroyTimerForTesting() == nil, "no timer while the player is in")
+        #expect(await keeper.destroyDeadlineForTesting() == nil, "no timer while the player is in")
         let leaving = Task {
             try await withDeadline(generous, metrics: metrics) {
                 try await keeper.leave(playerID: player, clientID: client, sessionID: SessionID("s-leavefail-\(key)"))
@@ -483,7 +483,7 @@ struct ResolverDeadlineTests {
             Issue.record("the leave never returned"); return
         }
         #expect(metrics.snapshot.onLeaveDropped == 1, "the failure branch ran")
-        #expect(await keeper.destroyTimerForTesting() == nil, "a failed OnLeave after the drain armed a timer")
+        #expect(await keeper.destroyDeadlineForTesting() == nil, "a failed OnLeave after the drain armed a timer")
         drainHold.open()
         if case .timedOut = await raceDeadline(.seconds(10), { await stopping.value }) {
             Issue.record("the shutdown never ended")
@@ -508,7 +508,7 @@ struct ResolverDeadlineTests {
         }
         #expect(metrics.snapshot.onLeaveResolverFailures == 1, "the failure branch ran")
         #expect(metrics.snapshot.onLeaveDropped == 0, "no drain, so nothing was dropped")
-        #expect(await keeper.destroyTimerForTesting() != nil, "a failed OnLeave with no drain armed no timer")
+        #expect(await keeper.destroyDeadlineForTesting() != nil, "a failed OnLeave with no drain armed no timer")
         await keeper.forceShutdown()
     }
 
@@ -543,7 +543,7 @@ struct ResolverDeadlineTests {
         if case .timedOut = await raceDeadline(.seconds(10), { await leaving.value }) {
             Issue.record("the leave never returned"); return
         }
-        #expect(await keeper.destroyTimerForTesting() == nil, "the leave's L3 armed a timer after the drain started")
+        #expect(await keeper.destroyDeadlineForTesting() == nil, "the leave's L3 armed a timer after the drain started")
         await keeper.waitUntilDrained()
     }
 

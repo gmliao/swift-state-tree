@@ -436,9 +436,9 @@ struct ShutdownTurnTests {
         try await join(keeper, .inTurn, [(p1, c1, s1)])
         try await keeper.leave(playerID: p1, clientID: c1, sessionID: s1) // keeper-entry: allow the last leave arms the empty-room timer, as emptyRoomDrainBeforeTheTurn
         let core = try #require(keeper.liveTurns)
-        let ticket = try #require(await core.destroyTicketForTesting(), "the last leave arms the timer")
+        try #require(await core.destroyTimerArmedForTesting(), "the last leave arms the timer")
         let failure = LandFailure(kind: .syncPlan, detail: "posted before the firing", position: LandFailurePosition(stage: .syncPhase))
-        await postFailureThenFireTimer(core, keeper, failure, ticket)
+        await postFailureThenFireTimer(core, keeper, failure)
         if case .timedOut = await raceDeadline(.seconds(10), { await keeper.waitUntilDrainStartedForTesting() }) {
             Issue.record("no drain started"); return
         }
@@ -458,8 +458,8 @@ struct ShutdownTurnTests {
         try await keeper.leave(playerID: p1, clientID: c1, sessionID: s1)
         #expect(await keeper.playerCount() == 0)
         let core = try #require(keeper.liveTurns)
-        let ticket = try #require(await core.destroyTicketForTesting(), "the last leave arms the timer")
-        await fireTimerAfterTheStopStep(core, ticket)
+        try #require(await core.destroyTimerArmedForTesting(), "the last leave arms the timer")
+        await fireTimerAfterTheStopStep(core)
         let drainStart = WatermarkGate()
         defer { drainStart.release() }
         await keeper.installHolds(holdsDrainStart: true) { point in
@@ -469,6 +469,8 @@ struct ShutdownTurnTests {
         let stopReturned = EventLog()
         let shutdown = Task { await keeper.forceShutdown(); stopReturned.append("stop returned") }
         guard await drainStart.waitUntilEntered("the timer's drain starts") else { return }
+        // The sent fire found the key live: it stands for the key's own fire (#1446).
+        #expect(signals.count("destroy-timer-fire-armed") == 1, "the fire after the stop's step found no armed key")
         #expect(signals.count("shutdown-queued") == 1, "the stop never queued its shutdown input")
         #expect(await core.shutdownTurnAppliedForTesting() == false, "the shutdown input applied before the drain")
         // Read on the core (Review r2 on #1092): the stop is parked, still waiting for its turn,
@@ -495,7 +497,7 @@ struct ShutdownTurnTests {
         await keeper.setInTurnProbeForTesting(signals.probe)
         try await join(keeper, path, [(p1, c1, s1)])
         guard await signals.waitForInputDrainIdle(keeper) else { return }
-        #expect(await keeper.destroyTimerForTesting() == nil, "a timer was armed before the leave")
+        #expect(await keeper.destroyDeadlineForTesting() == nil, "a timer was armed before the leave")
         // The drain cancels a timer armed before it starts (`drainBegin`), so the arm itself is
         // counted, not only the timer left at the end.
         let armedBefore = signals.count("destroy-timer-installed")
@@ -516,14 +518,14 @@ struct ShutdownTurnTests {
         if dropped {
             #expect(ended as? LandInputRejection == .landClosed, "the leave \(String(describing: ended))")
             #expect(signals.count("destroy-timer-installed") == armedBefore, "a closing land armed the destroy timer")
-            #expect(await keeper.destroyTimerForTesting() == nil, "a destroy timer is left on a closing land")
+            #expect(await keeper.destroyDeadlineForTesting() == nil, "a destroy timer is left on a closing land")
             // The OnLeave never applied (the failure's teardown may have run OnFinalize).
             let log = await keeper.currentState().log
             #expect(!log.contains("leave:p1"), "log \(log)")
         } else {
             #expect(ended == nil, "the leave threw \(String(describing: ended))")
             #expect(signals.count("destroy-timer-installed") == armedBefore + 1, "the applied leave armed no timer")
-            #expect(await keeper.destroyTimerForTesting() != nil, "the applied leave left no timer")
+            #expect(await keeper.destroyDeadlineForTesting() != nil, "the applied leave left no timer")
             let log = await keeper.currentState().log
             #expect(log == ["join:p1", "leave:p1"], "log \(log)")
         }
@@ -648,21 +650,23 @@ private func failAfterTheLeaveStep(_ core: isolated LiveLandTurns, _ failure: La
 }
 
 /// At the end of the stop's step (`onInputSteppedForTesting`, step "shutdown"), posts the empty
-/// room timer's firing with `ticket` as the core's next input: it steps before the input drain the
+/// room timer's firing as the core's next input: it steps before the input drain the
 /// stop queued behind it.
 /// Posts the failure mail and the timer's firing in one segment on the core: no step runs
 /// between them, so the firing's step is the first that can see the mail.
-private func postFailureThenFireTimer(_ core: isolated LiveLandTurns, _ keeper: LandKeeper<ShutdownTurnState>, _ failure: LandFailure, _ ticket: DestroyTicket) {
+private func postFailureThenFireTimer(_ core: isolated LiveLandTurns, _ keeper: LandKeeper<ShutdownTurnState>, _ failure: LandFailure) {
     keeper.notePendingFailure(failure)
-    core.sendNoted(.destroyTimerFired(ticket))
+    #expect(core.store.withSide { $0.destroyTimerArmedOnCore }, "the key wasn't armed at the fire's send")
+    core.sendNoted(.destroyTimerFired)
 }
 
-private func fireTimerAfterTheStopStep(_ core: isolated LiveLandTurns, _ ticket: DestroyTicket) {
+private func fireTimerAfterTheStopStep(_ core: isolated LiveLandTurns) {
     let fired = LeaveStepOnce()
     core.store.withSide { side in
         side.onInputSteppedForTesting = { [unowned core] name in
             guard name == "shutdown", fired.take() else { return }
-            core.assumeIsolated { $0.sendNoted(.destroyTimerFired(ticket)) } // lint-allow: turns-isolated: the post-step hook runs on the core inside the stop's step; it posts the timer's firing as the next input
+            // The side is borrowed by the stop's step here: the key's arm is read by the row, before.
+            core.assumeIsolated { $0.sendNoted(.destroyTimerFired) } // lint-allow: turns-isolated: the post-step hook runs on the core inside the stop's step; it posts the timer's firing as the next input
         }
     }
 }

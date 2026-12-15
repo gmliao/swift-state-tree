@@ -299,8 +299,20 @@ extension LiveLandTurns {
         store.withSide { side in side.coreInputReplies.closesIntakeForTesting = true }
         _ = try? await callNoted(.awaitInitialized, cancellation: .ignoresCancel)
     }
-    /// The armed empty-room timer's ticket on the core's side (tests).
-    func destroyTicketForTesting() -> DestroyTicket? { store.withSide { $0.destroyTicket } }
+    /// The turn core's live keys (#1446, tests): a key a step should have ended still counts.
+    func liveKeyCountForTesting() -> Int { core.stats.liveKeys }
+    /// Whether the empty-room timer's `.destroyTimer` key is armed on the core (#1446, tests).
+    func destroyTimerArmedForTesting() -> Bool { store.withSide { $0.destroyTimerArmedOnCore } }
+    /// The armed empty-room timer's fire, sent as its timer sends it (#1446, tests): a row calls
+    /// it only after `destroyTimerArmedForTesting()` held. Awaited: a fire that started a drain
+    /// or found one running answers once that drain ends.
+    func fireDestroyTimerForTesting(expectingArmed: Bool = true, sourceLocation: SourceLocation = #_sourceLocation) async {
+        // At the send, in this isolation: the key's own fire comes only while it is live.
+        if expectingArmed {
+            #expect(store.withSide { $0.destroyTimerArmedOnCore }, "the key wasn't armed at the fire's send", sourceLocation: sourceLocation)
+        }
+        _ = try? await callNoted(.destroyTimerFired, cancellation: .ignoresCancel)
+    }
     /// The callers waiting in the core's barrier (tests).
     func barrierWaitersForTesting() -> Int { core.barrierWaitersForTesting }
     /// The barrier's waiters on exactly `key` (#953).
@@ -1827,22 +1839,6 @@ extension LiveLandTurns {
     }
 }
 
-/// Holds the core's destroy timers at `.destroyTimerFired`: the first arrival on `first`, every
-/// later one on `later` (as LandDSLTests' actor-path case holds them).
-private final class CoreDestroyTimerHolds: @unchecked Sendable {
-    let first = TestGate()
-    let later = TestGate()
-    private let lock = NSLock()
-    private var arrivals = 0
-
-    func hold() async {
-        let index = lock.withLock { () -> Int in
-            arrivals += 1
-            return arrivals
-        }
-        await (index == 1 ? first : later).arrive()
-    }
-}
 
 extension LiveLandTurns {
     /// Whether the core's drain finished (tests).
@@ -1892,121 +1888,93 @@ private final class GatedDestroyTransport: LandKeeperTransport, @unchecked Senda
 
 @Suite("The empty-room timer of a live keeper on the core path (#700 K2-2 4d-5)", .timeLimit(.minutes(2)), .resolverDeadlinesOff)
 struct KeeperCoreDestroyTimerTests {
-    private func makeKeeper(_ name: String) -> LandKeeper<DemoLandState> {
+    /// A keeper whose core runs on `clock` (#1446): its empty-room timer fires when the case
+    /// advances the clock to the armed deadline, never on its own.
+    private func makeKeeper(_ name: String, on clock: HeldTurnClock, delay: Duration = .seconds(10), transport: (any LandKeeperTransport)? = nil) -> LandKeeper<DemoLandState> {
         let definition = Land(name, using: DemoLandState.self) {
-            Lifetime { DestroyWhenEmpty(after: .milliseconds(1)) { _, _ in } }
+            Lifetime { DestroyWhenEmpty(after: delay) { _, _ in } }
         }
-        return LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false)
+        return onHeldClock(clock) {
+            LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false, transport: transport)
+        }
     }
 
-    /// The core side's keeper reference is empty by design, so a timer staged through it would
-    /// fire into nil: the core gets the timer's firing as its own input.
-    @Test("The last leave arms the timer, and its firing drains the land")
+    /// The timer is the core's `.destroyTimer` key (#1446): the last leave arms it at the step's
+    /// `now + delay`, and its fire at that instant drains the land.
+    @Test("The last leave arms the timer at its batch's now plus the delay, and its firing drains the land")
     func timerDrains() async throws {
-        let keeper = makeKeeper("core-destroy-timer")
+        let clock = HeldTurnClock()
+        let keeper = makeKeeper("core-destroy-timer", on: clock)
         let core = try #require(keeper.liveTurns)
-        // Held before the leave: a 1 ms timer could otherwise fire, and its drain clear the
-        // ticket, before the case reads the timer (Review r2 on #1037).
-        let holds = CoreDestroyTimerHolds()
-        await keeper.installHolds { point in
-            guard point == .destroyTimerFired else { return }
-            await holds.hold()
-        }
-        defer { holds.first.open(); holds.later.open() }
         let playerID = PlayerID("p1"), clientID = ClientID("c1")
         try await keeper.join(playerID: playerID, clientID: clientID, sessionID: SessionID("s1"))
         try await keeper.leave(playerID: playerID, clientID: clientID)
-        let timer = try #require(await keeper.destroyTimerForTesting(), "the last leave arms the timer")
-        #expect(await holds.first.waitForArrivals(1))
-        holds.first.open()
-        if case .timedOut = await raceDeadline(.seconds(10), { await timer.value }) {
-            Issue.record("the timer never ended")
-        }
-        // The timer's task ends after the destruction it started, as on the actor path.
-        #expect(await core.drainFinishedForTesting(), "the timer's task ended before its drain did")
+        #expect(await keeper.destroyDeadlineForTesting() == clock.now + .seconds(10), "the last leave arms the timer at now + delay")
+        try await fireDestroyTimerAndAwaitDrain(keeper, clock)
+        #expect(await core.drainFinishedForTesting())
         #expect(keeper.isDraining)
-        if case .timedOut = await raceDeadline(.seconds(10), { await keeper.waitUntilDrained() }) {
-            Issue.record("the drain never ended")
-        }
+        #expect(await keeper.destroyTimerFiresForTesting() == 1)
+        #expect(await keeper.destroyDeadlineForTesting() == nil, "the fire's step ended the key")
     }
 
-    /// The actor path's timer task ends after the destruction it started (`shutdownIfIdle`
-    /// awaits the drain), and `LandDSLTests` reads the finalize effects right after it: the
-    /// core's firing must answer only once its drain ended (Review r2 on #1037, MF-a).
-    @Test("The timer's task ends after the drain it started: after the transport heard of the destruction")
+    /// The drain the timer starts runs to the transport's notice before it ends (#1446: no
+    /// timer task waits for it any more; the drain's own end is the witness).
+    @Test("The drain the timer starts reaches the transport's notice before it ends")
     func timerEndsAfterItsDrain() async throws {
         let order = OrderLog()
         let gate = TestGate()
         let transport = GatedDestroyTransport(gate: gate, order: order)
-        let definition = Land("core-destroy-timer-order", using: DemoLandState.self) {
-            Lifetime { DestroyWhenEmpty(after: .milliseconds(1)) { _, _ in } }
-        }
-        let keeper = LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false, transport: transport)
-        let holds = CoreDestroyTimerHolds()
-        await keeper.installHolds { point in
-            guard point == .destroyTimerFired else { return }
-            await holds.hold()
-        }
-        defer { holds.first.open(); holds.later.open(); gate.open() }
+        let clock = HeldTurnClock()
+        let keeper = makeKeeper("core-destroy-timer-order", on: clock, transport: transport)
+        defer { gate.open() }
         let playerID = PlayerID("p1"), clientID = ClientID("c1")
         try await keeper.join(playerID: playerID, clientID: clientID, sessionID: SessionID("s1"))
         try await keeper.leave(playerID: playerID, clientID: clientID)
-        let timer = try #require(await keeper.destroyTimerForTesting())
-        #expect(await holds.first.waitForArrivals(1))
-        let ended = Task {
-            await timer.value
-            order.append("timer-ended")
-        }
-        holds.first.open()
-        // The drain reached the transport's notice, which waits at the gate; the firing's caller
-        // is parked on the drain's end meanwhile, which forces the order (Review r4 on #1037).
+        let deadline = try #require(await keeper.destroyDeadlineForTesting())
+        clock.advance(to: deadline)
+        // The drain reached the transport's notice, which waits at the gate.
         #expect(await gate.waitForArrivals(1))
-        let core = try #require(keeper.liveTurns)
-        #expect(await core.drainEndedWaitsForTesting() == 1, "the firing's caller isn't parked while the drain runs")
         #expect(order.entries.isEmpty)
-        gate.open()
-        if case .timedOut = await raceDeadline(.seconds(10), { await ended.value }) {
-            Issue.record("the timer never ended")
+        let drained = Task {
+            await keeper.waitUntilDrained()
+            order.append("drained")
         }
-        #expect(order.entries == ["notified", "timer-ended"])
+        gate.open()
+        if case .timedOut = await raceDeadline(.seconds(10), { await drained.value }) {
+            Issue.record("the drain never ended")
+        }
+        #expect(order.entries == ["notified", "drained"])
     }
 
-    /// The keeper's deinit cancels its armed timer; on the core path the ticket is on the core's
-    /// side, which the core's deinit cancels.
-    @Test("A keeper dropped with a long timer armed: the timer's task is cancelled, not left asleep until its deadline")
+    /// Plan row r1 (#1446): a keeper dropped with its timer armed is released; the core's
+    /// release cancels its sleeper (`TurnCore.deinit`), so no task keeps it.
+    @Test("A keeper dropped with a long timer armed is released, and no fire steps")
     func droppedKeeperCancelsTheTimer() async throws {
-        let timer: Task<Void, Never>
+        let clock = HeldTurnClock()
+        weak var released: LandKeeper<DemoLandState>?
         do {
-            let definition = Land("core-destroy-timer-long", using: DemoLandState.self) {
-                Lifetime { DestroyWhenEmpty(after: .seconds(3600)) { _, _ in } }
-            }
-            let keeper = LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false)
+            let keeper = makeKeeper("core-destroy-timer-long", on: clock, delay: .seconds(3600))
             let playerID = PlayerID("p1"), clientID = ClientID("c1")
             try await keeper.join(playerID: playerID, clientID: clientID, sessionID: SessionID("s1"))
             try await keeper.leave(playerID: playerID, clientID: clientID)
-            timer = try #require(await keeper.destroyTimerForTesting(), "the last leave arms the timer")
+            try #require(await keeper.destroyDeadlineForTesting() != nil, "the last leave arms the timer")
+            released = keeper
         }
-        if case .timedOut = await raceDeadline(.seconds(10), { await timer.value }) {
-            Issue.record("the dropped keeper's timer kept sleeping")
-        }
+        #expect(released == nil, "the dropped keeper was kept alive by its armed timer")
     }
 
-    /// A rejoin cancels the armed timer, not only forgets it: its task ends instead of sleeping
-    /// to its deadline (Review r3 on #1037, mutant #22).
-    @Test("A rejoin cancels the armed timer: its task ends at once, and nothing drains")
+    /// A rejoin ends the armed timer's key: the deadline is gone, and the old deadline passing
+    /// drains nothing (Review r3 on #1037, mutant #22; #1446 row e1).
+    @Test("A rejoin ends the armed timer's key, and nothing drains")
     func rejoinCancelsTheTimer() async throws {
-        let definition = Land("core-destroy-timer-rejoin", using: DemoLandState.self) {
-            Lifetime { DestroyWhenEmpty(after: .seconds(600)) { _, _ in } }
-        }
-        let keeper = LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false)
+        let clock = HeldTurnClock()
+        let keeper = makeKeeper("core-destroy-timer-rejoin", on: clock, delay: .seconds(600))
         let playerID = PlayerID("p1"), clientID = ClientID("c1")
         try await keeper.join(playerID: playerID, clientID: clientID, sessionID: SessionID("s1"))
         try await keeper.leave(playerID: playerID, clientID: clientID)
-        let timer = try #require(await keeper.destroyTimerForTesting(), "the last leave arms the timer")
+        try #require(await keeper.destroyDeadlineForTesting() != nil, "the last leave arms the timer")
         try await keeper.join(playerID: playerID, clientID: clientID, sessionID: SessionID("s2"))
-        if case .timedOut = await raceDeadline(.seconds(10), { await timer.value }) {
-            Issue.record("the rejoin left the timer asleep")
-        }
+        #expect(await keeper.destroyDeadlineForTesting() == nil, "the rejoin left the timer armed")
         #expect(!keeper.isDraining)
         let core = try #require(keeper.liveTurns)
         #expect(await core.playerCountForTesting() == 1, "the rejoined player is the core's")
@@ -2022,23 +1990,26 @@ struct KeeperCoreDestroyTimerTests {
         let definition = Land("core-destroy-timer-closed-intake", using: DemoLandState.self) {
             Lifetime { DestroyWhenEmpty(after: .seconds(600)) { _, _ in } }
         }
-        let keeper = LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false)
+        let clock = HeldTurnClock()
+        let keeper = onHeldClock(clock) {
+            LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), autoStartLoops: false)
+        }
         let playerID = PlayerID("p1"), clientID = ClientID("c1")
         try await keeper.join(playerID: playerID, clientID: clientID, sessionID: SessionID("s1"))
         try await keeper.leave(playerID: playerID, clientID: clientID)
         let core = try #require(keeper.liveTurns)
-        let ticket = try #require(await core.destroyTicketForTesting(), "the last leave arms the timer")
+        let deadline = try #require(await keeper.destroyDeadlineForTesting(), "the last leave arms the timer")
         await core.closeIntakeForTesting()
         #expect(!keeper.isDraining)
-        if case .timedOut = await raceDeadline(.seconds(10), { await core.destroyTimerFired(ticket) }) {
-            Issue.record("the firing never returned"); return
-        }
-        #expect(keeper.isDraining, "the closed intake refused the firing")
+        // The key's own delivery (#1446), not a sent input: the clock reaches the deadline.
+        clock.advance(to: deadline)
+        try #require(await withinHangBound { await keeper.waitForDestroyTimerFiresForTesting(1) }, "the closed intake refused the key's fire")
+        #expect(keeper.isDraining, "the fire stepped but drained nothing")
     }
 
     /// After the core ended (`.endCoreForTesting`; the owner's end later), an armed timer's
     /// firing answers at once instead of parking in `drainEnded`, which nothing answers again,
-    /// and the end cancels the armed ticket's task (Review r4 on #1037; P-B11).
+    /// and the end ended the `.destroyTimer` key (Review r4 on #1037; P-B11; #1446).
     @Test("A destroy-timer firing after the core ended returns, and the end cancels the armed timer")
     func firingAfterEndCoreReturns() async throws {
         let definition = Land("core-destroy-timer-ended", using: DemoLandState.self) {
@@ -2049,57 +2020,40 @@ struct KeeperCoreDestroyTimerTests {
         try await keeper.join(playerID: playerID, clientID: clientID, sessionID: SessionID("s1"))
         try await keeper.leave(playerID: playerID, clientID: clientID)
         let core = try #require(keeper.liveTurns)
-        let ticket = try #require(await core.destroyTicketForTesting(), "the last leave arms the timer")
+        try #require(await core.destroyTimerArmedForTesting(), "the last leave arms the timer")
         await core.endCoreForTesting()
-        #expect(ticket.installedTask?.isCancelled == true, "the end left the armed timer asleep")
-        if case .timedOut = await raceDeadline(.seconds(10), { await core.destroyTimerFired(ticket) }) {
+        #expect(await keeper.destroyDeadlineForTesting() == nil, "the end left the armed timer's key live (#1446)")
+        if case .timedOut = await raceDeadline(.seconds(10), { await core.fireDestroyTimerForTesting(expectingArmed: false) }) {
             Issue.record("the firing after the end parked its caller")
         }
     }
 
-    /// A rejoin replaces the ticket after the timer's own check: the core's step checks the
-    /// ticket, so the stale timer doesn't drain (the keeper's #896 guard, on the core).
-    @Test("A timer whose ticket was replaced after its own check doesn't drain")
+    /// A rejoin and a later leave supersede the timer's key: its old deadline passes with no fire
+    /// step, and the current one drains (#896's stale ticket, by construction since #1446).
+    @Test("A timer superseded by a rejoin and a later leave doesn't drain at its old deadline")
     func staleTimerDoesNotDrain() async throws {
-        let keeper = makeKeeper("core-stale-destroy-timer")
-        let holds = CoreDestroyTimerHolds()
-        await keeper.installHolds { point in
-            guard point == .destroyTimerFired else { return }
-            await holds.hold()
-        }
-        defer { holds.first.open(); holds.later.open() }
+        let clock = HeldTurnClock()
+        let keeper = makeKeeper("core-stale-destroy-timer", on: clock)
         let playerID = PlayerID("p1"), clientID = ClientID("c1"), sessionID = SessionID("s1")
+        try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
+        try await keeper.leave(playerID: playerID, clientID: clientID)
+        let stale = try #require(await keeper.destroyDeadlineForTesting())
+        // The old wake is due and undelivered across the rejoin and the leave.
+        #expect(await clock.waitForParked(1), "the core's sleep until the first deadline never parked")
+        clock.move(to: stale)
 
         try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
         try await keeper.leave(playerID: playerID, clientID: clientID)
-        let stale = try #require(await keeper.destroyTimerForTesting())
-        #expect(await holds.first.waitForArrivals(1), "the first timer is past its own check")
+        let current = try #require(await keeper.destroyDeadlineForTesting())
+        #expect(current == stale + .seconds(10))
 
-        // A rejoin cancels the first ticket, and a leave arms a second timer.
-        try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
-        try await keeper.leave(playerID: playerID, clientID: clientID)
-        let current = try #require(await keeper.destroyTimerForTesting())
-        #expect(current != stale)
-
-        holds.first.open()
-        // A stale ticket answers the firing at once; bounded, so a firing parked on a drain
-        // fails by name.
-        if case .timedOut = await raceDeadline(.seconds(10), { await stale.value }) {
-            Issue.record("the stale timer never ended"); return
-        }
+        clock.advance(to: stale)
+        #expect(await clock.waitForSleep(until: current), "the core never slept until the current deadline")
+        #expect(await keeper.destroyTimerFiresForTesting() == 0, "the superseded timer's fire stepped")
         try #require(!keeper.isDraining, "the stale timer drained the land")
 
-        // Control: the current timer drains.
-        #expect(await holds.later.waitForArrivals(1))
-        holds.later.open()
-        // The current timer's task ends after the drain it started (MF-a).
-        if case .timedOut = await raceDeadline(.seconds(10), { await current.value }) {
-            Issue.record("the current timer never ended"); return
-        }
+        try await fireDestroyTimerAndAwaitDrain(keeper, clock)
         #expect(keeper.isDraining)
-        if case .timedOut = await raceDeadline(.seconds(10), { await keeper.waitUntilDrained() }) {
-            Issue.record("the drain never ended")
-        }
     }
 }
 /// A wait bounded at 10 s, recorded as a failure instead of a hang (Review r1 on #1074, nit):

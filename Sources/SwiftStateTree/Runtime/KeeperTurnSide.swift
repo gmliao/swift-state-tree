@@ -123,10 +123,16 @@ package struct KeeperTurnSide {
     /// is still empty. Cleared by a
     /// cancel and by a new arm: then a live timer, or a player, already answers for the room.
     var destroyFiringIgnored = false
-    /// Where a staged destroy timer reports its firing, when not to the keeper reference: a core
-    /// side's reference is empty by design, so the core's side sets this to send the core its
-    /// `.destroyTimerFired` input (4d-5). Nil: the keeper's `destroyTimerFired`.
-    var destroyTimerTarget: (@Sendable (DestroyTicket) async -> Void)?
+    /// The core path's side (#1446): the empty-room timer is the core's `.destroyTimer` key, and
+    /// a body records what it wants in `destroyTimerIntent` instead of a ticket. False: the
+    /// reevaluation keeper's actor path, with its ticket and Task.
+    var destroyTimerOnCore = false
+    /// The core path's arm or cancel a body asked for in this entry (#1446, plan D2); the last
+    /// one wins. The core's `applyDestroyTimerIntent` takes it at the entry's end.
+    var destroyTimerIntent: DestroyTimerIntent?
+    /// The core path's mirror of `.destroyTimer`'s liveness, kept by the core's arm and every
+    /// end of the key, for the cancel's probe and the differential's "armed" witness.
+    var destroyTimerArmedOnCore = false
     /// Tests (#700 K2-1's differential): the last ticket `replaceDestroyTicket` issued, kept
     /// after a cancel clears the slot, so a test can see whether its staged start installed a
     /// task and whether that task was cancelled. Kept only when `keepsLastDestroyTicketForTesting`
@@ -245,6 +251,15 @@ package struct KeeperTurnSide {
     /// Cancels the empty-land destroy timer, and a start staged before this that hasn't
     /// installed its task yet (D16).
     mutating func cancelDestroy() {
+        if destroyTimerOnCore {
+            // The core path (#1446): the key ends at the entry's end (`applyDestroyTimerIntent`).
+            if destroyTimerArmedOnCore || destroyTimerIntent.map({ if case .arm = $0 { true } else { false } }) == true {
+                probe?("destroy-timer-cancelled")
+            }
+            destroyTimerIntent = .cancel
+            destroyFiringIgnored = false
+            return
+        }
         if destroyTicket != nil { probe?("destroy-timer-cancelled") }
         destroyTicket?.cancel()
         destroyTicket = nil
@@ -603,3 +618,11 @@ final class KeeperTakeEntryGuard: @unchecked Sendable {
     var inEntry = false
 }
 #endif
+
+/// What a body asks of the core's empty-room timer key (#1446, plan D2).
+enum DestroyTimerIntent: Sendable, Equatable {
+    /// Arm `.destroyTimer` at the entry's batch `now + delay`; a live key is superseded.
+    case arm(Duration)
+    /// End `.destroyTimer`, with a fire already on its way.
+    case cancel
+}

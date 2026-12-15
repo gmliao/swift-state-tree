@@ -683,7 +683,7 @@ struct InitAndDrainSegmentTests {
         try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: SessionID("s1")) }
         try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"))
         let core = try #require(keeper.liveTurns)
-        let ticket = try #require(await core.destroyTicketForTesting(), "the last leave arms the timer")
+        try #require(await core.destroyTimerArmedForTesting(), "the last leave arms the timer")
         let holds = SegmentHolds()
         defer { holds.release() }
         await holds.install(on: keeper)
@@ -700,7 +700,7 @@ struct InitAndDrainSegmentTests {
             return
         }
 
-        let fire = Task { await core.destroyTimerFired(ticket) }
+        let fire = Task { await core.fireDestroyTimerForTesting() }
         guard await probes.waitFor("drain-waits-for-tick") else {
             Issue.record("the drain never waited for the tick")
             return
@@ -861,7 +861,7 @@ extension InitAndDrainSegmentTests {
         try await joinSteppingTicksOnTickLand(keeper) { try await keeper.join(playerID: segP1, clientID: segC1, sessionID: segS1) } // keeper-entry: allow the flow's T4 twin joins as T4 does, on the drain path's own keeper
         try await keeper.leave(playerID: segP1, clientID: segC1) // keeper-entry: allow the flow's T4 twin's last leave arms the empty-room timer
         let core = try #require(keeper.liveTurns)
-        let ticket = try #require(await core.destroyTicketForTesting(), "the last leave arms the timer")
+        try #require(await core.destroyTimerArmedForTesting(), "the last leave arms the timer")
         let holds = SegmentHolds()
         defer { holds.release() }
         await holds.install(on: keeper)
@@ -872,7 +872,7 @@ extension InitAndDrainSegmentTests {
 
         let tickTask = Task { await keeper.stepTickOnce() } // keeper-entry: allow the tick is held at its record while the drain arrives
         guard await holds.gate.waitUntilEntered("the tick's record") else { return }
-        let fire = Task { await core.destroyTimerFired(ticket) }
+        let fire = Task { await core.fireDestroyTimerForTesting() }
         guard await probes.waitFor("drain-waits-for-tick") else {
             Issue.record("the drain never waited for the tick"); return
         }

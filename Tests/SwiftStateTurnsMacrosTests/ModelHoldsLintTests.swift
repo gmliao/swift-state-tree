@@ -182,6 +182,11 @@ enum ModelHoldsLint {
         "answerEndedPlainWait": "an ended core's answer to a plain wait, from parkPlainWait's refusal and handleWaitEnded's backstop, outside any body; reads the side through initializationAnswer (#953)",
         "withTestHooks": "the test-wait bookkeeping's one way to the side store's test hooks (#953, Review on #1100): hands its body the hooks only, never the side, so no caller borrows the side through it",
         "withTestHooksIfBound": "withTestHooks for the sub-models' step-end report (#1382): the hooks only, never the side, and nil before the store is bound (a mail can step before `.startLand`)",
+        "endDestroyTimer": "the empty-room timer's key ends (#1446): from the fire's step, the failure teardown and the intent's cancel, outside any body; clears the side's armed mirror",
+        "applyDestroyTimerIntent": "the empty-room timer's intent applied at an entry's end (#1446 D2), outside any body: takes the side's intent and starts or ends the `.destroyTimer` key",
+        "handleAbandoned": "an abandoned request's entry (#1446 D2): after `runEntryEndingFailedStep`, the destroy timer's intent its bodies staged, applied as at a step's end",
+        "handleWaitEnded": "a barrier wait's end entry (#1446 D2): after `runEntryEndingFailedStep`, the destroy timer's intent its resumed link staged, applied as at a step's end",
+        "handleLateResult": "a late result's entry (#1446): runs no body; its debug assert reads that no destroy timer intent was staged",
         "endOfStep": "every step's end, an input's and a query's: the held intakes, the failure teardown, the stop's resume, the dropped waits, the job starts and the freeze replies (Review r1 on #969, MF2)",
     ]
     static let sideStoreFramePath = "Sources/SwiftStateTree/Runtime/KeeperMachine.swift"
@@ -1792,7 +1797,7 @@ struct ModelHoldsLintTests {
         // renamed one can't leave a stale exception.
         let frame = Set(report.holders.filter { $0.path == ModelHoldsLint.sideStoreFramePath && !$0.name.contains(" body in ") }.map(\.name))
         #expect(Set(ModelHoldsLint.sideStoreFrame.keys).isSubset(of: frame), "frame members missing: \(Set(ModelHoldsLint.sideStoreFrame.keys).subtracting(frame).sorted())")
-        #expect(ModelHoldsLint.sideStoreFrame.count == 71, "the side-store frame: \(ModelHoldsLint.sideStoreFrame.keys.sorted())")
+        #expect(ModelHoldsLint.sideStoreFrame.count == 76, "the side-store frame: \(ModelHoldsLint.sideStoreFrame.keys.sorted())")
         #expect(report.holders.contains { $0.path == drivers && $0.name == "tickStart" },
                 "holders in \(drivers): \(report.holders.filter { $0.path == drivers }.map(\.name))")
         // Each family of closure holders is found: every member that gives a closure the model
