@@ -730,7 +730,7 @@ struct JoinOwedCommandEndsTests {
         await transport.setClientIDSupplierForTesting { generation in ClientID("c\(generation)") }
         // Loops on: the keeper's sync phase flips the join in its commit step.
         let keeper = LandKeeper(definition: definition, initialState: JoinEndChainState(), autoStartLoops: true) // keeper-entry: allow the row needs the keeper's own loops to flip the join before its answer
-        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "join-end-chain-flip")
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "join-end-chain-flip") // keeper-entry: allow the adapter of the keeper above, whose own loops flip the join
         await transport.setDelegate(adapter)
         await keeper.setTransport(adapter)
         let session = SessionID("s1"), player = PlayerID("p1")
