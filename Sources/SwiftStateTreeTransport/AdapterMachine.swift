@@ -159,6 +159,9 @@ package struct AdapterMachine: FlowHost {
         /// `entry` (nil: none, when the last issue was `lastIssued`) still binds. As every entry,
         /// it takes the mailbox first, so the keeper's notices posted before it are counted.
         case entryReadBinds(PlayerID, entry: Epoch?, lastIssued: Epoch)
+        /// A join answer's decision takes its answer (#546 B3-3d 1c-2c, §R5.4, §R6.11): removed
+        /// from the table in this query's step, `.joinAnswer(nil)` when it isn't there.
+        case takeJoinAnswer(JoinAttemptIdentity)
     }
 
     /// The keeper's notices (#546, plan §3.0 row c), posted in the keeper's step that inserted or
@@ -184,6 +187,7 @@ package struct AdapterMachine: FlowHost {
         case count(Int)
         case freezeAdmitted(FreezeAdmission)
         case freezeResumed(FreezeResumeAnswer)
+        case joinAnswer(JoinAnswer?)
     }
 
     @TurnKey
@@ -476,6 +480,8 @@ package struct AdapterMachine: FlowHost {
         switch query {
         case .waiterCountForTesting(let key):
             return .count(turn.waiterCount(on: key))
+        case .takeJoinAnswer(let identity):
+            return .joinAnswer(joinAnswers.removeValue(forKey: identity))
         case .entryReadBinds(let player, let entry, let lastIssued):
             if entriesClearedForGood { return .applied(false) }
             return .applied((entryMarks[player] ?? EntryMarks()).binds(entry: entry, lastIssued: lastIssued))
@@ -508,6 +514,9 @@ package struct AdapterMachine: FlowHost {
         case .joinAnswered(let answer):
             // The step records the answer and asks for its decision; nothing else (§R5.4 step 1).
             joinAnswers[answer.identity] = answer
+            // The key goes live with the first answer, never ends while the adapter lives, so an
+            // answer taken after the membership teardown still reaches its flush (§R6.11 rev 8).
+            if !turn.isLive(.joinAnswers) { _ = turn.start(.joinAnswers) }
             turn.emit(.decideJoinAnswer(answer.identity), for: .joinAnswers)
         }
     }

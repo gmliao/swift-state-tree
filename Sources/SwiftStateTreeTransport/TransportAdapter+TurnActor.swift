@@ -33,8 +33,7 @@ extension TransportAdapter: TurnActor {
                 coreSend("debugFreezeReleased", .freezeResumeStart(generation: generation, keepsEvents: debugFreezeKeepsEventsUnsent))
             case .freezeAutoResumed(let count):
                 logFreezeAutoResumed(count: count)
-            // WIP 1c-2c commit 2: the decision's apply lands with the credited post.
-            case .decideJoinAnswer(let identity): _ = identity
+            case .decideJoinAnswer(let identity): decideJoinAnswer(identity)
             #if DEBUG
             case .nestedEntryProbe:
                 if nestedEntryProbeInRead { core.read { _ in noteNestedEntryProbe() } } else { noteNestedEntryProbe() }
