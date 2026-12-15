@@ -784,9 +784,8 @@ struct JoinAnswerRetryableCellTests {
         await f.transport.handleDisconnection(sessionID: f.session)
         commit.open()
         await f.adapter.waitForJoinAnswerOwedIdleForTesting()
-        let left = await withinHangBound {
-            while await f.keeper.entrySession(for: f.player) != nil { await Task.yield() }
-        }
+        // The transport's disconnect returns after the adapter's, whose keeper leave it awaits.
+        let left = await f.keeper.entrySession(for: f.player) == nil
         let state = await f.keeper.currentState()
         print("LEAK-PROBE left=\(left) joins=\(state.joins) leaves=\(state.leaves) mapping=\(String(describing: await f.transport.mappingRecordForTesting(f.session, for: f.player)))")
         #expect(left, "the keeper kept the disconnected joiner")
@@ -821,7 +820,7 @@ struct JoinAnswerRetryableCellTests {
         #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player)?.active != true, "s1's late commit activated its mapping")
         let before = await s1Frames.count
         await f.transport.send(Data("to-p1".utf8), to: .player(f.player))
-        let reached = await withinHangBound { while await !s1bFrames.contains("to-p1") { await Task.yield() } }
+        let reached = await withinHangBound { await s1bFrames.waitFor("to-p1") }
         #expect(reached, ".player(p1) didn't reach s1b")
         #expect(await s1Frames.count == before, ".player(p1) reached s1 after the takeover")
     }
@@ -829,7 +828,19 @@ struct JoinAnswerRetryableCellTests {
 
 private actor WindowFrames {
     private var texts: [String] = []
-    func note(_ data: Data) { texts.append(String(decoding: data, as: UTF8.self)) }
+    private var waiters: [(String, CheckedContinuation<Void, Never>)] = []
+    func note(_ data: Data) {
+        let text = String(decoding: data, as: UTF8.self)
+        texts.append(text)
+        let ready = waiters.filter { $0.0 == text }
+        waiters.removeAll { $0.0 == text }
+        for (_, waiter) in ready { waiter.resume() }
+    }
+    /// Returns once a frame with `text` arrived (resumed by the arrival, not by polling).
+    func waitFor(_ text: String) async {
+        if texts.contains(text) { return }
+        await withCheckedContinuation { waiters.append((text, $0)) }
+    }
     var count: Int { texts.count }
     func contains(_ text: String) -> Bool { texts.contains(text) }
 }

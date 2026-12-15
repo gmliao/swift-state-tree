@@ -51,7 +51,7 @@ struct JoinAnswerWindowLeakTests {
         let landID = await adapter.landIDForOutbound
         func settleAndStep() async {
             _ = await keeper.testPort.settle(within: .seconds(2))
-            await keeper.stepTickOnce()
+            await keeper.stepTickOnce() // keeper-entry: allow Review-2's window setup, a tick land stepped by hand
             _ = await keeper.testPort.settle(within: .seconds(2))
             await adapter.waitForOutboundIdleForTesting()
         }
