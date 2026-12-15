@@ -46,3 +46,35 @@ func directJoinWithForeignClientIDIsLeftByDisconnect() async throws {
     #expect(players == 0 && state.leaves == 1 && state.joins == 1,
             "players=\(players) state=\(state.joins)j/\(state.leaves)l")
 }
+
+@Test("A host's keeper-only leave and rejoin under the session's own IDs moves the entry on: the session's disconnect still leaves it")
+func rejoinedEntryUnderTheSameIDsIsLeftByDisconnect() async throws {
+    let definition = Land("leave-by-entry", using: LeaveByEntryState.self) {
+        Rules {
+            OnJoin { state, _ in state.joins += 1 }
+            OnLeave { state, _ in state.leaves += 1 }
+        }
+    }
+    let transport = WebSocketTransport()
+    await transport.setClientIDSupplierForTesting { generation in ClientID("c\(generation)") }
+    let harness = try await AdapterTestHarness(
+        definition, initialState: LeaveByEntryState(), transport: transport, landID: "leave-by-entry")
+    let keeper = harness.land.keeper
+    let session = SessionID("s1")
+    _ = await transport.handleConnection(sessionID: session, connection: LeaveByEntryConnection())
+    let joined = try await harness.join("p1", session: "s1", client: "c1", connect: false)
+    #expect(joined?.completedInTurn == true, "control: the join didn't complete")
+    // The host leaves and rejoins on the keeper alone, under the same IDs: the entry is epoch 2.
+    try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: session) // keeper-entry: allow the row is about a host's keeper-only leave
+    let decision = try await keeper.join( // keeper-entry: allow the row is about a host's keeper-only rejoin
+        session: PlayerSession(playerID: "p1", deviceID: "dev", metadata: [:], isVerified: true),
+        clientID: ClientID("c1"), sessionID: session, services: LandServices())
+    guard case .allow = decision else { Issue.record("control: the keeper's rejoin was denied"); return }
+    #expect(await keeper.playerCount() == 1, "control: the rejoin left no keeper entry")
+    #expect(await withinHangBound { await transport.handleDisconnection(sessionID: session) }, "the disconnect never ended")
+    await keeper.waitForInFlightWorkForTesting()
+    let state = await keeper.currentState()
+    let players = await keeper.playerCount()
+    #expect(players == 0 && state.joins == 2 && state.leaves == 2,
+            "players=\(players) state=\(state.joins)j/\(state.leaves)l")
+}

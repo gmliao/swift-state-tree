@@ -66,6 +66,9 @@ package protocol AdapterKeeperPort: LandKeeperProtocol {
     nonisolated func wakeVoidedJoins()
     func leave(playerID: PlayerID, clientID: ClientID, sessionID: SessionID?) async throws
     func leaveEntry(playerID: PlayerID, generation: Epoch) async throws
+    /// `leaveEntry`, falling to the identity leave of `clientID` and `sessionID` when the entry
+    /// has moved on, in the same keeper step (#1586).
+    func leaveEntryOrIdentity(playerID: PlayerID, generation: Epoch, clientID: ClientID, sessionID: SessionID?) async throws
     func entrySession(for playerID: PlayerID) -> (clientID: ClientID?, sessionID: SessionID?, generation: Epoch)?
     /// The player's entry and the last entry generation the keeper issued, from one read (#546
     /// row c): with no entry, a binding is refused if the adapter knows an entry above it.

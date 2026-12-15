@@ -2199,6 +2199,26 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol, DomainMem
         driveLeave(request)
     }
 
+    /// `leaveEntry`, with the ordinary leave's identity checks as the fallback when the entry
+    /// has moved on, in the same step (#1586): the entry of `generation` is left by its
+    /// generation whatever IDs it carries, and any other entry of the player is left only if it
+    /// is `clientID`'s (and `sessionID`'s when given), as `leave(playerID:clientID:sessionID:)`
+    /// does. The adapter's disconnect names its session's entry by generation and still
+    /// removes the entry a host's keeper-only rejoin under the same IDs put in its place.
+    package func leaveEntryOrIdentity(playerID: PlayerID, generation: Epoch, clientID: ClientID, sessionID: SessionID?) async throws {
+        if let liveTurns {
+            await liveTurns.startOwned()
+            return try await liveTurns.leaveEntryOrIdentity(playerID: playerID, generation: generation, clientID: clientID, sessionID: sessionID)
+        }
+        try await ensureInitialized()
+        await holds.at(.leave)
+        let request = withTurn { m, side, outputs in
+            m.leaveBegin(behavior, &side, &outputs, playerID: playerID, clientID: clientID, sessionID: sessionID,
+                         entryGeneration: generation, useEntryIdentity: true, identityIfMoved: true)
+        }
+        driveLeave(request)
+    }
+
     /// The leave, applying only to the entry of `entryGeneration` when given: a join's kick
     /// names the entry it decided to kick (#860), since the leave can suspend at its hold before
     /// its checks, and a replacement with the same client and session IDs may hold the slot by
@@ -5218,11 +5238,17 @@ extension KeeperModel {
         entryGeneration: Epoch? = nil,
         // With `entryGeneration`: the entry is named by its generation alone, so the caller's
         // client and session IDs aren't compared, and the entry's own are used (`leaveEntry`).
-        useEntryIdentity: Bool = false
+        useEntryIdentity: Bool = false,
+        // With `useEntryIdentity`: an entry of another generation isn't left alone but goes
+        // through the identity checks below, with the caller's client and session IDs, in this
+        // same step (`leaveEntryOrIdentity`, #1586).
+        identityIfMoved: Bool = false
     ) -> KeeperLeaveRequest {
         // Without a generation, the entry's own identity would skip every check below and
         // remove by the player's key alone.
         precondition(!useEntryIdentity || entryGeneration != nil, "a leave by the entry's identity names the entry's generation")
+        precondition(!identityIfMoved || useEntryIdentity, "the identity fallback belongs to a leave by the entry's identity")
+        var byEntryIdentity = useEntryIdentity
         guard let session = players[playerID] else {
             if behavior.logger.logLevel <= .debug {
                 behavior.logger.debug("Leave called for player \(playerID.rawValue) but not found in players dictionary")
@@ -5232,20 +5258,24 @@ extension KeeperModel {
         // A kick's leave of an entry that a newer one replaced meanwhile: the slot is no longer
         // the kicked entry, whatever IDs it carries (#860).
         if let entryGeneration, session.generation != entryGeneration {
-            if behavior.logger.logLevel <= .debug {
-                behavior.logger.debug("Kick's leave for player \(playerID.rawValue) found a newer entry: left to the kick's re-check")
+            guard identityIfMoved else {
+                if behavior.logger.logLevel <= .debug {
+                    behavior.logger.debug("Kick's leave for player \(playerID.rawValue) found a newer entry: left to the kick's re-check")
+                }
+                return .done
             }
-            return .done
+            // The entry moved on: the ordinary leave's checks, by the caller's IDs.
+            byEntryIdentity = false
         }
 
         // Verify this is the correct client (should always match since we only allow one client per playerID)
-        guard useEntryIdentity || session.clientID == clientID else {
+        guard byEntryIdentity || session.clientID == clientID else {
             if behavior.logger.logLevel <= .debug {
                 behavior.logger.debug("Leave called for player \(playerID.rawValue) with mismatched clientID: expected=\(session.clientID?.rawValue ?? "nil"), received=\(clientID.rawValue)")
             }
             return .done
         }
-        if !useEntryIdentity, let sessionID, let recorded = session.lastSessionID, recorded != sessionID {
+        if !byEntryIdentity, let sessionID, let recorded = session.lastSessionID, recorded != sessionID {
             if behavior.logger.logLevel <= .debug {
                 behavior.logger.debug("Leave called for player \(playerID.rawValue) with mismatched session: expected=\(recorded.rawValue), received=\(sessionID.rawValue)")
             }
@@ -5256,7 +5286,7 @@ extension KeeperModel {
             behavior.logger.debug("Player \(playerID.rawValue) leave: clientID=\(clientID.rawValue)")
         }
 
-        let clientID = useEntryIdentity ? session.clientID ?? behavior.config.systemClientID : clientID
+        let clientID = byEntryIdentity ? session.clientID ?? behavior.config.systemClientID : clientID
 
         // Since we only allow one client per playerID, always call OnLeave handler
         // The OnLeave resolvers get the outgoing entry's services, read before it goes.
