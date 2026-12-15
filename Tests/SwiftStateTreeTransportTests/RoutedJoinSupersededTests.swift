@@ -1581,7 +1581,7 @@ extension RoutedJoinSupersededAtFlipTests {
     /// transport removed its connection (its liveness ledger records the end) while the
     /// router's disconnect is held at its entry, so the attempt is still current when the end's
     /// bind reads the ledger. That branch answers the flip's success too, never `.success(nil)`,
-    /// which the router counts as a denial. Mini-2's probe at e084884e3, red at the denial count.
+    /// which the router counts as a denial. A probe at e084884e3, red at the denial count.
     @Test("A routed join that flipped, then whose connection the transport removed before its bind, keeps its success: no denial, no waiter left")
     func flippedThenConnectionRemovedBeforeItsBind() async throws {
         let h = try await RoutedSupersedeHarness.make(joinBudget: .zero)
