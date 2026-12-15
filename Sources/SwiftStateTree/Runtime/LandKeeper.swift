@@ -2275,8 +2275,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol, DomainMem
     /// Handles an action envelope by decoding and dispatching to the registered handler.
     ///
     /// For a direct caller with a type-erased `ActionEnvelope` (tests, benchmarks): the transport
-    /// adapter submits through the fenced intake instead (see the note). A tick land acknowledges the action at intake and applies it in its next tick; a tickless
-    /// land applies it in an input turn and returns its response. A re-evaluation keeper
+    /// adapter submits through the fenced intake instead (see the note). A tick land
+    /// acknowledges the action at intake and applies it in its next tick; a tickless land
+    /// applies it in an input turn and returns its response. A re-evaluation keeper
     /// (`init(reevaluating:)`) has no transport, so no adapter calls this on one: it applies only
     /// its recorded inputs.
     ///
