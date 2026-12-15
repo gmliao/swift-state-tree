@@ -1541,7 +1541,10 @@ extension KeeperModel {
             if let caller { turn.reply(to: caller, .success(.frozen(closed))) }
             return false
         }
-        guard generation > debugReleasedGeneration else {
+        // An older generation can't freeze over a newer one (#1312 M4 §2.9): a released span's
+        // drain, submitted late (its caller's cancellation doesn't retract it), would replace the
+        // active generation, and its resume would then thaw the newer freeze.
+        guard generation > debugReleasedGeneration, generation >= (debugActiveGeneration ?? 0) else {
             if let caller { turn.reply(to: caller, .success(.frozen(drainOutcome(.released, landEnd)))) }
             return false
         }

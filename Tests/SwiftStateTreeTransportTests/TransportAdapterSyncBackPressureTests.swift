@@ -336,7 +336,7 @@ struct TransportAdapterSyncBackPressureTests {
         let freeze = Task { defer { ended.append("ended") }; return try await adapter.debugFreeze() }
         // The keeper's retry registered before the hook was set, so this arrival is the settle's.
         try #require(await registered.waitForArrivals(1), "the settle never waited for the writer")
-        let token = await f.adapter.debugFreezeState.token
+        let token = await f.adapter.freezeForTesting()?.token ?? ""
         #expect(await f.adapter.debugResume(freezeToken: token).resumed)
 
         let freezeEnded = await waitForSettleEnd(ended, transport: f.transport)

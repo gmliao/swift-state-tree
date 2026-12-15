@@ -522,6 +522,39 @@ struct TransportAdapterSyncLagTests {
         #expect(try await f.stateFrames().map(\.op) == [3])
     }
 
+    @Test("f6 (#1312 M4): a lag pass while frozen requests a sync that defers to the resume, ends nothing, and the resume sends the resync")
+    func lagSyncWhileFrozenDefersToTheResume() async throws {
+        // The settle runs only through the keeper's attached transport (#546 L2d-1).
+        let f = try await makeFixture(keeperTransport: true)
+        let firstSync = try #require(try await f.stateFrames().first)
+        await f.ack(firstSync.seq)
+        // One frame left unacked, sent before the freeze; the lag isn't due yet, so the
+        // freeze's settle resyncs nothing.
+        try await f.bump()
+        _ = try await f.stateFrames()
+        let token = try await f.adapter.debugFreeze().freezeToken
+        let framesFrozen = try await f.stateFrames().count
+
+        // Frozen: the lag comes due and the pass requests a sync, whose sync phase defers.
+        f.clock.advance(3.5)
+        await f.ack(firstSync.seq)
+        let requestsBefore = await f.adapter.syncLagTimerSyncRequests
+        #expect(await f.adapter.syncLagTimerPassForTesting())
+        #expect(await f.adapter.syncLagTimerSyncRequests == requestsBefore + 1, "the pass didn't request a sync")
+        #expect(await f.adapter.waitForSyncQuiescenceForTesting())
+        await f.adapter.waitForOutboundIdleForTesting()
+        #expect(try await f.stateFrames().count == framesFrozen, "the lag sync sent frames while frozen")
+        #expect(await f.adapter.freezeForTesting()?.deferredSyncNow == true, "the lag sync didn't defer to the resume")
+        #expect(f.keeper.failure == nil, "the lag sync's deferral ended the land")
+        #expect(await f.adapter.syncLagResyncs == 0)
+
+        _ = await f.adapter.debugResume(freezeToken: token)
+        #expect(await f.adapter.waitForSyncQuiescenceForTesting())
+        await f.adapter.waitForOutboundIdleForTesting()
+        #expect(await f.adapter.syncLagResyncs == 1, "the resume didn't run the deferred sync")
+        #expect(try await f.stateFrames().dropFirst(framesFrozen).map(\.op) == [3])
+    }
+
     @Test("A pending session's targeted events are dropped and counted, not delivered later")
     func pendingDropsEvents() async throws {
         let f = try await makeFixture(binary: true)

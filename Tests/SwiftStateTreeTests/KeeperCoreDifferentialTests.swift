@@ -2681,8 +2681,8 @@ extension KeeperCoreDifferentialTests {
         await pair.expectClean("after the floor's case")
     }
 
-    @Test("#953 S-2: the freeze callers are answered by generation, then arrival: an older generation whose caller arrived later is answered first")
-    func freezeAnswersByGenerationThenArrival() async throws {
+    @Test("#953 S-2, since #1312 M4 §2.9: an older generation that arrives after a newer one is parked is answered released at once and never becomes the active one; the newer is drained")
+    func olderGenerationAfterANewerOneIsRefused() async throws {
         let clock = CoreDiffClock()
         let pair = await CoreDiffPair.make(CoreDiffShape(tick: false, joinResolvers: false, leaveResolver: false), "freeze-order", clock: clock)
         _ = await coreJoin(pair, "p1", "c1")
@@ -2693,18 +2693,18 @@ extension KeeperCoreDifferentialTests {
         guard await recordGate.waitUntilEntered("the core's record") else { return }
         // The history is a test's opt-in: production keeps none (Review on #1100).
         await pair.harness.recordFreezeReleasesForTesting()
-        // Generation 2 parks first (the earlier `InputID`), then generation 1, which becomes the
-        // active one.
+        // Generation 2 parks first; generation 1 arrives after it. Before §2.9 it became the
+        // active one (and its resume would thaw generation 2's freeze); now it is refused.
         let newer = Task { await coreDrain(pair, 2, .seconds(3600)) }
         guard await pair.harness.waitForInputs(named: "freeze", count: 1) else { return }
-        let older = Task { await coreDrain(pair, 1, .seconds(3600)) }
-        guard await pair.harness.waitForInputs(named: "freeze", count: 2) else { return }
-        #expect(await pair.harness.freezeReleaseGenerationsForTesting().isEmpty)
+        let older = await coreDrain(pair, 1, .seconds(3600))
+        #expect(older == .released, "the older generation wasn't refused: \(String(describing: older))")
+        #expect(await pair.harness.freezeReleaseGenerationsForTesting().isEmpty, "the refusal parked nothing")
         recordGate.release()
-        let answers = (await valueWithinHangBound(older) ?? nil, await valueWithinHangBound(newer) ?? nil)
-        #expect(answers == (.drained, .released), "\(String(describing: answers))")
-        #expect(await pair.harness.freezeReleaseGenerationsForTesting() == [1, 2], "answered out of generation order")
-        await pair.harness.drive(.resume(generation: 1))
+        let answer = await valueWithinHangBound(newer) ?? nil
+        #expect(answer == .drained, "\(String(describing: answer))")
+        #expect(await pair.harness.freezeReleaseGenerationsForTesting() == [2])
+        await pair.harness.drive(.resume(generation: 2))
         _ = await valueWithinHangBound(action)
     }
 
