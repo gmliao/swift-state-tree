@@ -75,6 +75,12 @@ final class WebSocketSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
         await inbound.waitForIdle()
     }
 
+    #if DEBUG
+    /// Debug only: inbound operations (connect, message batches, disconnect) handed to the chain
+    /// and not yet finished (tests): while the connect is held, the others are queued behind it.
+    var inboundChainUnfinishedForTesting: Int { inbound.unfinishedCount }
+    #endif
+
     // MARK: - Inbound backlog (#113)
 
     /// When this session stops being read.

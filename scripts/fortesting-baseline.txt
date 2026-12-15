@@ -26,7 +26,7 @@
 12 Sources/SwiftStateTree/Sync/SyncTables.swift
 10 Sources/SwiftStateTreeNIO/NIOLandHost.swift
 8 Sources/SwiftStateTreeNIO/NIOLandServer.swift
-8 Sources/SwiftStateTreeNIO/WebSocketSessionHandler.swift
+9 Sources/SwiftStateTreeNIO/WebSocketSessionHandler.swift
 1 Sources/SwiftStateTreeReevaluationMonitor/ReevaluationRunnerImpl.swift
 3 Sources/SwiftStateTreeReevaluationMonitor/ReevaluationRunnerService.swift
 4 Sources/SwiftStateTreeTransport/AdapterMachine.swift

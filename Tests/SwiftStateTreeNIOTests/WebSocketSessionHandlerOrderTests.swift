@@ -101,14 +101,22 @@ struct WebSocketSessionHandlerOrderTests {
         delegate.hold("s1")
 
         let channel = try makeSession("s1", transport: transport)
+        #if DEBUG
+        let handler = try channel.pipeline.syncOperations.handler(type: WebSocketSessionHandler.self)
+        #endif
         try #require(await delegate.log.waitFor("connect-start:s1"))
         try sendText("join", on: channel)
         try sendText("action", on: channel)
         _ = try? channel.finish()
 
-        // The connect is still held: nothing after it may have reached the delegate.
-        // wall-clock: no event for 'behind the connect' without a Sources seam (an InboundTaskChain pending count, #1399); the sleep gives a misordered delivery time to show
-        try await Task.sleep(for: .milliseconds(100))
+        // The connect is still held, and the chain counts it, the two message batches and the
+        // disconnect: every one of them was chained behind the connect on the loop (#1399), so
+        // nothing after it may have reached the delegate. The count is debug only. The chain's
+        // own order is covered by InboundTaskChainTests ("A slow connect still runs before the
+        // messages queued after it"); this row pins that the handler hands its batches to it.
+        #if DEBUG
+        #expect(handler.inboundChainUnfinishedForTesting == 4, "connect, two batches and the disconnect on the chain")
+        #endif
         #expect(delegate.events == ["connect-start:s1"])
 
         delegate.release("s1")
