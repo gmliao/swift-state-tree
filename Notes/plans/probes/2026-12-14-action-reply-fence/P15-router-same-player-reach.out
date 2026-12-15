@@ -1,0 +1,67 @@
+# commit 18830704a018432ea5b328d89ec8978a26f1cea4 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# Run on the development Mac (macOS, debug), the row inserted by hand as in this script; the test file restored after. A second run at 1c-2d's head follows.
+build ok
+== run 1
+◇ Test "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" started.
+◇ Test case passing 1 argument authenticating → false to "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" started.
+◇ Test case passing 1 argument authenticating → true to "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" started.
+PROBE P15 auth=true answered=true events=["first join ok old", "second error JOIN_DENIED"] first=Optional(1) second=Optional(2) adapterBeforeForward=Optional(1) joined=true
+PROBE P15 auth=false answered=true events=["first join ok old", "second error JOIN_DENIED"] first=Optional(1) second=Optional(2) adapterBeforeForward=Optional(1) joined=true
+PROBE P15 auth=true after the old forward: adapter=nil joined=false members=[]
+PROBE P15 auth=false after the old forward: adapter=nil joined=false members=[]
+✔ Test "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" with 2 test cases passed after 0.030 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.030 seconds.
+== run 2
+◇ Test "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" started.
+◇ Test case passing 1 argument authenticating → false to "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" started.
+◇ Test case passing 1 argument authenticating → true to "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" started.
+PROBE P15 auth=false answered=true events=["first join ok old", "second error JOIN_DENIED"] first=Optional(1) second=Optional(2) adapterBeforeForward=Optional(1) joined=true
+PROBE P15 auth=true answered=true events=["first join ok old", "second error JOIN_DENIED"] first=Optional(1) second=Optional(2) adapterBeforeForward=Optional(1) joined=true
+PROBE P15 auth=true after the old forward: adapter=nil joined=false members=[]
+PROBE P15 auth=false after the old forward: adapter=nil joined=false members=[]
+✔ Test "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" with 2 test cases passed after 0.021 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.021 seconds.
+== run 3
+◇ Test "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" started.
+◇ Test case passing 1 argument authenticating → false to "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" started.
+◇ Test case passing 1 argument authenticating → true to "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" started.
+PROBE P15 auth=false answered=true events=["first join ok old", "second error JOIN_DENIED"] first=Optional(1) second=Optional(2) adapterBeforeForward=Optional(1) joined=true
+PROBE P15 auth=true answered=true events=["first join ok old", "second error JOIN_DENIED"] first=Optional(1) second=Optional(2) adapterBeforeForward=Optional(1) joined=true
+PROBE P15 auth=true after the old forward: adapter=nil joined=false members=[]
+PROBE P15 auth=false after the old forward: adapter=nil joined=false members=[]
+✔ Test "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" with 2 test cases passed after 0.021 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.021 seconds.
+
+== at 1c-2d's head (#1596):
+# commit 5698d7182409a35f4780316e3ca58744091cb19c · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+build ok
+== run 1
+◇ Test "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" started.
+◇ Test case passing 1 argument authenticating → false to "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" started.
+◇ Test case passing 1 argument authenticating → true to "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" started.
+PROBE P15 auth=false answered=true events=["first join ok old", "second error JOIN_DENIED"] first=Optional(1) second=Optional(2) adapterBeforeForward=Optional(1) joined=true
+PROBE P15 auth=true answered=true events=["first join ok old", "second error JOIN_DENIED"] first=Optional(1) second=Optional(2) adapterBeforeForward=Optional(1) joined=true
+PROBE P15 auth=true after the old forward: adapter=nil joined=false members=[]
+PROBE P15 auth=false after the old forward: adapter=nil joined=false members=[]
+✔ Test "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" with 2 test cases passed after 0.047 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.048 seconds.
+== run 2
+◇ Test "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" started.
+◇ Test case passing 1 argument authenticating → false to "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" started.
+◇ Test case passing 1 argument authenticating → true to "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" started.
+PROBE P15 auth=false answered=true events=["first join ok old", "second error JOIN_DENIED"] first=Optional(1) second=Optional(2) adapterBeforeForward=Optional(1) joined=true
+PROBE P15 auth=true answered=true events=["first join ok old", "second error JOIN_DENIED"] first=Optional(1) second=Optional(2) adapterBeforeForward=Optional(1) joined=true
+PROBE P15 auth=true after the old forward: adapter=nil joined=false members=[]
+PROBE P15 auth=false after the old forward: adapter=nil joined=false members=[]
+✔ Test "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" with 2 test cases passed after 0.022 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.022 seconds.
+== run 3
+◇ Test "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" started.
+◇ Test case passing 1 argument authenticating → false to "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" started.
+◇ Test case passing 1 argument authenticating → true to "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" started.
+PROBE P15 auth=false answered=true events=["first join ok old", "second error JOIN_DENIED"] first=Optional(1) second=Optional(2) adapterBeforeForward=Optional(1) joined=true
+PROBE P15 auth=true answered=true events=["first join ok old", "second error JOIN_DENIED"] first=Optional(1) second=Optional(2) adapterBeforeForward=Optional(1) joined=true
+PROBE P15 auth=false after the old forward: adapter=nil joined=false members=[]
+PROBE P15 auth=true after the old forward: adapter=nil joined=false members=[]
+✔ Test "PROBE P15: a same-player rejoin on the same ID before the old disconnect's forward lands" with 2 test cases passed after 0.022 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.022 seconds.
