@@ -1705,7 +1705,7 @@ extension TakeoverRetiresOldSessionTests {
     }
 }
 
-// MARK: - The membership queue's order: a join's end before queued join starts
+// MARK: - A join's decision against its session's other membership work
 
 extension TakeoverRetiresOldSessionTests {
     /// A land whose CanJoin waits on `RetireLoadResolver` (held for an ID starting with "held").
@@ -1728,52 +1728,52 @@ extension TakeoverRetiresOldSessionTests {
         return land
     }
 
-    /// A join's end never moves past a disconnect queued before it, its own session's
-    /// included. Join A's keeper join has returned and its end isn't queued yet; join B's
-    /// start holds the queue in its resolver; join C's start waits behind it; A disconnects,
-    /// and its disconnect is queued behind C's start; then A's end is queued. The end may pass
-    /// C's start but not A's disconnect: A's end runs after it and finds the admission gone, so
-    /// the join is undone, answered as the stale refusal, as in #1190.
-    @Test("A join's end doesn't overtake its own session's disconnect queued before it: the join is undone")
-    func joinEndDoesntPassADisconnect() async throws {
-        let (transport, _, manager) = try await retireRouter(disableBudget: true)
+    /// A routed join's answer against its own session's disconnect, the decision placed by a hold
+    /// (#546 B3-3d 1c-2c: the join's end is its answer's decision, which runs when the answer's
+    /// mail is stepped, no lane item a disconnect queues ahead of; re-anchored in 1c-2d, Review
+    /// M2 on #1596). A's answer is held before its post (`.joinAnswerStep`):
+    /// - the disconnect before the decision (its forward done): the decision finds the binding
+    ///   ended (cell 2), and A, flipped in its step (#546 B3-3d 1c-2b), answers the flip's own
+    ///   success, not counted stale; the entry is left by its generation;
+    /// - after it: A is bound, and its disconnect leaves it.
+    /// Either way nothing of A stays. A gets a second disconnect item after its answer: the
+    /// router's own (`handleJoinRequest` finds the attempt no longer current and undoes the
+    /// admission by the attempt's generation, LandRouter), idempotent, so it changes nothing here.
+    /// Before, this row read that second item as A's end, so it pinned no order.
+    @Test("A routed join's answer and its own session's disconnect, in either order, leave nothing of the player", arguments: [true, false])
+    func joinEndDoesntPassADisconnect(disconnectBeforeTheDecision: Bool) async throws {
+        let (transport, router, manager) = try await retireRouter(disableBudget: true)
         let log = EventLog()
         let land = try await canJoinLand(manager)
         let adapter = land.transportAdapter
-        let a = SessionID("order-a-\(UUID())"), b = SessionID("held-order-b-\(UUID())"), c = SessionID("order-c-\(UUID())")
-        let gate = RetireHeldLoads.gate(for: b), queued = TestGate(), outcome = TestGate()
-        queued.open()
-        defer { gate.open(); outcome.open() }
-        await adapter.installHolds(HoldRegistry()
-            .on(.membershipQueued) { await queued.arrive() }
-            .on(.keeperJoinOutcome, arrival: 1) { await outcome.arrive() }
-            .hook)
+        let a = SessionID("order-a-\(UUID())"), pa = PlayerID("pa")
+        let answer = TestGate(), forwarded = TestGate()
+        forwarded.open()
+        defer { answer.open() }
+        await adapter.installHolds(HoldRegistry().on(.joinAnswerStep, arrival: 1) { await answer.arrive() }.hook)
+        await router.installHolds(HoldRegistry<LandRouterHoldPoint>().on(.disconnectForwarded) { await forwarded.arrive() }.hook)
         await transport.handleConnection(sessionID: a, connection: RetireConnection("a", log), authInfo: AuthenticatedInfo(playerID: "pa"))
         let joinA = Task { await transport.handleIncomingMessage(sessionID: a, data: queueJoin("join-a", playerID: "pa")) }
-        // A's start has run and its keeper join returned; its end waits to be queued.
-        try #require(await outcome.waitForArrivals(1))
-        await transport.handleConnection(sessionID: b, connection: RetireConnection("b", log), authInfo: AuthenticatedInfo(playerID: "pb"))
-        let joinB = Task { await transport.handleIncomingMessage(sessionID: b, data: queueJoin("join-b", playerID: "pb")) }
-        try #require(await gate.waitForArrivals(1))
-        // C's start waits behind B's running start; A's disconnect is queued behind C's.
-        await transport.handleConnection(sessionID: c, connection: RetireConnection("c", log), authInfo: AuthenticatedInfo(playerID: "pc"))
-        let joinC = Task { await transport.handleIncomingMessage(sessionID: c, data: queueJoin("join-c", playerID: "pc")) }
-        try #require(await queued.waitForArrivals(3), "C's start did not reach the queue")
-        await transport.handleDisconnection(sessionID: a)
-        try #require(await queued.waitForArrivals(4), "A's disconnect did not reach the queue")
-        outcome.open()
-        try #require(await queued.waitForArrivals(5), "A's end did not reach the queue")
-        gate.open()
-        await joinA.value
-        await joinB.value
-        await joinC.value
-        // A flipped in its step (#546 B3-3d 1c-2b), and its disconnect ran before its end: the
-        // end answers nothing, uncounted. An end that ran before the disconnect would bind A.
+        try #require(await answer.waitForArrivals(1), "A's answer never reached its step")
+        if disconnectBeforeTheDecision {
+            await transport.handleDisconnection(sessionID: a)
+            try #require(await forwarded.waitForArrivals(1), "A's disconnect was never forwarded")
+            answer.open()
+            await joinA.value
+        } else {
+            answer.open()
+            await joinA.value
+            await adapter.waitForJoinAnswerOwedIdleForTesting()
+            try #require(await adapter.membershipSessionIDs(for: pa) == [a], "control: A is bound after its decision")
+            await transport.handleDisconnection(sessionID: a)
+            try #require(await forwarded.waitForArrivals(1), "A's disconnect was never forwarded")
+        }
+        await adapter.waitForJoinAnswerOwedIdleForTesting()
+        await router.waitForDisconnectForwardsForTesting()
         #expect(await adapter.staleJoinAttemptsRefused == 0, "A's flipped join was counted stale")
-        #expect(await adapter.membershipSessionIDs(for: PlayerID("pa")).isEmpty)
-        #expect(await land.keeper.entrySession(for: PlayerID("pa")) == nil)
-        #expect(await adapter.membershipSessionIDs(for: PlayerID("pb")) == [b])
-        #expect(await adapter.membershipSessionIDs(for: PlayerID("pc")) == [c])
+        #expect(await adapter.membershipSessionIDs(for: pa).isEmpty)
+        #expect(await land.keeper.entrySession(for: pa) == nil)
+        #expect(await adapter.getPlayerSlot(for: pa) == nil)
         await land.keeper.forceShutdown()
     }
 

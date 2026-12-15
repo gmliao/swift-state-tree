@@ -118,6 +118,12 @@ struct HeldLeaveResolverLaneTests {
         if op == "join" {
             // Since #546 B3-3d D1 (1c-2d) a join's start takes only its session's lane.
             #expect(lanes.land.queue.isEmpty, "the join waits behind A's leave: land lane owner \(String(describing: lanes.land.owner)), queue \(lanes.land.queue.count)")
+            // B's join ends while A's leave resolver is still held: B is joined, with its entry.
+            let joined = await withinHangBound { _ = await other.value }
+            #expect(joined, "B's join waited for A's held leave")
+            #expect(await adapter.membershipSessionIDs(for: PlayerID("pB")) == [SessionID("cB")])
+            #expect(await keeper.entrySession(for: PlayerID("pB"))?.sessionID == SessionID("cB"))
+            #expect(await keeper.currentState().leaves == 0, "A's leave ran before B's join ended")
         } else {
             withKnownIssue("#363: the leave queues behind A's held leave resolver on the land lane") {
                 #expect(lanes.land.queue.isEmpty, "the op waits behind A's leave: land lane owner \(String(describing: lanes.land.owner)), queue \(lanes.land.queue.count)")

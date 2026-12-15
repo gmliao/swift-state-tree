@@ -562,6 +562,15 @@ extension JoinStartMappingTests {
             disconnect = Task { await f.adapter.onDisconnect(sessionID: f.session, clientID: f.client) }
             try #require(await queued.waitForArrivals(2), "the disconnect never queued behind the start")
             #expect(await f.keeper.currentState().leaves == 0, "the disconnect ran during the start's map")
+            // The start owns the session's lane across its map, with the disconnect its one
+            // waiter; the start takes no place on the land's lane (the disconnect does), and the
+            // session is still connected.
+            let lanes = await f.adapter.membershipLanesForTesting()
+            let lane = lanes.sessions[f.session]
+            let start = try #require(lane?.owner, "the start doesn't own its session's lane during the map")
+            #expect(lane?.queue.count == 1, "the session's lane holds \(lane?.queue.count ?? 0) waiters, not the disconnect alone")
+            #expect(lanes.land.owner != start && !lanes.land.queue.contains(start), "the start holds a place on the land's lane")
+            #expect(await f.adapter.isConnected(sessionID: f.session))
         }
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")

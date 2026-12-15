@@ -324,13 +324,23 @@ struct TransportAdapterRegisterSessionTests {
         #expect(await joinGate.waitForArrivals(1))
         let adapterHolds = HoldRegistry<TransportAdapterHoldPoint>()
         await f.adapter.installHolds(adapterHolds.hook)
-        await f.register(s2, c2, as: player)
+        await f.adapter.onConnect(sessionID: s2, clientID: c2)
+        let registered = await f.adapter.registerSession(
+            sessionID: s2, clientID: c2, playerID: player, authInfo: nil, connectionGeneration: nil
+        )
         #expect(adapterHolds.arrivalCount(at: .registrationAfterKeeperRead) == 1, "the registration waited for the held join")
+        // While S1's join is held: S2 registered and is the player's one member.
+        #expect(registered == .registered)
+        #expect(await f.adapter.membershipSessionIDs(for: player) == [s2])
+        #expect(await f.transport.closed.isEmpty)
 
         joinGate.open()
         try await join.value
         #expect(await f.adapter.membershipSessionIDs(for: player) == [s1])
         #expect(await f.entrySessionID(of: player) == s1)
+        // The bind superseded S2, once, with 4017.
+        #expect(await f.closes(1) == [s2])
+        #expect(await f.transport.closeCodes[s2]?.code == 4017)
     }
 
     @Test("A registration issued while a disconnect holds the queue at keeper.leave runs after the leave")
