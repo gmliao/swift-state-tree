@@ -632,12 +632,13 @@ struct JoinOwedCommandEndsTests {
         #expect(credits.count == LandTurnCoreLimits.queueLimit, "a refused start kept a credit: \(credits.count) free")
     }
 
-    /// x2: the teardown's ticket end while the keeper's join is held (#548). The keeper's join
-    /// had started before the teardown, and its in-step admission still admits it; the answer's
-    /// step then reads the teardown's latch (Z) and takes 4a's cleanup: nothing is bound, the
-    /// start's hold is undone, the entry is left by its generation, and the caller is answered
-    /// the land's closing. On main and before this, the join bound (#548's PROBE-MAIN x2).
-    @Test("x2: a teardown during the keeper's join binds nothing: the caller gets landClosed, no mapping, the entry left")
+    /// x2: the teardown's ticket end, through the direct API, while a keeper join is held that
+    /// isn't draining. The teardown can't fence an admission: the keeper's join admits and flips
+    /// in its step, before its answer's decision, so the answer is the flipped success (Z reads
+    /// only an unflipped answer, #548) and the join binds, as on main. Production can't reach
+    /// this order: the destroy path drains the keeper first (row d1), and the host shutdown
+    /// stops the transport right after the teardown (#1588).
+    @Test("x2: a teardown by the direct API during a keeper join that isn't draining: the join binds and flips (the teardown can't fence an admission; production's paths can't reach this order)")
     func teardownDuringTheKeeperJoin() async throws {
         let f = await JoinEndChainFixture()
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
@@ -650,17 +651,67 @@ struct JoinOwedCommandEndsTests {
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
         await f.adapter.waitForJoinAnswerOwedIdleForTesting()
-        let mapping = await f.transport.mappingRecordForTesting(f.session, for: f.player)
-        let entry = await f.keeper.entrySession(for: f.player)
+        #expect(try await join.value?.playerID == f.player, "the flipped join didn't bind")
+        #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player).map { $0.holds == 0 && $0.active } == true)
+        #expect(await f.transport.mappingHoldsSettled == 1)
+        #expect(await f.transport.lateMappingCommits == 0)
+        #expect(await !f.adapter.joinBookkeepingForTesting(f.session).expectedAdmission, "the attempt's record stayed")
+        #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+    }
+
+    /// x2c (#548): x2 with the join's flip held, so its answer reaches its decision unflipped.
+    /// The teardown's latch (Z) then takes 4a's cleanup: nothing is bound, the start's hold is
+    /// undone, the entry is left by its generation, and the caller is answered the land's closing.
+    @Test("x2c: a teardown during the keeper's join, its flip held: the caller gets landClosed, no mapping, the entry left once")
+    func teardownDuringTheKeeperJoinFlipHeld() async throws {
+        let f = await JoinEndChainFixture()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        await f.adapter.setJoinFlipHeldForTesting(true)
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 1) { await gate.arrive() }.hook)
+        let join = f.admit()
+        try #require(await gate.waitForArrivals(1), "the keeper's join never started")
+        await f.adapter.endSessionTicketsForTeardown()
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
         let result = await join.result
         #expect(throws: JoinFlipError.landClosed) { try result.get() }
-        #expect(mapping?.active != true, "the torn-down join's mapping is active")
-        #expect(entry == nil, "the torn-down join's entry was not left")
+        #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player)?.active != true, "the torn-down join's mapping is active")
+        #expect(await f.keeper.entrySession(for: f.player) == nil, "the torn-down join's entry was not left")
         #expect(await f.keeper.currentState().leaves == 1, "the entry wasn't left once")
         #expect(await !f.adapter.joinBookkeepingForTesting(f.session).expectedAdmission, "the attempt's record stayed")
         #expect(await f.transport.mappingHoldsSettled == 1, "the start's hold wasn't settled once")
         #expect(await f.transport.lateMappingCommits == 0)
         #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+        await f.adapter.setJoinFlipHeldForTesting(false)
+    }
+
+    /// d1 (#548, Review's Arm D): the destroy path drains the keeper before it tears the adapter
+    /// down, and the join flow's commit refuses a draining land, so a keeper join crossing that
+    /// teardown never admits or flips: no mapping, no frame, no member.
+    @Test("d1: the destroy path refuses a keeper join crossing the teardown")
+    func destroyRefusesAJoinCrossingTheTeardown() async throws {
+        let f = await JoinEndChainFixture()
+        let frames = JoinEndChainFrames()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainRecordingConnection(frames: frames))
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 1) { await gate.arrive() }.hook)
+        let join = f.admit()
+        try #require(await gate.waitForArrivals(1), "the keeper's join never started")
+        let shutdown = Task { await f.keeper.forceShutdown() }
+        try #require(await withinHangBound { await shutdown.value }, "the keeper's destroy never ended")
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        let result = await join.result
+        #expect(throws: JoinError.landShuttingDown) { try result.get() }
+        #expect(await f.adapter.inTurnJoinFlips == 0, "the join flipped across the destroy")
+        #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player) == nil)
+        #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
+        #expect(await frames.count == 0, "a frame reached the client of a join refused by the destroy")
     }
 
     /// x2b (#548, Review's probe on 3355a8496): under the teardown's latch (Z), a join whose flip

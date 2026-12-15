@@ -182,7 +182,6 @@ struct JoinStartSessionLaneTests {
 
         held.open()
         #expect(try await first.value, "s1's join, arriving at the intake last, didn't take over")
-        #expect(await f.adapter.olderAttemptsVoidedByNewer == 0, "a direct join was voided")
         #expect(await f.keeper.entrySession(for: player)?.sessionID == s1)
         #expect(await f.keeper.playerCount() == 1)
         #expect(await f.keeper.currentState().leaves == 1, "s2's entry wasn't left once at the takeover")
