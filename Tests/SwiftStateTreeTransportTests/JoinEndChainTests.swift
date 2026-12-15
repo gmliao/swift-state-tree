@@ -435,6 +435,12 @@ struct JoinStartMappingTests {
         }
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        // The hold's commit or undo is owed after the answer's decision (#546 B3-3d 1c-2c).
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        // r18's extension (1c-2c): every answer is taken, its caller answered and any kept user
+        // error removed.
+        let residue = await f.adapter.joinAnswerResidueForTesting()
+        #expect(residue == (0, 0, 0), "the \(end) end left join-answer state: \(residue)")
         // Exactly once (Codex S2, Review on #1553): one hold taken, settled once, never twice.
         #expect(await f.transport.mappingHoldsTaken == 1)
         let settled = await f.transport.mappingHoldsSettled
@@ -461,6 +467,8 @@ extension JoinStartMappingTests {
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
         let join = f.admit()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
         #expect(try await join.value == nil)
         #expect(await f.keeper.currentState().joins == 0)
         #expect(await f.transport.mappingHoldsTaken == 1)
@@ -485,6 +493,7 @@ extension JoinStartMappingTests {
         let refusedBefore = await f.adapter.staleJoinAttemptsRefused
         let second = f.admit()
         try #require(await withinHangBound { _ = await second.result }, "the second join never ended")
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
         #expect(try await second.value == nil, "a second join of the session started")
         #expect(await f.adapter.staleJoinAttemptsRefused == refusedBefore + 1)
         #expect(await f.transport.mappingHoldsTaken == 2)

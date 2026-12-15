@@ -3717,7 +3717,26 @@ package actor TransportAdapter: TransportDelegate {
 
     /// Owed join-answer calls in flight (tests wait for zero).
     private var joinAnswerOwedInFlight = 0
-    private func joinAnswerOwedEnded() { joinAnswerOwedInFlight -= 1 }
+    private var joinAnswerOwedIdleWaiters: [CheckedContinuation<Void, Never>] = []
+    private func joinAnswerOwedEnded() {
+        joinAnswerOwedInFlight -= 1
+        guard joinAnswerOwedInFlight == 0 else { return }
+        let waiters = joinAnswerOwedIdleWaiters
+        joinAnswerOwedIdleWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
+    /// Tests: returns once no join answer's owed calls are in flight (r18: the hold settled).
+    func waitForJoinAnswerOwedIdleForTesting() async {
+        if joinAnswerOwedInFlight == 0 { return }
+        await withCheckedContinuation { joinAnswerOwedIdleWaiters.append($0) }
+    }
+
+    /// Tests: what the join answers leave behind: answers recorded and not decided (the
+    /// machine's table), callers waiting, and user errors kept (r18's extension: all zero).
+    func joinAnswerResidueForTesting() -> (answers: Int, callers: Int, thrown: Int) {
+        (core.read { $0.joinAnswers.count }, joinAnswerCallers.count, joinAnswerThrown.count)
+    }
 
     /// A join's end, waiting on the actor while its chain runs (#546 B3-2a): the keeper's
     /// outcome and the session's client, by the chain's item key, and the answer the chain gave.
