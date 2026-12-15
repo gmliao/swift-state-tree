@@ -127,6 +127,8 @@ struct JoinEndChainTests {
         try #require(await deferred.disconnects.count == 1)
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        // The answer's owed calls (leave, mapping commit or undo) run after it: wait for them (#1105 S-5).
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
         let answer = await join.result
         // The join flipped in its admission's step, before its end: the end answers the flip's own
         // success, completed in turn (round 2 on #1564), never nil and never a thrown error.
@@ -231,6 +233,8 @@ struct JoinEndChainTests {
         await f.adapter.endSessionTicketsForTeardown()
         outcome.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        // The answer's owed calls (leave, mapping commit or undo) run after it: wait for them (#1105 S-5).
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
         // The join flipped in its OnJoin turn before the teardown (#546 B3-3d 1c-2b): its end
         // answers the flip's success, completed in turn, never a denial (Codex M1 on #1564).
         if case .success(let answered) = await join.result {
@@ -304,6 +308,8 @@ struct JoinEndChainTests {
         await f.adapter.endSessionTicketsForTeardown()
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        // The answer's owed calls (leave, mapping commit or undo) run after it: wait for them (#1105 S-5).
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
         #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty, "the refused bind's mapping stayed")
         #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player) == nil, "the refused bind's hold stayed")
         #expect(await f.adapter.connectionGenerations[f.session] == nil)
@@ -502,6 +508,8 @@ extension JoinStartMappingTests {
         #expect(await f.transport.redundantMappingUndos == 0)
         outcome.open()
         try #require(await withinHangBound { _ = await first.result }, "the first join never ended")
+        // The answer's owed calls (leave, mapping commit or undo) run after it: wait for them (#1105 S-5).
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
         #expect(try await first.value?.playerID == f.player)
         #expect(await f.transport.mappingHoldsSettled == 2)
         #expect(await f.transport.lateMappingCommits == 0, "a hold was committed twice, or after its undo")

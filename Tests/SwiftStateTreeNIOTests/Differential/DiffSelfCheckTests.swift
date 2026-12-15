@@ -511,8 +511,13 @@ extension DifferentialHarness {
             }
             await run.adapter.setWriterBackPressureOverrideForTesting { busy.take() }
             let deferred = try await run.execute()
-            #expect(deferred.diagnostics.syncPhasesDeferredByBackPressure == 1)
-            #expect(deferred.diagnostics.summary == "sync phases deferred by the writer's back-pressure: 1")
+            // The override defers exactly one phase. A loaded runner can add real ones: a later
+            // phase that meets the first join's frames still in the writer is deferred too (#908),
+            // and the count reports every deferral, forced or real.
+            #expect(busy.deferralsForced == 1, "the override deferred \(busy.deferralsForced) phases")
+            let count = deferred.diagnostics.syncPhasesDeferredByBackPressure
+            #expect(count >= 1)
+            #expect(deferred.diagnostics.summary == "sync phases deferred by the writer's back-pressure: \(count)")
             // Not part of the result's identity, and not in its encoding.
             var copy = quiet
             copy.diagnostics = deferred.diagnostics
@@ -551,7 +556,10 @@ private final class DrainEvents: @unchecked Sendable {
 private final class OneBusyRead: @unchecked Sendable {
     private let lock = NSLock()
     private var armed = false
+    private var forced = 0
+    /// The reads that answered busy: the phases this override deferred.
+    var deferralsForced: Int { lock.withLock { forced } }
     func arm() { lock.withLock { armed = true } }
-    func take() -> Bool { lock.withLock { defer { armed = false }; return armed } }
+    func take() -> Bool { lock.withLock { defer { armed = false }; if armed { forced += 1 }; return armed } }
 }
 #endif

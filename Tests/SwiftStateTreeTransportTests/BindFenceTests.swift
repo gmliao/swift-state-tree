@@ -331,6 +331,8 @@ struct BindFenceTests {
         await f.transport.handleDisconnection(sessionID: f.session)
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        // The answer's owed calls (leave, mapping commit or undo) run after it: wait for them (#1105 S-5).
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
         let answer = await join.result
         // The join flipped in its admission's step, before its end: the end answers the flip's own
         // success, completed in turn (round 2 on #1564), never nil and never a thrown error.
@@ -482,6 +484,8 @@ struct BindFenceJoinEndTests {
         #expect(frames.last == Data("marker".utf8))
         gate.open()
         #expect(try await join.value?.completedInTurn == true)
+        // The answer's owed calls (leave, mapping commit or undo) run after it: wait for them (#1105 S-5).
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
         #expect(await f.transport.playerSessionsForTesting(f.player) == [f.session], "the committed mapping isn't routable")
     }
 
