@@ -407,9 +407,9 @@ struct LandRouterJoinTimeoutTests {
 
         // 3. Another session of the land ends, which evicts R from the ended set.
         await h.router.setJoinTimeoutForTesting(generous)
-        // B is admitted (`isJoined`) and its flip is held; B's disconnect reaches the transport,
-        // which drops its queue, and is held at the router, so the flip then sends to a session the
-        // transport no longer has: the interleaving behind #259, forced.
+        // B is admitted (`isJoined`) and held after its keeper join returned; its flip already ran
+        // in that commit step (#546 B3-3d 1c-2b). B's disconnect reaches the transport, which drops
+        // its queue, and is held at the router: #259's window, in which a frame for B finds no queue.
         let flipGate = TestGate(), bDisconnect = TestGate()
         defer { flipGate.open(); bDisconnect.open() }
         await h.adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await flipGate.arrive() })

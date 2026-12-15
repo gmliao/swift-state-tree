@@ -535,7 +535,7 @@ private actor RecordingCloseTransport: Transport {
 @Suite("A failed land's close marks the join attempt closed (#1312 M3 step 1)", .timeLimit(.minutes(2)))
 struct LandFailureCloseJoinMarkTests {
     #if DEBUG  // `endAndCloseSessionForTesting` exists in debug builds only.
-    @Test("f12: a join admitted before the failure and not yet registered is refused by the attempt's closed mark alone, after the ended-session set evicted the session; without the failure it registers",
+    @Test("f12: a join admitted before the failure, its flip held, is refused by the attempt's closed mark alone, after the ended-session set evicted the session; without the failure it registers",
           arguments: [true, false])
     func theClosedMarkAloneRefusesTheJoin(failureCloses: Bool) async throws {
         let definition = Land("land-failure-mark", using: RegisterSessionTestState.self) {
@@ -552,6 +552,9 @@ struct LandFailureCloseJoinMarkTests {
         let id = SessionID("mark-s"), player = PlayerID("p"), client = ClientID("c"), gate = TestGate()
         defer { gate.open() }
         await adapter.onConnect(sessionID: id, clientID: client)
+        // The flip held (#546 B3-3d 1c-2b): the admission's step registers the join, so only a
+        // held flip keeps it admitted and unregistered when the failure's close comes.
+        await adapter.setJoinFlipHeldForTesting(true)
         await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await gate.arrive() })
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client,
@@ -559,7 +562,9 @@ struct LandFailureCloseJoinMarkTests {
                                         joinResponse: { _, _ in Data() }, joinAttempt: 1)
         }
         try #require(await gate.waitForArrivals(1), "the keeper's admission was never reached")
-        try #require(await adapter.admittedNotRegisteredForTesting(id), "the join isn't admitted and unregistered")
+        // Since 1c-2b the admission's step registers an attached keeper's join, so "admitted, not
+        // yet registered" is "admitted, its flip held": the end hasn't run.
+        try #require(await adapter.isJoining(id), "the join isn't admitted with its flip held")
         if failureCloses {
             await adapter.landDidFail(testFailure)
             #expect(await transport.closes == ["mark-s:\(SessionClose.Code.landFailed)"])
@@ -568,10 +573,13 @@ struct LandFailureCloseJoinMarkTests {
         // the join now.
         await adapter.endAndCloseSessionForTesting(SessionID("mark-evictor"), code: SessionClose.Code.slowConsumer)
         try #require(await !adapter.joinEndStateForTesting(id).ended, "the fixture must leave no tombstone for the session")
+        // The control lifts the hold so its join flips; the failed land's join keeps it, so its
+        // end meets the closed mark unflipped, as the row means.
+        if !failureCloses { await adapter.setJoinFlipHeldForTesting(false) }
         gate.open()
         let outcome = try await join.value
         if failureCloses {
-            #expect(outcome == nil, "the join registered a session on a failed land")
+            #expect(outcome == nil, "the join registered a session on a failed land: \(String(describing: outcome))")
             #expect(await keeper.entrySession(for: player) == nil, "the join's entry outlived the failure's close")
             #expect(await adapter.membershipSessionIDs(for: player).isEmpty)
         } else {
