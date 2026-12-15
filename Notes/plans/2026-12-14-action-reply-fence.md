@@ -1,6 +1,8 @@
 # Plan: the adapter's remaining actor paths onto its core (#1312, B2 rows A15–A18, A29, A30)
 
-Rev 3, plan only. Base: main at 7d11329f6 for §5.1; rev 2.1's base (2089e502) for the rest.
+Rev 4, plan only. Base: main at e8d26866f for §5.2; 7d11329f6 for §5.1; rev 2.1's base (2089e502) for the rest.
+
+**Rev 4** adds §5.2: the action reply fence has a gap on main, found by P14 (red ×3 at e8d26866f). When a newer connection registers under a `SessionID` before the old connection's disconnect lands, that disconnect, by its generation, changes nothing (#911), so nothing ends the old connection's action ticket, and the old connection's pending answer reaches the newer one. §5.2 proposes the fix's shape and the rows it owes; it settles no code.
 
 **Rev 3** starts M2's revision (§5): §5.1 reads today's action reply fence at 7d11329f6 (P11) and pins which of its layers stops which race, by mutants on the rows that pin it (P12). It settles nothing of M2's open questions yet; it is the base M2's shape is checked against.
 
@@ -206,6 +208,22 @@ What it says:
 
 For M2's shape: a core fence must end at the same two sites (the disconnect's act and `joinEndUndoClosed`), and it must check in the send's own segment, because both the pending answer and the intake's answer reach the send after an await. Note: under #546 B3-3d 1c-2c and 1c-2d, `joinEndUndoClosed`'s end moves into the join answer's decision; M2's revision re-reads that end site by meaning on the code after them, not by this line.
 
+### 5.2 M2: the fence by connection, not only by ID (rev 4, P14 at e8d26866f)
+
+**Where the ticket's end is now** (a grep survey at 5698d7182, 1c-2d's head; the LSP returned no references for the table there, so this survey is grep-based): `actionResponseTickets` (TA:631) has one writer that ends it, `endSessionOwnState` (TA:1641), with two callers: the disconnect's act (TA:1699) and `joinEndUndoClosed` (TA:4237). Since 1c-2c the second runs synchronously in the join answer's decision (`decideJoinAnswer`), not as a lane item; the end itself is unchanged. The issue (TA:7652) and the three checks (TA:7743, 7763; 7896, 8003) are as in §5.1.
+
+**The gap.** The disconnect's act checks its connection's generation first (#911): when the adapter has registered another connection under the ID since, it changes nothing, and so it doesn't reach `endSessionOwnState`. The old connection's action ticket then stays current. A request of the newer connection reuses it (`ticket(for:) ?? issue`), and the old connection's pending answer passes all three checks. Its send is stamped with the newer connection's generation, so even a transport that tells connections apart delivers it there.
+
+**P14** (red ×3 at e8d26866f, macOS debug): S1 joins at generation 1; its held action A's answer is held at `.actionResponse`; a newer connection registers under S1 at generation 2; the old disconnect, by generation 1, is a no-op (S1 stays joined); A's answer is released. `TransportAdapterActionJobTests.swift:315`: `f.answers(for: s1) == baseline` fails, A's answer reached the newer connection.
+
+**Reach.** P14 models the newer connection with `registerSession` (package API, no production caller). Through the router, the same window refuses the newer connection's join while the old membership stands (#1159, #1469: `ReusedIDWhileTheOldDisconnectIsInFlightTests`), so the old disconnect then ends the ticket. Whether a router path can register a newer connection of the **same** player under the same ID before the old forward lands is not yet probed (P15, owed): that would be the gap's production reach.
+
+**The fix's shape: one more end, where the connection changes.** P12 showed the end is the load-bearing write. The gap is a missing trigger for it, not a missing check. So:
+- **(a), proposed:** wherever the adapter writes a session's connection generation to a different value (a newer connection's registration or bind under the same ID), it first ends the old connection's own state (`endSessionOwnState`'s per-connection part: the action ticket and pending tasks, the session ticket, the inbound drain, the lag state), in that same segment. The later no-op disconnect then has nothing left to end. This covers every per-connection fence at once, not only actions.
+- **(b), not proposed:** key the action ticket by connection (`ActionResponseKey(sessionID, generation)`) and compare generations at each send. It fences actions only, and leaves the session ticket, the drain and the lag state of the old connection standing in the same window.
+- **Acceptance:** P14's row, kept (`q2g`), green under (a) and red under a mutant that skips the new end. Plus §5's q2, unchanged.
+- **Owed before the PR:** P15 (the router's reach, above); the sites that write a session's generation (`connectionGenerations[...] =`), listed by meaning, with which of them can replace a live connection's value.
+
 **M3: land-failure closes (A30).**
 - **Shape:** the per-session state ends in a core step.
 - **Open questions:**
@@ -289,3 +307,5 @@ Probes: P11 — `Notes/plans/probes/2026-12-14-action-reply-fence/P11-reply-fenc
   - `core.read`.
 
 These are source-location probes (Codex nit). M1's behavioral claims are **assumptions**, each with the row that settles it (m1–m5). The behavioral probes Codex asked for (its P7–P14) belong to M2–M4's revisions (§5), except the lane and key questions, which P7 and P8 answer from the source. No build ran for this plan (plan only, by dispatch).
+
+Probes: P14 — `Notes/plans/probes/2026-12-14-action-reply-fence/P14-q2-by-generation.sh`, output `P14-q2-by-generation.out`, at main e8d26866f, built and run on the development Mac (macOS debug, Swift 6.4.2): §5.2's gap, red ×3. The survey of the ticket's sites in §5.2 is a grep at 5698d7182, quoted inline.
