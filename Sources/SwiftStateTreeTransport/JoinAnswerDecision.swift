@@ -23,9 +23,7 @@ package struct JoinAnswerFlags: Hashable, Sendable {
     package var failed: Bool
     /// W: the waiter was already resolved with a failure (an overflow, `failInTurnJoin`).
     package var waiterFailed: Bool
-    /// Z: the land is closing (the teardown's latch) and the answer hasn't flipped. An admitted,
-    /// current, open answer under it takes 4a's cleanup, not a binding: a teardown during the
-    /// keeper's join binds nothing (#548). A flipped answer reads Z false: its success stands.
+    /// Z: the land is closing (the teardown's latch); reply-only.
     package var landClosing: Bool
 
     package init(inserted: Bool, admitted: Bool, ticketCurrent: Bool, closed: Bool, left: Bool, failed: Bool, waiterFailed: Bool, landClosing: Bool) {
@@ -48,8 +46,7 @@ package enum JoinAnswerCell: String, Hashable, Sendable, CaseIterable {
     case retired
     /// 3: I ∧ A ∧ T ∧ C: closed outside the lanes after the admission.
     case terminalAdmitted
-    /// 4a: I ∧ A ∧ T ∧ ¬C ∧ (W ∨ Z): the waiter failed (overflow), or the land is closing (#548);
-    /// either outranks F.
+    /// 4a: I ∧ A ∧ T ∧ ¬C ∧ W: the waiter failed (overflow); W outranks F.
     case waiterFailed
     /// 4b: I ∧ A ∧ T ∧ ¬C ∧ F ∧ ¬W: failed after the admission, connection open. In production
     /// (#546 B3-3d 1c-2c, Codex C-F1) a keeper join fails after its insert only when the land
@@ -73,7 +70,7 @@ package enum JoinAnswerCell: String, Hashable, Sendable, CaseIterable {
         if flags.admitted {
             guard flags.ticketCurrent else { return .retired }
             if flags.closed { return .terminalAdmitted }
-            if flags.waiterFailed || flags.landClosing { return .waiterFailed }
+            if flags.waiterFailed { return .waiterFailed }
             if flags.failed { return .failedAfterAdmission }
             return .bound
         }

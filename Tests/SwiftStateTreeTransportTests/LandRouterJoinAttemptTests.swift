@@ -674,6 +674,36 @@ struct LandRouterJoinAttemptTests {
         #expect(await h.adapter.staleJoinAttemptsRefused == staleBefore + 1, "the older attempt wasn't refused as stale")
     }
 
+    /// r6c (#548, Codex C-S1, a contract): r6b's shape, but the newer session leaves before the
+    /// older attempt's release. The keeper's intake has nothing newer to protect (no entry, no
+    /// attempt in flight), so the older attempt joins.
+    @Test("r6c: an older attempt held before its intake joins once the newer session has left")
+    func olderAttemptJoinsAfterTheNewerLeft() async throws {
+        let h = try await AttemptHarness.make()
+        let first = SessionID("s-r6c-first")
+        let firstConnection = await h.connect(first)
+        let intake = TestGate()
+        await h.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 1) { await intake.arrive() }.hook)
+        let firstJoin = try h.startJoin(first, requestID: "join-r6c-first", player: "p1")
+        try #require(await intake.waitForArrivals(1), "the older attempt's keeper join never reached the facade")
+
+        let second = SessionID("s-r6c-second")
+        let secondConnection = await h.connect(second)
+        await h.router.onMessage(try h.joinFrame("join-r6c-second", player: "p1"), from: second)
+        try #require(await secondConnection.waitForJoinResponse(), "the newer attempt didn't join")
+        await h.transport.handleDisconnection(sessionID: second)
+        // The router forwards the disconnect to the adapter in a task of its own; then the leave's turn.
+        await h.router.waitForDisconnectForwardsForTesting()
+        _ = await h.keeper.testPort.settle(within: testHangBound)
+        try #require(await h.keeper.playerCount() == 0, "control: the newer session's leave didn't remove its entry")
+
+        intake.open()
+        await firstJoin.value
+        #expect(await firstConnection.waitForJoinResponse(), "the older attempt didn't join after the newer one left")
+        #expect(await h.adapter.isJoined(sessionID: first))
+        #expect(await h.keeper.entrySession(for: PlayerID("p1"))?.sessionID == first)
+    }
+
     /// D1 (Main's pin for r6b's fix): an older attempt already admitted (its entry inserted, its
     /// answer held at `.joinAnswerStep`) isn't voided by a newer one: the newer join's intake
     /// takes over its entry, as before.

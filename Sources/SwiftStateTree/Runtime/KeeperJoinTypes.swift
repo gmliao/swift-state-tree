@@ -23,7 +23,8 @@ struct KeeperJoinCall: Sendable {
     let admitThroughTransport: Bool
     /// The router's attempt number for this join (`LandRouter`'s per-player sequence, passed by the
     /// adapter's `admitJoin(joinAttempt:)`), nil when no router numbered it (#548). The keeper's
-    /// intake refuses an attempt older than one already holding or joining the player.
+    /// intake refuses an attempt older than one already holding or joining the player. One
+    /// router per keeper: the numbers are that router's.
     var routerAttempt: UInt64? = nil
     /// The core's join: its caller's cancel, set once by the facade's `onCancel` (MF2 on #1004).
     /// The join flow reads it at each seam before the commit (the caller's flag) and voids the

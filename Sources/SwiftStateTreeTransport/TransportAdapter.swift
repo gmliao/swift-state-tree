@@ -3202,7 +3202,10 @@ package actor TransportAdapter: TransportDelegate {
     ///
     /// Two joins of one player without a `joinAttempt` (the router passes one) are ordered by
     /// their arrival at the land's join intake, not by their call order: the one that arrives
-    /// last takes the player over (#546 B3-3d D1). Join through `LandRouter` for call order.
+    /// last takes the player over (#546 B3-3d D1). Join through `LandRouter` for call order:
+    /// with a `joinAttempt`, the keeper's intake refuses an attempt older than the player's
+    /// entry's or an in-flight attempt's (#548). An older attempt whose newer one has already
+    /// left joins: there is nothing newer to protect.
     public func performJoin(
         playerSession: PlayerSession,
         clientID: ClientID,
@@ -3279,7 +3282,10 @@ package actor TransportAdapter: TransportDelegate {
     ///
     /// Two joins of one player without a `joinAttempt` (the router passes one) are ordered by
     /// their arrival at the land's join intake, not by their call order: the one that arrives
-    /// last takes the player over (#546 B3-3d D1). Join through `LandRouter` for call order.
+    /// last takes the player over (#546 B3-3d D1). Join through `LandRouter` for call order:
+    /// with a `joinAttempt`, the keeper's intake refuses an attempt older than the player's
+    /// entry's or an in-flight attempt's (#548). An older attempt whose newer one has already
+    /// left joins: there is nothing newer to protect.
     ///
     /// `sessionID` is never reused across connections: a host or transport passes a fresh ID for every connection, also after the old one is fully gone (the contract, #652).
     /// Transport-level `.player` routing (`WebSocketTransport.send(_:to: .player(_))`) starts at
@@ -3761,10 +3767,7 @@ package actor TransportAdapter: TransportDelegate {
         if let result = joinWaiters[sessionID]?.result, case .failure(let reason) = result, reason != .disconnected { waiterFailed = true }
         return JoinAnswerFlags(
             inserted: inserted, admitted: admitted, ticketCurrent: ticketCurrent, closed: closed,
-            left: record?.left == true, failed: failed, waiterFailed: waiterFailed,
-            // Z for an unflipped answer only (#548): a join that flipped before its decision gave
-            // its client a JoinResponse and first sync, so its success stands, as every old exit's.
-            landClosing: landClosingLatch && record?.flippedSlot == nil)
+            left: record?.left == true, failed: failed, waiterFailed: waiterFailed, landClosing: landClosingLatch)
     }
 
     /// The old path's obligations against the cell's (debug only; release never traps): a
