@@ -268,7 +268,7 @@ struct SyncOutputDigestInput {
         if !drops.broadcastFields.isEmpty {
             extractionDrops["broadcast", default: []].append(contentsOf: drops.broadcastFields.sorted())
         }
-        for (player, fields) in drops.perPlayerFields where !fields.isEmpty {
+        for (player, fields) in drops.perPlayerFields where !fields.isEmpty { // unordered: into-set-or-dict
             extractionDrops[player.rawValue, default: []].append(contentsOf: fields.sorted())
         }
     }

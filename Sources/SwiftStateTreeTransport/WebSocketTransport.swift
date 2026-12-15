@@ -81,7 +81,7 @@ private final class SessionFlushWaiters: @unchecked Sendable {
     func endAll() {
         let all = lock.withLock {
             ended = true
-            let all = Array(entries.values)
+            let all = Array(entries.values) // unordered: concurrent-order-not-observable
             entries.removeAll()
             return all
         }
@@ -365,13 +365,15 @@ public actor WebSocketTransport: Transport {
         // this stop has already walked. The client IDs stay until the closes are done: a
         // disconnect callback that a close delivers reports the ID its connect was given.
         isStopped = true
-        let queues = sessionQueues
+        // By session ID (#1580): the closes and the disconnects below run one after another, so
+        // the map's per-process order would reach the wire and the delegate.
+        let queues = sessionQueues.sorted { $0.key.rawValue < $1.key.rawValue }
         // Each session's disconnect is this stop's to deliver (#1460), with the client ID its
         // connect was given, as `closeSession` delivers it: marked server-closed in this segment,
         // so the connection's own callback after the close (the NIO handler's) is a no-op
         // instead of a second leave under the client "disconnected".
-        let clientIDs = queues.keys.map { ($0, sessionToClientID[$0] ?? ClientID("disconnected")) }
-        serverClosedSessions.formUnion(queues.keys)
+        let clientIDs = queues.map { ($0.key, sessionToClientID[$0.key] ?? ClientID("disconnected")) }
+        serverClosedSessions.formUnion(queues.map(\.key))
         sessionQueues.removeAll()
         liveConnections.withLock { $0.removeAll() }
         playerSessions.removeAll()
@@ -483,12 +485,12 @@ public actor WebSocketTransport: Transport {
             }
 
         case .broadcast:
-            for queue in sessionQueues.values {
+            for queue in sessionQueues.values { // unordered: concurrent-order-not-observable
                 enqueue(message, kind: .binary, into: queue)
             }
 
         case let .broadcastExcept(excludedSessionID):
-            for (id, queue) in sessionQueues where id != excludedSessionID {
+            for (id, queue) in sessionQueues where id != excludedSessionID { // unordered: concurrent-order-not-observable
                 enqueue(message, kind: .binary, into: queue)
             }
         }
@@ -519,11 +521,11 @@ public actor WebSocketTransport: Transport {
                     logDropMissingPlayer(playerID: playerID, bytes: message.count)
                 }
             case .broadcast:
-                for queue in sessionQueues.values {
+                for queue in sessionQueues.values { // unordered: concurrent-order-not-observable
                     enqueue(message, kind: .binary, into: queue)
                 }
             case let .broadcastExcept(excludedSessionID):
-                for (id, queue) in sessionQueues where id != excludedSessionID {
+                for (id, queue) in sessionQueues where id != excludedSessionID { // unordered: concurrent-order-not-observable
                     enqueue(message, kind: .binary, into: queue)
                 }
             }
@@ -621,7 +623,7 @@ public actor WebSocketTransport: Transport {
         // Cleanup player mapping: every record of the session, pending or active, and the
         // routable index.
         mappingRecords.removeValue(forKey: sessionID)
-        for (playerID, sessionIDs) in playerSessions {
+        for (playerID, sessionIDs) in playerSessions { // unordered: per-session-bookkeeping
             if sessionIDs.contains(sessionID) {
                 playerSessions[playerID]?.remove(sessionID)
                 if playerSessions[playerID]?.isEmpty == true {
@@ -730,7 +732,7 @@ public actor WebSocketTransport: Transport {
     }
 
     /// Tests: how many mapping records the transport keeps.
-    func mappingRecordCountForTesting() -> Int { mappingRecords.values.reduce(0) { $0 + $1.count } }
+    func mappingRecordCountForTesting() -> Int { mappingRecords.values.reduce(0) { $0 + $1.count } } // unordered: count-contains
 
     /// Whether the connection of `generation` is `sessionID`'s live one (#1272, #546 B3-4 D1),
     /// read from the ledger without awaiting this actor: true live, false ended or replaced.
@@ -752,7 +754,7 @@ public actor WebSocketTransport: Transport {
     @_spi(Diagnostics) public func flushSessionQueues() async {
         // Every marker is yielded in this turn, before any wait: a frame queued after the call
         // lands behind its session's marker.
-        let markers = sessionQueues.values.compactMap { queue in
+        let markers = sessionQueues.values.compactMap { queue in // unordered: concurrent-order-not-observable
             queue.queueFlushMarker().map { (queue, $0) }
         }
         if let hook = flushMarkersQueuedForTesting {
@@ -777,14 +779,14 @@ public actor WebSocketTransport: Transport {
     /// pending marker, so a row can read "the flush hasn't returned" after the park, not after
     /// a yield. Sessions connected later don't get it.
     func setFlushParkedForTesting(_ hook: (@Sendable () -> Void)?) {
-        for queue in sessionQueues.values {
+        for queue in sessionQueues.values { // unordered: per-session-bookkeeping
             queue.flushWaiters.setOnParked(hook)
         }
     }
 
     /// Flush markers registered over every current session and not yet done (tests).
     func pendingFlushMarkersForTesting() -> Int {
-        sessionQueues.values.reduce(0) { $0 + $1.flushWaiters.pendingCount }
+        sessionQueues.values.reduce(0) { $0 + $1.flushWaiters.pendingCount } // unordered: count-contains
     }
 
     /// Closes the session once every frame queued for it so far has been handed to the
