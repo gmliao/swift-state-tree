@@ -326,8 +326,12 @@ extension DifferentialHarness {
                 #expect(index > 0 && all[index - 1] == "drain keeperLeave", "\(all)")
                 #expect(all[index].hasSuffix("true"), "\(all)")
             }
+            // Since #546 B3-3d 1c-2c the join's caller is answered at its decision, before the
+            // owed sync request, so the runner's next step can drain beside the request's body:
+            // each body follows its own harness drain, with no other request's body between.
             for index in joinSyncs {
-                #expect(index > 0 && all[index - 1] == "drain joinSyncRequest", "\(all)")
+                let drain = all[..<index].lastIndex(of: "drain joinSyncRequest")
+                #expect(drain.map { d in !all[(d + 1)..<index].contains { $0.hasPrefix("scenario joinSync") } } == true, "\(all)")
                 #expect(all[index].hasSuffix("true"), "\(all)")
             }
             #expect(result.diagnostics.syncPhasesDeferredByBackPressure == 0, "\(result.diagnostics.summary)")
