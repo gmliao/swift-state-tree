@@ -34,6 +34,11 @@ extension TransportAdapter {
     /// calls the adapter doesn't see), call this again after the keeper's join has inserted the
     /// new entry: until then the session's input is refused.
     ///
+    /// Test-only: no serving path calls this. Bound with no keeper entry, the session's input is
+    /// unfenced, so the keeper applies it for a player that never joined; a production caller
+    /// would open that path into the serving adapter, which today fences every sender with its
+    /// entry's generation (#1105, 2d).
+    ///
     /// - Parameters:
     ///   - connectionGeneration: The transport connection generation read when the session's
     ///     connection was accepted; `nil` reads the current one.
