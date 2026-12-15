@@ -324,7 +324,9 @@ struct BindFenceTests {
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
         let answer = await join.result
-        #expect((try? answer.get()) == nil || (try? answer.get())?.map(\.playerID) == nil, "the end answered success for an ended connection: \(answer)")
+        // The join flipped in its admission's step, before its end: the end answers the flip's own
+        // success, completed in turn (round 2 on #1564), never nil and never a thrown error.
+        expectFlippedJoinAnswer(answer, "a flipped join whose socket closed before its bind")
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty, "the end bound an ended connection")
         let forwarded = Task { await delegate.forward() }
         try #require(await withinHangBound { await forwarded.value }, "the disconnect never ended")
@@ -394,7 +396,9 @@ struct BindFenceJoinEndTests {
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
         let answer = await join.result
-        #expect((try? answer.get())??.playerID == nil, "the end answered success for a connection stop removed: \(answer)")
+        // The join flipped in its admission's step, before its end: the end answers the flip's own
+        // success, completed in turn (round 2 on #1564), never nil and never a thrown error.
+        expectFlippedJoinAnswer(answer, "a flipped join whose connection stop removed")
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty, "the adapter bound a connection stop removed")
         #expect(await f.adapter.endedConnectionBindsRefused == 1)
         closeGate.open()
@@ -464,7 +468,10 @@ struct BindFenceJoinEndTests {
         await f.transport.send(Data("marker".utf8), to: .session(f.session))
         try #require(await received.marker.waitForArrivals(1), "the marker never arrived")
         let frames = await received.frames
-        #expect(frames == [Data("marker".utf8)], "a pending mapping took a player send: \(frames)")
+        // The joiner flipped in its join's step (#546 B3-3d 1c-2b): its JoinResponse and first
+        // sync are session frames, already sent. No player send reached it.
+        #expect(!frames.contains(Data("to-player".utf8)), "a pending mapping took a player send: \(frames.count) frames")
+        #expect(frames.last == Data("marker".utf8))
         gate.open()
         #expect(try await join.value?.completedInTurn == true)
         #expect(await f.transport.playerSessionsForTesting(f.player) == [f.session], "the committed mapping isn't routable")
@@ -491,10 +498,16 @@ struct BindFenceJoinEndTests {
         await f.transport.handleDisconnection(sessionID: f.session)
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
-        #expect((try? await join.result.get())??.playerID == nil, "the bind didn't refuse")
+        // The join flipped in its admission's step, before its end: the end answers the flip's own
+        // success, completed in turn (round 2 on #1564), never nil and never a thrown error.
+        expectFlippedJoinAnswer(await join.result, "a flipped join whose pending mapping the bind refused")
         await f.transport.sendBatch([(Data("after".utf8), .player(f.player))])
         let frames = await received.frames
-        #expect(frames == [Data("marker".utf8)], "a pending or refused mapping took a player send: \(frames)")
+        // The joiner's own flip frames are session frames (#546 B3-3d 1c-2b); no player send
+        // reached it, pending or refused.
+        let playerSends = [Data("to-player".utf8), Data("to-player-batch".utf8), Data("after".utf8)]
+        #expect(!frames.contains(where: playerSends.contains), "a pending or refused mapping took a player send: \(frames.count) frames")
+        #expect(frames.contains(Data("marker".utf8)))
         #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player) == nil, "the refused hold leaked")
         await delegate.forward()
     }
@@ -516,7 +529,9 @@ struct BindFenceJoinEndTests {
         await f.transport.handleDisconnection(sessionID: f.session)
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
-        #expect((try? await join.result.get())??.playerID == nil, "the join bound a connection the transport removed")
+        // The join flipped in its admission's step, before its end: the end answers the flip's own
+        // success, completed in turn (round 2 on #1564), never nil and never a thrown error.
+        expectFlippedJoinAnswer(await join.result, "a flipped join closed before the transport's answer")
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
         #expect(await f.adapter.endedConnectionBindsRefused == 1, "the ledger didn't refuse")
         #expect(await f.transport.mappingRecordCountForTesting() == 0)
@@ -536,7 +551,9 @@ struct BindFenceJoinEndTests {
         await f.transport.handleDisconnection(sessionID: f.session)
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
-        #expect((try? await join.result.get())??.playerID == nil, "the end answered success for an ended connection")
+        // The join flipped in its admission's step, before its end: the end answers the flip's own
+        // success, completed in turn (round 2 on #1564), never nil and never a thrown error.
+        expectFlippedJoinAnswer(await join.result, "a flipped join with no accepted generation, then closed")
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty, "the adapter bound an ended connection")
         #expect(await f.adapter.endedConnectionBindsRefused == 1)
         await delegate.forward()
@@ -701,5 +718,22 @@ struct MappingRecordTests {
         #expect(existential.isLiveConnection(session, generation: 2) == false)
         await transport.handleDisconnection(sessionID: session)
         #expect(existential.isLiveConnection(session, generation: 1) == false)
+    }
+}
+
+/// The answer of a join that flipped before its end (#546 B3-3d 1c-2b, rounds 1 and 2 on
+/// #1564): the flip's own success, completed in turn. Neither nil (the router reads it as a
+/// denial) nor a thrown error passes.
+func expectFlippedJoinAnswer(
+    _ answer: Result<TransportAdapter.JoinResult?, any Error>, _ message: @autoclosure () -> String,
+    sourceLocation: SourceLocation = #_sourceLocation
+) {
+    switch answer {
+    case .success(let result?):
+        #expect(result.completedInTurn, "\(message()): \(result)", sourceLocation: sourceLocation)
+    case .success(nil):
+        Issue.record("\(message()): the end answered nil after the flip", sourceLocation: sourceLocation)
+    case .failure(let error):
+        Issue.record("\(message()): the end threw \(error)", sourceLocation: sourceLocation)
     }
 }

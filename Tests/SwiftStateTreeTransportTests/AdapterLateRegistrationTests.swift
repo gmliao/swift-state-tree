@@ -157,7 +157,9 @@ struct AdapterLateRegistrationTests {
         #expect(f.transport.isLiveConnection(s1, generation: 1) == false, "control: s1's connection is still live")
         gate.open()
         #expect(await withinHangBound { _ = await join.result }, "the join never ended")
-        #expect((try? await join.result.get())??.playerID == nil, "the join's end bound an ended connection")
+        // The join flipped in its admission's step, before its end: the end answers the flip's own
+        // success, completed in turn (round 2 on #1564), never nil and never a thrown error.
+        expectFlippedJoinAnswer(await join.result, "the refused bind of a flipped join")
         #expect(await f.adapter.endedConnectionBindsRefused == 1, "the ledger didn't refuse")
         #expect(await withinHangBound { await disconnect.value }, "the disconnect never ended")
         #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty, "the adapter bound an ended connection")

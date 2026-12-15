@@ -187,13 +187,14 @@ struct PortlessInitializeRecordTests {
         try await PortlessInitializeScenario.record(tick: tick, to: path)
         let now = try PortlessInitializeScenario.decodedFrames(atPath: path)
         guard tick else {
-            // The in-turn join's flip records a sync-only output before its seed (#1333; replay
-            // reproduces it, `newRecordReplays`), so the sync stream gains that entry and its
-            // indices move. Every other member is the base's.
+            // The in-turn join's flip records an output before its seed (#1333; replay reproduces
+            // it, `newRecordReplays`), so the sync stream gains that entry and its indices move.
+            // Since #546 B3-3d 1c-2b the join flips in its OnJoin turn's own pass, so the entry is
+            // that turn's (`tick`), not a sync-only turn's. Every other member is the base's.
             // Whole frames, once the flip's output is taken out of the record made now.
             #expect(now.count == base.count)
             let first = try #require(now.first)
-            #expect(try Self.streamShape(of: first) == ["syncOnly#0", "seed#1", "tick#2", "syncOnly#3"])
+            #expect(try Self.streamShape(of: first) == ["tick#0", "seed#1", "tick#2", "syncOnly#3"])
             #expect(try Self.streamShape(of: try #require(base.first)) == ["seed#0", "tick#1", "syncOnly#2"])
             for (index, pair) in zip(now, base).enumerated() {
                 let normalized = index == 0 ? try Self.removingFirstStreamEntry(of: pair.0) : try Self.canonical(pair.0)

@@ -407,9 +407,9 @@ struct LandRouterJoinTimeoutTests {
 
         // 3. Another session of the land ends, which evicts R from the ended set.
         await h.router.setJoinTimeoutForTesting(generous)
-        // B is admitted (`isJoined`) and its flip is held; B's disconnect reaches the transport,
-        // which drops its queue, and is held at the router, so the flip then sends to a session the
-        // transport no longer has: the interleaving behind #259, forced.
+        // B is admitted (`isJoined`) and held after its keeper join returned; its flip already ran
+        // in that commit step (#546 B3-3d 1c-2b). B's disconnect reaches the transport, which drops
+        // its queue, and is held at the router: #259's window, in which a frame for B finds no queue.
         let flipGate = TestGate(), bDisconnect = TestGate()
         defer { flipGate.open(); bDisconnect.open() }
         await h.adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await flipGate.arrive() })
@@ -423,8 +423,17 @@ struct LandRouterJoinTimeoutTests {
         #expect(await h.transport.connectionGeneration(for: b) == nil, "B's queue is gone")
         flipGate.open()
         await bJoin.value
-        // wall-clock: the transport's per-session drop counter has no event; the flip's frames are sent from the adapter's writer after `bJoin` returned
-        #expect(await pollUntil { await h.transport.missingSessionDropsBySession?[b] ?? 0 > 0 }, "B's flip frames dropped")
+        // B flipped in its commit step (#546 B3-3d 1c-2b), before its disconnect, so its flip's
+        // frames reached it; its end, meeting the removed connection, answers the flip's success
+        // (round 2 on #1564), so the router sends no denial.
+        #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "B's flip answer didn't run")
+        #expect(await h.router.joinsDeniedForTesting == 0, "B's flipped join was denied after its JoinResponse")
+        // #259's accounting: a frame for B reaches the transport after it dropped B's queue (B's
+        // disconnect still held at the router). It is counted against B, not against the
+        // timed-out sessions `expectTimedOut` checks. Sent at the transport: the flip's own
+        // frames went out before the disconnect (1c-2b), so nothing of the join's is late.
+        await h.transport.send(Data("late-frame-for-b".utf8), to: .session(b))
+        #expect((await h.transport.missingSessionDropsBySession?[b] ?? 0) > 0, "B's frame after its queue was gone wasn't counted as B's drop")
         bDisconnect.open()
         await bGone.value
         await h.router.waitForDisconnectForwardsForTesting()

@@ -68,6 +68,9 @@ extension DifferentialHarness {
                 cells: .all,
                 steps: witnessJoins + [
                     .connect("A", session: "s-a"),
+                    // The flip held until A's end requests its sync turn (#546 B3-3d 1c-2b): the
+                    // admission's step registers A, which would otherwise flip in that step.
+                    .check("the flip is held") { run in await run.adapter.setJoinFlipHeldForTesting(true) },
                     .arm(.adapter(.keeperJoinReturned)),
                     .startJoin("A", player: "pa"),
                     .reach(.adapter(.keeperJoinReturned)),
@@ -76,6 +79,7 @@ extension DifferentialHarness {
                     .arm(.adapter(.joinSyncRequested)),
                     .release(.adapter(.keeperJoinReturned)),
                     .reach(.adapter(.joinSyncRequested)),
+                    .check("the flip hold lifted, A's own sync turn to flip it") { run in await run.adapter.setJoinFlipHeldForTesting(false, requestingSync: false) },
                     .check("registered, not flipped") { run in
                         try expect(await !run.adapter.admittedNotRegisteredForTesting(SessionID("s-a")), "A isn't registered at joinSyncRequested")
                         try expect(await !run.adapter.joinFlippedForTesting(attemptA1), "A1 flipped before its sync request")

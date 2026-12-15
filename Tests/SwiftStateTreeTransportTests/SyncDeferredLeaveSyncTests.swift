@@ -136,7 +136,12 @@ struct SyncDeferredLeaveSyncTests {
         let plainAdapter = plain.adapter, deferredAdapter = deferred.adapter
         #expect(await deferred.keeper.inTurnDeferredTurns == plain.keeper.inTurnDeferredTurns + 1)
         #expect(await deferredAdapter.syncSkipCounts().outboundBacklog == plainAdapter.syncSkipCounts().outboundBacklog + 1)
-        #expect(await deferredAdapter.syncPhasesEnteredForTesting == plainAdapter.syncPhasesEnteredForTesting + 1)
+        let deferredPhases = await deferredAdapter.syncPhasesEnteredForTesting, plainPhases = await plainAdapter.syncPhasesEnteredForTesting
+        let deferredJoinSyncs = await deferred.keeper.joinSyncTurnsForTesting, plainJoinSyncs = await plain.keeper.joinSyncTurnsForTesting
+        // Two more: the retry, and the sync turn the flip hold's release asks for. Since #546
+        // B3-3d 1c-2b the plain arm's p4 flips in its admission's own phase; the deferred arm's
+        // held p4 flips in that released turn (before, both arms flipped p4 in a sync turn).
+        #expect(deferredPhases == plainPhases + 2, "\(cell): phases entered \(deferredPhases) vs \(plainPhases); join sync turns \(deferredJoinSyncs) vs \(plainJoinSyncs)")
         #expect(await deferredAdapter.syncPhaseCommitsForTesting == plainAdapter.syncPhaseCommitsForTesting)
         #expect(await deferred.keeper.requestedSyncTurnsForTesting == plain.keeper.requestedSyncTurnsForTesting)
     }

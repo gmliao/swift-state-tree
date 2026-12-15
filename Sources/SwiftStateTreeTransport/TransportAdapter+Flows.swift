@@ -463,7 +463,8 @@ extension AdapterFlowBehavior {
                     await leaveEntry(keeper, plan, leave, worker)
                 }
                 if plan.proceeds, plan.completesInTurn {
-                    // Admitted and not yet registered with the transport: not ready to flip.
+                    // Admitted, before the end's bind. Registered by its admission's step (#546
+                    // B3-3d 1c-2b), so ready to flip unless its flip is held.
                     await holds.at(.keeperJoinReturned)
                 }
                 return plan

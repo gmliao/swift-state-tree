@@ -246,11 +246,13 @@ private func requireArrival(
                  Comment(rawValue: issue), sourceLocation: sourceLocation)
 }
 
-/// A pre-opened gate signals registration without holding the membership queue.
+/// A pre-opened gate signals registration without holding the membership queue: one arrival
+/// per join end that reached its bind (#546 B3-3d 1c-2b: the admission's step registers the
+/// join, and the end's bind follows; before, the bind's sync request was the signal).
 private func registrationSignal(_ fixture: Fixture) async -> TestGate {
     let gate = TestGate()
     gate.open()
-    await fixture.adapter.installHolds(HoldRegistry.at(.joinSyncRequested) { await gate.arrive() })
+    await fixture.adapter.installHolds(HoldRegistry.at(.registrationGeneration) { await gate.arrive() })
     return gate
 }
 
@@ -383,35 +385,6 @@ struct TransportAdapterJoinFlipTests {
         let fixture = try await makeFixture(tick: false, onJoin: false)
         let s1 = SessionID("s1")
         _ = try await joinInTurn(fixture, session: s1, player: PlayerID("p1"))
-        try await waitForOutboundIdle(fixture)
-        #expect(await fixture.sent.kinds(for: s1) == ["joinResponse", "firstSync"])
-    }
-
-    /// The actor's `flipWaitsForRegistration` on the core (Review on #1089: the covering test,
-    /// `registrationAfterOnJoinKeepsTheStamp`, lost its negative half). While the registration
-    /// is held, neither the tick that consumes OnJoin nor a sync loop iteration flips the join.
-    @Test("Not registered with the transport yet: a consumed join doesn't flip until it is; its registration then flips it in a sync-only turn (#1090)")
-    func flipWaitsForRegistration() async throws {
-        let fixture = try await makeFixture(tick: true)
-        let gate = TestGate()
-        defer { gate.open() }
-        await fixture.adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await gate.arrive() })
-        let s1 = SessionID("s1")
-        let join = startJoin(fixture, session: s1, player: PlayerID("p1"))
-        defer { join.cancel() }
-        try await requireArrival(gate, "the join never reached keeperJoinReturned")
-        #expect(await fixture.adapter.admittedNotRegisteredForTesting(s1), "admitted, not registered (#555)")
-        try await stepTick(fixture)
-        try await loopSync(fixture)
-        #expect(await fixture.adapter.isJoiningInTurn(s1), "flipped while its registration was held")
-        try await waitForOutboundIdle(fixture)
-        #expect(await fixture.sent.kinds(for: s1) == [], "a frame went to the unregistered joiner")
-        // No periodic sync or tick runs from here on: the registration requests the sync-only
-        // turn that flips it.
-        gate.open()
-        await fixture.adapter.installHolds(nil)
-        _ = try await joinCompletion(join).get()
-        #expect(await !fixture.adapter.admittedNotRegisteredForTesting(s1))
         try await waitForOutboundIdle(fixture)
         #expect(await fixture.sent.kinds(for: s1) == ["joinResponse", "firstSync"])
     }
@@ -714,6 +687,8 @@ struct TransportAdapterJoinFlipTests {
         // s1's OnJoin is consumed by a tick while its registration is held.
         let gate = TestGate()
         defer { gate.open() }
+        // The flip held until the join's end requests its sync turn (#546 B3-3d 1c-2b).
+        await fixture.adapter.setJoinFlipHeldForTesting(true)
         await fixture.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
             .on(.keeperJoinReturned) { await gate.arrive() }
             .on(.joinSyncRequested) { await registered.arrive() }
@@ -738,6 +713,7 @@ struct TransportAdapterJoinFlipTests {
         // doesn't depend on when the adapter's own one runs) must not take the folded sync.
         gate.open()
         try await requireArrival(registered, "s1 never registered", count: 2)
+        await fixture.adapter.setJoinFlipHeldForTesting(false, requestingSync: false)
         await fixture.adapter.installHolds(nil)
         try await requireCompletion("the join-sync request never returned") {
             await fixture.keeper.requestJoinSyncTurn()
@@ -833,6 +809,8 @@ struct TransportAdapterJoinFlipTests {
             returned.open()
             gate.open()
         }
+        // The flip held until the join's end requests its sync turn (#546 B3-3d 1c-2b).
+        await fixture.adapter.setJoinFlipHeldForTesting(true)
         await fixture.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
             .on(.keeperJoinReturned) { await returned.arrive() }
             .on(.joinSyncRequested) { await gate.arrive() }
@@ -848,6 +826,7 @@ struct TransportAdapterJoinFlipTests {
         }
         returned.open()
         try await requireArrival(gate, "the join never reached joinSyncRequested")
+        await fixture.adapter.setJoinFlipHeldForTesting(false, requestingSync: false)
         #expect(await fixture.adapter.isInTurnJoinRegisteredForTesting(s1), "registered with the transport")
         #expect(await fixture.adapter.isJoiningInTurn(s1), "not flipped")
         // The named observations (#555), keyed by the attempt (no router attempt number here).
@@ -886,6 +865,8 @@ struct TransportAdapterJoinFlipTests {
         let gate = TestGate(), registered = TestGate()
         defer { gate.open() }
         registered.open()
+        // The flip held until the join's end requests its sync turn (#546 B3-3d 1c-2b).
+        await fixture.adapter.setJoinFlipHeldForTesting(true)
         await fixture.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
             .on(.keeperJoinReturned) { await gate.arrive() }
             .on(.joinSyncRequested) { await registered.arrive() }
@@ -898,6 +879,7 @@ struct TransportAdapterJoinFlipTests {
         let freeze = try await freezeLand(fixture)
         gate.open()
         try await requireArrival(registered, "s1 never registered during the freeze")
+        await fixture.adapter.setJoinFlipHeldForTesting(false, requestingSync: false)
         await fixture.adapter.installHolds(nil)
         try #require(await fixture.adapter.hasJoinsAwaitingSyncForTesting(), "s1 isn't ready to flip")
         // The join's sync-only turn runs while frozen and is skipped.
@@ -1020,6 +1002,8 @@ struct TransportAdapterJoinFlipTests {
             returned.open()
             joinGate.open()
         }
+        // The flip held until the join's end requests its sync turn (#546 B3-3d 1c-2b).
+        await f.adapter.setJoinFlipHeldForTesting(true)
         await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
             .on(.keeperJoinReturned) { await returned.arrive() }
             .on(.joinSyncRequested) { await joinGate.arrive() }
@@ -1033,6 +1017,7 @@ struct TransportAdapterJoinFlipTests {
         try await stepTick(f)
         returned.open()
         try await requireArrival(joinGate, "the join didn't register")
+        await f.adapter.setJoinFlipHeldForTesting(false, requestingSync: false)
         try #require(await f.adapter.hasJoinsAwaitingSyncForTesting(), "a ready, unflipped join")
         let freeze = try await freezeLand(f)
         try await requireCompletion("syncNow never returned") {
@@ -1122,6 +1107,9 @@ private func readyUnflippedJoin(
 ) async throws -> ReadyJoin {
     // Disable the flip timeout while the join is held across freezes and resumes.
     await f.adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil)
+    // The flip held until the join's end requests its sync turn (#546 B3-3d 1c-2b): the
+    // admission's step registers the join, which would otherwise flip in that step's sync phase.
+    await f.adapter.setJoinFlipHeldForTesting(true)
     let returned = TestGate(), requested = TestGate()
     await f.adapter.installHolds(extra(HoldRegistry<TransportAdapterHoldPoint>()
         .on(.keeperJoinReturned) { await returned.arrive() }
@@ -1142,6 +1130,7 @@ private func readyUnflippedJoin(
     }
     returned.open()
     try await requireArrival(requested, "the join didn't register")
+    await f.adapter.setJoinFlipHeldForTesting(false, requestingSync: false)
     handedOff = true
     return ReadyJoin(session: session, gate: requested, task: task)
 }
@@ -1151,18 +1140,14 @@ private func readyUnflippedJoin(
 /// A join on a tick land, held once it registered, and flipped by the tick that consumes its
 /// OnJoin input.
 private func joinOnTickLand(_ f: Fixture, session: SessionID, player: PlayerID) async throws {
-    let registered = TestGate()
-    await f.adapter.installHolds(HoldRegistry.at(.joinSyncRequested) { await registered.arrive() })
+    // #546 B3-3d 1c-2b: the join's commit tick registers and flips it; it is stepped until the
+    // join is joined.
     let join = startJoin(f, session: session, player: player)
-    // An early exit opens the hold and cancels the join, so nothing stays parked (#1105).
-    defer {
-        registered.open()
-        join.cancel()
+    defer { join.cancel() }
+    for _ in 0 ..< 8 {
+        if await f.adapter.isJoined(sessionID: session) { break }
+        try await stepTick(f)
     }
-    try await requireArrival(registered, "\(session.rawValue) never registered")
-    try await stepTick(f)
-    registered.open()
-    await f.adapter.installHolds(nil)
     #expect(try await joinCompletion(join).get().completedInTurn, "the tick flipped the join")
 
     try await waitForOutboundIdle(f)
@@ -1217,6 +1202,8 @@ struct JoinFlipAfterNotedFailureTests {
             joinGate.open()
             submit.open()
         }
+        // The flip held until the join's end requests its sync turn (#546 B3-3d 1c-2b).
+        await f.adapter.setJoinFlipHeldForTesting(true)
         await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
             .on(.keeperJoinReturned) { await returned.arrive() }
             .on(.joinSyncRequested) { await joinGate.arrive() }
@@ -1231,6 +1218,7 @@ struct JoinFlipAfterNotedFailureTests {
         try await stepTick(f)
         returned.open()
         try await requireArrival(joinGate, "the join didn't register")
+        await f.adapter.setJoinFlipHeldForTesting(false, requestingSync: false)
         try #require(await f.adapter.hasJoinsAwaitingSyncForTesting(), "a ready, unflipped join")
         if syncPlanThrows { await f.adapter.setSyncPlanFaultForTesting { throw SyncPlanFault() } }
 
@@ -1268,6 +1256,8 @@ struct JoinFlipAfterNotedFailureTests {
             returned.open()
             joinGate.open()
         }
+        // The flip held until the join's end requests its sync turn (#546 B3-3d 1c-2b).
+        await f.adapter.setJoinFlipHeldForTesting(true)
         await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
             .on(.keeperJoinReturned) { await returned.arrive() }
             .on(.joinSyncRequested) { await joinGate.arrive() }
@@ -1278,6 +1268,7 @@ struct JoinFlipAfterNotedFailureTests {
         try await stepTick(f)
         returned.open()
         try await requireArrival(joinGate, "the join didn't register")
+        await f.adapter.setJoinFlipHeldForTesting(false, requestingSync: false)
         try #require(await f.adapter.hasJoinsAwaitingSyncForTesting(), "a ready, unflipped join")
 
         // The next tick's handler calls the facade: the step refuses it and closes the gate.
@@ -1397,6 +1388,8 @@ private func readyJoinBesideAMember(_ f: Fixture) async throws -> (SessionID, Jo
     try await joinOnTickLand(f, session: s0, player: PlayerID("p0"))
     await f.adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil)
     let returned = TestGate(), joinGate = TestGate()
+    // The flip held until the join's end requests its sync turn (#546 B3-3d 1c-2b).
+    await f.adapter.setJoinFlipHeldForTesting(true)
     await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
         .on(.keeperJoinReturned) { await returned.arrive() }
         .on(.joinSyncRequested) { await joinGate.arrive() }
@@ -1415,6 +1408,7 @@ private func readyJoinBesideAMember(_ f: Fixture) async throws -> (SessionID, Jo
     try await stepTick(f)
     returned.open()
     try await requireArrival(joinGate, "the join didn't register")
+    await f.adapter.setJoinFlipHeldForTesting(false, requestingSync: false)
     try #require(await f.adapter.hasJoinsAwaitingSyncForTesting(), "a ready, unflipped join")
     handedOff = true
     return (s1, join, joinGate)

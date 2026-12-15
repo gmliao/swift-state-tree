@@ -249,12 +249,22 @@ struct TransportAdapterSyncLagTests {
                 adapter: adapter, keeper: keeper,
                 sessionID: fixture.sessionID, clientID: fixture.clientID, playerID: fixture.playerID
             )
-        } catch JoinFlipError.landClosed where failViewEncode {
+        } catch where failViewEncode && Self.isLandClosed(error) {
             // The in-turn join's firstSync is the view that doesn't encode: the land ends in the
-            // flip's sync phase, and the join answers landClosed (#1333: the builder-less join
-            // returned before its initial sync failed). The row checks the land's end.
+            // flip's sync phase, and the join answers the land's closing (#1333: the builder-less
+            // join returned before its initial sync failed). Since #546 B3-3d 1c-2b the flip runs
+            // in the join's own commit step, so the closing can reach the join as the keeper's
+            // `LandInputRejection.landClosed` instead of the flip waiter's. The row checks the
+            // land's end.
         }
         return fixture
+    }
+
+    /// The land's closing, as the flip waiter or the keeper's intake answers it.
+    static func isLandClosed(_ error: any Error) -> Bool {
+        if case .landClosed? = error as? JoinFlipError { return true }
+        if case .landClosed? = error as? LandInputRejection { return true }
+        return false
     }
 
     @Test("The lag timer and the lag decisions run on the adapter core's clock: the wake's pass closes what is due and re-arms one interval later (#546 B2-2)")

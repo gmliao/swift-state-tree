@@ -168,19 +168,16 @@ private let erasureGoldens: [InTurnEncoding: String] = [
     session(s3) first eyJraW5kIjoiam9pblJlc3BvbnNlIiwicGF5bG9hZCI6eyJqb2luUmVzcG9uc2UiOnsibGFuZElEIjoiZXJhc3VyZS1nb2xkZW4iLCJsYW5kSW5zdGFuY2VJZCI6ImVyYXN1cmUtZ29sZGVuIiwibGFuZFR5cGUiOiIiLCJwbGF5ZXJJRCI6InAzIiwicGxheWVyU2xvdCI6MjAzLCJyZXF1ZXN0SUQiOiJ0ZXN0LWpvaW4iLCJzdWNjZXNzIjp0cnVlfX19
     session(s3) frames b57da8a3928c664c 6d542833bac084f5 3a0fb1f161d4d24d 1bf3b819ba37bc5a 931b242610b1056c aedc16cd1453d1aa
     output 0 tick tick=0 b=12161962213042174405 pp=12161962213042174405 [] ev=-
-    output 1 syncOnly tick=0 b=12161962213042174405 pp=12161962213042174405 [] ev=-
-    marker 2 seed p1 rejoin=false view=6207491294624392621
-    output 3 tick tick=1 b=6714640560502661672 pp=10399490964012439009 [] ev=-
-    output 4 tick tick=2 b=15278617989882485065 pp=9878140197817277167 [] ev=-
-    output 5 syncOnly tick=2 b=12161962213042174405 pp=12161962213042174405 [] ev=-
-    marker 6 seed p2 rejoin=false view=1277246104719059031
-    output 7 tick tick=3 b=12920855434423160498 pp=464679474215127792 [] ev=-
-    output 8 tick tick=4 b=8708153770112146311 pp=6118569347528272634 [] ev=-
-    output 9 syncOnly tick=4 b=12161962213042174405 pp=12161962213042174405 [] ev=-
-    marker 10 seed p3 rejoin=false view=7164343699541886597
-    output 11 tick tick=5 b=9000522155285719668 pp=10223700645667070295 [] ev=-
-    marker 12 clear p2 rejoin=false view=-
-    output 13 tick tick=6 b=14761023785395863317 pp=2267975565664074439 [] ev=-
+    marker 1 seed p1 rejoin=false view=6207491294624392621
+    output 2 tick tick=1 b=6714640560502661672 pp=10399490964012439009 [] ev=-
+    output 3 tick tick=2 b=15278617989882485065 pp=9878140197817277167 [] ev=-
+    marker 4 seed p2 rejoin=false view=1277246104719059031
+    output 5 tick tick=3 b=12920855434423160498 pp=464679474215127792 [] ev=-
+    output 6 tick tick=4 b=8708153770112146311 pp=6118569347528272634 [] ev=-
+    marker 7 seed p3 rejoin=false view=7164343699541886597
+    output 8 tick tick=5 b=9000522155285719668 pp=10223700645667070295 [] ev=-
+    marker 9 clear p2 rejoin=false view=-
+    output 10 tick tick=6 b=14761023785395863317 pp=2267975565664074439 [] ev=-
     """,
     .opcodeJsonArray: """
     session(s1) first eyJraW5kIjoiam9pblJlc3BvbnNlIiwicGF5bG9hZCI6eyJqb2luUmVzcG9uc2UiOnsibGFuZElEIjoiZXJhc3VyZS1nb2xkZW4iLCJsYW5kSW5zdGFuY2VJZCI6ImVyYXN1cmUtZ29sZGVuIiwibGFuZFR5cGUiOiIiLCJwbGF5ZXJJRCI6InAxIiwicGxheWVyU2xvdCI6MTI1LCJyZXF1ZXN0SUQiOiJ0ZXN0LWpvaW4iLCJzdWNjZXNzIjp0cnVlfX19
@@ -190,19 +187,16 @@ private let erasureGoldens: [InTurnEncoding: String] = [
     session(s3) first eyJraW5kIjoiam9pblJlc3BvbnNlIiwicGF5bG9hZCI6eyJqb2luUmVzcG9uc2UiOnsibGFuZElEIjoiZXJhc3VyZS1nb2xkZW4iLCJsYW5kSW5zdGFuY2VJZCI6ImVyYXN1cmUtZ29sZGVuIiwibGFuZFR5cGUiOiIiLCJwbGF5ZXJJRCI6InAzIiwicGxheWVyU2xvdCI6MjAzLCJyZXF1ZXN0SUQiOiJ0ZXN0LWpvaW4iLCJzdWNjZXNzIjp0cnVlfX19
     session(s3) frames b57da8a3928c664c c4f2ddd8c710d78d 3a0fb1f161d4d24d b17a0791f92a3e03 931b242610b1056c 3d2bcc48e3e00e43
     output 0 tick tick=0 b=12161962213042174405 pp=12161962213042174405 [] ev=-
-    output 1 syncOnly tick=0 b=12161962213042174405 pp=12161962213042174405 [] ev=-
-    marker 2 seed p1 rejoin=false view=6207491294624392621
-    output 3 tick tick=1 b=6714640560502661672 pp=10399490964012439009 [] ev=-
-    output 4 tick tick=2 b=15278617989882485065 pp=9878140197817277167 [] ev=-
-    output 5 syncOnly tick=2 b=12161962213042174405 pp=12161962213042174405 [] ev=-
-    marker 6 seed p2 rejoin=false view=1277246104719059031
-    output 7 tick tick=3 b=12920855434423160498 pp=464679474215127792 [] ev=-
-    output 8 tick tick=4 b=8708153770112146311 pp=6118569347528272634 [] ev=-
-    output 9 syncOnly tick=4 b=12161962213042174405 pp=12161962213042174405 [] ev=-
-    marker 10 seed p3 rejoin=false view=7164343699541886597
-    output 11 tick tick=5 b=9000522155285719668 pp=10223700645667070295 [] ev=-
-    marker 12 clear p2 rejoin=false view=-
-    output 13 tick tick=6 b=14761023785395863317 pp=2267975565664074439 [] ev=-
+    marker 1 seed p1 rejoin=false view=6207491294624392621
+    output 2 tick tick=1 b=6714640560502661672 pp=10399490964012439009 [] ev=-
+    output 3 tick tick=2 b=15278617989882485065 pp=9878140197817277167 [] ev=-
+    marker 4 seed p2 rejoin=false view=1277246104719059031
+    output 5 tick tick=3 b=12920855434423160498 pp=464679474215127792 [] ev=-
+    output 6 tick tick=4 b=8708153770112146311 pp=6118569347528272634 [] ev=-
+    marker 7 seed p3 rejoin=false view=7164343699541886597
+    output 8 tick tick=5 b=9000522155285719668 pp=10223700645667070295 [] ev=-
+    marker 9 clear p2 rejoin=false view=-
+    output 10 tick tick=6 b=14761023785395863317 pp=2267975565664074439 [] ev=-
     """,
     .messagepack: """
     session(s1) first eyJraW5kIjoiam9pblJlc3BvbnNlIiwicGF5bG9hZCI6eyJqb2luUmVzcG9uc2UiOnsibGFuZElEIjoiZXJhc3VyZS1nb2xkZW4iLCJsYW5kSW5zdGFuY2VJZCI6ImVyYXN1cmUtZ29sZGVuIiwibGFuZFR5cGUiOiIiLCJwbGF5ZXJJRCI6InAxIiwicGxheWVyU2xvdCI6MTI1LCJyZXF1ZXN0SUQiOiJ0ZXN0LWpvaW4iLCJzdWNjZXNzIjp0cnVlfX19
@@ -212,19 +206,16 @@ private let erasureGoldens: [InTurnEncoding: String] = [
     session(s3) first eyJraW5kIjoiam9pblJlc3BvbnNlIiwicGF5bG9hZCI6eyJqb2luUmVzcG9uc2UiOnsibGFuZElEIjoiZXJhc3VyZS1nb2xkZW4iLCJsYW5kSW5zdGFuY2VJZCI6ImVyYXN1cmUtZ29sZGVuIiwibGFuZFR5cGUiOiIiLCJwbGF5ZXJJRCI6InAzIiwicGxheWVyU2xvdCI6MjAzLCJyZXF1ZXN0SUQiOiJ0ZXN0LWpvaW4iLCJzdWNjZXNzIjp0cnVlfX19
     session(s3) frames b57da8a3928c664c 6877b7a19059bc6c 11d6056e7d33f2be 58cf2cfc7ebbc8fd 15af03d0dc23fd60 58cf3afc7ebbe0c7
     output 0 tick tick=0 b=12161962213042174405 pp=12161962213042174405 [] ev=3812113697992478541
-    output 1 syncOnly tick=0 b=12161962213042174405 pp=12161962213042174405 [] ev=12161962213042174405
-    marker 2 seed p1 rejoin=false view=6207491294624392621
-    output 3 tick tick=1 b=6714640560502661672 pp=15416584634071741452 [] ev=11466907106019248095
-    output 4 tick tick=2 b=15278617989882485065 pp=14727732021009985815 [] ev=9237333404715345576
-    output 5 syncOnly tick=2 b=12161962213042174405 pp=12161962213042174405 [] ev=12161962213042174405
-    marker 6 seed p2 rejoin=false view=1277246104719059031
-    output 7 tick tick=3 b=12920855434423160498 pp=16438795650194952715 [] ev=2413134650579571844
-    output 8 tick tick=4 b=8708153770112146311 pp=12952841869340779673 [] ev=12281194636829249555
-    output 9 syncOnly tick=4 b=12161962213042174405 pp=12161962213042174405 [] ev=12161962213042174405
-    marker 10 seed p3 rejoin=false view=7164343699541886597
-    output 11 tick tick=5 b=9000522155285719668 pp=2537205782433943657 [] ev=960807339752702841
-    marker 12 clear p2 rejoin=false view=-
-    output 13 tick tick=6 b=14761023785395863317 pp=11395760379563136317 [] ev=7751768557941120978
+    marker 1 seed p1 rejoin=false view=6207491294624392621
+    output 2 tick tick=1 b=6714640560502661672 pp=15416584634071741452 [] ev=11466907106019248095
+    output 3 tick tick=2 b=15278617989882485065 pp=14727732021009985815 [] ev=9237333404715345576
+    marker 4 seed p2 rejoin=false view=1277246104719059031
+    output 5 tick tick=3 b=12920855434423160498 pp=16438795650194952715 [] ev=2413134650579571844
+    output 6 tick tick=4 b=8708153770112146311 pp=12952841869340779673 [] ev=12281194636829249555
+    marker 7 seed p3 rejoin=false view=7164343699541886597
+    output 8 tick tick=5 b=9000522155285719668 pp=2537205782433943657 [] ev=960807339752702841
+    marker 9 clear p2 rejoin=false view=-
+    output 10 tick tick=6 b=14761023785395863317 pp=11395760379563136317 [] ev=7751768557941120978
     """,
 ]
 

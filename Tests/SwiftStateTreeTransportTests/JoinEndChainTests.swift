@@ -128,7 +128,9 @@ struct JoinEndChainTests {
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
         let answer = await join.result
-        #expect((try? answer.get())??.playerID == nil, "the bind answered success for an ended connection: \(answer)")
+        // The join flipped in its admission's step, before its end: the end answers the flip's own
+        // success, completed in turn (round 2 on #1564), never nil and never a thrown error.
+        expectFlippedJoinAnswer(answer, "a flipped join disconnected during its transport step")
         #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty, "the transport mapped a removed connection")
         #expect(await f.adapter.connectionGenerations[f.session] == nil, "no generation for a mapping the transport refused")
         #expect(await f.keeper.currentState().leaves == 1, "the end didn't leave the entry it refused")
@@ -229,8 +231,10 @@ struct JoinEndChainTests {
         await f.adapter.endSessionTicketsForTeardown()
         outcome.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        // The join flipped in its OnJoin turn before the teardown (#546 B3-3d 1c-2b): its end
+        // answers the flip's success, completed in turn, never a denial (Codex M1 on #1564).
         if case .success(let answered) = await join.result {
-            #expect(answered == nil, "a join whose ticket the teardown ended was answered: \(String(describing: answered))")
+            #expect(answered?.completedInTurn == true, "a flipped join's end answered \(String(describing: answered))")
         }
         let state = await f.keeper.currentState()
         #expect(state.joins == 1)

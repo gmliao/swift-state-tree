@@ -180,7 +180,7 @@ struct SyncStreamProducerTests {
         let stream = try await f.stream()
         #expect(stream.map(\.streamIndex) == Array(0 ..< UInt64(stream.count)), "contiguous, in stream order")
         let joinTick = f.tickID(0) - 1
-        #expect(streamShape(stream) == ["tick@\(joinTick)", "syncOnly@\(joinTick)", "seed", "tick@\(f.tickID(0))", "tick@\(f.tickID(1))"])
+        #expect(streamShape(stream) == ["tick@\(joinTick)", "seed", "tick@\(f.tickID(0))", "tick@\(f.tickID(1))"])
 
         let seeds = markers(stream)
         #expect(seeds.count == 1)
@@ -227,10 +227,11 @@ struct SyncStreamProducerTests {
         let recorder = try #require(await f.keeper.getReevaluationRecorder())
         await f.keeper.waitForRecorderSubmissionsForTesting()
         // The output consumes every event emitted since the previous output. The in-turn join's
-        // tick records an output of its own (with its flip's sync-only turn), which consumed that
-        // tick's event (#1333), so the test's tick output consumes only its own.
+        // tick records an output of its own, which consumed that tick's event (#1333), so the
+        // test's tick output consumes only its own. Since #546 B3-3d 1c-2b the join flips in that
+        // tick's own pass, so no sync-only output follows it.
         let frames = await recorder.getAllFrames().filter { $0.tickId <= f.tickID(0) }
-        #expect(frames.map { $0.syncOutputs.map(\.turnKind) } == [[.tick, .syncOnly], [.tick]])
+        #expect(frames.map { $0.syncOutputs.map(\.turnKind) } == [[.tick], [.tick]])
         let output = try #require(frames.last?.syncOutputs.first { $0.turnKind == .tick })
         let expected = try frames.suffix(1).map { frame in
             let event = try #require(frame.serverEvents.first)
@@ -504,10 +505,11 @@ struct SyncStreamProducerDropTests {
         try #require(await f.keeper.waitForFailureForTesting(), "\(drop): the land failed")
         #expect(f.keeper.failure?.kind == (drop == .extraction ? .syncConversion : .syncEncode))
         let after = try await f.stream()
-        // The failing plan records nothing. For a first view, the in-turn join's own tick commits
-        // its output before the flip's plan fails (#1333); that output is the join's, not the plan's.
+        // The failing plan records nothing. Since #546 B3-3d 1c-2b a first view fails in the join's
+        // own tick, whose pass flips the join, so that tick records no output either (before, the
+        // tick committed its output and the flip's later sync-only plan failed).
         let added = Array(streamShape(after).dropFirst(streamShape(before).count))
-        #expect(added == (drop == .firstView ? ["tick@0"] : []), "\(drop): no output of the failing plan: \(streamShape(after))")
+        #expect(added == [], "\(drop): no output of the failing plan: \(streamShape(after))")
         #expect(markers(after).filter { $0.kind == .seed }.count == markers(before).filter { $0.kind == .seed }.count, "\(drop): no seed")
     }
 
@@ -522,7 +524,7 @@ struct SyncStreamProducerDropTests {
         )
         await f.tick()
         let stream = try await f.stream()
-        #expect(streamShape(stream) == ["tick@0", "syncOnly@0", "seed", "tick@\(f.tickID(0))"])
+        #expect(streamShape(stream) == ["tick@0", "seed", "tick@\(f.tickID(0))"])
         let tick = try #require(outputs(stream).last)
         #expect(tick.eventsHash == nil)
         #expect(tick.encodeDropScopes == ["events"])
@@ -545,10 +547,10 @@ struct SyncStreamProducerDropTests {
             case .marker(let marker): return marker.kind.rawValue
             }
         }
-        // The in-turn join's tick and flip come first (#1333).
-        #expect(kinds == ["tick", "syncOnly", "seed", "tick", "tick", "syncOnly", "clear"])
+        // The in-turn join's tick comes first, its flip in that tick's pass (#1333; #546 B3-3d 1c-2b).
+        #expect(kinds == ["tick", "seed", "tick", "tick", "syncOnly", "clear"])
         // Matched by the settle's stream index: the entry after the two test ticks.
-        let settle = try #require(outputs(stream).first { $0.streamIndex == 5 })
+        let settle = try #require(outputs(stream).first { $0.streamIndex == 4 })
         #expect(settle.turnKind == .syncOnly)
         #expect(settle.observedTickId == frozen.tickId)
         #expect(settle.observedTickId == f.tickID(1))
