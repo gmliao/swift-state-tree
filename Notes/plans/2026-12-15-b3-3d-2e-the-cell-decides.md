@@ -1,6 +1,6 @@
 # B3-3d 1c-2e: the cell decides every join answer (#546)
 
-Rev 0.1.1, plan only (0.1.1: §6 says how the probes move to main). Part of #546. The code it changes is 1c-2c's (the credited `.joinAnswered` and its decision); line numbers are 1c-2c's head 8edb192cd, where the probes ran. It lands after 1c-2c and 1c-2d.
+Rev 0.2, plan only (0.2: Review's interim on rev 0.1 folded: §6's rerun before 2e's code, the three oracle rows' fates, cell 6 inherited from #1588, five shoulds; 0.1.1: §6 says how the probes move to main). Part of #546. The code it changes is 1c-2c's (the credited `.joinAnswered` and its decision); line numbers are 1c-2c's head 8edb192cd, where the probes ran. It lands after 1c-2c and 1c-2d.
 
 ## 1. What decides today
 
@@ -17,14 +17,17 @@ So in production the cell decides 4a and 7's clear; everywhere else it is an ora
 The decision becomes the cell's, in full:
 - **the obligations** are the cell's (`owesLeave`, `commitsHold`, `owesLastSessionClear`), already checked against the old path on every decision the suites reach;
 - **the answer** is one function shared by every cell (§3), read from the state before any write;
-- **the bind's writes** (registration, the rebind's ticket renewal, the supersede, the session's generation) run in cell 5 (`bound`) only;
+- **the bind's writes** (registration, the rebind's ticket renewal, the supersede, the session's generation) run in cell 5 (`bound`) only. The rebind's `sessionTickets.renew` failure inside `bound` (TA:4134–4145) is unreachable by a read (a flipped join's binding is its own player); it keeps an `assertionFailure` with today's answer in release, never a silent success;
 - **the undo** of the in-step bind (`undoBindInStep`), the closed admission's undo (`joinEndUndoClosed`) and the abandoned joining mark run by cell, as the old exits ran them.
 
-Deleted: `joinEndDecide`, `joinEndBind`, `pendingJoinEnds` and `PendingJoinEnd`, `nextJoinEndKey`, the `MembershipItem` the decision builds for the old chain, `JoinEndPlan`'s `needsEntryRead` and `proceeds`, `joinEndFinish`, `checkJoinAnswerCell` and its handler. `answerJoinEnd` and `refuseJoinEndAsStale` stop being key-based writers; their side records (the stale count, `markAnsweredByClose`, `endedConnectionBindsRefused`) move into the answer function's fallbacks. A census row checks that none of the deleted names is left.
+Deleted: `joinEndDecide`, `joinEndBind`, `pendingJoinEnds` and `PendingJoinEnd`, `nextJoinEndKey`, the `MembershipItem` the decision builds for the old chain, `JoinEndPlan`'s `needsEntryRead` and `proceeds`, `PendingJoinEnd`'s `finished` and `bindActRan`, `joinEndFinish`, `checkJoinAnswerCell` and its handler. `answerJoinEnd` and `refuseJoinEndAsStale` stop being key-based writers; their side records (the stale count, `markAnsweredByClose`, `endedConnectionBindsRefused`) move into the answer function's fallbacks. A census row checks that none of the deleted names is left.
+
+**The callers at the core's end.** With the rendezvous gone, `joinAnswerCallers` is the one place a join's caller waits. 2e resumes every caller left in it when the adapter's core ends, with `MembershipItemRefused.ended` (the answer the decision's own missing-answer exit gives, TA:3634), and adds a row: a join whose answer is held when the core ends returns, and no continuation leaks.
 
 ## 3. The answer function (option (b), v2)
 
-For an inserted entry (the keeper allowed the join and returned an entry generation), from the state before the decision writes:
+For an inserted entry (the keeper allowed the join and returned an entry generation), from the state before the decision writes. 2e inherits M-1's provenance fix from #1588: the flags' provenance is the one the function reads. W and flipped together can't occur (Review's read of every exit): a flip resolves the waiter with success.
+
 
 1. **Admitted** (the record is `.admitted`):
    1. cell `bound` → the bind's success;
@@ -65,19 +68,27 @@ Each source of §3 keeps a row that reaches it (P2). 2e's PR runs a mutant per s
 | Z on a stale exit | `landClosed` | C-M4 | Z ignored (P3's v1 is this mutant, red there) |
 | ledger fallback | nil, not stale | differential "every scenario" ×6; final-frame close through the router; outbound-ceiling close; close outside the queue | the ledger counted as stale |
 | mark fallback | nil, stale, answered by close | the pinned leave-sync row; f12 failureCloses; final-frame close at `.joinAnswerStep` and `.keeperJoinOutcome` | `markAnsweredByClose` dropped |
-| unadmitted, not live / router's end | nil (stale) | the cell-7 row; attempt ended between insert and admission | the router's end skipped |
+| unadmitted, not live / router's end | nil (stale) | the cell-7 row; attempt ended between insert and admission; M8 (the router's end after the insert). 1c-2d's `voidBySupersede` is a new writer of the same end, between insert and admission: M8 covers the branch, and 2e adds a void-after-insert row once 1c-2d lands | the router's end skipped |
 | unadmitted, ledger | nil | r19b; H1 retry; H1b; M8 | the ledger skipped |
 | unadmitted, no transport | `notAttached` | the unattached row | `notAttached` → nil |
-| cell 6 (`detached`) | — | **pending**: Review's S-1 fixture on #1588 (a refused admission, then a disconnect before the decision) becomes its row, in #1588 if red there, else in 2e | — |
+| cell 6 (`detached`) | — | inherited from #1588: Review's S-1 fixture (a refused admission, then a disconnect before the decision) is lifted into #1588 as cell 6's row | 2e's mutant on cell 6's branch, red on that row |
 | cell 4b (`failedAfterAdmission`) | — | none: unreachable (C-F1) | — |
 
-The two rows that name the oracle (`TransportAdapterJoinFlipTests:464`, the disagreement handler) are re-anchored on the cell's obligations directly, since the oracle goes with the old path.
+### The three rows that use the oracle
+
+`setJoinAnswerCellDisagreementForTesting` goes with the oracle. Three tests call it at 8edb192cd:
+
+| Row | What the oracle does there | Fate in 2e |
+|---|---|---|
+| `TransportAdapterJoinFlipTests:464`, flip timeout while the answer is held | records disagreements and expects none; its mutant (the 4a gate dropped) bound the timed-out join and only the oracle saw it | **oracle-free witness**: the row checks the join's answer (`.timeout`), no member of the session and no mapping, at the answer's end. 2e's mutant on cell 4a's branch (bind instead) must be red on those checks |
+| `JoinEndChainTests:757`, cell 7's takeover | silences the oracle so the row's own checks decide | **the silencing line is removed**; the row stays as is. Round-2 mutant R5 (the owed clear dropped) stays equivalent on this row, as its doc says (the close already released the slot) |
+| `JoinAnswerLedgerSnapshotTests:61`, C-F6 | the row's whole subject: the flags and the old bind read the ledger at two moments and the oracle saw a disagreement no code made; its mutant kill reads the oracle at :78 | **retired, with a reason**: the race was between two readers of the ledger in one decision. With `joinEndBind` deleted, the cell's flags are the snapshot's only reader, so there is no second read to disagree with. 2e's census checks that `decideJoinAnswer` reads the ledger once (the snapshot) |
 
 ## 6. Pull request
 
-One PR after 1c-2c and 1c-2d merge, Part of #546: the decision as §2–§3, the deletions, the census row, §5's mutants, P4 rerun on its head (0 disagreements is then the old path's absence, so the PR keeps P4's table as the record and the rows as the guard).
+**The probes before the code.** P1–P4 ran at 8edb192cd, on 1c-2c's branch, which is squash-merged, so that commit won't be on main. P4 can't run after 2e: with the old path gone there is nothing to compare with. So once 1c-2c and 1c-2d are on main (the old path still there, M-1's fix in), P1–P4 are **rerun** on main's commit, and their new `.out` files, each naming that commit, replace these as the plan's evidence before 2e's code changes start. The line numbers here are re-anchored at that rerun. A header is never edited: it names the commit its output came from.
 
-**The probes' commit.** P1–P4 ran at 8edb192cd, on 1c-2c's branch. 1c-2c merges first, by squash, so that commit won't be on main. Once it lands, P1–P4 are **rerun** on main's merged commit and the new `.out` files committed, each naming the commit it ran at. The old outputs' headers are never edited: a header names the commit its output came from.
+**The PR.** One PR after that rerun, Part of #546: the decision as §2–§3, the deletions, the census rows, the callers' end row, §5's mutants and the three oracle rows' fates. The PR guards with §5's rows and mutants, not with P4.
 
 ## Pull requests
 
@@ -88,3 +99,5 @@ One PR after 1c-2c and 1c-2d merge, Part of #546: the decision as §2–§3, the
 Probes: all four at 1c-2c's head 8edb192cd, built and run on another macOS machine (Swift 6.4.3, debug), relayed; each patches `decideJoinAnswer` for the run and restores it. P1 — `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P1-cells.sh`, output `P1-cells.out`: decisions per cell and combination. P2 — `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P2-cells-rows.sh`, output `P2-cells-rows.out`, serial: the rows per divergent combination, with the old answer. P3 — `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P3-answer-equivalence-v1.sh`, output `P3-answer-equivalence-v1.out`: §3 without Z, 1 disagreement (C-M4). P4 — `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P4-answer-equivalence-v2.sh`, output `P4-answer-equivalence-v2.out`: §3 as written, 0 disagreements over 3266.
 
 Probes: none — rev 0.1.1 is wording only: §6 states that P1–P4 are rerun on main's merged commit after 1c-2c lands; no new output.
+
+Probes: none — rev 0.2 folds Review's interim on rev 0.1; the oracle rows' fates read the three tests at 8edb192cd (`git show`), no new output.
