@@ -553,7 +553,11 @@ struct LandFailureCloseJoinMarkTests {
         defer { gate.open() }
         await adapter.onConnect(sessionID: id, clientID: client)
         // The flip held (#546 B3-3d 1c-2b): the admission's step registers the join, so only a
-        // held flip keeps it admitted and unregistered when the failure's close comes.
+        // held flip keeps it admitted and unflipped when the failure's close comes. The hold
+        // stands for a production state: the admission step's sync phase deferred by the writer's
+        // back-pressure (`setWriterBackPressureOverrideForTesting`) leaves the join admitted,
+        // registered and unflipped at the keeper's return, and the failure's close then refuses
+        // it the same way (a throwaway run of this row with the back-pressure and no hold).
         await adapter.setJoinFlipHeldForTesting(true)
         await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await gate.arrive() })
         let join = Task {
