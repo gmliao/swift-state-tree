@@ -435,7 +435,9 @@ package enum JoinEndFailure: Equatable, Sendable {
     /// producer is found; release keeps its description.
     case unexpected(String)
 
-    package init(_ error: any Error) {
+    /// `onCensusMiss`: what a framework error outside the census does; a debug assertion by
+    /// default, replaceable so a test records it instead of trapping.
+    package init(_ error: any Error, onCensusMiss: @Sendable (String) -> Void = { assertionFailure($0) }) {
         switch error {
         case let error as JoinError: self = .join(error)
         case LandInputRejection.landClosed: self = .landClosed
@@ -451,7 +453,7 @@ package enum JoinEndFailure: Equatable, Sendable {
             // The framework's own modules are censused; any other module's error is a user's.
             let type = String(reflecting: Swift.type(of: error))
             if Self.frameworkModules.contains(where: { type.hasPrefix($0 + ".") }) {
-                assertionFailure("a keeper join threw a framework error outside census P16.4-b: \(type): \(error)")
+                onCensusMiss("a keeper join threw a framework error outside census P16.4-b: \(type): \(error)")
                 self = .unexpected(String(describing: error))
             } else {
                 self = .thrown
@@ -461,7 +463,9 @@ package enum JoinEndFailure: Equatable, Sendable {
 
     /// The modules whose errors census P16.4-b lists: an error type from any of them that isn't
     /// a case above is a new framework producer (the tripwire). Any other module's error is a user's.
-    static let frameworkModules = ["SwiftStateTree", "SwiftStateTurns", "SwiftStateTreeTransport", "Swift"]
+    /// Only modules user code can't define types in: a user throws standard-library and Foundation
+    /// errors too (a `DecodingError` from CanJoin), so "Swift" isn't one (Review M-1 on #1588).
+    static let frameworkModules = ["SwiftStateTree", "SwiftStateTurns", "SwiftStateTreeTransport"]
 
     /// The error the join's caller is thrown, equal to the one the keeper's join threw. `.thrown`
     /// has none here: the adapter answers with the object it kept.

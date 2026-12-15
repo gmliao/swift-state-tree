@@ -89,6 +89,36 @@ struct JoinEndFailureTests {
         #expect(await h.land.keeper.playerCount() == 0)
     }
 
+    /// Review M-1 on #1588: a user's error of a standard-library type (`DecodingError`) from
+    /// CanJoin reaches the caller unchanged, as on main; the census of framework errors doesn't
+    /// count it as the framework's (it counted every `Swift.` type before the fix).
+    @Test("M-1: a CanJoin that throws a DecodingError: the caller gets that DecodingError, and nothing is kept")
+    func canJoinThrowsAStandardLibraryError() async throws {
+        let definition = Land("join-end-failure", using: JoinEndFailureState.self) {
+            Rules {
+                CanJoin { _, _, _ in throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "m-1")) }
+                OnJoin { state, _ in state.joins += 1 }
+            }
+        }
+        let h = try await AdapterTestHarness(definition, initialState: JoinEndFailureState(), landID: "join-end-failure")
+        let misses = CensusMisses()
+        await h.adapter.setJoinEndCensusMissForTesting { misses.append($0) }
+        let session = SessionID("s"), client = ClientID("c")
+        await h.adapter.onConnect(sessionID: session, clientID: client)
+        var caught: (any Error)?
+        do {
+            _ = try await h.adapter.admitJoin( // keeper-entry: allow a raw join whose CanJoin throws
+                playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: session, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: "join-end-failure"))
+        } catch {
+            caught = error
+        }
+        #expect(caught is DecodingError, "the caller got \(String(describing: caught))")
+        #expect(misses.entries.isEmpty, "the user's error was counted as the framework's: \(misses.entries)")
+        await h.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(await h.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+    }
+
     /// C-M2's second row (the same on main 7d11329f6): an OnJoin resolver throws. The resolvers
     /// run before the commit, so nothing is inserted: the caller gets `.thrown`'s object, the
     /// keeper has no player and no OnJoin or OnLeave ran.
@@ -179,4 +209,11 @@ private struct JoinEndResolverBoom: Error {}
 struct JoinEndThrowingResolver: ContextResolver {
     typealias Output = JoinEndThrowingOutput
     static func resolve(ctx: ResolverContext) async throws -> JoinEndThrowingOutput { throw JoinEndResolverBoom() }
+}
+
+private final class CensusMisses: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [String] = []
+    func append(_ entry: String) { lock.withLock { stored.append(entry) } }
+    var entries: [String] { lock.withLock { stored } }
 }

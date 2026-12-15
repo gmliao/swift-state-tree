@@ -693,26 +693,26 @@ struct JoinAnswerRetryableCellTests {
 
     /// H1 (Review on 2c): a caller that retries on the same open session once answered finds
     /// the refused attempt's entry gone, as on main, where the end left it before answering.
-    /// The owed leave is held; the retry is sent the moment the first join is answered.
+    /// The owed leave is held: the first join isn't answered while it is (the answer waits for
+    /// the leave), and a retry sent once it is answered joins.
     @Test("H1: a retry on the same session after the refused join's answer joins")
     func retryAfterTheAnswerJoins() async throws {
         let f = await JoinEndChainFixture()
-        let leave = TestGate()
-        defer { leave.open() }
+        let leave = TestGate(), answered = TestGate()
+        defer { leave.open(); answered.open() }
         let first = try await f.joinEndedAtItsAdmission(holdingTheOwedLeave: leave)
-        try #require(await leave.waitForArrivals(1), "the refused join's leave was never owed")
         let retry = Task { () -> Result<TransportAdapter.JoinResult?, any Error> in
             _ = await first.result
+            await answered.arrive()
             return await f.admit().result
         }
-        // A caller answered before the owed leave retries inside the window; one answered after
-        // it can't. The bound only ends the wait when the answer waits for the leave.
-        let answeredInWindow: Bool
-        if case .finished = await raceDeadline(.seconds(2), { _ = await first.result }) { answeredInWindow = true } else { answeredInWindow = false }
-        if answeredInWindow { _ = await withinHangBound { _ = await retry.value } }
+        try #require(await leave.waitForArrivals(1), "the refused join's leave was never owed")
+        // One hop for a caller answered before the leave to arrive (round-2 mutant R3).
+        await Task.yield()
+        #expect(answered.arrivalCount == 0, "the refused join was answered before its entry's leave")
+        answered.open()
         leave.open()
         let retried = await retry.value
-        print("H1-PROBE answeredInWindow=\(answeredInWindow) retry=\(retried)")
         #expect(try retried.get()?.playerID == f.player, "the retry was refused: \(retried)")
     }
 
@@ -729,18 +729,44 @@ struct JoinAnswerRetryableCellTests {
         let s2 = SessionID("s2")
         _ = await f.transport.handleConnection(sessionID: s2, connection: JoinEndChainConnection())
         let second = f.admit(attemptEnd: JoinAttemptEnd(), session: s2, client: ClientID("c2"))
-        let secondResult: Bool
-        if case .finished = await raceDeadline(.seconds(5), { _ = await second.result }) { secondResult = true } else { secondResult = false }
         leave.open()
         _ = await first.result
         let reconnected = await second.result
         await f.adapter.waitForJoinAnswerOwedIdleForTesting()
         let state = await f.keeper.currentState()
         let entry = await f.keeper.entrySession(for: f.player)
-        print("H1b-PROBE secondBeforeLeave=\(secondResult) second=\(reconnected) joins=\(state.joins) leaves=\(state.leaves) entry=\(String(describing: entry))")
         #expect(try reconnected.get()?.sessionID == s2)
         #expect(entry?.sessionID == s2, "the reconnect's entry was left by the old attempt's owed leave")
         #expect(state.leaves == 1)
+    }
+
+    /// Cell 6 (§R6.3, `detached`, Review S-1): an inserted join the admission refused (its attempt
+    /// ended in the step), then the session's disconnect before the answer's decision. The entry
+    /// is left once, nothing is bound or kept, and the old path agrees with the cell.
+    @Test("Cell 6: an inserted, unadmitted join whose session disconnected before its answer leaves its entry once")
+    func detachedCellLeavesTheEntryOnce() async throws {
+        let f = await JoinEndChainFixture()
+        let disagreements = WindowDisagreements()
+        await f.adapter.setJoinAnswerCellDisagreementForTesting { disagreements.append($0) }
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) { await gate.arrive() }.hook)
+        let join = try await f.joinEndedAtItsAdmission()
+        try #require(await gate.waitForArrivals(1), "the answer never reached its step")
+        await f.adapter.onDisconnect(sessionID: f.session, clientID: f.client)
+        gate.open()
+        let result = await join.result
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(try result.get() == nil)
+        let state = await f.keeper.currentState()
+        #expect(state.joins == 1 && state.leaves == 1, "joins \(state.joins), leaves \(state.leaves)")
+        #expect(await f.keeper.entrySession(for: f.player) == nil)
+        #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
+        #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+        #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player) == nil)
+        #expect(await f.transport.mappingHoldsTaken == 1)
+        #expect(await f.transport.mappingHoldsSettled == 1)
+        #expect(disagreements.entries.isEmpty, "\(disagreements.entries)")
     }
 
     /// Cell 7 (§R6.3, C-M5): p1 joined on s1; a takeover join of p1 on s2 is inserted (retiring
@@ -820,7 +846,6 @@ struct JoinAnswerRetryableCellTests {
         // The transport's disconnect returns after the adapter's, whose keeper leave it awaits.
         let left = await f.keeper.entrySession(for: f.player) == nil
         let state = await f.keeper.currentState()
-        print("LEAK-PROBE left=\(left) joins=\(state.joins) leaves=\(state.leaves) mapping=\(String(describing: await f.transport.mappingRecordForTesting(f.session, for: f.player)))")
         #expect(left, "the keeper kept the disconnected joiner")
         #expect(state.leaves == 1)
         #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player)?.active != true)
@@ -882,4 +907,11 @@ private struct WindowRecordingConnection: WebSocketConnection {
     let frames: WindowFrames
     func send(_ data: Data, kind: WebSocketFrameKind) async throws { await frames.note(data) }
     func close() async throws {}
+}
+
+private final class WindowDisagreements: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [String] = []
+    func append(_ entry: String) { lock.withLock { stored.append(entry) } }
+    var entries: [String] { lock.withLock { stored } }
 }

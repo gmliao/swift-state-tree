@@ -3197,6 +3197,8 @@ package actor TransportAdapter: TransportDelegate {
     ///   the join completes in a turn (#69): this method returns once the session's JoinResponse
     ///   and firstSync were committed after OnJoin (`completedInTurn`), or throws
     ///   `JoinFlipError`. The membership queue is not held while it waits.
+    /// Transport-level `.player` routing (`WebSocketTransport.send(_:to: .player(_))`) starts at
+    /// the session mapping's commit, which runs after this returns (#546 B3-3d 1c-2c).
     public func performJoin(
         playerSession: PlayerSession,
         clientID: ClientID,
@@ -3214,6 +3216,8 @@ package actor TransportAdapter: TransportDelegate {
     /// A join without a JoinResponse builder: it doesn't complete in a turn, so the caller sends
     /// the JoinResponse itself and then calls `syncStateForNewPlayer` (#1333). Tests and the
     /// benchmarks join this way; the router joins in turn.
+    /// Transport-level `.player` routing (`WebSocketTransport.send(_:to: .player(_))`) starts at
+    /// the session mapping's commit, which runs after this returns (#546 B3-3d 1c-2c).
     @available(*, deprecated, message: "join through LandRouter, or pass joinResponse: so the join completes in a turn (#1333)")
     public func performJoin(
         playerSession: PlayerSession,
@@ -3270,6 +3274,8 @@ package actor TransportAdapter: TransportDelegate {
     /// first, as a registration's `deadline:`).
     ///
     /// `sessionID` is never reused across connections: a host or transport passes a fresh ID for every connection, also after the old one is fully gone (the contract, #652).
+    /// Transport-level `.player` routing (`WebSocketTransport.send(_:to: .player(_))`) starts at
+    /// the session mapping's commit, which runs after this returns (#546 B3-3d 1c-2c).
     public func admitJoin(
         playerSession: PlayerSession,
         clientID: ClientID,
@@ -3558,6 +3564,7 @@ package actor TransportAdapter: TransportDelegate {
         // the core, then its one post, the credited `.joinAnswered`. Its step records the answer,
         // and its flush decides it (`decideJoinAnswer`) and answers this task's caller. Nothing
         // here reads or writes the adapter's state after an await.
+        let censusMiss = joinEndCensusMiss
         let completion = Task { () async throws -> JoinResult? in
             let ended: JoinAnswerEnd
             var thrown: (any Error)?
@@ -3566,7 +3573,7 @@ package actor TransportAdapter: TransportDelegate {
                 ended = .answered(allowed: outcome.decision == .allow, admitted: outcome.admitted,
                                   refusedStale: outcome.refusedStale, entryGeneration: outcome.entryGeneration)
             } catch {
-                let failure = JoinEndFailure(error)
+                let failure = JoinEndFailure(error, onCensusMiss: censusMiss)
                 if failure == .thrown { thrown = error }
                 ended = .failed(failure)
             }
@@ -3651,8 +3658,9 @@ package actor TransportAdapter: TransportDelegate {
         item.key = key
         item.playerID = answer.playerID
         item.clientID = caller.clientID
-        // §R6.3's cell, from the state before the old path's checks change it: it decides the
-        // cleanup obligations (the leave by generation, commit or undo, the last-session clear).
+        // §R6.3's cell, from the state before the old path's checks change it. It decides 4a and
+        // cell 7's clear (and when a refusal that owes a leave is answered); elsewhere it is a
+        // debug oracle against the old path (`checkJoinAnswerCell`); 2e makes it decide.
         // One observation of the transport's ledger for the whole decision (C-F6): it is read
         // off this actor, so the cell's flags and the bind must not read it twice.
         joinAnswerLedgerEnded = joinAttempts[sessionID].map { connectionEnded($0.mappedGeneration ?? $0.connectionGeneration, of: sessionID) } ?? false
@@ -3813,7 +3821,16 @@ package actor TransportAdapter: TransportDelegate {
 
     /// The decision's one read of the transport's ledger (C-F6), set for its segment only.
     private var joinAnswerLedgerEnded: Bool?
-    /// Z (§R6.3): the teardown's latch, set before its core send (C-M4).
+    /// What a keeper-join error outside census P16.4-b does (`JoinEndFailure`): a debug assertion;
+    /// a test replaces it to record one instead of trapping.
+    private var joinEndCensusMiss: @Sendable (String) -> Void = { assertionFailure($0) }
+    func setJoinEndCensusMissForTesting(_ handler: @escaping @Sendable (String) -> Void) { joinEndCensusMiss = handler }
+    /// Z (§R6.3): the teardown's latch, set before its core send (C-M4). Set once, at the land's
+    /// end, and never cleared: its production callers are `onLandDestroyed` (after the keeper's
+    /// destroy; `LandManager.removeLand` then drops this instance's adapter, and a newer instance
+    /// gets its own) and the host shutdown's `endSessions(ofAbandoned:)`. The adapter isn't
+    /// reused after either, so a join it answers later meets a destroyed keeper. A test that
+    /// calls `endSessionTicketsForTeardown` and then joins again is outside production.
     private var landClosingLatch = false
     /// What a disagreement between the old path and the cell does: a debug assertion; a test
     /// replaces it to observe one.
