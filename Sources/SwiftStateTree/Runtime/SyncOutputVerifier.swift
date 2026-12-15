@@ -117,9 +117,19 @@ public enum SyncOutputSkipReason: String, Sendable, CaseIterable, Comparable {
     case broadcastNotCommitted = "broadcast not committed"
     /// An opcode 107 output without an events hash, and no events drop recorded.
     case eventsHashMissing = "events hash missing"
+    /// A per-player output that didn't address a departed player (#1275): the output lists the
+    /// player in `perPlayerUnverified`, and a clear of the player follows it, before the next
+    /// output and with no seed of the player in between. Every clear ends the player's view,
+    /// whatever ended it (a leave, a supersede, a keeper takeover), so its sessions had ended
+    /// before its clear (#553), which the record states: nothing is left unexplained. Benign.
+    /// Sync lag's pause (#572) has no clear after its rounds and they stay unverifiable, except
+    /// the last one before a clear that ends the paused view (the player leaves, or a resync
+    /// clears and seeds it again: the seed comes after the next output). A seed in between (the
+    /// player back before the next output) keeps the output unverifiable.
+    case playerDeparted = "per-player output not addressed: the player's clear follows it"
 
     /// The reasons that allow `passed`.
-    public static let benign: Set<SyncOutputSkipReason> = [.perPlayerResent, .viewSentLater]
+    public static let benign: Set<SyncOutputSkipReason> = [.perPlayerResent, .viewSentLater, .playerDeparted]
 
     public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
 }
@@ -379,7 +389,14 @@ package struct SyncOutputShadow<State: StateNodeProtocol> {
         resendsNotSeen += pendingResends.removeValue(forKey: playerID) ?? 0
     }
 
-    package mutating func output(_ output: ReevaluationRecordedSyncOutput, observedTickId: Int64, state: State) {
+    /// `departed`: the players this output lists in `perPlayerUnverified` that the record shows
+    /// departing (`SyncOutputSkipReason.playerDeparted`, found by the driver).
+    package mutating func output(
+        _ output: ReevaluationRecordedSyncOutput,
+        observedTickId: Int64,
+        state: State,
+        departed: Set<String> = []
+    ) {
         var staged = SyncEngine.StagedCaches()
         var drops = ExtractionDrops()
 
@@ -453,7 +470,13 @@ package struct SyncOutputShadow<State: StateNodeProtocol> {
                 // so nothing later reads it.
                 if unverified.contains(playerID.rawValue), !unverifiableViews.contains(playerID),
                    !uncommitted.contains(playerID.rawValue) {
-                    noteUnverifiable(playerID, at: position, "listed in perPlayerUnverified with a verifiable view: the output didn't address the player (its sessions ended before its clear, #553, or sync lag left them out, #572); the record states no further reason")
+                    if departed.contains(playerID.rawValue) {
+                        // The record states why: its clear follows, before the next output and
+                        // with no seed of it in between (#1275).
+                        skip(.playerDeparted, \.perPlayer)
+                    } else {
+                        noteUnverifiable(playerID, at: position, "listed in perPlayerUnverified with a verifiable view: the output didn't address the player (its sessions ended before its clear, #553, or sync lag left them out, #572); the record states no further reason")
+                    }
                     continue
                 }
                 let perPlayerSnapshot = Self.substituting(
@@ -980,7 +1003,7 @@ package struct SyncOutputReplayDriver<State: StateNodeProtocol> {
                 malformed = "sync output \(output.index) has no observedTickId"
                 return
             }
-            shadow.output(output, observedTickId: observed, state: state)
+            shadow.output(output, observedTickId: observed, state: state, departed: departedPlayers(of: output))
         case .marker(let marker):
             switch marker.kind {
             case .initialize:
@@ -999,6 +1022,27 @@ package struct SyncOutputReplayDriver<State: StateNodeProtocol> {
                 shadow.clear(PlayerID(player))
             }
         }
+    }
+
+    /// The players the output at `entries[next]` lists in `perPlayerUnverified` that the record
+    /// shows departing (#1275): a clear of the player among the markers between this output and
+    /// the next one, and no seed of the player there (back before the next output: not departed).
+    private func departedPlayers(of output: ReevaluationRecordedSyncOutput) -> Set<String> {
+        guard let listed = output.perPlayerUnverified, !listed.isEmpty else { return [] }
+        var cleared: Set<String> = []
+        var seeded: Set<String> = []
+        var index = next + 1
+        while index < entries.count, case .marker(let marker) = entries[index] {
+            if let player = marker.playerID {
+                switch marker.kind {
+                case .clear: cleared.insert(player)
+                case .seed: seeded.insert(player)
+                default: break
+                }
+            }
+            index += 1
+        }
+        return Set(listed).intersection(cleared).subtracting(seeded)
     }
 
     /// The key of the state the entry reads (`step`); nil when it reads none (clear,

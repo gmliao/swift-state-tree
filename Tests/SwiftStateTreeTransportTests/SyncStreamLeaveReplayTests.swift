@@ -360,15 +360,15 @@ struct SyncStreamLeaveReplayTests {
             #expect(result.recordedPassMismatches.isEmpty, "\(result.recordedPassMismatches)")
         }
         // From record 3.4 a tickless land's entries are located by pass ordinal (#563), so both
-        // land kinds verify. A tickless leave's output doesn't address the departed p2: that one
-        // per-player scope is unverifiable, so the verdict is partial, never a mismatch.
-        if !tick && leaveCase != .otherSessionRemains {
-            #expect(sync.verdict == .partial, "\(sync.summary)")
-            #expect(sync.perPlayer.unverifiable == 1, "\(sync.summary)")
-        } else {
-            #expect(sync.verdict == .passed, "\(sync.summary)")
-            #expect(sync.perPlayer.unverifiable == 0, "\(sync.summary)")
-        }
+        // land kinds verify. A tickless leave's output doesn't address the departed p2, and p2's
+        // clear follows it before the next output (a rejoin's seed comes after that output): the
+        // verifier skips that one per-player scope as departed (#1275), so every case passes.
+        #expect(sync.verdict == .passed, "\(sync.summary)")
+        #expect(sync.perPlayer.unverifiable == 0, "\(sync.summary)")
+        let departs = !tick && leaveCase != .otherSessionRemains
+        #expect(sync.perPlayer.skipped == (departs ? 1 : 0), "\(sync.summary)")
+        let departed = sync.skipReasons.first { $0.key == .playerDeparted }?.value ?? 0
+        #expect(departed == (departs ? 1 : 0), "\(sync.summary)")
         #expect(sync.broadcast.compared > 0)
         #expect(sync.perPlayer.compared > 0)
         #expect(sync.seed.compared == (leaveCase == .lastSession ? 2 : 3))

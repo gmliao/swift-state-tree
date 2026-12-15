@@ -7,8 +7,10 @@ import SwiftStateTreeTestSupport
 // #572: a player whose session sync lag pauses (`resyncPending`) gets no frame while paused, and
 // the plan has no per-player entry for it. The output of each such round lists the player in
 // `perPlayerUnverified`, so replay neither compares nor stages it there: the verdict is partial,
-// with those scopes counted unverifiable, instead of a false per-player mismatch. A live record
-// of each case replays on a tick land with in-turn sync.
+// with those scopes counted unverifiable, instead of a false per-player mismatch. The last such
+// round before p2's clear (its leave, or its resync's) is skipped instead (#1275): the clear ends
+// the view that round left out. A live record of each case replays on a tick land with in-turn
+// sync.
 
 /// How the script ends after p2's pause.
 enum SyncLagReplayCase: String, CaseIterable, Sendable, CustomTestStringConvertible {
@@ -55,8 +57,9 @@ private struct SyncLagCaseRecord {
 }
 
 /// Plays the case live with in-turn sync, sync sequences (so sync lag is tracked), a manual
-/// sync-lag clock and the sync stream recorded; saves the record to `path`.
-private func recordSyncLagCase(_ lagCase: SyncLagReplayCase, path: String) async throws -> SyncLagCaseRecord {
+/// sync-lag clock and the sync stream recorded; saves the record to `path`. With `oneRound`, the
+/// pause lasts one round (p1's change) instead of three.
+private func recordSyncLagCase(_ lagCase: SyncLagReplayCase, path: String, oneRound: Bool = false) async throws -> SyncLagCaseRecord {
     let keeper = LandKeeper<TurnBoundaryState>(
         definition: makeSyncLagReplayLand(),
         initialState: TurnBoundaryState(),
@@ -129,10 +132,10 @@ private func recordSyncLagCase(_ lagCase: SyncLagReplayCase, path: String) async
         clock.advance(3.5)
         await ack(1)
     }
-    try await act(2, 7)
+    if !oneRound { try await act(2, 7) }
     // p1's own per-player change in a round that leaves p2 out: p1 is addressed and hashed there.
     try await act(1, 3)
-    try await act(2, 8)
+    if !oneRound { try await act(2, 8) }
     switch lagCase {
     case .control:
         break
@@ -205,12 +208,56 @@ struct SyncLagReplayTests {
         #expect(result.recordCompleteness == .complete)
         let sync = result.syncOutput
         // Coverage drops where p2 was left out, and the count says so: each such scope is
-        // unverifiable, not silently skipped. p1 stays compared throughout.
-        #expect(sync.perPlayer.unverifiable == unaddressed.count, "\(sync.summary)")
+        // unverifiable, not silently skipped, except the last one, which p2's clear follows with
+        // no output in between (the leave's clear, or the resync's: its seed comes after the next
+        // output): the clear ends that view, so it counts as a departure's skip (#1275). p1 stays
+        // compared throughout.
+        let departed = sync.skipReasons.first { $0.key == .playerDeparted }?.value ?? 0
+        if lagCase == .control {
+            #expect(sync.perPlayer.unverifiable == 0, "\(sync.summary)")
+            #expect(departed == 0, "\(sync.summary)")
+        } else {
+            let last = try #require(unaddressed.last)
+            let clear = try #require(record.p2Markers.first { $0.kind == .clear })
+            #expect(!record.outputs.contains { $0.streamIndex > last.streamIndex && $0.streamIndex < clear.streamIndex }, "\(lists), clear \(clear.streamIndex)")
+            #expect(sync.perPlayer.unverifiable == unaddressed.count - 1, "\(sync.summary)")
+            #expect(sync.perPlayer.skipped == 1, "\(sync.summary)")
+            #expect(departed == 1, "\(sync.summary)")
+        }
         #expect(sync.verdict == (lagCase == .control ? .passed : .partial), "\(sync.summary)")
         #expect(sync.perPlayer.compared > 0, "\(sync.summary)")
         #expect(sync.broadcast.compared > 0, "\(sync.summary)")
         // Resume: the resync's seed is compared like the join's.
         #expect(sync.seed.compared == (lagCase == .resume ? 3 : 2), "\(sync.summary)")
+    }
+
+    @Test(
+        "A sync-lag pause of one round that a clear ends (p2's leave, or its resync's clear) is a departed skip, not unverifiable: the record passes (#1275, #572)", .joinBudgetOff,
+        arguments: [SyncLagReplayCase.leave, .resume]
+    )
+    func oneRoundPauseThenClearPasses(lagCase: SyncLagReplayCase) async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("sync-lag-replay-\(UUID().uuidString).sstr").path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let record = try await recordSyncLagCase(lagCase, path: path, oneRound: true)
+        #expect(record.pendingMarks == 1)
+        #expect(record.resyncs == (lagCase == .resume ? 1 : 0))
+        let unaddressed = record.outputs.filter { $0.perPlayerUnverified?.contains("p2") == true }
+        let lists = "\(record.outputs.map { "\($0.streamIndex): \($0.perPlayerUnverified ?? [])" })"
+        #expect(unaddressed.count == 1, "\(lists)")
+        let listed = try #require(unaddressed.first)
+        let clear = try #require(record.p2Markers.first { $0.kind == .clear })
+        #expect(!record.outputs.contains { $0.streamIndex > listed.streamIndex && $0.streamIndex < clear.streamIndex }, "\(lists), clear \(clear.streamIndex)")
+
+        let result = try await ReevaluationEngine.run(
+            definition: makeSyncLagReplayLand(),
+            initialState: TurnBoundaryState(),
+            recordFilePath: path
+        )
+        let sync = result.syncOutput
+        // Before #1275 this was partial with that one round unverifiable.
+        #expect(sync.verdict == .passed, "\(sync.summary)")
+        #expect(sync.perPlayer.unverifiable == 0, "\(sync.summary)")
+        #expect(sync.perPlayer.skipped == 1, "\(sync.summary)")
+        #expect((sync.skipReasons[.playerDeparted] ?? 0) == 1, "\(sync.summary)")
     }
 }
