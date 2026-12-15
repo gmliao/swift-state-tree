@@ -155,6 +155,17 @@ private actor GatedRunner: ReevaluationRunnerProtocol {
     }
 }
 
+
+/// Spins on `condition` (state that changes off this task, with no event to await) under
+/// `testHangBound`: `false` if the bound ran out, so a hang fails the row instead of running
+/// to the suite's time limit (#1399).
+private func untilHangBound(_ condition: @escaping @Sendable () -> Bool) async -> Bool {
+    await withinHangBound {
+        // wall-clock: runner phase and run log have no event; bounded by testHangBound
+        while !condition(), !Task.isCancelled { await Task.yield() }
+    }
+}
+
 @Suite("Monitor tickets", .joinBudgetOff, .timeLimit(.minutes(2)))
 struct MonitorTicketTests {
     // MARK: Ticket kinds
@@ -236,7 +247,7 @@ struct MonitorTicketTests {
         let run = ReevaluationMonitorRun(landType: liveType, recordFilePath: "/records/ticket.json")
         runner.startVerification(landType: run.landType, recordFilePath: run.recordFilePath)
         // The runner is set (phase .verifying) before its first step, which the gate holds.
-        while runner.getStatus().phase != .verifying { try Task.checkCancellation(); await Task.yield() }
+        try #require(await untilHangBound { runner.getStatus().phase == .verifying }, "the run never reached .verifying")
 
         let ticket = runner.generationForTesting()
         var state = ReevaluationMonitorState()
@@ -262,10 +273,10 @@ struct MonitorTicketTests {
         runner.startVerification(landType: run.landType, recordFilePath: run.recordFilePath)
         if phase == "loading" {
             // `createRunner` holds on the gate, so the run stays in `.loading`.
-            while log.runs.isEmpty { try Task.checkCancellation(); await Task.yield() }
+            try #require(await untilHangBound { !log.runs.isEmpty }, "the run never created its runner")
             #expect(runner.getStatus().phase == .loading)
         } else {
-            while runner.getStatus().phase != .verifying { try Task.checkCancellation(); await Task.yield() }
+            try #require(await untilHangBound { runner.getStatus().phase == .verifying }, "the run never reached .verifying")
             runner.pause()
             #expect(runner.getStatus().phase == .paused)
         }
@@ -314,7 +325,7 @@ struct MonitorTicketTests {
         let old = try #require(runner.verificationTaskForTesting())
         // A direct start while the old run is inside its step: that step still returns a result.
         runner.startVerification(landType: liveType, recordFilePath: "/new")
-        while runner.getStatus().phase != .verifying { try Task.checkCancellation(); await Task.yield() }
+        try #require(await untilHangBound { runner.getStatus().phase == .verifying }, "the run never reached .verifying")
         let current = try #require(runner.verificationTaskForTesting())
 
         oldGate.release()
@@ -382,7 +393,7 @@ struct MonitorTicketTests {
         try await join.value
         #expect(runner.generationForTesting() == 1, "the join's turn requested the run")
         await runner.waitForRunsStartedForTesting(1)
-        while runner.getStatus().phase != .verifying { try Task.checkCancellation(); await Task.yield() }
+        try #require(await untilHangBound { runner.getStatus().phase == .verifying }, "the run never reached .verifying")
 
         // The land admits one player. A rejoin mid-run keeps the same run.
         try await keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"))
