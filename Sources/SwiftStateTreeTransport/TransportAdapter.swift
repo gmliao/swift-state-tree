@@ -28,6 +28,9 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// end chain's `.keeperJoinReturned` and its join-end `.registrationGeneration` and
     /// `.registrationTransportAnswered`.
     case joinAnswerStep
+    /// A join answer's owed leave by generation (#546 B3-3d 1c-2c), before its keeper call: the
+    /// entry the answer leaves is still the keeper's.
+    case joinAnswerOwedLeave
     /// The delayed follow-up of a dropped initial sync (#564), before its `syncNow()`, so a test
     /// decides when that cycle runs instead of racing its 100 ms delay.
     case failedPlanFollowUp
@@ -2924,6 +2927,7 @@ package actor TransportAdapter: TransportDelegate {
         }
         // `keeperStarted → admitted` under the attempt end's lock (#546 B3-3d 1c, rev 13): false
         // once any ender ended the attempt, so the ended check and the move are one step.
+        beforeAdmissionAdvanceForTesting?(sessionID)
         if let attemptEnd = expected.attemptEnd, !attemptEnd.advance(to: .admitted) { return .notAdmitted }
         joinAttempts[sessionID]?.state = .admitted(entryGeneration)
         _ = admitJoining(
@@ -3717,6 +3721,7 @@ package actor TransportAdapter: TransportDelegate {
     }
 
     private func leaveForJoinAnswer(_ keeper: any AdapterKeeperPort, _ plan: JoinEndPlan, _ generation: Epoch) async {
+        await holds.at(.joinAnswerOwedLeave)
         guard let failure = await Self.leaveEntryForJoinEnd(keeper: keeper, playerID: plan.playerID, generation: generation) else { return }
         logJoinEndLeaveFailure(plan, failure)
     }
@@ -3741,6 +3746,12 @@ package actor TransportAdapter: TransportDelegate {
     /// Tests: the adapter core's outputs dropped for a key that wasn't live (r31, r31b: a join
     /// answer's decision is never one of them).
     var coreDroppedOutputsForTesting: Int { core.stats.droppedOutputs }
+
+    /// Tests: runs in the admission's segment just before `advance(to: .admitted)`, where the
+    /// router's `removeSession` can end the attempt from another thread (M8, cell 8): a test
+    /// marks the attempt ended here, which no hold can do inside the keeper's step.
+    var beforeAdmissionAdvanceForTesting: (@Sendable (SessionID) -> Void)?
+    func setBeforeAdmissionAdvanceForTesting(_ hook: (@Sendable (SessionID) -> Void)?) { beforeAdmissionAdvanceForTesting = hook }
 
     /// Tests: what the join answers leave behind: answers recorded and not decided (the
     /// machine's table), callers waiting, and user errors kept (r18's extension: all zero).

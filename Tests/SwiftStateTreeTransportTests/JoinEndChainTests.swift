@@ -634,3 +634,106 @@ struct JoinOwedCommandEndsTests {
         #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
     }
 }
+
+extension JoinEndChainFixture {
+    /// The fixture's join with the router's attempt mark passed in, as the router passes it.
+    func admit(attemptEnd: JoinAttemptEnd, session: SessionID? = nil, client: ClientID? = nil) -> Task<TransportAdapter.JoinResult?, any Error> {
+        let session = session ?? self.session, client = client ?? self.client
+        return Task { [adapter, player] in
+            try await adapter.admitJoin(
+                playerSession: PlayerSession(playerID: player.rawValue), clientID: client, sessionID: session,
+                authInfo: nil, connectionGeneration: nil,
+                joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound),
+                joinAttempt: 1, joinDeadline: nil, attemptEnd: attemptEnd)
+        }
+    }
+
+    /// Cell 8 (§R6.3, retryable): the router ends the attempt (its `removeSession` mark, the
+    /// forwarded disconnect not yet in) after the keeper's commit inserted the entry and before
+    /// the admission's advance, in the same step: a cross-thread race, forced by the test hook.
+    /// The keeper inserts, the admission refuses the ended attempt, the connection stays open.
+    func joinEndedAtItsAdmission(holdingTheOwedLeave leave: TestGate? = nil) async throws -> Task<TransportAdapter.JoinResult?, any Error> {
+        _ = await transport.handleConnection(sessionID: session, connection: JoinEndChainConnection())
+        if let leave {
+            await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerOwedLeave, arrival: 1) { await leave.arrive() }.hook)
+        }
+        let attemptEnd = JoinAttemptEnd()
+        let target = session
+        await adapter.setBeforeAdmissionAdvanceForTesting { if $0 == target { attemptEnd.markEnded() } }
+        return admit(attemptEnd: attemptEnd)
+    }
+}
+
+/// #546 B3-3d 1c-2c: cell 8 (retryable) and the owed leave's window (M8, Review H1, H1b).
+@Suite("#546 B3-3d 1c-2c: an attempt the router ended after the keeper's insert", .serialized, .timeLimit(.minutes(2)))
+struct JoinAnswerRetryableCellTests {
+    /// M8: the stale refusal, not the unattached one. The answer is nil, counted as stale, and
+    /// the keeper's entry is left by its generation. Mutant M8 (the `mayBeAdmitted` branch
+    /// skipped) throws `JoinFlipError.notAttached` here: the connection is still open.
+    @Test("M8: a join the router ended after the keeper's insert is refused as stale, and its entry left")
+    func routerEndedAttemptIsRefusedAsStale() async throws {
+        let f = await JoinEndChainFixture()
+        let stale = await f.adapter.staleJoinAttemptsRefused
+        let join = try await f.joinEndedAtItsAdmission()
+        let result = await join.result
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(throws: Never.self, "the ended attempt wasn't answered the stale refusal") { _ = try result.get() }
+        #expect(try result.get() == nil)
+        #expect(await f.adapter.staleJoinAttemptsRefused == stale + 1)
+        #expect(await f.keeper.entrySession(for: f.player) == nil, "the inserted entry stayed")
+        #expect(await f.keeper.currentState().leaves == 1)
+        #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+    }
+
+    /// H1 (Review on 2c): a caller that retries on the same open session once answered finds
+    /// the refused attempt's entry gone, as on main, where the end left it before answering.
+    /// The owed leave is held; the retry is sent the moment the first join is answered.
+    @Test("H1: a retry on the same session after the refused join's answer joins")
+    func retryAfterTheAnswerJoins() async throws {
+        let f = await JoinEndChainFixture()
+        let leave = TestGate()
+        defer { leave.open() }
+        let first = try await f.joinEndedAtItsAdmission(holdingTheOwedLeave: leave)
+        try #require(await leave.waitForArrivals(1), "the refused join's leave was never owed")
+        let retry = Task { () -> Result<TransportAdapter.JoinResult?, any Error> in
+            _ = await first.result
+            return await f.admit().result
+        }
+        // A caller answered before the owed leave retries inside the window; one answered after
+        // it can't. The bound only ends the wait when the answer waits for the leave.
+        let answeredInWindow: Bool
+        if case .finished = await raceDeadline(.seconds(2), { _ = await first.result }) { answeredInWindow = true } else { answeredInWindow = false }
+        if answeredInWindow { _ = await withinHangBound { _ = await retry.value } }
+        leave.open()
+        let retried = await retry.value
+        print("H1-PROBE answeredInWindow=\(answeredInWindow) retry=\(retried)")
+        #expect(try retried.get()?.playerID == f.player, "the retry was refused: \(retried)")
+    }
+
+    /// H1b (Review on 2c, characterization): the player reconnects on a new session inside the
+    /// refused join's owed-leave window. The keeper still has the old entry, so the new join
+    /// takes it over; the old entry gets one OnLeave in all, and the new session is joined.
+    @Test("H1b: a reconnect on a new session inside the owed leave's window takes the old entry over, with one OnLeave")
+    func reconnectInsideTheOwedLeaveWindow() async throws {
+        let f = await JoinEndChainFixture()
+        let leave = TestGate()
+        defer { leave.open() }
+        let first = try await f.joinEndedAtItsAdmission(holdingTheOwedLeave: leave)
+        try #require(await leave.waitForArrivals(1), "the refused join's leave was never owed")
+        let s2 = SessionID("s2")
+        _ = await f.transport.handleConnection(sessionID: s2, connection: JoinEndChainConnection())
+        let second = f.admit(attemptEnd: JoinAttemptEnd(), session: s2, client: ClientID("c2"))
+        let secondResult: Bool
+        if case .finished = await raceDeadline(.seconds(5), { _ = await second.result }) { secondResult = true } else { secondResult = false }
+        leave.open()
+        _ = await first.result
+        let reconnected = await second.result
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        let state = await f.keeper.currentState()
+        let entry = await f.keeper.entrySession(for: f.player)
+        print("H1b-PROBE secondBeforeLeave=\(secondResult) second=\(reconnected) joins=\(state.joins) leaves=\(state.leaves) entry=\(String(describing: entry))")
+        #expect(try reconnected.get()?.sessionID == s2)
+        #expect(entry?.sessionID == s2, "the reconnect's entry was left by the old attempt's owed leave")
+        #expect(state.leaves == 1)
+    }
+}
