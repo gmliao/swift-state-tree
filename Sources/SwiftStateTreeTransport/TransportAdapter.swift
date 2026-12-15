@@ -3576,7 +3576,7 @@ package actor TransportAdapter: TransportDelegate {
             // budget's expiry reads (#546 B3-3d 1c, rev 13). A direct join has no attempt end.
             attemptEnd?.advance(to: .outcomeReceived)
             await self.holds.at(.keeperJoinOutcome)
-            let answer = JoinAnswer(identity: identity, playerID: playerID, ended: ended, inserted: nil)
+            let answer = JoinAnswer(identity: identity, playerID: playerID, ended: ended)
             await self.holds.at(.joinAnswerStep)
             return try await withCheckedThrowingContinuation { continuation in
                 self.awaitJoinAnswer(answer, thrown: thrown, clientID: clientID, credit: credit, continuation: continuation)
@@ -3620,8 +3620,6 @@ package actor TransportAdapter: TransportDelegate {
             return .failure(thrown ?? JoinEndFailure.thrown.error)
         case .failed(let failure):
             return .failure(failure.error)
-        case .notAnswered:
-            return .failure(CancellationError())
         }
     }
 
@@ -3720,7 +3718,6 @@ package actor TransportAdapter: TransportDelegate {
         switch ended {
         case let .answered(allowed, _, _, entryGeneration): inserted = allowed && entryGeneration != nil
         case .failed: failed = true
-        case .notAnswered: break
         }
         var admitted = false, ticketCurrent = false
         if case .admitted(let generation)? = record?.state {

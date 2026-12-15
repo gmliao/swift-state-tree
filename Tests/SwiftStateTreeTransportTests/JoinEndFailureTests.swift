@@ -83,6 +83,39 @@ struct JoinEndFailureTests {
         let answer = CallerAnswer(await join.result)
         print("P16.4-c landFailed:", answer)
         #expect(answer == .threw(type: "SwiftStateTree.JoinError", description: "landShuttingDown"), "\(answer)")
+        // C-M2 (Codex on 2c): a failure answers no leave by generation; the failed land's
+        // teardown owns the players, so none is left behind.
+        await h.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(await h.land.keeper.playerCount() == 0)
+    }
+
+    /// C-M2's second row (the same on main 7d11329f6): an OnJoin resolver throws. The resolvers
+    /// run before the commit, so nothing is inserted: the caller gets `.thrown`'s object, the
+    /// keeper has no player and no OnJoin or OnLeave ran.
+    @Test("An OnJoin resolver that throws: nothing inserted, no OnJoin or OnLeave, no player left")
+    func onJoinResolverThrows() async throws {
+        let definition = Land("join-end-failure", using: JoinEndFailureState.self) {
+            Rules {
+                OnJoin(resolvers: JoinEndThrowingResolver.self) { state, _, _ in state.joins += 1 }
+                OnLeave { state, _ in state.joins -= 100 }
+            }
+        }
+        let h = try await AdapterTestHarness(definition, initialState: JoinEndFailureState(), landID: "join-end-failure")
+        let session = SessionID("s"), client = ClientID("c")
+        await h.adapter.onConnect(sessionID: session, clientID: client)
+        var caught: (any Error)?
+        do {
+            _ = try await h.adapter.admitJoin( // keeper-entry: allow a raw join whose OnJoin resolver throws
+                playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: session, authInfo: nil,
+                joinResponse: testJoinResponseBuilder(landID: "join-end-failure"))
+        } catch {
+            caught = error
+        }
+        #expect(caught is ResolverExecutionError, "the caller got \(String(describing: caught))")
+        await h.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(await h.land.keeper.playerCount() == 0)
+        #expect(await h.land.keeper.currentState().joins == 0, "OnJoin or OnLeave ran")
+        #expect(await h.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
     }
 
     /// The disconnect is lane-ordered behind the join's start, so it can't land while the join
@@ -135,4 +168,15 @@ struct JoinEndFailureTests {
         #expect(await h.adapter.joinAnswerResidueForTesting().thrown == 0, "the adapter kept the user's error after the answer")
         #expect(await h.adapter.membershipSessionIDs(for: PlayerID("p")).isEmpty)
     }
+}
+
+@PlainData
+struct JoinEndThrowingOutput: ResolverOutput {}
+
+private struct JoinEndResolverBoom: Error {}
+
+/// An OnJoin resolver that always throws (C-M2's second row).
+struct JoinEndThrowingResolver: ContextResolver {
+    typealias Output = JoinEndThrowingOutput
+    static func resolve(ctx: ResolverContext) async throws -> JoinEndThrowingOutput { throw JoinEndResolverBoom() }
 }

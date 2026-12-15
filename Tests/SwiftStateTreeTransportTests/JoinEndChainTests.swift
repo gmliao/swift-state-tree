@@ -756,7 +756,7 @@ struct JoinAnswerRetryableCellTests {
         await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) { await gate.arrive() }.hook)
         let stale = await f.adapter.staleJoinAttemptsRefused
         let join = Task { [adapter = f.adapter, player = f.player, session = f.session, client = f.client] in
-            try await adapter.performJoin(playerSession: PlayerSession(playerID: player.rawValue), clientID: client, sessionID: session, authInfo: nil)
+            try await adapter.performJoin(playerSession: PlayerSession(playerID: player.rawValue), clientID: client, sessionID: session, authInfo: nil) // keeper-entry: allow a builder-less join, the only kind the Z latch answers
         }
         try #require(await gate.waitForArrivals(1), "the answer never reached its step")
         await f.adapter.endSessionTicketsForTeardown()
@@ -793,4 +793,49 @@ struct JoinAnswerRetryableCellTests {
         #expect(state.leaves == 1)
         #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player)?.active != true)
     }
+
+    /// Review-2's window table, the takeover gap: on a takeover land a second session s1b of p1
+    /// takes the player over inside s1's answer-to-commit window; s1's owed commit then runs
+    /// late. It commits nothing (counted late), the mapping stays s1b's, and `.player(p1)`
+    /// frames reach s1b, not s1.
+    @Test("Takeover in the window: s1's late owed commit is a no-op, and .player(p1) reaches s1b")
+    func takeoverInsideTheWindowKeepsTheNewMapping() async throws {
+        let f = await JoinEndChainFixture()
+        let s1Frames = WindowFrames(), s1bFrames = WindowFrames()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: WindowRecordingConnection(frames: s1Frames))
+        let commit = TestGate()
+        defer { commit.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBound, arrival: 1) { await commit.arrive() }.hook)
+        let join = f.admit()
+        try #require(await commit.waitForArrivals(1), "s1's owed commit was never reached")
+        #expect(try await join.value?.sessionID == f.session, "control: s1 was answered bound before its commit")
+        let late = await f.transport.lateMappingCommits
+        let s1b = SessionID("s1b"), c1b = ClientID("c2")
+        _ = await f.transport.handleConnection(sessionID: s1b, connection: WindowRecordingConnection(frames: s1bFrames))
+        let takeover = f.admit(attemptEnd: JoinAttemptEnd(), session: s1b, client: c1b)
+        #expect(try await takeover.value?.sessionID == s1b, "s1b didn't take p1 over")
+        commit.open()
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(await f.transport.lateMappingCommits == late + 1, "s1's owed commit wasn't counted late")
+        #expect(await f.transport.mappingRecordForTesting(s1b, for: f.player).map { $0.active } == true, "s1b's mapping isn't active")
+        #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player)?.active != true, "s1's late commit activated its mapping")
+        let before = await s1Frames.count
+        await f.transport.send(Data("to-p1".utf8), to: .player(f.player))
+        let reached = await withinHangBound { while await !s1bFrames.contains("to-p1") { await Task.yield() } }
+        #expect(reached, ".player(p1) didn't reach s1b")
+        #expect(await s1Frames.count == before, ".player(p1) reached s1 after the takeover")
+    }
+}
+
+private actor WindowFrames {
+    private var texts: [String] = []
+    func note(_ data: Data) { texts.append(String(decoding: data, as: UTF8.self)) }
+    var count: Int { texts.count }
+    func contains(_ text: String) -> Bool { texts.contains(text) }
+}
+
+private struct WindowRecordingConnection: WebSocketConnection {
+    let frames: WindowFrames
+    func send(_ data: Data, kind: WebSocketFrameKind) async throws { await frames.note(data) }
+    func close() async throws {}
 }

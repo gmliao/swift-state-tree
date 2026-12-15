@@ -411,8 +411,6 @@ package enum JoinAnswerEnd: Equatable, Sendable {
     case answered(allowed: Bool, admitted: Bool, refusedStale: Bool, entryGeneration: Epoch?)
     /// The keeper's join threw.
     case failed(JoinEndFailure)
-    /// The owed command ended before the keeper answered (X2, X3).
-    case notAnswered
 }
 
 /// A keeper join's failure as plain data (#546 B3-3d 1c-2c, P16.4-b): every error the keeper's
@@ -494,14 +492,9 @@ package struct JoinAnswer: Equatable, Sendable {
     package let identity: JoinAttemptIdentity
     package let playerID: PlayerID
     package var ended: JoinAnswerEnd
-    /// The entry the keeper inserted, reported by its insert callback (§R6.11): kept when the
-    /// keeper's join throws after the insert.
-    package var inserted: Epoch?
-
-    package init(identity: JoinAttemptIdentity, playerID: PlayerID, ended: JoinAnswerEnd, inserted: Epoch?) {
+    package init(identity: JoinAttemptIdentity, playerID: PlayerID, ended: JoinAnswerEnd) {
         self.identity = identity
         self.playerID = playerID
         self.ended = ended
-        self.inserted = inserted
     }
 }
