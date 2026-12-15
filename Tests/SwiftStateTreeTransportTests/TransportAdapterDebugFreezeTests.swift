@@ -1294,6 +1294,52 @@ struct TransportAdapterDebugFreezeTests {
         await f.adapter.installHolds(nil)
     }
 
+    @Test("f0b: a resume whose deferred sync meets back-pressure returns at its chain's end, without the join turn")
+    func f0bResumeChainEndsOnBackPressure() async throws {
+        let f = try await Fixture()
+        let token = try await f.adapter.debugFreeze().freezeToken
+        // Frozen: a requested sync is deferred to the resume.
+        await f.adapter.syncNow()
+        #expect(await f.adapter.freezeForTesting()?.deferredSyncNow == true, "the sync wasn't deferred")
+        // A join that becomes ready while frozen: the chain's third request would flip it.
+        let carol = (session: SessionID("s-carol"), client: ClientID("c-carol"), player: PlayerID("carol"))
+        await f.adapter.onConnect(sessionID: carol.session, clientID: carol.client)
+        let registered = TestGate()
+        registered.open()
+        await f.adapter.installHolds(HoldRegistry.at(.joinSyncRequested) { await registered.arrive() })
+        let adapter = f.adapter, keeper = f.keeper
+        let join = Task {
+            try await simulateRouterJoin(
+                adapter: adapter, keeper: keeper,
+                sessionID: carol.session, clientID: carol.client, playerID: carol.player
+            )
+        }
+        defer { join.cancel() }
+        try #require(await registered.waitForArrivals(1, within: testHangBound), "carol's join never registered")
+        #expect(await f.adapter.isJoining(carol.session), "flipped while frozen")
+
+        // The resume's sync meets back-pressure: the writer-drain retry owns the rest.
+        await f.adapter.setWriterBackPressureOverrideForTesting { true }
+        let backlogBefore = await f.adapter.syncSkipCounts().outboundBacklog
+        let joinTurnsBefore = await f.keeper.joinSyncRequestTurnsForTesting
+        let resume = Task { await adapter.debugResume(freezeToken: token) }
+        let returned = await withinHangBound { _ = await resume.value }
+        #expect(returned, "the chain didn't end on back-pressure")
+        guard returned else { await f.adapter.setWriterBackPressureOverrideForTesting(nil); return }
+        #expect(await resume.value == DebugResumeResponse(freezeCount: 0, resumed: true))
+        #expect(await f.keeper.isDebugFrozen() == false)
+        #expect(await f.adapter.syncSkipCounts().outboundBacklog == backlogBefore + 1, "the resume's sync didn't meet back-pressure")
+        #expect(await f.keeper.joinSyncRequestTurnsForTesting == joinTurnsBefore, "the chain went on to the join turn after back-pressure")
+        #expect(await f.adapter.isJoining(carol.session), "carol flipped though the resume's sync deferred")
+
+        // Without the back-pressure, the next phase flips carol.
+        await f.adapter.setWriterBackPressureOverrideForTesting(nil)
+        await f.adapter.syncNow()
+        #expect(await withinHangBound { _ = try? await join.value }, "carol's join never ended")
+        #expect(await !f.adapter.isJoining(carol.session), "carol never flipped")
+        await f.adapter.installHolds(nil)
+    }
+
     // MARK: f2–f10 (#1312 M4 §4)
 
     @Test("f2: a resume while the auto-resume is due but not yet woken releases the span once; the fire never steps")

@@ -187,6 +187,34 @@ struct TransportAdapterRequestedSyncTurnTests {
         #expect(await f.adapter.syncPhasesEnteredForTesting > phasesBefore, "the repair ran its phase through A")
     }
 
+    /// f6 (#1312 M4): the repair path of P3's four. The repair's delay is held on the core's
+    /// clock while the land freezes; when it ends, the repair's phase runs while frozen.
+    @Test("f6 (#1312 M4): a behind-commit repair whose phase runs while frozen leaves its sync to the resume and ends nothing; the resume runs it")
+    func repairWhileFrozenDefersToTheResume() async throws {
+        let clock = HeldTurnClock()
+        let f = try await RequestedSyncTurnFixture.make(attached: true, clock: clock)
+        try await f.set(1)
+        #expect(await withinHangBound { await f.adapter.waitForKeeperRequestedSyncWorkForTesting() }, "the keeper's requested sync work never settled")
+        let delayEnds = clock.now + TransportAdapter.syncFailedPlanFollowUpDelay
+        await f.adapter.beginBackgroundSyncForTesting()
+        #expect(await clock.waitForSleep(until: delayEnds), "the repair's delay was never armed")
+        let token = try await f.adapter.debugFreeze().freezeToken
+        #expect(await f.adapter.freezeForTesting()?.deferredSyncNow != true, "a sync was deferred before the repair's phase")
+        let repairsBefore = await f.keeper.requestedSyncTurnsForTesting[.behindCommitRepair, default: 0]
+
+        clock.advance(to: delayEnds)
+        #expect(await withinHangBound { await f.adapter.waitForBackgroundSyncsForTesting() }, "the repair's background sync never finished")
+        #expect(await f.keeper.requestedSyncTurnsForTesting[.behindCommitRepair, default: 0] == repairsBefore + 1, "the repair didn't request its phase")
+        #expect(await f.adapter.freezeForTesting()?.deferredSyncNow == true, "the repair's phase didn't leave its sync to the resume")
+        #expect(f.keeper.failure == nil, "the repair's deferral ended the land")
+
+        let resumesBefore = await f.keeper.requestedSyncTurnsForTesting[.resume, default: 0]
+        _ = await f.adapter.debugResume(freezeToken: token)
+        let resumeAdapter = f.adapter
+        #expect(await withinHangBound { await resumeAdapter.waitForBackgroundSyncsForTesting() }, "the resume's sync never finished")
+        #expect(await f.keeper.requestedSyncTurnsForTesting[.resume, default: 0] == resumesBefore + 1, "the resume didn't run the deferred sync")
+    }
+
     // MARK: The freeze before back-pressure
 
     @Test("frozen with the writer backed up: the phase leaves its sync to the resume, not to the drain retry")
