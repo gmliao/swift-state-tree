@@ -3331,14 +3331,14 @@ package actor TransportAdapter: TransportDelegate {
         // gets none: its budget's expiry ends it (`answerJoinBudget`), one decider.
         let waitBudget: Int64? = attemptEnd == nil ? joinDeadline.map { Self.nanoseconds(max(.zero, $0 - .now)) } : nil
         await holds.at(.admitJoinEntry)
-        // The session's lane orders the join's start and its end, and isn't held in between
-        // (#1097, I1): the keeper's join can wait for a tick, and the session's disconnect and
-        // registration would wait behind it.
-        // 1. Start, on the session's lane and `.membership`: the checks, the attempt's record,
-        //    and the keeper's join up to its intake. It also starts the attempt's completion. A
-        //    start the teardown ended before it ran answers no join (G1).
+        // The session's lane orders the join's start, and isn't held past its act (#1097, I1;
+        // #546 B3-3d D1): the keeper's join can wait for a tick, and the session's disconnect
+        // and registration would wait behind it.
+        // 1. Start, on the session's lane only: the map, then the checks, the attempt's record,
+        //    the keeper's join and its owed command. A start the teardown ended before it ran
+        //    answers no join (G1).
         // The start's chain on the adapter's core (#546 B3-2b, `AdapterFlows.joinStart`), begun in
-        // this segment, so its places on the session's lane and `.membership` are taken here. The
+        // this segment, so its place on the session's lane is taken here. The
         // core stamps the start's epoch at its admission (the flow's `.generation`, #1266), and
         // the start's act is fenced by it, past the commit too (G1): a teardown before the act
         // refuses it. What isn't a flow value waits here, under a key the actor mints.
@@ -3369,7 +3369,7 @@ package actor TransportAdapter: TransportDelegate {
         }
         do {
             _ = try await sendAndWait(.membership(item), cancellation: .ignoresCancel)
-        } catch FlowError.deadline(let link) where link == AdapterFlowBehavior.laneWaitLink {
+        } catch FlowError.deadline(let link) where link == AdapterFlowBehavior.joinStartLaneWaitLink {
             // #1295 R2: the lane gate's instant passed before the commit; its exit left the lanes.
             joinStartDeadlineRefusals += 1
             return nil
@@ -3416,7 +3416,7 @@ package actor TransportAdapter: TransportDelegate {
     /// The join's start, the start chain's one fenced act (#546 B3-2b): the checks, the attempt's
     /// record, the keeper's join and the attempt's completion. The act is fenced by the start's
     /// epoch, so a teardown before it refuses it. Nil: refused here, as a stale attempt. Otherwise
-    /// the keeper join's handle, whose intake the worker awaits.
+    /// the keeper join's handle; the worker awaits nothing more (#546 B3-3d D1).
     func joinStartAct(_ item: MembershipItem, mapped: JoinStartMapping) -> KeeperJoinHandle? {
         guard let key = item.key, let request = pendingJoinStarts[key] else { return nil }
         let sessionID = item.session

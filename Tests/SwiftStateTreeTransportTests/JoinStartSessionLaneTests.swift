@@ -138,4 +138,29 @@ struct JoinStartSessionLaneTests {
         #expect(await f.keeper.currentState().joins == 2)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
+
+    /// r6 (D1, one session): with the start off the land lane, a second attempt of the session
+    /// can reach its start while the first one's keeper join is held at the facade, before its
+    /// intake. It is refused at its start (one attempt per session at a time), so no older
+    /// intake can follow a newer one on the session; released, the first joins.
+    @Test("r6: a second attempt of a session while its first is held before intake is refused; the first joins")
+    func secondAttemptWhileTheFirstIsHeldIsRefused() async throws {
+        let f = await JoinStartLaneFixture()
+        let s1 = SessionID("r6-held"), c1 = ClientID("r6-c1")
+        let held = TestGate()
+        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 1) { await held.arrive() }.hook)
+        let first = Task { try await f.join(s1, c1, as: PlayerID("r6-p1")) }
+        try #require(await held.waitForArrivals(1), "the first attempt's keeper join never reached the facade")
+        let refusedBefore = await f.adapter.staleJoinAttemptsRefused
+
+        #expect(try await f.join(s1, c1, as: PlayerID("r6-p1")) == false, "the second attempt joined while the first was held")
+        #expect(await f.adapter.staleJoinAttemptsRefused == refusedBefore + 1)
+        #expect(await f.keeper.currentState().joins == 0)
+
+        held.open()
+        #expect(try await first.value, "the first attempt didn't join once released")
+        #expect(await f.keeper.currentState().joins == 1)
+        #expect(await f.keeper.playerCount() == 1)
+        #expect(await f.adapter.membershipLanesForTesting().allFree)
+    }
 }

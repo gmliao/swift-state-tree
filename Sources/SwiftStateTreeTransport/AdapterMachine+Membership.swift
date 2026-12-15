@@ -9,13 +9,14 @@ import SwiftStateTurns
 // and the epilogue of every machine hook hands a freed lane to its oldest waiter.
 //
 // Every kind of item is a chain of its own since #546 B3-2c (a disconnect, a registration, a
-// join's start and end, a flip timeout): its links act on the adapter through fenced acts, and
-// no actor body waits for a grant. Every item takes both its place on its session's lane and its
-// place on the land-wide `.membership` lane at its begin, in one step (fixed order: session, then `.membership`; a ticket lock's places are
-// taken at enqueue), and holds both across its body. `.membership`'s queue is main's membership
-// queue exactly: first in first out, except that a join's end goes ahead of other sessions'
-// starts queued after the last item it may not pass (#1190's rule). So the order is main's,
-// #234's start order included.
+// join's start, a flip timeout): its links act on the adapter through fenced acts, and no actor
+// body waits for a grant. Every item takes its place on its session's lane at its begin, and
+// every item but a join's start also its place on the land-wide `.membership` lane, in the same
+// step (fixed order: session, then `.membership`; a ticket lock's places are taken at
+// enqueue), and holds them across its body. `.membership`'s queue is first in first out. Since
+// #546 B3-3d D1 (1c-2d) a join's start takes no `.membership` place: a join held in the keeper
+// holds no other session's item, and the order of two attempts of one player rests on the
+// attempt fence (`staleJoinAttempt`, the router's attempt number), not on a land-wide lane.
 
 /// One membership item: what its lane flow carries.
 @PlainData
@@ -316,9 +317,11 @@ extension AdapterMachine {
         landLane.queue.append(item.id)
     }
 
-    /// Whether `item` owns both its lanes: its body may run.
+    /// Whether `item` owns its lanes: its body may run. A join's start has only its session's
+    /// lane (#546 B3-3d D1); every other item has both.
     func ownsLanes(_ item: MembershipItem) -> Bool {
-        sessionLanes[item.session]?.owner == item.id && landLane.owner == item.id
+        guard sessionLanes[item.session]?.owner == item.id else { return false }
+        return item.joinStart || landLane.owner == item.id
     }
 
     /// The engine's forward at an exit (no turn): an owner frees its lane into the outbox, a

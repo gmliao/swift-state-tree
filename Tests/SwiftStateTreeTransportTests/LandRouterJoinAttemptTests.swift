@@ -637,6 +637,39 @@ struct LandRouterJoinAttemptTests {
         #expect(await h.router.getBoundLandID(for: first) == nil)
         #expect(await h.keeper.playerCount() == 1)
     }
+
+    /// r6b (#546 B3-3d D1, 1c-2d): with joins off the land lane, a newer attempt of the player
+    /// on another session can join while the older one's keeper join is held at the facade,
+    /// past its start's checks and before its intake. Released, the older one is refused: the
+    /// newer session's entry is kept, never kicked or left, and its connection stays open.
+    @Test("r6b: an older attempt's intake held past a newer session's join is refused and spares the newer")
+    func olderCrossSessionIntakeIsRefusedAndSparesTheNewer() async throws {
+        let h = try await AttemptHarness.make()
+        let first = SessionID("s-r6b-first")
+        let firstConnection = await h.connect(first)
+        let intake = TestGate()
+        await h.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 1) { await intake.arrive() }.hook)
+        let firstJoin = try h.startJoin(first, requestID: "join-r6b-first", player: "p1")
+        try #require(await intake.waitForArrivals(1), "the older attempt's keeper join never reached the facade")
+
+        let second = SessionID("s-r6b-second")
+        let secondConnection = await h.connect(second)
+        await h.router.onMessage(try h.joinFrame("join-r6b-second", player: "p1"), from: second)
+        try #require(await secondConnection.waitForJoinResponse(), "the newer attempt waited behind the older one's held keeper join")
+        #expect(await h.adapter.isJoined(sessionID: second))
+
+        intake.open()
+        await firstJoin.value
+        #expect(await firstConnection.waitForErrorCodes([ErrorCode.joinDenied.rawValue]), "the older attempt wasn't refused")
+        #expect(await h.adapter.isJoined(sessionID: second), "newest wins: the older attempt superseded the newer one")
+        #expect(await h.adapter.supersededSessionCount == 0)
+        #expect(await h.leaves == 0, "the newer session's entry was left")
+        await h.transport.awaitPendingClose(for: second, adapter: h.adapter) { _ = await secondConnection.waitUntilClosed() }
+        #expect(!(await secondConnection.closed))
+        #expect(await h.router.getBoundLandID(for: first) == nil)
+        #expect(await h.players == ["p1"])
+        #expect(await h.keeper.playerCount() == 1)
+    }
 }
 
 @Suite("LandRouter: a failed join's final frame carries its connection (#911)", .timeLimit(.minutes(2)))
