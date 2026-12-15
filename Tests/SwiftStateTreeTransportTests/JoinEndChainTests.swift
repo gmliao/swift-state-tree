@@ -633,17 +633,15 @@ struct JoinOwedCommandEndsTests {
         defer { gate.open() }
         await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 1) { await gate.arrive() }.hook)
         let join = f.admit()
-        try #require(await gate.waitForArrivals(1, within: .seconds(2)), "the keeper's join never started")
+        try #require(await gate.waitForArrivals(1), "the keeper's join never started")
         await f.adapter.endSessionTicketsForTeardown()
         gate.open()
-        let ended = await raceDeadline(.seconds(2)) { await join.result }
-        guard case .finished(let result) = ended else { Issue.record("the join never ended within 2 s: \(ended)"); return }
-        _ = await raceDeadline(.seconds(2)) { await f.adapter.waitForJoinAnswerOwedIdleForTesting() }
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
         let mapping = await f.transport.mappingRecordForTesting(f.session, for: f.player)
         let entry = await f.keeper.entrySession(for: f.player)
-        print("X2 result=\(result) mapping=\(String(describing: mapping)) entry=\(String(describing: entry)) settled=\(await f.transport.mappingHoldsSettled) late=\(await f.transport.lateMappingCommits)")
-        // `raceDeadline` wraps the task's own result: the inner one is the caller's answer.
-        #expect(throws: JoinFlipError.landClosed) { try result.get().get() }
+        let result = await join.result
+        #expect(throws: JoinFlipError.landClosed) { try result.get() }
         #expect(mapping?.active != true, "the torn-down join's mapping is active")
         #expect(entry == nil, "the torn-down join's entry was not left")
         #expect(await f.keeper.currentState().leaves == 1, "the entry wasn't left once")
