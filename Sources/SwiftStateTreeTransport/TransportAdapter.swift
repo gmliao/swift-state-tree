@@ -3762,7 +3762,10 @@ package actor TransportAdapter: TransportDelegate {
         if let result = joinWaiters[sessionID]?.result, case .failure(let reason) = result, reason != .disconnected { waiterFailed = true }
         return JoinAnswerFlags(
             inserted: inserted, admitted: admitted, ticketCurrent: ticketCurrent, closed: closed,
-            left: record?.left == true, failed: failed, waiterFailed: waiterFailed, landClosing: landClosingLatch)
+            left: record?.left == true, failed: failed, waiterFailed: waiterFailed,
+            // Z for an unflipped answer only (#548): a join that flipped before its decision gave
+            // its client a JoinResponse and first sync, so its success stands, as every old exit's.
+            landClosing: landClosingLatch && record?.flippedSlot == nil)
     }
 
     /// The old path's obligations against the cell's (debug only; release never traps): a

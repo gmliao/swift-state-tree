@@ -23,6 +23,18 @@ private struct JoinEndChainConnection: WebSocketConnection {
     func close() async throws {}
 }
 
+/// Counts the frames a connection was sent (x2b: whether the join flipped).
+private actor JoinEndChainFrames {
+    private(set) var count = 0
+    func note() { count += 1 }
+}
+
+private struct JoinEndChainRecordingConnection: WebSocketConnection {
+    let frames: JoinEndChainFrames
+    func send(_ data: Data, kind: WebSocketFrameKind) async throws { await frames.note() }
+    func close() async throws {}
+}
+
 /// The transport's delegate in place of the adapter: forwards connects and messages, and keeps
 /// each disconnect for the test to forward, so the transport's own removal of a connection and
 /// the adapter's disconnect run in the order the test picks.
@@ -649,6 +661,52 @@ struct JoinOwedCommandEndsTests {
         #expect(await f.transport.mappingHoldsSettled == 1, "the start's hold wasn't settled once")
         #expect(await f.transport.lateMappingCommits == 0)
         #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+    }
+
+    /// x2b (#548, Review's probe on 3355a8496): under the teardown's latch (Z), a join whose flip
+    /// already ran before its answer's decision stays on the flipped-success path: Z reads only an
+    /// unflipped answer. The client got its JoinResponse and first sync, so the entry is kept and
+    /// the adapter's members agree with it; nothing is answered `landClosed`.
+    @Test("x2b: a teardown during the keeper's join whose flip ran first: the success stands, the entry and members kept")
+    func teardownThenFlipBeforeTheAnswer() async throws {
+        let transport = WebSocketTransport()
+        let definition = Land("join-end-chain-flip", using: JoinEndChainState.self) {
+            Rules {
+                OnJoin { state, _ in state.joins += 1 }
+                OnLeave { state, _ in state.leaves += 1 }
+            }
+        }
+        await transport.setClientIDSupplierForTesting { generation in ClientID("c\(generation)") }
+        // Loops on: the keeper's sync phase flips the join in its commit step.
+        let keeper = LandKeeper(definition: definition, initialState: JoinEndChainState(), autoStartLoops: true) // keeper-entry: allow the row needs the keeper's own loops to flip the join before its answer
+        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "join-end-chain-flip")
+        await transport.setDelegate(adapter)
+        await keeper.setTransport(adapter)
+        let session = SessionID("s1"), player = PlayerID("p1")
+        let frames = JoinEndChainFrames()
+        _ = await transport.handleConnection(sessionID: session, connection: JoinEndChainRecordingConnection(frames: frames))
+        let gate = TestGate()
+        defer { gate.open() }
+        await keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 1) { await gate.arrive() }.hook)
+        let join = Task {
+            try await adapter.admitJoin(
+                playerSession: PlayerSession(playerID: player.rawValue), clientID: ClientID("c1"), sessionID: session,
+                authInfo: nil, connectionGeneration: 1, joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound))
+        }
+        try #require(await gate.waitForArrivals(1), "the keeper's join never started")
+        await adapter.endSessionTicketsForTeardown()
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        await adapter.waitForJoinAnswerOwedIdleForTesting()
+        await adapter.waitForOutboundIdleForTesting()
+        let result = await join.result
+        let received = await frames.count
+        #expect(received > 0, "control: the join didn't flip before its answer (no frame reached the client)")
+        #expect((try? result.get())??.playerID == player, "a flipped join was not answered its success: \(result)")
+        #expect(await keeper.entrySession(for: player)?.sessionID == session, "the flipped join's entry was left")
+        #expect(await keeper.currentState().leaves == 0)
+        #expect(await adapter.joinedSessionIDs() == [session], "the adapter's members disagree with the kept entry")
+        _ = await withinHangBound { await keeper.forceShutdown() }
     }
 
     /// x3: the transport's disconnect while the answer is held, with the start's hold in hand.

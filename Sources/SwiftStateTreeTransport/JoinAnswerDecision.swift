@@ -23,8 +23,9 @@ package struct JoinAnswerFlags: Hashable, Sendable {
     package var failed: Bool
     /// W: the waiter was already resolved with a failure (an overflow, `failInTurnJoin`).
     package var waiterFailed: Bool
-    /// Z: the land is closing (the teardown's latch). An admitted, current, open answer under it
-    /// takes 4a's cleanup, not a binding: a teardown during the keeper's join binds nothing (#548).
+    /// Z: the land is closing (the teardown's latch) and the answer hasn't flipped. An admitted,
+    /// current, open answer under it takes 4a's cleanup, not a binding: a teardown during the
+    /// keeper's join binds nothing (#548). A flipped answer reads Z false: its success stands.
     package var landClosing: Bool
 
     package init(inserted: Bool, admitted: Bool, ticketCurrent: Bool, closed: Bool, left: Bool, failed: Bool, waiterFailed: Bool, landClosing: Bool) {
