@@ -239,9 +239,7 @@ struct JoinEndChainTests {
         await f.adapter.waitForJoinAnswerOwedIdleForTesting()
         // The join flipped in its OnJoin turn before the teardown (#546 B3-3d 1c-2b): its end
         // answers the flip's success, completed in turn, never a denial (Codex M1 on #1564).
-        if case .success(let answered) = await join.result {
-            #expect(answered?.completedInTurn == true, "a flipped join's end answered \(String(describing: answered))")
-        }
+        expectFlippedJoinAnswer(await join.result, "a flipped join's end after the teardown")
         let state = await f.keeper.currentState()
         #expect(state.joins == 1)
         #expect(state.leaves == 1, "the entry was left \(state.leaves) times")
@@ -854,8 +852,9 @@ struct JoinAnswerRetryableCellTests {
     /// s1) but not admitted, and s2 is closed outside the lanes before its answer's step. The
     /// entry is left and nothing of p1 stays: the slot s2's live attempt kept is released. The
     /// close's own end of the attempt already releases it, and an unadmitted attempt set nothing
-    /// else the last-session clear removes, so the cell's owed clear is idempotent here (round-2
-    /// mutant R5, the owed clear dropped, is equivalent on this row).
+    /// else the last-session clear removes, so the cell's owed clear is idempotent here: the
+    /// clear's own witness is its completion input, sent once after the leave
+    /// (`.joinAnswerLeaveCompleted`; round-2 mutant R5, the owed clear dropped, sends none).
     @Test("Cell 7: an inserted, unadmitted join of a closed connection leaves its entry and keeps no slot")
     func closedUnadmittedTakeoverReleasesTheSlot() async throws {
         let f = await JoinEndChainFixture()
@@ -868,9 +867,13 @@ struct JoinAnswerRetryableCellTests {
         _ = await f.transport.handleConnection(sessionID: s2, connection: JoinEndChainConnection())
         let attemptEnd = JoinAttemptEnd()
         await f.adapter.setBeforeAdmissionAdvanceForTesting { if $0 == s2 { attemptEnd.markEnded() } }
-        let gate = TestGate()
+        let gate = TestGate(), cleared = TestGate()
+        cleared.open()
         defer { gate.open() }
-        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) { await gate.arrive() }.hook)
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.joinAnswerStep, arrival: 1) { await gate.arrive() }
+            .on(.joinAnswerLeaveCompleted) { await cleared.arrive() }
+            .hook)
         let second = f.admit(attemptEnd: attemptEnd, session: s2, client: ClientID("c2"))
         try #require(await gate.waitForArrivals(1), "s2's answer never reached its step")
         await f.adapter.sendFinalFrameAndClose(Data(), kind: .text, to: s2)
@@ -879,6 +882,7 @@ struct JoinAnswerRetryableCellTests {
         await f.adapter.waitForJoinAnswerOwedIdleForTesting()
         #expect(await f.keeper.entrySession(for: f.player) == nil, "s2's inserted entry stayed")
         #expect(await f.adapter.getPlayerSlot(for: f.player) == nil, "cell 7 didn't clear the player: its slot stayed")
+        #expect(cleared.arrivalCount == 1, "cell 7's owed last-session clear was sent \(cleared.arrivalCount) times")
     }
 
     /// Z (Codex C-M4, red at ebf6354b4 with `staleJoinAttemptsRefused` 0 → 1 and a nil

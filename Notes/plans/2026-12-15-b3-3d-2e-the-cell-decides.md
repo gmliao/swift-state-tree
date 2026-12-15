@@ -40,7 +40,7 @@ For an inserted entry (the keeper allowed the join and returned an entry generat
    2. else the ledger refused the mapped generation → nil;
    3. else → `notAttached` (the keeper had no transport to admit through).
 
-A not-inserted answer is the keeper's own (a deny, the stale refusal at CanJoin, a thrown error, a void that lost to the cancel) and keeps today's mapping. A not-inserted thrown answer keeps today's mapping through `JoinEndFailure` as fixed by M-1 in #1588 (user stdlib errors pass through unchanged). H1 stays: a refusal whose entry is left by its generation is answered after that leave.
+A not-inserted answer is the keeper's own (a deny, the stale refusal at CanJoin, a thrown error, a void that lost to the cancel) and keeps today's mapping. A not-inserted thrown answer keeps today's mapping through `JoinEndFailure` as fixed by M-1 in #1588 (user stdlib errors pass through unchanged). H1 stays: a refusal whose entry the decision itself leaves by its generation is answered after that leave; a refusal whose leave is a follow-up (the bind's exit, the closed admission's undo) is answered first, before the owed calls, as before.
 
 **Why one function and not more flags.** Every exit of the old bind answers by this one precedence (flipped, the waiter, the fallback), so a lookup per cell would repeat it nine times. Two of its inputs aren't flags: the waiter's failure is a value, and which C it was decides only the side record, not what the caller gets. Adding them as flags would grow the table past nine cells without changing any answer.
 
@@ -120,3 +120,5 @@ Probes: none — rev 0.2.4 states #1588's re-anchor of the three rows at a22d5a9
 Probes: P1–P4 rerun at 24cde0f11 (1c-2d's head: main, 1c-2c, 1c-2d), macOS, Swift 6.4.2, debug; the same four scripts, their outputs replaced: `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P1-cells.sh` (output `P1-cells.out`: the green rerun, then the first run with its ✘), `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P2-cells-rows.sh` (`P2-cells-rows.out`), `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P3-answer-equivalence-v1.sh` (`P3-answer-equivalence-v1.out`), `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P4-answer-equivalence-v2.sh` (`P4-answer-equivalence-v2.out`).
 
 Probes: none — rev 0.3.1 adds r2h to §5's ledger row: the 2e mutant run showed the ledger-as-stale mutant surviving every row listed there (none reads the stale count); r2h kills it. No new probe output.
+
+Probes: none — rev 0.3.2 folds Review's early read of 2e's code (S-1 to S-4 as rows, each shown red by a mutant in the PR; the H1 wording); no new probe output.

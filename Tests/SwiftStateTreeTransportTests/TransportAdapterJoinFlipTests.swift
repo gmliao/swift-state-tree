@@ -458,16 +458,19 @@ struct TransportAdapterJoinFlipTests {
     func flipTimeoutWaitsForTheJoinEnd(heldPastTheFlip: Bool) async throws {
         let fixture = try await makeFixture(tick: true)
         // Cell 4a's witness is the row's own (#546 B3-3d 1c-2e, the oracle gone): the answer says
-        // `.timeout`, the keeper's entry is left, and the session gets no join response (it never
-        // flipped). A decision that bound the timed-out join fails all three.
+        // `.timeout`, the keeper's entry is left, no sync turn is requested for it, and the
+        // session gets no join response (it never flipped). A decision that bound the timed-out
+        // join fails them.
         // No timer: the test fires the timeout itself.
         await fixture.adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil)
         let held = await holdFlipsOnJoinFlow(fixture)
-        let endGate = TestGate()
+        let endGate = TestGate(), syncRequested = TestGate()
+        syncRequested.open()
         defer { endGate.open() }
         await fixture.adapter.installHolds(
             HoldRegistry<TransportAdapterHoldPoint>()
                 .on(.joinAnswerStep) { await endGate.arrive() }
+                .on(.joinSyncRequested) { await syncRequested.arrive() }
                 .hook
         )
         let s1 = SessionID("s1")
@@ -492,6 +495,7 @@ struct TransportAdapterJoinFlipTests {
             // kept its entry and requested its join sync): nothing bound, the entry left.
             await fixture.adapter.waitForJoinAnswerOwedIdleForTesting()
             #expect(await fixture.keeper.entrySession(for: PlayerID("p1")) == nil, "the timed-out join's entry stayed")
+            #expect(syncRequested.arrivalCount == 0, "the timed-out join requested its join sync")
         }
         #expect(await fixture.adapter.pendingChainRendezvousCountForTesting() == 0)
         try await waitForOutboundIdle(fixture)

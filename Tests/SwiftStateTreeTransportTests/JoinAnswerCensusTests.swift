@@ -29,7 +29,7 @@ struct JoinAnswerCensusTests {
         let deleted = [
             "joinEndDecide", "joinEndBind", "pendingJoinEnds", "PendingJoinEnd", "nextJoinEndKey",
             "joinEndFinish", "checkJoinAnswerCell", "joinAnswerCellDisagreement", "needsEntryRead",
-            "bindActRan", "proceedToBind", "answerJoinEnd",
+            "bindActRan", "proceedToBind", "answerJoinEnd", "refuseJoinEndAsStale",
         ]
         var found: [String] = []
         for (name, text) in try Self.sources() {

@@ -31,6 +31,10 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// A join answer's owed leave by generation (#546 B3-3d 1c-2c), before its keeper call: the
     /// entry the answer leaves is still the keeper's.
     case joinAnswerOwedLeave
+    /// A join answer's owed last-session clear (#546 B3-3d 1c-2e), before its completion input
+    /// (`.joinAnswerLeaveCompleted`) is sent: a closed admission's or cell 7's clear, after its
+    /// leave.
+    case joinAnswerLeaveCompleted
     /// The delayed follow-up of a dropped initial sync (#564), before its `syncNow()`, so a test
     /// decides when that cycle runs instead of racing its 100 ms delay.
     case failedPlanFollowUp
@@ -4005,7 +4009,8 @@ package actor TransportAdapter: TransportDelegate {
         _ = clearPlayerStateIfLastSession(player, endingAttemptOf: session)
     }
 
-    private func sendJoinAnswerLeaveCompleted(_ plan: JoinEndPlan) {
+    private func sendJoinAnswerLeaveCompleted(_ plan: JoinEndPlan) async {
+        await holds.at(.joinAnswerLeaveCompleted)
         _ = coreSend("joinAnswerLeaveCompleted", .joinAnswerLeaveCompleted(plan.sessionID, plan.playerID))
     }
 
