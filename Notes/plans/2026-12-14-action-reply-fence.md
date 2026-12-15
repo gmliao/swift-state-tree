@@ -158,7 +158,8 @@ Each needs its own plan revision, with probes, before its pull request. Each ope
   - a flow per action and per event;
   - the keeper calls as requests;
   - the answer emitted from the step;
-  - the instance ended by `flowEnd(where:)` at the connection's end.
+  - the instance ended by `flowEnd(where:)` at the connection's end;
+  - **the fence in the result's step** (rev 3, §5.1): the answer spans two turns, the request out and the result in. So the step that takes the result checks the connection's fence **before** it counts the answer and encodes it, not only before the enqueue (P13: an encode failure of an ended connection's answer would fail the land). The same holds for the intake's ACK and error, which come back after `submitAction`'s await.
 - **Open questions:**
   - **Two lifetimes, kept apart** (M4). The intake (submit, then the sequence) and the pending answer have different lifetimes. Holds release only when an instance exits, so the intake and the answer can't share one instance's hold. Two instances, or an answer that holds nothing?
   - **The pending sequence's consumer, exactly once** (M3). Today `awaitActionResult` is started even after the connection ended (TA:7141–7177; `KeeperOwner.swift:273–285, 329–344`), so the keeper's result is consumed. An abandoned instance must not leave it unconsumed. Extend `TransportAdapterActionJobTests:326–344` with an abandonment before the result.
@@ -203,7 +204,7 @@ What it says:
 - **Layer 2's own case is the work before the send.** Past the guard, a stale answer is still counted (`incrementActions`, `incrementErrors`) and encoded, and an encode failure ends the land (`submitNotedFailure`): a stale answer of an ended connection would fail a land that every live session still uses. Layer 3 checks only the send. No row pinned this. P13 adds one: a stale failed answer, held at `.actionResponse` across the disconnect, with the error reply's encode faulted; the output gate must stay open. At main 7d11329f6 it is green as is and red under M2-f (`TransportAdapterActionJobTests.swift:391`, `!f.adapter.outputGate.isClosed`). So layer 2 is necessary, and M2's core shape keeps a check before the answer's encode, not only at the send. M2's PR adds P13's row to the suite.
 - **Layer 1** (the registration check) has no row of its own: under M2-e, `disconnectDuringSubmitReturn` goes red at the task count, which is layer 1's effect, but no mutant removes layer 1 alone. M2's revision either adds that mutant or folds the layer into the core's shape.
 
-For M2's shape: a core fence must end at the same two sites (the disconnect's act and `joinEndUndoClosed`), and it must check in the send's own segment, because both the pending answer and the intake's answer reach the send after an await.
+For M2's shape: a core fence must end at the same two sites (the disconnect's act and `joinEndUndoClosed`), and it must check in the send's own segment, because both the pending answer and the intake's answer reach the send after an await. Note: under #546 B3-3d 1c-2c and 1c-2d, `joinEndUndoClosed`'s end moves into the join answer's decision; M2's revision re-reads that end site by meaning on the code after them, not by this line.
 
 **M3: land-failure closes (A30).**
 - **Shape:** the per-session state ends in a core step.
@@ -257,6 +258,8 @@ For M2's shape: a core fence must end at the same two sites (the disconnect's ac
 - **Neither touches** the ingress's checks or the routing table.
 
 ## Probes
+
+Probes: none — rev 3's fold of Review on #1587 (s1, n1) moves §5.1's conclusion into M2's Shape bullets and adds a re-read note; P12 and P13 are its evidence.
 
 Probes: P11 — `Notes/plans/probes/2026-12-14-action-reply-fence/P11-reply-fence-sites.sh`, output `P11-reply-fence-sites.out`, git grep at main 7d11329f6, no build (rev 3): §5.1's sites and rows. P12 — `Notes/plans/probes/2026-12-14-action-reply-fence/P12-reply-fence-mutants.sh`, output `P12-reply-fence-mutants.out`, at main 7d11329f6, built and run (macOS debug, Swift 6.4.2): §5.1's layer table. P13 — `Notes/plans/probes/2026-12-14-action-reply-fence/P13-answer-guard-row.sh`, output `P13-answer-guard-row.out`, at main 7d11329f6, built and run on another macOS machine (debug), relayed: layer 2's own case, M2-f red.
 
