@@ -1,4 +1,4 @@
-# commit ebf6354b444788da291c8d2f73326f1d2e7cbfd0 · git grep at that commit, no build (rev 16.4.1: corrected census)
+# commit 1a907723f86506437add5e5ece75e6c84dcb9971 · git grep at that commit, no build (rerun at #1588's head: the earlier header's commit ebf6354b4 left the branch in a rebase; every match and line is unchanged)
 $ git grep -n 'func outcome() async throws' -- Sources/SwiftStateTree/Runtime/KeeperJoinTypes.swift
 Sources/SwiftStateTree/Runtime/KeeperJoinTypes.swift:150:    package func outcome() async throws -> KeeperJoinOutcome { try await task.value }
 $ git grep -n 'throw KeeperJoinRefusal\|throw JoinError.landShuttingDown\|throw error$\|throw keeperBehavior.joinLandEndAnswers\|return try result.get()' -- Sources/SwiftStateTree/Runtime/LandKeeper.swift Sources/SwiftStateTree/Runtime/KeeperOwner.swift
@@ -53,6 +53,5 @@ Sources/SwiftStateTree/Runtime/LandFailure.swift:12:public struct LandFailure: E
 --
 Sources/SwiftStateTurns/Flow.swift-71-/// The engine's own failures.
 Sources/SwiftStateTurns/Flow.swift:72:package enum FlowError: Error, Equatable, Sendable {
-
 $ git grep -n "case .deny(let\|\.deny(reason: let" -- Sources/SwiftStateTreeTransport
 (exit 1: no match)

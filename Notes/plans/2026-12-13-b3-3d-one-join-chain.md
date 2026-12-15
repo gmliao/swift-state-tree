@@ -1670,3 +1670,5 @@ Round 3 (rev 3, GO with two shoulds, folded in rev 3a):
 - **Should (every inserted entry):** the admission mail is posted for `.admitted` and `.notAdmitted` alike, and a `.notAdmitted` one owes the leave; mutant "no mail on `.notAdmitted`" turns r4 and r10 red.
 
 Probes: none — wording only: host and session names replaced with neutral wording; no claim changes.
+
+Probes: P16.4-b (`Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P16.4-b-join-error-census.md`, output `P16.4-b-join-error-census.out`) rerun at #1588's head: its earlier header named ebf6354b4, which a rebase left off every branch; the census's matches and lines are unchanged.
