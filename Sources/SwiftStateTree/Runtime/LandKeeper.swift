@@ -2205,6 +2205,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol, DomainMem
     /// is `clientID`'s (and `sessionID`'s when given), as `leave(playerID:clientID:sessionID:)`
     /// does. The adapter's disconnect names its session's entry by generation and still
     /// removes the entry a host's keeper-only rejoin under the same IDs put in its place.
+    /// The fallback is the ordinary identity rule, as on main: a newer entry of the same
+    /// client that records no session is left by the client match alone.
     package func leaveEntryOrIdentity(playerID: PlayerID, generation: Epoch, clientID: ClientID, sessionID: SessionID?) async throws {
         if let liveTurns {
             await liveTurns.startOwned()
@@ -5241,7 +5243,8 @@ extension KeeperModel {
         useEntryIdentity: Bool = false,
         // With `useEntryIdentity`: an entry of another generation isn't left alone but goes
         // through the identity checks below, with the caller's client and session IDs, in this
-        // same step (`leaveEntryOrIdentity`, #1586).
+        // same step (`leaveEntryOrIdentity`, #1586). Those are the ordinary leave's checks: a
+        // newer entry of the same client with no recorded session is left by the client match.
         identityIfMoved: Bool = false
     ) -> KeeperLeaveRequest {
         // Without a generation, the entry's own identity would skip every check below and
