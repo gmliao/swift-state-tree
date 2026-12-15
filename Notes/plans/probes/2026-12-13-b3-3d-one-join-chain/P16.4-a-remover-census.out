@@ -1,0 +1,8 @@
+# commit b450bcd8abf2b0af1ab06dd76421bba85f686a80 · GNU grep via git grep (git 2.42.0)
+$ git grep -n "joinAttempts.removeValue\|joinAttempts\[[a-zA-Z]*\] = nil" -- Sources
+Sources/SwiftStateTree/Runtime/KeeperMembership.swift:92:        joinAttempts[attempt] = nil
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3586:        guard joinAttempts[sessionID]?.endKey == endKey, let record = joinAttempts.removeValue(forKey: sessionID) else { return }
+$ git grep -n "guard joinAttempts\[sessionID\] == nil" -- Sources
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2506:        guard joinAttempts[sessionID] == nil,
+$ git grep -n "joinAttempts.removeAll\|joinAttempts = \[\|joinAttempts.filter\|joinAttempts = " -- Sources/SwiftStateTreeTransport
+(exit 1)

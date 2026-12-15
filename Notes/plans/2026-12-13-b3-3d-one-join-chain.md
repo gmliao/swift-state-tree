@@ -1,6 +1,6 @@
 # B3-3d: the keeper join's answer as one re-reading step, the void flag (#546), and #1428's choice for the join's two Tasks
 
-**Rev 16.3, plan only** (#1508's cloud round: the credits retire at two sites, `drainEnded` and `LandKeeper.deinit`; `drainFinished` no longer retires; §R16.2.2). **Rev 16.2, plan only** (after #1508 and #1497, Review's four amendments; §R16.2): one standing failure credit per reporter kind, v7 and v9 restated, `LandKeeper.deinit` as the third retirement site, 1c's carry-over from #1497, and #1328 in 1c (§R16.2.4). **Rev 16.1, plan only** (Review on the PR 1 body draft: PR 1 splits into 1a, 1b and 1c, each with its rows, mutants and hook sites; see § Pull requests. Rev 16.1 also amends §R6.10 for #1498 and adds a note to §R6.9). **Rev 16, plan only** (Review's must on rev 15; Codex astra low on rev 15: GO with shoulds, the quick ones folded and the rest carried to PR 1, listed in §R16). **Rev 15** (Codex astra low on rev 14: one must, the same as Review's should 1, and shoulds; P16 still covers it; §R15 marks). **Rev 14.1** (Review's two text shoulds on rev 14). **Rev 14** (Codex astra low on rev 13: one must, shoulds; P16 at main 7d5f04d7; §R14 marks). **Rev 13.1** (Review's nit on rev 13). **Rev 13** (Codex astra low on rev 12: M1, M2, rev 11's B2 downgraded, shoulds and a nit; P15 at main 7d5f04d7; §R13 marks). **Rev 12.1** (Review's must and nit on rev 12). **Rev 12** (Review's must and nit on rev 11; Codex astra low on rev 11, M1–M2 and shoulds; a worker's r25c/d table; P14 at main 7d5f04d7; §R12 marks). **Rev 11** (Codex astra low on rev 10, M1–M3 musts, shoulds and nits; P13 at main 7d5f04d7 reads M2 and M3; §R11 marks in the answer table). **Rev 10.1** (Review GO on rev 10, two shoulds and a nit). **Rev 10** (Codex astra low on rev 9, B1–B3 musts and shoulds; Review's pointers; P12 at main 7d5f04d7; §R10 marks in the answer table). **Rev 9.1** (Review's must, should and nit on rev 9). **Rev 9** (Review GO on rev 8, its two shoulds and nit; Codex astra low on rev 8, M1–M3 musts, shoulds and nits; P11 at main 7d5f04d7 reads M1, M2a and M3; §R9 marks). **Rev 8.1** (Review's rev 8 shoulds, folded into rev 9). **Rev 8** (§R8 marks: Codex astra low on rev 7, B1–B3, B5 and B7 musts, B4, B6 and B8 shoulds, nits; each must mapped against rev 7.1, and B3 probed, as Main asked; P10 at main 0649db09). **Rev 7.1** (Review GO on rev 7 with three shoulds and a nit, folded here, not carried to PR 1: they change the plan's text). **Rev 7** (§R7: Codex astra low on rev 6, M1–M5 and its shoulds, and Review's delta on rev 6, three shoulds and a nit; probe P9 at main bb78ea2d, plus a worker's M3b probe; #1469's check cited from #1470). §R7 amends §R6 in place where it says so. **Rev 6** (§R6: Review round 0 on rev 5, NOT GO, three musts and three shoulds; Codex astra low on rev 5, B1–B7 and B8–B10; #1451 and #1469 folded; probe P8 at main b3b3c4f9, which also checks Codex's B1, B4, B6a, B6c and B7b: all five held). §R6 overrides §R5 where they differ. **Rev 5** (§R5; Review round 0 on rev 4: NOT GO, one must and four shoulds; Codex astra low on rev 4: MF1–MF11 and five shoulds; the prior-art note on re-armable wakes). §R5 overrides §R4 where they differ, and says where. D0 is its own PR (#1466, plan #1463 rev 1.1), so §R4 D0's API and rows c1–c7 are replaced by #1466's. Probe P7 is at main 4cb8e094.
+**Rev 16.4, plan only** (1c-2c against the code after 1c-2b, #1564: eight amendments, each approved pending its row; §R16.4). **Rev 16.3, plan only** (#1508's cloud round: the credits retire at two sites, `drainEnded` and `LandKeeper.deinit`; `drainFinished` no longer retires; §R16.2.2). **Rev 16.2, plan only** (after #1508 and #1497, Review's four amendments; §R16.2): one standing failure credit per reporter kind, v7 and v9 restated, `LandKeeper.deinit` as the third retirement site, 1c's carry-over from #1497, and #1328 in 1c (§R16.2.4). **Rev 16.1, plan only** (Review on the PR 1 body draft: PR 1 splits into 1a, 1b and 1c, each with its rows, mutants and hook sites; see § Pull requests. Rev 16.1 also amends §R6.10 for #1498 and adds a note to §R6.9). **Rev 16, plan only** (Review's must on rev 15; Codex astra low on rev 15: GO with shoulds, the quick ones folded and the rest carried to PR 1, listed in §R16). **Rev 15** (Codex astra low on rev 14: one must, the same as Review's should 1, and shoulds; P16 still covers it; §R15 marks). **Rev 14.1** (Review's two text shoulds on rev 14). **Rev 14** (Codex astra low on rev 13: one must, shoulds; P16 at main 7d5f04d7; §R14 marks). **Rev 13.1** (Review's nit on rev 13). **Rev 13** (Codex astra low on rev 12: M1, M2, rev 11's B2 downgraded, shoulds and a nit; P15 at main 7d5f04d7; §R13 marks). **Rev 12.1** (Review's must and nit on rev 12). **Rev 12** (Review's must and nit on rev 11; Codex astra low on rev 11, M1–M2 and shoulds; a worker's r25c/d table; P14 at main 7d5f04d7; §R12 marks). **Rev 11** (Codex astra low on rev 10, M1–M3 musts, shoulds and nits; P13 at main 7d5f04d7 reads M2 and M3; §R11 marks in the answer table). **Rev 10.1** (Review GO on rev 10, two shoulds and a nit). **Rev 10** (Codex astra low on rev 9, B1–B3 musts and shoulds; Review's pointers; P12 at main 7d5f04d7; §R10 marks in the answer table). **Rev 9.1** (Review's must, should and nit on rev 9). **Rev 9** (Review GO on rev 8, its two shoulds and nit; Codex astra low on rev 8, M1–M3 musts, shoulds and nits; P11 at main 7d5f04d7 reads M1, M2a and M3; §R9 marks). **Rev 8.1** (Review's rev 8 shoulds, folded into rev 9). **Rev 8** (§R8 marks: Codex astra low on rev 7, B1–B3, B5 and B7 musts, B4, B6 and B8 shoulds, nits; each must mapped against rev 7.1, and B3 probed, as Main asked; P10 at main 0649db09). **Rev 7.1** (Review GO on rev 7 with three shoulds and a nit, folded here, not carried to PR 1: they change the plan's text). **Rev 7** (§R7: Codex astra low on rev 6, M1–M5 and its shoulds, and Review's delta on rev 6, three shoulds and a nit; probe P9 at main bb78ea2d, plus a worker's M3b probe; #1469's check cited from #1470). §R7 amends §R6 in place where it says so. **Rev 6** (§R6: Review round 0 on rev 5, NOT GO, three musts and three shoulds; Codex astra low on rev 5, B1–B7 and B8–B10; #1451 and #1469 folded; probe P8 at main b3b3c4f9, which also checks Codex's B1, B4, B6a, B6c and B7b: all five held). §R6 overrides §R5 where they differ. **Rev 5** (§R5; Review round 0 on rev 4: NOT GO, one must and four shoulds; Codex astra low on rev 4: MF1–MF11 and five shoulds; the prior-art note on re-armable wakes). §R5 overrides §R4 where they differ, and says where. D0 is its own PR (#1466, plan #1463 rev 1.1), so §R4 D0's API and rows c1–c7 are replaced by #1466's. Probe P7 is at main 4cb8e094.
 
 Rev 4, plan only: Main's "B3-3d rev 2". It answers what moved here from the B3-4 plan (#1450 rev 2):
 - Codex's B1–B4 on #1450 rev 1, and its rebind should;
@@ -51,6 +51,94 @@ callerCancellation?.isSet || attemptEnded?()
 - **What is missing (A).** A teardown setter: the inventory found none for a started join, and a teardown relies on the keeper's drain. First check: row r2 below, red first.
 
 So B3-3d's keeper-side change is small. The flag and its reads are in the join flow since F1/F2. Past the commit, the admission is the adapter's in-step `isLive` check (TA:2639, P1 F5), and it refuses a voided attempt. What is left: the keeper's one answer notice (D2), and on the adapter's side one step that binds or files the compensation, and the two Tasks.
+
+## R16.4 Rev 16.4 amendments: 1c-2c against the code after 1c-2b (#1564)
+
+The 2c slice (§ Pull requests, "1c-2c") was written before 1c-2b. Read against #1564's head (b450bcd8a), eight points no longer match the code or were left open. The maintainer and Main decided them on 2026-12-15, each **approved pending its row**: the row is in 2c's first, red-first commit, and the decision stands only if the row behaves as stated (§R16.4.9).
+
+### R16.4.1 The caller's answer slot (prep §6.1)
+
+The plan's owed command (§R5.1) posts `.joinAnswered` and returns nothing. But today's caller, `admitJoin`, returns `try await completion.value` (TA:3318), and the router's `performJoin` takes its answer from there.
+
+2c keeps an **answer slot on the attempt record, keyed by `JoinAttemptIdentity`**: the session, the attempt number and the admission ticket.
+- The answer step resolves the slot from the decision's reply column.
+- The caller awaits the slot with `.ignoresCancel`, as it awaits the completion today.
+- The slot replaces `PendingJoinEnd.answer` and its `endKey`, both of which 2c deletes.
+- A slot is resolved once. A second resolution is a trap in DEBUG and is ignored in release. That matches today's rule that the first answer stands (`answerJoinEnd`).
+
+Two attempts of one session never overlap today. An adapter attempt record has one remover, its own end (`finishJoinRecord`, `TransportAdapter.swift:3586` at b450bcd8a), and the start refuses a session that still has a record (`:2506`; probe P16.4-a). So the identity key guards against a state with no path today. It is kept because it costs a field compare and keeps the slot correct if a later step adds a second remover.
+- Row (a), permanent: two attempts of one session, in sequence (the first refused, then the second joins), each get their own answer.
+- Mutant pair, evidence in the PR body: with the start's guard dropped, so that two attempts can overlap, the overlapping form keeps each answer with its own attempt while the identity compare is in place, and the second attempt gets the first one's answer once the compare is removed.
+
+### R16.4.2 A join that flipped, then ended before its end ran (prep §6.2)
+
+Since #1564's rounds 1 and 2, such a join answers **the flip's own success** (`completedInTurn`), on every end branch: ended before the decision, ticket ended, closed, the ledger, and the rebind. A nil answer is the router's counted denial (JOIN_DENIED after the JoinResponse), and it would leave the flip's waiter behind.
+
+So the following change from "answers nothing" to "answers the flip's success":
+- §R5.5 and D2e's mode `retired`, for a flipped attempt;
+- the 1c-2b as-built line "answers nothing, uncounted".
+
+The decision's reply column carries the answer. An attempt that did not flip keeps its cause's answer.
+
+### R16.4.3 The in-step bind's undo is an in-step write (prep §6.3)
+
+1c-2b writes the bind in the admission's step (`bindAdmissionInStep`). When a later exit doesn't bind, `undoBindInStep` puts back the generation it replaced and the ended mark it cleared (#1564 round 1).
+
+In 2c, the cells `failedAfterAdmission` and `terminal` (§R6.3) apply that undo **in the decision's step** (E0), not as cleanup owed after the step. A leave owed afterwards then finds the state its decision assumed. Rows: r23e and `teardownStateTwo`, which stay green across 2c.
+
+### R16.4.4 The ledger is flag C (prep §6.4)
+
+The bind's ledger branch (`connectionEnded`: the transport removed the connection) is part of **C, closed**. There is no ninth flag, so §R6.3's table stays 256 cells.
+
+Row (b): `RoutedJoinSupersededAtFlipTests.flippedThenConnectionRemovedBeforeItsBind`.
+- With the ledger's read removed from C, it goes red: the router's denial, the waiter left behind.
+- With the ledger in C, it is green.
+
+### R16.4.5 `mapSession` stays in 2d (prep §6.5)
+
+1c-2a put the map in the start link's worker, interim until 2d (§ Pull requests, 1c-2a). So 2c's owed command starts at the keeper join.
+- §R5.1's exit X2 ("torn down during `mapSession`") belongs to 2d.
+- 2c's x2 covers only a cancel or teardown during the keeper join.
+- x3 covers a hold in hand from the start's map, settled by the answer step.
+
+### R16.4.6 The join's sync request keeps its guard (prep §6.6)
+
+1c-2b's bind asks for no sync turn for a join that already flipped (r32's request pin; mutant M-R16.4). In 2c the owed "join sync request" effect keeps that guard: it is issued only while the attempt is still joining. r32 stays green across 2c.
+
+### R16.4.7 The hold points that replace the end chain's (prep §6.7)
+
+The end chain's four hold points have about 94 test uses:
+- `.keeperJoinReturned`: 34 uses in 8 files;
+- `.joinSyncRequested`: 30 uses in 11 files;
+- `.keeperJoinOutcome`: 29 uses in 7 files;
+- `.keeperJoinOutcomeBeforeReturn`: 1 use.
+
+2c keeps `.keeperJoinOutcome` ("the keeper's outcome is in hand, before the post"). It replaces the other three with `.joinAnswerStep` ("the answer's mail was taken, before the decision's flush"). Each re-anchored row names the old hold in its commit. A re-anchor that changes what a row pins is listed in the PR body.
+
+### R16.4.8 An unattached join is refused (the maintainer, 2026-12-15)
+
+`joinEndAdmit` admits only for an adapter that isn't the keeper's transport. This covers:
+- `TransportAdapterJoiningAdmissionTests.swift:295–297`, the only `attachTransport: false` row;
+- the benchmark handle's documented fallback (`TransportAdapterBenchmarkHandle.swift:108–125`: `completedInTurn` false when the keeper isn't attached).
+
+Every caller in the repository attaches first.
+
+2c deletes `joinEndAdmit`. An unattached `performJoin` throws a typed refusal, **`.notAttached`**, and admits nothing, so no member and no mapping remain.
+- This changes public behaviour, so the handle's doc changes with it.
+- The `attachTransport: false` row is either re-anchored to attach, or retired along with the behaviour; the PR body says which.
+
+Row (c): an unattached `performJoin` throws `.notAttached`, and leaves no member, no mapping and no keeper entry.
+
+### R16.4.9 What "approved pending" means
+
+Each of R16.4.1, R16.4.4 and R16.4.8 stands only if its row behaves as stated in 2c's first commit:
+- (a) is green before and after 2c (a sequential regression row), and its mutant pair is red without the identity compare;
+- (b) is red with the ledger out of C, and green with it in;
+- (c) is red today (the fallback admits), and green after.
+
+A row that behaves otherwise reopens its decision. It is reported to Main before any code relies on it.
+
+Each row's red and green output is quoted in 2c's PR body. The census behind §R16.4.1 is probe P16.4-a.
 
 ## R16.2 Rev 16.2 amendments (after #1508 and #1497)
 
@@ -1180,6 +1268,8 @@ The inventory's §5 PR order, checked at 1c63cafc:
 B3-3d needs #1333, B3-4's code (the ledger read at step 2 of D2d, the hold token) and D0's credits. **B3-3d lands after all three.**
 
 ## Probes
+
+`Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P16.4-a-remover-census.md`, output `P16.4-a-remover-census.out`, `git grep` at b450bcd8a: the adapter's attempt records have one remover, their own end (`TransportAdapter.swift:3586`), the table is never cleared wholesale, and the start refuses a session with a record (`:2506`), so two attempts of one session never overlap (§R16.4.1).
 
 Probes: none — the 1c-2 PR cut (2026-12-14) is a schedule; its claims are checked by 1c-2a's rows and mutants in the PR, not by a probe.
 Probes: none — the 1c-2a round's wording fix (the unmapped start refuses only on the ledger's word) states what 1c-2a's rows r19 and BindFence r2c check.

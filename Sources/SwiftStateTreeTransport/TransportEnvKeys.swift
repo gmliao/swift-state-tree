@@ -106,4 +106,7 @@ public enum JoinFlipError: Error, Sendable, Hashable {
     /// More inbound frames arrived from the session before its flip than
     /// `JoinFlipConfig.deferredInboundMax` or `deferredInboundMaxBytes` allow.
     case inboundOverflow
+    /// The adapter isn't its keeper's transport, so no keeper step can admit the join (#546
+    /// B3-3d 1c-2c, §R16.4.8): attach the adapter (`attachTransport`) before joining.
+    case notAttached
 }
