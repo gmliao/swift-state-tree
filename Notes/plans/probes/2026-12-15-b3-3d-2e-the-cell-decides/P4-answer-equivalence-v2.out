@@ -1,0 +1,11 @@
+# commit 8edb192cdce5a45b0c3daf2cdcc724b1ea529040 · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# Run on another macOS machine, Swift 6.4.3, debug, serial, relayed. The suites line shows the last test bundle's summary (NIO); the Transport suites ran too.
+== suites: ✔ Test run with 404 tests in 64 suites passed after 4.742 seconds.
+== compared decisions, by cell and verdict
+3199 agree bound
+  28 agree terminalAdmitted
+  24 agree retired
+   8 agree waiterFailed
+   5 agree retryable
+   2 agree terminalUnadmitted
+== disagreements, with the test that last started

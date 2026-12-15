@@ -1,0 +1,37 @@
+# commit 8edb192cdce5a45b0c3daf2cdcc724b1ea529040 · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# Run on another macOS machine, Swift 6.4.3, debug, relayed. The suites line shows the last test bundle's summary (NIO); the Transport suites ran too.
+== suites: ✔ Test run with 404 tests in 64 suites passed after 2.279 seconds.
+== decisions per cell
+3185 bound
+  81 notInserted
+  29 retired
+  25 terminalAdmitted
+   8 waiterFailed
+   5 retryable
+   2 terminalUnadmitted
+== decisions per flag combination, cell and the old path's branch
+3170 IATCLFWZ=11100000 cell=bound branch=bind
+  31 IATCLFWZ=00000100 cell=notInserted branch=refused
+  25 IATCLFWZ=11110000 cell=terminalAdmitted branch=bind
+  18 IATCLFWZ=01010100 cell=notInserted branch=refused
+  15 IATCLFWZ=11100001 cell=bound branch=bind
+  14 IATCLFWZ=00000000 cell=notInserted branch=refused
+  10 IATCLFWZ=11000011 cell=retired branch=bind
+   8 IATCLFWZ=11100010 cell=waiterFailed branch=4a
+   7 IATCLFWZ=00011100 cell=notInserted branch=refused
+   6 IATCLFWZ=11011000 cell=retired branch=refused
+   6 IATCLFWZ=11000001 cell=retired branch=bind
+   5 IATCLFWZ=10000000 cell=retryable branch=entryRead
+   4 IATCLFWZ=01000100 cell=notInserted branch=refused
+   3 IATCLFWZ=11001000 cell=retired branch=refused
+   2 IATCLFWZ=11010000 cell=retired branch=refused
+   2 IATCLFWZ=11000000 cell=retired branch=refused
+   2 IATCLFWZ=00011101 cell=notInserted branch=refused
+   2 IATCLFWZ=00010100 cell=notInserted branch=refused
+   2 IATCLFWZ=00000101 cell=notInserted branch=refused
+   1 IATCLFWZ=10010000 cell=terminalUnadmitted branch=refused
+   1 IATCLFWZ=10010000 cell=terminalUnadmitted branch=entryRead
+   1 IATCLFWZ=00001100 cell=notInserted branch=refused
+== cells never reached
+failedAfterAdmission
+detached
