@@ -73,7 +73,9 @@ declaration of `name` as something else then still hides a dependency's dictiona
 through that receiver; the self-test pins that fallback.
 Shapes it still misses (#1105 n2; none occurs in the module today): a typealias'd dictionary, a
 bare `: Set =`, `reduce(into: [:])`, `[K: V](…)` with arguments and `.union` results, tuple
-destructuring, and a dictionary passed to a generic `Sequence` function. A chain split by more
+destructuring, a dictionary passed to a generic `Sequence` function, and a `.filter` result
+iterated on the line that tags its source (`for (k, v) in d.filter { … } // unordered: into-set-or-dict`:
+one tag covers both, though only the filter goes into a dictionary). A chain split by more
 than one line break or through a closure's body is missed too; comments and one-line string
 literals are ignored, a block comment is read as code. A SwiftSyntax version would close them.
 
