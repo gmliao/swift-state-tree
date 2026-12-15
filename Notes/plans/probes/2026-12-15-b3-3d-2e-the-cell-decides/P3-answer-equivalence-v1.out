@@ -1,0 +1,13 @@
+# commit 8edb192cdce5a45b0c3daf2cdcc724b1ea529040 · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
+# Run on another macOS machine, Swift 6.4.3, debug, serial, relayed. The suites line shows the last test bundle's summary (NIO); the Transport suites ran too.
+== suites: ✔ Test run with 404 tests in 64 suites passed after 4.776 seconds.
+== compared decisions, by cell and verdict
+3199 agree bound
+  28 agree terminalAdmitted
+  23 agree retired
+   8 agree waiterFailed
+   5 agree retryable
+   2 agree terminalUnadmitted
+   1 DISAGREE retired
+== disagreements, with the test that last started
+   1 retired expected=nil actual=failure landClosed | "C-M4: a teardown before the answer's step answers a builder-less join the land's closing, not stale"
