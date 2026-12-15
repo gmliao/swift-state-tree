@@ -1,6 +1,6 @@
 # P12: a TaskLocal bound in the harness body reaches the issue trait (#1568 rev 0.5.1, Review should 1)
 
-Run by Review on mac-mini-2 (`~/sst-runs/1568-p11tl`, macOS, Apple Swift 6.4.3), a scratch package
+Run by Review on a Mac mini (macOS, Apple Swift 6.4.3), a scratch package
 separate from this repository. Each case binds a fresh flag in a `@TaskLocal` around its body;
 the trait's `.compactMapIssues` closure marks the bound flag (or a global `unscoped` one) and
 returns the issue unchanged. Each of four parallel cases records one issue in its body and one in
