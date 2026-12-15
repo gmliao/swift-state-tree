@@ -1,0 +1,56 @@
+# commit ca03d40220bfaca8fa0f6270d57c7a102c334f4f · git 2.42.0 (source census)
+$ git grep -n "ContinuousClock.now\|ContinuousClock().now\|Date()" -- Sources/SwiftStateTree/Runtime/LandKeeper*.swift Sources/SwiftStateTree/Runtime/Keeper*.swift Sources/SwiftStateTreeTransport/TransportAdapter*.swift
+Sources/SwiftStateTree/Runtime/KeeperTestPort.swift:90:        let start = ContinuousClock.now
+Sources/SwiftStateTree/Runtime/KeeperTestPort.swift:92:        return ContinuousClock.now - start < bound
+Sources/SwiftStateTree/Runtime/LandKeeper+StepTicks.swift:69:        let end = ContinuousClock.now + deadline
+Sources/SwiftStateTree/Runtime/LandKeeper+StepTicks.swift:72:            let remaining = end - ContinuousClock.now
+Sources/SwiftStateTree/Runtime/LandKeeper+StepTicks.swift:80:            guard ContinuousClock.now < end else {
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:2557:        actorTickLoopConfiguredAt = ContinuousClock.now
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:2567:            var nextTickTime = ContinuousClock.now + interval
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:2574:                if ContinuousClock.now < nextTickTime {
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:2588:                while nextTickTime <= ContinuousClock.now {
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:3051:            var nextSyncTime = ContinuousClock.now + interval
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:3054:                let now = ContinuousClock.now
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:3072:                while nextSyncTime <= ContinuousClock.now {
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:7688:        guard ContinuousClock.now < fence.deadline else { return .timedOut }
+Sources/SwiftStateTreeTransport/TransportAdapter+Membership.swift:66:            waitBudget: deadline.map { $0 - ContinuousClock.now }
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:238:        let deadline = ContinuousClock.now + timeout
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:240:            guard ContinuousClock.now < deadline else { return false }
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:263:        let deadline = ContinuousClock.now + timeout
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:281:            guard await waitForOutboundDrain(timeout: max(.zero, deadline - ContinuousClock.now)) else { return false }
+Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift:313:                try? await safeTaskSleep(for: max(.zero, deadline - ContinuousClock.now))
+Sources/SwiftStateTreeTransport/TransportAdapter+Profiling.swift:26:        let elapsed = ContinuousClock.now - startTime
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4000:            let decodeStart = ContinuousClock.now
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4005:                let decodeElapsed = ContinuousClock.now - decodeStart
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5391:        let planStart: ContinuousClock.Instant? = profiler != nil ? ContinuousClock.now : nil
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5423:            recordEncodeSample(ContinuousClock.now - planStart)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5430:        let now = ContinuousClock.now
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:5681:            let now = ContinuousClock.now
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:6135:        let extractStart: ContinuousClock.Instant? = timed ? ContinuousClock.now : nil
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:6159:        let extractEnd: ContinuousClock.Instant? = timed ? ContinuousClock.now : nil
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:6177:        let broadcastEnd: ContinuousClock.Instant? = timed ? ContinuousClock.now : nil
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:6208:            let perPlayerStart: ContinuousClock.Instant? = timed ? ContinuousClock.now : nil
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:6226:            if let perPlayerStart { perPlayerTime = ContinuousClock.now - perPlayerStart }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:6228:            let perPlayerStart: ContinuousClock.Instant? = timed ? ContinuousClock.now : nil
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:6247:            if let perPlayerStart { perPlayerTime = ContinuousClock.now - perPlayerStart }
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7207:            let handleStart = ContinuousClock.now
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7754:        let deadline = ContinuousClock.now + debugFreezeState.settleDeadline
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:7816:        let remaining = deadline - ContinuousClock.now
+$ git show HEAD:Sources/SwiftStateTree/Runtime/LandKeeper.swift | sed -n 5109,5110p
+            outcome = .failure(error)
+        case .success where jobTask?.callerCancelled.isSet == true:
+$ git show HEAD:Sources/SwiftStateTree/Runtime/KeeperMachine.swift | sed -n 3504,3506p
+        // The keeper reads `Task.isCancelled` here, after `debugWaitWhileFrozen`: the send's read,
+        // or the flag the caller's `onCancel` set since, synchronously (#948 round 3).
+        let callerCancelled = cancelled || cancellation?.isSet == true
+$ git show HEAD:Sources/SwiftStateTreeTransport/TransportAdapter+Outbound.swift | sed -n 266,266p
+        while !Task.isCancelled {
+$ git show HEAD:Sources/SwiftStateTreeTransport/TransportAdapter.swift | sed -n '7754p;7816,7818p'
+        let deadline = ContinuousClock.now + debugFreezeState.settleDeadline
+        let remaining = deadline - ContinuousClock.now
+        guard remaining > .zero else { return false }
+        let writer = outboundWriter
+$ git show 20eebc91959d324bb98231f81cd3e235c2eeed12:Sources/SwiftStateTreeTransport/TransportAdapter.swift | sed -n '6226p;6228p;6247p'
+            if let perPlayerStart { perPlayerTime = ContinuousClock.now - perPlayerStart }
+            let perPlayerStart: ContinuousClock.Instant? = timed ? ContinuousClock.now : nil
+            if let perPlayerStart { perPlayerTime = ContinuousClock.now - perPlayerStart }

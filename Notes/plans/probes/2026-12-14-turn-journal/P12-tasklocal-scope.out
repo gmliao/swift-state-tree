@@ -1,0 +1,7 @@
+# commit 20eebc91959d324bb98231f81cd3e235c2eeed12 · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
+$ P11TL=1 swift test 2>&1 | grep -E "P11TL|✘ Test run|✔ Test run|error:"
+P11TL b: scoped hits=2 unscoped total=0
+P11TL c: scoped hits=2 unscoped total=0
+P11TL d: scoped hits=2 unscoped total=0
+P11TL a: scoped hits=2 unscoped total=0
+✘ Test run with 1 test in 1 suite failed after 0.001 seconds with 8 issues.

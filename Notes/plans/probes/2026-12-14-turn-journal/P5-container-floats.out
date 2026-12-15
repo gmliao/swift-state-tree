@@ -1,0 +1,14 @@
+# commit 1d5a3f80f1db2d537b573c1705935a2ab6aea98f · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+$ swiftc -parse-as-library P5-container-floats.swift && ./P5-container-floats
+== separate [nan]: false  bitwise: true
+== shared   [nan]: true  bitwise: true
+== Optional(nan): false  bitwise: true
+== [k: nan]: false  bitwise: true
+== [Pos(nan)]: false  bitwise: true
+== Optional(+0) vs Optional(-0): true  bitwise: false
+== [+0] vs [-0]: true  bitwise: false
+== [k:+0] vs [k:-0]: true  bitwise: false
+== [Pos(+0)] vs [Pos(-0)]: true  bitwise: false
+== Set([Pos(+0)]) vs Set([Pos(-0)]): true  rule: unknown
+== Set([+0.0]) vs Set([-0.0]): true  rule: unknown
+== [+0: 1] vs [-0: 1]: true  key bits differ: true  rule: unknown

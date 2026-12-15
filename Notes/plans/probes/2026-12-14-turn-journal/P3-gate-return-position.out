@@ -1,0 +1,6 @@
+# commit 089b8addb7a7a58981dad6443305618efe1376bd · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+$ JOURNAL_REVIEW=1 swift test --skip-build --filter JournalGateReviewTests
+early: 1 ["armed A", "ran A"]
+late:  0 ["armed A", "abandoned A keyEnded"]
+JournalGateReviewTests.swift:35:9: Expectation failed: early.ran == late.ran
+✘ Test run with 1 test in 1 suite failed after 0.006 seconds with 1 issue.

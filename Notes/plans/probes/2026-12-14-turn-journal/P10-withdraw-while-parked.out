@@ -1,0 +1,6 @@
+# commit 554f53e29bc27a48dd8f3366e87e0589f34c4747 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+$ JOURNAL_REVIEW=1 swift test --skip-build --filter JournalSchedulerReviewTests
+M7 kept:      stepped ["abandoned h keyEnded", "parked P"]
+M7 withdrawn: not stepped ["abandoned h keyEnded"]
+✘ Test withdrawWhileParked() recorded an issue at JournalSchedulerReviewTests.swift:62:9: Expectation failed: kept.outcome == withdrawn.outcome
+✘ Test run with 2 tests in 1 suite failed after 0.003 seconds with 2 issues.

@@ -1,0 +1,7 @@
+# commit 089b8addb7a7a58981dad6443305618efe1376bd · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+$ swiftc -parse-as-library P4-float-precedence.swift && ./P4-float-precedence
+Double ==: false
+Double bitPattern ==: true
+synthesized Pos ==: false
+structural Pos (x by bits): true
++0 == -0: true bits equal: false

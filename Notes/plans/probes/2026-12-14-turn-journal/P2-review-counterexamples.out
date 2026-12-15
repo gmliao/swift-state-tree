@@ -1,0 +1,12 @@
+# commit bcddf430af608b789fe468cafa18a4d4da35b29a · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+$ JOURNAL_REVIEW=1 swift test --skip-build --filter TurnJournalReviewTests
+TurnJournalReviewTests.swift:19:9: Expectation failed: ordinals.count == 2
+TurnJournalReviewTests.swift:55:9: Expectation failed: field is any Equatable.Type || field is any Hashable.Type
+TurnJournalReviewTests.swift:30:9: Expectation failed: !run.diverged.isEmpty
+✘ Test uniqueOrdinal() failed after 0.002 seconds with 1 issue.
+✘ Test fieldFallback() failed after 0.002 seconds with 1 issue.
+✘ Test missingTake() failed after 0.002 seconds with 1 issue.
+TurnJournalReviewTests.swift:50:9: Expectation failed: issues.isEmpty
+✘ Test activeFlow() failed after 0.002 seconds with 1 issue.
+✘ Suite TurnJournalReviewTests failed after 0.002 seconds with 4 issues.
+✘ Test run with 4 tests in 1 suite failed after 0.002 seconds with 4 issues.
