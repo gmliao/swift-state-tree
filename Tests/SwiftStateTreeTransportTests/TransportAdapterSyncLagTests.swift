@@ -1041,13 +1041,15 @@ struct TransportAdapterSyncLagTests {
 
     /// #1580: one lag pass that closes several sessions decided them in the lag map's iteration
     /// order, which follows the process's hash seed. The pass decides them in session-ID order.
-    /// The row reads the decision, in the pass's own segment: each close then reaches the
-    /// transport from its own task, whose arrival order is the scheduler's, so the transport is
-    /// read only as a set (every session closed once). Run the row in separate processes: one
+    /// The row reads the decision: the "Closing a lagging session" line each close writes in the
+    /// pass's own segment (a timer pass has no commit, so the line is emitted at once). Each close
+    /// then reaches the transport from its own task, whose arrival order is the scheduler's, so
+    /// the transport is read only as a set (every session closed once). Run the row in separate processes: one
     /// process has one seed.
     @Test("One lag pass closes its unresponsive sessions in session-ID order (#1580)")
     func lagPassClosesInSessionOrder() async throws {
-        let f = try await makeFixture()
+        let closing = LagCloseLines()
+        let f = try await makeFixture(logger: Logger(label: "sync-lag-order") { _ in LagCloseLineHandler(lines: closing) })
         let others = [5, 3, 1, 4, 2].map { (SessionID("s\($0)"), ClientID("c\($0)"), PlayerID("p\($0)")) }
         for (session, client, player) in others {
             await f.adapter.onConnect(sessionID: session, clientID: client)
@@ -1061,7 +1063,7 @@ struct TransportAdapterSyncLagTests {
         f.clock.advance(10.5)
         #expect(await f.adapter.syncLagTimerPassForTesting())
         #expect(await f.adapter.syncLagUnresponsiveCloses == 6)
-        let decided = await f.adapter.lagClosesDecidedForTesting.map(\.rawValue)
+        let decided = closing.sessions
         #expect(decided == ["s1", "s2", "s3", "s4", "s5", "sess-lag"], "decided \(decided)")
         // The closes reach the transport from independent tasks: wait for all six.
         if case .timedOut = await raceDeadline(testHangBound, { await f.transport.waitForCloses(6) }) {
@@ -1083,6 +1085,33 @@ struct TransportAdapterSyncLagTests {
         // Its acks are ignored from now on.
         await f.ack(99)
         #expect(await f.adapter.syncLagDroppedAcks == 1)
+    }
+}
+
+/// The sessions of the "Closing a lagging session" lines, in the order they were written (#1580).
+private final class LagCloseLines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [String] = []
+    func append(_ session: String) { lock.withLock { recorded.append(session) } }
+    var sessions: [String] { lock.withLock { recorded } }
+}
+
+private struct LagCloseLineHandler: LogHandler {
+    let lines: LagCloseLines
+    var logLevel: Logger.Level = .trace
+    var metadata: Logger.Metadata = [:]
+
+    subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+        get { metadata[key] }
+        set { metadata[key] = newValue }
+    }
+
+    func log(
+        level: Logger.Level, message: Logger.Message, metadata: Logger.Metadata?,
+        source: String, file: String, function: String, line: UInt
+    ) {
+        guard message.description == "Closing a lagging session", case .string(let session)? = metadata?["sessionID"] else { return }
+        lines.append(session)
     }
 }
 

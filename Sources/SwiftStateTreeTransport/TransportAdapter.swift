@@ -5704,13 +5704,8 @@ package actor TransportAdapter: TransportDelegate {
     /// getting frames and acks at once, and the close carries the connection generation captured
     /// here, so a later connection under the same session is never closed by it. The leave
     /// happens in the transport's close, before the close frame.
-    /// Tests (#1580): the sessions a lag close was decided for, in decision order. The closes
-    /// then reach the transport from independent tasks, so the decision is the order a row reads.
-    package private(set) var lagClosesDecidedForTesting: [SessionID] = []
-
     private func closeLaggingSession(_ sessionID: SessionID, code: UInt16, at: TurnInstant? = nil) {
         guard case .applied(true)? = lagQuery("closeLaggingSession", .lagClose(sessionID, code: code, at: at)) else { return }
-        lagClosesDecidedForTesting.append(sessionID)
         let reason: String
         switch code {
         case SessionClose.Code.slowConsumer:
