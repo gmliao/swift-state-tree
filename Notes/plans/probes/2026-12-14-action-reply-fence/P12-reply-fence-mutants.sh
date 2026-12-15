@@ -7,16 +7,13 @@
 #   M2-s   both sends' `ifCurrent` replaced by an unconditional send
 #   M2-fs  M2-f and M2-s together
 set -uo pipefail
+LOG=$(mktemp)
 TA=Sources/SwiftStateTreeTransport/TransportAdapter.swift
 FILTER='TransportAdapterActionJobTests/(staleAnswerAfterReconnect|staleIntakeAnswer|disconnectDuringSubmitReturn|disconnectDropsPendingResponses)'
 END_OLD='        actionResponseTickets.end(ActionResponseKey(sessionID))'
 END_NEW='        _ = ActionResponseKey(sessionID) // M2-e'
 FIN_OLD='        guard actionResponseTickets.isCurrent(ticket) else { return }'
 FIN_NEW='        // M2-f: guard removed'
-SEND_OLD='            let sent: Void? = actionResponseTickets.ifCurrent(ticket) { _ in'
-SEND_NEW='            let sent: Void? = { (_: Int) in'
-SEND_CLOSE_OLD='                enqueueOutbound(responseData, to: sessionID, kind: messageEncoder.encoding.frameKind)
-            }'
 replace() { python3 - "$TA" "$1" "$2" "$3" <<'PY'
 import sys
 p, old, new, count = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
@@ -27,10 +24,10 @@ PY
 }
 run() {
   echo "== $1"
-  if swift build --build-tests > /tmp/p12-build.log 2>&1; then
+  if swift build --build-tests > "$LOG" 2>&1; then
     swift test --skip-build --filter "$FILTER" 2>&1 | grep -E "✔ Test|✘ Test|recorded an issue" | sed -E 's/ after [0-9.]+ seconds//'
   else
-    echo "build failed"; grep -E "error:" /tmp/p12-build.log | head -5
+    echo "build failed"; grep -m 5 -E "error:" "$LOG" || true
   fi
 }
 run "control (no mutant)"
