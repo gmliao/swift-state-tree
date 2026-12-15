@@ -1705,3 +1705,5 @@ Round 3 (rev 3, GO with two shoulds, folded in rev 3a):
 Probes: none — wording only: host and session names replaced with neutral wording; no claim changes.
 
 Probes: P16.4-b (`Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P16.4-b-join-error-census.md`, output `P16.4-b-join-error-census.out`) rerun at #1588's head: its earlier header named ebf6354b4, which a rebase left off every branch; the census's matches and lines are unchanged.
+
+Probes: none — a pointer only: D1's void is noted as replaced by #548's keeper intake; the claim is pinned by #548's rows (r6b, the in-flight row), not by a probe.
