@@ -1039,6 +1039,33 @@ struct TransportAdapterSyncLagTests {
         #expect(sent.contains { $0.seq > unacked }, "the committed phase sent no frame newer than \(unacked): the handler ran inside the commit (\(sent.map(\.seq)))")
     }
 
+    /// #1580: one lag pass that closes several sessions closed them in the lag map's iteration
+    /// order, which follows the process's hash seed. The pass closes them in session-ID order.
+    /// Run the row in separate processes: one process has one seed.
+    @Test("One lag pass closes its unresponsive sessions in session-ID order (#1580)")
+    func lagPassClosesInSessionOrder() async throws {
+        let f = try await makeFixture()
+        let others = [5, 3, 1, 4, 2].map { (SessionID("s\($0)"), ClientID("c\($0)"), PlayerID("p\($0)")) }
+        for (session, client, player) in others {
+            await f.adapter.onConnect(sessionID: session, clientID: client)
+            try await simulateRouterJoin(adapter: f.adapter, keeper: f.keeper, sessionID: session, clientID: client, playerID: player)
+        }
+        try await f.bump()
+        let seq = try #require(try await f.stateFrames().map(\.seq).max())
+        await f.ack(seq)
+        for (session, _, _) in others { await f.ack(seq, from: session) }
+        try await f.bump()
+        f.clock.advance(10.5)
+        #expect(await f.adapter.syncLagTimerPassForTesting())
+        #expect(await f.adapter.syncLagUnresponsiveCloses == 6)
+        // The closes reach the transport from a task: wait for all six.
+        if case .timedOut = await raceDeadline(testHangBound, { await f.transport.waitForCloses(6) }) {
+            Issue.record("the six closes never reached the transport")
+        }
+        let closed = await f.transport.closedSessions.map(\.rawValue)
+        #expect(closed == ["s1", "s2", "s3", "s4", "s5", "sess-lag"], "closed \(closed)")
+    }
+
     @Test("Silent past the ack timeout: closed as unresponsive")
     func unresponsiveClose() async throws {
         let f = try await makeFixture()

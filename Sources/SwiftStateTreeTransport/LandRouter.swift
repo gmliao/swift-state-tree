@@ -2074,7 +2074,8 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     /// The sessions bound to any instance with `landID`: after the ID is detached and stored
     /// again, both the detached instance's sessions and the new one's.
     public func getSessions(for landID: LandID) -> [SessionID] {
-        sessionToBound.filter { $0.value.landID == landID }.map { $0.key }
+        // By session ID (#1580), not the map's per-process order.
+        sessionToBound.filter { $0.value.landID == landID }.keys.sorted { $0.rawValue < $1.rawValue }
     }
 }
 

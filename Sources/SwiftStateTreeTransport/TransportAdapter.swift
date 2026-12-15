@@ -2291,7 +2291,8 @@ package actor TransportAdapter: TransportDelegate {
             inboundDroppedForJoiningSessions += drain.frames.count
         }
         inboundAfterFlip.removeAll()
-        for sessionID in Array(joinWaiters.keys) {
+        // By session ID (#1580): the failures resolve and log in this order.
+        for sessionID in joinWaiters.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
             failInTurnJoin(sessionID: sessionID, reason: .landClosed)
         }
     }
@@ -6006,9 +6007,9 @@ package actor TransportAdapter: TransportDelegate {
                 // addressed when its sessions ended before its clear (the leave's own turn), or
                 // when sync lag left out every one of them (#572; the pause ends in a resync's
                 // clear and seed, or in the leave's clear).
-                let recipients = Set(digest.recipients)
+                let recipientSet = Set(digest.recipients)
                 let departed = syncStreamViewPlayers.filter {
-                    !recipients.contains($0) && digest.seeds[$0] == nil && membershipCoordinator.sessionIDs(for: $0).isEmpty
+                    !recipientSet.contains($0) && digest.seeds[$0] == nil && membershipCoordinator.sessionIDs(for: $0).isEmpty
                 }
                 let withheld = digest.withheldPlayers.filter { syncStreamViewPlayers.contains($0) && digest.seeds[$0] == nil }
                 let unverified = digest.recipients.filter { syncStreamUnverifiedPlayers.contains($0) }
@@ -6408,7 +6409,8 @@ package actor TransportAdapter: TransportDelegate {
         let held = plan.heldEvents.flatMap { plan.heldEventsEnd == plan.consumedEvents.targeted ? $0 : nil }
             ?? plan.heldEventFramesPacked()
         var overflowed: [SessionID] = []
-        for (sessionID, frames) in held where !holdEvents(frames, for: sessionID) {
+        // By session ID (#1580): the overflowed joins fail in this order below.
+        for (sessionID, frames) in held.sorted(by: { $0.key.rawValue < $1.key.rawValue }) where !holdEvents(frames, for: sessionID) {
             overflowed.append(sessionID)
         }
         noteEventsDroppedForJoiningSessions(targetedEventsForJoiningSessions(endingBefore: plan.consumedEvents.targeted))

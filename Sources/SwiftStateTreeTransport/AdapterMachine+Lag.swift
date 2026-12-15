@@ -180,7 +180,9 @@ extension AdapterMachine {
         var tick = SyncLagTick()
         tick.isEmpty = lag.isEmpty
         // A session already ended (a writer-ceiling drop, a 4008) waits for its disconnect.
-        for (sessionID, session) in lag where !ended.contains(sessionID) {
+        // By session ID (#1580): the closes run in this order, which the lag map's per-process
+        // order would otherwise set.
+        for (sessionID, session) in lag.sorted(by: { $0.key.rawValue < $1.key.rawValue }) where !ended.contains(sessionID) {
             switch session.decide(now: now, policy: lagPolicy) {
             case .none:
                 continue
