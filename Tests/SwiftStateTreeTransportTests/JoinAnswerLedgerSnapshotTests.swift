@@ -55,10 +55,8 @@ struct JoinAnswerLedgerSnapshotTests {
             Rules { OnJoin { state, _ in state.joins += 1 } }
         }
         let transport = FlippingLedgerTransport()
-        let keeper = LandKeeper(definition: definition, initialState: LedgerSnapshotState(), autoStartLoops: false) // keeper-entry: allow a keeper on a transport whose ledger flips, which no harness builds
-        let adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "ledger-snapshot")
-        await transport.setDelegate(adapter)
-        await keeper.setTransport(adapter)
+        let harness = try await AdapterTestHarness(definition, initialState: LedgerSnapshotState(), transport: transport, landID: "ledger-snapshot")
+        let keeper = harness.land.keeper, adapter = harness.adapter
         let disagreements = LedgerDisagreements()
         await adapter.setJoinAnswerCellDisagreementForTesting { disagreements.append($0) }
         let session = SessionID("s1"), client = ClientID("c1")
