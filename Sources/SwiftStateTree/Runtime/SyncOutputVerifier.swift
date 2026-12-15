@@ -122,8 +122,10 @@ public enum SyncOutputSkipReason: String, Sendable, CaseIterable, Comparable {
     /// output and with no seed of the player in between. Every clear ends the player's view,
     /// whatever ended it (a leave, a supersede, a keeper takeover), so its sessions had ended
     /// before its clear (#553), which the record states: nothing is left unexplained. Benign.
-    /// Sync lag's pause (#572) has no clear there and stays unverifiable; a seed in between (the
-    /// player back before the next output) keeps it unverifiable too.
+    /// Sync lag's pause (#572) has no clear after its rounds and they stay unverifiable, except
+    /// the last one before a clear that ends the paused view (the player leaves, or a resync
+    /// clears and seeds it again: the seed comes after the next output). A seed in between (the
+    /// player back before the next output) keeps the output unverifiable.
     case playerDeparted = "per-player output not addressed: the player's clear follows it"
 
     /// The reasons that allow `passed`.

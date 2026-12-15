@@ -7,8 +7,10 @@ import SwiftStateTreeTestSupport
 // #572: a player whose session sync lag pauses (`resyncPending`) gets no frame while paused, and
 // the plan has no per-player entry for it. The output of each such round lists the player in
 // `perPlayerUnverified`, so replay neither compares nor stages it there: the verdict is partial,
-// with those scopes counted unverifiable, instead of a false per-player mismatch. A live record
-// of each case replays on a tick land with in-turn sync.
+// with those scopes counted unverifiable, instead of a false per-player mismatch. The last such
+// round before p2's clear (its leave, or its resync's) is skipped instead (#1275): the clear ends
+// the view that round left out. A live record of each case replays on a tick land with in-turn
+// sync.
 
 /// How the script ends after p2's pause.
 enum SyncLagReplayCase: String, CaseIterable, Sendable, CustomTestStringConvertible {
@@ -205,8 +207,22 @@ struct SyncLagReplayTests {
         #expect(result.recordCompleteness == .complete)
         let sync = result.syncOutput
         // Coverage drops where p2 was left out, and the count says so: each such scope is
-        // unverifiable, not silently skipped. p1 stays compared throughout.
-        #expect(sync.perPlayer.unverifiable == unaddressed.count, "\(sync.summary)")
+        // unverifiable, not silently skipped, except the last one, which p2's clear follows with
+        // no output in between (the leave's clear, or the resync's: its seed comes after the next
+        // output): the clear ends that view, so it counts as a departure's skip (#1275). p1 stays
+        // compared throughout.
+        let departed = sync.skipReasons.first { $0.key == .playerDeparted }?.value ?? 0
+        if lagCase == .control {
+            #expect(sync.perPlayer.unverifiable == 0, "\(sync.summary)")
+            #expect(departed == 0, "\(sync.summary)")
+        } else {
+            let last = try #require(unaddressed.last)
+            let clear = try #require(record.p2Markers.first { $0.kind == .clear })
+            #expect(!record.outputs.contains { $0.streamIndex > last.streamIndex && $0.streamIndex < clear.streamIndex }, "\(lists), clear \(clear.streamIndex)")
+            #expect(sync.perPlayer.unverifiable == unaddressed.count - 1, "\(sync.summary)")
+            #expect(sync.perPlayer.skipped == 1, "\(sync.summary)")
+            #expect(departed == 1, "\(sync.summary)")
+        }
         #expect(sync.verdict == (lagCase == .control ? .passed : .partial), "\(sync.summary)")
         #expect(sync.perPlayer.compared > 0, "\(sync.summary)")
         #expect(sync.broadcast.compared > 0, "\(sync.summary)")
