@@ -3547,12 +3547,15 @@ package actor TransportAdapter: TransportDelegate {
         // here reads or writes the adapter's state after an await.
         let completion = Task { () async throws -> JoinResult? in
             let ended: JoinAnswerEnd
+            var thrown: (any Error)?
             do {
                 let outcome = try await handle.outcome()
                 ended = .answered(allowed: outcome.decision == .allow, admitted: outcome.admitted,
                                   refusedStale: outcome.refusedStale, entryGeneration: outcome.entryGeneration)
             } catch {
-                ended = .failed(JoinEndFailure(error))
+                let failure = JoinEndFailure(error)
+                if failure == .thrown { thrown = error }
+                ended = .failed(failure)
             }
             await self.holds.at(.keeperJoinOutcomeBeforeReturn)
             // On the adapter, in the segment that resumes with the keeper's answer: the outcome's
@@ -3562,7 +3565,7 @@ package actor TransportAdapter: TransportDelegate {
             await self.holds.at(.keeperJoinOutcome)
             let answer = JoinAnswer(identity: identity, playerID: playerID, ended: ended, inserted: nil)
             return try await withCheckedThrowingContinuation { continuation in
-                self.awaitJoinAnswer(answer, clientID: clientID, credit: credit, continuation: continuation)
+                self.awaitJoinAnswer(answer, thrown: thrown, clientID: clientID, credit: credit, continuation: continuation)
             }
         }
         pendingJoinStarts[key]?.completion = completion
@@ -3577,22 +3580,30 @@ package actor TransportAdapter: TransportDelegate {
     }
 
     private var joinAnswerCallers: [JoinAttemptIdentity: JoinAnswerCaller] = [:]
+    /// A user-thrown error's object for its caller (#546 B3-3d 1c-2c, P16.4-b), by the attempt's
+    /// identity: written by the owed command in its post's segment, taken by the answer's
+    /// decision, which answers the caller with it. The transport's own object for its caller;
+    /// the model never reads it, so no keeper or model state is changed outside a turn.
+    private var joinAnswerThrown: [JoinAttemptIdentity: any Error] = [:]
 
     /// The owed command's one exit: the caller's slot, then the credited post, in one segment.
-    private func awaitJoinAnswer(_ answer: JoinAnswer, clientID: ClientID, credit: MailCredit<AdapterMachine.Mail>, continuation: CheckedContinuation<JoinResult?, any Error>) {
+    private func awaitJoinAnswer(_ answer: JoinAnswer, thrown: (any Error)?, clientID: ClientID, credit: MailCredit<AdapterMachine.Mail>, continuation: CheckedContinuation<JoinResult?, any Error>) {
         precondition(joinAnswerCallers[answer.identity] == nil, "two attempts with one identity (#546 §R16.4.1, P16.4-a)")
         joinAnswerCallers[answer.identity] = JoinAnswerCaller(clientID: clientID, continuation: continuation)
+        if let thrown { joinAnswerThrown[answer.identity] = thrown }
         credit.post(.joinAnswered(answer))
     }
 
     /// The keeper's outcome the plain answer carries, as `joinEndDecide` reads it.
-    private static func keeperResult(_ ended: JoinAnswerEnd) -> Result<KeeperJoinOutcome, any Error> {
+    private static func keeperResult(_ ended: JoinAnswerEnd, thrown: (any Error)?) -> Result<KeeperJoinOutcome, any Error> {
         switch ended {
         case let .answered(allowed, admitted, refusedStale, entryGeneration):
             if let entryGeneration { return .success(.inserted(entryGeneration: entryGeneration, admitted: admitted)) }
             // Nothing inserted: a deny (its reason has no reader past the keeper, P16.4-b) or
             // the stale refusal.
             return .success(.notInserted(allowed ? .allow : .deny(reason: nil), refusedStale: refusedStale))
+        case .failed(.thrown):
+            return .failure(thrown ?? JoinEndFailure.thrown.error)
         case .failed(let failure):
             return .failure(failure.error)
         case .notAnswered:
@@ -3616,7 +3627,8 @@ package actor TransportAdapter: TransportDelegate {
         nextJoinEndKey += 1
         let key = nextJoinEndKey
         let sessionID = identity.sessionID
-        pendingJoinEnds[key] = PendingJoinEnd(ended: Self.keeperResult(answer.ended), clientID: caller.clientID)
+        let thrown = joinAnswerThrown.removeValue(forKey: identity)
+        pendingJoinEnds[key] = PendingJoinEnd(ended: Self.keeperResult(answer.ended, thrown: thrown), clientID: caller.clientID)
         joinAttempts[sessionID]?.endKey = key
         var item = MembershipItem(session: sessionID, joinStart: false, joinEnd: true)
         item.key = key
@@ -3682,6 +3694,9 @@ package actor TransportAdapter: TransportDelegate {
         guard let failure = await Self.leaveEntryForJoinEnd(keeper: keeper, playerID: plan.playerID, generation: generation) else { return }
         logJoinEndLeaveFailure(plan, failure)
     }
+
+    /// Tests: user-thrown error objects kept for their callers (r18's extension: zero after every end).
+    var joinAnswerThrownCountForTesting: Int { joinAnswerThrown.count }
 
     /// Owed join-answer calls in flight (tests wait for zero).
     private var joinAnswerOwedInFlight = 0

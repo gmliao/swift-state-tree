@@ -434,20 +434,26 @@ package enum JoinAnswerEnd: Equatable, Sendable {
 /// so the model holds it as one of these, and `error` rebuilds a value equal to the one thrown.
 @PlainData
 package enum JoinEndFailure: Equatable, Sendable {
-    case landShuttingDown
+    /// A `JoinError` the keeper's join flow refused with (KeeperJoinFlow:394–575), any case.
+    case join(JoinError)
     case landClosed
     case turn(TurnError)
     case flow(FlowError)
     case landFailed(LandFailure)
     case reevaluationKeeper
     case cancelled
-    /// An error outside the census: none is known (P16.4-b), and a debug build traps on it, so a
-    /// new producer is found; release keeps its description.
+    /// An error a user's handler threw (CanJoin's `decide`, KeeperJoinFlow:543; a flow failure's
+    /// `.refused(error)`, :401): not plain data, so its object stays with the adapter, by the
+    /// attempt's identity, for the caller (`TransportAdapter.joinAnswerThrown`). The model only
+    /// knows one was thrown.
+    case thrown
+    /// A framework error outside the census (P16.4-b): a debug build traps on it, so a new
+    /// producer is found; release keeps its description.
     case unexpected(String)
 
     package init(_ error: any Error) {
         switch error {
-        case JoinError.landShuttingDown: self = .landShuttingDown
+        case let error as JoinError: self = .join(error)
         case LandInputRejection.landClosed: self = .landClosed
         case let error as TurnError: self = .turn(error)
         case let error as FlowError: self = .flow(error)
@@ -455,21 +461,31 @@ package enum JoinEndFailure: Equatable, Sendable {
         case KeeperJoinRefusal.reevaluationKeeper: self = .reevaluationKeeper
         case is CancellationError: self = .cancelled
         default:
-            assertionFailure("a keeper join threw an error outside census P16.4-b: \(error)")
-            self = .unexpected(String(describing: error))
+            // The framework's own modules are censused; any other module's error is a user's.
+            let type = String(reflecting: Swift.type(of: error))
+            if Self.frameworkModules.contains(where: { type.hasPrefix($0 + ".") }) {
+                assertionFailure("a keeper join threw a framework error outside census P16.4-b: \(type): \(error)")
+                self = .unexpected(String(describing: error))
+            } else {
+                self = .thrown
+            }
         }
     }
 
-    /// The error the join's caller is thrown, equal to the one the keeper's join threw.
+    static let frameworkModules = ["SwiftStateTree", "SwiftStateTurns", "SwiftStateTreeTransport", "Swift"]
+
+    /// The error the join's caller is thrown, equal to the one the keeper's join threw. `.thrown`
+    /// has none here: the adapter answers with the object it kept.
     package var error: any Error {
         switch self {
-        case .landShuttingDown: JoinError.landShuttingDown
+        case .join(let error): error
         case .landClosed: LandInputRejection.landClosed
         case .turn(let error): error
         case .flow(let error): error
         case .landFailed(let failure): failure
         case .reevaluationKeeper: KeeperJoinRefusal.reevaluationKeeper
         case .cancelled: CancellationError()
+        case .thrown: JoinEndUnexpectedError(description: "a user error the adapter didn't keep")
         case .unexpected(let description): JoinEndUnexpectedError(description: description)
         }
     }
