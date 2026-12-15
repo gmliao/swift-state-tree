@@ -308,6 +308,7 @@ A solutions entry goes with commit 2: "a stage's upstream is attached once; iden
 
 - **P1, attach census at 7fd4aa16:** `Notes/plans/probes/attach-transport-once/P1-census.md`, output in `Notes/plans/probes/attach-transport-once/P1-census.out`.
 - The §4 proofs are reads of the cited lines at 7fd4aa16. The rows R2, R3 and R7 check them in the PR, and MA2, MA3 and MA5 check the rows.
+- Probes: none — wording fold of the MA15 line (review n1); no new run.
 - Probes: none — MA3's and MA15's fates come from a worker's run at 4e28862e4 (MA3 survives; MA15 traps in R4b at KeeperSideStore:93, R4 stays green), not a design claim; the tests read are TransportAttachOnceTests, PrologueFailedStep and PrologueR3Rows.
 - Probes: none — implementation note on #1556: MA8's killer corrected from the mutant run on the measurement host (a test-row name, no design claim).
 - Probes: none — rev 0.3 is reads at 7fd4aa16, cited inline: `noteReentry` (LK:2610–2619), the core twin's build (LK:1740–1790), the early init reads (LK:926–928, LK:1102–1103), `forwardSync` (KeeperOwner:785–797), KeeperJoinFlowTests:240–256, the output gate (LandOutputGate:1–22), `gateObject` (KeeperModel:453–458), the differential rows (KeeperCoreDifferentialTests:2300–2338, 5512–5530, 5615–5646), and LandManager:608–616.
