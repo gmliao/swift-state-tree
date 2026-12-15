@@ -200,7 +200,10 @@ jobs:
     # seed, so a dictionary walked in hash order matches one process's trace only by chance. The
     # first run writes a trace per land; the second, a new process, compares. Its tests assert
     # that both dictionary walks diverge and that a deterministic control land still matches, so a
-    # fingerprint or hash that varied per process can't pass as a catch. Both tests are skipped
+    # fingerprint or hash that varied per process can't pass as a catch. The frame-order trace
+    # (#1580) does the same for the adapter's frames: the order it hands them to the transport and
+    # each recipient's frames, which must match across the two processes. Each pair has its own
+    # commands and logs, so a renamed suite fails its own check. All of these tests are skipped
     # unless SST_DETERMINISM_TRACE_DIR is set, so the Tests step above doesn't run them.
     - name: Determinism trace across processes
       id: determinism_trace
@@ -218,6 +221,14 @@ jobs:
         swift test --skip-build --filter DeterminismTraceCompareTests 2>&1 | tee "$compare_log" \
           || { echo "::error title=Determinism trace across processes::comparing against the traces failed"; exit 1; }
         scripts/check-test-run.sh "$compare_log" "Determinism trace across processes (compare)"
+        frames_write_log="$RUNNER_TEMP/determinism-frames-write.log"
+        frames_compare_log="$RUNNER_TEMP/determinism-frames-compare.log"
+        SST_DETERMINISM_TRACE_UPDATE=1 swift test --skip-build --filter FrameOrderTraceWriteTests 2>&1 | tee "$frames_write_log" \
+          || { echo "::error title=Determinism trace across processes::writing the frame-order trace failed"; exit 1; }
+        scripts/check-test-run.sh "$frames_write_log" "Determinism trace across processes (frames, write)"
+        swift test --skip-build --filter FrameOrderTraceCompareTests 2>&1 | tee "$frames_compare_log" \
+          || { echo "::error title=Determinism trace across processes::comparing against the frame-order trace failed"; exit 1; }
+        scripts/check-test-run.sh "$frames_compare_log" "Determinism trace across processes (frames, compare)"
       timeout-minutes: 10
 
     # The broadcast diff on the typed sync tables and typed leaf values are on by default. This
