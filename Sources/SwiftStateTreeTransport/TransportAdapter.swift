@@ -1597,7 +1597,7 @@ package actor TransportAdapter: TransportDelegate {
     /// was cleared, or the chain ended first (the core's end).
     func _onDisconnectImpl(sessionID: SessionID, clientID: ClientID, generation: UInt64? = nil) async {
         // The intent only (#1266): the machine stamps the item's ID; a disconnect is unfenced.
-        var item = MembershipItem(session: sessionID, joinStart: false, joinEnd: false)
+        var item = MembershipItem(session: sessionID, joinStart: false)
         item.disconnect = true
         item.clientID = clientID
         item.generation = generation
@@ -1850,7 +1850,7 @@ package actor TransportAdapter: TransportDelegate {
         nextRegistrationKey += 1
         let key = nextRegistrationKey
         pendingRegistrations[key] = PendingRegistration(clientID: clientID, authInfo: authInfo, ticket: ticket)
-        var item = MembershipItem(session: sessionID, joinStart: false, joinEnd: false)
+        var item = MembershipItem(session: sessionID, joinStart: false)
         item.key = key
         item.register = true
         item.playerID = playerID
@@ -2471,7 +2471,7 @@ package actor TransportAdapter: TransportDelegate {
         let key = nextFlipTimeoutKey
         pendingFlipTimeouts[key] = PendingFlipTimeout(sessionID: sessionID, ticket: ticket)
         defer { pendingFlipTimeouts.removeValue(forKey: key) }
-        var item = MembershipItem(session: sessionID, joinStart: false, joinEnd: false)
+        var item = MembershipItem(session: sessionID, joinStart: false)
         item.flipTimeout = true
         item.key = key
         _ = try? await sendAndWait(.membership(item), cancellation: .ignoresCancel)
@@ -3337,7 +3337,7 @@ package actor TransportAdapter: TransportDelegate {
             joinDeadline: joinDeadline, attemptEnd: attemptEnd
         )
         defer { pendingJoinStarts.removeValue(forKey: key) }
-        var item = MembershipItem(session: sessionID, joinStart: true, joinEnd: false)
+        var item = MembershipItem(session: sessionID, joinStart: true)
         item.key = key
         // What the start's worker maps before the keeper's join (#546 B3-3d 1c-2a).
         item.playerID = PlayerID(playerSession.playerID)
@@ -3636,7 +3636,7 @@ package actor TransportAdapter: TransportDelegate {
         let thrown = joinAnswerThrown.removeValue(forKey: identity)
         pendingJoinEnds[key] = PendingJoinEnd(ended: Self.keeperResult(answer.ended, thrown: thrown), clientID: caller.clientID)
         joinAttempts[sessionID]?.endKey = key
-        var item = MembershipItem(session: sessionID, joinStart: false, joinEnd: true)
+        var item = MembershipItem(session: sessionID, joinStart: false)
         item.key = key
         item.playerID = answer.playerID
         item.clientID = caller.clientID
@@ -3745,65 +3745,6 @@ package actor TransportAdapter: TransportDelegate {
     private var nextFlipTimeoutKey: UInt64 = 0
     /// The last join end key minted (`pendingJoinEnds`); actor-local, a rendezvous only.
     private var nextJoinEndKey: UInt64 = 0
-
-    /// The join's end, a second item of the membership lanes (#546 B3-2a): the keeper's outcome,
-    /// applied to the state as it is now by the end's chain (`AdapterFlows.joinEnd`). What the
-    /// start took is released on every path; the record goes last, so nothing else is installed
-    /// under the session ID while the chain runs (a second join and a registration are refused
-    /// while it exists).
-    private func endJoin(
-        _ ended: Result<KeeperJoinOutcome, any Error>,
-        clientID: ClientID,
-        sessionID: SessionID,
-        playerID: PlayerID
-    ) async throws -> JoinResult? {
-        nextJoinEndKey += 1
-        let key = nextJoinEndKey
-        pendingJoinEnds[key] = PendingJoinEnd(ended: ended, clientID: clientID)
-        joinAttempts[sessionID]?.endKey = key
-        var item = MembershipItem(session: sessionID, joinStart: false, joinEnd: true)
-        item.key = key
-        item.playerID = playerID
-        item.clientID = clientID
-        do {
-            _ = try await sendAndWait(.membership(item), cancellation: .ignoresCancel)
-        } catch {
-            logger.error("❌ The join end's chain failed", metadata: [
-                "sessionID": .string(sessionID.rawValue),
-                "error": .string(String(describing: error)),
-            ])
-        }
-        // A named exception to the turn rule (Codex S3 on #1564), until 1c-2c replaces this end
-        // with the credited `.joinAnswered`: the rendezvous below is read and removed after the
-        // await, outside a turn. It is keyed by this end's own `key` (minted above, never reused),
-        // so nothing else can have written it; the fallback's record removal is guarded by the
-        // same key (`finishJoinRecord(_:endKey:)`).
-        let pending = pendingJoinEnds.removeValue(forKey: key)
-        // A chain that ended before its last act left the record: removed here, as the end
-        // item's exit removed it. No such exit is reachable today: the end's begin is a normal
-        // input with no key to park behind and the adapter's core is never closed, so it isn't
-        // refused; its flow has no generation, its caller ignores cancellation, its links don't
-        // throw, and nothing ends the adapter's membership flows but the start's expiry and
-        // the teardown's stale sweep, which pass it by (the lag sync's end names its own flow) (#546 B3-3d 1c-2a, Codex M1 on #1553). Should one appear,
-        // the start's hold on the mapping, which only the bind settles, is undone here too. An
-        // undo of a hold already committed or undone changes nothing. The other order isn't
-        // safe: a bind worker past its act (at `.registrationBound`) still commits the hold by a
-        // port call, not an act, so an undo landing first makes that commit late, and the session
-        // bound with no routable mapping. 1c-2b closes that window: once the bind's act ran
-        // (`bindActRan`), the bind's worker owns the hold, and this branch leaves it alone.
-        if pending?.finished != true {
-            assertionFailure("a join end's chain ended before its last act (#546 B3-3d 1c-2a)")
-            // Not once the bind's act ran: its worker owns the hold then (1c-2b closes the window
-            // below), and an undo here could land before its commit.
-            let owner = joinAttempts[sessionID]?.endKey == key && pending?.bindActRan != true ? joinAttempts[sessionID]?.mappingOwner : nil
-            finishJoinRecord(sessionID, endKey: key)
-            if let owner, let webSocketTransport = transport as? WebSocketTransport {
-                await webSocketTransport.unregisterSession(sessionID, for: playerID, owner: owner)
-            }
-        }
-        guard let answer = pending?.answer else { throw MembershipItemRefused.ended }
-        return try answer.get()
-    }
 
     /// The end's record goes, and the slot its player may hold is released: only the record of
     /// the end with `endKey`.
@@ -3962,39 +3903,6 @@ package actor TransportAdapter: TransportDelegate {
             plan.slot = joining.playerSlot
             return proceedToBind(plan, key: key, admitted: true)
         }
-    }
-
-    /// A join end's admission after the keeper's entry read (`decide`'s second act), for a join
-    /// the keeper didn't admit in its step. The entry must still be this join's, read in the
-    /// admitting segment's chain as the public registration reads it: a newer join of the player
-    /// may have replaced it while the end waited, and admitting would supersede that newer session.
-    func joinEndAdmit(_ plan: JoinEndPlan, entry: Epoch?) -> JoinEndPlan {
-        var plan = plan
-        plan.needsEntryRead = false
-        let sessionID = plan.sessionID
-        guard let entryGeneration = plan.entryGeneration, pendingJoinEnds[plan.key] != nil else { return plan }
-        // `mayBeAdmitted` is the decision point for an attempt the router's off-actor
-        // `removeSession` ends: a mark after this read is an end after the admission, which the
-        // forwarded disconnect then ends as any admitted session's.
-        guard entry == entryGeneration, joinAttempts[sessionID]?.mayBeAdmitted == true else {
-            memberJoinAttempts.removeValue(forKey: sessionID)
-            if joinAttempts[sessionID]?.mayBeAdmitted == false { plan.leaveGeneration = entryGeneration }
-            refuseJoinEndAsStale(plan.key)
-            return plan
-        }
-        // The ledger read the keeper's step made (D2d step 2), again here: a join whose in-step
-        // admission it refused reaches this admission too. Not counted here: on a keeper that
-        // admits in its step, which every live keeper is, the step counted it.
-        if let record = joinAttempts[sessionID], mappedConnectionEnded(record, of: sessionID) {
-            memberJoinAttempts.removeValue(forKey: sessionID)
-            plan.leaveGeneration = entryGeneration
-            // No answer reaches a connection the transport removed, as at the bind.
-            answerJoinEnd(plan.key, .success(nil))
-            return plan
-        }
-        let authInfo = joinAttempts[sessionID]?.authInfo
-        plan.slot = admitJoining(sessionID: sessionID, playerID: plan.playerID, authInfo: authInfo, ticket: .entry(entryGeneration))
-        return proceedToBind(plan, key: plan.key, admitted: false)
     }
 
     /// The admission's ticket, kept for the bind; with none, the end finds its ticket ended.

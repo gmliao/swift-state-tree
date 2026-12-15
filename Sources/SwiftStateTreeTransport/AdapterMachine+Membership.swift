@@ -27,9 +27,6 @@ package struct MembershipItem: FlowValue, Equatable {
     package var session: SessionID
     /// A join's start: the teardown ends it until it runs, and an older epoch's is refused.
     package var joinStart: Bool
-    /// A join's end: its `.membership` place follows #1190's rule (ahead of other sessions'
-    /// queued starts).
-    package var joinEnd: Bool
     /// The sender's rendezvous: its pending data on the actor (a registration's
     /// `pendingRegistrations`, a join start's, a join end's, a flip timeout's); nil for a
     /// disconnect. A rendezvous only: nothing compares it as a fence.
@@ -58,10 +55,9 @@ package struct MembershipItem: FlowValue, Equatable {
 
     /// The sender's intent only (#1266): the machine stamps the ID, and the core's admission
     /// stamps a join start's epoch (the membership flow's `.generation`).
-    package init(session: SessionID, joinStart: Bool, joinEnd: Bool) {
+    package init(session: SessionID, joinStart: Bool) {
         self.session = session
         self.joinStart = joinStart
-        self.joinEnd = joinEnd
     }
 }
 
@@ -307,10 +303,9 @@ extension AdapterMachine {
     }
 
     /// `.membership`'s link, in the begin's step right after the session lane's: take it when
-    /// `free`, or take a place in its queue. Main's queue order: at the end, except that a join's
-    /// end goes ahead of the other sessions' starts queued after the last item it may not pass
-    /// (#1190; an end never passes a disconnect, a registration, another end, or a start of its
-    /// own session). Only an item with its place on its session lane gets here.
+    /// `free`, or take a place at the end of its queue (main's order). Since #546 B3-3d 1c-2c a
+    /// join's end is no lane item (its answer is the credited `.joinAnswered`), so #1190's rule
+    /// for it went with it. Only an item with its place on its session lane gets here.
     mutating func takeOrQueueLandLane(_ item: MembershipItem, free: Bool) {
         assert(sessionLanes[item.session].map { $0.owner == item.id || $0.queue.contains(item.id) } == true,
                "AdapterMachine: .membership taken by an instance without its place on its session lane")
@@ -318,16 +313,7 @@ extension AdapterMachine {
             landLane.owner = item.id
             return
         }
-        guard item.joinEnd else {
-            landLane.queue.append(item.id)
-            return
-        }
-        let queued = Dictionary(membershipInstances.values.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let place = landLane.queue.lastIndex { id in
-            guard let other = queued[id] else { return true }
-            return !(other.joinStart && other.session != item.session)
-        }.map { $0 + 1 } ?? 0
-        landLane.queue.insert(item.id, at: place)
+        landLane.queue.append(item.id)
     }
 
     /// Whether `item` owns both its lanes: its body may run.
