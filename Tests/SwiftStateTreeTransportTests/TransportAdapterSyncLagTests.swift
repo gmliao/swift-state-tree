@@ -1039,9 +1039,12 @@ struct TransportAdapterSyncLagTests {
         #expect(sent.contains { $0.seq > unacked }, "the committed phase sent no frame newer than \(unacked): the handler ran inside the commit (\(sent.map(\.seq)))")
     }
 
-    /// #1580: one lag pass that closes several sessions closed them in the lag map's iteration
-    /// order, which follows the process's hash seed. The pass closes them in session-ID order.
-    /// Run the row in separate processes: one process has one seed.
+    /// #1580: one lag pass that closes several sessions decided them in the lag map's iteration
+    /// order, which follows the process's hash seed. The pass decides them in session-ID order.
+    /// The row reads the decision, in the pass's own segment: each close then reaches the
+    /// transport from its own task, whose arrival order is the scheduler's, so the transport is
+    /// read only as a set (every session closed once). Run the row in separate processes: one
+    /// process has one seed.
     @Test("One lag pass closes its unresponsive sessions in session-ID order (#1580)")
     func lagPassClosesInSessionOrder() async throws {
         let f = try await makeFixture()
@@ -1058,12 +1061,14 @@ struct TransportAdapterSyncLagTests {
         f.clock.advance(10.5)
         #expect(await f.adapter.syncLagTimerPassForTesting())
         #expect(await f.adapter.syncLagUnresponsiveCloses == 6)
-        // The closes reach the transport from a task: wait for all six.
+        let decided = await f.adapter.lagClosesDecidedForTesting.map(\.rawValue)
+        #expect(decided == ["s1", "s2", "s3", "s4", "s5", "sess-lag"], "decided \(decided)")
+        // The closes reach the transport from independent tasks: wait for all six.
         if case .timedOut = await raceDeadline(testHangBound, { await f.transport.waitForCloses(6) }) {
             Issue.record("the six closes never reached the transport")
         }
         let closed = await f.transport.closedSessions.map(\.rawValue)
-        #expect(closed == ["s1", "s2", "s3", "s4", "s5", "sess-lag"], "closed \(closed)")
+        #expect(closed.count == 6 && Set(closed) == Set(decided), "closed \(closed)")
     }
 
     @Test("Silent past the ack timeout: closed as unresponsive")
