@@ -438,9 +438,9 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     private func flipWaitEnded() {
         pendingFlipWaits -= 1
         guard pendingFlipWaits == 0 else { return }
-        let waiters = noPendingFlipWaiters.values
+        let waiters = noPendingFlipWaiters.values // unordered: per-session-bookkeeping
         noPendingFlipWaiters.removeAll()
-        for waiter in waiters { waiter.resume() }
+        for waiter in waiters { waiter.resume() } // unordered: per-session-bookkeeping
     }
 
     /// Tests: the flip waits in progress.
@@ -534,7 +534,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         // Every session's cleanup in this one segment, the same as `onDisconnect`'s: the
         // transport's own callback for the close below then finds no session here and does
         // nothing, and a disconnect that arrives meanwhile finds nothing to forward twice.
-        let sessions = sessionToClient.map { (sessionID: $0.key, clientID: $0.value, bound: removeSession($0.key)) }
+        let sessions = sessionToClient.map { (sessionID: $0.key, clientID: $0.value, bound: removeSession($0.key)) } // unordered: concurrent-order-not-observable
         var leaves: [(sessionID: SessionID, clientID: ClientID, adapter: TransportAdapter?)] = []
         for session in sessions {
             var adapter: TransportAdapter?
@@ -614,7 +614,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     /// transport; a failure during that last hop still leaves the earlier code.
     package func closeSessions(boundTo epoch: Epoch, close: @escaping @Sendable () -> SessionClose) async {
         closingEpochs.insert(epoch)
-        let bound = sessionToBound.filter { $0.value.epoch == epoch }.map(\.key)
+        let bound = sessionToBound.filter { $0.value.epoch == epoch }.map(\.key) // unordered: concurrent-order-not-observable
         let sessions = bound.map { sessionID -> (sessionID: SessionID, clientID: ClientID?, bound: BoundLand?) in
             (sessionID, sessionToClient[sessionID], removeSession(sessionID))
         }

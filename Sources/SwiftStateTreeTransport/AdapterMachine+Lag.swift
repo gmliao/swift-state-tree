@@ -121,7 +121,7 @@ extension AdapterMachine {
     private mutating func applyLagCommit(_ commit: SyncLagCommit, at now: TurnInstant) -> SyncLagCommitted {
         var done = SyncLagCommitted()
         let seq = commit.seq
-        for sessionID in commit.received where commit.resyncs[sessionID] == nil {
+        for sessionID in commit.received where commit.resyncs[sessionID] == nil { // unordered: per-session-bookkeeping
             if lagPolicy.decisionsOff {
                 lag[sessionID]?.committedKeepingNewest(seq, at: now)
             } else {
@@ -129,12 +129,12 @@ extension AdapterMachine {
             }
         }
         // A joined session with no lag state whose full view this plan committed (#564).
-        for sessionID in commit.received
+        for sessionID in commit.received // unordered: per-session-bookkeeping
         where lag[sessionID] == nil && sessionID != commit.firstSyncSession && commit.trackable.contains(sessionID) {
             if startTracking(sessionID, commit, at: now) { done.startedTracking = true }
         }
         var resynced = false
-        for (sessionID, counted) in commit.resyncs where commit.received.contains(sessionID) {
+        for (sessionID, counted) in commit.resyncs where commit.received.contains(sessionID) { // unordered: per-session-bookkeeping
             guard commit.resyncEligible.contains(sessionID) else {
                 // It still got a state frame (its share of a broadcast frame): one more entry.
                 lag[sessionID]?.committed(seq, at: now)
