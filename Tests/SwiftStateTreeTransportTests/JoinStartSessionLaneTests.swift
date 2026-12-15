@@ -1,0 +1,141 @@
+// Tests/SwiftStateTreeTransportTests/JoinStartSessionLaneTests.swift
+//
+// A join's start takes only its session's lane (#546 B3-3d D1, 1c-2d): a slow join of one
+// session doesn't hold another session's disconnect. Holds, never timing.
+
+import Foundation
+import Testing
+@testable import SwiftStateTree
+import SwiftStateTreeTestSupport
+@_spi(Diagnostics) @testable import SwiftStateTreeTransport
+import SwiftStateTurns
+
+@StateNodeBuilder
+struct JoinStartLaneState: StateNodeProtocol {
+    @Sync(.broadcast)
+    var joins: Int = 0
+    @Sync(.broadcast)
+    var leaves: Int = 0
+}
+
+@PlainData
+struct JoinStartLaneHoldOutput: ResolverOutput {}
+
+/// Holds the CanJoin resolver of a session registered here; every other session passes.
+private enum JoinStartLaneHold {
+    static let gates = KeyedGates<SessionID, TestGate> { TestGate() }
+}
+
+struct JoinStartLaneHoldResolver: ContextResolver {
+    typealias Output = JoinStartLaneHoldOutput
+
+    static func resolve(ctx: ResolverContext) async throws -> JoinStartLaneHoldOutput {
+        if let gate = JoinStartLaneHold.gates.registeredGate(ctx.sessionID) {
+            await gate.arrive()
+        }
+        return JoinStartLaneHoldOutput()
+    }
+}
+
+private actor JoinStartLaneTransport: Transport {
+    var delegate: TransportDelegate?
+    func setDelegate(_ delegate: TransportDelegate?) { self.delegate = delegate }
+    func start() async throws {}
+    func stop() async throws {}
+    func send(_ message: Data, to target: SwiftStateTreeTransport.EventTarget) {}
+}
+
+private struct JoinStartLaneFixture {
+    static let joinResponse = testJoinResponseBuilder(landID: "join-start-lane")
+
+    let keeper: LandKeeper<JoinStartLaneState>
+    let adapter: TransportAdapter
+    let transport: JoinStartLaneTransport
+
+    init() async {
+        let definition = Land("join-start-lane", using: JoinStartLaneState.self) {
+            Rules {
+                CanJoin(resolvers: JoinStartLaneHoldResolver.self) { _, _, _, _ in .allow }
+                OnJoin { state, _ in state.joins += 1 }
+                OnLeave { state, _ in state.leaves += 1 }
+            }
+        }
+        transport = JoinStartLaneTransport()
+        keeper = LandKeeper(definition: definition, initialState: JoinStartLaneState(), autoStartLoops: false)
+        adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "join-start-lane")
+        await transport.setDelegate(adapter)
+        await keeper.setTransport(adapter)
+    }
+
+    /// The library's join (the router's path), as `TransportAdapterRegisterSessionTests` joins.
+    func join(_ session: SessionID, _ client: ClientID, as player: PlayerID) async throws -> Bool {
+        await adapter.onConnect(sessionID: session, clientID: client)
+        return try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
+            playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+            clientID: client, sessionID: session, authInfo: nil,
+            joinResponse: JoinStartLaneFixture.joinResponse
+        ) != nil
+    }
+}
+
+@Suite("A join's start takes only its session's lane (#546 B3-3d D1)")
+struct JoinStartSessionLaneTests {
+    /// r7 (D1): s2 joined; s1's join is held in its CanJoin resolver. s2's disconnect runs to its
+    /// end while s1's join is still held: no land-wide lane holds it behind s1's keeper join.
+    @Test("r7: a held CanJoin of one session doesn't hold another session's disconnect")
+    func slowCanJoinDoesntHoldAnotherSessionsDisconnect() async throws {
+        let f = await JoinStartLaneFixture()
+        let s1 = JoinStartLaneHold.gates.fresh { SessionID("r7-held-\($0)") }
+        let held = JoinStartLaneHold.gates.gate(s1)
+        let s2 = SessionID("r7-other-\(s1.rawValue)"), c1 = ClientID("r7-c1"), c2 = ClientID("r7-c2")
+        #expect(try await f.join(s2, c2, as: PlayerID("r7-p2")), "s2 didn't join")
+
+        let slow = Task { try await f.join(s1, c1, as: PlayerID("r7-p1")) }
+        #expect(await held.waitForArrivals(1), "s1's CanJoin resolver never ran")
+
+        let disconnected = TestGate()
+        disconnected.open()
+        let disconnect = Task {
+            await f.adapter.onDisconnect(sessionID: s2, clientID: c2)
+            await disconnected.arrive()
+        }
+        #expect(await disconnected.waitForArrivals(1), "s2's disconnect waited behind s1's held join")
+        #expect(await f.keeper.currentState().leaves == 1, "s2's disconnect didn't run its leave")
+        #expect(held.arrivalCount == 1)
+
+        held.open()
+        await disconnect.value
+        #expect(try await slow.value, "s1's join didn't join once released")
+        #expect(await f.keeper.currentState().joins == 2)
+        #expect(await f.adapter.membershipLanesForTesting().allFree)
+    }
+    /// r7b (D1): the same with s1's join held at the keeper's facade (`.join`), before its
+    /// intake: the start is in the keeper's join, short of the place it would wait for. s2's
+    /// disconnect still runs to its end.
+    @Test("r7b: a keeper join held before its intake doesn't hold another session's disconnect")
+    func joinHeldBeforeIntakeDoesntHoldAnotherSessionsDisconnect() async throws {
+        let f = await JoinStartLaneFixture()
+        let s1 = SessionID("r7b-held"), s2 = SessionID("r7b-other"), c1 = ClientID("r7b-c1"), c2 = ClientID("r7b-c2")
+        #expect(try await f.join(s2, c2, as: PlayerID("r7b-p2")), "s2 didn't join")
+        let held = TestGate()
+        await f.keeper.installHolds(HoldRegistry.at(.join) { await held.arrive() })
+
+        let slow = Task { try await f.join(s1, c1, as: PlayerID("r7b-p1")) }
+        #expect(await held.waitForArrivals(1), "s1's keeper join never reached the facade")
+
+        let disconnected = TestGate()
+        disconnected.open()
+        let disconnect = Task {
+            await f.adapter.onDisconnect(sessionID: s2, clientID: c2)
+            await disconnected.arrive()
+        }
+        #expect(await disconnected.waitForArrivals(1), "s2's disconnect waited behind s1's held join")
+        #expect(await f.keeper.currentState().leaves == 1, "s2's disconnect didn't run its leave")
+
+        held.open()
+        await disconnect.value
+        #expect(try await slow.value, "s1's join didn't join once released")
+        #expect(await f.keeper.currentState().joins == 2)
+        #expect(await f.adapter.membershipLanesForTesting().allFree)
+    }
+}
