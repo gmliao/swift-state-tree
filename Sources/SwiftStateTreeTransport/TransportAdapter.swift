@@ -3732,6 +3732,10 @@ package actor TransportAdapter: TransportDelegate {
         await withCheckedContinuation { joinAnswerOwedIdleWaiters.append($0) }
     }
 
+    /// Tests: the adapter core's outputs dropped for a key that wasn't live (r31, r31b: a join
+    /// answer's decision is never one of them).
+    var coreDroppedOutputsForTesting: Int { core.stats.droppedOutputs }
+
     /// Tests: what the join answers leave behind: answers recorded and not decided (the
     /// machine's table), callers waiting, and user errors kept (r18's extension: all zero).
     func joinAnswerResidueForTesting() -> (answers: Int, callers: Int, thrown: Int) {

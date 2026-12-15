@@ -546,7 +546,8 @@ struct JoinOwedCommandEndsTests {
     /// posts, and the answer's step runs after it (the credit keeps the adapter alive): the
     /// record goes, the hold is settled once, and no answer state is left. The keeper's join
     /// had started before the teardown, so its in-step admission binds it, as on main
-    /// (characterized at 9e6e3848c: answer p1, the mapping active, one hold settled).
+    /// (characterized at 9e6e3848c: answer p1, the mapping active, one hold settled). Pins
+    /// today's behaviour; #548 changes it.
     @Test("x2: a teardown's ticket end during the keeper's join: the answer's step still runs, the record goes, the hold is settled once")
     func teardownDuringTheKeeperJoin() async throws {
         let f = await JoinEndChainFixture()
@@ -589,6 +590,46 @@ struct JoinOwedCommandEndsTests {
         #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player) == nil, "a mapping was left for a removed connection")
         #expect(await f.transport.lateMappingCommits == 0, "the hold was committed after the removal")
         #expect(await f.transport.redundantMappingUndos == 1, "the answer's undo found the hold: the removal didn't drop it")
+        #expect(await !f.adapter.joinBookkeepingForTesting(f.session).expectedAdmission, "the attempt's record stayed")
+        #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+    }
+
+    /// r31b (plan §R6.11 rev 8): the first join on a fresh adapter, with a credit reserved before
+    /// any step. Its answer's step starts `.joinAnswers`, so the decision's output isn't dropped.
+    @Test("r31b: the first join on a cold adapter settles, and no output is dropped")
+    func coldAdapterFirstJoinSettles() async throws {
+        let f = await JoinEndChainFixture()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        let early = try #require(f.adapter.reserveMail(), "control: a credit before any step")
+        let dropped = await f.adapter.coreDroppedOutputsForTesting
+        let join = f.admit()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(try await join.value?.playerID == f.player)
+        #expect(await f.adapter.coreDroppedOutputsForTesting == dropped, "the decision's output was dropped")
+        #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+        _ = early
+    }
+
+    /// r31 (plan §R6.11): the teardown, then the answer's step. `.joinAnswers` is never ended,
+    /// so the decision's flush still runs after the membership teardown: the caller is answered,
+    /// the record goes and no output is dropped. Mutant M-R7.4 (the output on `.membership`):
+    /// this row goes red, the drop counted.
+    @Test("r31: an answer taken after the teardown still reaches its decision; no output is dropped")
+    func answerSettlesAfterTeardown() async throws {
+        let f = await JoinEndChainFixture()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) { await gate.arrive() }.hook)
+        let join = f.admit()
+        try #require(await gate.waitForArrivals(1), "the answer never reached its step")
+        let dropped = await f.adapter.coreDroppedOutputsForTesting
+        await f.adapter.endSessionTicketsForTeardown()
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result }, "the caller was never answered after the teardown")
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(await f.adapter.coreDroppedOutputsForTesting == dropped, "the decision's output was dropped after the teardown")
         #expect(await !f.adapter.joinBookkeepingForTesting(f.session).expectedAdmission, "the attempt's record stayed")
         #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
     }
