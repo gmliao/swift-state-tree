@@ -1544,6 +1544,20 @@ package actor TransportAdapter: TransportDelegate {
     }
 
     func _onConnectImpl(sessionID: SessionID, clientID: ClientID, authInfo: AuthenticatedInfo? = nil) async {
+        // A failed land's adapter refuses at the door (#1563): its close set is read once, and
+        // on the host branch the host's stop owns the sessions it knew, so a session taken now
+        // would stay open until the transport's own teardown. The gate closes before any close
+        // set is read, and the check sits in the segment of the insert below, so no connect
+        // slips between them. Nothing is recorded for the session.
+        if let failure = outputGate.failure {
+            lateConnectsRefused += 1
+            logger.warning("Connection refused: the land failed; closing it with 4016", metadata: [
+                "sessionID": .string(sessionID.rawValue),
+                "failure": .string(failure.description),
+            ])
+            await transport.closeSession(sessionID, with: .landFailed, generation: nil)
+            return
+        }
         // A connect replaces the authentication cached for the session ID, nil included (#1159).
         membershipCoordinator.connectClient(sessionID: sessionID, clientID: clientID, authInfo: authInfo)
 
@@ -1975,15 +1989,28 @@ package actor TransportAdapter: TransportDelegate {
     /// A registration's bind, in the chain's last link after the transport's answer (a fenced
     /// act; #546 B3-1, rows c and e, Review's option B): every adapter write of the binding is
     /// here, in this segment, after the ticket and row c's marks are checked again. Returns
-    /// whether the transport's mapping must be undone (it mapped, and the adapter refused).
-    func registerBind(_ plan: RegisterPlan) -> Bool {
+    /// whether the transport's mapping must be undone (it mapped, and the adapter refused), and
+    /// whether the chain closes the session with 4016 after the act (the land failed, #1563).
+    func registerBind(_ plan: RegisterPlan) -> RegisterBindResult {
         let sessionID = plan.sessionID
         let playerID = plan.playerID
         let mapped = plan.mappingOwner != nil
         guard let pending = pendingRegistrations[plan.key], var ticket = sessionTickets.resolve(pending.ticket) else {
             // A teardown or the session's disconnect during the transport's await.
             pendingRegistrations[plan.key]?.outcome = .refused(.ended)
-            return mapped
+            return RegisterBindResult(undo: mapped)
+        }
+        // A failed land's adapter binds nothing (#1563): a registration that reaches its bind
+        // after the gate closed may have missed the close set (read once, in an earlier
+        // segment), and on the host branch no set is read. Refused before any write, with the
+        // session's ended mark as the close set leaves it; the chain closes it with 4016 after
+        // the act.
+        if outputGate.isClosed {
+            closedGateBindsRefused += 1
+            endedSessions.insert(sessionID)
+            inboundClosedSessions.insert(sessionID)
+            pendingRegistrations[plan.key]?.outcome = .refused(.ended)
+            return RegisterBindResult(undo: mapped, closesForLandFailure: true)
         }
         // Row e: the transport refused the connection the registration was accepted for (it
         // ended, or the ID connected again). A registration with no accepted generation that the
@@ -1998,16 +2025,16 @@ package actor TransportAdapter: TransportDelegate {
                 "refusedTotal": .stringConvertible(staleRegistrationRefusals),
             ])
             pendingRegistrations[plan.key]?.outcome = .refused(.connectionNotLive)
-            return false
+            return RegisterBindResult(undo: false)
         }
         guard noteRegistrationMarks(playerID, sessionID, entry: plan.entryGeneration, lastIssued: plan.lastIssued, noticeTicket: plan.noticeTicket) else {
             pendingRegistrations[plan.key]?.outcome = .refused(.entryReplaced)
-            return mapped
+            return RegisterBindResult(undo: mapped)
         }
         // A join attempt whose connection was closed outside the lanes (#1097, I1).
         if joinAttempts[sessionID]?.closed == true {
             pendingRegistrations[plan.key]?.outcome = .refused(.ended)
-            return mapped
+            return RegisterBindResult(undo: mapped)
         }
         // The liveness ledger (#1272, B3-4 D1), before the first binding write: a connection the
         // transport removed after its answer is refused here. The disconnect that removal sends
@@ -2015,14 +2042,14 @@ package actor TransportAdapter: TransportDelegate {
         if connectionEnded(plan.acceptedByTransport ?? plan.acceptedGeneration, of: sessionID) {
             endedConnectionBindsRefused += 1
             pendingRegistrations[plan.key]?.outcome = .refused(.connectionNotLive)
-            return mapped
+            return RegisterBindResult(undo: mapped)
         }
         // Rebinding the session to another player starts a new generation: work captured for
         // the previous player's binding (an initial sync reading the state) must not act on it.
         if let previous = membershipCoordinator.playerID(for: sessionID), previous != playerID {
             guard let renewed = sessionTickets.renew(ticket) else {
                 pendingRegistrations[plan.key]?.outcome = .refused(.ended)
-                return mapped
+                return RegisterBindResult(undo: mapped)
             }
             ticket = renewed
             _ = lagQuery("endSyncLag", .lagEnd(sessionID))
@@ -2043,12 +2070,25 @@ package actor TransportAdapter: TransportDelegate {
         }
         logger.info("Session registered via Router: session=\(sessionID.rawValue), player=\(playerID.rawValue)")
         pendingRegistrations[plan.key]?.outcome = .registered
-        return false
+        return RegisterBindResult(undo: false)
     }
 
     /// Registrations and join ends refused at their bind because the transport's ledger said
     /// their connection had ended (#1272, #546 B3-4 D1). Diagnostics.
     package private(set) var endedConnectionBindsRefused = 0
+
+    /// Connections refused at `onConnect` because the land had failed (#1563). Diagnostics.
+    package private(set) var lateConnectsRefused = 0
+
+    /// Registrations refused at their bind because the land had failed (#1563). Diagnostics.
+    package private(set) var closedGateBindsRefused = 0
+
+    /// `registerBind`'s answer: whether the transport's mapping is undone, and whether the
+    /// chain closes the session with 4016 after the act (#1563).
+    package struct RegisterBindResult: Sendable, Equatable {
+        package var undo: Bool
+        package var closesForLandFailure = false
+    }
 
     /// Whether the transport's ledger says the connection of `generation` ended (#1272, #546
     /// B3-4 D1): the generation the transport mapped, else the one the caller accepted (B6).

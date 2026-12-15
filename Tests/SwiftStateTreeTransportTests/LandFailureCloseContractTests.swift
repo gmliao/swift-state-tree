@@ -250,26 +250,32 @@ struct LandFailureCloseContractTests {
         #expect(await land.connection.closes == [SessionClose.Code.landFailed])
     }
 
-    @Test("f3b: a session that connects while the hook is held is in the fallback's close set (read after the hook)")
-    func fallbackReadsTheSetAfterTheHook() async throws {
+    /// #1563 changed this row: before, a session that connected while the hook was held got
+    /// into the fallback's close set (read after the hook). The gate closes before the hook
+    /// runs, so the session is now closed at the door with 4016 when it connects, and the
+    /// fallback's set, read after the hook, doesn't hold it: one close.
+    @Test("f3b (#1563): a session that connects while the hook is held is closed at the door with 4016, once; the fallback closes only the session it held")
+    func connectWhileTheHookIsHeldIsClosedAtTheDoor() async throws {
         let land = await FailingLand()
         let late = HeldCloseConnection(log: land.log)
+        late.release.open()
         let hookEntered = TestGate(), hookRelease = TestGate()
         hookEntered.open()
-        defer { hookRelease.open(); land.connection.release.open(); late.release.open() }
+        defer { hookRelease.open(); land.connection.release.open() }
         await land.adapter.setLandFailureHook { await hookEntered.arrive(); await hookRelease.arrive(); return false }
         await land.keeper.failLandForTesting(testFailure)
         try #require(await hookEntered.waitForArrivals(1), "the hook started")
         _ = await land.transport.handleConnection(sessionID: SessionID("contract-late"), connection: late, authInfo: nil)
         await land.adapter.onConnect(sessionID: SessionID("contract-late"), clientID: ClientID("contract-late-c"))
+        #expect(late.entered.arrivalCount == 1, "the late session wasn't closed when it connected")
+        #expect(await !land.adapter.isConnected(sessionID: SessionID("contract-late")), "the failed adapter holds the late session")
         hookRelease.open()
         try #require(await land.connection.entered.waitForArrivals(1), "the first session's close started")
-        #expect(await late.entered.waitForArrivals(1), "the late session was not in the close set")
         land.connection.release.open()
-        late.release.open()
         try await awaitDestroy(land.keeper, land.log)
         #expect(await land.connection.closes == [SessionClose.Code.landFailed])
         #expect(await late.closes == [SessionClose.Code.landFailed])
+        #expect(late.entered.arrivalCount == 1, "the fallback closed the late session a second time")
     }
 
     @Test("f4a: with the adapter as the transport's delegate, each close runs the session's disconnect while the call waits")

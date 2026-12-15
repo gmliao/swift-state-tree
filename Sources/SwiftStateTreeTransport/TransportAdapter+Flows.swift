@@ -68,7 +68,7 @@ package struct AdapterAccess {
 
     /// A registration's bind after the transport's answer (`registerBind`, rows c and e):
     /// whether the transport's mapping must be undone.
-    package func registerBind(_ plan: RegisterPlan) -> Bool {
+    package func registerBind(_ plan: RegisterPlan) -> TransportAdapter.RegisterBindResult {
         adapter.assumeIsolated { $0.registerBind(plan) }
     }
 
@@ -407,7 +407,8 @@ extension AdapterFlowBehavior {
             .prepare("bind", resolving: Bool.self, yields: Bool.self, commits: .cancelContract) { _, plan in plan } run: { plan, worker in
                 guard plan.proceeds else { return false }
                 // An ended chain's act doesn't run: nothing was bound, so the hold is undone.
-                let undo = await worker.interimAct { access in access.registerBind(plan) } ?? (plan.mappingOwner != nil)
+                let bound = await worker.interimAct { access in access.registerBind(plan) }
+                let undo = bound?.undo ?? (plan.mappingOwner != nil)
                 if let owner = plan.mappingOwner, let webSocketTransport = transport as? WebSocketTransport {
                     // Settled exactly once (#1274): undone after a refusal, committed after a bind.
                     if undo {
@@ -416,6 +417,11 @@ extension AdapterFlowBehavior {
                         await holds.at(.registrationBound)
                         _ = await webSocketTransport.commitMapping(plan.sessionID, for: plan.playerID, owner: owner)
                     }
+                }
+                if bound?.closesForLandFailure == true {
+                    // The land failed before the bind (#1563): the refused session is closed
+                    // with 4016, by its accepted connection's generation, or by ID with none.
+                    await transport.closeSession(plan.sessionID, with: .landFailed, generation: plan.acceptedByTransport ?? plan.acceptedGeneration)
                 }
                 return !undo
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, bound, _ in bound }
