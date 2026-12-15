@@ -437,6 +437,9 @@ struct LandRouterJoinTimeoutTests {
         bDisconnect.open()
         await bGone.value
         await h.router.waitForDisconnectForwardsForTesting()
+        // B's leave by generation is an owed call of its join's answer: wait for it before reading
+        // the state (the implicit-order sweep's owed-call delay, #1596).
+        try #require(await withinHangBound { await h.adapter.waitForJoinAnswerOwedIdleForTesting() }, "the join answer's owed calls never ended")
         #expect(await h.players == ["p1"])
         #expect(!(await h.adapter.endedSessions.contains(r)), "R was evicted")
 

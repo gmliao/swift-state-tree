@@ -385,6 +385,9 @@ struct DifferentialHarnessHooksTests {
         gate.open()
         try await join.value
         await h.router.waitForNoPendingFlipForTesting()
+        // The hold's commit is an owed call of the join's answer: wait for it before reading the
+        // transport's player table (the implicit-order sweep's owed-call delay, #1596).
+        try #require(await withinHangBound { await h.adapter.waitForJoinAnswerOwedIdleForTesting() }, "the join answer's owed calls never ended")
         #expect(await h.transport.playerSessionsForTesting(PlayerID("p1")) == [session])
         #expect(await !h.adapter.admittedNotRegisteredForTesting(session))
         #if DEBUG
