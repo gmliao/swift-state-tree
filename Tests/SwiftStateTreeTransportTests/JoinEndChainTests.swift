@@ -387,9 +387,7 @@ struct JoinStartMappingTests {
         #expect(await f.adapter.inTurnAdmissionCountForTesting == 0, "the keeper's step admitted a join mapped on an ended connection")
         #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
         #expect(await f.adapter.connectionGenerations[f.session] == nil)
-        let x2Record = await f.transport.mappingRecordForTesting(f.session, for: f.player)
-        print("PROBE x2 record:", String(describing: x2Record), "taken", await f.transport.mappingHoldsTaken, "settled", await f.transport.mappingHoldsSettled, "answer", String(describing: try? await join.value))
-        #expect(x2Record == nil, "the start's hold stayed")
+        #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player) == nil, "the start's hold stayed")
         // The join end's own admission refused it too (Codex S1 on #1553): had it admitted, the
         // bind's ledger read would have undone it, counted here.
         #expect(await f.adapter.endedConnectionBindsRefused == 0, "the join end's admission admitted a join mapped on an ended connection")
@@ -544,10 +542,12 @@ struct JoinOwedCommandEndsTests {
         #expect(credits.count == LandTurnCoreLimits.queueLimit, "a refused start kept a credit: \(credits.count) free")
     }
 
-    /// x2: the teardown while the keeper's join is held: the owed command still posts, and the
-    /// answer's step runs after the teardown (the credit keeps the adapter alive): the attempt's
-    /// record is gone, the start's hold undone, and no answer state is left.
-    @Test("x2: a teardown during the keeper's join: the answer's step still runs, the record goes and the hold is undone")
+    /// x2: the teardown's ticket end while the keeper's join is held. The owed command still
+    /// posts, and the answer's step runs after it (the credit keeps the adapter alive): the
+    /// record goes, the hold is settled once, and no answer state is left. The keeper's join
+    /// had started before the teardown, so its in-step admission binds it, as on main
+    /// (characterized at 9e6e3848c: answer p1, the mapping active, one hold settled).
+    @Test("x2: a teardown's ticket end during the keeper's join: the answer's step still runs, the record goes, the hold is settled once")
     func teardownDuringTheKeeperJoin() async throws {
         let f = await JoinEndChainFixture()
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
@@ -561,15 +561,18 @@ struct JoinOwedCommandEndsTests {
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
         await f.adapter.waitForJoinAnswerOwedIdleForTesting()
         #expect(await !f.adapter.joinBookkeepingForTesting(f.session).expectedAdmission, "the attempt's record stayed")
-        let x2Record = await f.transport.mappingRecordForTesting(f.session, for: f.player)
-        print("PROBE x2 record:", String(describing: x2Record), "taken", await f.transport.mappingHoldsTaken, "settled", await f.transport.mappingHoldsSettled, "answer", String(describing: try? await join.value))
-        #expect(x2Record == nil, "the start's hold stayed")
+        #expect(try await join.value?.playerID == f.player, "as on main, the started join binds")
+        #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player).map { $0.holds == 0 && $0.active } == true)
+        #expect(await f.transport.mappingHoldsSettled == 1)
+        #expect(await f.transport.lateMappingCommits == 0)
         #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
     }
 
-    /// x3: the session's disconnect during the keeper's join, with the start's hold in hand: the
-    /// answer's step settles the hold (undone, once), and the record goes.
-    @Test("x3: a disconnect during the keeper's join: the answer's step undoes the start's hold once, and the record goes")
+    /// x3: the transport's disconnect while the answer is held, with the start's hold in hand.
+    /// The transport's removal of the connection drops its mapping records, the hold's
+    /// included; the answer's step then undoes nothing that is left (one redundant undo, no
+    /// commit), and the record goes.
+    @Test("x3: a transport disconnect before the answer's step: no mapping is left or committed, and the record goes")
     func disconnectDuringTheKeeperJoin() async throws {
         let f = await JoinEndChainFixture()
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
@@ -583,9 +586,9 @@ struct JoinOwedCommandEndsTests {
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
         await f.adapter.waitForJoinAnswerOwedIdleForTesting()
-        print("PROBE x3 taken", await f.transport.mappingHoldsTaken, "settled", await f.transport.mappingHoldsSettled, "redundant", await f.transport.redundantMappingUndos, "record", String(describing: await f.transport.mappingRecordForTesting(f.session, for: f.player)))
-        #expect(await f.transport.mappingHoldsSettled == 1)
-        #expect(await f.transport.redundantMappingUndos == 0, "the hold was settled twice")
+        #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player) == nil, "a mapping was left for a removed connection")
+        #expect(await f.transport.lateMappingCommits == 0, "the hold was committed after the removal")
+        #expect(await f.transport.redundantMappingUndos == 1, "the answer's undo found the hold: the removal didn't drop it")
         #expect(await !f.adapter.joinBookkeepingForTesting(f.session).expectedAdmission, "the attempt's record stayed")
         #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
     }
