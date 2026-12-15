@@ -117,6 +117,26 @@ struct LandFailureCloseContractTests {
         #expect(await land.connection.closes == [SessionClose.Code.landFailed])
     }
 
+    /// #1563, red by design until the fix: the close set is read once, so a session that
+    /// connects after that read (the gate already closed) is never closed with 4016.
+    @Test("f12 (#1563): a session that connects after the close set was read is closed with 4016 and not held")
+    func lateConnectAfterTheSetReadIsClosed() async throws {
+        let land = await FailingLand()
+        let late = HeldCloseConnection(log: FailureLog())
+        let lateSession = SessionID("contract-late-after-read")
+        late.release.open()
+        defer { land.connection.release.open() }
+        await land.keeper.failLandForTesting(testFailure)
+        try #require(await land.connection.entered.waitForArrivals(1), "the 4016 close started: the set was read")
+        _ = await land.transport.handleConnection(sessionID: lateSession, connection: late, authInfo: nil)
+        await land.adapter.onConnect(sessionID: lateSession, clientID: ClientID("contract-late-after-read-c"))
+        #expect(await !land.adapter.isConnected(sessionID: lateSession), "the failed adapter holds the late session")
+        land.connection.release.open()
+        try await awaitDestroy(land.keeper, land.log)
+        let lateCloses = await late.closes
+        #expect(lateCloses == [SessionClose.Code.landFailed], "the late session's closes: \(lateCloses)")
+    }
+
     @Test("f2: the host branch (hook true, held): no destroy handler runs, and the adapter closes nothing")
     func hostBranchClosesNothing() async throws {
         let land = await FailingLand()
@@ -408,6 +428,34 @@ private func failThroughTheCall(_ adapter: TransportAdapter, sourceLocation: Sou
 
 @Suite("A failed land's closes behind a router (#1312 M3 step 1)", .timeLimit(.minutes(2)), .resolverDeadlinesOff, .joinBudgetOff)
 struct LandFailureCloseRoutedContractTests {
+    /// #1563, red by design until the fix: a router registration that binds after the close set
+    /// was read is refused, its session is closed with 4016, and the tombstone stays.
+    @Test("f13 (#1563): a registration that reaches registerBind after the close set was read is refused and closed with 4016")
+    func lateRegistrationAfterTheSetReadIsRefused() async throws {
+        let land = try await RoutedFailingLand.make()
+        let forwarding = await land.holdDisconnectForward()
+        let closeEntered = TestGate(), closeRelease = TestGate()
+        closeEntered.open()
+        defer { closeRelease.open(); forwarding.open() }
+        try await land.join(flipped: true)
+        land.connection.setOnClose { await closeEntered.arrive(); await closeRelease.arrive() }
+        await land.keeper.failLandForTesting(testFailure)
+        try #require(await closeEntered.waitForArrivals(1), "the first session's 4016 close started: the set was read")
+        let late = RoutedContractConnection()
+        let lateSession = SessionID("contract-routed-late")
+        _ = await land.transport.handleConnection(sessionID: lateSession, connection: late, authInfo: nil)
+        let join = try JSONEncoder().encode(TransportMessage.join(
+            requestID: "join-late", landType: "land-failure-routed", landInstanceId: "one",
+            playerID: "p-late", deviceID: nil, metadata: StateUpdateFeature.joinMetadata
+        ))
+        await land.transport.handleIncomingMessage(sessionID: lateSession, data: join)
+        #expect(await !land.adapter.isConnected(sessionID: lateSession), "the failed adapter bound the late registration")
+        #expect(await land.adapter.joinEndStateForTesting(lateSession).ended, "the late session has no tombstone")
+        closeRelease.open()
+        try await awaitDestroy(land.keeper, land.log)
+        #expect(late.closes == ["close:\(SessionClose.Code.landFailed)"], "the late session's closes: \(late.closes)")
+    }
+
     @Test("f4b: behind a router the close doesn't wait for the disconnect: the destroy runs while the forward is held, and the forward leaves nothing behind")
     func destroyBeforeTheForward() async throws {
         let land = try await RoutedFailingLand.make()
