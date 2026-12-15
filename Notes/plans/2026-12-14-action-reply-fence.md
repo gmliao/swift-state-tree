@@ -1,6 +1,6 @@
 # Plan: the adapter's remaining actor paths onto its core (#1312, B2 rows A15–A18, A29, A30)
 
-Rev 4.2, plan only (4.2: Review's P16, a takeover by another session ID, cited in §5.2). Base: main at e8d26866f and 18830704a for §5.2; 7d11329f6 for §5.1; rev 2.1's base (2089e502) for the rest.
+Rev 5, plan only (5: M1's prep, §2.5, P17; 4.2: Review's P16 cited in §5.2). Base: main at 18830704a for §2.5; e8d26866f and 18830704a for §5.2; 7d11329f6 for §5.1; rev 2.1's base (2089e502) for the rest.
 
 **Rev 4** adds §5.2: the action reply fence has a gap on main, found by P14 (red ×3 at e8d26866f). When a newer connection registers under a `SessionID` before the old connection's disconnect lands, that disconnect, by its generation, changes nothing (#911), so nothing ends the old connection's action ticket, and the old connection's pending answer reaches the newer one. §5.2 proposes the fix's shape and the rows it owes; it settles no code.
 
@@ -134,6 +134,31 @@ Order holds for two reasons:
 - NIO awaits `_onMessageImpl` before the next frame.
 
 **Assumption, row m1:** a `send`'s step runs before the next `_onMessageImpl` call can read the model. If it doesn't, step 4 uses `sendAndWait`, which replies once the append has stepped, at the cost of one await for frames behind a drain only.
+
+### 2.5 M1's prep (rev 5, P17 at main 18830704a and at 1c-2d's head 5698d7182)
+
+Line numbers in §2.1–§2.4 are rev 2.1's base. On main 18830704a the drain is `InboundDrain` (TA:662), `inboundAfterFlip` (:669), `inboundDrainsRunning` and its token (:693), `startInboundDrain` (:709), the ingress `_onMessageImpl` (:4280), `queueBehindDrain` (:4326), `drainInbound` (:4364), `dispatchInbound` (:4388), and the start from the sync commit's `drainsToStart` (:6388, :6420, :6474).
+
+**M1's rows against today's drain** (P17; green ×3 at both commits, 19 tests in the two pending-inbound suites):
+
+| Row | Today's row (JoinPendingInboundTests) | Today |
+|---|---|---|
+| m1, order across the deferral, the drain and its end | :315 (in order after OnJoin), :403 (a frame during the drain queues behind), and P17's m1-end: a frame sent right after the drain's last dispatch returned is queued (`queuedBefore=0 queuedAfter=1`) and applied last (`log=["joined", "a", "b", "late"]`) | green: an invariant M1 keeps |
+| m2, a disconnect during the drain | :538 (a disconnect while the drain is held before its dispatch), :918 (a teardown) | green |
+| m3, a rejoin under the same ID during an old drain | :578 (#610), :813 (#1033) | green |
+| m4, the drain's start against the core's next input | **none possible today**: the start is a Task (`startInboundDrain`) whose first pop is a later actor job, with no hold point between the Task's creation and its first pop, so today's order there is the actor's job order, unspecified. M1 makes it a contract (`TurnActor.send`'s two cases, §2.2), so m4 is a new row of M1's PR | — |
+| m5, both overflow policies | :422, :432 (before the flip), :465 (after it, both arguments) | green |
+
+**Nothing is red today.** M1 fixes no observed bug: it moves the drain, actor code that awaits a dispatch and then mutates the queue, onto the core, per the reentrancy rule. Its rows are invariants to keep, plus m4's new contract.
+
+**The drain's lane against 1c-2d's per-session lanes.** §2.2 claims the drain takes no membership lane, so it doesn't hold another session's membership chains. P17's lanes row: with s1's drain held before its dispatch (`drainsRunning=1`), s2's routed join returns and s2 is p2's member (`joinReturned=true p2members=[s-other]`), at main and at 5698d7182 alike. Today's drain holds no lane at all (a Task); M1's `InboundHolds.drain` must keep that, and the row moves into M1's PR as the check.
+
+**The implicit-order sweep's first suspects.** M1 removes `inboundDrainsRunning`, its token and `waitForInboundDrainForTesting`, so every row that waits on the drain through them, or reads the queue right after an await, changes its anchor (to the drain instance's end) and is the sweep's first target:
+- JoinPendingInboundTests :335/:337, :414, :496, :560–:573, :624–:638, :765, :868, :889–:892, :929–:934;
+- TransportAdapterOpcodeDecodingTests :87, :141, :189, :210;
+- LandFailureCloseContractTests :694, :710;
+- the differential harness (`DiffRunner.swift:901`).
+The rows holding `.inboundDrainDispatch`, `.inboundDrainDispatched` or `.inboundDrainEnded` (JoinPendingInboundTests, 10 uses; LandFailureCloseContractTests, 1) re-anchor on the flow's links. M1's PR then runs the sweep: serial, an owed delay at the drain's dispatch request and at its result's step, and a loaded run.
 
 ## 3. Ordering: A14 under M1
 
@@ -318,3 +343,5 @@ Probes: P14 — `Notes/plans/probes/2026-12-14-action-reply-fence/P14-q2-by-gene
 Probes: P15 — `Notes/plans/probes/2026-12-14-action-reply-fence/P15-router-same-player-reach.sh`, output `P15-router-same-player-reach.out`, at main 18830704a and at 5698d7182, built and run on the development Mac (macOS debug, Swift 6.4.2): §5.2's reach through the router, green ×3 at both (no production reach).
 
 Probes: none — rev 4.2 cites Review's P16 (review 6352601308 on #1599) in §5.2, with its limits; no new probe of this plan.
+
+Probes: P17 — `Notes/plans/probes/2026-12-14-action-reply-fence/P17-m1-drain-rows.sh`, output `P17-m1-drain-rows.out`, at main 18830704a and at 5698d7182, built and run on the development Mac (macOS debug, Swift 6.4.2): §2.5's rows, green ×3 at both. The line numbers and the sweep's suspect list in §2.5 are a grep at 18830704a, quoted inline.
