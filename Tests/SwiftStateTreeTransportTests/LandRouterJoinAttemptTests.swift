@@ -669,6 +669,36 @@ struct LandRouterJoinAttemptTests {
         #expect(await h.router.getBoundLandID(for: first) == nil)
         #expect(await h.players == ["p1"])
         #expect(await h.keeper.playerCount() == 1)
+        #expect(await h.adapter.olderAttemptsVoidedByNewer == 1, "the newer attempt didn't void the older one")
+    }
+
+    /// D1 (Main's pin for r6b's fix): an older attempt already admitted (its entry inserted, its
+    /// answer held at `.joinAnswerStep`) isn't voided by a newer one: the newer join's intake
+    /// takes over its entry, as before.
+    @Test("D1: an older attempt past its admission is left to the newer join's takeover")
+    func admittedOlderAttemptIsLeftToTheTakeover() async throws {
+        let h = try await AttemptHarness.make()
+        let first = SessionID("s-d1-admitted-first")
+        _ = await h.connect(first)
+        let answer = TestGate()
+        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) { await answer.arrive() }.hook)
+        let firstJoin = try h.startJoin(first, requestID: "join-d1-first", player: "p1")
+        try #require(await answer.waitForArrivals(1), "the older attempt never reached its answer")
+        try #require(await h.keeper.playerCount() == 1, "control: the older attempt's entry is inserted")
+
+        let second = SessionID("s-d1-admitted-second")
+        let secondConnection = await h.connect(second)
+        await h.router.onMessage(try h.joinFrame("join-d1-second", player: "p1"), from: second)
+        try #require(await secondConnection.waitForJoinResponse(), "the newer attempt didn't join")
+        #expect(await h.adapter.olderAttemptsVoidedByNewer == 0, "an admitted attempt was voided")
+        #expect(await h.adapter.isJoined(sessionID: second))
+        #expect(await h.keeper.entrySession(for: PlayerID("p1"))?.sessionID == second)
+
+        answer.open()
+        await firstJoin.value
+        #expect(await h.adapter.isJoined(sessionID: second), "the older attempt's answer undid the newer join")
+        #expect(await h.keeper.playerCount() == 1)
+        #expect(await h.leaves == 1, "the older entry wasn't left once at the takeover")
     }
 }
 

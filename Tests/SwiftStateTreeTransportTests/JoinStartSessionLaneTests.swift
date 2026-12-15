@@ -54,6 +54,7 @@ private struct JoinStartLaneFixture {
 
     init() async {
         let definition = Land("join-start-lane", using: JoinStartLaneState.self) {
+            AccessControl { UnverifiedTakeover() }  // a row takes over by name, without a token (#1097 step 6)
             Rules {
                 CanJoin(resolvers: JoinStartLaneHoldResolver.self) { _, _, _, _ in .allow }
                 OnJoin { state, _ in state.joins += 1 }
@@ -162,5 +163,28 @@ struct JoinStartSessionLaneTests {
         #expect(await f.keeper.currentState().joins == 1)
         #expect(await f.keeper.playerCount() == 1)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
+    }
+
+    /// D1, direct joins (Main's pin for r6b's fix): a direct join has no attempt number, so no
+    /// newer start voids it. s1's direct join is held at the facade while s2's, of the same
+    /// player, joins; released, s1's intake takes over s2's entry: newest arrival at the
+    /// keeper's intake wins, as before.
+    @Test("D1: a direct join held before intake still takes over at its intake (no attempt number, no void)")
+    func directJoinKeepsNewestArrivalWins() async throws {
+        let f = await JoinStartLaneFixture()
+        let s1 = SessionID("d1-direct-held"), s2 = SessionID("d1-direct-other")
+        let c1 = ClientID("d1-c1"), c2 = ClientID("d1-c2"), player = PlayerID("d1-p")
+        let held = TestGate()
+        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 1) { await held.arrive() }.hook)
+        let first = Task { try await f.join(s1, c1, as: player) }
+        try #require(await held.waitForArrivals(1), "s1's keeper join never reached the facade")
+        #expect(try await f.join(s2, c2, as: player), "s2 didn't join while s1 was held")
+
+        held.open()
+        #expect(try await first.value, "s1's join, arriving at the intake last, didn't take over")
+        #expect(await f.adapter.olderAttemptsVoidedByNewer == 0, "a direct join was voided")
+        #expect(await f.keeper.entrySession(for: player)?.sessionID == s1)
+        #expect(await f.keeper.playerCount() == 1)
+        #expect(await f.keeper.currentState().leaves == 1, "s2's entry wasn't left once at the takeover")
     }
 }

@@ -3514,7 +3514,10 @@ package actor TransportAdapter: TransportDelegate {
             staleJoinAttemptsRefused += 1
             return nil
         }
-        if let joinAttempt { memberJoinAttempts[sessionID] = joinAttempt }
+        if let joinAttempt {
+            memberJoinAttempts[sessionID] = joinAttempt
+            voidOlderAttempts(than: joinAttempt, of: PlayerID(playerSession.playerID), sessionID: sessionID)
+        }
 
         // The handle exists, and the record is written, before any await: a disconnect, a
         // close or the budget that comes while the join is on its way to its intake finds it.
@@ -4263,6 +4266,29 @@ package actor TransportAdapter: TransportDelegate {
     ///
     /// Checked before the keeper's join, in the membership queue's order. (Until #954 F2 the
     /// keeper asked again at CanJoin's decision, through `refusesStaleJoin`, #234.)
+    /// Ends the player's older router attempts on other sessions still short of their admission
+    /// (#546 B3-3d D1, 1c-2d), in the act of the newer attempt, before its keeper join. With the
+    /// start off the land lane, an older attempt can pass its own stale check and then reach the
+    /// keeper's intake after this one inserted: the intake would take over the newer entry (row
+    /// r6b). The keeper reads the void at its join's begin and every step before the insert
+    /// (the budget's path), so the older join is refused there. A direct join has no attempt
+    /// number and keeps newest-arrival-wins at the keeper's intake.
+    private func voidOlderAttempts(than attempt: UInt64, of playerID: PlayerID, sessionID: SessionID) {
+        var voided = false
+        for (other, record) in joinAttempts where other != sessionID && record.isLive && record.state == .started && record.names(playerID) {
+            guard let older = record.attempt, older < attempt, let end = record.attemptEnd else { continue }
+            if end.voidBySupersede() {
+                olderAttemptsVoidedByNewer += 1
+                voided = true
+            }
+        }
+        if voided { keeper.wakeVoidedJoins() }
+    }
+
+    /// Older router attempts a newer one of their player ended before their admission
+    /// (`voidOlderAttempts`, #546 B3-3d D1).
+    package private(set) var olderAttemptsVoidedByNewer = 0
+
     private func staleJoinAttempt(_ attempt: UInt64, sessionID: SessionID, playerID: PlayerID) -> Bool {
         if endedSessions.contains(sessionID) { return true }
         if membershipCoordinator.sessionIDs(for: playerID).contains(where: { member in
