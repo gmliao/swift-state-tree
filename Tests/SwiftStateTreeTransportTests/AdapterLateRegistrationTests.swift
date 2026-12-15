@@ -24,15 +24,20 @@ private actor ArrivalNotingDelegate: TransportDelegate {
     let adapter: TransportAdapter
     /// Opened at the start: the gate counts arrivals and never holds one.
     let arrived = TestGate()
-    init(_ adapter: TransportAdapter) {
+    /// Holds the disconnect's forward to the adapter when not opened: the transport removed the
+    /// connection, and its disconnect hasn't reached the adapter yet. Open by default.
+    let forward = TestGate()
+    init(_ adapter: TransportAdapter, holdsForward: Bool = false) {
         self.adapter = adapter
         arrived.open()
+        if !holdsForward { forward.open() }
     }
     func onConnect(sessionID: SessionID, clientID: ClientID, authInfo: AuthenticatedInfo?) async {
         await adapter.onConnect(sessionID: sessionID, clientID: clientID, authInfo: authInfo)
     }
     func onDisconnect(sessionID: SessionID, clientID: ClientID) async {
         Task { await arrived.arrive() }
+        await forward.arrive()
         await adapter.onDisconnect(sessionID: sessionID, clientID: clientID)
     }
     func onMessage(_ message: Data, from sessionID: SessionID) async { await adapter.onMessage(message, from: sessionID) }
@@ -128,14 +133,14 @@ struct AdapterLateRegistrationTests {
     @Test("A join end the transport accepted and the ledger then refused leaves no mapping of its own, and the newer one stays")
     func refusedJoinEndUndoesItsTransportMapping() async throws {
         let f = await LateRegistrationFixture()
-        let delegate = ArrivalNotingDelegate(f.adapter)
+        let delegate = ArrivalNotingDelegate(f.adapter, holdsForward: true)
         await f.transport.setDelegate(delegate)
         let s1 = SessionID("s1"), s2 = SessionID("s2")
         await f.connect(s1)  // c1, generation 1
         await f.connect(s2)  // c2, generation 2
         let gate = TestGate()
         defer { gate.open() }
-        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationTransportAnswered, arrival: 1) { await gate.arrive() }.hook)
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) { await gate.arrive() }.hook)
         let adapter = f.adapter, player = player
         let join = Task {
             try await adapter.admitJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join
@@ -151,7 +156,9 @@ struct AdapterLateRegistrationTests {
         // appears.
         _ = await f.transport.registerSession(s2, for: player, connectionGeneration: 2)
         // The transport removes the connection before it calls its delegate, so the delegate's
-        // arrival is the removal's signal; the disconnect then queues behind the held join.
+        // arrival is the removal's signal. The delegate holds its forward (#546 B3-3d 1c-2c: the
+        // join's answer is no lane item, so a disconnect no longer queues behind it): the answer's
+        // decision then finds the connection ended by the ledger alone.
         let disconnect = Task { await f.transport.handleDisconnection(sessionID: s1) }
         try #require(await delegate.arrived.waitForArrivals(1), "the disconnect never reached its onDisconnect")
         #expect(f.transport.isLiveConnection(s1, generation: 1) == false, "control: s1's connection is still live")
@@ -161,6 +168,7 @@ struct AdapterLateRegistrationTests {
         // success, completed in turn (round 2 on #1564), never nil and never a thrown error.
         expectFlippedJoinAnswer(await join.result, "the refused bind of a flipped join")
         #expect(await f.adapter.endedConnectionBindsRefused == 1, "the ledger didn't refuse")
+        delegate.forward.open()
         #expect(await withinHangBound { await disconnect.value }, "the disconnect never ended")
         #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty, "the adapter bound an ended connection")
         #expect(await f.transport.playerSessionsForTesting(player) == [s2], "the undo removed more than the join's own mapping")

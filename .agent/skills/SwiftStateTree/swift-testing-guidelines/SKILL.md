@@ -281,6 +281,16 @@ swift test -c release
 - Focus on behavior, not implementation
 - Don't test private methods directly
 
+### 6. Read Effects After the Work That Makes Them, Not After the Reply
+
+In this codebase a reply often comes before its effects: a join's caller is answered at the decision, and the leave, the mapping's commit and the sync request run afterwards as owed calls. When a change removes serialization (an await, a lane item, a chain step, an earlier answer), rows that leaned on it break in three ways:
+
+- **Effects:** read an effect only after the owed work is idle (`waitForJoinAnswerOwedIdleForTesting()` and the like) or at a hold point placed on that work, never right after the caller resumes.
+- **Order:** a row that claims an order between two actors holds the point where the decision is made (`.joinAnswerStep`, `.registrationBound`) and runs the other actor to completion on one side; where both orders are legitimate, one argument per side. Never "the Nth arrival" of a shared hold: another item can be the Nth.
+- **Counts:** an exact count of a load-sensitive mechanism (back-pressure deferrals, retries) asserts the machine's load. Assert the part the row injects and bound the rest; where the count is a design invariant, fix the harness so the invariant's precondition holds.
+
+Before such a change is ready: the touched targets once with `--no-parallel`, an owed-delay probe (a legal ~100 ms delay on the moved work) over the touched rows, and a loaded run of the touched suites. Fix every failure by intent, never with a longer timeout. See `Notes/solutions/2026-12-15-order-rows-must-hold-the-decision-point.md`.
+
 ## Common Patterns
 
 ### Testing Async Code

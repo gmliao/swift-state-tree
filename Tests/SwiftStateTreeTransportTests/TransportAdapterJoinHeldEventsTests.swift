@@ -151,18 +151,18 @@ private struct Fixture {
     let keeper: LandKeeper<HeldEventsTestState>
     let adapter: TransportAdapter
     let sent: HeldFrames
-    /// One arrival per in-turn join whose end reached its bind (`.registrationGeneration`); open,
+    /// One arrival per in-turn join whose end reached its bind (`.joinAnswerStep`, #546 B3-3d 1c-2c); open,
     /// so an arrival never blocks the join. Since #546 B3-3d 1c-2b the admission's step registers
     /// the join, and a tick land's joiner flips in its commit tick; the end's bind comes after
     /// (before, the bind registered it and its sync request, `.joinSyncRequested`, flipped it).
     let registered: TestGate
     let cursor = RegistrationCursor()
 
-    /// Installs the registration hold, and `.keeperJoinReturned` held by `gate` when given.
+    /// Installs the registration hold, and `.joinAnswerStep` held by `gate` when given.
     func installHolds(returned gate: TestGate? = nil) async {
         let registered = self.registered
-        let base = HoldRegistry<TransportAdapterHoldPoint>().on(.registrationGeneration) { await registered.arrive() }
-        let holds = gate.map { gate in base.on(.keeperJoinReturned) { await gate.arrive() } } ?? base
+        let base = HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep) { await registered.arrive() }
+        let holds = gate.map { gate in base.on(.joinAnswerStep) { await gate.arrive() } } ?? base
         await adapter.installHolds(holds.hook)
     }
 
@@ -173,7 +173,7 @@ private struct Fixture {
     func installHolds(outcomes: [TestGate]) async {
         let registered = self.registered
         let holds = HoldRegistry<TransportAdapterHoldPoint>()
-            .on(.registrationGeneration) { await registered.arrive() }
+            .on(.joinAnswerStep) { await registered.arrive() }
         // The keepers' answers, each held at its own arrival, so a case releases them in the
         // order it names (an outcome's arrival order isn't the joins' order on the join flow).
         for (index, gate) in outcomes.enumerated() {

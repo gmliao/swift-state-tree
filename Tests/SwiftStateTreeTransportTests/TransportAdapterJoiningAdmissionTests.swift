@@ -118,8 +118,9 @@ private func makeFixture(
     return Fixture(keeper: keeper, adapter: adapter, sent: sent)
 }
 
-/// The builder-less join, kept for `joinBeforeSetTransport` only: a keeper without its transport
-/// has no in-turn join (#1333 PR C decides that row).
+/// The builder-less join, kept for `unattachedJoinIsRefused` only: a keeper without its
+/// transport has no in-turn join, and since #546 B3-3d 1c-2c refuses it `.notAttached`
+/// (it retired `joinBeforeSetTransport`, which admitted it).
 private func legacyJoin(
     _ fixture: Fixture,
     session: SessionID,
@@ -292,14 +293,23 @@ struct TransportAdapterJoiningAdmissionTests {
         #expect(await fixture.sent.kinds(for: s1) == ["joinResponse", "firstSync"])
     }
 
-    @Test("A join before the keeper has its transport is admitted by the adapter")
-    func joinBeforeSetTransport() async throws {
+    /// §R16.4.8 (#546 B3-3d 1c-2c, red first): an adapter that isn't its keeper's transport
+    /// can't have a join admitted in a keeper step, so the join is refused with `.notAttached`
+    /// and admits nothing. Today the adapter's own fallback admits it (`joinEndAdmit`).
+    @Test("An unattached join is refused with notAttached, and leaves no member, mapping or keeper entry")
+    func unattachedJoinIsRefused() async throws {
         let fixture = await makeFixture(tick: true, attachTransport: false)
-        let s1 = SessionID("s1")
-        _ = try await legacyJoin(fixture, session: s1, client: ClientID("c1"), player: PlayerID("p1"))
-        #expect(await fixture.adapter.inTurnAdmissionCountForTesting == 0)
-        #expect(await fixture.adapter.isJoining(s1))
-        #expect(await fixture.adapter.membershipSessionIDs(for: PlayerID("p1")) == [s1])
+        let s1 = SessionID("s1"), player = PlayerID("p1")
+        var thrown: (any Error)?
+        do {
+            _ = try await legacyJoin(fixture, session: s1, client: ClientID("c1"), player: player)
+        } catch {
+            thrown = error
+        }
+        #expect(thrown as? JoinFlipError == .notAttached, "the unattached join answered \(String(describing: thrown))")
+        #expect(await fixture.adapter.membershipSessionIDs(for: player).isEmpty, "the unattached join left a member")
+        #expect(!(await fixture.adapter.isJoining(s1)), "the unattached join left a joining mark")
+        #expect(await fixture.keeper.entrySession(for: player) == nil, "the unattached join left a keeper entry")
     }
 
     @Test("A disconnect while joining clears the joining mark")

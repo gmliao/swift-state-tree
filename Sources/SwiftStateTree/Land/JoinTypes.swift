@@ -62,7 +62,8 @@ public struct PlayerSession: Sendable {
 /// Errors a join can fail with: thrown by the CanJoin handler to refuse it (`roomIsFull`,
 /// `levelTooLow`, `banned`, `custom`), or by the keeper (`landShuttingDown`, `alreadyJoined`,
 /// `superseded`).
-public enum JoinError: Error, Sendable {
+@PlainData
+public enum JoinError: Error, Sendable, Equatable {
     /// The room has reached its maximum player capacity.
     case roomIsFull
     /// The player's level is below the required minimum.

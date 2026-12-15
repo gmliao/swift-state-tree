@@ -249,3 +249,83 @@ extension JoinFlipBeforeCommitTests {
         return frames
     }
 }
+
+@StateNodeBuilder
+struct AnsweredBeforeCommitState: StateNodeProtocol {
+    @Sync(.broadcast)
+    var joins: Int = 0
+    @Sync(.broadcast)
+    var actionsBy: [String: Int] = [:]
+}
+
+@Payload
+struct AnsweredBeforeCommitResponse: ResponsePayload {
+    let count: Int
+}
+
+@Payload
+struct AnsweredBeforeCommitAction: ActionPayload {
+    typealias Response = AnsweredBeforeCommitResponse
+}
+
+extension JoinFlipBeforeCommitTests {
+    /// #546 B3-3d 1c-2c, a probe of the answer-before-owed-calls order (§R5.4, §R5.5): the
+    /// join's caller is answered at its answer's decision, and the hold's commit is owed after.
+    /// In that window, held at `.registrationBound` (before `commitMapping`), the joiner's first
+    /// action is handled as the bound player's: the session's binding and its sender ticket are
+    /// written in the admission's step, and an action is routed by the session, never by the
+    /// transport's player mapping. Intended: the mapping only routes `.player` sends, which the
+    /// row above pins to after the commit.
+    @Test("A joiner's first action between its answer and its hold's commit is handled as the bound player's")
+    func firstActionBeforeTheHoldsCommit() async throws {
+        let definition = Land("answered-before-commit", using: AnsweredBeforeCommitState.self) {
+            Lifetime { Tick(every: .seconds(3600)) { _, _ in } }
+            Rules {
+                OnJoin { state, _ in state.joins += 1 }
+                HandleAction(AnsweredBeforeCommitAction.self) { state, _, ctx in
+                    state.actionsBy[ctx.playerID.rawValue, default: 0] += 1
+                    return AnsweredBeforeCommitResponse(count: state.actionsBy[ctx.playerID.rawValue] ?? 0)
+                }
+            }
+        }
+        let transport = WebSocketTransport()
+        let harness = try await AdapterTestHarness(definition, initialState: AnsweredBeforeCommitState(), transport: transport, landID: "answered-before-commit")
+        let keeper = harness.land.keeper, adapter = harness.adapter
+        let session = SessionID("s1"), player = PlayerID("p1")
+        let received = FlipBeforeCommitFrames()
+        _ = await transport.handleConnection(sessionID: session, connection: FlipBeforeCommitConnection(received: received))
+        let generation = try #require(await transport.connectionGeneration(for: session))
+        let bound = TestGate()
+        defer { bound.open() }
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBound, arrival: 1) { await bound.arrive() }.hook)
+        let replied = HarnessGate()
+        keeper.testPort.attach(KeeperHarnessSeams(joinReplied: { if $0 == session { replied.open() } }))
+        let landID = await adapter.landIDForOutbound
+        let join = Task {
+            try await adapter.performJoin( // keeper-entry: allow the join through the real WebSocketTransport, whose mapping hold this row reads
+                playerSession: PlayerSession(playerID: player.rawValue), clientID: ClientID("c1"), sessionID: session,
+                authInfo: nil, connectionGeneration: generation, joinResponse: testJoinResponseBuilder(landID: landID))
+        }
+        for _ in 0 ..< 8 where !replied.isOpen {
+            _ = await keeper.testPort.settle(within: testHangBound)
+            if replied.isOpen { break }
+            await keeper.stepTickOnce() // keeper-entry: allow steps the commit tick by hand, against the transport's mapping hold
+        }
+        try #require(await bound.waitForArrivals(1, within: testHangBound), "the answer's owed commit never started")
+        // The window: answered, the hold not committed.
+        try #require(await withinHangBound { _ = await join.result }, "the caller wasn't answered before the hold's commit")
+        #expect(try await join.value?.playerID == player)
+        #expect(await transport.mappingRecordForTesting(session, for: player).map { $0.holds == 1 && !$0.active } == true, "control: the hold is still pending")
+        // The joiner's first action, in the window.
+        let envelope = ActionEnvelope(typeIdentifier: String(describing: AnsweredBeforeCommitAction.self), payload: AnyCodable(AnsweredBeforeCommitAction()))
+        await adapter.onMessage(try JSONEncoder().encode(TransportMessage.action(requestID: "first", action: envelope)), from: session)
+        for _ in 0 ..< 8 where (await keeper.currentState().actionsBy[player.rawValue] ?? 0) == 0 {
+            _ = await keeper.testPort.settle(within: testHangBound)
+            await keeper.stepTickOnce() // keeper-entry: allow steps the action's turn by hand
+        }
+        #expect(await keeper.currentState().actionsBy == [player.rawValue: 1], "the first action wasn't handled as the bound player's")
+        #expect(await transport.mappingRecordForTesting(session, for: player).map { $0.holds == 1 && !$0.active } == true, "control: still before the commit")
+        bound.open()
+        await keeper.forceShutdown()
+    }
+}

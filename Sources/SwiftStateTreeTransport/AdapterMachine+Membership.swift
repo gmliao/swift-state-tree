@@ -27,9 +27,6 @@ package struct MembershipItem: FlowValue, Equatable {
     package var session: SessionID
     /// A join's start: the teardown ends it until it runs, and an older epoch's is refused.
     package var joinStart: Bool
-    /// A join's end: its `.membership` place follows #1190's rule (ahead of other sessions'
-    /// queued starts).
-    package var joinEnd: Bool
     /// The sender's rendezvous: its pending data on the actor (a registration's
     /// `pendingRegistrations`, a join start's, a join end's, a flip timeout's); nil for a
     /// disconnect. A rendezvous only: nothing compares it as a fence.
@@ -58,10 +55,9 @@ package struct MembershipItem: FlowValue, Equatable {
 
     /// The sender's intent only (#1266): the machine stamps the ID, and the core's admission
     /// stamps a join start's epoch (the membership flow's `.generation`).
-    package init(session: SessionID, joinStart: Bool, joinEnd: Bool) {
+    package init(session: SessionID, joinStart: Bool) {
         self.session = session
         self.joinStart = joinStart
-        self.joinEnd = joinEnd
     }
 }
 
@@ -307,10 +303,9 @@ extension AdapterMachine {
     }
 
     /// `.membership`'s link, in the begin's step right after the session lane's: take it when
-    /// `free`, or take a place in its queue. Main's queue order: at the end, except that a join's
-    /// end goes ahead of the other sessions' starts queued after the last item it may not pass
-    /// (#1190; an end never passes a disconnect, a registration, another end, or a start of its
-    /// own session). Only an item with its place on its session lane gets here.
+    /// `free`, or take a place at the end of its queue (main's order). Since #546 B3-3d 1c-2c a
+    /// join's end is no lane item (its answer is the credited `.joinAnswered`), so #1190's rule
+    /// for it went with it. Only an item with its place on its session lane gets here.
     mutating func takeOrQueueLandLane(_ item: MembershipItem, free: Bool) {
         assert(sessionLanes[item.session].map { $0.owner == item.id || $0.queue.contains(item.id) } == true,
                "AdapterMachine: .membership taken by an instance without its place on its session lane")
@@ -318,16 +313,7 @@ extension AdapterMachine {
             landLane.owner = item.id
             return
         }
-        guard item.joinEnd else {
-            landLane.queue.append(item.id)
-            return
-        }
-        let queued = Dictionary(membershipInstances.values.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let place = landLane.queue.lastIndex { id in
-            guard let other = queued[id] else { return true }
-            return !(other.joinStart && other.session != item.session)
-        }.map { $0 + 1 } ?? 0
-        landLane.queue.insert(item.id, at: place)
+        landLane.queue.append(item.id)
     }
 
     /// Whether `item` owns both its lanes: its body may run.
@@ -402,3 +388,117 @@ extension AdapterMachine {
     }
 }
 
+
+/// A join attempt's identity: its session and attempt number (plan §R5.4, §R16.4.1). Nil
+/// attempt: a direct join, which has no attempt number.
+@PlainData
+package struct JoinAttemptIdentity: Hashable, Sendable {
+    package let sessionID: SessionID
+    package let attempt: UInt64?
+
+    package init(sessionID: SessionID, attempt: UInt64?) {
+        self.sessionID = sessionID
+        self.attempt = attempt
+    }
+}
+
+/// How the keeper's join ended, as plain data the machine can hold (#546 B3-3d 1c-2c). The
+/// error a failure carries stays on the actor, by the attempt's identity, for the caller's
+/// answer (`TransportAdapter.joinAnswerErrors`); the decision reads only these facts.
+@PlainData
+package enum JoinAnswerEnd: Equatable, Sendable {
+    /// The keeper answered: allowed (with the inserted entry's generation) or not.
+    case answered(allowed: Bool, admitted: Bool, refusedStale: Bool, entryGeneration: Epoch?)
+    /// The keeper's join threw.
+    case failed(JoinEndFailure)
+}
+
+/// A keeper join's failure as plain data (#546 B3-3d 1c-2c, P16.4-b): every error the keeper's
+/// join throws is a framework value (KeeperOwner's arms, `LandKeeper.joinReportingAdmission`),
+/// so the model holds it as one of these, and `error` rebuilds a value equal to the one thrown.
+@PlainData
+package enum JoinEndFailure: Equatable, Sendable {
+    /// A `JoinError` the keeper's join flow refused with (KeeperJoinFlow:394–575), any case.
+    case join(JoinError)
+    case landClosed
+    case turn(TurnError)
+    case flow(FlowError)
+    case landFailed(LandFailure)
+    case reevaluationKeeper
+    case cancelled
+    /// An error a user's handler threw (CanJoin's `decide`, KeeperJoinFlow:543; a flow failure's
+    /// `.refused(error)`, :401): not plain data, so its object stays with the adapter, by the
+    /// attempt's identity, for the caller (`TransportAdapter.joinAnswerThrown`). The model only
+    /// knows one was thrown.
+    case thrown
+    /// A framework error outside the census (P16.4-b): a debug build traps on it, so a new
+    /// producer is found; release keeps its description.
+    case unexpected(String)
+
+    /// `onCensusMiss`: what a framework error outside the census does; a debug assertion by
+    /// default, replaceable so a test records it instead of trapping.
+    package init(_ error: any Error, onCensusMiss: @Sendable (String) -> Void = { assertionFailure($0) }) {
+        switch error {
+        case let error as JoinError: self = .join(error)
+        case LandInputRejection.landClosed: self = .landClosed
+        case let error as TurnError: self = .turn(error)
+        case let error as FlowError: self = .flow(error)
+        case let error as LandFailure: self = .landFailed(error)
+        case KeeperJoinRefusal.reevaluationKeeper: self = .reevaluationKeeper
+        case is CancellationError: self = .cancelled
+        // A resolver's failure: the framework's wrapper around the user's error (KeeperJoinFlow's
+        // `.refused(error)`, :401), kept as an object as the user's own error is.
+        case is ResolverExecutionError: self = .thrown
+        default:
+            // The framework's own modules are censused; any other module's error is a user's.
+            let type = String(reflecting: Swift.type(of: error))
+            if Self.frameworkModules.contains(where: { type.hasPrefix($0 + ".") }) {
+                onCensusMiss("a keeper join threw a framework error outside census P16.4-b: \(type): \(error)")
+                self = .unexpected(String(describing: error))
+            } else {
+                self = .thrown
+            }
+        }
+    }
+
+    /// The modules whose errors census P16.4-b lists: an error type from any of them that isn't
+    /// a case above is a new framework producer (the tripwire). Any other module's error is a user's.
+    /// Only modules user code can't define types in: a user throws standard-library and Foundation
+    /// errors too (a `DecodingError` from CanJoin), so "Swift" isn't one (Review M-1 on #1588).
+    static let frameworkModules = ["SwiftStateTree", "SwiftStateTurns", "SwiftStateTreeTransport"]
+
+    /// The error the join's caller is thrown, equal to the one the keeper's join threw. `.thrown`
+    /// has none here: the adapter answers with the object it kept.
+    package var error: any Error {
+        switch self {
+        case .join(let error): error
+        case .landClosed: LandInputRejection.landClosed
+        case .turn(let error): error
+        case .flow(let error): error
+        case .landFailed(let failure): failure
+        case .reevaluationKeeper: KeeperJoinRefusal.reevaluationKeeper
+        case .cancelled: CancellationError()
+        case .thrown: JoinEndUnexpectedError(description: "a user error the adapter didn't keep")
+        case .unexpected(let description): JoinEndUnexpectedError(description: description)
+        }
+    }
+}
+
+/// The error a join's caller gets for `JoinEndFailure.unexpected`.
+package struct JoinEndUnexpectedError: Error, Sendable, CustomStringConvertible {
+    package let description: String
+}
+
+/// A join attempt's answer (#546 B3-3d 1c-2c, plan §R5.1, D2e): what its owed command learned,
+/// posted on the credit its intake reserved, by the command's one exit.
+@PlainData
+package struct JoinAnswer: Equatable, Sendable {
+    package let identity: JoinAttemptIdentity
+    package let playerID: PlayerID
+    package var ended: JoinAnswerEnd
+    package init(identity: JoinAttemptIdentity, playerID: PlayerID, ended: JoinAnswerEnd) {
+        self.identity = identity
+        self.playerID = playerID
+        self.ended = ended
+    }
+}

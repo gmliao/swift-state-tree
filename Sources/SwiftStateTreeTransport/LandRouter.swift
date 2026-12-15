@@ -1705,7 +1705,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
             await transport.sendSessionFrames([
                 SessionFrame(data: errorData, sessionID: sessionID, connectionGeneration: connectionGeneration, kind: .text)
             ])
-        case .timeout, .onJoinFailed, .eventOverflow, .inboundOverflow:
+        case .timeout, .onJoinFailed, .eventOverflow, .inboundOverflow, .notAttached:
             let (code, message): (ErrorCode, String) = switch failure {
             case .timeout: (.joinDenied, JoinTimeoutPhase.flip.message)
             case .eventOverflow: (.joinEventOverflow, "Too many events were held for the joining session")
@@ -2154,7 +2154,7 @@ extension JoinFlipError {
     /// session is gone already, and a land that closed leaves the connection open for a retry.
     fileprivate var closesSession: Bool {
         switch self {
-        case .superseded, .timeout, .onJoinFailed, .eventOverflow, .inboundOverflow: true
+        case .superseded, .timeout, .onJoinFailed, .eventOverflow, .inboundOverflow, .notAttached: true
         case .disconnected, .landClosed: false
         }
     }

@@ -194,13 +194,13 @@ let diffScenarios: [DiffScenario] = [
         lifecycle: ["pb": [.join, .leave]]
     ),
     // A disconnect at the in-turn registration: after the keeper's admission and before the
-    // registration. The transport removed A's connection when the disconnect started, so the
-    // join's end reads the transport's ledger at its bind and refuses (#1272, #546 B3-4 D1):
-    // A is never registered or flipped, the end leaves the entry it admitted by its
-    // generation, and the disconnect, queued behind the end, finds no member. (Before B3-4
-    // the end bound and flipped A for a connection that was gone, and the disconnect left
-    // the entry.)
-    // Prerequisites: the run captures the join commits, and while `keeperJoinReturned` holds
+    // join's answer. Since #546 B3-3d 1c-2c the answer is the credited mail, no lane item, so the
+    // disconnect doesn't queue behind it: it runs at once, ends A's admission and leaves its
+    // entry, and A's answer then finds the admission ended. A is never flipped and isn't a
+    // member. (Until 1c-2c the disconnect queued behind the end, whose bind the transport's
+    // ledger refused, #1272; that ledger branch keeps its row in AdapterLateRegistrationTests,
+    // with the disconnect's forward held.)
+    // Prerequisites: the run captures the join commits, and while `joinAnswerStep` holds
     // the runner waits for the keeper's input drain (a tick land steps the tick that applies
     // OnJoin there), so OnJoin's turn can't run after the end.
     DiffScenario(
@@ -211,9 +211,9 @@ let diffScenarios: [DiffScenario] = [
             // The flip held (#546 B3-3d 1c-2b): the admission's step registers A, which would
             // otherwise flip in its commit step, before the disconnect this scenario puts first.
             .check("the flip is held") { run in await run.adapter.setJoinFlipHeldForTesting(true) },
-            .arm(.adapter(.keeperJoinReturned)),
+            .arm(.adapter(.joinAnswerStep)),
             .startJoin("A", player: "pa"),
-            .reach(.adapter(.keeperJoinReturned)),
+            .reach(.adapter(.joinAnswerStep)),
             .tick,
             .check("OnJoin's drain is idle") { run in await run.keeper.waitForInputDrainIdleForTesting() },
             .check("admitted, not flipped") { run in
@@ -223,12 +223,11 @@ let diffScenarios: [DiffScenario] = [
             .observe(.adapter(.membershipQueued)),
             .startDisconnect("A"),
             .reach(.adapter(.membershipQueued)),
-            .release(.adapter(.keeperJoinReturned)),
+            .release(.adapter(.joinAnswerStep)),
             .awaitDisconnectForwards,
             .awaitJoin("A"),
             .settleDisconnects,
-            .check("refused at its bind: never registered or flipped, the entry left") { run in
-                try expect(await run.adapter.endedConnectionBindsRefused == 1, "A's end wasn't refused by the ledger")
+            .check("ended by its disconnect: never flipped, the entry left") { run in
                 try expect(await !run.adapter.joinFlippedForTesting(attemptA1), "A1 flipped for a removed connection")
                 try expect(await run.adapter.membershipSessionIDs(for: PlayerID("pa")).isEmpty, "A stayed a member")
                 try expect(await run.keeper.entrySession(for: PlayerID("pa")) == nil, "A's entry wasn't left")
@@ -313,13 +312,13 @@ let diffScenarios: [DiffScenario] = [
             // unflipped, and its end requests the sync turn this scenario holds; the hold is
             // lifted once the writer is held, so only the deferred phase's retry flips B.
             .check("hold B's flip") { run in await run.adapter.setJoinFlipHeldForTesting(true) },
-            .arm(.adapter(.keeperJoinReturned)),
+            .arm(.adapter(.joinAnswerStep)),
             .arm(.adapter(.joinSyncRequested)),
             .startJoin("B", player: "pb"),
-            .reach(.adapter(.keeperJoinReturned)),
+            .reach(.adapter(.joinAnswerStep)),
             .tickUnsynced,
             .check("B's OnJoin drain is idle") { run in await run.keeper.waitForInputDrainIdleForTesting() },
-            .release(.adapter(.keeperJoinReturned)),
+            .release(.adapter(.joinAnswerStep)),
             .reach(.adapter(.joinSyncRequested)),
             .check("hold the writer") { run in
                 await run.adapter.setWriterBackPressureOverrideForTesting { true }

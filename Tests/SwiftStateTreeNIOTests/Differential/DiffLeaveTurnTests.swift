@@ -60,7 +60,8 @@ extension DifferentialHarness {
         /// Since B3-4 the pinned row's leave is the join end's, so this variant moves the
         /// disconnect after the bind (A is registered and held before its flip): the disconnect
         /// finds a member and its queued leave runs in its own input turn, a `tick` after the
-        /// leave's pass. Oracle only; it has no golden.
+        /// leave's pass. Since #546 B3-3d 1c-2c the disconnect doesn't wait for the answer's owed
+        /// sync request, so A leaves unflipped. Oracle only; it has no golden.
         @Test("A disconnect after the bind keeps its queued leave's sync in its own turn")
         func disconnectAfterBindKeepsItsLeaveInItsTurn() async throws {
             let variant = DiffScenario(
@@ -71,32 +72,32 @@ extension DifferentialHarness {
                     // The flip held until A's end requests its sync turn (#546 B3-3d 1c-2b): the
                     // admission's step registers A, which would otherwise flip in that step.
                     .check("the flip is held") { run in await run.adapter.setJoinFlipHeldForTesting(true) },
-                    .arm(.adapter(.keeperJoinReturned)),
+                    .arm(.adapter(.joinAnswerStep)),
                     .startJoin("A", player: "pa"),
-                    .reach(.adapter(.keeperJoinReturned)),
+                    .reach(.adapter(.joinAnswerStep)),
                     .tick,
                     .check("OnJoin's drain is idle") { run in await run.keeper.waitForInputDrainIdleForTesting() },
                     .arm(.adapter(.joinSyncRequested)),
-                    .release(.adapter(.keeperJoinReturned)),
+                    .release(.adapter(.joinAnswerStep)),
                     .reach(.adapter(.joinSyncRequested)),
                     .check("the flip hold lifted, A's own sync turn to flip it") { run in await run.adapter.setJoinFlipHeldForTesting(false, requestingSync: false) },
                     .check("registered, not flipped") { run in
                         try expect(await !run.adapter.admittedNotRegisteredForTesting(SessionID("s-a")), "A isn't registered at joinSyncRequested")
                         try expect(await !run.adapter.joinFlippedForTesting(attemptA1), "A1 flipped before its sync request")
                     },
-                    .observe(.adapter(.membershipQueued)),
-                    .startDisconnect("A"),
-                    .reach(.adapter(.membershipQueued)),
+                    // Since #546 B3-3d 1c-2c A's answer is no lane item: the disconnect doesn't
+                    // wait for its owed sync request, and reaches its leave with A unflipped.
                     .arm(.keeper(.leave)),
-                    .release(.adapter(.joinSyncRequested)),
+                    .startDisconnect("A"),
                     .reach(.keeper(.leave)),
-                    .check("flipped before the disconnect's leave, OnLeave not run") { run in
-                        try expect(await run.adapter.joinFlippedForTesting(attemptA1), "A1 didn't flip before its leave")
+                    .check("the disconnect's leave doesn't wait for the answer's sync request: A1 unflipped, OnLeave not run") { run in
+                        try expect(await !run.adapter.joinFlippedForTesting(attemptA1), "A1 flipped though its sync request is held")
                         try expect(await run.keeper.currentState().players.contains("pa"), "OnLeave ran before the pre-leave checkpoint")
                         try expect(await run.adapter.endedConnectionBindsRefused == 0, "the bind refused: the disconnect came before it")
                     },
                     .flushOutbound,
                     .release(.keeper(.leave)),
+                    .release(.adapter(.joinSyncRequested)),
                     .awaitDisconnectForwards,
                     .awaitJoin("A"),
                     .settleDisconnects,

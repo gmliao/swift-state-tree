@@ -51,6 +51,10 @@ package struct AdapterMachine: FlowHost {
         /// The teardown's epoch end (G1): the epoch moves, and every join start that hasn't
         /// started its body ends.
         case membershipTeardown
+        /// A join answer's owed leave of a closed admission's entry returned (#546 B3-3d 1c-2c,
+        /// §R5.5 terminal): the player's last-session clear is its completion, made by the flush
+        /// in a segment that reads the player's sessions then.
+        case joinAnswerLeaveCompleted(SessionID, PlayerID)
         /// A router join's budget expired with its start not yet started (#1295): the start whose
         /// item has `itemKey` ends if it is still before its commit (it leaves its queues, and its
         /// caller is refused); one past its commit is kept, and `joinStartAct`'s `isEnded`
@@ -112,6 +116,11 @@ package struct AdapterMachine: FlowHost {
         /// The lag timer woke: `flush` runs one pass of `epoch` with the actor's facts, as a
         /// `.lagTick` query, and answers it with `.lagTimerAfterPass` (B2-D5).
         case lagViewNeeded(epoch: UInt64)
+        /// A join attempt's answer was taken: `flush` decides it from the actor's state and
+        /// applies the decision (plan §R5.4, §R6.11).
+        case decideJoinAnswer(JoinAttemptIdentity)
+        /// The closed admission's last-session clear after its owed leave (`clearPlayerAfterJoinLeave`).
+        case clearPlayerAfterJoinLeave(SessionID, PlayerID)
         #if DEBUG
         /// Tests: `flush` runs the nested-entry probe inside the core's segment.
         case nestedEntryProbe
@@ -156,6 +165,9 @@ package struct AdapterMachine: FlowHost {
         /// `entry` (nil: none, when the last issue was `lastIssued`) still binds. As every entry,
         /// it takes the mailbox first, so the keeper's notices posted before it are counted.
         case entryReadBinds(PlayerID, entry: Epoch?, lastIssued: Epoch)
+        /// A join answer's decision takes its answer (#546 B3-3d 1c-2c, §R5.4, §R6.11): removed
+        /// from the table in this query's step, `.joinAnswer(nil)` when it isn't there.
+        case takeJoinAnswer(JoinAttemptIdentity)
     }
 
     /// The keeper's notices (#546, plan §3.0 row c), posted in the keeper's step that inserted or
@@ -166,6 +178,9 @@ package struct AdapterMachine: FlowHost {
         case entryRemoved(PlayerID, Epoch)
         /// Every entry was cleared (the land's end). Terminal; the keeper's slot latches it too.
         case entriesCleared
+        /// A join attempt's answer (#546 B3-3d 1c-2c, plan §R5.1), posted on the credit its
+        /// intake reserved, by its owed command's one exit: every return, throw and cancel.
+        case joinAnswered(JoinAnswer)
     }
 
     package enum Answer: Sendable {
@@ -178,6 +193,7 @@ package struct AdapterMachine: FlowHost {
         case count(Int)
         case freezeAdmitted(FreezeAdmission)
         case freezeResumed(FreezeResumeAnswer)
+        case joinAnswer(JoinAnswer?)
     }
 
     @TurnKey
@@ -193,6 +209,10 @@ package struct AdapterMachine: FlowHost {
         case freeze
         /// A released span's resume chain.
         case freezeResume(UInt64)
+        /// The join answers' decisions (plan §R6.11, rev 7/8): started by the first join start's
+        /// step, never ended while the adapter lives, so an answer taken after the membership
+        /// teardown still reaches its flush.
+        case joinAnswers
     }
 
     /// What the machine's own barrier waits wait for (tests only).
@@ -269,6 +289,9 @@ package struct AdapterMachine: FlowHost {
     /// Row c: the keeper cleared every entry (`entriesCleared`, the land's shutdown or failure).
     /// Terminal: no read binds after it, an absent entry's included (Review on #1269).
     package var entriesClearedForGood: Bool = false
+    /// Join answers taken and not yet decided, by attempt (#546 B3-3d 1c-2c): the mail's step
+    /// records one, its decision's query removes it (§R5.4, §R6.11).
+    package var joinAnswers: [JoinAttemptIdentity: JoinAnswer] = [:]
 
     /// The debug freeze (#1312 M4, `AdapterMachine+Freeze.swift`): the held span, if any.
     package var freeze: AdapterFreeze? = nil
@@ -354,6 +377,9 @@ package struct AdapterMachine: FlowHost {
             beginMembership(item, &turn)
         case .membershipTeardown:
             endMembershipEpoch(&turn)
+        case let .joinAnswerLeaveCompleted(session, player):
+            if !turn.isLive(.joinAnswers) { _ = turn.start(.joinAnswers) }
+            turn.emit(.clearPlayerAfterJoinLeave(session, player), for: .joinAnswers)
         case .endQueuedJoinStart(let key):
             endQueuedJoinStart(itemKey: key, &turn)
         case .freezeAwaitSettled, .freezeAwaitResumed, .freezeSettleResult, .freezeAutoResume, .freezeResumeStart,
@@ -463,6 +489,8 @@ package struct AdapterMachine: FlowHost {
         switch query {
         case .waiterCountForTesting(let key):
             return .count(turn.waiterCount(on: key))
+        case .takeJoinAnswer(let identity):
+            return .joinAnswer(joinAnswers.removeValue(forKey: identity))
         case .entryReadBinds(let player, let entry, let lastIssued):
             if entriesClearedForGood { return .applied(false) }
             return .applied((entryMarks[player] ?? EntryMarks()).binds(entry: entry, lastIssued: lastIssued))
@@ -492,6 +520,13 @@ package struct AdapterMachine: FlowHost {
             entryMarks[player, default: EntryMarks()].retiredThrough = max(entryMarks[player]?.retiredThrough ?? Epoch(rawValue: 0), generation)
         case .entriesCleared:
             entriesClearedForGood = true
+        case .joinAnswered(let answer):
+            // The step records the answer and asks for its decision; nothing else (§R5.4 step 1).
+            joinAnswers[answer.identity] = answer
+            // The key goes live with the first answer, never ends while the adapter lives, so an
+            // answer taken after the membership teardown still reaches its flush (§R6.11 rev 8).
+            if !turn.isLive(.joinAnswers) { _ = turn.start(.joinAnswers) }
+            turn.emit(.decideJoinAnswer(answer.identity), for: .joinAnswers)
         }
     }
 

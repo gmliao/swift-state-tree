@@ -280,7 +280,7 @@ final class DiffRun: @unchecked Sendable {
         // OnJoin waits for the tick. Registered first, so it runs before a scenario's own hold
         // there.
         if cell.land == .tickless {
-            run.holds.adapter.on(.keeperJoinReturned) { [weak keeper = container.keeper] in
+            run.holds.adapter.on(.joinAnswerStep) { [weak keeper = container.keeper] in
                 await keeper?.waitForInputDrainIdleForTesting()
             }
         }
@@ -825,7 +825,17 @@ final class DiffRun: @unchecked Sendable {
 
     /// One sync cycle, and the retry a skipped one schedules in the background (a cycle in
     /// flight, or the writer's backlog): with the loops off nothing else would order it.
+    /// It starts settled, as the keeper's own phases do at their hold sites: since #546 B3-3d
+    /// 1c-2c a join's caller is answered at its decision and the answer's owed calls (the join's
+    /// sync request among them) run after it, so a cycle started on the answer alone can meet
+    /// the join sync phase's frames still in the writer and be deferred by back-pressure no
+    /// scenario forced (#917). So: the owed calls, then (tickless) the keeper's input drain,
+    /// then the writer.
     private func sync() async throws {
+        try await bounded("the join answers' owed calls") { [adapter] in await adapter.waitForJoinAnswerOwedIdleForTesting() }
+        if cell.land == .tickless {
+            try await bounded("the keeper's input drain before the sync cycle") { [keeper] in await keeper.waitForInputDrainIdleForTesting() }
+        }
         try await drainWriter(.beforeSync)
         await adapter.syncNow()
         try await bounded("the background syncs") { [adapter] in await adapter.waitForBackgroundSyncsForTesting() }

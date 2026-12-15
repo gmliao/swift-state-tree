@@ -77,20 +77,20 @@ private struct JoinEndChainFixture {
         await keeper.setTransport(adapter)
     }
 
-    /// Connects the session (generation 1) and holds the join's end before its bind, where its
-    /// transport step was until the mapping moved to the start (#546 B3-3d 1c-2a).
+    /// Connects the session (generation 1) and holds the join's answer before its decision
+    /// (`.joinAnswerStep`, #546 B3-3d 1c-2c; the end chain's transport step until then).
     func connectAndHoldTheTransportStep() async -> TestGate {
         _ = await transport.handleConnection(sessionID: session, connection: JoinEndChainConnection())
         let gate = TestGate()
-        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationGeneration, arrival: 1) { await gate.arrive() }.hook)
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) { await gate.arrive() }.hook)
         return gate
     }
 
-    /// Holds the join's end just before its bind; the start's mapping is already made (#546 B3-3d
-    /// 1c-2a).
+    /// Holds the join's answer before its decision (`.joinAnswerStep`, #546 B3-3d 1c-2c), which
+    /// binds; the start's mapping is already made (#546 B3-3d 1c-2a).
     func holdAfterTheTransportAnswer() async -> TestGate {
         let gate = TestGate()
-        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationTransportAnswered, arrival: 1) { await gate.arrive() }.hook)
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) { await gate.arrive() }.hook)
         return gate
     }
 
@@ -127,6 +127,8 @@ struct JoinEndChainTests {
         try #require(await deferred.disconnects.count == 1)
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        // The answer's owed calls (leave, mapping commit or undo) run after it: wait for them (#1105 S-5).
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
         let answer = await join.result
         // The join flipped in its admission's step, before its end: the end answers the flip's own
         // success, completed in turn (round 2 on #1564), never nil and never a thrown error.
@@ -231,6 +233,8 @@ struct JoinEndChainTests {
         await f.adapter.endSessionTicketsForTeardown()
         outcome.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        // The answer's owed calls (leave, mapping commit or undo) run after it: wait for them (#1105 S-5).
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
         // The join flipped in its OnJoin turn before the teardown (#546 B3-3d 1c-2b): its end
         // answers the flip's success, completed in turn, never a denial (Codex M1 on #1564).
         if case .success(let answered) = await join.result {
@@ -304,6 +308,8 @@ struct JoinEndChainTests {
         await f.adapter.endSessionTicketsForTeardown()
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        // The answer's owed calls (leave, mapping commit or undo) run after it: wait for them (#1105 S-5).
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
         #expect(await f.transport.playerSessionsForTesting(f.player).isEmpty, "the refused bind's mapping stayed")
         #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player) == nil, "the refused bind's hold stayed")
         #expect(await f.adapter.connectionGenerations[f.session] == nil)
@@ -435,6 +441,12 @@ struct JoinStartMappingTests {
         }
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        // The hold's commit or undo is owed after the answer's decision (#546 B3-3d 1c-2c).
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        // r18's extension (1c-2c): every answer is taken, its caller answered and any kept user
+        // error removed.
+        let residue = await f.adapter.joinAnswerResidueForTesting()
+        #expect(residue == (0, 0, 0), "the \(end) end left join-answer state: \(residue)")
         // Exactly once (Codex S2, Review on #1553): one hold taken, settled once, never twice.
         #expect(await f.transport.mappingHoldsTaken == 1)
         let settled = await f.transport.mappingHoldsSettled
@@ -461,6 +473,8 @@ extension JoinStartMappingTests {
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
         let join = f.admit()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
         #expect(try await join.value == nil)
         #expect(await f.keeper.currentState().joins == 0)
         #expect(await f.transport.mappingHoldsTaken == 1)
@@ -485,6 +499,7 @@ extension JoinStartMappingTests {
         let refusedBefore = await f.adapter.staleJoinAttemptsRefused
         let second = f.admit()
         try #require(await withinHangBound { _ = await second.result }, "the second join never ended")
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
         #expect(try await second.value == nil, "a second join of the session started")
         #expect(await f.adapter.staleJoinAttemptsRefused == refusedBefore + 1)
         #expect(await f.transport.mappingHoldsTaken == 2)
@@ -493,6 +508,8 @@ extension JoinStartMappingTests {
         #expect(await f.transport.redundantMappingUndos == 0)
         outcome.open()
         try #require(await withinHangBound { _ = await first.result }, "the first join never ended")
+        // The answer's owed calls (leave, mapping commit or undo) run after it: wait for them (#1105 S-5).
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
         #expect(try await first.value?.playerID == f.player)
         #expect(await f.transport.mappingHoldsSettled == 2)
         #expect(await f.transport.lateMappingCommits == 0, "a hold was committed twice, or after its undo")
@@ -505,4 +522,404 @@ extension JoinStartMappingTests {
 enum JoinStartMappingEnd: String, Sendable, CustomTestStringConvertible {
     case fencedStart, disconnectedBeforeTheEnd, bound
     var testDescription: String { rawValue }
+}
+
+/// #546 B3-3d 1c-2c, rows x1–x3: the owed command's ends (plan §R6.12 X1–X3, §R6.4).
+@Suite("#546 B3-3d 1c-2c: the owed command's ends (x1–x3)", .serialized, .timeLimit(.minutes(2)))
+struct JoinOwedCommandEndsTests {
+    /// x1: the start's act is refused (the teardown fenced it after its map), so no owed command
+    /// is made: nothing posts, no answer state is left, and the start reserved no credit (the
+    /// adapter still has every one).
+    @Test("x1: a start refused before its act makes no owed command: no answer state, every credit free")
+    func refusedStartMakesNoOwedCommand() async throws {
+        let f = await JoinEndChainFixture()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinMapAnswered, arrival: 1) { await gate.arrive() }.hook)
+        let join = f.admit()
+        try #require(await gate.waitForArrivals(1), "the start never got its map's answer")
+        await f.adapter.endSessionTicketsForTeardown()
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(try await join.value == nil)
+        #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+        var credits: [MailCredit<AdapterMachine.Mail>] = []
+        while credits.count <= LandTurnCoreLimits.queueLimit, let credit = f.adapter.reserveMail() { credits.append(credit) }
+        #expect(credits.count == LandTurnCoreLimits.queueLimit, "a refused start kept a credit: \(credits.count) free")
+    }
+
+    /// x2: the teardown's ticket end while the keeper's join is held. The owed command still
+    /// posts, and the answer's step runs after it (the credit keeps the adapter alive): the
+    /// record goes, the hold is settled once, and no answer state is left. The keeper's join
+    /// had started before the teardown, so its in-step admission binds it, as on main
+    /// (characterized at 9e6e3848c: answer p1, the mapping active, one hold settled). Pins
+    /// today's behaviour; #548 changes it.
+    @Test("x2: a teardown's ticket end during the keeper's join: the answer's step still runs, the record goes, the hold is settled once")
+    func teardownDuringTheKeeperJoin() async throws {
+        let f = await JoinEndChainFixture()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 1) { await gate.arrive() }.hook)
+        let join = f.admit()
+        try #require(await gate.waitForArrivals(1), "the keeper's join never started")
+        await f.adapter.endSessionTicketsForTeardown()
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(await !f.adapter.joinBookkeepingForTesting(f.session).expectedAdmission, "the attempt's record stayed")
+        #expect(try await join.value?.playerID == f.player, "as on main, the started join binds")
+        #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player).map { $0.holds == 0 && $0.active } == true)
+        #expect(await f.transport.mappingHoldsSettled == 1)
+        #expect(await f.transport.lateMappingCommits == 0)
+        #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+    }
+
+    /// x3: the transport's disconnect while the answer is held, with the start's hold in hand.
+    /// The transport's removal of the connection drops its mapping records, the hold's
+    /// included; the answer's step then undoes nothing that is left (one redundant undo, no
+    /// commit), and the record goes.
+    @Test("x3: a transport disconnect before the answer's step: no mapping is left or committed, and the record goes")
+    func disconnectDuringTheKeeperJoin() async throws {
+        let f = await JoinEndChainFixture()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) { await gate.arrive() }.hook)
+        let join = f.admit()
+        try #require(await gate.waitForArrivals(1), "the answer never reached its step")
+        try #require(await f.transport.mappingRecordForTesting(f.session, for: f.player).map { $0.holds == 1 } == true, "control: the start holds the mapping")
+        await f.transport.handleDisconnection(sessionID: f.session)
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player) == nil, "a mapping was left for a removed connection")
+        #expect(await f.transport.lateMappingCommits == 0, "the hold was committed after the removal")
+        #expect(await f.transport.redundantMappingUndos == 1, "the answer's undo found the hold: the removal didn't drop it")
+        #expect(await !f.adapter.joinBookkeepingForTesting(f.session).expectedAdmission, "the attempt's record stayed")
+        #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+    }
+
+    /// r31b (plan §R6.11 rev 8): the first join on a fresh adapter, with a credit reserved before
+    /// any step. Its answer's step starts `.joinAnswers`, so the decision's output isn't dropped.
+    @Test("r31b: the first join on a cold adapter settles, and no output is dropped")
+    func coldAdapterFirstJoinSettles() async throws {
+        let f = await JoinEndChainFixture()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        let early = try #require(f.adapter.reserveMail(), "control: a credit before any step")
+        let dropped = await f.adapter.coreDroppedOutputsForTesting
+        let join = f.admit()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(try await join.value?.playerID == f.player)
+        #expect(await f.adapter.coreDroppedOutputsForTesting == dropped, "the decision's output was dropped")
+        #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+        _ = early
+    }
+
+    /// r31 (plan §R6.11): the teardown, then the answer's step. `.joinAnswers` is never ended,
+    /// so the decision's flush still runs after the membership teardown: the caller is answered,
+    /// the record goes and no output is dropped. Mutant M-R7.4 (the output on `.membership`):
+    /// this row goes red, the drop counted.
+    @Test("r31: an answer taken after the teardown still reaches its decision; no output is dropped")
+    func answerSettlesAfterTeardown() async throws {
+        let f = await JoinEndChainFixture()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) { await gate.arrive() }.hook)
+        let join = f.admit()
+        try #require(await gate.waitForArrivals(1), "the answer never reached its step")
+        let dropped = await f.adapter.coreDroppedOutputsForTesting
+        await f.adapter.endSessionTicketsForTeardown()
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result }, "the caller was never answered after the teardown")
+        // Z (Codex C-M4, red at ebf6354b4: the stale refusal): the teardown's latch, set before
+        // its core send, makes the answer the land's closing in either order of post and wake.
+        // The ticket end came before the in-turn join's waiter existed, so the answer binds it,
+        // as x2 does (pins today's behaviour; #548 changes it). A builder-less join is answered
+        // the land's closing instead (`teardownBeforeTheAnswerAnswersLandClosed`).
+        #expect(try await join.value?.playerID == f.player)
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(await f.adapter.coreDroppedOutputsForTesting == dropped, "the decision's output was dropped after the teardown")
+        #expect(await !f.adapter.joinBookkeepingForTesting(f.session).expectedAdmission, "the attempt's record stayed")
+        #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+    }
+}
+
+extension JoinEndChainFixture {
+    /// The fixture's join with the router's attempt mark passed in, as the router passes it.
+    func admit(attemptEnd: JoinAttemptEnd, session: SessionID? = nil, client: ClientID? = nil) -> Task<TransportAdapter.JoinResult?, any Error> {
+        let session = session ?? self.session, client = client ?? self.client
+        return Task { [adapter, player] in
+            try await adapter.admitJoin(
+                playerSession: PlayerSession(playerID: player.rawValue), clientID: client, sessionID: session,
+                authInfo: nil, connectionGeneration: nil,
+                joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound),
+                joinAttempt: 1, joinDeadline: nil, attemptEnd: attemptEnd)
+        }
+    }
+
+    /// Cell 8 (§R6.3, retryable): the router ends the attempt (its `removeSession` mark, the
+    /// forwarded disconnect not yet in) after the keeper's commit inserted the entry and before
+    /// the admission's advance, in the same step: a cross-thread race, forced by the test hook.
+    /// The keeper inserts, the admission refuses the ended attempt, the connection stays open.
+    func joinEndedAtItsAdmission(holdingTheOwedLeave leave: TestGate? = nil) async throws -> Task<TransportAdapter.JoinResult?, any Error> {
+        _ = await transport.handleConnection(sessionID: session, connection: JoinEndChainConnection())
+        if let leave {
+            await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerOwedLeave, arrival: 1) { await leave.arrive() }.hook)
+        }
+        let attemptEnd = JoinAttemptEnd()
+        let target = session
+        await adapter.setBeforeAdmissionAdvanceForTesting { if $0 == target { attemptEnd.markEnded() } }
+        return admit(attemptEnd: attemptEnd)
+    }
+}
+
+/// #546 B3-3d 1c-2c: cell 8 (retryable) and the owed leave's window (M8, Review H1, H1b).
+@Suite("#546 B3-3d 1c-2c: an attempt the router ended after the keeper's insert", .serialized, .timeLimit(.minutes(2)))
+struct JoinAnswerRetryableCellTests {
+    /// M8: the stale refusal, not the unattached one. The answer is nil, counted as stale, and
+    /// the keeper's entry is left by its generation. Mutant M8 (the `mayBeAdmitted` branch
+    /// skipped) throws `JoinFlipError.notAttached` here: the connection is still open.
+    @Test("M8: a join the router ended after the keeper's insert is refused as stale, and its entry left")
+    func routerEndedAttemptIsRefusedAsStale() async throws {
+        let f = await JoinEndChainFixture()
+        let stale = await f.adapter.staleJoinAttemptsRefused
+        let join = try await f.joinEndedAtItsAdmission()
+        let result = await join.result
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(throws: Never.self, "the ended attempt wasn't answered the stale refusal") { _ = try result.get() }
+        #expect(try result.get() == nil)
+        #expect(await f.adapter.staleJoinAttemptsRefused == stale + 1)
+        #expect(await f.keeper.entrySession(for: f.player) == nil, "the inserted entry stayed")
+        #expect(await f.keeper.currentState().leaves == 1)
+        #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+    }
+
+    /// H1 (Review on 2c): a caller that retries on the same open session once answered finds
+    /// the refused attempt's entry gone, as on main, where the end left it before answering.
+    /// The owed leave is held: the first join isn't answered while it is (the answer waits for
+    /// the leave), and a retry sent once it is answered joins.
+    @Test("H1: a retry on the same session after the refused join's answer joins")
+    func retryAfterTheAnswerJoins() async throws {
+        let f = await JoinEndChainFixture()
+        let leave = TestGate(), answered = TestGate()
+        defer { leave.open(); answered.open() }
+        let first = try await f.joinEndedAtItsAdmission(holdingTheOwedLeave: leave)
+        let retry = Task { () -> Result<TransportAdapter.JoinResult?, any Error> in
+            _ = await first.result
+            await answered.arrive()
+            return await f.admit().result
+        }
+        try #require(await leave.waitForArrivals(1), "the refused join's leave was never owed")
+        // One hop for a caller answered before the leave to arrive (round-2 mutant R3).
+        await Task.yield()
+        #expect(answered.arrivalCount == 0, "the refused join was answered before its entry's leave")
+        answered.open()
+        leave.open()
+        let retried = await retry.value
+        #expect(try retried.get()?.playerID == f.player, "the retry was refused: \(retried)")
+    }
+
+    /// H1b (Review on 2c, characterization): the player reconnects on a new session inside the
+    /// refused join's owed-leave window. The keeper still has the old entry, so the new join
+    /// takes it over; the old entry gets one OnLeave in all, and the new session is joined.
+    @Test("H1b: a reconnect on a new session inside the owed leave's window takes the old entry over, with one OnLeave")
+    func reconnectInsideTheOwedLeaveWindow() async throws {
+        let f = await JoinEndChainFixture()
+        let leave = TestGate()
+        defer { leave.open() }
+        let first = try await f.joinEndedAtItsAdmission(holdingTheOwedLeave: leave)
+        try #require(await leave.waitForArrivals(1), "the refused join's leave was never owed")
+        let s2 = SessionID("s2")
+        _ = await f.transport.handleConnection(sessionID: s2, connection: JoinEndChainConnection())
+        let second = f.admit(attemptEnd: JoinAttemptEnd(), session: s2, client: ClientID("c2"))
+        leave.open()
+        _ = await first.result
+        let reconnected = await second.result
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        let state = await f.keeper.currentState()
+        let entry = await f.keeper.entrySession(for: f.player)
+        #expect(try reconnected.get()?.sessionID == s2)
+        #expect(entry?.sessionID == s2, "the reconnect's entry was left by the old attempt's owed leave")
+        #expect(state.leaves == 1)
+    }
+
+    /// Cell 6 (§R6.3, `detached`, Review S-1): an inserted join the admission refused (its attempt
+    /// ended in the step), then the session's disconnect before the answer's decision. The entry
+    /// is left once, nothing is bound or kept, and the old path agrees with the cell.
+    @Test("Cell 6: an inserted, unadmitted join whose session disconnected before its answer leaves its entry once")
+    func detachedCellLeavesTheEntryOnce() async throws {
+        let f = await JoinEndChainFixture()
+        let disagreements = WindowDisagreements()
+        await f.adapter.setJoinAnswerCellDisagreementForTesting { disagreements.append($0) }
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) { await gate.arrive() }.hook)
+        let join = try await f.joinEndedAtItsAdmission()
+        try #require(await gate.waitForArrivals(1), "the answer never reached its step")
+        await f.adapter.onDisconnect(sessionID: f.session, clientID: f.client)
+        gate.open()
+        let result = await join.result
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(try result.get() == nil)
+        let state = await f.keeper.currentState()
+        #expect(state.joins == 1 && state.leaves == 1, "joins \(state.joins), leaves \(state.leaves)")
+        #expect(await f.keeper.entrySession(for: f.player) == nil)
+        #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
+        #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+        #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player) == nil)
+        #expect(await f.transport.mappingHoldsTaken == 1)
+        #expect(await f.transport.mappingHoldsSettled == 1)
+        #expect(disagreements.entries.isEmpty, "\(disagreements.entries)")
+    }
+
+    /// Cell 7 (§R6.3, C-M5): p1 joined on s1; a takeover join of p1 on s2 is inserted (retiring
+    /// s1) but not admitted, and s2 is closed outside the lanes before its answer's step. The
+    /// entry is left and nothing of p1 stays: the slot s2's live attempt kept is released. The
+    /// close's own end of the attempt already releases it, and an unadmitted attempt set nothing
+    /// else the last-session clear removes, so the cell's owed clear is idempotent here (round-2
+    /// mutant R5 survives this row; only the debug oracle sees it).
+    @Test("Cell 7: an inserted, unadmitted join of a closed connection leaves its entry and keeps no slot")
+    func closedUnadmittedTakeoverReleasesTheSlot() async throws {
+        let f = await JoinEndChainFixture()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        // The oracle records instead of trapping, so a mutant is caught by this row's own checks.
+        await f.adapter.setJoinAnswerCellDisagreementForTesting { _ in }
+        let first = f.admit()
+        #expect(try await first.value?.sessionID == f.session)
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        try #require(await f.adapter.getPlayerSlot(for: f.player) != nil, "control: p1 holds a slot")
+        let s2 = SessionID("s2")
+        _ = await f.transport.handleConnection(sessionID: s2, connection: JoinEndChainConnection())
+        let attemptEnd = JoinAttemptEnd()
+        await f.adapter.setBeforeAdmissionAdvanceForTesting { if $0 == s2 { attemptEnd.markEnded() } }
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) { await gate.arrive() }.hook)
+        let second = f.admit(attemptEnd: attemptEnd, session: s2, client: ClientID("c2"))
+        try #require(await gate.waitForArrivals(1), "s2's answer never reached its step")
+        await f.adapter.sendFinalFrameAndClose(Data(), kind: .text, to: s2)
+        gate.open()
+        _ = await second.result
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(await f.keeper.entrySession(for: f.player) == nil, "s2's inserted entry stayed")
+        #expect(await f.adapter.getPlayerSlot(for: f.player) == nil, "cell 7 didn't clear the player: its slot stayed")
+    }
+
+    /// Z (Codex C-M4, red at ebf6354b4 with `staleJoinAttemptsRefused` 0 → 1 and a nil
+    /// answer): a join that doesn't complete in a turn, its answer held before its post, then the
+    /// teardown: the answer is the land's closing, not the stale refusal. The latch is set
+    /// before the teardown's core send, so the order of post and wake doesn't matter.
+    @Test("C-M4: a teardown before the answer's step answers a builder-less join the land's closing, not stale")
+    func teardownBeforeTheAnswerAnswersLandClosed() async throws {
+        let f = await JoinEndChainFixture()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) { await gate.arrive() }.hook)
+        let stale = await f.adapter.staleJoinAttemptsRefused
+        let join = Task { [adapter = f.adapter, player = f.player, session = f.session, client = f.client] in
+            try await adapter.performJoin(playerSession: PlayerSession(playerID: player.rawValue), clientID: client, sessionID: session, authInfo: nil) // keeper-entry: allow a builder-less join, the only kind the Z latch answers
+        }
+        try #require(await gate.waitForArrivals(1), "the answer never reached its step")
+        await f.adapter.endSessionTicketsForTeardown()
+        gate.open()
+        let answered = await join.result
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(throws: JoinFlipError.landClosed) { try answered.get() }
+        #expect(await f.adapter.staleJoinAttemptsRefused == stale, "the teardown's answer was counted as stale")
+        #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
+    }
+
+    /// Review-2 on 2c (red at ebf6354b4: the keeper kept the player, OnLeave never ran): the
+    /// joiner disconnects after its answer and before the owed commit. The player leaves the
+    /// keeper once, and no mapping is committed for the removed connection.
+    @Test("Review-2: a disconnect between the answer and the owed commit leaves the keeper's player once")
+    func disconnectBeforeTheOwedCommitLeavesThePlayer() async throws {
+        let f = await JoinEndChainFixture()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        let commit = TestGate()
+        defer { commit.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBound, arrival: 1) { await commit.arrive() }.hook)
+        let join = f.admit()
+        try #require(await commit.waitForArrivals(1), "the owed commit was never reached")
+        #expect(try await join.value?.playerID == f.player, "control: the join was answered bound before its commit")
+        await f.transport.handleDisconnection(sessionID: f.session)
+        commit.open()
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        // The transport's disconnect returns after the adapter's, whose keeper leave it awaits.
+        let left = await f.keeper.entrySession(for: f.player) == nil
+        let state = await f.keeper.currentState()
+        #expect(left, "the keeper kept the disconnected joiner")
+        #expect(state.leaves == 1)
+        #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player)?.active != true)
+    }
+
+    /// Review-2's window table, the takeover gap: on a takeover land a second session s1b of p1
+    /// takes the player over inside s1's answer-to-commit window; s1's owed commit then runs
+    /// late. It commits nothing (counted late), the mapping stays s1b's, and `.player(p1)`
+    /// frames reach s1b, not s1.
+    @Test("Takeover in the window: s1's late owed commit is a no-op, and .player(p1) reaches s1b")
+    func takeoverInsideTheWindowKeepsTheNewMapping() async throws {
+        let f = await JoinEndChainFixture()
+        let s1Frames = WindowFrames(), s1bFrames = WindowFrames()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: WindowRecordingConnection(frames: s1Frames))
+        let commit = TestGate()
+        defer { commit.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBound, arrival: 1) { await commit.arrive() }.hook)
+        let join = f.admit()
+        try #require(await commit.waitForArrivals(1), "s1's owed commit was never reached")
+        #expect(try await join.value?.sessionID == f.session, "control: s1 was answered bound before its commit")
+        let late = await f.transport.lateMappingCommits
+        let s1b = SessionID("s1b"), c1b = ClientID("c2")
+        _ = await f.transport.handleConnection(sessionID: s1b, connection: WindowRecordingConnection(frames: s1bFrames))
+        let takeover = f.admit(attemptEnd: JoinAttemptEnd(), session: s1b, client: c1b)
+        #expect(try await takeover.value?.sessionID == s1b, "s1b didn't take p1 over")
+        commit.open()
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        #expect(await f.transport.lateMappingCommits == late + 1, "s1's owed commit wasn't counted late")
+        #expect(await f.transport.mappingRecordForTesting(s1b, for: f.player).map { $0.active } == true, "s1b's mapping isn't active")
+        #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player)?.active != true, "s1's late commit activated its mapping")
+        let before = await s1Frames.count
+        await f.transport.send(Data("to-p1".utf8), to: .player(f.player))
+        let reached = await withinHangBound { await s1bFrames.waitFor("to-p1") }
+        #expect(reached, ".player(p1) didn't reach s1b")
+        #expect(await s1Frames.count == before, ".player(p1) reached s1 after the takeover")
+    }
+}
+
+private actor WindowFrames {
+    private var texts: [String] = []
+    private var waiters: [(String, CheckedContinuation<Void, Never>)] = []
+    func note(_ data: Data) {
+        let text = String(decoding: data, as: UTF8.self)
+        texts.append(text)
+        let ready = waiters.filter { $0.0 == text }
+        waiters.removeAll { $0.0 == text }
+        for (_, waiter) in ready { waiter.resume() }
+    }
+    /// Returns once a frame with `text` arrived (resumed by the arrival, not by polling).
+    func waitFor(_ text: String) async {
+        if texts.contains(text) { return }
+        await withCheckedContinuation { waiters.append((text, $0)) }
+    }
+    var count: Int { texts.count }
+    func contains(_ text: String) -> Bool { texts.contains(text) }
+}
+
+private struct WindowRecordingConnection: WebSocketConnection {
+    let frames: WindowFrames
+    func send(_ data: Data, kind: WebSocketFrameKind) async throws { await frames.note(data) }
+    func close() async throws {}
+}
+
+private final class WindowDisagreements: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [String] = []
+    func append(_ entry: String) { lock.withLock { stored.append(entry) } }
+    var entries: [String] { lock.withLock { stored } }
 }

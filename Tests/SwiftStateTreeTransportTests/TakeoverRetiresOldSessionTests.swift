@@ -623,9 +623,9 @@ extension TakeoverRetiresOldSessionTests {
         // The flip held (#546 B3-3d 1c-2b): the admission's step registers the join, so only a
         // held flip keeps it admitted and unflipped when the teardown comes.
         await adapter.setJoinFlipHeldForTesting(true)
-        // Held after the end's decide (`.keeperJoinReturned`: the teardown meets the bind's
+        // Held after the end's decide (`.joinAnswerStep`: the teardown meets the bind's
         // ticket check) or before it (`.keeperJoinOutcome`: the decide meets it).
-        await adapter.installHolds(HoldRegistry.at(beforeDecide ? .keeperJoinOutcome : .keeperJoinReturned) { await returned.arrive() })
+        await adapter.installHolds(HoldRegistry.at(beforeDecide ? .keeperJoinOutcome : .joinAnswerStep) { await returned.arrive() })
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client,
                                         sessionID: id, authInfo: nil, connectionGeneration: generation, joinResponse: { _, _ in Data() }, joinAttempt: 1)
@@ -702,9 +702,9 @@ extension TakeoverRetiresOldSessionTests {
 
     /// Staged at both holds: `.keeperJoinOutcome` is the window a close really lands in (between
     /// the keeper's admitting step and the end item, an await in production);
-    /// `.keeperJoinReturned` is inside the end item, where production passes straight through.
+    /// `.joinAnswerStep` is inside the end item, where production passes straight through.
     @Test("A final-frame close between the keeper's admission and the join's registration: the session isn't registered",
-          arguments: [TransportAdapterHoldPoint.keeperJoinOutcome, .keeperJoinReturned])
+          arguments: [TransportAdapterHoldPoint.keeperJoinOutcome, .joinAnswerStep])
     func finalFrameClose(at point: TransportAdapterHoldPoint) async throws {
         let (keeper, adapter, transport) = await direct()
         let id = SessionID("final-frame-\(point)"), player = PlayerID("p"), returned = TestGate()
@@ -878,7 +878,7 @@ extension TakeoverRetiresOldSessionTests {
         // The flip held (#546 B3-3d 1c-2b): the admission's step registers the join, so only a
         // held flip keeps it unflipped when the close comes, the order this row tests.
         await adapter.setJoinFlipHeldForTesting(true)
-        await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await returned.arrive() })
+        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await returned.arrive() })
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: ClientID("c"),
                                         sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }, joinAttempt: 1)
@@ -898,33 +898,48 @@ extension TakeoverRetiresOldSessionTests {
         await keeper.forceShutdown()
     }
 
-    @Test("A teardown before the join's end check: nothing is registered")
-    func teardownBeforeEndCheck() async throws {
+    /// The teardown's ticket end against a join's answer, the decision placed by a hold (#546
+    /// B3-3d 1c-2c: the join's end is its answer's decision, which runs when the answer's mail
+    /// is stepped; the keeper's `.turnRecord` this row held comes after the commit point, so the
+    /// decision could run before the teardown).
+    /// - The teardown before the decision (`.joinAnswerStep`): the ticket is ended and the
+    ///   teardown failed the waiter, so the join is answered the land's closing, nothing is
+    ///   registered on the transport and the entry is left.
+    /// - After a bound decision, before its owed commit (`.registrationBound`): the join was
+    ///   answered bound, the commit registers the mapping, and the waiter carries the land's
+    ///   closing; the session stays bound, consistently with the adapter's membership, until
+    ///   the land's removal closes it.
+    @Test("A teardown against a join's answer: before the decision nothing is registered; after a bound decision the commit lands and the flip answers landClosed", arguments: [true, false])
+    func teardownBeforeEndCheck(beforeTheDecision: Bool) async throws {
         let (keeper, adapter, transport) = await direct()
-        let id = SessionID("before-end"), player = PlayerID("p"), atRecord = TestGate()
-        defer { atRecord.open() }
+        let id = SessionID("before-end-\(beforeTheDecision)"), player = PlayerID("p"), held = TestGate()
+        defer { held.open() }
         await transport.handleConnection(sessionID: id, connection: RetireConnection("joiner", EventLog()))
         // The flip held (#546 B3-3d 1c-2b): the tickless join flips in its OnJoin turn's sync
-        // phase otherwise, before the teardown this row puts first.
+        // phase otherwise, before the teardown.
         await adapter.setJoinFlipHeldForTesting(true)
-        await keeper.installHolds(HoldRegistry.at(.turnRecord) { await atRecord.arrive() })
+        await adapter.installHolds(HoldRegistry.at(beforeTheDecision ? .joinAnswerStep : .registrationBound) { await held.arrive() })
         let join = Task {
-            // The tickless keeper awaits its actual OnJoin record before the adapter can reach
-            // the end check. In turn (#1333), the teardown's answer is the join's.
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: ClientID("c"),
                                         sessionID: id, authInfo: nil, joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound),
                 joinAttempt: 1)
         }
-        try #require(await atRecord.waitForArrivals(1))
-        try #require(await adapter.isJoining(id))
-        try #require(await adapter.sessionTicketForTesting(id) != nil)
+        try #require(await held.waitForArrivals(1))
         try #require(await transport.playerSessionsForTesting(player).isEmpty)
         await adapter.endSessionTicketsForTeardown()
-        #expect(await adapter.isJoining(id))
         #expect(await adapter.sessionTicketForTesting(id) == nil)
-        atRecord.open()
-        await #expect(throws: JoinFlipError.landClosed, "passing the end check did not mean registration succeeded") { _ = try await join.value }
-        #expect(await transport.playerSessionsForTesting(player).isEmpty)
+        held.open()
+        if beforeTheDecision {
+            await #expect(throws: JoinFlipError.landClosed) { _ = try await join.value }
+            await adapter.waitForJoinAnswerOwedIdleForTesting()
+            #expect(await transport.playerSessionsForTesting(player).isEmpty, "a join answered landClosed was registered")
+            #expect(await keeper.entrySession(for: player) == nil, "the closed join's entry stayed")
+        } else {
+            #expect(try await join.value?.playerID == player)
+            await adapter.waitForJoinAnswerOwedIdleForTesting()
+            #expect(await transport.playerSessionsForTesting(player) == [id])
+            await #expect(throws: JoinFlipError.landClosed) { try await adapter.awaitJoined(sessionID: id) }
+        }
         await keeper.forceShutdown()
     }
 
@@ -945,7 +960,7 @@ extension TakeoverRetiresOldSessionTests {
         // The flip held (#546 B3-3d 1c-2b): only a held flip keeps the in-step-registered join
         // admitted and unflipped when the close comes.
         await adapter.setJoinFlipHeldForTesting(true)
-        await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await gate.arrive() })
+        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await gate.arrive() })
         let stepper = joinTickStepper(keeper, session: id)
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client,
@@ -995,7 +1010,7 @@ extension TakeoverRetiresOldSessionTests {
         defer { returned.open() }
         await transport.handleConnection(sessionID: id, connection: RetireConnection("current", EventLog()))
         let generation = try #require(await transport.connectionGeneration(for: id))
-        await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await returned.arrive() })
+        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await returned.arrive() })
         let stepper = joinTickStepper(keeper, session: id)
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client,
@@ -1022,7 +1037,7 @@ extension TakeoverRetiresOldSessionTests {
         // The flip held (#546 B3-3d 1c-2b): the admission's step registers the join, so only a
         // held flip keeps it unflipped while the end's bind runs; the teardown then comes first.
         await adapter.setJoinFlipHeldForTesting(true)
-        await adapter.installHolds(HoldRegistry.at(.registrationGeneration) { await gate.arrive() })
+        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await gate.arrive() })
         let stepper = joinTickStepper(keeper, session: id)
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: ClientID("c"),
@@ -1099,7 +1114,7 @@ extension TakeoverRetiresOldSessionTests {
         // The teardown ends the admission's ticket before the join's end registers it (the
         // admission then throws the flip waiter's failure), or during the registration's
         // transport call (the admission returns, and the flip's waiter answers).
-        await adapter.installHolds(HoldRegistry.at(throwFromAdmission ? .keeperJoinReturned : .registrationGeneration) { await registration.arrive() })
+        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await registration.arrive() })
         // The answer is held after the router read the connection it is for, before the send.
         await router.installHolds(HoldRegistry.at(.flipFailed) { await sending.arrive() })
         let stepper = joinTickStepper(container.keeper, session: id)
@@ -1131,13 +1146,22 @@ extension TakeoverRetiresOldSessionTests {
         await container.keeper.forceShutdown()
     }
 
-    @Test("A registerSession for another player between the keeper's admission and the join's end is refused: the session stays the player it joined as")
-    func registerOnMainRebinds() async throws {
+    /// A `registerSession` for another player while the session's join is open (#546 B3-3d
+    /// 1c-2c: the join's end is the answer's decision, which runs when the answer's mail is
+    /// stepped). The answer is held before its post, and the row places the registration on
+    /// each side of the decision:
+    /// - before it: the registration finds the open attempt and is refused as stale; the
+    ///   session stays the player it joined as;
+    /// - after it: the session is joined, and a registration for another player rebinds it, as
+    ///   `registerSession` documents (outside its contract: one player per session).
+    /// The old entry is the host's to clean up either way.
+    @Test("A registerSession for another player: refused before the join's decision, rebinds after it", arguments: [true, false])
+    func registerOnMainRebinds(beforeTheDecision: Bool) async throws {
         let (keeper, adapter, _) = await direct(tick: true)
         let id = SessionID("rebind"), client = ClientID("c"), p = PlayerID("p"), q = PlayerID("q")
         let end = TestGate(), queued = TestGate()
         defer { end.open(); queued.open() }
-        await adapter.installHolds(HoldRegistry.at(.keeperJoinOutcome) { await end.arrive() })
+        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await end.arrive() })
         let stepper = joinTickStepper(keeper, session: id)
         let join = Task { try await adapter.admitJoin(
             playerSession: PlayerSession(playerID: "p"), clientID: client, sessionID: id, authInfo: nil, joinResponse: { _, _ in Data() }
@@ -1145,19 +1169,24 @@ extension TakeoverRetiresOldSessionTests {
         // On the join flow the tick land's join commits at a tick nobody steps: step it.
         try await stepper?.step()
         try #require(await end.waitForArrivals(1))
-        await adapter.installHolds(HoldRegistry.at(.membershipQueued) { await queued.arrive() })
-        let registration = Task { await adapter.registerSession(sessionID: id, clientID: client, playerID: q, authInfo: nil) }
-        try #require(await queued.waitForArrivals(1))
         #expect(await adapter.membershipSessionIDs(for: p) == [id])
-        queued.open()
-        end.open()
-        // The registration's item was queued in the gap, ahead of the join's end item.
-        await registration.value
-        _ = try #require(try await join.value)
-        #expect(await adapter.staleRegistrationRefusals == 1, "the split must refuse the registration instead of letting it rebind")
-        #expect(await adapter.membershipSessionIDs(for: p) == [id])
-        #expect(await adapter.membershipSessionIDs(for: q).isEmpty)
-        #expect(await keeper.entrySession(for: p) != nil, "even on main the old entry is the host's to clean up")
+        if beforeTheDecision {
+            await adapter.registerSession(sessionID: id, clientID: client, playerID: q, authInfo: nil)
+            end.open()
+            _ = try #require(try await join.value)
+            #expect(await adapter.staleRegistrationRefusals == 1, "the registration before the decision wasn't refused")
+            #expect(await adapter.membershipSessionIDs(for: p) == [id])
+            #expect(await adapter.membershipSessionIDs(for: q).isEmpty)
+        } else {
+            end.open()
+            _ = try #require(try await join.value)
+            await adapter.waitForJoinAnswerOwedIdleForTesting()
+            await adapter.registerSession(sessionID: id, clientID: client, playerID: q, authInfo: nil)
+            #expect(await adapter.staleRegistrationRefusals == 0)
+            #expect(await adapter.membershipSessionIDs(for: q) == [id], "the registration after the decision didn't rebind")
+            #expect(await adapter.membershipSessionIDs(for: p).isEmpty)
+        }
+        #expect(await keeper.entrySession(for: p) != nil, "the old entry is the host's to clean up")
         await keeper.forceShutdown()
     }
 
@@ -1759,89 +1788,69 @@ extension TakeoverRetiresOldSessionTests {
         }
     }
 
-    /// A join's end never passes a start of its own session (from a second reader's probe on
-    /// #1196). On the direct adapter API (the router refuses an overlapping join frame before
-    /// the queue) a session's second join is queued before its first join's end. The second
-    /// start runs first, finds the first attempt's record and is refused (one attempt per
-    /// session at a time), so the session can't be bound to a second player and its disconnect
-    /// leaves the first player's entry.
-    @Test("A direct second join queued before its own first end is refused: the session isn't rebound, and its disconnect leaves the first player")
-    func joinEndDoesntPassItsOwnSessionsStart() async throws {
+    /// A session's second direct join, against its first join's decision (from a second reader's
+    /// probe on #1196). Since #546 B3-3d 1c-2c the first join's end is its answer's decision,
+    /// which runs when the answer's mail is stepped, not a lane item behind the second start. So
+    /// the row places the decision on each side of the second start, with the first answer held
+    /// before its post (`.joinAnswerStep`):
+    /// - before the decision: the second start finds the first attempt's record and is refused
+    ///   (one attempt per session at a time), `nil`;
+    /// - after it: the session is joined as the first player, and #1469's check refuses the
+    ///   second as another player, `JoinError.alreadyJoined`.
+    /// Either way the session isn't rebound, and its disconnect leaves the first player's entry.
+    @Test("A direct second join of a session, before or after its first join's decision, is refused: the session isn't rebound, and its disconnect leaves the first player", arguments: [true, false])
+    func joinEndDoesntPassItsOwnSessionsStart(secondBeforeTheDecision: Bool) async throws {
         let (_, _, manager) = try await retireRouter(disableBudget: true)
         let land = try await canJoinLand(manager)
         let adapter = land.transportAdapter
         let session = SessionID("same-\(UUID())"), client = ClientID("same")
-        let blocker = SessionID("held-same-\(UUID())")
-        let resolver = RetireHeldLoads.gate(for: blocker)
-        let firstOutcome = TestGate(), queued = TestGate()
-        queued.open()
-        defer { resolver.open(); firstOutcome.open() }
-        await adapter.installHolds(HoldRegistry()
-            .on(.keeperJoinOutcome, arrival: 1) { await firstOutcome.arrive() }
-            .on(.membershipQueued) { await queued.arrive() }
-            .hook)
+        let firstAnswer = TestGate()
+        defer { firstAnswer.open() }
+        await adapter.installHolds(HoldRegistry().on(.joinAnswerStep, arrival: 1) { await firstAnswer.arrive() }.hook)
 
         let first = startDirect(adapter, session, player: "first", client: client)
-        try #require(await firstOutcome.waitForArrivals(1))
-        let running = startDirect(adapter, blocker, player: "blocker", client: ClientID("blocker"))
-        try #require(await resolver.waitForArrivals(1))
-        // The session's second start waits behind the blocker; then its first end is queued.
-        let second = startDirect(adapter, session, player: "second", client: client)
-        try #require(await queued.waitForArrivals(3))
-        try #require(await adapter.joinBookkeepingForTesting(session).expectedAdmission)
-        firstOutcome.open()
-        try #require(await queued.waitForArrivals(4))
-        resolver.open()
-
-        #expect(try await first.value != nil)
-        #expect(try await second.value == nil, "the end overtook its own session's earlier-queued second start")
-        _ = try await running.value
+        try #require(await firstAnswer.waitForArrivals(1))
+        if secondBeforeTheDecision {
+            let second = startDirect(adapter, session, player: "second", client: client)
+            #expect(try await second.value == nil, "the second start wasn't refused while the first attempt was open")
+            firstAnswer.open()
+            #expect(try await first.value != nil)
+        } else {
+            firstAnswer.open()
+            #expect(try await first.value != nil)
+            let second = startDirect(adapter, session, player: "second", client: client)
+            await #expect(throws: JoinError.alreadyJoined, "the joined session was rebound to another player") { _ = try await second.value }
+        }
+        await adapter.waitForJoinAnswerOwedIdleForTesting()
         await adapter.onDisconnect(sessionID: session, clientID: client)
         #expect(await land.keeper.entrySession(for: PlayerID("first")) == nil, "the disconnect left the first player's entry in the keeper")
         await land.keeper.forceShutdown()
     }
 
-    /// Two ends waiting behind a running start run in the order they were queued (from a
-    /// second reader's probe on #1196). The second end's registration is held; by then only
-    /// the first end has removed its record.
-    @Test("Two queued join ends run in the order they entered the membership queue")
-    func queuedJoinEndsKeepTheirOrder() async throws {
+    /// Two join answers of different sessions decide independently, in whatever order their owed
+    /// commands post (#546 B3-3d 1c-2c; it replaces the end items' queue-order row). Each answer
+    /// is keyed by its attempt and its decision reads only its own session's records, so A's
+    /// answer, held before its post, doesn't hold B's: B is decided and joined first, and A's
+    /// later decision still joins A.
+    @Test("Two join answers posted in reverse order are each decided on their own: the later join first, the earlier after it")
+    func joinAnswersDecideIndependentlyOfPostOrder() async throws {
         let (_, _, manager) = try await retireRouter(disableBudget: true)
         let land = try await canJoinLand(manager)
         let adapter = land.transportAdapter
-        let a = SessionID("ends-a-\(UUID())"), b = SessionID("ends-b-\(UUID())")
-        let blocker = SessionID("held-ends-\(UUID())")
-        let resolver = RetireHeldLoads.gate(for: blocker)
-        let aOutcome = TestGate(), bOutcome = TestGate(), queued = TestGate(), secondRegistration = TestGate()
-        queued.open()
-        defer { aOutcome.open(); bOutcome.open(); resolver.open(); secondRegistration.open() }
-        await adapter.installHolds(HoldRegistry()
-            .on(.keeperJoinOutcome, arrival: 1) { await aOutcome.arrive() }
-            .on(.keeperJoinOutcome, arrival: 2) { await bOutcome.arrive() }
-            .on(.membershipQueued) { await queued.arrive() }
-            .on(.registrationGeneration, arrival: 2) { await secondRegistration.arrive() }
-            .hook)
+        let a = SessionID("rev-a-\(UUID())"), b = SessionID("rev-b-\(UUID())")
+        let aAnswer = TestGate()
+        defer { aAnswer.open() }
+        await adapter.installHolds(HoldRegistry().on(.joinAnswerStep, arrival: 1) { await aAnswer.arrive() }.hook)
 
         let first = startDirect(adapter, a, player: "a", client: ClientID("a"))
-        try #require(await aOutcome.waitForArrivals(1))
+        try #require(await aAnswer.waitForArrivals(1), "A's answer never reached its post")
         let second = startDirect(adapter, b, player: "b", client: ClientID("b"))
-        try #require(await bOutcome.waitForArrivals(1))
-        let running = startDirect(adapter, blocker, player: "blocker", client: ClientID("blocker"))
-        try #require(await resolver.waitForArrivals(1))
-        // A's end, then B's end, both behind the blocker's running start.
-        aOutcome.open()
-        try #require(await queued.waitForArrivals(4))
-        bOutcome.open()
-        try #require(await queued.waitForArrivals(5))
-        resolver.open()
-
-        try #require(await secondRegistration.waitForArrivals(1))
-        #expect(await !adapter.joinBookkeepingForTesting(a).expectedAdmission, "the later-queued end ran before the earlier-queued end")
-        #expect(await adapter.joinBookkeepingForTesting(b).expectedAdmission)
-        secondRegistration.open()
-        _ = try await first.value
-        _ = try await second.value
-        _ = try await running.value
+        #expect(try await second.value != nil, "B's answer waited for A's")
+        #expect(await adapter.joinBookkeepingForTesting(a).expectedAdmission, "A was decided before its post")
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("b")) == [b])
+        aAnswer.open()
+        #expect(try await first.value != nil)
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("a")) == [a])
         await land.keeper.forceShutdown()
     }
 }

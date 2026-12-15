@@ -412,7 +412,7 @@ struct LandRouterJoinTimeoutTests {
         // its queue, and is held at the router: #259's window, in which a frame for B finds no queue.
         let flipGate = TestGate(), bDisconnect = TestGate()
         defer { flipGate.open(); bDisconnect.open() }
-        await h.adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await flipGate.arrive() })
+        await h.adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await flipGate.arrive() })
         await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>().on(.disconnectEntry) { await bDisconnect.arrive() }.hook)
         _ = await h.connect(b)
         let bJoin = try h.startJoin(b, player: "p2")

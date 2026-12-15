@@ -625,7 +625,7 @@ struct LandFailureCloseRoutedContractTests {
         defer { closeRelease.open(); forwarding.open(); bindRelease.open() }
         try await land.join(flipped: true)
         await land.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
-            .on(.registrationTransportAnswered, arrival: 1) { await bindHeld.arrive(); await bindRelease.arrive() }
+            .on(.joinAnswerStep, arrival: 1) { await bindHeld.arrive(); await bindRelease.arrive() }
             .hook)
         let late = RoutedContractConnection()
         let lateSession = SessionID("contract-routed-late-join")
@@ -803,7 +803,7 @@ struct LandFailureCloseJoinMarkTests {
         // registered and unflipped at the keeper's return, and the failure's close then refuses
         // it the same way (a throwaway run of this row with the back-pressure and no hold).
         await adapter.setJoinFlipHeldForTesting(true)
-        await adapter.installHolds(HoldRegistry.at(.keeperJoinReturned) { await gate.arrive() })
+        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await gate.arrive() })
         let join = Task {
             try await adapter.admitJoin(playerSession: PlayerSession(playerID: "p"), clientID: client,
                                         sessionID: id, authInfo: nil, connectionGeneration: 42,

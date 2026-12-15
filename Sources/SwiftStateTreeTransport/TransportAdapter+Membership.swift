@@ -50,6 +50,11 @@ extension TransportAdapter {
     ///   that failed before the bind (with 4016, after the registration's chain ended, #1563);
     ///   on the other refusals the session stays connected and unregistered, and closing it is
     ///   the caller's.
+    ///
+    /// One player per session is the contract. A registration for another player after a join's
+    /// answer rebinds the session (#546 B3-3d 1c-2c: the join's end is its answer's decision, not
+    /// a membership item a registration queues behind); the earlier player's keeper entry is the
+    /// caller's to leave.
     @discardableResult
     package func registerSession(
         sessionID: SessionID,

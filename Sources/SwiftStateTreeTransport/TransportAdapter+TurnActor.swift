@@ -33,6 +33,8 @@ extension TransportAdapter: TurnActor {
                 coreSend("debugFreezeReleased", .freezeResumeStart(generation: generation, keepsEvents: debugFreezeKeepsEventsUnsent))
             case .freezeAutoResumed(let count):
                 logFreezeAutoResumed(count: count)
+            case .decideJoinAnswer(let identity): decideJoinAnswer(identity)
+            case let .clearPlayerAfterJoinLeave(session, player): clearPlayerAfterJoinLeave(session, player)
             #if DEBUG
             case .nestedEntryProbe:
                 if nestedEntryProbeInRead { core.read { _ in noteNestedEntryProbe() } } else { noteNestedEntryProbe() }

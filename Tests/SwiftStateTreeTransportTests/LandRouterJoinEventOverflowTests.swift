@@ -146,4 +146,3 @@ struct LandRouterJoinEventOverflowTests {
         #expect(await connection.closeCode == 1000)
     }
 }
-
