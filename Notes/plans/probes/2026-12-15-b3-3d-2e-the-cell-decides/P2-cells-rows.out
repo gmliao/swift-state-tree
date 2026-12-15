@@ -1,11 +1,15 @@
-# commit 8edb192cdce5a45b0c3daf2cdcc724b1ea529040 · Apple Swift version 6.4.3 (swift-6.4.3-RELEASE)
-# Run on another macOS machine, Swift 6.4.3, debug, serial, relayed. The suites line shows the last test bundle's summary (NIO); the Transport suites ran too. A line ending in a cut word is the script's own `.prefix(160)` on the answer.
-== suites: ✔ Test run with 404 tests in 64 suites passed after 4.566 seconds.
+# commit 24cde0f115b9c297855e0cb2e9e8e72bdefb8550 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== suites (every bundle's summary)
+━ Test run with 1444 tests in 231 suites passed after 59.520 seconds with 1 known issue.
+✔ Test run with 404 tests in 64 suites passed after 7.886 seconds.
+== failed tests (✘)
+(none)
    1 10000000 retryable entryRead | "An attempt ended between the keeper's insert and the in-step admission isn't admitted by the join's end" | success(nil)
    1 10000000 retryable entryRead | "An unattached join is refused with notAttached, and leaves no member, mapping or keeper entry" | failure(SwiftStateTreeTransport.JoinFlipError.notAttached)
    1 10000000 retryable entryRead | "H1: a retry on the same session after the refused join's answer joins" | success(nil)
    1 10000000 retryable entryRead | "H1b: a reconnect on a new session inside the owed leave's window takes the old entry over, with one OnLeave" | success(nil)
    1 10000000 retryable entryRead | "M8: a join the router ended after the keeper's insert is refused as stale, and its entry left" | success(nil)
+   1 10001000 detached refused | "Cell 6: an inserted, unadmitted join whose session disconnected before its answer leaves its entry once" | success(nil)
    1 10010000 terminalUnadmitted entryRead | "r19b: a reconnect between the start's map and the admission isn't admitted" | success(nil)
    1 10010000 terminalUnadmitted refused | "Cell 7: an inserted, unadmitted join of a closed connection leaves its entry and keeps no slot" | success(nil)
    1 11000001 retired bind | "A bind refused after the transport mapped the player leaves no mapping of the session" | success(Optional(SwiftStateTreeTransport.TransportAdapter.JoinResult(playerID: p1, sessionID: s1, playerSlot: 125, completedInTurn: true)))
@@ -19,18 +23,19 @@
    1 11000011 retired bind | "r26h: an overflow-failed waiter, then the teardown before the answer's step: the overflow's answer, no landClosed" | failure(SwiftStateTreeTransport.JoinFlipError.eventOverflow)
    1 11000011 retired bind | case passing 1 argument beforeDecide → false to "A teardown between the keeper's admission and the join's end: the join is answered the land's closing, and nothing is registered" | failure(SwiftStateTreeTransport.JoinFlipError.landClosed)
    1 11000011 retired bind | case passing 1 argument beforeDecide → true to "A teardown between the keeper's admission and the join's end: the join is answered the land's closing, and nothing is registered" | failure(SwiftStateTreeTransport.JoinFlipError.landClosed)
+   1 11000011 retired bind | case passing 1 argument beforeTheDecision → true to "A teardown against a join's answer: before the decision nothing is registered; after a bound decision the commit lands and the flip answers landClosed" | failure(SwiftStateTreeTransport.JoinFlipError.landClosed)
    1 11000011 retired bind | case passing 1 argument reconnect → false to "A teardown between the keeper's admission and the join's end, through the router: the retry hint, not counted against the connection, and not delivered to a later connection of the ID" | failure(SwiftStateTreeTransport.JoinFlipError.landClosed)
    1 11000011 retired bind | case passing 1 argument reconnect → false to "A teardown during the registration's transport call, through the router: the same answer, from the flip's waiter" | failure(SwiftStateTreeTransport.JoinFlipError.landClosed)
    1 11000011 retired bind | case passing 1 argument reconnect → true to "A teardown between the keeper's admission and the join's end, through the router: the retry hint, not counted against the connection, and not delivered to a later connection of the ID" | failure(SwiftStateTreeTransport.JoinFlipError.landClosed)
    1 11000011 retired bind | case passing 1 argument reconnect → true to "A teardown during the registration's transport call, through the router: the same answer, from the flip's waiter" | failure(SwiftStateTreeTransport.JoinFlipError.landClosed)
-   6 11110000 terminalAdmitted bind | "Every scenario in every cell passes the oracle and matches its golden" | success(nil)
+   1 11011000 retired bind | "A join's end doesn't overtake its own session's disconnect queued before it: the join is undone" | success(Optional(SwiftStateTreeTransport.TransportAdapter.JoinResult(playerID: pa, sessionID: order-a-1A71DFFC-18D3-4871-B7AC-84EFD2567965, playerSlot: 613, com
    1 11110000 terminalAdmitted bind | "A final-frame close between the admission and the join's end, through the router: no second answer, and the frame isn't counted" | success(nil)
    1 11110000 terminalAdmitted bind | "A frame for another session ended mid-join doesn't count against the timed-out session (#259)" | success(Optional(SwiftStateTreeTransport.TransportAdapter.JoinResult(playerID: p2, sessionID: s-other, playerSlot: 448, completedInTurn: true)))
    1 11110000 terminalAdmitted bind | "A join end the transport accepted and the ledger then refused leaves no mapping of its own, and the newer one stays" | success(Optional(SwiftStateTreeTransport.TransportAdapter.JoinResult(playerID: p1, sessionID: s1, playerSlot: 125, completedInTurn: true)))
-   1 11110000 terminalAdmitted bind | "A join's end doesn't overtake its own session's disconnect queued before it: the join is undone" | success(Optional(SwiftStateTreeTransport.TransportAdapter.JoinResult(playerID: pa, sessionID: order-a-1AB0650E-2BFD-4A44-97CF-885728DE7D8C, playerSlot: 613, com
    1 11110000 terminalAdmitted bind | "A routed join that flipped, then whose connection the transport removed before its bind, keeps its success: no denial, no waiter left" | success(Optional(SwiftStateTreeTransport.TransportAdapter.JoinResult(playerID: p1, sessionID: s-routed-10, playerSlot: 125, completedInTurn: true)))
    1 11110000 terminalAdmitted bind | "E1: a disconnect before the join's bind leaves the keeper's entry once, and nothing stays bound" | success(Optional(SwiftStateTreeTransport.TransportAdapter.JoinResult(playerID: p1, sessionID: s1, playerSlot: 125, completedInTurn: true)))
    1 11110000 terminalAdmitted bind | "E2: a reconnect before the join's bind: the end maps nothing onto the later connection" | success(Optional(SwiftStateTreeTransport.TransportAdapter.JoinResult(playerID: p1, sessionID: s1, playerSlot: 125, completedInTurn: true)))
+   1 11110000 terminalAdmitted bind | "Every scenario in every cell passes the oracle and matches its golden" | success(nil)
    1 11110000 terminalAdmitted bind | "f15 (#1563): a router join held before its bind while the land fails ends closed once with 4016 and not bound" | success(Optional(SwiftStateTreeTransport.TransportAdapter.JoinResult(playerID: p-late, sessionID: contract-routed-late-join, playerSlot: 401, completedInTurn: t
    1 11110000 terminalAdmitted bind | "On the join's end, a refused bind's pending mapping is never routable, through send or sendBatch" | success(Optional(SwiftStateTreeTransport.TransportAdapter.JoinResult(playerID: p1, sessionID: s1, playerSlot: 125, completedInTurn: true)))
    1 11110000 terminalAdmitted bind | "r1s on the join's end: a join end released while stop awaits its first close binds nothing" | success(Optional(SwiftStateTreeTransport.TransportAdapter.JoinResult(playerID: p1, sessionID: s1, playerSlot: 125, completedInTurn: true)))

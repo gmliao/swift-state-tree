@@ -1,6 +1,6 @@
 # B3-3d 1c-2e: the cell decides every join answer (#546)
 
-Rev 0.2.4, plan only (0.2.4: the three rows' fix in #1588; 0.2.3: the three serial failures named; 0.2.2: the reruns record every summary and every ✘; 0.2.1: Review's delta read on rev 0.2: the 4a row's witness, three nits; 0.2: Review's interim on rev 0.1 folded: §6's rerun before 2e's code, the three oracle rows' fates, cell 6 inherited from #1588, five shoulds; 0.1.1: §6 says how the probes move to main). Part of #546. The code it changes is 1c-2c's (the credited `.joinAnswered` and its decision); line numbers are 1c-2c's head 8edb192cd, where the probes ran. It lands after 1c-2c and 1c-2d.
+Rev 0.3, plan only (0.3: P1–P4 rerun at 1c-2d's 24cde0f11 (main + 1c-2c + 1c-2d), §4 re-anchored there; #548's line in §6; 0.2.4: the three rows' fix in #1588; 0.2.3: the three serial failures named; 0.2.2: the reruns record every summary and every ✘; 0.2.1: Review's delta read on rev 0.2: the 4a row's witness, three nits; 0.2: Review's interim on rev 0.1 folded: §6's rerun before 2e's code, the three oracle rows' fates, cell 6 inherited from #1588, five shoulds; 0.1.1: §6 says how the probes move to main). Part of #546. The code it changes is 1c-2c's (the credited `.joinAnswered` and its decision); line numbers are 1c-2c's head 8edb192cd, where the probes ran. It lands after 1c-2c and 1c-2d.
 
 ## 1. What decides today
 
@@ -44,12 +44,14 @@ A not-inserted answer is the keeper's own (a deny, the stale refusal at CanJoin,
 
 **Why one function and not more flags.** Every exit of the old bind answers by this one precedence (flipped, the waiter, the fallback), so a lookup per cell would repeat it nine times. Two of its inputs aren't flags: the waiter's failure is a value, and which C it was decides only the side record, not what the caller gets. Adding them as flags would grow the table past nine cells without changing any answer.
 
-## 4. Evidence (probes at 8edb192cd, debug, the Transport and NIO suites)
+## 4. Evidence (probes at 24cde0f11: main with 1c-2c and 1c-2d, debug, the Transport and NIO suites)
 
-- **P1 (P-cells)**: decisions per cell over both suites: 3185 `bound`, 81 `notInserted`, 29 `retired`, 25 `terminalAdmitted`, 8 `waiterFailed`, 5 `retryable`, 2 `terminalUnadmitted`. Never reached: `failedAfterAdmission` (4b; unreachable, C-F1) and `detached` (6).
-- **P2 (P-cells-rows)**: a serial run naming the rows that reach each combination where the cell and the old branch read differently, with the old answer (§5).
-- **P3 (P-answer-equivalence v1)**: §3's function without Z, computed beside the old answer at the same point: 3265 compared, 3264 agree, **1 disagreement**: `retired`, expected nil, actual `landClosed`, in "C-M4: a teardown before the answer's step answers a builder-less join the land's closing, not stale". The old `refuseJoinEndAsStale` reads Z; v1 didn't.
-- **P4 (P-answer-equivalence v2)**: §3 as written: **0 disagreements over 3266 compared decisions** (3199 `bound`, 28 `terminalAdmitted`, 24 `retired`, 8 `waiterFailed`, 5 `retryable`, 2 `terminalUnadmitted`).
+Rev 0.3 reran P1–P4 at 1c-2d's head 24cde0f11, which holds main, 1c-2c (#1588) and 1c-2d, before 2e's code (§6). Rev 0.1's numbers at 8edb192cd are in git history.
+
+- **P1 (P-cells)**, a parallel run, so a few decisions move between cells from run to run: decisions per cell over both suites: 3198 `bound`, 83 `notInserted`, 31 `retired`, 24 `terminalAdmitted`, 8 `waiterFailed`, 5 `retryable`, 2 `terminalUnadmitted`, 1 `detached`. `detached` (6) is reached once, by #1588's Cell 6 row; `failedAfterAdmission` (4b; unreachable, C-F1) never. Its first run at the same commit (kept in the `.out`, §6) had one NIO ✘: the #908 back-pressure row (`DiffSelfCheckTests:514`, `syncPhasesDeferredByBackPressure == 1`), seen once and not reproduced: 10/10 alone, 3/3 in serial NIO runs, and the rerun quoted here is green. P2–P4's NIO bundles in the same build were green. That run's cells: 3200 `bound`, 35 `retired`, 20 `terminalAdmitted`, the rest as above.
+- **P2 (P-cells-rows)**: a serial run naming the rows that reach each combination where the cell and the old branch read differently, with the old answer (§5). Green; besides rev 0.1's rows, it names #1588's: Cell 6, Cell 7, the :921 arm, r31, M8.
+- **P3 (P-answer-equivalence v1)**: §3's function without Z: 3271 compared, 3270 agree, **1 disagreement**: `retired`, expected nil, actual `landClosed`, in "C-M4: a teardown before the answer's step answers a builder-less join the land's closing, not stale". The old `refuseJoinEndAsStale` reads Z; v1 doesn't. Green.
+- **P4 (P-answer-equivalence v2)**: §3 as written: **0 disagreements over 3271 compared decisions** (3201 `bound`, 29 `retired`, 25 `terminalAdmitted`, 8 `waiterFailed`, 5 `retryable`, 2 `terminalUnadmitted`, 1 `detached`). Green.
 
 The comparison covers inserted entries only; not-inserted answers are unchanged code.
 
@@ -89,6 +91,10 @@ Each source of §3 keeps a row that reaches it (P2). 2e's PR runs a mutant per s
 
 **What a rerun records.** Each rerun's `.out` records every bundle's summary line and every ✘ line: the scripts grep them, not `tail -1`. A ✘ in the run is explained in the plan (a known issue named, or fixed first) before its counts are quoted. The `.out` files committed at rev 0.1 came from the scripts' earlier form, which printed only the last bundle's summary (NIO's, green); that line hid failures in the serial Transport runs. Their counts stand as a reading of the decisions the run printed, not as a green run; the rerun on main is the evidence. P1–P4's scripts now have the fixed form (rev 0.2.2); git history holds the form that made today's outputs. The three failures were in `TakeoverRetiresOldSessionTests` at 8edb192cd (:921 `teardownBeforeEndCheck`, :1157–1159 `registerOnMainRebinds`, :1770 `joinEndDoesntPassItsOwnSessionsStart`). #1588 re-anchored those three rows at a22d5a971 to hold the decision point (`.joinAnswerStep`/`.registrationBound`, both orders as arguments). :921 and :1157 weren't races but outcome changes by order, and neither is a defect. The rerun on main follows #1588's merge, and any ✘ left is explained first.
 
+**#548.** #548 keeps Z reply-only (Z → 4a was tried and reverted: it left a flip-ready admission; production can't reach Z ∧ T-current, rows d1/d1b); its rows x2/x2b/x2c/d1/d1b join the P1–P4 rerun's Transport bundle. When #548 lands, those rows are added to the bundle.
+
+**The rerun (rev 0.3).** Done at 1c-2d's head 24cde0f11 (main, 1c-2c, 1c-2d), stacked before both merge; its outputs replace rev 0.1's and name that commit.
+
 **The PR.** One PR after that rerun, Part of #546: the decision as §2–§3, the deletions, the census rows, the callers' end row, §5's mutants and the three oracle rows' fates. The PR guards with §5's rows and mutants, not with P4.
 
 ## Pull requests
@@ -110,3 +116,5 @@ Probes: none — rev 0.2.2 changes P1–P4's summary lines (every bundle's summa
 Probes: none — rev 0.2.3 names the three serial failures behind rev 0.1's outputs and orders the rerun after #1588's fix; no new output.
 
 Probes: none — rev 0.2.4 states #1588's re-anchor of the three rows at a22d5a971 (Main's relay of Review and Code-1's triage); no new output.
+
+Probes: P1–P4 rerun at 24cde0f11 (1c-2d's head: main, 1c-2c, 1c-2d), macOS, Swift 6.4.2, debug; the same four scripts, their outputs replaced: `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P1-cells.sh` (output `P1-cells.out`: the green rerun, then the first run with its ✘), `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P2-cells-rows.sh` (`P2-cells-rows.out`), `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P3-answer-equivalence-v1.sh` (`P3-answer-equivalence-v1.out`), `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P4-answer-equivalence-v2.sh` (`P4-answer-equivalence-v2.out`).
