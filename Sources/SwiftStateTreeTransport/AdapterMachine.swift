@@ -112,6 +112,9 @@ package struct AdapterMachine: FlowHost {
         /// The lag timer woke: `flush` runs one pass of `epoch` with the actor's facts, as a
         /// `.lagTick` query, and answers it with `.lagTimerAfterPass` (B2-D5).
         case lagViewNeeded(epoch: UInt64)
+        /// A join attempt's answer was taken: `flush` decides it from the actor's state and
+        /// applies the decision (plan §R5.4, §R6.11).
+        case decideJoinAnswer(JoinAttemptIdentity)
         #if DEBUG
         /// Tests: `flush` runs the nested-entry probe inside the core's segment.
         case nestedEntryProbe
@@ -166,6 +169,9 @@ package struct AdapterMachine: FlowHost {
         case entryRemoved(PlayerID, Epoch)
         /// Every entry was cleared (the land's end). Terminal; the keeper's slot latches it too.
         case entriesCleared
+        /// A join attempt's answer (#546 B3-3d 1c-2c, plan §R5.1), posted on the credit its
+        /// intake reserved, by its owed command's one exit: every return, throw and cancel.
+        case joinAnswered(JoinAnswer)
     }
 
     package enum Answer: Sendable {
@@ -193,6 +199,10 @@ package struct AdapterMachine: FlowHost {
         case freeze
         /// A released span's resume chain.
         case freezeResume(UInt64)
+        /// The join answers' decisions (plan §R6.11, rev 7/8): started by the first join start's
+        /// step, never ended while the adapter lives, so an answer taken after the membership
+        /// teardown still reaches its flush.
+        case joinAnswers
     }
 
     /// What the machine's own barrier waits wait for (tests only).
@@ -269,6 +279,9 @@ package struct AdapterMachine: FlowHost {
     /// Row c: the keeper cleared every entry (`entriesCleared`, the land's shutdown or failure).
     /// Terminal: no read binds after it, an absent entry's included (Review on #1269).
     package var entriesClearedForGood: Bool = false
+    /// Join answers taken and not yet decided, by attempt (#546 B3-3d 1c-2c): the mail's step
+    /// records one, its decision's query removes it (§R5.4, §R6.11).
+    package var joinAnswers: [JoinAttemptIdentity: JoinAnswer] = [:]
 
     /// The debug freeze (#1312 M4, `AdapterMachine+Freeze.swift`): the held span, if any.
     package var freeze: AdapterFreeze? = nil
@@ -492,6 +505,10 @@ package struct AdapterMachine: FlowHost {
             entryMarks[player, default: EntryMarks()].retiredThrough = max(entryMarks[player]?.retiredThrough ?? Epoch(rawValue: 0), generation)
         case .entriesCleared:
             entriesClearedForGood = true
+        case .joinAnswered(let answer):
+            // The step records the answer and asks for its decision; nothing else (§R5.4 step 1).
+            joinAnswers[answer.identity] = answer
+            turn.emit(.decideJoinAnswer(answer.identity), for: .joinAnswers)
         }
     }
 

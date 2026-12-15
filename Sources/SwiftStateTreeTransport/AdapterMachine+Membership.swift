@@ -402,3 +402,48 @@ extension AdapterMachine {
     }
 }
 
+
+/// A join attempt's identity: its session and attempt number (plan §R5.4, §R16.4.1). Nil
+/// attempt: a direct join, which has no attempt number.
+@PlainData
+package struct JoinAttemptIdentity: Hashable, Sendable {
+    package let sessionID: SessionID
+    package let attempt: UInt64?
+
+    package init(sessionID: SessionID, attempt: UInt64?) {
+        self.sessionID = sessionID
+        self.attempt = attempt
+    }
+}
+
+/// How the keeper's join ended, as plain data the machine can hold (#546 B3-3d 1c-2c). The
+/// error a failure carries stays on the actor, by the attempt's identity, for the caller's
+/// answer (`TransportAdapter.joinAnswerErrors`); the decision reads only these facts.
+@PlainData
+package enum JoinAnswerEnd: Hashable, Sendable {
+    /// The keeper answered: allowed (with the inserted entry's generation) or not.
+    case answered(allowed: Bool, admitted: Bool, refusedStale: Bool, entryGeneration: Epoch?)
+    /// The keeper's join threw; `cancelled`: a `CancellationError`.
+    case failed(cancelled: Bool)
+    /// The owed command ended before the keeper answered (X2, X3).
+    case notAnswered
+}
+
+/// A join attempt's answer (#546 B3-3d 1c-2c, plan §R5.1, D2e): what its owed command learned,
+/// posted on the credit its intake reserved, by the command's one exit.
+@PlainData
+package struct JoinAnswer: Hashable, Sendable {
+    package let identity: JoinAttemptIdentity
+    package let playerID: PlayerID
+    package var ended: JoinAnswerEnd
+    /// The entry the keeper inserted, reported by its insert callback (§R6.11): kept when the
+    /// keeper's join throws after the insert.
+    package var inserted: Epoch?
+
+    package init(identity: JoinAttemptIdentity, playerID: PlayerID, ended: JoinAnswerEnd, inserted: Epoch?) {
+        self.identity = identity
+        self.playerID = playerID
+        self.ended = ended
+        self.inserted = inserted
+    }
+}
