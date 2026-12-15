@@ -291,7 +291,7 @@ The reentry row (an attach from a port call inside a step ends the land with `.k
 - **MA12:** the box flag never set. R10b goes red (the gate closed twice).
 - **MA13:** the dedupe checks the box flag for every gate, not only the attached gate's closes. R10's A-then-B arm goes red (B's gate skipped).
 - **MA14:** the attach step commits before it reads `keeperAttached`'s `callOut` result. R11 goes red.
-- **MA15:** `attachTransport` doesn't call `bindOwned()` before it submits. R4b traps (KeeperSideStore:93); R4 alone stays green (the later attach steps before the init's).
+- **MA15:** `attachTransport` doesn't call `bindOwned()` before it submits. R4b traps (KeeperSideStore:93: the attach reaches the unbound side store before the init's step binds it); R4 alone stays green (its eager start task binds the owner).
 
 ## 6. Pull requests
 
