@@ -55,7 +55,13 @@ Known limits of the source scan: the names are matched by spelling, not by type,
 property that shares a name with a dictionary property elsewhere in the module is read as one
 (tag it, or rename it), unless the scanned file declares that name as an array, with another type
 or binds it to something else; a local inside a computed property's or a closure's body is read
-as file-level, and a call's argument label (`f(name: [1])`) reads as an array parameter.
+as file-level, and a call's argument label (`f(name: [1])`) reads as an array parameter. A
+closure's parameter that shares a spelling with a module dictionary reads as that dictionary
+(`{ entries in … entries.map … }`): tag it, or rename it. Precedence isn't scoped to the receiver:
+a member read `x.name` isn't resolved against `x`'s type, so one module declaration of `name` as
+something else (an array field of an unrelated type) hides every read of a dependency's dictionary
+`name` through any receiver (`flows.retiring`, if the module ever declared a `retiring` array);
+the self-test pins that miss.
 Shapes it still misses (#1105 n2; none occurs in the module today): a typealias'd dictionary, a
 bare `: Set =`, `reduce(into: [:])`, `[K: V](…)` with arguments and `.union` results, tuple
 destructuring, and a dictionary passed to a generic `Sequence` function. A chain split by more
@@ -554,6 +560,14 @@ def self_test() -> int:
         if check(root, sink) != 0:
             print("self-test FAIL: a dependency's dictionary outranked the module's own array of its spelling")
             failures += 1
+        # Known limit, pinned: the precedence isn't scoped to the receiver, so the module's
+        # unrelated array of the spelling also hides a dependency's dictionary read through
+        # another receiver (`flows.events.values`). A receiver-scoped version flips this to 1.
+        (root / MODULE / "SyncPlanning.swift").write_text(
+            "func g() {\n    let a = flows.events.values.map { $0 }\n}\n", encoding="utf-8")
+        if check(root, sink) != 0:
+            print("self-test FAIL: the receiver-blind precedence's known miss changed; update the header")
+            failures += 1
         (root / MODULE / "Digest.swift").unlink()
         (root / MODULE / "SyncPlanning.swift").write_text(decls, encoding="utf-8")
         if check(root, sink) != 0:
@@ -568,7 +582,7 @@ def self_test() -> int:
         finally:
             PENDING["LandRouter.swift"] = saved
         sink.close()
-    print("unordered-iteration self-test: " + ("FAIL" if failures else f"OK ({len(cases) + 8} cases)"))
+    print("unordered-iteration self-test: " + ("FAIL" if failures else f"OK ({len(cases) + 9} cases)"))
     return 1 if failures else 0
 
 
