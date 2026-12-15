@@ -483,7 +483,10 @@ public actor ConcreteReevaluationRunner<State: StateNodeProtocol>: ReevaluationR
         // A tickless pass's events were taken after it (`steppedPass`).
         let emittedServerEvents = passEvents + (await capturingSink.takeEmittedEvents(for: tickId))
         passEvents.removeAll()
-        syncOutputDriver.stepped(tickId: tickId, state: state, events: emittedServerEvents)
+        // The players whose leave is in this turn (#1275). A source that can't read them gives
+        // none: the outputs that didn't address them stay unverifiable, as before.
+        let leaves = ((try? await source.getLifecycleEvents(for: tickId)) ?? []).filter { $0.kind == "leave" }.compactMap(\.playerID)
+        syncOutputDriver.stepped(tickId: tickId, state: state, events: emittedServerEvents, leaves: Set(leaves))
         let recordedServerEvents: [ReevaluationRecordedServerEvent]
         do {
             recordedServerEvents = try await source.getServerEvents(for: tickId)

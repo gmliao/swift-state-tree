@@ -1488,6 +1488,64 @@ private func degradingFirstSeed(of player: PlayerID) -> (inout [ReevaluationTick
     }
 }
 
+/// The outputs skipped because their player departed (#1275), read by the reason's text so the
+/// test also builds without that reason and fails there on the verdict.
+private func departedSkips(_ sync: SyncOutputVerification) -> Int {
+    sync.skipReasons.first { $0.key.rawValue.contains("player left in its turn") }?.value ?? 0
+}
+
+/// #1275's incident made deterministic. Live, a tick's sync ran after `player`'s sessions ended
+/// and before its clear: the tick output of the turn that holds the player's leave lists it in
+/// `perPlayerUnverified` (it didn't address the player), and the player's clear comes next. Here
+/// the fixture's leave clears first, so the rewrite lists the player on that output and moves its
+/// clear to right after it (the entries between move up one stream index; the stream stays dense).
+private func departingBeforeItsClear(_ player: PlayerID) -> (inout [ReevaluationTickFrame]) -> Void {
+    { frames in
+        guard let leaveTick = frames.first(where: { frame in
+            frame.lifecycleEvents.contains { $0.kind == "leave" && $0.playerID == player.rawValue }
+        })?.tickId else {
+            Issue.record("no leave of \(player.rawValue)")
+            return
+        }
+        let outputs = frames.flatMap(\.syncOutputs)
+        let markers = frames.flatMap(\.syncMarkers)
+        guard let output = outputs.first(where: { $0.turnKind == .tick && $0.observedTickId == leaveTick }),
+              let clear = markers.first(where: { $0.kind == .clear && !$0.rejoin && $0.playerID == player.rawValue }),
+              clear.streamIndex < output.streamIndex else {
+            Issue.record("no tick output at the leave's tick \(leaveTick) after \(player.rawValue)'s clear")
+            return
+        }
+        let (from, to) = (clear.streamIndex, output.streamIndex)
+        func moved(_ index: UInt64) -> UInt64 {
+            if index == from { return to }
+            return index > from && index <= to ? index - 1 : index
+        }
+        for (frameIndex, frame) in frames.enumerated() {
+            let newOutputs = frame.syncOutputs.map { o in
+                ReevaluationRecordedSyncOutput(
+                    index: o.index, turnKind: o.turnKind, observedTickId: o.observedTickId,
+                    streamIndex: moved(o.streamIndex), sequence: o.sequence, afterPass: o.afterPass,
+                    broadcastHash: o.broadcastHash, perPlayerHash: o.perPlayerHash,
+                    perPlayerUnverified: o.streamIndex == to ? (o.perPlayerUnverified ?? []) + [player.rawValue] : o.perPlayerUnverified,
+                    perPlayerUncommitted: o.perPlayerUncommitted, perPlayerHashes: o.perPlayerHashes,
+                    eventsHash: o.eventsHash, eventsThroughSequence: o.eventsThroughSequence,
+                    eventsNotQueued: o.eventsNotQueued, eventsNotMerged: o.eventsNotMerged,
+                    resetsKeyScopes: o.resetsKeyScopes, extractionDrops: o.extractionDrops,
+                    encodeDropScopes: o.encodeDropScopes, patches: o.patches
+                )
+            }
+            let newMarkers = frame.syncMarkers.map { m in
+                ReevaluationRecordedSyncMarker(
+                    kind: m.kind, playerID: m.playerID, observedTickId: m.observedTickId,
+                    streamIndex: moved(m.streamIndex), sequence: m.sequence, afterPass: m.afterPass,
+                    rejoin: m.rejoin, viewHash: m.viewHash, viewDrops: m.viewDrops, viewDropFields: m.viewDropFields
+                )
+            }
+            frames[frameIndex] = replacingSync(frame, outputs: newOutputs, markers: newMarkers)
+        }
+    }
+}
+
 private func replacingSync(
     _ frame: ReevaluationTickFrame, outputs: [ReevaluationRecordedSyncOutput], markers: [ReevaluationRecordedSyncMarker]
 ) -> ReevaluationTickFrame {
@@ -1620,6 +1678,27 @@ struct SyncOutputVerifierOldDropTests {
         #expect(sync.unverifiedOutputs.map(\.playerID) == [player2, player2])
         #expect(sync.unverifiedOutputs.map(\.observedTickId) == between)
         #expect(sync.unverifiedOutputs.allSatisfy { $0.reason.contains("didn't address the player") && $0.reason.contains("#553") && $0.reason.contains("#572") })
+        // No leave, no clear after the outputs (sync lag's pause, #572): not departed (#1275).
+        #expect(departedSkips(sync) == 0)
+        #expect(sync.perPlayer.skipped == 0)
+    }
+
+    @Test("A player listed in perPlayerUnverified on its leave's turn, its clear next, departed: a benign skip, the record passes (#1275)")
+    func listedOnItsLeavesTurnBeforeItsClear() async throws {
+        let f = await VerifierFixture.make(encoding: .json)
+        try await f.join(1)
+        await f.tick()
+        try await f.join(2)
+        await f.tick(2)
+        await f.leave(2)
+        await f.tick(2)
+        let sync = try await f.replay(rewrite: departingBeforeItsClear(VerifierFixture.player(2))).syncOutput
+        #expect(sync.verdict == .passed, "\(sync.summary)")
+        #expect(sync.perPlayer.unverifiable == 0)
+        #expect(sync.perPlayer.skipped == 1)
+        #expect(departedSkips(sync) == 1)
+        #expect(sync.unverifiedOutputs.isEmpty)
+        #expect(sync.summary.contains("player left in its turn"), "\(sync.summary)")
     }
 
     @Test("A per-player encode drop makes a seeded player unverifiable until a seed with a view hash")

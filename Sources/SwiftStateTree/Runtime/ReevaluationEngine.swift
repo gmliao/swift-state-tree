@@ -438,7 +438,8 @@ public enum ReevaluationEngine {
 
                 // A tickless pass's events were taken after it (`setReplayPassObserver`).
                 let emittedEvents = syncOutputs.takePassEvents() + (await capturingSink.takeEmittedEvents(for: tickId))
-                syncOutputs.driver.stepped(tickId: tickId, state: state, events: emittedEvents)
+                let leaves = try await source.getLifecycleEvents(for: tickId).filter { $0.kind == "leave" }.compactMap(\.playerID)
+                syncOutputs.driver.stepped(tickId: tickId, state: state, events: emittedEvents, leaves: Set(leaves))
                 let recordedEvents = try await source.getServerEvents(for: tickId)
                 // Every record this build reads (2.5 on) stores a tick's server events whenever
                 // the live run emitted any, so an empty recorded list means none were emitted and
