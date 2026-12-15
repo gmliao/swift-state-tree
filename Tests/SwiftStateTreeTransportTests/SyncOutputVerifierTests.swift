@@ -96,6 +96,22 @@ struct VerifierSetAction: ActionPayload {
 /// OnInitialize writes the board and emits an event. Each tick advances `ticks`, writes one
 /// board entry, emits two events to everyone and one to nobody (never queued), and requests a
 /// sync.
+/// A land with an OnLeave (#1275): the keeper records a leave as a lifecycle event only when the
+/// land has one (`makeVerifierLand` has none), and a departed player is read from that event.
+func makeVerifierLandWithOnLeave() -> LandDefinition<VerifierState> {
+    Land("sync-output-verifier-test", using: VerifierState.self) {
+        ServerEvents { Register(SyncStreamTestEvent.self) }
+        Lifetime {
+            Tick(every: .seconds(3600)) { state, ctx in
+                state.ticks += 1
+                state.board["t\(state.ticks)"] = state.ticks
+                ctx.requestSyncNow()
+            }
+            OnLeave { state, ctx in state.scores.removeValue(forKey: ctx.playerID) }
+        }
+    }
+}
+
 func makeVerifierLand() -> LandDefinition<VerifierState> {
     Land("sync-output-verifier-test", using: VerifierState.self) {
         ServerEvents { Register(SyncStreamTestEvent.self) }
@@ -1496,9 +1512,10 @@ private func departedSkips(_ sync: SyncOutputVerification) -> Int {
 
 /// #1275's incident made deterministic. Live, a tick's sync ran after `player`'s sessions ended
 /// and before its clear: the tick output of the turn that holds the player's leave lists it in
-/// `perPlayerUnverified` (it didn't address the player), and the player's clear comes next. Here
-/// the fixture's leave clears first, so the rewrite lists the player on that output and moves its
-/// clear to right after it (the entries between move up one stream index; the stream stays dense).
+/// `perPlayerUnverified` (it didn't address the player), and the player's clear comes next. The
+/// rewrite lists the player on that output; when the fixture's clear came first, it also moves
+/// the clear to right after the output (the entries between move up one stream index; the stream
+/// stays dense).
 private func departingBeforeItsClear(_ player: PlayerID) -> (inout [ReevaluationTickFrame]) -> Void {
     { frames in
         guard let leaveTick = frames.first(where: { frame in
@@ -1510,13 +1527,19 @@ private func departingBeforeItsClear(_ player: PlayerID) -> (inout [Reevaluation
         let outputs = frames.flatMap(\.syncOutputs)
         let markers = frames.flatMap(\.syncMarkers)
         guard let output = outputs.first(where: { $0.turnKind == .tick && $0.observedTickId == leaveTick }),
-              let clear = markers.first(where: { $0.kind == .clear && !$0.rejoin && $0.playerID == player.rawValue }),
-              clear.streamIndex < output.streamIndex else {
-            Issue.record("no tick output at the leave's tick \(leaveTick) after \(player.rawValue)'s clear")
+              let clear = markers.first(where: { $0.kind == .clear && !$0.rejoin && $0.playerID == player.rawValue }) else {
+            Issue.record("no tick output at the leave's tick \(leaveTick), or no clear of \(player.rawValue)")
             return
         }
+        // The output's own index after the move; the clear is then the next entry.
+        let movesClear = clear.streamIndex < output.streamIndex
         let (from, to) = (clear.streamIndex, output.streamIndex)
+        let listedAt = movesClear ? to - 1 : to
+        if !movesClear {
+            #expect(outputs.allSatisfy { $0.streamIndex <= to || $0.streamIndex > from }, "an output between the leave's output and the clear")
+        }
         func moved(_ index: UInt64) -> UInt64 {
+            guard movesClear else { return index }
             if index == from { return to }
             return index > from && index <= to ? index - 1 : index
         }
@@ -1526,7 +1549,7 @@ private func departingBeforeItsClear(_ player: PlayerID) -> (inout [Reevaluation
                     index: o.index, turnKind: o.turnKind, observedTickId: o.observedTickId,
                     streamIndex: moved(o.streamIndex), sequence: o.sequence, afterPass: o.afterPass,
                     broadcastHash: o.broadcastHash, perPlayerHash: o.perPlayerHash,
-                    perPlayerUnverified: o.streamIndex == to ? (o.perPlayerUnverified ?? []) + [player.rawValue] : o.perPlayerUnverified,
+                    perPlayerUnverified: moved(o.streamIndex) == listedAt ? (o.perPlayerUnverified ?? []) + [player.rawValue] : o.perPlayerUnverified,
                     perPlayerUncommitted: o.perPlayerUncommitted, perPlayerHashes: o.perPlayerHashes,
                     eventsHash: o.eventsHash, eventsThroughSequence: o.eventsThroughSequence,
                     eventsNotQueued: o.eventsNotQueued, eventsNotMerged: o.eventsNotMerged,
@@ -1685,7 +1708,7 @@ struct SyncOutputVerifierOldDropTests {
 
     @Test("A player listed in perPlayerUnverified on its leave's turn, its clear next, departed: a benign skip, the record passes (#1275)")
     func listedOnItsLeavesTurnBeforeItsClear() async throws {
-        let f = await VerifierFixture.make(encoding: .json)
+        let f = await VerifierFixture.make(encoding: .json, definition: makeVerifierLandWithOnLeave())
         try await f.join(1)
         await f.tick()
         try await f.join(2)
