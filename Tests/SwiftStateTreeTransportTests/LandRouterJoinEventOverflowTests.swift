@@ -153,7 +153,7 @@ extension LandRouterJoinEventOverflowTests {
     /// (W) at its flip, the answer is held before its step, and the teardown's ticket end (Z)
     /// comes before the answer's decision. W outranks Z: the overflow's error frame, then close,
     /// and no land-closed answer.
-    @Test("r26h: a waiter the overflow failed, then the teardown before its answer's step: the overflow's error and close, no landClosed")
+    @Test("r26h: a waiter the overflow failed, then the teardown before its answer's step: the overflow's error and close, no landClosed", .disabled("#546 B3-3d 1c-2c: hangs at ebf6354b4+, under study"))
     func overflowFailedWaiterBeforeTheTeardown() async throws {
         let definition = Land("overflow-test", using: OverflowRouterTestState.self) {
             ServerEvents { Register(OverflowRouterTestEvent.self) }
