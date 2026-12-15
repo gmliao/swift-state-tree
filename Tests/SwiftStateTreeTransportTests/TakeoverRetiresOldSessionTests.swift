@@ -1800,4 +1800,31 @@ extension TakeoverRetiresOldSessionTests {
         #expect(await land.keeper.entrySession(for: PlayerID("first")) == nil, "the disconnect left the first player's entry in the keeper")
         await land.keeper.forceShutdown()
     }
+
+    /// Two join answers of different sessions decide independently, in whatever order their owed
+    /// commands post (#546 B3-3d 1c-2c; it replaces the end items' queue-order row). Each answer
+    /// is keyed by its attempt and its decision reads only its own session's records, so A's
+    /// answer, held before its post, doesn't hold B's: B is decided and joined first, and A's
+    /// later decision still joins A.
+    @Test("Two join answers posted in reverse order are each decided on their own: the later join first, the earlier after it")
+    func joinAnswersDecideIndependentlyOfPostOrder() async throws {
+        let (_, _, manager) = try await retireRouter(disableBudget: true)
+        let land = try await canJoinLand(manager)
+        let adapter = land.transportAdapter
+        let a = SessionID("rev-a-\(UUID())"), b = SessionID("rev-b-\(UUID())")
+        let aAnswer = TestGate()
+        defer { aAnswer.open() }
+        await adapter.installHolds(HoldRegistry().on(.joinAnswerStep, arrival: 1) { await aAnswer.arrive() }.hook)
+
+        let first = startDirect(adapter, a, player: "a", client: ClientID("a"))
+        try #require(await aAnswer.waitForArrivals(1), "A's answer never reached its post")
+        let second = startDirect(adapter, b, player: "b", client: ClientID("b"))
+        #expect(try await second.value != nil, "B's answer waited for A's")
+        #expect(await adapter.joinBookkeepingForTesting(a).expectedAdmission, "A was decided before its post")
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("b")) == [b])
+        aAnswer.open()
+        #expect(try await first.value != nil)
+        #expect(await adapter.membershipSessionIDs(for: PlayerID("a")) == [a])
+        await land.keeper.forceShutdown()
+    }
 }
