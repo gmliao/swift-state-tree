@@ -3721,9 +3721,6 @@ package actor TransportAdapter: TransportDelegate {
         logJoinEndLeaveFailure(plan, failure)
     }
 
-    /// Tests: user-thrown error objects kept for their callers (r18's extension: zero after every end).
-    var joinAnswerThrownCountForTesting: Int { joinAnswerThrown.count }
-
     /// Owed join-answer calls in flight (tests wait for zero).
     private var joinAnswerOwedInFlight = 0
     private var joinAnswerOwedIdleWaiters: [CheckedContinuation<Void, Never>] = []

@@ -132,7 +132,7 @@ struct JoinEndFailureTests {
             caught = error
         }
         #expect((caught as? CanJoinProbeError) === thrown, "the caller got \(String(describing: caught))")
-        #expect(await h.adapter.joinAnswerThrownCountForTesting == 0, "the adapter kept the user's error after the answer")
+        #expect(await h.adapter.joinAnswerResidueForTesting().thrown == 0, "the adapter kept the user's error after the answer")
         #expect(await h.adapter.membershipSessionIDs(for: PlayerID("p")).isEmpty)
     }
 }
