@@ -100,11 +100,11 @@ struct PrologueR3RowsTests {
         try await keeper.leave(playerID: player, clientID: client) // keeper-entry: allow arm the empty-room timer
         await keeper.stepTickOnce() // keeper-entry: allow apply the leave
         let core = try #require(keeper.liveTurns)
-        let ticket = try #require(await core.destroyTicketForTesting())
+        try #require(await core.destroyTimerArmedForTesting())
         let join = Self.startJoin(keeper)
         await join.waitForIntake()
         try #require(await keeper.testPort.settle(within: testHangBound) == .settled)
-        let snapshot = try await Self.fireAndStepRearm(core, keeper: keeper, ticket: ticket)
+        let snapshot = try await Self.fireAndStepRearm(core, keeper: keeper)
         try #require(snapshot.failure?.kind == .keeperReentry, "\(snapshot)")
         #expect(snapshot.drainRequested, "\(snapshot)")
         try #require(await withinHangBound { await keeper.waitUntilDrained() }, "The land did not drain")
@@ -139,10 +139,10 @@ struct PrologueR3RowsTests {
     }
 
     private static func fireAndStepRearm(
-        _ core: isolated LiveLandTurns, keeper: LandKeeper<PrologueState>, ticket: DestroyTicket
+        _ core: isolated LiveLandTurns, keeper: LandKeeper<PrologueState>
     ) throws -> StepEnd {
         try #require(core.core.read { $0.hasJoinInFlight })
-        core.sendNoted(.destroyTimerFired(ticket))
+        core.sendNoted(.destroyTimerFired)
         try #require(core.store.withSide { $0.destroyFiringIgnored })
         return observeStep(core, keeper, .tickDue()) { label in
             if label == "destroy-timer-installed" {

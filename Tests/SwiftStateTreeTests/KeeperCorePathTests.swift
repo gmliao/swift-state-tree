@@ -299,8 +299,14 @@ extension LiveLandTurns {
         store.withSide { side in side.coreInputReplies.closesIntakeForTesting = true }
         _ = try? await callNoted(.awaitInitialized, cancellation: .ignoresCancel)
     }
-    /// The armed empty-room timer's ticket on the core's side (tests).
-    func destroyTicketForTesting() -> DestroyTicket? { store.withSide { $0.destroyTicket } }
+    /// Whether the empty-room timer's `.destroyTimer` key is armed on the core (#1446, tests).
+    func destroyTimerArmedForTesting() -> Bool { store.withSide { $0.destroyTimerArmedOnCore } }
+    /// The armed empty-room timer's fire, sent as its timer sends it (#1446, tests): a row calls
+    /// it only after `destroyTimerArmedForTesting()` held. Awaited: a fire that started a drain
+    /// or found one running answers once that drain ends.
+    func fireDestroyTimerForTesting() async {
+        _ = try? await callNoted(.destroyTimerFired, cancellation: .ignoresCancel)
+    }
     /// The callers waiting in the core's barrier (tests).
     func barrierWaitersForTesting() -> Int { core.barrierWaitersForTesting }
     /// The barrier's waiters on exactly `key` (#953).
@@ -2027,10 +2033,10 @@ struct KeeperCoreDestroyTimerTests {
         try await keeper.join(playerID: playerID, clientID: clientID, sessionID: SessionID("s1"))
         try await keeper.leave(playerID: playerID, clientID: clientID)
         let core = try #require(keeper.liveTurns)
-        let ticket = try #require(await core.destroyTicketForTesting(), "the last leave arms the timer")
+        try #require(await core.destroyTimerArmedForTesting(), "the last leave arms the timer")
         await core.closeIntakeForTesting()
         #expect(!keeper.isDraining)
-        if case .timedOut = await raceDeadline(.seconds(10), { await core.destroyTimerFired(ticket) }) {
+        if case .timedOut = await raceDeadline(.seconds(10), { await core.fireDestroyTimerForTesting() }) {
             Issue.record("the firing never returned"); return
         }
         #expect(keeper.isDraining, "the closed intake refused the firing")
@@ -2049,10 +2055,10 @@ struct KeeperCoreDestroyTimerTests {
         try await keeper.join(playerID: playerID, clientID: clientID, sessionID: SessionID("s1"))
         try await keeper.leave(playerID: playerID, clientID: clientID)
         let core = try #require(keeper.liveTurns)
-        let ticket = try #require(await core.destroyTicketForTesting(), "the last leave arms the timer")
+        try #require(await core.destroyTimerArmedForTesting(), "the last leave arms the timer")
         await core.endCoreForTesting()
-        #expect(ticket.installedTask?.isCancelled == true, "the end left the armed timer asleep")
-        if case .timedOut = await raceDeadline(.seconds(10), { await core.destroyTimerFired(ticket) }) {
+        #expect(await keeper.destroyDeadlineForTesting() == nil, "the end left the armed timer's key live (#1446)")
+        if case .timedOut = await raceDeadline(.seconds(10), { await core.fireDestroyTimerForTesting() }) {
             Issue.record("the firing after the end parked its caller")
         }
     }

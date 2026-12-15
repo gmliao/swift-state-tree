@@ -6222,7 +6222,7 @@ extension KeeperCoreDifferentialTests {
         defer { hold.release() }
         pair.harness.armedDrainStartGate.arm(hold)
         let ticket = await armDestroyTicketForTesting(pair.harness)
-        await pair.harness.drive(.destroyTimerFired(ticket))
+        await pair.harness.drive(.destroyTimerFired)
         guard await hold.waitUntilEntered("the timer's drain start") else { return }
         let drainSteps = await pair.harness.steppedCount("inputDrainDue")
         await pair.harness.drive(.inputDrainDue)

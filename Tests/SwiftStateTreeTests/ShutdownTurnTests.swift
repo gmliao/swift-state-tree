@@ -436,9 +436,9 @@ struct ShutdownTurnTests {
         try await join(keeper, .inTurn, [(p1, c1, s1)])
         try await keeper.leave(playerID: p1, clientID: c1, sessionID: s1) // keeper-entry: allow the last leave arms the empty-room timer, as emptyRoomDrainBeforeTheTurn
         let core = try #require(keeper.liveTurns)
-        let ticket = try #require(await core.destroyTicketForTesting(), "the last leave arms the timer")
+        try #require(await core.destroyTimerArmedForTesting(), "the last leave arms the timer")
         let failure = LandFailure(kind: .syncPlan, detail: "posted before the firing", position: LandFailurePosition(stage: .syncPhase))
-        await postFailureThenFireTimer(core, keeper, failure, ticket)
+        await postFailureThenFireTimer(core, keeper, failure)
         if case .timedOut = await raceDeadline(.seconds(10), { await keeper.waitUntilDrainStartedForTesting() }) {
             Issue.record("no drain started"); return
         }
@@ -458,8 +458,8 @@ struct ShutdownTurnTests {
         try await keeper.leave(playerID: p1, clientID: c1, sessionID: s1)
         #expect(await keeper.playerCount() == 0)
         let core = try #require(keeper.liveTurns)
-        let ticket = try #require(await core.destroyTicketForTesting(), "the last leave arms the timer")
-        await fireTimerAfterTheStopStep(core, ticket)
+        try #require(await core.destroyTimerArmedForTesting(), "the last leave arms the timer")
+        await fireTimerAfterTheStopStep(core)
         let drainStart = WatermarkGate()
         defer { drainStart.release() }
         await keeper.installHolds(holdsDrainStart: true) { point in
@@ -652,17 +652,17 @@ private func failAfterTheLeaveStep(_ core: isolated LiveLandTurns, _ failure: La
 /// stop queued behind it.
 /// Posts the failure mail and the timer's firing in one segment on the core: no step runs
 /// between them, so the firing's step is the first that can see the mail.
-private func postFailureThenFireTimer(_ core: isolated LiveLandTurns, _ keeper: LandKeeper<ShutdownTurnState>, _ failure: LandFailure, _ ticket: DestroyTicket) {
+private func postFailureThenFireTimer(_ core: isolated LiveLandTurns, _ keeper: LandKeeper<ShutdownTurnState>, _ failure: LandFailure) {
     keeper.notePendingFailure(failure)
-    core.sendNoted(.destroyTimerFired(ticket))
+    core.sendNoted(.destroyTimerFired)
 }
 
-private func fireTimerAfterTheStopStep(_ core: isolated LiveLandTurns, _ ticket: DestroyTicket) {
+private func fireTimerAfterTheStopStep(_ core: isolated LiveLandTurns) {
     let fired = LeaveStepOnce()
     core.store.withSide { side in
         side.onInputSteppedForTesting = { [unowned core] name in
             guard name == "shutdown", fired.take() else { return }
-            core.assumeIsolated { $0.sendNoted(.destroyTimerFired(ticket)) } // lint-allow: turns-isolated: the post-step hook runs on the core inside the stop's step; it posts the timer's firing as the next input
+            core.assumeIsolated { $0.sendNoted(.destroyTimerFired) } // lint-allow: turns-isolated: the post-step hook runs on the core inside the stop's step; it posts the timer's firing as the next input
         }
     }
 }

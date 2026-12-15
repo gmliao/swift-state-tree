@@ -61,7 +61,7 @@ struct PrologueR2RowsTests {
         try await keeper.leave(playerID: player, clientID: client) // keeper-entry: allow arm the empty-room timer
         await keeper.stepTickOnce() // keeper-entry: allow apply the leave before starting the refused join
         let core = try #require(keeper.liveTurns)
-        let ticket = try #require(await core.destroyTicketForTesting())
+        try #require(await core.destroyTimerArmedForTesting())
         let session = SessionID("refused-session")
         keeper.testPort.attach(KeeperHarnessSeams(joinReplied: { [weak keeper] replied in
             if replied == session { keeper?.notePendingFailure(r2Failure("during join pruning")) }
@@ -72,7 +72,7 @@ struct PrologueR2RowsTests {
         )
         await join.waitForIntake()
         try #require(await keeper.testPort.settle(within: testHangBound) == .settled)
-        let snapshot = try await fireAndReadPruningStep(core, keeper, ticket)
+        let snapshot = try await fireAndReadPruningStep(core, keeper)
         try #require(snapshot.failure == "during join pruning")
         #expect(snapshot.drainRequested, "The step that took the failure did not request teardown")
     }
@@ -120,10 +120,10 @@ struct PrologueR2RowsTests {
 }
 
 private func fireAndReadPruningStep(
-    _ core: isolated LiveLandTurns, _ keeper: LandKeeper<PrologueState>, _ ticket: DestroyTicket
+    _ core: isolated LiveLandTurns, _ keeper: LandKeeper<PrologueState>
 ) throws -> (failure: String?, drainRequested: Bool) {
     try #require(core.core.read { $0.hasJoinInFlight })
-    core.sendNoted(.destroyTimerFired(ticket))
+    core.sendNoted(.destroyTimerFired)
     try #require(core.store.withSide { $0.destroyFiringIgnored })
     // Step only the tick so no queued input can request teardown before the snapshot.
     core.core.step(.tickDue(), caller: nil)
