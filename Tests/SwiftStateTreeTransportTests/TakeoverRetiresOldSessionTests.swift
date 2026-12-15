@@ -1764,7 +1764,9 @@ extension TakeoverRetiresOldSessionTests {
     /// the queue) a session's second join is queued before its first join's end. The second
     /// start runs first, finds the first attempt's record and is refused (one attempt per
     /// session at a time), so the session can't be bound to a second player and its disconnect
-    /// leaves the first player's entry.
+    /// leaves the first player's entry. Since #546 B3-3d 1c-2c the first join's answer is no lane
+    /// item: it is decided when the keeper answers, before the second start runs, which then finds
+    /// the session joined as the first player and is refused.
     @Test("A direct second join queued before its own first end is refused: the session isn't rebound, and its disconnect leaves the first player")
     func joinEndDoesntPassItsOwnSessionsStart() async throws {
         let (_, _, manager) = try await retireRouter(disableBudget: true)
@@ -1790,10 +1792,8 @@ extension TakeoverRetiresOldSessionTests {
         try #require(await queued.waitForArrivals(3))
         try #require(await adapter.joinBookkeepingForTesting(session).expectedAdmission)
         firstOutcome.open()
-        try #require(await queued.waitForArrivals(4))
-        resolver.open()
-
         #expect(try await first.value != nil)
+        resolver.open()
         #expect(try await second.value == nil, "the end overtook its own session's earlier-queued second start")
         _ = try await running.value
         await adapter.onDisconnect(sessionID: session, clientID: client)
@@ -1801,10 +1801,11 @@ extension TakeoverRetiresOldSessionTests {
         await land.keeper.forceShutdown()
     }
 
-    /// Two ends waiting behind a running start run in the order they were queued (from a
-    /// second reader's probe on #1196). The second end's registration is held; by then only
-    /// the first end has removed its record.
-    @Test("Two queued join ends run in the order they entered the membership queue")
+    /// Two join answers are decided in the order they were posted, beside a running start (from
+    /// a second reader's probe on #1196; since #546 B3-3d 1c-2c an answer is the credited mail,
+    /// not a queued end item). The second answer is held before its post; by then only the
+    /// first answer's decision has removed its record.
+    @Test("Two join answers are decided in the order they were posted, beside a running start")
     func queuedJoinEndsKeepTheirOrder() async throws {
         let (_, _, manager) = try await retireRouter(disableBudget: true)
         let land = try await canJoinLand(manager)
@@ -1828,15 +1829,12 @@ extension TakeoverRetiresOldSessionTests {
         try #require(await bOutcome.waitForArrivals(1))
         let running = startDirect(adapter, blocker, player: "blocker", client: ClientID("blocker"))
         try #require(await resolver.waitForArrivals(1))
-        // A's end, then B's end, both behind the blocker's running start.
+        // A's answer, then B's, while the blocker's start runs.
         aOutcome.open()
-        try #require(await queued.waitForArrivals(4))
         bOutcome.open()
-        try #require(await queued.waitForArrivals(5))
-        resolver.open()
-
         try #require(await secondRegistration.waitForArrivals(1))
-        #expect(await !adapter.joinBookkeepingForTesting(a).expectedAdmission, "the later-queued end ran before the earlier-queued end")
+        resolver.open()
+        #expect(await !adapter.joinBookkeepingForTesting(a).expectedAdmission, "the earlier-posted answer wasn't decided first")
         #expect(await adapter.joinBookkeepingForTesting(b).expectedAdmission)
         secondRegistration.open()
         _ = try await first.value
