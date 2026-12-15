@@ -10,7 +10,11 @@
 /// Sorted keys and their values in two parallel arrays, found by binary search: lookup is
 /// O(log n), insert and remove O(n) (a shift), iteration a walk of the arrays. Made for the
 /// small maps the framework keeps (one land's sessions); measured on #1580 against `Dictionary`
-/// at 5, 50 and 500 entries. Its operations are `@inlinable`, so a client in another module gets
+/// at 5, 50 and 500 entries.
+///
+/// `Key`'s `<` must be a strict total order: no `Double.nan` or other floating-point keys, whose
+/// NaN is neither less, greater nor equal, so a NaN key could be stored twice and the map's order
+/// would no longer hold. Its operations are `@inlinable`, so a client in another module gets
 /// them specialized for its own key and value types.
 @PlainData
 public struct SortedMap<Key: Comparable, Value> {
@@ -39,6 +43,13 @@ public struct SortedMap<Key: Comparable, Value> {
             sortedKeys.append(key)
             sortedValues.append(value)
         }
+    }
+
+    /// A map of keys already ascending and unique, with their values in the same order. For
+    /// callers that have checked both; it doesn't sort or check again.
+    @usableFromInline init(checkedSortedKeys keys: [Key], values: [Value]) {
+        sortedKeys = keys
+        sortedValues = values
     }
 
     /// The number of entries.
@@ -157,6 +168,7 @@ extension SortedMap: Codable where Key: Codable, Value: Codable {
             throw DecodingError.dataCorruptedError(
                 in: container, debugDescription: "SortedMap: duplicate key \(pairs[index].0)")
         }
-        self.init(uniqueKeysWithValues: pairs)
+        // Sorted and checked above: no second sort, and no precondition reachable from decoding.
+        self.init(checkedSortedKeys: pairs.map(\.0), values: pairs.map(\.1))
     }
 }
