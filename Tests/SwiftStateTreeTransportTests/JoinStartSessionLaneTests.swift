@@ -69,12 +69,13 @@ private struct JoinStartLaneFixture {
     }
 
     /// The library's join (the router's path), as `TransportAdapterRegisterSessionTests` joins.
-    func join(_ session: SessionID, _ client: ClientID, as player: PlayerID) async throws -> Bool {
+    func join(_ session: SessionID, _ client: ClientID, as player: PlayerID, attempt: UInt64? = nil) async throws -> Bool {
         await adapter.onConnect(sessionID: session, clientID: client)
         return try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
             playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
             clientID: client, sessionID: session, authInfo: nil,
-            joinResponse: JoinStartLaneFixture.joinResponse
+            joinResponse: JoinStartLaneFixture.joinResponse,
+            joinAttempt: attempt
         ) != nil
     }
 }
@@ -163,6 +164,31 @@ struct JoinStartSessionLaneTests {
         #expect(await f.keeper.currentState().joins == 1)
         #expect(await f.keeper.playerCount() == 1)
         #expect(await f.adapter.membershipLanesForTesting().allFree)
+    }
+
+    /// D1, numbered (#548, #1596's review): r6b's shape through the adapter's public numbered
+    /// overload, `performJoin(…, joinAttempt:)`, which carries no attempt end. s1's join
+    /// (attempt 1) is held at the keeper's facade while s2's (attempt 2), of the same player,
+    /// joins; released, s1's late intake is refused by the keeper as stale: s2 keeps the entry,
+    /// and nothing is left.
+    @Test("D1n: an older numbered join through performJoin, held before intake, is refused at the keeper's intake; the newer keeps the entry")
+    func numberedOlderJoinIsRefusedAtIntake() async throws {
+        let f = await JoinStartLaneFixture()
+        let s1 = SessionID("d1n-older"), s2 = SessionID("d1n-newer")
+        let c1 = ClientID("d1n-c1"), c2 = ClientID("d1n-c2"), player = PlayerID("d1n-p")
+        let held = TestGate()
+        defer { held.open() }
+        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 1) { await held.arrive() }.hook)
+        let first = Task { try await f.join(s1, c1, as: player, attempt: 1) }
+        try #require(await held.waitForArrivals(1), "s1's keeper join never reached the facade")
+        #expect(try await f.join(s2, c2, as: player, attempt: 2), "s2 didn't join while s1 was held")
+
+        held.open()
+        let older = await first.result
+        #expect((try? older.get()) != true, "the older numbered join joined: \(older)")
+        #expect(await f.keeper.entrySession(for: player)?.sessionID == s2, "the older join took the newer entry")
+        #expect(await f.keeper.playerCount() == 1)
+        #expect(await f.keeper.currentState().leaves == 0, "the newer session's entry was left")
     }
 
     /// D1, direct joins (Main's pin for r6b's fix): a direct join has no attempt number, so no
