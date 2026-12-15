@@ -1718,17 +1718,21 @@ package actor TransportAdapter: TransportDelegate {
 
     /// The keeper's leave of a disconnect's plan, which triggers the leave's sync. Awaited by the
     /// leave chain's `keeperLeave` worker, through the keeper port the flows' behavior holds.
-    /// A failure of OnLeave is logged and the disconnect goes on.
+    /// A failure of OnLeave is logged and the disconnect goes on. The adapter names the keeper's
+    /// entry by generation whenever the plan knows it (`memberEntry`), never by IDs: a direct
+    /// join's client ID need not be the transport's, and the keeper's identity leave drops a
+    /// mismatched one (#1586).
     static func keeperLeave(_ plan: LeavePlan, keeper: any AdapterKeeperPort) async -> (any Error)? {
         guard let playerID = plan.playerID else { return nil }
         do {
-            if plan.attemptInFlight {
+            if let memberEntry = plan.memberEntry {
+                try await keeper.leaveEntry(playerID: playerID, generation: memberEntry)
+            } else if plan.attemptInFlight {
                 // No generation: the binding was made by `registerSession`, which makes no
                 // keeper entry. An entry a host put in the keeper for that player by a join on
                 // the keeper directly isn't left here: the public leave names entries by client
                 // and session, and could remove the one the join in flight inserted under the
                 // same IDs. The host that made it leaves it.
-                if let memberEntry = plan.memberEntry { try await keeper.leaveEntry(playerID: playerID, generation: memberEntry) }
             } else {
                 try await keeper.leave(playerID: playerID, clientID: plan.clientID, sessionID: plan.sessionID)
             }
