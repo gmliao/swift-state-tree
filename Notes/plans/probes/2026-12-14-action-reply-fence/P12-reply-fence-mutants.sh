@@ -8,7 +8,7 @@
 #   M2-fs  M2-f and M2-s together
 set -uo pipefail
 TA=Sources/SwiftStateTreeTransport/TransportAdapter.swift
-FILTER='TransportAdapterActionJobTests/(staleAnswerAfterReconnect|staleIntakeAnswer|disconnectDuringSubmitReturn|disconnectWithHeldActions)'
+FILTER='TransportAdapterActionJobTests/(staleAnswerAfterReconnect|staleIntakeAnswer|disconnectDuringSubmitReturn|disconnectDropsPendingResponses)'
 END_OLD='        actionResponseTickets.end(ActionResponseKey(sessionID))'
 END_NEW='        _ = ActionResponseKey(sessionID) // M2-e'
 FIN_OLD='        guard actionResponseTickets.isCurrent(ticket) else { return }'
