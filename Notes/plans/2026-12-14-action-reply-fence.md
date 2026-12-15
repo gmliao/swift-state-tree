@@ -1,5 +1,9 @@
 # Plan: the adapter's remaining actor paths onto its core (#1312, B2 rows A15–A18, A29, A30)
 
+Rev 3, plan only. Base: main at 7d11329f6 for §5.1; rev 2.1's base (2089e502) for the rest.
+
+**Rev 3** starts M2's revision (§5): §5.1 reads today's action reply fence at 7d11329f6 (P11) and pins which of its layers stops which race, by mutants on the rows that pin it (P12). It settles nothing of M2's open questions yet; it is the base M2's shape is checked against.
+
 Rev 2.1, plan only. Base: main at 2089e502.
 
 **Rev 2.1** folds in Review's NOT GO on rev 2 (a7d663741):
@@ -154,7 +158,8 @@ Each needs its own plan revision, with probes, before its pull request. Each ope
   - a flow per action and per event;
   - the keeper calls as requests;
   - the answer emitted from the step;
-  - the instance ended by `flowEnd(where:)` at the connection's end.
+  - the instance ended by `flowEnd(where:)` at the connection's end;
+  - **the fence in the result's step** (rev 3, §5.1): the answer spans two turns, the request out and the result in. So the step that takes the result checks the connection's fence **before** it counts the answer and encodes it, not only before the enqueue (P13: an encode failure of an ended connection's answer would fail the land). The same holds for the intake's ACK and error, which come back after `submitAction`'s await.
 - **Open questions:**
   - **Two lifetimes, kept apart** (M4). The intake (submit, then the sequence) and the pending answer have different lifetimes. Holds release only when an instance exits, so the intake and the answer can't share one instance's hold. Two instances, or an answer that holds nothing?
   - **The pending sequence's consumer, exactly once** (M3). Today `awaitActionResult` is started even after the connection ended (TA:7141–7177; `KeeperOwner.swift:273–285, 329–344`), so the keeper's result is consumed. An abandoned instance must not leave it unconsumed. Extend `TransportAdapterActionJobTests:326–344` with an abandonment before the result.
@@ -168,6 +173,38 @@ Each needs its own plan revision, with probes, before its pull request. Each ope
 - **Acceptance rows q1 and q2:**
   - **q1:** an ACK held across a same-connection keeper-only leave and rejoin is delivered;
   - **q2:** an old connection's pending answer isn't sent after a new connection took its `SessionID` before the old disconnect ran.
+
+### 5.1 M2: the action reply's fence today (rev 3, P11 at 7d11329f6)
+
+**What it guards.** A client's action gets its answer (an ACK, a response or an error) from the adapter. An action with resolvers on a tick land comes back pending, and a task answers it later. The fence: no answer of an old connection reaches a later connection that took the same `SessionID`, also though the ID contract (#652) says a transport never reuses one.
+
+**The ticket** (`actionResponseTickets`, a `GenerationTable<ActionResponseKey>`, TA:623):
+- **issued** per request, at `handleActionRequest`'s entry, reusing the session's live ticket or issuing one (TA:7385);
+- **ended** in `endSessionOwnState` (TA:1630), which also cancels and drops the session's pending tasks (:1631). Two callers: the disconnect's act (TA:1688) and a join end that found its connection closed (`joinEndUndoClosed`, TA:3986);
+- **checked** in three layers:
+  1. the pending task's registration, in the segment `submitAction` returned in (TA:7476): a disconnect during that await means no task is tracked;
+  2. the pending answer, after its hold `.actionResponse` (TA:7494, 7496): a stale task answers nothing and untracks nothing;
+  3. each send, in the send's own segment (`ifCurrent`, TA:7629 for a response, TA:7736 for an error), so a send after an await is still fenced.
+
+**The rows that pin it** (TransportAdapterActionJobTests): `disconnectDropsPendingResponses` (:260), `staleAnswerAfterReconnect` (:283, M2's q2), `disconnectDuringSubmitReturn` (:325), `staleIntakeAnswer` (:347, both arguments).
+
+**Which layer stops which race** (P12 at main 7d11329f6, macOS debug; each mutant built and run on the four rows, then reverted):
+
+| Mutant | `disconnectDropsPendingResponses` | `staleAnswerAfterReconnect` (q2) | `disconnectDuringSubmitReturn` | `staleIntakeAnswer` (both) |
+|---|---|---|---|---|
+| none (control) | ✔ | ✔ | ✔ | ✔ |
+| M2-e: the end not called | ✔ | ✘ :313, :318 (A's answer reaches the new connection) | ✘ :339 (a task is tracked for the ended connection) | ✘ :369 ×2 |
+| M2-f: layer 2 removed | ✔ | ✔ | ✔ | ✔ |
+| M2-s: layer 3 removed | ✔ | ✔ | ✔ | ✘ :369 ×2 |
+| M2-fs: layers 2 and 3 removed | ✔ | ✘ :313, :318 | ✔ | ✘ :369 ×2 |
+
+What it says:
+- **The end is the one load-bearing write.** Without it the old request's ticket stays current, and the new connection's request reuses it (`ticket(for:) ?? issue`), so every check passes for the old answer.
+- **Layers 2 and 3 back each other up for a pending answer's send**: either one alone drops it (M2-f and M2-s green on q2; M2-fs red). **An intake's answer has only layer 3**: it is sent from `handleActionRequest` after `submitAction`'s await, with no task, so M2-s alone turns `staleIntakeAnswer` red.
+- **Layer 2's own case is the work before the send.** Past the guard, a stale answer is still counted (`incrementActions`, `incrementErrors`) and encoded, and an encode failure ends the land (`submitNotedFailure`): a stale answer of an ended connection would fail a land that every live session still uses. Layer 3 checks only the send. No row pinned this. P13 adds one: a stale failed answer, held at `.actionResponse` across the disconnect, with the error reply's encode faulted; the output gate must stay open. At main 7d11329f6 it is green as is and red under M2-f (`TransportAdapterActionJobTests.swift:391`, `!f.adapter.outputGate.isClosed`). So layer 2 is necessary, and M2's core shape keeps a check before the answer's encode, not only at the send. M2's PR adds P13's row to the suite.
+- **Layer 1** (the registration check) has no row of its own: under M2-e, `disconnectDuringSubmitReturn` goes red at the task count, which is layer 1's effect, but no mutant removes layer 1 alone. M2's revision either adds that mutant or folds the layer into the core's shape.
+
+For M2's shape: a core fence must end at the same two sites (the disconnect's act and `joinEndUndoClosed`), and it must check in the send's own segment, because both the pending answer and the intake's answer reach the send after an await. Note: under #546 B3-3d 1c-2c and 1c-2d, `joinEndUndoClosed`'s end moves into the join answer's decision; M2's revision re-reads that end site by meaning on the code after them, not by this line.
 
 **M3: land-failure closes (A30).**
 - **Shape:** the per-session state ends in a core step.
@@ -221,6 +258,10 @@ Each needs its own plan revision, with probes, before its pull request. Each ope
 - **Neither touches** the ingress's checks or the routing table.
 
 ## Probes
+
+Probes: none — rev 3's fold of Review on #1587 (s1, n1) moves §5.1's conclusion into M2's Shape bullets and adds a re-read note; P12 and P13 are its evidence.
+
+Probes: P11 — `Notes/plans/probes/2026-12-14-action-reply-fence/P11-reply-fence-sites.sh`, output `P11-reply-fence-sites.out`, git grep at main 7d11329f6, no build (rev 3): §5.1's sites and rows. P12 — `Notes/plans/probes/2026-12-14-action-reply-fence/P12-reply-fence-mutants.sh`, output `P12-reply-fence-mutants.out`, at main 7d11329f6, built and run (macOS debug, Swift 6.4.2): §5.1's layer table. P13 — `Notes/plans/probes/2026-12-14-action-reply-fence/P13-answer-guard-row.sh`, output `P13-answer-guard-row.out`, at main 7d11329f6, built and run on another macOS machine (debug), relayed: layer 2's own case, M2-f red.
 
 - `Notes/plans/probes/2026-12-14-action-reply-fence/P1-answer-sites.sh` through `P4-connection-scope.sh` (`.out`), rev 0 and rev 0.1: today's answer sites and fences.
 - `Notes/plans/probes/2026-12-14-action-reply-fence/P5-a-table-audit.sh` (`.out`), rev 1 at 2089e502: the source locations for §1.

@@ -1,0 +1,27 @@
+# commit 7d11329f64efa11a6e657642609cd5bf9694f23a · GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+== the table and the pending tasks
+620:    private var actionResponseTasks: [SessionID: [Int64: Task<Void, Never>]] = [:]
+623:    private var actionResponseTickets = GenerationTable<ActionResponseKey>()
+== issued: per request, reusing the session's live ticket
+7385:        let ticket = actionResponseTickets.ticket(for: ActionResponseKey(sessionID)) ?? actionResponseTickets.issue(ActionResponseKey(sessionID))
+== ended: the session's end (disconnect), with the tasks cancelled
+1610:    private func endSessionOwnState(_ sessionID: SessionID) {
+1630:        actionResponseTickets.end(ActionResponseKey(sessionID))
+1631:        actionResponseTasks.removeValue(forKey: sessionID)?.values.forEach { $0.cancel() }
+== who calls endSessionOwnState
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1688:        endSessionOwnState(sessionID)
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3986:        endSessionOwnState(sessionID)
+== checked: the task's registration, the answer after its hold, each send in its own segment
+7476:        guard actionResponseTickets.isCurrent(ticket) else {
+7494:        await holds.at(.actionResponse)
+7496:        guard actionResponseTickets.isCurrent(ticket) else { return }
+7629:            let sent: Void? = actionResponseTickets.ifCurrent(ticket) { _ in
+7736:            let sent: Void? = actionResponseTickets.ifCurrent(ticket) { _ in
+== the pending answer's task: awaits the keeper's slot, then hops back
+7461:                outcome = .success(try await keeper.awaitActionResult(sequence: sequence))
+7465:            await self?.finishActionResponse(
+== the rows that pin it
+260:    @Test("A disconnect with held actions: nothing is sent to the session, no task stays tracked, the keeper's slots are read")
+283:    @Test("An old connection's pending answer, held until the SessionID reconnected with a new pending action, is dropped")
+325:    @Test("A disconnect while submitAction returns a pending job: no task is tracked, nothing is sent, the slot is read")
+347:    @Test("An ACK or an intake error held on its way back from the keeper across a disconnect and a reconnect is dropped", arguments: [false, true])

@@ -1,0 +1,6 @@
+# commit 7d11329f64efa11a6e657642609cd5bf9694f23a · run on another macOS machine, debug, relayed (the script as in this plan; the tree restored afterwards)
+== control (no mutant)
+✔ Test "P13: a stale pending answer whose error reply can't encode is dropped, and the land doesn't fail" passed.
+== M2-f
+✘ Test "P13: a stale pending answer whose error reply can't encode is dropped, and the land doesn't fail" recorded an issue at TransportAdapterActionJobTests.swift:391:9: Expectation failed: !f.adapter.outputGate.isClosed
+✘ Test "P13: a stale pending answer whose error reply can't encode is dropped, and the land doesn't fail" failed with 1 issue.
