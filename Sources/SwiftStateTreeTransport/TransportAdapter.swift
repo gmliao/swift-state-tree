@@ -1236,7 +1236,10 @@ package actor TransportAdapter: TransportDelegate {
             maxReleasesPerBatch: LandTurnCoreLimits.maxReleasesPerBatch, clock: clock,
             // The keeper's entry notices (row c): a refused post would lose a mark, so the box
             // holds as many as the core's queue.
-            mailboxCapacity: LandTurnCoreLimits.queueLimit
+            mailboxCapacity: LandTurnCoreLimits.queueLimit,
+            // One credit per join attempt between its intake and its answer's take (#546 B3-3d
+            // 1c-2c, plan B9, §R5.2): the bound the intake uses for parked inputs.
+            mailCreditLimit: LandTurnCoreLimits.queueLimit
         )
         self.mailbox = core.mailbox
         self.transport = transport

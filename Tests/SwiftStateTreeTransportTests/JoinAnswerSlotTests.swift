@@ -43,3 +43,22 @@ struct JoinAnswerSlotTests {
         #expect(await h.adapter.membershipSessionIDs(for: PlayerID("deny")).isEmpty)
     }
 }
+
+@Suite("#546 B3-3d 1c-2c B9: the adapter's mail credits")
+struct AdapterMailCreditTests {
+    /// Row r21 (plan B9, §R5.2): the adapter's core reserves `LandTurnCoreLimits.queueLimit` mail
+    /// credits, one per join attempt between its intake and its answer's take; the next is nil,
+    /// which the intake answers `queueFull`. At D0's default (0) the first is nil.
+    @Test("The adapter reserves queueLimit mail credits, and no more")
+    func creditsBoundedByQueueLimit() async throws {
+        let definition = Land("adapter-mail-credit", using: JoinAnswerSlotState.self) { Rules {} }
+        let h = try await AdapterTestHarness(definition, initialState: JoinAnswerSlotState(), landID: "adapter-mail-credit")
+        var credits: [MailCredit<AdapterMachine.Mail>] = []
+        while credits.count <= LandTurnCoreLimits.queueLimit, let credit = h.adapter.reserveMail() {
+            credits.append(credit)
+        }
+        #expect(credits.count == LandTurnCoreLimits.queueLimit, "the adapter reserved \(credits.count) credits")
+        credits.removeAll()
+        #expect(h.adapter.reserveMail() != nil, "a dropped credit gives its slot back")
+    }
+}
