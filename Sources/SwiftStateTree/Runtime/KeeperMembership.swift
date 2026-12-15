@@ -43,6 +43,9 @@ struct KeeperMembership {
     /// release of `leaveWindow` ended it.
     private(set) var leaveFlowWindows: [UInt64: KeeperLeaveFlowWindow] = [:]
     private(set) var leaveFlowNumbers: UInt64 = 0
+    /// The leaves that removed nothing, by reason (`leaveBegin`'s `.done` without a removal).
+    /// Bookkeeping only: no land state, not in the state hash or a snapshot.
+    private(set) var leaveDrops: KeeperLeaveDrops = KeeperLeaveDrops()
 
     // MARK: Attempts
 
@@ -72,6 +75,11 @@ struct KeeperMembership {
     /// F-a: a keeper leave of `sessionID`'s player marks that session's join attempts in flight,
     /// which their resolve and commit links refuse as superseded (main's answer for a leave
     /// during OnJoin's resolvers, R2).
+    /// Counts a leave that removed nothing, by `reason`.
+    mutating func noteLeaveDropped(_ reason: KeeperLeaveDrop) {
+        leaveDrops.count(reason)
+    }
+
     mutating func noteSessionLeft(of player: PlayerID, sessionID: SessionID) {
         for (key, record) in joinAttempts where record.sessionID == sessionID && record.requested == player {
             joinAttempts[key]?.sessionLeft = true
@@ -186,5 +194,61 @@ struct KeeperMembership {
             }
         }
         return violations
+    }
+}
+
+/// Why a leave removed nothing.
+package enum KeeperLeaveDrop: Sendable {
+    /// No entry for the player: a second leave, or a leave after the entry's removal.
+    case notFound
+    /// The leave named an entry by its generation, and a newer entry replaced it (a kick's or a
+    /// takeover's leave, `leaveEntry`).
+    case entryMoved
+    /// Another client, and the leave names another session than the entry's: a stale leave
+    /// after a takeover by another client.
+    case clientMismatchOtherSession
+    /// Another client on the entry's own session: never a stale leave (a session ID names one
+    /// connection), so the entry outlives the session it was left for (#1586's class). Logged
+    /// as a warning.
+    case clientMismatchOwnSession
+    /// Another client, and the leave names no session (the host's two-argument `leave`): a
+    /// host error or a deliberate stale leave, which the keeper can't tell apart.
+    case clientMismatchNoSession
+    /// The same client, another session than the entry's: a stale leave after the client
+    /// joined again on a new connection.
+    case sessionMismatch
+}
+
+/// The keeper's dropped leaves, one count per `KeeperLeaveDrop` (`LandKeeper.leaveDrops`).
+@PlainData
+package struct KeeperLeaveDrops: Sendable, Equatable {
+    package var notFound: Int = 0
+    package var entryMoved: Int = 0
+    package var clientMismatchOtherSession: Int = 0
+    package var clientMismatchOwnSession: Int = 0
+    package var clientMismatchNoSession: Int = 0
+    package var sessionMismatch: Int = 0
+
+    package init(
+        notFound: Int = 0, entryMoved: Int = 0, clientMismatchOtherSession: Int = 0,
+        clientMismatchOwnSession: Int = 0, clientMismatchNoSession: Int = 0, sessionMismatch: Int = 0
+    ) {
+        self.notFound = notFound
+        self.entryMoved = entryMoved
+        self.clientMismatchOtherSession = clientMismatchOtherSession
+        self.clientMismatchOwnSession = clientMismatchOwnSession
+        self.clientMismatchNoSession = clientMismatchNoSession
+        self.sessionMismatch = sessionMismatch
+    }
+
+    mutating func count(_ reason: KeeperLeaveDrop) {
+        switch reason {
+        case .notFound: notFound += 1
+        case .entryMoved: entryMoved += 1
+        case .clientMismatchOtherSession: clientMismatchOtherSession += 1
+        case .clientMismatchOwnSession: clientMismatchOwnSession += 1
+        case .clientMismatchNoSession: clientMismatchNoSession += 1
+        case .sessionMismatch: sessionMismatch += 1
+        }
     }
 }
