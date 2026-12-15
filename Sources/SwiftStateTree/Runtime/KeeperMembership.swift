@@ -205,11 +205,12 @@ package enum KeeperLeaveDrop: Sendable {
     /// takeover's leave, `leaveEntry`).
     case entryMoved
     /// Another client, and the leave names another session than the entry's: a stale leave
-    /// after a takeover by another client.
+    /// after a takeover by another client. An entry with no recorded session is counted here
+    /// too: the leave's session can't be the entry's own then.
     case clientMismatchOtherSession
     /// Another client on the entry's own session: never a stale leave (a session ID names one
-    /// connection), so the entry outlives the session it was left for (#1586's class). Logged
-    /// as a warning.
+    /// connection, #652), so the entry outlives the session it was left for (#1586's class).
+    /// Logged as a warning. A host that reuses session IDs sees it on stale leaves too.
     case clientMismatchOwnSession
     /// Another client, and the leave names no session (the host's two-argument `leave`): a
     /// host error or a deliberate stale leave, which the keeper can't tell apart.

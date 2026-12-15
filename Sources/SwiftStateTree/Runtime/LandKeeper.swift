@@ -5291,8 +5291,11 @@ extension KeeperModel {
 
         // Verify this is the correct client (should always match since we only allow one client per playerID)
         guard byEntryIdentity || session.clientID == clientID else {
-            // A session ID names one connection: a leave of the entry's own session by another
-            // client is never a stale leave, and the entry outlives the session (#1586's class).
+            // A session ID names one connection (#652): a leave of the entry's own session by
+            // another client is never a stale leave, and the entry outlives the session (#1586's
+            // class). A host that reuses session IDs sees this warning on stale leaves (another
+            // client rejoined under the same ID, then the first client's leave arrives); #911's
+            // generation check keeps that out of the adapter.
             if let sessionID, sessionID == session.lastSessionID {
                 membership.noteLeaveDropped(.clientMismatchOwnSession)
                 behavior.logger.warning("A leave of the entry's own session named another client: the entry stays", metadata: [
