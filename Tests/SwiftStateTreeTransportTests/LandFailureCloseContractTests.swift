@@ -137,6 +137,42 @@ struct LandFailureCloseContractTests {
         #expect(lateCloses == [SessionClose.Code.landFailed], "the late session's closes: \(lateCloses)")
     }
 
+    /// #1563, red by design until the fix: a standalone registration that entered the adapter
+    /// before the failure and binds after the close set was read (held between the transport's
+    /// answer and `registerBind`) is refused, keeps its tombstone, and its session is closed
+    /// with 4016.
+    @Test("f13 (#1563): a registration held before registerBind across the set read is refused and closed with 4016")
+    func lateRegistrationAfterTheSetReadIsRefused() async throws {
+        let land = await FailingLand()
+        let late = HeldCloseConnection(log: FailureLog())
+        let lateSession = SessionID("contract-late-registration")
+        late.release.open()
+        let bindHeld = TestGate()
+        defer { bindHeld.open(); land.connection.release.open() }
+        _ = await land.transport.handleConnection(sessionID: lateSession, connection: late, authInfo: nil)
+        let generation = await land.transport.connectionGeneration(for: lateSession)
+        await land.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationTransportAnswered, arrival: 1) { await bindHeld.arrive() }.hook)
+        let adapter = land.adapter
+        let registration = Task {
+            await adapter.registerSession(
+                sessionID: lateSession, clientID: ClientID("contract-late-registration-c"), playerID: PlayerID("p-late"),
+                authInfo: nil, connectionGeneration: generation
+            )
+        }
+        try #require(await bindHeld.waitForArrivals(1), "the registration reached the adapter and is held before its bind")
+        await land.keeper.failLandForTesting(testFailure)
+        try #require(await land.connection.entered.waitForArrivals(1), "the 4016 close started: the set was read")
+        bindHeld.open()
+        let outcome = await registration.value
+        #expect(outcome != .registered, "the failed adapter bound the late registration")
+        #expect(await !land.adapter.isConnected(sessionID: lateSession), "the failed adapter holds the late registration's session")
+        #expect(await land.adapter.joinEndStateForTesting(lateSession).ended, "the late session has no tombstone; the registration's outcome: \(outcome)")
+        land.connection.release.open()
+        try await awaitDestroy(land.keeper, land.log)
+        let lateCloses = await late.closes
+        #expect(lateCloses == [SessionClose.Code.landFailed], "the late session's closes: \(lateCloses)")
+    }
+
     @Test("f2: the host branch (hook true, held): no destroy handler runs, and the adapter closes nothing")
     func hostBranchClosesNothing() async throws {
         let land = await FailingLand()
@@ -428,34 +464,6 @@ private func failThroughTheCall(_ adapter: TransportAdapter, sourceLocation: Sou
 
 @Suite("A failed land's closes behind a router (#1312 M3 step 1)", .timeLimit(.minutes(2)), .resolverDeadlinesOff, .joinBudgetOff)
 struct LandFailureCloseRoutedContractTests {
-    /// #1563, red by design until the fix: a router registration that binds after the close set
-    /// was read is refused, its session is closed with 4016, and the tombstone stays.
-    @Test("f13 (#1563): a registration that reaches registerBind after the close set was read is refused and closed with 4016")
-    func lateRegistrationAfterTheSetReadIsRefused() async throws {
-        let land = try await RoutedFailingLand.make()
-        let forwarding = await land.holdDisconnectForward()
-        let closeEntered = TestGate(), closeRelease = TestGate()
-        closeEntered.open()
-        defer { closeRelease.open(); forwarding.open() }
-        try await land.join(flipped: true)
-        land.connection.setOnClose { await closeEntered.arrive(); await closeRelease.arrive() }
-        await land.keeper.failLandForTesting(testFailure)
-        try #require(await closeEntered.waitForArrivals(1), "the first session's 4016 close started: the set was read")
-        let late = RoutedContractConnection()
-        let lateSession = SessionID("contract-routed-late")
-        _ = await land.transport.handleConnection(sessionID: lateSession, connection: late, authInfo: nil)
-        let join = try JSONEncoder().encode(TransportMessage.join(
-            requestID: "join-late", landType: "land-failure-routed", landInstanceId: "one",
-            playerID: "p-late", deviceID: nil, metadata: StateUpdateFeature.joinMetadata
-        ))
-        await land.transport.handleIncomingMessage(sessionID: lateSession, data: join)
-        #expect(await !land.adapter.isConnected(sessionID: lateSession), "the failed adapter bound the late registration")
-        #expect(await land.adapter.joinEndStateForTesting(lateSession).ended, "the late session has no tombstone")
-        closeRelease.open()
-        try await awaitDestroy(land.keeper, land.log)
-        #expect(late.closes == ["close:\(SessionClose.Code.landFailed)"], "the late session's closes: \(late.closes)")
-    }
-
     @Test("f4b: behind a router the close doesn't wait for the disconnect: the destroy runs while the forward is held, and the forward leaves nothing behind")
     func destroyBeforeTheForward() async throws {
         let land = try await RoutedFailingLand.make()
