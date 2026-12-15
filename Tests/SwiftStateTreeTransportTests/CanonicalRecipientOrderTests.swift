@@ -29,18 +29,23 @@ struct CanonicalRecipientOrderTests {
     func sendOrderIsCanonical() async throws {
         let run = await DirtyIdentityRun(envConfig: dirtyIdentityConfig(dirtyTracking: true), encoding: .json)
         for n in [5, 3, 1, 4, 2] { try await run.join(n) }
-        let before = await run.transport.sent.count
-        // A client event that changes broadcast state and emits a broadcast event, then a sync.
-        try await run.step(1, title: "canonical")
-        await run.sync()
-        let after = Array(await run.transport.sent.dropFirst(before))
-        let order = runs(sessionOrder(after))
         let canonical = ["s1", "s2", "s3", "s4", "s5"]
-        #expect(!order.isEmpty, "no frame reached a session")
-        #expect(order.count % canonical.count == 0, "the sessions' runs: \(order)")
-        let rounds = stride(from: 0, to: order.count, by: canonical.count).map { Array(order[$0..<min($0 + canonical.count, order.count)]) }
+        // Each send call is its own round, read from the transport's log between the calls: a
+        // round's frames are never merged with another round's, whatever order a bug sends in.
+        // A client event that changes broadcast state and emits a broadcast event, then a sync.
+        let beforeStep = await run.transport.sent.count
+        try await run.step(1, title: "canonical")
+        let afterStep = await run.transport.sent.count
+        await run.sync()
+        let afterSync = await run.transport.sent.count
+        let sent = await run.transport.sent
+        let rounds = [
+            (name: "the event's step", frames: Array(sent[beforeStep..<afterStep])),
+            (name: "the sync", frames: Array(sent[afterStep..<afterSync])),
+        ]
         for round in rounds {
-            #expect(round == canonical, "a send round out of canonical order: \(round); all runs: \(order)")
+            let order = runs(sessionOrder(round.frames))
+            #expect(order == canonical, "\(round.name) sent out of canonical order: \(order)")
         }
     }
 }

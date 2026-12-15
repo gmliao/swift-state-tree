@@ -6217,8 +6217,6 @@ extension KeeperCoreDifferentialTests {
     }
 }
 
-/// Arms the core's empty-room ticket, as a last leave does, on the core's executor.
-
 /// Stages an arm of the empty-room timer on the twin's side (#1446): the next step's end starts
 /// the `.destroyTimer` key, as a last leave's would.
 private func armDestroyKeyForTesting(_ core: isolated KeeperCoreHarness) {
