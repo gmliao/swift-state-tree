@@ -292,8 +292,15 @@ final class MembershipCoordinator: Sendable {
         sessionToPlayer[sessionID] != nil
     }
 
+    /// The joined sessions, sorted by player ID, then session ID (#1105). The membership is a
+    /// dictionary, whose iteration order follows the process's hash seed; the sync phase's
+    /// recipients and a broadcast's expansion read this list, so a canonical order makes every
+    /// process hand their frames to the transport in the same order. One in-place sort of the
+    /// joined sessions per call (one allocation, as the map alone).
     func allJoinedEntries() -> [(sessionID: SessionID, playerID: PlayerID)] {
-        sessionToPlayer.map { (sessionID: $0.key, playerID: $0.value) }
+        var entries = sessionToPlayer.map { (sessionID: $0.key, playerID: $0.value) }
+        entries.sort { ($0.playerID.rawValue, $0.sessionID.rawValue) < ($1.playerID.rawValue, $1.sessionID.rawValue) }
+        return entries
     }
 
     func joinedPlayerIDs() -> [PlayerID] {
