@@ -58,6 +58,18 @@ struct AdapterMailCreditTests {
             credits.append(credit)
         }
         #expect(credits.count == LandTurnCoreLimits.queueLimit, "the adapter reserved \(credits.count) credits")
+        // With none left, a join is refused `queueFull` before its attempt moves or is recorded
+        // (Codex C-M7): no member attempt is left behind, and the attempt is still at `mapping`.
+        let session = SessionID("s-credit"), attemptEnd = JoinAttemptEnd()
+        await h.adapter.onConnect(sessionID: session, clientID: ClientID("c-credit"))
+        await #expect(throws: TurnError.queueFull) {
+            try await h.adapter.admitJoin(
+                playerSession: PlayerSession(playerID: "p-credit"), clientID: ClientID("c-credit"), sessionID: session,
+                authInfo: nil, connectionGeneration: nil, joinResponse: { _, _ in Data() },
+                joinAttempt: 1, joinDeadline: nil, attemptEnd: attemptEnd)
+        }
+        #expect(await !h.adapter.joinBookkeepingForTesting(session).memberJoinAttempt, "the refused join left its member attempt")
+        #expect(attemptEnd.advance(to: .keeperStarted), "the refused join moved its attempt past mapping")
         credits.removeAll()
         #expect(h.adapter.reserveMail() != nil, "a dropped credit gives its slot back")
     }

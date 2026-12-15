@@ -3492,6 +3492,14 @@ package actor TransportAdapter: TransportDelegate {
             pendingJoinStarts[key]?.refusal = JoinError.alreadyJoined
             return nil
         }
+        // The answer's credit, reserved before the keeper's join (#546 B3-3d 1c-2c, §R5.2): the
+        // owed command's one post lands on it, so no answer is refused. None left: refused
+        // `queueFull` before any work and before the attempt moves or is recorded, as a full
+        // intake refuses (row r21, Codex C-M7). An exit below drops it, which releases it.
+        guard let credit = reserveMail() else {
+            pendingJoinStarts[key]?.refusal = TurnError.queueFull
+            return nil
+        }
         // In the segment of the checks above: the keeper's outcome answers the attempt from
         // here (#860). `mapping → keeperStarted` under the attempt end's lock (#546 B3-3d 1c):
         // false when an ender off this actor (the router's `removeSession`) ended the attempt
@@ -3515,13 +3523,6 @@ package actor TransportAdapter: TransportDelegate {
         } else {
             attemptEnded = nil
             inserted = nil
-        }
-        // The answer's credit, reserved before the keeper's join (#546 B3-3d 1c-2c, §R5.2): the
-        // owed command's one post lands on it, so no answer is refused. None left: refused
-        // `queueFull` before any work, as a full intake refuses (row r21).
-        guard let credit = reserveMail() else {
-            pendingJoinStarts[key]?.refusal = TurnError.queueFull
-            return nil
         }
         let handle = keeper.makeJoin(
             session: playerSession,
@@ -3810,8 +3811,8 @@ package actor TransportAdapter: TransportDelegate {
     private var landClosingLatch = false
     /// What a disagreement between the old path and the cell does: a debug assertion; a test
     /// replaces it to observe one.
-    private var joinAnswerCellDisagreement: (String) -> Void = { print("CELL-DISAGREE \($0)") } // TEMP-PROBE
-    func setJoinAnswerCellDisagreementForTesting(_ handler: @escaping (String) -> Void) { joinAnswerCellDisagreement = handler }
+    private var joinAnswerCellDisagreement: @Sendable (String) -> Void = { assertionFailure("a join answer's old path disagrees with its cell: \($0)") }
+    func setJoinAnswerCellDisagreementForTesting(_ handler: @escaping @Sendable (String) -> Void) { joinAnswerCellDisagreement = handler }
 
     /// Owed join-answer calls in flight (tests wait for zero).
     private var joinAnswerOwedInFlight = 0

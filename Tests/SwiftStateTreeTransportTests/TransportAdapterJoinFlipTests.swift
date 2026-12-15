@@ -457,6 +457,12 @@ struct TransportAdapterJoinFlipTests {
     )
     func flipTimeoutWaitsForTheJoinEnd(heldPastTheFlip: Bool) async throws {
         let fixture = try await makeFixture(tick: true)
+        // The old path's obligations against the cell's (#546 B3-3d 1c-2c): none disagree. A
+        // mutant that drops the decision's 4a gate makes the old path bind the timed-out join,
+        // which this records instead of trapping.
+        let disagreements = DisagreementLog()
+        await fixture.adapter.setJoinAnswerCellDisagreementForTesting { disagreements.append($0) }
+        defer { #expect(disagreements.entries.isEmpty, "the old path disagreed with the cell: \(disagreements.entries)") }
         // No timer: the test fires the timeout itself.
         await fixture.adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil)
         let held = await holdFlipsOnJoinFlow(fixture)
@@ -1420,4 +1426,12 @@ private func expectPhaseCommitsNothing(
     let result = try await joinCompletion(join)
     #expect(throws: JoinFlipError.landClosed) { try result.get() }
     try await requireCompletion("the land never drained") { await f.keeper.waitUntilDrained() }
+}
+
+/// The cell disagreements a test observes (#546 B3-3d 1c-2c).
+private final class DisagreementLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [String] = []
+    func append(_ entry: String) { lock.withLock { stored.append(entry) } }
+    var entries: [String] { lock.withLock { stored } }
 }
