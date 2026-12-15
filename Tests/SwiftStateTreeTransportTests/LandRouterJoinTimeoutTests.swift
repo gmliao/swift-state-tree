@@ -580,9 +580,14 @@ struct LandRouterJoinTimeoutTests {
         // ended (its binding removed), so the router forwards nothing to the adapter.
         disconnect.open()
         await h.expectTimedOut(connection, .admission)
-        #expect(!(await h.adapter.isJoined(sessionID: session)))
-        // The owner, released earlier, ended; the ended start never joined.
-        _ = await owner.value
+        // The owner, released earlier, ended; the ended start never joined. The session can
+        // still be bound, by the owner's own registration (as p-owner): with the admission's nil
+        // first, the router forwards no disconnect to the adapter, so nothing unbinds it. So the
+        // check names the start's player, not the session.
+        let ownerOutcome = await owner.value
+        let p1Sessions = await h.adapter.membershipSessionIDs(for: PlayerID("p1"))
+        let ownerSessions = await h.adapter.membershipSessionIDs(for: PlayerID("p-owner"))
+        #expect(p1Sessions.isEmpty, "the ended start's player is a member: \(p1Sessions); the owner \(ownerOutcome), its sessions \(ownerSessions)")
         let players = await h.players
         #expect(players.isEmpty, "the ended start joined: \(players)")
         #expect(await h.adapter.membershipLanesForTesting().allFree)
