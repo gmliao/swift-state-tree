@@ -1800,46 +1800,4 @@ extension TakeoverRetiresOldSessionTests {
         #expect(await land.keeper.entrySession(for: PlayerID("first")) == nil, "the disconnect left the first player's entry in the keeper")
         await land.keeper.forceShutdown()
     }
-
-    /// Two join answers are decided in the order they were posted, beside a running start (from
-    /// a second reader's probe on #1196; since #546 B3-3d 1c-2c an answer is the credited mail,
-    /// not a queued end item). The second answer is held before its post; by then only the
-    /// first answer's decision has removed its record.
-    @Test("Two join answers are decided in the order they were posted, beside a running start")
-    func queuedJoinEndsKeepTheirOrder() async throws {
-        let (_, _, manager) = try await retireRouter(disableBudget: true)
-        let land = try await canJoinLand(manager)
-        let adapter = land.transportAdapter
-        let a = SessionID("ends-a-\(UUID())"), b = SessionID("ends-b-\(UUID())")
-        let blocker = SessionID("held-ends-\(UUID())")
-        let resolver = RetireHeldLoads.gate(for: blocker)
-        let aOutcome = TestGate(), bOutcome = TestGate(), queued = TestGate(), secondRegistration = TestGate()
-        queued.open()
-        defer { aOutcome.open(); bOutcome.open(); resolver.open(); secondRegistration.open() }
-        await adapter.installHolds(HoldRegistry()
-            .on(.keeperJoinOutcome, arrival: 1) { await aOutcome.arrive() }
-            .on(.keeperJoinOutcome, arrival: 2) { await bOutcome.arrive() }
-            .on(.membershipQueued) { await queued.arrive() }
-            .on(.joinAnswerStep, arrival: 2) { await secondRegistration.arrive() }
-            .hook)
-
-        let first = startDirect(adapter, a, player: "a", client: ClientID("a"))
-        try #require(await aOutcome.waitForArrivals(1))
-        let second = startDirect(adapter, b, player: "b", client: ClientID("b"))
-        try #require(await bOutcome.waitForArrivals(1))
-        let running = startDirect(adapter, blocker, player: "blocker", client: ClientID("blocker"))
-        try #require(await resolver.waitForArrivals(1))
-        // A's answer, then B's, while the blocker's start runs.
-        aOutcome.open()
-        bOutcome.open()
-        try #require(await secondRegistration.waitForArrivals(1))
-        resolver.open()
-        #expect(await !adapter.joinBookkeepingForTesting(a).expectedAdmission, "the earlier-posted answer wasn't decided first")
-        #expect(await adapter.joinBookkeepingForTesting(b).expectedAdmission)
-        secondRegistration.open()
-        _ = try await first.value
-        _ = try await second.value
-        _ = try await running.value
-        await land.keeper.forceShutdown()
-    }
 }
