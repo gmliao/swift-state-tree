@@ -121,21 +121,13 @@ package enum JoinStartMapping: Sendable, Equatable {
     case held(generation: UInt64, owner: UInt64)
 }
 
-/// A join end's way through its chain (#546 B3-2a, plan §2.2), decided by its `decide` link
-/// (`TransportAdapter.joinEndDecide`) and carried to its bind. What isn't a flow value (the
-/// keeper's outcome, the admission's ticket, the answer) stays on the actor, by `key`.
+/// What a join answer's decision owes after its segment (#546 B3-3d 1c-2e): the entry to leave,
+/// the start's mapping to commit or undo, and what the bind read. Written by
+/// `TransportAdapter.decideJoinAnswer`, read by its owed calls (`runJoinAnswerOwed`).
 @PlainData
 package struct JoinEndPlan: FlowValue, Equatable {
-    /// The end's key on the actor (`pendingJoinEnds`); 0 names none.
-    package var key: UInt64
     package var sessionID: SessionID
     package var playerID: PlayerID
-    /// Whether the end goes on to the transport and the bind; false: it was answered at its
-    /// decision (refused, denied, stale, or failed).
-    package var proceeds: Bool = false
-    /// A join the keeper didn't admit in its step: the worker reads the keeper's entry before
-    /// the admission's act (`joinEndAdmit`).
-    package var needsEntryRead: Bool = false
     /// The entry generation the keeper's outcome carries (the session's sender ticket).
     package var entryGeneration: Epoch? = nil
     /// An entry the end leaves after its act (`leaveEntryLogged`): a stale or ended admission.
@@ -155,8 +147,7 @@ package struct JoinEndPlan: FlowValue, Equatable {
     /// committed after a bind that bound, undone otherwise.
     package var mappingOwner: UInt64? = nil
 
-    package init(key: UInt64, sessionID: SessionID, playerID: PlayerID) {
-        self.key = key
+    package init(sessionID: SessionID, playerID: PlayerID) {
         self.sessionID = sessionID
         self.playerID = playerID
     }

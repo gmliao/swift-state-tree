@@ -826,12 +826,10 @@ struct JoinAnswerRetryableCellTests {
 
     /// Cell 6 (§R6.3, `detached`, Review S-1): an inserted join the admission refused (its attempt
     /// ended in the step), then the session's disconnect before the answer's decision. The entry
-    /// is left once, nothing is bound or kept, and the old path agrees with the cell.
+    /// is left once, and nothing is bound or kept.
     @Test("Cell 6: an inserted, unadmitted join whose session disconnected before its answer leaves its entry once")
     func detachedCellLeavesTheEntryOnce() async throws {
         let f = await JoinEndChainFixture()
-        let disagreements = WindowDisagreements()
-        await f.adapter.setJoinAnswerCellDisagreementForTesting { disagreements.append($0) }
         let gate = TestGate()
         defer { gate.open() }
         await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinAnswerStep, arrival: 1) { await gate.arrive() }.hook)
@@ -850,7 +848,6 @@ struct JoinAnswerRetryableCellTests {
         #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player) == nil)
         #expect(await f.transport.mappingHoldsTaken == 1)
         #expect(await f.transport.mappingHoldsSettled == 1)
-        #expect(disagreements.entries.isEmpty, "\(disagreements.entries)")
     }
 
     /// Cell 7 (§R6.3, C-M5): p1 joined on s1; a takeover join of p1 on s2 is inserted (retiring
@@ -858,13 +855,11 @@ struct JoinAnswerRetryableCellTests {
     /// entry is left and nothing of p1 stays: the slot s2's live attempt kept is released. The
     /// close's own end of the attempt already releases it, and an unadmitted attempt set nothing
     /// else the last-session clear removes, so the cell's owed clear is idempotent here (round-2
-    /// mutant R5 survives this row; only the debug oracle sees it).
+    /// mutant R5, the owed clear dropped, is equivalent on this row).
     @Test("Cell 7: an inserted, unadmitted join of a closed connection leaves its entry and keeps no slot")
     func closedUnadmittedTakeoverReleasesTheSlot() async throws {
         let f = await JoinEndChainFixture()
         _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
-        // The oracle records instead of trapping, so a mutant is caught by this row's own checks.
-        await f.adapter.setJoinAnswerCellDisagreementForTesting { _ in }
         let first = f.admit()
         #expect(try await first.value?.sessionID == f.session)
         await f.adapter.waitForJoinAnswerOwedIdleForTesting()
@@ -993,9 +988,3 @@ private struct WindowRecordingConnection: WebSocketConnection {
     func close() async throws {}
 }
 
-private final class WindowDisagreements: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: [String] = []
-    func append(_ entry: String) { lock.withLock { stored.append(entry) } }
-    var entries: [String] { lock.withLock { stored } }
-}
