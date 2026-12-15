@@ -35,6 +35,9 @@ struct CanonicalRecipientOrderTests {
         // A client event that changes broadcast state and emits a broadcast event, then a sync.
         let beforeStep = await run.transport.sent.count
         try await run.step(1, title: "canonical")
+        // `step` waits for the keeper, not for the outbound writer that hands the event's frames
+        // to the transport: read the log once the writer is idle.
+        await run.adapter.waitForOutboundIdleForTesting()
         let afterStep = await run.transport.sent.count
         await run.sync()
         let afterSync = await run.transport.sent.count
