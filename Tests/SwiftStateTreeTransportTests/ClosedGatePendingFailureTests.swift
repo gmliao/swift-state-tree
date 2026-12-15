@@ -281,6 +281,29 @@ struct ClosedGatePendingFailureTests {
         try await releaseAndDrain(land, submit, failing)
     }
 
+    /// #1563, the gate's out-of-turn close site (`closeAndNoteOutsideTurn`): the failure is held
+    /// before its submit, so the land hasn't failed and no close set was read. A session that
+    /// connects now is closed with 4016 at once; the land's own closes later close the joined
+    /// session only.
+    @Test("#1563: while a noted answer failure is held before its submit, a late connect is closed once with 4016 when it connects")
+    func lateConnectWhileANotedFailureIsHeld() async throws {
+        let land = try await UntypedPayloadLand.make(makeClosedGateLand(), encoding: .messagepack)
+        await land.adapter.waitForOutboundIdleForTesting()
+        let (submit, failing) = try await holdAtFailureSubmit(land, "late connect") {
+            try await land.sendUnencodableAction(requestID: "a")
+        }
+        // Released on an early exit too, so the held failure never outlives the test.
+        defer { submit.open() }
+        #expect(land.adapter.outputGate.failure?.kind == .responseEncode, "not the out-of-turn site")
+        let late = SessionID("late")
+        await land.adapter.onConnect(sessionID: late, clientID: ClientID("late-c"))
+        #expect(await !land.adapter.isConnected(sessionID: late), "the closed adapter took the late session")
+        #expect(await land.transport.closes == [SessionClose.Code.landFailed], "not closed when it connected")
+        try await releaseAndDrain(land, submit, failing)
+        // The joined session's close, and no second close of the late one.
+        #expect(await land.transport.closes == [SessionClose.Code.landFailed, SessionClose.Code.landFailed])
+    }
+
     @Test("with no turn due, the awaited submit ends the land with the noted failure (#704)")
     func submitEndsALandWithNoTurnDue() async throws {
         let land = try await UntypedPayloadLand.make(makeClosedGateLand(), encoding: .messagepack)

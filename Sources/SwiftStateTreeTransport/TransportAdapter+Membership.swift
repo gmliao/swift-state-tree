@@ -46,8 +46,10 @@ extension TransportAdapter {
     ///     adapter's clock when the registration enters the order, so the hop between the two
     ///     can extend it slightly. `nil` (the default) waits with no bound.
     /// - Returns: `.registered`, or why the registration was refused (#546). The adapter closes
-    ///   the session only for a reserved ID or an entry that names another session; on the other
-    ///   refusals the session stays connected and unregistered, and closing it is the caller's.
+    ///   the session only for a reserved ID, an entry that names another session, or a land
+    ///   that failed before the bind (with 4016, after the registration's chain ended, #1563);
+    ///   on the other refusals the session stays connected and unregistered, and closing it is
+    ///   the caller's.
     @discardableResult
     package func registerSession(
         sessionID: SessionID,

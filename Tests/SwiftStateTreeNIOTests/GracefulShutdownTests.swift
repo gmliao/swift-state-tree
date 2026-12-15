@@ -1830,6 +1830,43 @@ struct FailedLandStopTests {
         try await f.host.shutdown()
     }
 
+    /// #1563, the host branch: the host's stop closes the sessions the router knew, and no close
+    /// set is read. A join held before its bind (`.registrationTransportAnswered`) when the land
+    /// fails: the stop waits for that chain, so nothing is closed while it is held. Released
+    /// after the failure closed the gate, the join (whose bind is the join end's, not
+    /// `registerBind`) ends closed with 4016, not joined, and the stop closes the joined
+    /// session with 4016. A guard: this holds without #1563's door too.
+    @Test("#1563: a router join held before its bind when the land fails ends closed with 4016, not joined; the host's stop closes the rest")
+    func heldJoinAcrossTheHostStopIsClosed() async throws {
+        let events = Events()
+        let f = try await Fixture.make(land: makeLand(events: events))
+        let (_, c1) = try await f.join("p1")
+        let container = try #require(await f.server.landManager.getLand(landID: f.landID))
+        let keeper = container.keeper, adapter = container.transportAdapter
+        let bind = Gate()
+        defer { bind.open() }
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.registrationTransportAnswered, arrival: 1) { await bind.arrive() }
+            .hook)
+        let (s2, c2, joined) = try await f.startJoin("p2")
+        try #require(await bind.waitForArrivals(1), "p2's join never reached its bind")
+
+        await keeper.failLandForTesting(testFailure())
+        try #require(adapter.outputGate.isClosed, "the failure closed the gate")
+        let closedWhileHeld = (await c1.closed, await c2.closed)
+        print("PROBE1563-host closedWhileHeld p1=\(closedWhileHeld.0) p2=\(closedWhileHeld.1)")
+        bind.open()
+        #expect(await bounded({ await joined.value }) != nil, "p2's join never returned")
+        guard await bounded({ await keeper.forceShutdown() }) != nil else {
+            Issue.record("the teardown hung"); return
+        }
+        let p1Close = await c1.closeCode, p2Close = await c2.closeCode
+        #expect(p1Close == SessionClose.Code.landFailed, "p1's close: \(String(describing: p1Close))")
+        #expect(p2Close == SessionClose.Code.landFailed, "p2's close: \(String(describing: p2Close))")
+        #expect(await !adapter.isJoined(sessionID: s2), "the failed adapter joined p2")
+        try await f.host.shutdown()
+    }
+
     @Test("a land that fails while an admin stop is held after its snapshot: each later close request gives 4016, and the teardown waits for the stop's latch")
     func failureDuringAdminStopGives4016() async throws {
         let events = Events()
