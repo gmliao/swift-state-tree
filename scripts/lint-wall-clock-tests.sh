@@ -7,7 +7,8 @@
 #
 #   clock-poll  a `while`, `guard` or `if` comparing `ContinuousClock.now`, `Date()` or a
 #               `clock.now`.
-#   yield-poll  a loop whose body spins on `Task.yield()`.
+#   yield-poll  a loop whose body spins on `Task.yield()`; on a one-line loop, any yield inside its
+#               braces, whatever else the body does (#1571).
 #   sleep-poll  `Task.sleep` or `safeTaskSleep` inside a `while`, `repeat` or `for … in` loop.
 #   bare-sleep  `Task.sleep` or `safeTaskSleep` outside any loop: a fixed wait that stands in for
 #               an event (#1399). A deliberate one carries a marker like any other site; a
@@ -144,7 +145,7 @@ scan_files() {
       if (code ~ /(^|[^A-Za-z0-9_.])pollUntil[ \t]*[({]/ && code !~ /func[ \t]+pollUntil/) rule = "poll-helper"
       else if (mode == "scan" && calls_helper(code)) rule = "helper-poll"
       else if (code ~ /(^|[^A-Za-z0-9_.])(while|guard|if)[ (!].*(ContinuousClock\.now|Date\(\)|[A-Za-z]*[cC]lock\.now)/) rule = "clock-poll"
-      else if (isLoop && code ~ /\{[ \t]*(await[ \t]+)?Task\.yield\(\)[ \t]*\}/) rule = "yield-poll"
+      else if (isLoop && code ~ /\{.*(^|[^A-Za-z0-9_.])Task\.yield\(\)/) rule = "yield-poll"
       else if (code ~ /(Task\.sleep|safeTaskSleep)\(/ && (nloops > 0 || isLoop)) rule = "sleep-poll"
       else if (code ~ /(Task\.sleep|safeTaskSleep)\(/) rule = "bare-sleep"
       else if (code ~ /^[ \t]*(await[ \t]+)?Task\.yield\(\)/ && nloops > 0) rule = "yield-poll"
@@ -324,6 +325,22 @@ func a() async {
 }
 func pollUntil(_ condition: () async -> Bool) async -> Bool { true }
 SWIFT
+  # A one-line loop with other statements around its yield is still a yield-poll (#1571); a
+  # one-line loop without a yield, and a yield in a closure on a non-loop line, are not.
+  # Line 6 over-counts (its yield is after the loop's `}`); mark such a line with a wall-clock
+  # marker if it ever appears. Stopping the match at the first `}` would drop it, but would miss
+  # line 7, a closure before the yield inside the loop: a silent miss is worse than a markable
+  # over-count (#1572 review).
+  cat > "$tmp/t/Tests/A/OneLine.swift" <<'SWIFT'
+func b() async throws {
+    while !f() { try Task.checkCancellation(); await Task.yield() }
+    while !f() { await Task.yield(); tick() }
+    for x in xs { send(x) }
+    let t = Task { await Task.yield() }
+    while f() { tick() }; await Task.yield()
+    while !f() { g { y() }; await Task.yield() }
+}
+SWIFT
   # A file's own polling helper (#472): each call counts, the first one above the declaration. A
   # helper whose loop is marked is still a helper: `guardedUser` calls it unmarked and counts,
   # `guardedMarked` and `guardedMarkedAbove` mark the call and don't. So is a wrapper around
@@ -454,6 +471,10 @@ Tests/A/Helpers.swift:31: [helper-poll] func guardedUser() async { await guarded
 Tests/A/Helpers.swift:32: [helper-poll] func sharedUser() async throws { try await fixture.waitUntilHeld() }
 Tests/A/Helpers.swift:42: [helper-poll] func wrapperUser() async { _ = await pollWrapper(1) }
 Tests/A/Helpers.swift:51: [helper-poll] func emptyReasonUser() async throws { try await emptyReason() }
+Tests/A/OneLine.swift:2: [yield-poll] while !f() { try Task.checkCancellation(); await Task.yield() }
+Tests/A/OneLine.swift:3: [yield-poll] while !f() { await Task.yield(); tick() }
+Tests/A/OneLine.swift:6: [yield-poll] while f() { tick() }; await Task.yield()
+Tests/A/OneLine.swift:7: [yield-poll] while !f() { g { y() }; await Task.yield() }
 Tests/A/Polls.swift:2: [clock-poll] while ContinuousClock.now < deadline {
 Tests/A/Polls.swift:3: [sleep-poll] try? await Task.sleep(for: .milliseconds(5))
 Tests/A/Polls.swift:6: [yield-poll] while await !keeper.isDone() { await Task.yield() }
@@ -479,7 +500,7 @@ OUT
   # The baseline as written passes.
   write_baseline "$tmp/t" > /dev/null
   set +e; out=$(lint "$tmp/t" ""); status=$?; set -e
-  if [[ $status -ne 0 || "$out" != "lint-wall-clock-tests: 30 hit(s), 30 in the baseline" ]]; then
+  if [[ $status -ne 0 || "$out" != "lint-wall-clock-tests: 34 hit(s), 34 in the baseline" ]]; then
     echo "lint-wall-clock-tests self-test FAILED: at the baseline (exit $status)"; echo "$out"
     return 1
   fi
