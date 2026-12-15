@@ -2,7 +2,7 @@
 //
 // The keeper's intake compares the router's attempt numbers (#548): a numbered join older than
 // the one that holds the player's entry is refused as stale, and a join without a number (a
-// direct join) is unaffected. Every wait is capped at 2 s.
+// direct join) is unaffected.
 
 import Foundation
 import Testing
@@ -26,16 +26,16 @@ private func routerAttemptKeeper() -> LandKeeper<RouterAttemptState> {
     )
 }
 
-/// A join of `player` on `session`, numbered `attempt` (nil: a direct join), raced at 2 s.
+/// A join of `player` on `session`, numbered `attempt` (nil: a direct join), raced at the hang bound.
 private func join(
     _ keeper: LandKeeper<RouterAttemptState>, _ player: String, on session: String, attempt: UInt64?
 ) async throws -> KeeperJoinOutcome {
     let handle = keeper.makeJoin(
         session: PlayerSession(playerID: player, isVerified: true), clientID: ClientID("c-\(session)"),
         sessionID: SessionID(session), services: LandServices(), admitThroughTransport: false, routerAttempt: attempt)
-    let raced = await raceDeadline(.seconds(2)) { try await handle.outcome() }
+    let raced = await raceDeadline(testHangBound) { try await handle.outcome() }
     guard case let .finished(result) = raced else {
-        Issue.record("the join of \(player) on \(session) didn't end within 2 s: \(raced)")
+        Issue.record("the join of \(player) on \(session) didn't end within the hang bound: \(raced)")
         throw JoinError.landShuttingDown
     }
     return try result.get()
@@ -82,7 +82,7 @@ struct KeeperRouterAttemptTests {
         let older = try await join(keeper, "p1", on: "s-old", attempt: 1)
         #expect(older.refusedStale, "the older attempt wasn't refused as stale: \(older)")
         #expect(await keeper.entrySession(for: player)?.sessionID == SessionID("s-new"), "the older attempt took the entry")
-        _ = await raceDeadline(.seconds(2)) { await keeper.forceShutdown() }
+        #expect(await withinHangBound { await keeper.forceShutdown() }, "the keeper's shutdown never ended")
     }
 
     @Test("A numbered join older than an attempt in flight (held in its CanJoin resolver) is refused as stale; the newer one joins")
@@ -95,15 +95,14 @@ struct KeeperRouterAttemptTests {
         let newer = keeper.makeJoin(
             session: PlayerSession(playerID: "p1", isVerified: true), clientID: ClientID("c-new"),
             sessionID: newerSession, services: LandServices(), admitThroughTransport: false, routerAttempt: 2)
-        try #require(await held.waitForArrivals(1, within: .seconds(2)), "the newer join's resolver never ran")
+        try #require(await held.waitForArrivals(1), "the newer join's resolver never ran")
         let older = try await join(keeper, "p1", on: "s-inflight-old", attempt: 1)
         #expect(older.refusedStale, "the older attempt wasn't refused against the attempt in flight: \(older)")
         held.open()
-        let raced = await raceDeadline(.seconds(2)) { try await newer.outcome() }
-        guard case let .finished(result) = raced else { Issue.record("the newer join didn't end within 2 s: \(raced)"); return }
-        #expect(try result.get().decision == .allow, "the newer join didn't join")
+        try #require(await withinHangBound { _ = try? await newer.outcome() }, "the newer join never ended")
+        #expect(try await newer.outcome().decision == .allow, "the newer join didn't join")
         #expect(await keeper.entrySession(for: player)?.sessionID == newerSession)
-        _ = await raceDeadline(.seconds(2)) { await keeper.forceShutdown() }
+        #expect(await withinHangBound { await keeper.forceShutdown() }, "the keeper's shutdown never ended")
     }
 
     @Test("A direct join (no number) after a numbered one takes the player over, as before #548")
@@ -115,6 +114,6 @@ struct KeeperRouterAttemptTests {
         let direct = try await join(keeper, "p1", on: "s-direct", attempt: nil)
         #expect(direct.decision == .allow && !direct.refusedStale, "the direct join was refused: \(direct)")
         #expect(await keeper.entrySession(for: player)?.sessionID == SessionID("s-direct"), "the direct join didn't take the player over")
-        _ = await raceDeadline(.seconds(2)) { await keeper.forceShutdown() }
+        #expect(await withinHangBound { await keeper.forceShutdown() }, "the keeper's shutdown never ended")
     }
 }

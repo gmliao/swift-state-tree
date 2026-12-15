@@ -677,9 +677,9 @@ struct JoinOwedCommandEndsTests {
         #expect(await f.adapter.joinAnswerResidueForTesting() == (0, 0, 0))
     }
 
-    /// x2c (#548): x2 with the join's flip held, then released. Z is reply-only, so the answer
-    /// leaves the admission to its flip; released, the flip runs and the join binds, as in x2:
-    /// one flip, the session a member, its mapping active.
+    /// x2c (#548): x2 with the join's flip held. Z is reply-only, so the answer is the bound
+    /// success before the flip runs (as #1588's arm B); released, the flip runs and the join
+    /// stays bound, as in x2: one flip, the session a member, its mapping active.
     @Test("x2c: a teardown during the keeper's join, its flip held then released: the join binds, as in x2")
     func teardownDuringTheKeeperJoinFlipHeld() async throws {
         let f = await JoinEndChainFixture()
@@ -692,10 +692,14 @@ struct JoinOwedCommandEndsTests {
         try #require(await gate.waitForArrivals(1), "the keeper's join never started")
         await f.adapter.endSessionTicketsForTeardown()
         gate.open()
-        await f.adapter.setJoinFlipHeldForTesting(false)
-        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        // The flip still held: the answer is the bound success, before any flip.
+        try #require(await withinHangBound { _ = await join.result }, "the join wasn't answered while its flip was held")
         await f.adapter.waitForJoinAnswerOwedIdleForTesting()
-        #expect(try await join.value?.playerID == f.player, "the released flip didn't bind the join")
+        #expect(try await join.value?.playerID == f.player, "the held join wasn't answered its bound success")
+        #expect(await f.adapter.inTurnJoinFlips == 0, "the join flipped while its flip was held")
+        await f.adapter.setJoinFlipHeldForTesting(false)
+        await f.adapter.syncNow()
+        await f.adapter.waitForOutboundIdleForTesting()
         #expect(await f.adapter.inTurnJoinFlips == 1)
         #expect(await f.adapter.membershipSessionIDs(for: f.player) == [f.session])
         #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player).map { $0.active } == true)
@@ -730,8 +734,9 @@ struct JoinOwedCommandEndsTests {
 
     /// d1b (#548): the drain reaches a keeper join that is past its intake, held in its CanJoin
     /// resolver. `forceShutdown` sets the drain and is held at its start; the resolver is then
-    /// released: the join flow's drain answer refuses it (`onDrain`), so nothing commits, flips
-    /// or maps, and the client gets no frame.
+    /// released while the drain is still held: the join flow's drain answer refuses it
+    /// (`onDrain`, the seam's refusal), so nothing commits, flips or maps, and the client gets
+    /// no frame.
     @Test("d1b: a keeper join held in its CanJoin resolver while the land drains is refused by the drain")
     func drainRefusesAJoinHeldInItsResolver() async throws {
         let transport = WebSocketTransport()
@@ -764,23 +769,25 @@ struct JoinOwedCommandEndsTests {
         let shutdown = Task { await keeper.forceShutdown() }
         try #require(await drain.waitForArrivals(1), "the drain never started")
         resolverGate.open()
-        drain.open()
-        try #require(await withinHangBound { await shutdown.value }, "the keeper's destroy never ended")
-        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
-        await adapter.waitForJoinAnswerOwedIdleForTesting()
+        // The drain still held: the seam refuses the join.
+        try #require(await withinHangBound { _ = await join.result }, "the join wasn't refused while the drain was held")
         let result = await join.result
         #expect(throws: JoinError.landShuttingDown) { try result.get() }
+        drain.open()
+        try #require(await withinHangBound { await shutdown.value }, "the keeper's destroy never ended")
+        await adapter.waitForJoinAnswerOwedIdleForTesting()
+        await adapter.waitForOutboundIdleForTesting()
         #expect(await adapter.inTurnJoinFlips == 0, "the join flipped across the drain")
-        #expect(await transport.mappingRecordForTesting(session, for: player)?.active != true)
+        #expect(await transport.mappingRecordForTesting(session, for: player) == nil)
         #expect(await adapter.membershipSessionIDs(for: player).isEmpty)
         #expect(await keeper.currentState().joins == 0, "the drained join ran OnJoin")
         #expect(await frames.count == 0, "a frame reached the client of a join refused by the drain")
     }
 
     /// x2b (#548, Review's probe on 3355a8496): under the teardown's latch (Z), a join whose flip
-    /// already ran before its answer's decision stays on the flipped-success path: Z reads only an
-    /// unflipped answer. The client got its JoinResponse and first sync, so the entry is kept and
-    /// the adapter's members agree with it; nothing is answered `landClosed`.
+    /// already ran before its answer's decision stays on the flipped-success path: Z changes no
+    /// cell, flipped or not. The client got its JoinResponse and first sync, so the entry is kept
+    /// and the adapter's members agree with it; nothing is answered `landClosed`.
     @Test("x2b: a teardown during the keeper's join whose flip ran first: the success stands, the entry and members kept")
     func teardownThenFlipBeforeTheAnswer() async throws {
         let transport = WebSocketTransport()

@@ -691,10 +691,11 @@ struct LandRouterJoinAttemptTests {
         let secondConnection = await h.connect(second)
         await h.router.onMessage(try h.joinFrame("join-r6c-second", player: "p1"), from: second)
         try #require(await secondConnection.waitForJoinResponse(), "the newer attempt didn't join")
+        try #require(await h.keeper.entrySession(for: PlayerID("p1"))?.sessionID == second, "control: the newer session doesn't own the entry")
         await h.transport.handleDisconnection(sessionID: second)
         // The router forwards the disconnect to the adapter in a task of its own; then the leave's turn.
         await h.router.waitForDisconnectForwardsForTesting()
-        _ = await h.keeper.testPort.settle(within: testHangBound)
+        try #require(await h.keeper.testPort.settle(within: testHangBound) == .settled, "the keeper didn't settle after the leave")
         try #require(await h.keeper.playerCount() == 0, "control: the newer session's leave didn't remove its entry")
 
         intake.open()
