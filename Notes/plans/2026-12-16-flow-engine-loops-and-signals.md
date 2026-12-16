@@ -1,13 +1,39 @@
 # Plan: loops, a model write between requests, and signals in the flow engine (#1637)
 
-Rev 0, plan only. Base: main at 5132e7f72. Q1 and Q2 are the maintainer's (2026-12-16). G1 is #1321's gap. P3 runs M2's disconnect marking on a prototype: three cells green, the `abandons` cell red (engine requirement E1). Engine lines (`Flow.swift`) are at that commit. M2's lines are at #1632's head f439a6973 (step 1, a draft). The maintainer's direction (2026-12-16): simple handlers stay one-shot, and anything complex goes through flows. So the engine should cover the shapes that #1312's M1, M2 and M4 hand-rolled as machine-level request chains (`Notes/solutions/2026-12-16-a-loop-that-writes-between-requests-is-not-a-flow.md`).
+Rev 0.1, plan only. Base: main at 5132e7f72.
+
+**Rev 0.1 folds Review's NOT GO on rev 0** ("the shape is right"; Review's first track and the second track's triage, one comment on #1641). The fixes:
+- P1: signal entries return `FlowEntryResult`.
+- P2: the answer's value.
+- P3: the postponed signal's semantics.
+- P4: the replay contract for postponed signals and the begin payload.
+- P5a–c: M2's fence, the request kind of a late result, and "unchanged from #1632".
+- P6: `.idle` and retirement on `.open`.
+- P7: E1's order in every walk.
+- The "no carry-over" lint now covers captures, the frame and behavior writes.
+
+X1–X4 (mini-2's compile probes, issuecomment-7769700165) are folded in: X1 and X2 make the capture lint required; X3 moves the caller's answer into the engine (P3b); X4 makes the answer the engine's staging, not an owed effect. New in this revision: G2, a request's result that isn't plain (M4's settled copy), raised in Decisions.
+
+Q1 and Q2 are the maintainer's (2026-12-16). G1 is #1321's gap. P3 runs M2's disconnect marking on a prototype: three cells green, the `abandons` cell red (engine requirement E1). Engine lines (`Flow.swift`) are at that commit. M2's lines are at #1632's head f439a6973 (step 1, a draft). The maintainer's direction (2026-12-16): simple handlers stay one-shot, and anything complex goes through flows. So the engine should cover the shapes that #1312's M1, M2 and M4 hand-rolled as machine-level request chains (`Notes/solutions/2026-12-16-a-loop-that-writes-between-requests-is-not-a-flow.md`).
 
 ## Decisions first
 
 - **Q1 (decided, the maintainer, 2026-12-16: (a)): a looping step makes one decision per round, and waits between rounds.** Each round obeys rule 6 on its own: it decides, and runs its effects and its reply, in one step. A wait between rounds is allowed. **Every round re-reads the current model; no decision or local carries over from the previous round** (precedent: gen_server, where each message is one complete decision). §3.1 "No carry-over" says how the API makes a stale carry-over impossible, and which residue is a review rule.
-- **Q2 (decided, the maintainer, 2026-12-16: (a)): a flow may answer its caller once, mid-flow, and then carry on to its end with no caller waiting.** Precedents: Temporal's Update (accepted, then the workflow continues) and gen_statem's reply-and-`keep_state` (§2). M2's intake call (the frame chain) is answered in the submit's result step, and the instance then awaits a pending result with no caller. After the answer, the caller's cancel isn't read, as after a commit point. **The guarantee: exactly one answer per caller,** including on cancel, failure, deadline, drain, supersede, the land's failure and the core's end (`flowEndAll`). It reuses the turn core's `reply(to:_:after:)` semantics, which answer on every abandonment (`Runtime.closeRequest`; Gemini's G4 on #1632). **A second answer is unrepresentable, not a runtime check.** A round gets the caller as a noncopyable token (`FlowCallerToken: ~Copyable`), only while the caller is unanswered, and answering consumes it. The record then drops the caller, so no later round gets a token (§3.1, P3a). §5 has a row per abandonment kind.
+- **Q2 (decided, the maintainer, 2026-12-16: (a)): a flow may answer its caller once, mid-flow, and then carry on to its end with no caller waiting.** Precedents: Temporal's Update (accepted, then the workflow continues) and gen_statem's reply-and-`keep_state` (§2). M2's intake call (the frame chain) is answered in the submit's result step, and the instance then awaits a pending result with no caller. After the answer, the caller's cancel isn't read, as after a commit point. **The guarantee: exactly one answer per caller,** including on cancel, failure, deadline, drain, supersede, the land's failure and the core's end (`flowEndAll`). It reuses the turn core's `reply(to:_:after:)` semantics, which answer on every abandonment (`Runtime.closeRequest`; Gemini's G4 on #1632). **The engine owns the caller (X3, X4).** A round never holds the caller. It reads `step.canAnswer` and sets `next.answer` to a value. The engine sends that reply and clears the record's caller in the round's own staging, together. A settled step (a failed final check) drops both, so the caller is still on the record, and the settlement answers it with the abandonment answer (X4).
+  - **Within a round, a second answer is unrepresentable:** `answer` is one field.
+  - **Across rounds,** a round with `canAnswer == false` that sets `answer` is the framework's refusal: a trap in debug, `FlowError.answeredTwice` in release.
+  - **The handle a round could hide is gone with the token.** X3 showed rev 0's `~Copyable` token escaping into a captured `Mutex`, Sendable or not. The step-body capture lint (§3.1, required by X1 anyway) refuses the capture that hid it.
+  - **The type-level alternative, not taken:** a `~Copyable & ~Escapable` handle. P3b shows it can't be stored in a `Mutex` (refused: "'Mutex' requires that 'CallerHandle' conform to 'Escapable'"), and a second answer is refused at compile time. But its initializer needs `@_lifetime`, so the package would need `-enable-experimental-feature Lifetimes`. Without it the compiler refuses: "an initializer cannot return a ~Escapable result". The package enables no experimental feature today. Taking one is the maintainer's call, so it is listed, not chosen.
+
+  §5 has a row per abandonment kind.
 - **Q3: how does an outside event reach a waiting instance? Recommendation: a signal.** It is a plain value delivered to the instance's step body in the sender's step, by instance or by a group the definition derives from its begin value. The body decides what the signal means where it is: keep the request in flight (M2 `submitting`), end and cancel it (M2 `awaiting`), or re-arm a timer (M4's admission). The alternative is the model-only "signal": the host writes the model and the instance reads it at its next wake, as M1 does. That covers M1, but not M2's `awaiting` cell, where the signal must cancel the worker now (§4.2).
 - **Q4: where does an instance's own state live? Recommendation, after Q1's answer: in the model, keyed by the instance (`model.actions[step.instance]`), never in a carried value.** A step body's only mutable input is `inout M`. The begin's value is read-only for the instance's life (the record's `call`, a `let`). So the round reads its phase and its mark from the current model, as #1632's result steps do. The rejected alternative was a carried `inout` value, which is Akka Typed's behavior state and gen_statem's data. It is a second place where a round's decision could outlive the round.
+- **G2 (raised, not designed around): a request's result that isn't plain.** M4's settle returns the settled copy (`FreezeSettled.state: any StateNodeProtocol`, `AdapterMachine+Freeze.swift`). A request's result is a `FlowValue`, so it must be plain (`resolves:` checks it). Today the machine-level input carries it, and the settle's step writes it to the behavior's slot. #1321 covers a worker's *input*, not its output. Options:
+  - (a) a **result payload**, symmetric to the begin payload. It is opaque to the body, which can only move it into an owed effect (the host writes the slot after the final check).
+  - (b) the worker writes the slot itself and returns plain facts. That is a worker writing host state (rule 7: refused).
+  - (c) keep M4's span as a machine-level chain.
+
+  Recommendation: (a). It needs the maintainer, as G1's direction did.
 - **G1: M2's begin carries an input that isn't plain, and that is #1321's gap.** An action's envelope (`ActionEnvelope.source: any PayloadDecodingSource`, `TransportMessage.swift:4–8`) is born at the intake. A flow's begin value and its record must be `PlainData` (`FlowValue: PlainData`). #1321's first PR (07464011f, #1332) gave a request a `Sendable` payload that the engine holds outside the plain record and hands to the worker (`FlowAsk`, `FlowCall.payload`, `FlowWorker.payload`). It is dropped with the request: on completion, on abandonment, or at the core's end. But a payload is built by the filing link from the model, the frame and the carried value. A frameless host's begin input has no way into it. The shape (§3.4), as the maintainer wants core gaps filled: a **begin payload**, handed to the round that runs in the begin's own step. That round passes it into the request it files (`FlowAsk`'s payload), and the engine drops it if that round files none, so it is never stored. #1321's two users:
   - M2's envelope, through the begin payload;
   - the join flow's resolver inputs (`parkResolverInputs` / `takeResolverInputs`, `endedBeforeTake`, `KeeperJoinFlow.swift:255–323`). Its filing step has the inputs in the keeper's frame, so it needs only #1321's merged payload, no new shape. Its deletion is #1321's open second PR, in this plan's acceptance list (§5).
@@ -50,18 +76,25 @@ case step(String, maxRuns: Int?, resolves: FlowTypeCheck?, failures: Bool, run: 
 struct FlowStep {            // what the body is told
     let instance: FlowInstanceID
     let call: any FlowValue  // the begin's value, read-only
-    var caller: FlowCallerToken?  // ~Copyable: present only while the caller is unanswered; `take()` it to answer (Q2)
+    let canAnswer: Bool      // the record still has an unanswered caller (Q2); the engine owns the caller itself (X3)
+    let beginPayload: FlowOpaquePayload?   // the begin's round only; opaque: it can only be moved into a `FlowAsk` (§3.4, P4)
+    let resultPayload: FlowOpaquePayload?  // a result's round only; opaque: it can only be moved into an owed effect (G2)
     let wake: FlowStepWake   // .first, .result(v), .failure(e) (only with `failures: true`), .timer, .released, .signal(v)
     let now: TurnInstant
-    let behavior: M.Behavior // read-only use, as a step's `turn.behavior`
+    let behavior: M.Behavior.StepReads    // only the reads the definition declares (`reads:`); no writes (§3.1)
 }
 
 struct FlowStepNext<M> {
-    var then: Then           // .request(ask, deadline:, timer:), .timer(at), .wait(key, …), .keep(timer:), .open(value), .exit(FlowExit)
-    var answered: FlowCallerToken? = nil  // set only by `.answering(token, value)`, which consumes the round's token (Q2)
+    var then: Then           // .request(ask, deadline:, timer:), .idle(timer:), .wait(key, …), .keep(timer:), .open(value), .exit(FlowExit)
+    var answer: (any FlowValue)? = nil    // the caller's reply value (P2); sent by the engine in this round's staging (X4)
     var owes: [M.Owed] = []               // host effects of this round, run by the host in this step after the final check
     var abandons: (any FlowValue)? = nil  // with .exit: a request filed and ended in this step (P20)
 }
+
+enum FlowTimerChange { case keep, rearm(TurnInstant), clear }
+// .keep(timer:)  — only on a wake that isn't the in-flight request's result: the request stays in flight
+// .idle(timer:)  — no request out: the instance waits for a signal or its timer (M4's settled span, P6)
+// .open(value)   — on to the next link: a request in flight is retired, the timer cleared (P6)
 ```
 
 - **No carry-over (Q1).** By construction:
@@ -70,13 +103,20 @@ struct FlowStepNext<M> {
   - the begin's value is read-only;
   - the wake carries only the current event (a result, a signal's value), never an earlier round's.
 
-  Anything a round wants the next round to know, it writes into the model, where the next round reads it as current state. The residue is a reference type reached through the behavior: M4's `freezeSlots` (a `Mutex`) is written by one round and read by a later one, as today's step does. That residue gets a lint: a step body may name the behavior only through the reads its definition declares (`reads:`), and the turn lint's flow rules refuse another use. Review checks that a declared read isn't a decision carried between rounds.
+  Anything a round wants the next round to know, it writes into the model, where the next round reads it as current state. `@Sendable` still lets a closure capture a `Sendable` reference with mutable state (a `final class` holding a `Mutex`, or an actor; X1). The `inout M.Frame` is a second mutable input (X2). And a body can reach the behavior. So the rule has three parts, and the turn lint's flow rules gain a `step-body` check (SwiftSyntax, over the body's closure) for each:
+  - **captures (X1, confirmed on mini-2: a captured `Mutex` carried round 1's value into round 2):** a step body captures nothing but constants: literals, `static let`s, and types. Its dependencies come through `FlowStep`. A free identifier that isn't a parameter, a type or a static constant is refused. (A worker's `run` may capture its keeper and holds, as today.)
+  - **the frame (X2: the `inout` frame itself can't escape, the compiler refuses; a copy stored in a captured `Mutex` can, which the capture rule refuses):** a host frame is per-step scratch, built for the entry and dropped with it. A body may write it, and no later round reads it.
+  - **the behavior:** a body sees only `M.Behavior.StepReads`, the reads its definition declares (`reads:`). A behavior write moves to `owes`, run by the host after the final check. M4's `freezeSlots.writeSettled` becomes the owed effect `.writeSettled(g, payload)` (G2).
+
+  Review checks that a declared read isn't a decision carried between rounds.
 - **One round per wake.** The body runs in one segment, under the deciding tripwire, so it can't wait and can't hand work to a later step: rule 2 holds per round. Its writes (`inout M`, its state) and its `then` are staged and filed at the commit, as a gate's request is (MF-3).
 - **The seams.** Each wake passes the same seam checks as a gate's wake: the drain, supersede, the caller's cancel while there is a caller, the generation, and the final fail-stop check. A signal wake passes them too, in the sender's step.
-- **`.keep(timer:)`** is allowed only on a wake that isn't the request's own result. It leaves the request in flight and the timer armed, or re-armed at the given instant. It is M2's `submitting` cell and M4's admission.
+- **`.keep(timer:)`** is allowed only on a wake that isn't the in-flight request's own result. It leaves the request in flight, and the timer as `FlowTimerChange` says. It is M2's `submitting` cell and M4's admission while the settle is out.
+- **`.idle(timer:)`** is for a round with no request out: the instance waits for a signal or its timer. It is M4's span after its settle succeeded, where the auto-resume timer stays armed (P6). After a result, `.keep` is refused (the request is done), and `.idle` is the spelling.
+- **`.open(value)` retires** a request still in flight (its worker cancelled, its result late) and clears the timer before the next link runs (P6). M4's span moves to "resume" with neither out, but the rule holds for any definition.
 - **A new `.request` or `.exit` while a request is in flight** retires that request with its key, as `flowEnd` does. Its worker is cancelled and its result comes back late. This is redux-saga's `race` loser.
 - **`.request(ask, deadline:, timer:)`** arms the request and the timer together. Whichever comes first wakes the body (d).
-- **Exactly one answer (Q2).** `FlowStep` is `~Copyable` because of its token, and the body gets it `consuming`. A round that answers moves the token into its `FlowStepNext`, and the engine then clears the record's caller. A round that doesn't answer drops the token. The caller stays on the record, and the next round gets a fresh token. Every exit that finds the caller still on the record answers it with the exit's value, as today's exits do. P3a (`swiftc -emit-sil`): one `take()` and one `answering` compile; answering the same token twice is refused with "'token' consumed more than once".
+- **Exactly one answer (Q2; X3, X4).** The engine keeps the caller on the record, and a round only names a value (`answer`). The engine stages the reply and the clearing of the caller as one write of the round, so a settled round drops both and the settlement answers the caller with the abandonment answer. An `.exit` in the answering round finds no caller and sends nothing more. The value is the caller's reply: M2's frame chain gets `true`, its `.success(true)` (P2). Every exit that finds the caller still on the record answers it with the exit's value, as today's exits do. P3a (rev 0's token) and P3b (the `~Escapable` alternative) are kept as the evidence for this choice.
 - **`failures: true`** delivers a failed request as `.failure(e)` instead of taking `onFailure` (c). A deadline still takes `onFailure`.
 - **Forward only, as replay sees it.** A round is one step, driven by one typed input (a result, a timer, the sender's input), so #612's replay of typed inputs replays it. The link index still only moves forward (`.open` moves to the next link). A loop is a link that runs again, as a gate already does, not a link that leads back.
 
@@ -84,22 +124,29 @@ struct FlowStepNext<M> {
 
 ```swift
 FlowDefinition.signalGroup: (@Sendable (any FlowValue) -> String)?    // from the begin's value; nil: none
-mutating func flowSignal(_ instance: FlowInstanceID, _ signal: any FlowValue, _ turn: inout Turn<Self>) -> Bool
-mutating func flowSignal(group: String, _ signal: any FlowValue, _ turn: inout Turn<Self>) -> Int
+mutating func flowSignal(_ instance: FlowInstanceID, _ signal: any FlowValue, _ frame: inout Frame, _ turn: inout Turn<Self>) -> FlowEntryResult
+mutating func flowSignal(group: String, _ signal: any FlowValue, _ frame: inout Frame, _ turn: inout Turn<Self>) -> FlowEntryResult
+// FlowEntryResult.signalled: the instances the signal reached (run now or postponed); its `owed` and `handoffs` as every entry's (P1)
 func flowInstances(group: String) -> [FlowInstanceID]   // reads; the host reads each one's facts from the model
 ```
 
 - **Delivered in the sender's step, in instance order.** It is synchronous and deterministic, and the sender's input is what replay replays.
 - **To an instance at a step link**, the body runs with `.signal(v)` now.
-- **To an instance elsewhere** (a `.prepare` in flight, a `.gate`), the signal is kept in its record and delivered at its next step link's first run. That is gen_statem's `postpone`. A definition whose instance must not miss one ends its signals' reach at its last step link (`buildRefusal`: a signal group with no step link is refused).
-- **`abandons` needs its own commit order (E1, P3 red).** The engine's staging drops a request of an instance that exits in the same step, so the engine files an exit's abandoned request first and ends the key after it, as P20's Turn order does.
+- **To an instance elsewhere** (a `.prepare` in flight, a `.gate`, a link before its first step link), the signal is postponed, as gen_statem's `postpone` is (P3):
+  - **FIFO, in the record:** `record.signals: [any FlowValue]`, which is plain, so it is model state.
+  - **Bounded:** the definition's `signalBound` (default 8). One more ends the instance with `FlowError.signalBound`, the framework's answer to its caller.
+  - **Delivered once,** at the next step link's first run, before that run's own wake. Each postponed signal is its own body run, in arrival order, and each is removed as it runs. Then the run's own wake follows (`.first`, or the result that brought it there).
+  - **Ordered against results** by the core's input order. A signal's sender input and a result input step in the order the core takes them. A postponed signal is always delivered before any wake that comes later.
+  - **Dropped and counted when the instance never reaches a step link:** it exits, fails or is ended first (`flows.signalsDropped`). A signal has no caller, so nobody is answered.
+  - **A definition that needs every signal** declares `signalsMustArrive`. The builder then requires its first link to be a step link and every later non-step link to come after its last step link, so a signal can't be postponed, only dropped after the end. M2 and M4 declare it; their links are all step links.
+- **E1, the commit order for `abandons` and every walk** (P3 red; P7). An exit's abandoned request is filed while the instance's key is live. It is then retired at once (in `flows.retiring`, so its late result routes as a late result, not unmatched). Then the key ends, and only then is the record dropped. This is P20's Turn order. `finishStep` today drops the removed records and ends their keys before it files the step's requests (`Flow.swift:2927–2955` at 5132e7f72), so an abandoned request finds no record (P3's red cell). The same order holds in `flowEndAll`'s walk and in `flowEnd(where:)`, and in the retirement bookkeeping of the removed records' loop: what an instance filed in its last step is retired by the same walk that ends its key, never left unfiled.
 - **A host's entry, never a link body's.** A body signalling another instance would re-enter the engine inside a step, so the deciding tripwire traps it, as it traps a request filed between validate and apply.
 - **The group is the engine's.** It is written at the begin and removed at the exit, so the host keeps no index and no end hook (#1632's `actionsBySession` goes).
 
 ### 3.3 What the host gets back
 
-- **`FlowEntryResult.owed`:** each round's owed effects, with their instance, handed back by every entry (begin, route, signal, end) in the step, after the final check. The host runs them, as the join's handoffs are run (rule 6, `repliesThroughHost`). The frameless `flowRoute` returns the result instead of a `Bool` (f).
-- **`flowRouteLate` returns the late result's definition and link label** (g). The host does its accounting, such as M2's completion count, with no instance.
+- **`FlowEntryResult.owed`:** each round's owed effects, with their instance, handed back by every entry (begin, route, timer, resume, **signal**, end) in the step, after the final check (P1). The host runs them, as the join's handoffs are run (rule 6, `repliesThroughHost`). The frameless `flowRoute` returns the result instead of a `Bool` (f).
+- **`flowRouteLate` returns a `FlowLateResult`: the definition, the link label, and the request's kind** (g; P5b). The kind is the filing's own tag: `FlowAsk`'s `kind`, a plain `String` the filing round sets and the engine keeps with the request in `flows.retiring`. A late submit and a late await of M2's one step link are told apart by it. The host does its accounting with no instance: M2 counts a late `await`, never a late `submit`.
 - **`FlowCall.name` becomes `package`** (h). The host's `flowEffect` can then map a definition's call to its own effect: M1's dispatch, which must run on the adapter's actor, not in a worker.
 
 ### 3.4 The begin payload (#1321)
@@ -109,7 +156,7 @@ mutating func flowBegin(_ definition: Int, caller: InputID?, value: any FlowValu
 // FlowStep.beginPayload: (any Sendable)?, set only on the begin's own round (wake .first)
 ```
 
-- **Only the begin's round sees it.** Its request may carry it as `FlowAsk`'s payload, and the worker reads it from `FlowWorker.payload`, as #1332 built. A round that files no request drops it.
+- **Only the begin's round sees it, and opaquely.** `FlowOpaquePayload` has no accessor. Its only use is `FlowAsk(ask, payload: step.beginPayload)`, and the worker reads it from `FlowWorker.payload`, as #1332 built. So no decision can depend on it (P4). A round that files no request drops it.
 - **It is never in the record or the model,** so replay and `@PlainData` are untouched. A later round has no way to reach it: no carry-over (Q1).
 - **Rows (engine PR):**
   - an ended-at-begin instance never launches its payload's worker;
@@ -119,9 +166,12 @@ mutating func flowBegin(_ definition: Int, caller: InputID?, value: any FlowValu
 ### 3.5 What stays
 
 - **Rule 2:** a step body is validate and apply in one closure, under the deciding tripwire. `.validate` keeps its separate decision for one-shot links.
-- **Rule 6:** a step can't follow a `.cancelContract` commit link (`buildRefusal`). Owed effects run only when the step didn't settle (`side.failure == nil`, #1413). Consuming the caller token is the caller's commit: after it, the caller's cancel isn't read.
+- **Rule 6:** a step can't follow a `.cancelContract` commit link (`buildRefusal`). Owed effects run only when the step didn't settle (`side.failure == nil`, #1413). Setting `answer` is the caller's commit: after it, the caller's cancel isn't read.
 - **The framework's seam checks (#954):** every wake, signals included.
-- **#612's replay:** typed inputs only. A signal is replayed by replaying its sender's input.
+- **#612's replay (P4):** typed inputs only.
+  - A signal, run now or postponed, is replayed by replaying its sender's input. The postponed queue is plain record state, rebuilt by the same inputs.
+  - A begin payload and a result payload are opaque to every decision (§3.4, G2). A replay that passes none gets the same decisions. Only the worker, which replay doesn't run, sees them.
+  - The keeper's flows use neither today. A keeper flow that adopts one keeps this contract by the type, with no replay rule of its own.
 - **The gate:** it stays, read-only, for every wait that writes nothing (the lane links, the join's takeover). Review asks of every step link whether its body writes. A step that never writes is a gate.
 - **Handlers stay one-shot** (the maintainer's direction). A step is for flows.
 
@@ -171,7 +221,6 @@ AdapterMachine.flow("action", call: ActionIntake.self)                     // th
             let r = await Result { try await keeper.awaitActionResult(sequence: seq) }
             await holds.at(.actionResponse); return ActionStep.finished(r)
         } }) { model, _, step in
-        var step = step                                                      // ~Copyable: rebind to take the token
         let intake = step.call as! ActionIntake
         let id = step.instance
         switch (model.actions[id]?.phase, step.wake) {
@@ -187,17 +236,17 @@ AdapterMachine.flow("action", call: ActionIntake.self)                     // th
             return .init(then: .keep(timer: nil))                            // submitting: the submit runs on
         case (.submitting?, .result(.submitted(.completed(let r)))):
             let marked = model.actions.removeValue(forKey: id)!.connectionEnded
-            return .init(then: .exit(.done(true)), answered: step.caller.take(), owes: marked ? [] : [.actionAnswer(intake, .success(r))])
+            return .init(then: .exit(.done(true)), answer: true, owes: marked ? [] : [.actionAnswer(intake, .success(r))])
         case (.submitting?, .failure(let e)):
             let marked = model.actions.removeValue(forKey: id)!.connectionEnded
-            return .init(then: .exit(.done(true)), answered: step.caller.take(), owes: marked ? [] : [.actionAnswer(intake, .failure(e))])
+            return .init(then: .exit(.done(true)), answer: true, owes: marked ? [] : [.actionAnswer(intake, .failure(e))])
         case (.submitting?, .result(.submitted(.pending(let seq)))):
             if model.actions[id]!.connectionEnded {                          // P20's cell
                 model.actions[id] = nil
-                return .init(then: .exit(.done(true)), answered: step.caller.take(), abandons: ActionAsk.await(seq))
+                return .init(then: .exit(.done(true)), answer: true, abandons: ActionAsk.await(seq))
             }
             model.actions[id]!.phase = .awaiting(seq)
-            return .init(then: .request(ActionAsk.await(seq), deadline: nil, timer: nil), answered: step.caller.take())
+            return .init(then: .request(ActionAsk.await(seq), deadline: nil, timer: nil), answer: true)
         case (.awaiting?, .result(.finished(let r))):
             model.actions[id] = nil
             return .init(then: .exit(.done(true)), owes: [.actionAnswer(intake, r), .actionFinished])
@@ -211,19 +260,20 @@ The lifetime table of the #1312 plan (§5.3), cell by cell:
 
 | #1312 §5.3 cell | On the step |
 |---|---|
-| intake `.completed`, not marked / marked | the caller's token consumed plus `.exit`; the answer is owed only when not marked |
+| intake `.completed`, not marked / marked | `answer: true` plus `.exit`; the answer is owed only when not marked |
 | intake failure, not marked / marked | the `.failure` wake (`failures: true`), the same two outcomes |
-| intake `.pending`, not marked | `.request(.await)`, the token consumed |
+| intake `.pending`, not marked | `.request(.await)`, `answer: true` |
 | intake `.pending`, marked | `.exit` plus `abandons: .await(seq)`: filed and ended in one step, launched cancelled (P20) |
 | await result | owed answer and `.actionFinished`, then `.exit` |
 | marking a `submitting` instance | `.signal` → `.keep`: the submit runs on |
 | marking an `awaiting` instance | `.signal` → `.exit`: its request is retired, its worker cancelled, the result comes back late |
 | a late result | `flowRouteLate` names `action`/`action`; the host emits `.actionFinished` (the completion count) |
 
-- `.actionsEnd(SessionID)` becomes `flowSignal(group: sessionID.rawValue, .connectionEnded)` at the same two sites.
+- **The answer is a host effect, fenced in the host (P5a).** `owes` run after the engine has ended the instance's key, so an emit under `.flow(id)` would be dropped (`emit(_:for:)` drops an output whose key isn't live, `Turn.swift:321–329`). M2's `.actionAnswer` is an owed effect. The host encodes and enqueues it in the step's own segment, behind #1632 F2's fence (Review on #1632): the session isn't in `endedSessions ∪ inboundClosedSessions`. F2 isn't on #1632's head f439a6973 yet; M2's move follows #1632 as merged.
+- **`.actionsEnd(SessionID)` becomes `flowSignal(group: sessionID.rawValue, .connectionEnded)` at every site where #1632, as merged, ends a session's actions** (P5a). That is `endSessionOwnState`'s two callers, plus each site F2's fold adds, the supersede's `.actionsEnd(old)` among them.
 - `pendingActionCountForTesting` counts the session's group instances whose `model.actions[id]` is `awaiting`.
 - The intake call stays `sendAndWait(.actionReceived, .ignoresCancel)`; its step begins the flow with the call's caller.
-- **Unchanged:** rows m2-1 … m2-9, q1, q2 and d1 as #1632 has them, and the three mutants of the #1312 plan's §5.3.
+- **Unchanged from #1632 (as merged), not from main** (P5c): rows m2-1 … m2-9, q1, q2 and d1, and the three mutants of the #1312 plan's §5.3. Main differs from #1632 in places M2's move keeps as #1632 has them: profiling moves to `flush` (#1632 F3), and the stale intake answer is dropped unencoded (m2-7, accepted on #1632).
 
 ### 4.3 M4, the debug freeze
 
@@ -238,19 +288,21 @@ AdapterMachine.flow("freeze", trigger: UInt64.self)                    // genera
             return .init(then: .request(.settle(gen, model.freezeSettleDeadline), deadline: nil,
                                         timer: step.now + model.freezeAutoResumeTimeout))
         case .signal(FreezeSignal.admitted):                            // each admission re-arms (Codex M5)
-            return .init(then: .keep(timer: step.now + model.freezeAutoResumeTimeout))
+            return .init(then: model.freeze?.settled == nil ? .keep(timer: .rearm(step.now + model.freezeAutoResumeTimeout))   // the settle is out
+                                                            : .idle(timer: .rearm(step.now + model.freezeAutoResumeTimeout)))  // settled
         case .result(let settled):                                      // the publish's reads, in this segment
-            if let ended = step.behavior.freezeSlots.readLandEnd() { return release(&model, ended, bySettle: true) }
-            step.behavior.freezeSlots.writeSettled(settled, generation: gen)
-            model.freeze?.settled = settled.facts
-            return .init(then: .keep(timer: nil), owes: [.answerSettledWaiters(gen)])   // the timer stays armed
+            if let ended = step.behavior.landEnd() { return release(&model, ended, bySettle: true) }   // a declared read (`reads:`)
+            model.freeze?.settled = settled.facts                       // plain facts; the copy rides as the result payload (G2)
+            return .init(then: .idle(timer: .keep),                      // no request out; the auto-resume stays armed (P6)
+                         owes: [.writeSettled(gen, step.resultPayload!), .answerSettledWaiters(gen)])
         case .failure(let outcome): return release(&model, outcome, bySettle: true)
         case .timer:                return release(&model, .released, bySettle: false, autoResumed: true)
         case .signal(FreezeSignal.lastResumed): return release(&model, .released, bySettle: false)
         }
-    }   // release: model.freeze = nil, freezeEnded[g] = …, owes [.freezeReleased(g), waiter answers], .open(gen)
+    }   // release: model.freeze = nil, freezeEnded[g] = …, owes [.clearSettled(g), .freezeReleased(g), waiter answers],
+        // .open(gen): the settle, if still out, is retired (its worker cancelled), the timer cleared (P6)
     .step("resume", resolves: Bool.self, run: resumeCalls) { model, _, step in   // re-reads freezeEnded[g] each round
-        // .first: .keep (waits for .signal(.resumeStart(keepsEvents)), which `flush` sends after sampling)
+        // .first: .idle(timer: .clear) (waits for .signal(.resumeStart(keepsEvents)), which `flush` sends after sampling)
         // .signal(.resumeStart): runSyncNow |= keepsEvents; .request(.keeperResume(g))
         // .result after keeperResume: model.freeze != nil → defer the sync, .exit; else .request(.resumeSync(g, runSyncNow))
         // .result after resumeSync(continues): model.freeze != nil || !continues → .exit; else .request(.joinSync(g))
@@ -302,7 +354,12 @@ Nothing in the three needs a link that leads back, a body that awaits, or a sign
   - `flowEnd(where:)`;
   - the core's end (`flowEndAll`).
 
-  Each row counts the caller's replies (exactly 1). A must-not-compile row (P3a's negative, under `-emit-sil`) pins the double answer.
+  Each row counts the caller's replies (exactly 1). The double answer within a round has no row: `answer` is one field. Across rounds it is the refusal row above.
+- **The settled answer (X4):** each arm of M2's step that sets `answer`, with the final check failed in that step: the frame chain gets the abandonment answer once, and no `.actionAnswer` is sent.
+- **E1's rows:** P3's red cell, red first at the engine's base. Then the same order under `flowEndAll` and `flowEnd(where:)` with an abandoned request filed in the ending step: the worker launches cancelled, and its late result routes as late, not unmatched.
+- **P3's postponed-signal rows:** FIFO order; delivery before the run's own wake; the bound; dropped and counted on an exit before a step link; `signalsMustArrive`'s build refusals.
+- **The `step-body` lint's rows:** a capture of a `final class` with a `Mutex` (X1's shape) is refused; a frame read across rounds is refused, or the frame is refused to step bodies (X2); a behavior write is refused.
+- **The answer (X3, X4):** a round sets `answer` while `canAnswer` is false: the framework's refusal (debug trap, release error). A round that answers and is then settled by a failed final check: the caller gets the abandonment answer, exactly once. An answering round that also exits: one reply.
 - **The engine's own rows** (in the engine's PR): a step's seam checks per wake (drain, supersede, cancel before the answer, generation, fail-stop), signal delivery order, a postponed signal, `.keep`'s precondition, retiring a request on `.exit` and on a new `.request`, the request-and-timer race both ways, and `buildRefusal`'s new refusals. Each gets a `FlowMutations` switch, as the engine's rules have (`Flow.swift` header).
 - **Acceptance:** M1, M2 and M4 rewritten on the shapes, one PR each, after the engine's. Also #1321's second PR: the join flow's side table (`parkResolverInputs`, `takeResolverInputs`, the `endedBeforeTake` tombstone and the drain special case) is deleted, its resolver inputs carried as the request's payload, and the "stated exception to §7.4 item 4" note on `KeeperJoinResolveAsk` removed. Their existing rows and mutants pass unchanged (§4.1–4.3). The hand-rolled keys `.inboundDrain`, `.action`, `.actionCompletions` (kept for the count's output), `.freeze` and `.freezeResume` go, except where a row names them.
 - **Nothing here needs an exit test or a cloud run.** Mutants go to the cloud as usual.
@@ -343,8 +400,12 @@ Nothing in the three needs a link that leads back, a body that awaits, or a sign
 
 ## Probes
 
-Probes: P1, P2, P3a, P3 — rev 0: `Notes/plans/probes/2026-12-16-flow-engine-loops-and-signals/P1-engine-facts.sh`, `Notes/plans/probes/2026-12-16-flow-engine-loops-and-signals/P2-host-entry-ends.sh`, `Notes/plans/probes/2026-12-16-flow-engine-loops-and-signals/P3a-caller-token.sh` (with its two `.swift` files), `Notes/plans/probes/2026-12-16-flow-engine-loops-and-signals/P3-signal-prototype.sh` (with `P3-signal-prototype.patch`), each with its `.out` beside it.
+Probes: P1, P2, P3a, P3 — rev 0; P3b — rev 0.1: `Notes/plans/probes/2026-12-16-flow-engine-loops-and-signals/P1-engine-facts.sh`, `Notes/plans/probes/2026-12-16-flow-engine-loops-and-signals/P2-host-entry-ends.sh`, `Notes/plans/probes/2026-12-16-flow-engine-loops-and-signals/P3a-caller-token.sh` (with its two `.swift` files), `Notes/plans/probes/2026-12-16-flow-engine-loops-and-signals/P3-signal-prototype.sh` (with `P3-signal-prototype.patch`), each with its `.out` beside it.
 - **P1:** `P1-engine-facts.sh`, output `P1-engine-facts.out`. A git grep at main 5132e7f72, no build. Facts (a)–(h) of §1 and the three hand-rolled keys, each with the lines it rests on: the gate's body by value (`Flow.swift:463–464`, `:2374`); `record.link += 1` at eight sites and no other write; a gate's failed request goes to `onFailure` (`:172–173`); `FlowGateStep`'s five cases; `inFlight` and `timerAt` apart (`:949`, `:964`); no `flowSignal`, and the host's picking entries all end (`:2089`, `:2136`, `:2165`); the frameless `flowRoute` discards its result (`:3357–3360`); `flowRouteLate` returns a `Bool` (`:2007–2011`); `FlowCall`'s `name` internal (`:207`).
 - **P2:** `P2-host-entry-ends.sh`, output `P2-host-entry-ends.out`. At main 5132e7f72, built and run on the development Mac (macOS debug, Swift 6.4.2), ×3, all green: `FlowEngineRuleTests.flowEndRefusesTheWorkersAct` ("a picked instance's worker, kept with its request in flight, is refused its act") and `AbandonedWorkerCancellationTests.abandonedBeforeTheLaunch` (both arguments). Today's only host-to-instance entry retires the request. A request filed and ended in one step launches its worker, cancelled.
-- **P3a:** `P3a-caller-token.sh` with `P3a-caller-token-once.swift` and `P3a-caller-token-twice.swift`, output `P3a-caller-token.out`. `swiftc -swift-version 6 -emit-sil`, Swift 6.4.2 on macOS, standalone files. The once file compiles, and built and run it prints `1 1`. The twice file is refused: `error: 'token' consumed more than once`. The pinned 6.4.3 is the engine PR's must-not-compile row.
+- **P3a:** `P3a-caller-token.sh` with `P3a-caller-token-once.swift` and `P3a-caller-token-twice.swift`, output `P3a-caller-token.out`. `swiftc -swift-version 6 -emit-sil`, Swift 6.4.2 on macOS, standalone files. The once file compiles, and built and run it prints `1 1`. The twice file is refused: `error: 'token' consumed more than once`. Rev 0.1: X3 showed the token escaping into a captured `Mutex`, so the token is replaced by the engine-owned answer (§ Q2); P3a stays as the record of rev 0's claim.
 - **P3:** `P3-signal-prototype.sh` with `P3-signal-prototype.patch`, output `P3-signal-prototype.out`. At main 5132e7f72 plus the patch, built and run on the development Mac (macOS debug, Swift 6.4.2), ×3. Three cells are green: marking while submitting keeps the submit; marking while awaiting cancels the await's worker, and its result is late; the control, `flowEnd`, retires the submit. One cell is red: the marked `.pending` cell's abandoned request is dropped by `finishStep` (`Flow.swift:2989–2990`), so its worker never launches. That red cell gives E1 (§3.2, §5).
+
+Probes: P3b — rev 0.1 (X3's alternative): `Notes/plans/probes/2026-12-16-flow-engine-loops-and-signals/P3b-escapable-handle.sh` (with its four `.swift` files), output `P3b-escapable-handle.out`.
+- **P3b:** `swiftc -swift-version 6 -emit-sil`, Swift 6.4.2 on macOS, standalone files, at main ce12389a1. With `-enable-experimental-feature Lifetimes`: the `~Copyable & ~Escapable` handle consumed once into the engine's staging compiles, and built and run it prints `1 1 7`. Stored in a captured `Mutex`, X3's escape, it is refused: "type 'CallerHandle' does not conform to protocol 'Escapable'" and "'Mutex' requires that 'CallerHandle' conform to 'Escapable'". Answered twice, it is refused: "'handle' consumed more than once". Without the feature it is refused: "an initializer cannot return a ~Escapable result". So the type-level guarantee costs an experimental feature (§ Q2).
+- **X1–X4** are mini-2's (issuecomment-7769700165 on #1641, standalone `swiftc`), relayed by Main and quoted in rev 0.1's fold, not rerun here.
