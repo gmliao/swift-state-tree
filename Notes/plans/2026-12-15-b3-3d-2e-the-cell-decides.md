@@ -1,6 +1,6 @@
 # B3-3d 1c-2e: the cell decides every join answer (#546)
 
-Rev 0.3.4, plan only (0.3.4: §6 says who reruns P1–P4 after #548 and at which head; 0.3.3: P1–P4 rerun on main's 96b078601 after 1c-2d merged; P2's serial ✘ and the owed-delay probe's three, four rows fixed in 2e; 0.3: P1–P4 rerun at 1c-2d's 24cde0f11 (main + 1c-2c + 1c-2d), §4 re-anchored there; #548's line in §6; 0.2.4: the three rows' fix in #1588; 0.2.3: the three serial failures named; 0.2.2: the reruns record every summary and every ✘; 0.2.1: Review's delta read on rev 0.2: the 4a row's witness, three nits; 0.2: Review's interim on rev 0.1 folded: §6's rerun before 2e's code, the three oracle rows' fates, cell 6 inherited from #1588, five shoulds; 0.1.1: §6 says how the probes move to main). Part of #546. The code it changes is 1c-2c's (the credited `.joinAnswered` and its decision); line numbers are 1c-2c's head 8edb192cd, where the probes ran. It lands after 1c-2c and 1c-2d.
+Rev 0.3.5, plan only (0.3.5: P1–P4 rerun at main's 9743ab762 with #548, before 2e's code; 2e merged main and reran the owed-delay probe at the merge; 0.3.4: §6 says who reruns P1–P4 after #548 and at which head; 0.3.3: P1–P4 rerun on main's 96b078601 after 1c-2d merged; P2's serial ✘ and the owed-delay probe's three, four rows fixed in 2e; 0.3: P1–P4 rerun at 1c-2d's 24cde0f11 (main + 1c-2c + 1c-2d), §4 re-anchored there; #548's line in §6; 0.2.4: the three rows' fix in #1588; 0.2.3: the three serial failures named; 0.2.2: the reruns record every summary and every ✘; 0.2.1: Review's delta read on rev 0.2: the 4a row's witness, three nits; 0.2: Review's interim on rev 0.1 folded: §6's rerun before 2e's code, the three oracle rows' fates, cell 6 inherited from #1588, five shoulds; 0.1.1: §6 says how the probes move to main). Part of #546. The code it changes is 1c-2c's (the credited `.joinAnswered` and its decision); line numbers are 1c-2c's head 8edb192cd, where the probes ran. It lands after 1c-2c and 1c-2d.
 
 ## 1. What decides today
 
@@ -44,7 +44,17 @@ A not-inserted answer is the keeper's own (a deny, the stale refusal at CanJoin,
 
 **Why one function and not more flags.** Every exit of the old bind answers by this one precedence (flipped, the waiter, the fallback), so a lookup per cell would repeat it nine times. Two of its inputs aren't flags: the waiter's failure is a value, and which C it was decides only the side record, not what the caller gets. Adding them as flags would grow the table past nine cells without changing any answer.
 
-## 4. Evidence (probes at main's 96b078601: 1c-2c and 1c-2d merged, debug, the Transport and NIO suites)
+## 4. Evidence (probes at main's 9743ab762: 1c-2c, 1c-2d and #548 merged, debug, the Transport and NIO suites)
+
+**Rev 0.3.5, after #548 (#1604).** P1–P4 reran once at main's 9743ab762, before 2e's code; their `.out` files name that commit and replace rev 0.3.3's. All four runs are green in both bundles, P2's serial run included.
+- **P1:** 3226 `bound`, 85 `notInserted`, 34 `retired`, 20 `terminalAdmitted`, 8 `waiterFailed`, 5 `retryable`, 2 `terminalUnadmitted`, 1 `detached`.
+- **P2:** its divergent combinations and rows are identical to rev 0.3.3's: #548's rows reach no combination where the cell and the old branch read differently.
+- **P3:** 3296 compared, 1 disagreement, C-M4, as before.
+- **P4:** **0 disagreements over 3296**.
+
+2e then merged main (a2be0d4fe, no conflict). `owed-delay.sh` at that merge is green in parallel and in serial (`owed-delay.out`), and so is a plain serial run of Transport, NIO and `KeeperRouterAttemptTests`.
+
+Rev 0.3.3's numbers at 96b078601 follow.
 
 Rev 0.3.3 reran P1–P4 at main's 96b078601 (1c-2d's merge, #1596), before 2e's code (§6); their `.out` files name that commit. Rev 0.3's numbers at 1c-2d's head 24cde0f11 and rev 0.1's at 8edb192cd are in git history. Line numbers in §4–§6 stay 24cde0f11's; each row is named too.
 
@@ -134,3 +144,5 @@ Probes: none — rev 0.3.2 folds Review's early read of 2e's code (S-1 to S-4 as
 Probes: P1–P4 rerun at main's 96b078601 (1c-2d's merge), macOS, Swift 6.4.2, debug, outputs replaced: `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P1-cells.sh` (`P1-cells.out`), `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P2-cells-rows.sh` (`P2-cells-rows.out`, its ✘ explained in §4), `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P3-answer-equivalence-v1.sh` (`P3-answer-equivalence-v1.out`), `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P4-answer-equivalence-v2.sh` (`P4-answer-equivalence-v2.out`); the owed-delay probe at 2e's 9d344da37: `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/owed-delay.sh` (`owed-delay.out`).
 
 Probes: none — rev 0.3.4 is wording only: §6 names the rerun after #548 (who, which head, the order against 2e's code and the owed-delay run at the merged head); no new output.
+
+Probes: P1–P4 rerun at main's 9743ab762 (#548 merged), macOS, Swift 6.4.2, debug, outputs replaced: `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P1-cells.sh` (`P1-cells.out`), `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P2-cells-rows.sh` (`P2-cells-rows.out`), `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P3-answer-equivalence-v1.sh` (`P3-answer-equivalence-v1.out`), `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/P4-answer-equivalence-v2.sh` (`P4-answer-equivalence-v2.out`); the owed-delay probe at 2e's merge of main, a2be0d4fe: `Notes/plans/probes/2026-12-15-b3-3d-2e-the-cell-decides/owed-delay.sh` (`owed-delay.out`).

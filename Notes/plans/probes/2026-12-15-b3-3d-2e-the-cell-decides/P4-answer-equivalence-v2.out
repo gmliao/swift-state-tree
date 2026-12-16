@@ -1,13 +1,13 @@
-# commit 96b078601b944429b5403a82cd669295c3b6aa09 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# commit 9743ab7622aef8a33cf26eb845792613feba43e5 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
 == suites (every bundle's summary)
-━ Test run with 1448 tests in 231 suites passed after 59.684 seconds with 1 known issue.
-✔ Test run with 404 tests in 64 suites passed after 8.919 seconds.
+━ Test run with 1454 tests in 231 suites passed after 45.597 seconds with 1 known issue.
+✔ Test run with 404 tests in 64 suites passed after 5.916 seconds.
 == failed tests (✘)
 (none)
 == compared decisions, by cell and verdict
-3222 agree bound
-  34 agree retired
-  20 agree terminalAdmitted
+3226 agree bound
+  29 agree retired
+  25 agree terminalAdmitted
    8 agree waiterFailed
    5 agree retryable
    2 agree terminalUnadmitted

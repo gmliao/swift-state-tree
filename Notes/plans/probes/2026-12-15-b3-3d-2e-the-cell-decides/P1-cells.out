@@ -1,28 +1,28 @@
-# commit 96b078601b944429b5403a82cd669295c3b6aa09 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# commit 9743ab7622aef8a33cf26eb845792613feba43e5 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
 == suites (every bundle's summary)
-━ Test run with 1448 tests in 231 suites passed after 12.201 seconds with 1 known issue.
-✔ Test run with 404 tests in 64 suites passed after 3.543 seconds.
+━ Test run with 1454 tests in 231 suites passed after 15.173 seconds with 1 known issue.
+✔ Test run with 404 tests in 64 suites passed after 3.984 seconds.
 == failed tests (✘)
 (none)
 == decisions per cell
-3221 bound
-  83 notInserted
-  31 retired
-  24 terminalAdmitted
+3226 bound
+  85 notInserted
+  34 retired
+  20 terminalAdmitted
    8 waiterFailed
    5 retryable
    2 terminalUnadmitted
    1 detached
 == decisions per flag combination, cell and the old path's branch
-3207 IATCLFWZ=11100000 cell=bound branch=bind
+3211 IATCLFWZ=11100000 cell=bound branch=bind
   33 IATCLFWZ=00000100 cell=notInserted branch=refused
-  24 IATCLFWZ=11110000 cell=terminalAdmitted branch=bind
+  20 IATCLFWZ=11110000 cell=terminalAdmitted branch=bind
   18 IATCLFWZ=01010100 cell=notInserted branch=refused
-  14 IATCLFWZ=11100001 cell=bound branch=bind
-  14 IATCLFWZ=00000000 cell=notInserted branch=refused
+  16 IATCLFWZ=00000000 cell=notInserted branch=refused
+  15 IATCLFWZ=11100001 cell=bound branch=bind
+  12 IATCLFWZ=11011000 cell=retired branch=refused
   10 IATCLFWZ=11000011 cell=retired branch=bind
    8 IATCLFWZ=11100010 cell=waiterFailed branch=4a
-   8 IATCLFWZ=11011000 cell=retired branch=refused
    7 IATCLFWZ=00011100 cell=notInserted branch=refused
    6 IATCLFWZ=11000001 cell=retired branch=bind
    5 IATCLFWZ=10000000 cell=retryable branch=entryRead
@@ -31,11 +31,10 @@
    2 IATCLFWZ=11010000 cell=retired branch=refused
    2 IATCLFWZ=00010100 cell=notInserted branch=refused
    2 IATCLFWZ=00000101 cell=notInserted branch=refused
-   1 IATCLFWZ=11000000 cell=retired branch=refused
    1 IATCLFWZ=10010000 cell=terminalUnadmitted branch=refused
    1 IATCLFWZ=10010000 cell=terminalUnadmitted branch=entryRead
    1 IATCLFWZ=10001000 cell=detached branch=refused
-   1 IATCLFWZ=00011101 cell=notInserted branch=refused
+   1 IATCLFWZ=00010101 cell=notInserted branch=refused
    1 IATCLFWZ=00001101 cell=notInserted branch=refused
    1 IATCLFWZ=00001100 cell=notInserted branch=refused
 == cells never reached
