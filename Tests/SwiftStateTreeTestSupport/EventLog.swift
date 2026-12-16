@@ -19,6 +19,11 @@ package final class EventLog: @unchecked Sendable {
     /// Reserved until registration. Cancellation or expiry can take the reservation first.
     private var registering: Set<Int> = []
 
+    private var expiryCount = 0
+
+    /// Hang guards that took a reservation or a registered waiter before cancellation or append.
+    package var hangBoundExpiries: Int { lock.withLock { expiryCount } }
+
     package init() {}
 
     /// Every event so far, in order.
@@ -51,7 +56,7 @@ package final class EventLog: @unchecked Sendable {
         }
         let hangGuard = Task { [weak self] in
             guard (try? await Task.sleep(for: testHangBound)) != nil else { return }
-            self?.expire(id)
+            self?.expire(id, hangBound: true)
         }
         defer { hangGuard.cancel() }
         return await withTaskCancellationHandler {
@@ -66,7 +71,7 @@ package final class EventLog: @unchecked Sendable {
                 if let result { continuation.resume(returning: result) }
             }
         } onCancel: {
-            self.expire(id)
+            self.expire(id, hangBound: false)
         }
     }
 
@@ -76,10 +81,12 @@ package final class EventLog: @unchecked Sendable {
         await waitFor { $0.contains(event) }
     }
 
-    private func expire(_ id: Int) {
+    private func expire(_ id: Int, hangBound: Bool) {
         let waiter: Waiter? = lock.withLock {
-            registering.remove(id)
-            return waiters.removeValue(forKey: id)
+            let reserved = registering.remove(id) != nil
+            let waiter = waiters.removeValue(forKey: id)
+            if hangBound && (reserved || waiter != nil) { expiryCount += 1 }
+            return waiter
         }
         waiter?.continuation.resume(returning: false)
     }

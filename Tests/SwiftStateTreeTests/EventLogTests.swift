@@ -4,15 +4,24 @@ import Testing
 struct EventLogTests {
     @Test("Cancelling a task group ends an unsatisfied EventLog wait promptly")
     func cancelledEventLogWait() async {
-        let start = ContinuousClock.now
+        let log = EventLog()
+        let started = EventLog()
         let result = await withTaskGroup(of: Bool.self) { group in
-            group.addTask { await EventLog().waitFor("never") }
+            group.addTask {
+                await log.waitFor { events in
+                    if events.isEmpty { started.append("checking") }
+                    return events.contains("never")
+                }
+            }
+            #expect(await started.waitFor("checking"))
+            #expect(log.waiterCount == 1)
             group.cancelAll()
+            // Cancellation removes the waiter synchronously, before the child needs to run.
+            #expect(log.waiterCount == 0)
             return await group.next()
         }
-        let elapsed = start.duration(to: .now)
         #expect(result == false)
-        #expect(elapsed < .seconds(5))
+        #expect(log.hangBoundExpiries == 0)
     }
 
     @Test("Append and cancellation settle a registered EventLog wait once", arguments: [true, false])
@@ -49,12 +58,10 @@ struct EventLogTests {
         if eventPresent { log.append("ready") }
         let wait = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            let start = ContinuousClock.now
-            let result = await log.waitFor("ready")
-            return (result, start.duration(to: .now))
+            return await log.waitFor("ready")
         }
-        let (result, elapsed) = await wait.value
+        let result = await wait.value
         #expect(result == eventPresent)
-        #expect(elapsed < .seconds(5))
+        #expect(log.hangBoundExpiries == 0)
     }
 }
