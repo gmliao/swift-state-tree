@@ -826,6 +826,9 @@ struct LandFailureCloseJoinMarkTests {
         if !failureCloses { await adapter.setJoinFlipHeldForTesting(false) }
         gate.open()
         let outcome = try await join.value
+        // The leave by generation is an owed call of the join's answer: wait for it before reading
+        // the keeper (the implicit-order sweep's owed-call delay, #1596).
+        try #require(await withinHangBound { await adapter.waitForJoinAnswerOwedIdleForTesting() }, "the join answer's owed calls never ended")
         if failureCloses {
             #expect(outcome == nil, "the join registered a session on a failed land: \(String(describing: outcome))")
             #expect(await keeper.entrySession(for: player) == nil, "the join's entry outlived the failure's close")

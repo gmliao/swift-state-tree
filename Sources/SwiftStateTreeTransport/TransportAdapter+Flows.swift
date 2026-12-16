@@ -390,16 +390,18 @@ extension AdapterFlowBehavior {
             .end()
     }
 
-    /// A join's start (#546 B3-2b, plan §2.1): its lanes (stamped with the membership epoch,
-    /// #1266: a start of an ended epoch is refused at its begin, and the teardown's sweep ends a
-    /// start before its commit), then `run`, the commit, and `start`, the last link: its worker holds at
-    /// `.joinStartEntry`, then runs one fenced act with the start's checks, the attempt's record,
-    /// the keeper's join and the attempt's completion (`joinStartAct`). The act is fenced by the
-    /// epoch past the commit too (G1): a teardown before it refuses it, and nothing was started.
-    /// With a handle, the worker awaits the keeper join's intake, so both lanes stay held until
-    /// the join has its place in the keeper's order.
+    /// A join's start (#546 B3-2b, plan §2.1): its session's lane only (#546 B3-3d D1, 1c-2d:
+    /// joins left `.membership`, so a join held in the keeper holds no other session's item),
+    /// stamped with the membership epoch (#1266: a start of an ended epoch is refused at its
+    /// begin, and the teardown's sweep ends a start before its commit), then `run`, the commit,
+    /// and `start`, the last link: its worker holds at `.joinStartEntry`, maps the session, then
+    /// runs one fenced act with the start's checks, the attempt's record, the keeper's join and
+    /// the attempt's owed command (`joinStartAct`). The act is fenced by the epoch past the
+    /// commit too (G1): a teardown before it refuses it, and nothing was started. The start
+    /// awaits nothing after its act: the keeper join's intake is the keeper's, and the order
+    /// of two attempts there rests on the attempt fence (D1, r6, r6b), not on a held lane.
     static func joinStart(transport: any Transport, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowCaller, MembershipItem> {
-        laneLinks(AdapterMachine.flow(AdapterFlows.joinStart, call: MembershipItem.self), holds: holds)
+        sessionLaneLinks(AdapterMachine.flow(AdapterFlows.joinStart, call: MembershipItem.self), holds: holds)
             // The commit, before the worker, as the flip timeout's `run` is: a start at its
             // entry hold is past it, so the budget's expiry keeps it (#1295 R1-b) and its act's
             // `isEnded` refuses it.
@@ -411,8 +413,8 @@ extension AdapterFlowBehavior {
                 // The mapping before the keeper's join (#546 B3-3d D2d, 1c-2a): a start the
                 // transport maps nothing for, whose accepted connection its ledger says ended,
                 // starts no keeper join; the admission's ledger read names the generation mapped
-                // here. Interim, until 1c-2d: the owed command maps once the
-                // start holds nothing past its commit.
+                // here. Before the act, so the act's checks read the state after the map's await
+                // (1c-2d): only this session's lane is held across it.
                 // The item carries the requested player and the accepted generation (`admitJoin`).
                 var mapped = JoinStartMapping.notAsked
                 let playerID = item.playerID
@@ -426,14 +428,13 @@ extension AdapterFlowBehavior {
                     await holds.at(.joinMapAnswered)
                 }
                 let act = mapped
-                guard let started = await worker.interimAct({ access in access.joinStartAct(item, mapped: act) }), let handle = started else {
+                guard let started = await worker.interimAct({ access in access.joinStartAct(item, mapped: act) }), started != nil else {
                     // No keeper join started: its hold is undone here (r18).
                     if case .held(_, let owner) = mapped, let playerID, let webSocketTransport = transport as? WebSocketTransport {
                         await webSocketTransport.unregisterSession(item.session, for: playerID, owner: owner)
                     }
                     return false
                 }
-                await handle.waitForIntake()
                 return true
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, started, _ in started }
             .onDrain { _, _ in .refused(MembershipItemRefused.ended) }
@@ -441,23 +442,50 @@ extension AdapterFlowBehavior {
             // Its caller ignores cancellation (`admitJoin`).
             .onCancelled { _, _ in .refused(MembershipItemRefused.ended) }
             .onFailure { _, _, error in .failed(error) }
-            .acquires(MembershipHolds.session, MembershipHolds.land)
+            .acquires(MembershipHolds.session)
             // G1's intake fence (#1266): the start's epoch.
             .generation { model, _ in model.membershipEpoch }
             .end()
     }
 
-    /// The index of the lane links' `wait` gate in every membership item's flow (`lane`,
-    /// `membership`, `queued`, `wait`): the one link with a deadline, a registration's (#1291).
+    /// The index of the lane links' `wait` gate in a flow on both lanes (`lane`, `membership`,
+    /// `queued`, `wait`): the one link with a deadline, a registration's (#1291).
     static let laneWaitLink = 3
 
-    /// The lane links every membership item starts with: `lane` and `membership` (back to back in
+    /// The index of the `wait` gate in a join start's flow, on its session's lane only (`lane`,
+    /// `queued`, `wait`, #546 B3-3d D1): a direct start's deadline (#1295 R2).
+    static let joinStartLaneWaitLink = 2
+
+    /// The lane links every membership item but a join's start begins with (#546 B3-3d D1):
+    /// `lane` and `membership` (back to back in
     /// the begin's step, so both places are taken there), `queued` (the test hold
     /// `.membershipQueued`, after the places are taken and before the gate) and `wait`.
     private static func laneLinks(
         _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>>,
         holds: AdapterHoldBox
     ) -> Flow<AdapterMachine, FlowCaller, MembershipItem, Gated<MembershipItem>, FlowCallerWaits<AdapterMachine>> {
+        let laned = sessionLane(flow)
+            .validate("membership", yields: MembershipItem.self, acquires: MembershipHolds.land) { model, _ -> FlowVerdict<Bool> in
+                .accept(model.landLane.isFree)
+            } apply: { model, item, free in
+                model.takeOrQueueLandLane(item, free: free)
+                return item
+            }
+        return queuedAndWait(laned, holds: holds)
+    }
+
+    /// A join start's lane links (#546 B3-3d D1): `lane`, then `queued` and `wait`, with no
+    /// `.membership` place.
+    private static func sessionLaneLinks(
+        _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>>,
+        holds: AdapterHoldBox
+    ) -> Flow<AdapterMachine, FlowCaller, MembershipItem, Gated<MembershipItem>, FlowCallerWaits<AdapterMachine>> {
+        queuedAndWait(sessionLane(flow), holds: holds)
+    }
+
+    private static func sessionLane(
+        _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>>
+    ) -> Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>> {
         flow
             .validate("lane", yields: MembershipItem.self, acquires: MembershipHolds.session) { model, item -> FlowVerdict<Bool> in
                 return .accept(model.sessionLaneIsFree(item.session))
@@ -465,12 +493,15 @@ extension AdapterFlowBehavior {
                 model.takeOrQueueSessionLane(item, free: free)
                 return item
             }
-            .validate("membership", yields: MembershipItem.self, acquires: MembershipHolds.land) { model, _ -> FlowVerdict<Bool> in
-                .accept(model.landLane.isFree)
-            } apply: { model, item, free in
-                model.takeOrQueueLandLane(item, free: free)
-                return item
-            }
+    }
+
+    /// `queued` (the test hold `.membershipQueued`, after the places are taken and before the
+    /// gate) and `wait`, which opens once the item owns its lanes (`ownsLanes`).
+    private static func queuedAndWait(
+        _ flow: Flow<AdapterMachine, FlowCaller, MembershipItem, MembershipItem, FlowCallerWaits<AdapterMachine>>,
+        holds: AdapterHoldBox
+    ) -> Flow<AdapterMachine, FlowCaller, MembershipItem, Gated<MembershipItem>, FlowCallerWaits<AdapterMachine>> {
+        flow
             .prepare("queued", resolving: MembershipItem.self, yields: MembershipItem.self) { _, item in item } run: { item, _ in
                 await holds.at(.membershipQueued)
                 return item

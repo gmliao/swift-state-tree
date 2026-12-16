@@ -308,10 +308,14 @@ struct TransportAdapterRegisterSessionTests {
         #expect(await f.keeper.currentState().bumps == 1)
     }
 
-    /// On the core `.join` fires at the facade, inside the adapter's queued join, before the
-    /// join's checks; the rule here, the queue's order, doesn't need the checks (K2-3).
-    @Test("A registration issued while a library join holds the membership queue runs after it")
-    func registrationWaitsForQueuedJoin() async throws {
+    /// Since #546 B3-3d D1 (1c-2d) a join's start takes no `.membership` place and holds nothing
+    /// past its act, so a library join held at the keeper's facade no longer holds another
+    /// session's registration of the player (until then it ran after the join and was refused).
+    /// The registration runs at once, finds no keeper entry and registers S2; the join, released,
+    /// inserts S1's entry and binds S1, newest wins: S1 is the player's one member, and S2 is
+    /// superseded.
+    @Test("A registration issued while a library join is held at the keeper's facade runs at once; the join's bind wins")
+    func registrationBesideAHeldJoinRunsAndTheBindWins() async throws {
         let f = await RegisterSessionFixture()
         let joinGate = TestGate()
         await f.keeper.installHolds(HoldRegistry.at(.join) { await joinGate.arrive() })
@@ -319,20 +323,24 @@ struct TransportAdapterRegisterSessionTests {
         let join = Task { try await f.libraryJoin(s1, c1, as: player) }
         #expect(await joinGate.waitForArrivals(1))
         let adapterHolds = HoldRegistry<TransportAdapterHoldPoint>()
-        let queued = await f.queuedSignal(on: adapterHolds)
-        let registration = Task { await f.register(s2, c2, as: player) }
-        // The registration is queued behind the held join, so it can't have run.
-        #expect(await queued.waitForArrivals(1))
-        #expect(adapterHolds.arrivalCount(at: .registrationAfterKeeperRead) == 0)
-        #expect(await f.adapter.membershipSessionIDs(for: player).isEmpty)
+        await f.adapter.installHolds(adapterHolds.hook)
+        await f.adapter.onConnect(sessionID: s2, clientID: c2)
+        let registered = await f.adapter.registerSession(
+            sessionID: s2, clientID: c2, playerID: player, authInfo: nil, connectionGeneration: nil
+        )
+        #expect(adapterHolds.arrivalCount(at: .registrationAfterKeeperRead) == 1, "the registration waited for the held join")
+        // While S1's join is held: S2 registered and is the player's one member.
+        #expect(registered == .registered)
+        #expect(await f.adapter.membershipSessionIDs(for: player) == [s2])
+        #expect(await f.transport.closed.isEmpty)
 
         joinGate.open()
         try await join.value
-        await registration.value
-        // The registration ran after the join: the keeper's entry named S1, so S2 was refused.
-        #expect(adapterHolds.arrivalCount(at: .registrationAfterKeeperRead) == 1)
         #expect(await f.adapter.membershipSessionIDs(for: player) == [s1])
-        #expect(await f.adapter.staleRegistrationRefusals == 1)
+        #expect(await f.entrySessionID(of: player) == s1)
+        // The bind superseded S2, once, with 4017.
+        #expect(await f.closes(1) == [s2])
+        #expect(await f.transport.closeCodes[s2]?.code == 4017)
     }
 
     @Test("A registration issued while a disconnect holds the queue at keeper.leave runs after the leave")
@@ -695,23 +703,19 @@ struct B3MembershipGapTests {
         #expect(await f.keeper.currentState().joins == 1, "the keeper ran a join after the teardown")
     }
 
-    @Test("G1 on .membership: a join start queued behind another session's held start doesn't start after the teardown")
+    /// G1 on the session lane (#546 B3-3d D1, 1c-2d; until then on `.membership`, behind another
+    /// session's held start, which a start no longer queues behind: r7b). s2's registration,
+    /// held after its keeper read, owns s2's lane; s2's join start queues behind it. The
+    /// teardown comes while it is queued: released, the start runs no keeper join.
+    @Test("G1 on the session lane: a join start queued behind its session's held item doesn't start after the teardown")
     func g1QueuedJoinStartAfterTeardownStartsNothing() async throws {
         let f = await RegisterSessionFixture()
-        let joinGate = TestGate()
-        // The first start holds `.membership` at the keeper's facade, before its join goes in.
-        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 1) { await joinGate.arrive() }.hook)
-        let queued = await f.queuedSignal()
-        await f.adapter.onConnect(sessionID: s1, clientID: c1)
-        await f.adapter.onConnect(sessionID: s2, clientID: c2)
-        let first = Task {
-            try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
-                playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
-                clientID: c1, sessionID: s1, authInfo: nil,
-                joinResponse: RegisterSessionFixture.joinResponse
-            )
-        }
-        #expect(await joinGate.waitForArrivals(1))
+        let read = TestGate()
+        let holds = HoldRegistry<TransportAdapterHoldPoint>()
+        holds.on(.registrationAfterKeeperRead, arrival: 1) { await read.arrive() }
+        let queued = await f.queuedSignal(on: holds)
+        let owner = Task { [s2, c2] in await f.register(s2, c2, as: PlayerID("p2")) }
+        #expect(await read.waitForArrivals(1), "s2's registration never reached its keeper read")
         let second = Task {
             try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
                 playerSession: PlayerSession(playerID: "p2", deviceID: "dev", metadata: [:]),
@@ -719,64 +723,23 @@ struct B3MembershipGapTests {
                 joinResponse: RegisterSessionFixture.joinResponse
             )
         }
-        #expect(await queued.waitForArrivals(2))
+        #expect(await queued.waitForArrivals(2), "s2's start never queued behind its registration")
         await f.adapter.endSessionTicketsForTeardown()
-        joinGate.open()
-        _ = try? await first.value
+        read.open()
+        await owner.value
         let result = try await second.value
         #expect(result == nil, "the queued start ran after the teardown: \(String(describing: result))")
-        #expect(await f.keeper.currentState().joins <= 1, "the keeper ran the queued join after the teardown")
+        #expect(await f.keeper.currentState().joins == 0, "the keeper ran the queued join after the teardown")
+        #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
 }
 
-/// B3-1's interim (#546): membership items run on session lanes and the land-wide `.membership`
-/// lane (a join's end placed by #1190's rule), a join start until the keeper's join has its
-/// place in the keeper's order. So join starts of different sessions keep main's order (#234).
-@Suite("#546 B3-1: join starts keep their order on .membership", .timeLimit(.minutes(2)))
-struct B3JoinStartsOrderTests {
-    let player = PlayerID("p1")
-    let s1 = SessionID("s1"), c1 = ClientID("c1")
-    let s2 = SessionID("s2"), c2 = ClientID("c2")
-
-    @Test("Two sessions' join starts for one player, the first held before its keeper intake, keep their start order")
-    func heldFirstStartKeepsOrder() async throws {
-        let f = await RegisterSessionFixture()
-        let joinGate = TestGate()
-        // The keeper's `.join` hold is at its facade, before the join's call goes in: the first
-        // start holds there, short of its place in the keeper's order.
-        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 1) { await joinGate.arrive() }.hook)
-        let queued = await f.queuedSignal()
-        await f.adapter.onConnect(sessionID: s1, clientID: c1)
-        await f.adapter.onConnect(sessionID: s2, clientID: c2)
-        let session = PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:])
-        // The first's answer may be nil: the second takes the player over before its end.
-        let first = Task {
-            try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
-                playerSession: session, clientID: c1, sessionID: s1, authInfo: nil,
-                joinResponse: RegisterSessionFixture.joinResponse)
-        }
-        #expect(await joinGate.waitForArrivals(1))
-        let second = Task {
-            try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
-                playerSession: session, clientID: c2, sessionID: s2, authInfo: nil,
-                joinResponse: RegisterSessionFixture.joinResponse)
-        }
-        // The second start is queued: its lane links ran in the step its begin was submitted in,
-        // before its queued arrival, so its place on `.membership` is taken behind the held
-        // first. Read from the lane, which that step wrote; its gate parks after the arrival.
-        #expect(await queued.waitForArrivals(2))
-        // Items are numbered in enqueue order: the second start is item 2.
-        #expect(await f.adapter.membershipLanesForTesting().land.queue == [2], "the second start didn't wait for the first's place in the keeper's order")
-        joinGate.open()
-        _ = try? await first.value
-        #expect(try await second.value != nil, "the later start joined")
-        // Main's order: s1's keeper join first, then s2's, which takes the player over (newest
-        // wins). A second start that passed the held first would be taken over by it instead.
-        #expect(await f.entrySessionID(of: player) == s2, "the keeper's entry is the later start's")
-        #expect(await f.adapter.isJoined(sessionID: s2))
-        #expect(await f.adapter.isJoined(sessionID: s1) == false, "the earlier start was superseded")
-    }
-}
+// B3-1's interim kept join starts of different sessions in main's start order on `.membership`
+// (#234). Since #546 B3-3d D1 (1c-2d) a start takes only its session's lane: router attempts of
+// one player keep their order by the attempt fence (a newer one voids an older one short of its
+// admission, LandRouterJoinAttemptTests r6b), and direct joins, which carry no attempt number,
+// are ordered by their arrival at the keeper's intake (JoinStartSessionLaneTests'
+// `directJoinKeepsNewestArrivalWins`, which replaces this file's start-order row).
 
 /// #1262's review round (Review 6278187004, astra high): the lanes' places and the fencing token.
 @Suite("#546 B3-1: lane places and the teardown's fencing token", .joinBudgetOff, .timeLimit(.minutes(2)))
@@ -845,17 +808,19 @@ struct B3LanePlacesTests {
     /// MF2: a registration's `.membership` place is taken at its enqueue, not when its session's
     /// lane frees. A's registration, queued behind A's held join start, keeps its place ahead of
     /// B's later registration of the same player, so B registers last and wins (newest wins), as
-    /// on main. Since #546 B3-3d 1c-2c a join's answer is no lane item, so A's lane is held busy
-    /// by its start, at the keeper's facade.
+    /// on main. Since #546 B3-3d 1c-2c a join's answer is no lane item, and since D1 (1c-2d) a
+    /// start takes no `.membership` place and holds nothing past its act, so A's lane is held
+    /// busy by its start at its entry (`.joinStartEntry`), and A's registration owns `.membership`
+    /// while it waits for A's lane.
     @Test("A registration behind its session's busy lane keeps its .membership place ahead of a later registration of the player")
     func registrationKeepsItsPlaceBehindABusySession() async throws {
         let f = await RegisterSessionFixture()
         let joinGate = TestGate(), queued = TestGate()
         queued.open()
-        // A's join start holds at the keeper's facade, inside its start item; every queued item counts.
-        await f.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 1) { await joinGate.arrive() }.hook)
+        // A's join start holds at its entry, inside its start item; every queued item counts.
         await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
             .on(.membershipQueued) { await queued.arrive() }
+            .on(.joinStartEntry, arrival: 1) { await joinGate.arrive() }
             .hook)
         await f.adapter.onConnect(sessionID: s1, clientID: c1)
         let join = Task {
@@ -871,7 +836,7 @@ struct B3LanePlacesTests {
         // Items: 1 A's start, 2 A's registration, 3 B's. Each one's lane links ran in its begin's
         // step, before its queued arrival: it waits, with its place taken.
         #expect(await queued.waitForArrivals(2))
-        #expect(await f.adapter.membershipLanesForTesting().land.queue.contains(2))
+        #expect(await f.adapter.membershipLanesForTesting().land.owner == 2, "A's registration didn't take .membership at its enqueue")
         let second = Task { await f.register(s2, c2, as: other) }
         #expect(await queued.waitForArrivals(3))
         #expect(await f.adapter.membershipLanesForTesting().land.queue.contains(3))
@@ -882,20 +847,19 @@ struct B3LanePlacesTests {
         #expect(await f.adapter.membershipSessionIDs(for: other) == [s2], "the later registration (B) must win, as on main")
     }
 
-    /// Review's should: a handoff with a surviving waiter. The owner (s1's disconnect, held at
-    /// the keeper's leave), a queued join start the teardown withdraws, and a queued registration
-    /// behind both: the registration gets the lane and runs exactly once.
+    /// Review's should: a handoff with a surviving waiter, on one session's lane (#546 B3-3d D1:
+    /// a start queues only there). The owner (s2's registration, held after its keeper read), a
+    /// queued join start of s2 the teardown withdraws, and a second registration of s2 behind
+    /// both: the survivor gets the lane and runs exactly once.
     @Test("A withdrawn start between a held owner and a queued registration: the registration runs exactly once")
     func handoffSkipsTheWithdrawnStart() async throws {
         let f = await RegisterSessionFixture()
-        try await f.libraryJoin(s1, c1, as: player)
-        let leaveGate = TestGate()
-        await f.keeper.installHolds(HoldRegistry.at(.leave) { await leaveGate.arrive() })
-        let disconnect = Task { await f.adapter.onDisconnect(sessionID: s1, clientID: c1) }
-        #expect(await leaveGate.waitForArrivals(1))
+        let read = TestGate()
         let adapterHolds = HoldRegistry<TransportAdapterHoldPoint>()
+        adapterHolds.on(.registrationAfterKeeperRead, arrival: 1) { await read.arrive() }
         let queued = await f.queuedSignal(on: adapterHolds)
-        await f.adapter.onConnect(sessionID: s2, clientID: c2)
+        let owner = Task { [s2, c2] in await f.register(s2, c2, as: PlayerID("p2")) }
+        #expect(await read.waitForArrivals(1), "the owner never reached its keeper read")
         let join = Task {
             try await f.adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
                 playerSession: PlayerSession(playerID: "p2", deviceID: "dev", metadata: [:]),
@@ -903,15 +867,17 @@ struct B3LanePlacesTests {
                 joinResponse: RegisterSessionFixture.joinResponse
             )
         }
-        #expect(await queued.waitForArrivals(1))
-        let registration = Task { await f.register(s3, c3, as: PlayerID("p3")) }
         #expect(await queued.waitForArrivals(2))
+        let registration = Task { [s2, c2] in await f.register(s2, c2, as: PlayerID("p2")) }
+        #expect(await queued.waitForArrivals(3))
         await f.adapter.endSessionTicketsForTeardown()
-        leaveGate.open()
-        await disconnect.value
+        read.open()
+        await owner.value
         #expect(try await join.value == nil, "the withdrawn start ran")
         await registration.value
-        #expect(adapterHolds.arrivalCount(at: .registrationAfterKeeperRead) == 1, "the registration ran \(adapterHolds.arrivalCount(at: .registrationAfterKeeperRead)) times")
+        #expect(adapterHolds.arrivalCount(at: .registrationAfterKeeperRead) == 2, "the survivor ran \(adapterHolds.arrivalCount(at: .registrationAfterKeeperRead) - 1) times")
+        #expect(await f.keeper.currentState().joins == 0)
+        #expect(await f.adapter.membershipLanesForTesting().allFree)
     }
 }
 
@@ -946,9 +912,9 @@ struct AdapterLeaveChainTests {
     }
 
     /// Plan §3.0.1, B3-1 case 6 (two chains on one player): a join of the player on s2 while
-    /// s1's keeper leave is in flight. On the interim's `.membership` lane the join's start waits
-    /// for the disconnect's chain, which holds it across OnLeave; the leave's clear re-reads
-    /// membership (G6), so the player's state ends as the join's.
+    /// s1's keeper leave is in flight. Since #546 B3-3d D1 the join's start takes only s2's lane,
+    /// and the keeper's intake parks the join behind the player's leave in flight; the leave's
+    /// clear re-reads membership (G6), so the player's state ends as the join's.
     @Test("A join of the player on s2 while s1's keeper leave is in flight ends with s2 joined and the player's state kept")
     func joinDuringKeeperLeaveOfSamePlayer() async throws {
         let f = await RegisterSessionFixture()
@@ -1448,10 +1414,29 @@ struct RegistrationLaneDeadlineTests {
 struct JoinStartEndTests {
     let s3 = SessionID("s3"), c3 = ClientID("c3"), p3 = PlayerID("p3")
 
-    /// #1291's scene: s1 joined, its disconnect held at the keeper's leave, owning s1's lane and
-    /// `.membership`.
+    /// s1 joined (one OnJoin); the held owner is s3's registration, held after its keeper read,
+    /// owning s3's lane (and `.membership`). Since #546 B3-3d D1 (1c-2d) a join's start takes only
+    /// its session's lane, so it queues behind an item of its own session only: s3's starts queue
+    /// on s3's lane behind the owner. `leaveGate` is the owner's release (its read gate); the
+    /// registration then finds no keeper entry for p3 and is refused, leaving s3 connected.
     fileprivate func scene(alsoJoin: [(SessionID, ClientID, PlayerID)] = []) async throws -> RegistrationLaneDeadlineTests.Scene {
-        try await RegistrationLaneDeadlineTests().scene(alsoJoin: alsoJoin)
+        let clock = HeldTurnClock()
+        let f = await RegisterSessionFixture(clock: clock)
+        try await f.libraryJoin(SessionID("s1"), ClientID("c1"), as: PlayerID("p1"))
+        for (session, client, player) in alsoJoin { try await f.libraryJoin(session, client, as: player) }
+        let holds = HoldRegistry<TransportAdapterHoldPoint>()
+        let answered = TestGate()
+        answered.open()
+        holds.on(.registrationChainAnswered) { await answered.arrive() }
+        let read = TestGate()
+        holds.on(.registrationAfterKeeperRead, arrival: 1) { await read.arrive() }
+        let queued = await f.queuedSignal(on: holds)
+        let parks = CoreParks()
+        let parksObserved = await f.adapter.observeParksForTesting { parked, live in parks.note(parked, live) }
+        let owner = Task { [s3, c3, p3] in await f.register(s3, c3, as: p3) }
+        #expect(await read.waitForArrivals(1), "s3's registration never reached its keeper read")
+        return RegistrationLaneDeadlineTests.Scene(f: f, clock: clock, leaveGate: read, holds: holds, queued: queued, answered: answered,
+                                                   read: read, owner: owner, parks: parks, parksObserved: parksObserved)
     }
 
     /// s3's admission, as the router runs it (`attemptEnd`) or as a direct caller does.
@@ -1492,7 +1477,7 @@ struct JoinStartEndTests {
         await sc.owner.value
     }
 
-    @Test("R1-a: a router join's start queued behind a held owner ends at its budget's expiry: it leaves both queues, runs no keeper join")
+    @Test("R1-a: a router join's start queued behind its session's held owner ends at its budget's expiry: it leaves the queue, runs no keeper join")
     func expiryEndsAQueuedStart() async throws {
         let sc = try await scene()
         let end = JoinAttemptEnd()
@@ -1501,9 +1486,9 @@ struct JoinStartEndTests {
         #expect(end.membershipItemKey != nil, "the start's item key wasn't recorded")
         #expect(await sc.f.adapter.answerJoinBudget(s3, finalFrame: nil, attemptEnd: end) == .ended)
         let lanes = await sc.f.adapter.membershipLanesForTesting()
-        #expect(lanes.land.queue.isEmpty, "the ended start stayed queued on .membership: \(lanes.land)")
-        #expect(lanes.sessions[s3] == nil, "s3's lane is still held: \(String(describing: lanes.sessions[s3]))")
-        #expect(lanes.land.owner != nil, "the held owner lost .membership")
+        #expect(lanes.land.queue.isEmpty, "a start queued on .membership: \(lanes.land)")
+        #expect(lanes.sessions[s3]?.queue.isEmpty == true, "the ended start stayed queued on s3's lane: \(String(describing: lanes.sessions[s3]))")
+        #expect(lanes.sessions[s3]?.owner != nil, "the held owner lost s3's lane")
         #expect(await sc.f.adapter.joinStartsEndedByExpiry == 1)
         // Answered before the owner's release: the start didn't wait for its turn.
         #expect(refused(await answer(join)), "the expired start didn't answer before the owner's release")
@@ -1526,7 +1511,7 @@ struct JoinStartEndTests {
         #expect(await f.adapter.answerJoinBudget(s3, finalFrame: nil, attemptEnd: end) == .ended)
         #expect(await f.adapter.joinStartEndsKeptAfterCommit == 1, "the granted start wasn't reported kept")
         #expect(await f.adapter.joinStartsEndedByExpiry == 0, "the granted start was ended past its commit")
-        #expect(await f.adapter.membershipLanesForTesting().land.owner != nil, "the kept start lost .membership before its body ended")
+        #expect(await f.adapter.membershipLanesForTesting().sessions[s3]?.owner != nil, "the kept start lost its session's lane before its body ended")
         entry.open()
         #expect(try await join.value == nil)
         #expect(await f.keeper.currentState().joins == 0, "the kept start ran a keeper join after its attempt ended")
@@ -1561,8 +1546,7 @@ struct JoinStartEndTests {
         #expect(await sc.queued.waitForArrivals(3))
         #expect(await sc.f.adapter.answerJoinBudget(s3, finalFrame: nil, attemptEnd: end) == .ended)
         let lanes = await sc.f.adapter.membershipLanesForTesting()
-        #expect(lanes.land.queue.count == 1, "the direct start left .membership's queue: \(lanes.land)")
-        #expect(lanes.sessions[s3]?.queue.isEmpty == true, "the router start stayed queued on s3's lane: \(String(describing: lanes.sessions[s3]))")
+        #expect(lanes.sessions[s3]?.queue.count == 1, "the router start stayed queued, or the direct one left, s3's lane: \(String(describing: lanes.sessions[s3]))")
         #expect(await sc.f.adapter.joinStartsEndedByExpiry == 1)
         #expect(refused(await answer(routed)), "the router start didn't answer before the owner's release")
         await release(sc)
@@ -1611,8 +1595,7 @@ struct JoinStartEndTests {
         sc.clock.advance(to: start + .seconds(5))
         #expect(try await join.value == nil)
         let lanes = await sc.f.adapter.membershipLanesForTesting()
-        #expect(lanes.land.queue.isEmpty, "the refused start stayed queued: \(lanes.land)")
-        #expect(lanes.sessions[s3] == nil)
+        #expect(lanes.sessions[s3]?.queue.isEmpty == true, "the refused start stayed queued: \(String(describing: lanes.sessions[s3]))")
         #expect(await sc.f.adapter.joinStartDeadlineRefusals == 1)
         await release(sc)
         #expect(await sc.f.keeper.currentState().joins == 1)
@@ -1633,7 +1616,7 @@ struct JoinStartEndTests {
         }
         #expect(sc.clock.parkedSleeps == 0, "an unbounded start armed a sleep")
         sc.clock.advance(to: start + .seconds(60))
-        #expect(await sc.f.adapter.membershipLanesForTesting().land.queue.count == 1, "the start left the queue")
+        #expect(await sc.f.adapter.membershipLanesForTesting().sessions[s3]?.queue.count == 1, "the start left the queue")
         await release(sc)
         #expect(try await join.value != nil)
     }
@@ -1651,7 +1634,7 @@ struct JoinStartEndTests {
         }
         #expect(sc.clock.parkedSleeps == 0, "a router start armed a sleep")
         sc.clock.advance(to: start + .seconds(60))
-        #expect(await sc.f.adapter.membershipLanesForTesting().land.queue.count == 1, "the router start left the queue")
+        #expect(await sc.f.adapter.membershipLanesForTesting().sessions[s3]?.queue.count == 1, "the router start left the queue")
         await release(sc)
         #expect(try await join.value != nil)
     }
@@ -1704,7 +1687,7 @@ struct JoinStartEndTests {
         // Before the owner's release: refused at its filing.
         #expect(refused(await answer(join)), "the passed deadline didn't refuse the start before the owner's release")
         #expect(await sc.f.adapter.joinStartDeadlineRefusals == 1)
-        #expect(await sc.f.adapter.membershipLanesForTesting().land.queue.isEmpty)
+        #expect(await sc.f.adapter.membershipLanesForTesting().sessions[s3]?.queue.isEmpty == true)
         await release(sc)
         #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }
@@ -1715,7 +1698,7 @@ struct JoinStartEndTests {
         let join = admit(sc.f.adapter, attemptEnd: nil, joinDeadline: .now + .seconds(Int64.max))
         #expect(await sc.queued.waitForArrivals(2))
         #expect(await sc.clock.waitForSleep(until: TurnInstant(nanoseconds: .max)), "the start never parked until the saturated instant")
-        #expect(await sc.f.adapter.membershipLanesForTesting().land.queue.count == 1, "the start left the queue")
+        #expect(await sc.f.adapter.membershipLanesForTesting().sessions[s3]?.queue.count == 1, "the start left the queue")
         await release(sc)
         #expect(try await join.value != nil)
     }
@@ -1744,64 +1727,38 @@ struct JoinStartEndTests {
         #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }
 
-    /// The registration's "deadline first: it leaves .membership's queue unread, and the owner's
-    /// release hands it to the next item".
-    @Test("R2-h: joinDeadline first: the start leaves .membership's queue, and the owner's release hands it to the next item")
+    /// The registration's "deadline first: it leaves the queue unread, and the owner's release
+    /// hands the lane to the next item", on s3's lane (#546 B3-3d D1: a start queues only there).
+    /// It takes in R2-i's subject, a start's session's next item taking the lane, since a start
+    /// no longer owns its session's lane while it waits on `.membership`.
+    @Test("R2-h: joinDeadline first: the start leaves its session's queue, and the owner's release hands the lane to the next item")
     func joinDeadlineFirstHandsTheQueueOn() async throws {
-        let s2 = SessionID("s2"), c2 = ClientID("c2")
-        let sc = try await scene(alsoJoin: [(s2, c2, PlayerID("p2"))])
+        let sc = try await scene()
         let start = sc.clock.now
         let join = admit(sc.f.adapter, attemptEnd: nil, joinDeadline: .now + .seconds(5))
         #expect(await sc.queued.waitForArrivals(2))
         #expect(await sc.clock.waitForParked(1), "the start's gate armed no sleep")
-        let next = Task { await sc.f.adapter.onDisconnect(sessionID: s2, clientID: c2) }
+        let next = Task { [s3, c3] in await sc.f.adapter.onDisconnect(sessionID: s3, clientID: c3) }
         #expect(await sc.queued.waitForArrivals(3))
         let before = await sc.f.adapter.membershipLanesForTesting()
-        #expect(before.land.queue.count == 2, "the start and s2's disconnect aren't both queued: \(before.land)")
+        #expect(before.sessions[s3]?.queue.count == 2, "the start and s3's disconnect aren't both queued: \(String(describing: before.sessions[s3]))")
         sc.clock.advance(to: start + .seconds(5))
         #expect(refused(await answer(join)), "the start wasn't refused at its joinDeadline")
         let after = await sc.f.adapter.membershipLanesForTesting()
-        #expect(after.land.queue == Array(before.land.queue.dropFirst()), "the start didn't leave .membership's queue: \(after.land)")
+        #expect(after.sessions[s3]?.queue == before.sessions[s3].map { Array($0.queue.dropFirst()) }, "the start didn't leave s3's queue: \(String(describing: after.sessions[s3]))")
         await release(sc)
         await next.value
         #expect(await sc.f.adapter.joinStartDeadlineRefusals == 1)
-        #expect(await sc.f.keeper.currentState().joins == 2, "the refused start reached the keeper")
-        #expect(await sc.f.keeper.currentState().leaves == 2, "s2's disconnect didn't run after the owner")
+        #expect(await sc.f.keeper.currentState().joins == 1, "the refused start reached the keeper")
         #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
     }
 
-    /// The registration's "owning its session lane and waiting on .membership, it times out and
-    /// its session's next item takes the lane". The start is a second one of the joined s3 (no
-    /// new connection); its session's next item is s3's disconnect.
-    @Test("R2-i: owning its session lane and waiting on .membership, a start is refused at its joinDeadline and its session's next item takes the lane")
-    func ownsItsSessionLaneAndIsRefusedAtTheJoinDeadline() async throws {
-        let sc = try await scene(alsoJoin: [(s3, c3, p3)])
-        let start = sc.clock.now
-        let join = admit(sc.f.adapter, attemptEnd: nil, joinDeadline: .now + .seconds(5), connect: false)
-        #expect(await sc.queued.waitForArrivals(2))
-        #expect(await sc.clock.waitForParked(1), "the start's gate armed no sleep")
-        let disconnect = Task { [s3, c3] in await sc.f.adapter.onDisconnect(sessionID: s3, clientID: c3) }
-        #expect(await sc.queued.waitForArrivals(3))
-        let before = await sc.f.adapter.membershipLanesForTesting()
-        let startID = before.sessions[s3]?.owner
-        #expect(before.sessions[s3]?.queue.count == 1, "the disconnect isn't queued behind the start: \(String(describing: before.sessions[s3]))")
-        sc.clock.advance(to: start + .seconds(5))
-        #expect(refused(await answer(join)), "the start wasn't refused at its joinDeadline")
-        let after = await sc.f.adapter.membershipLanesForTesting()
-        let next = after.sessions[s3]?.owner
-        #expect(next != nil && next != startID, "s3's lane didn't pass to the disconnect: \(String(describing: after.sessions[s3]))")
-        #expect(after.land.queue == next.map { [$0] }, "the disconnect should wait on .membership only: \(after.land)")
-        await release(sc)
-        await disconnect.value
-        #expect(await sc.f.keeper.currentState().leaves == 2)
-        #expect(await sc.f.adapter.membershipLanesForTesting().allFree)
-    }
-
-    /// The registration's "a re-park keeps the caller's deadline". X and R are two direct starts
-    /// of s3 (R1-f: both queue). X waits on .membership, R behind it on s3's lane. When X is
-    /// refused, R is handed s3's lane and parks again for .membership with its own instant
-    /// (about t0+7), not a fresh budget (about t0+10).
-    @Test("R2-j: a re-park keeps the joinDeadline: handed one lane after the other start's refusal, a start still ends at its own instant")
+    /// The registration's "a re-park keeps the caller's deadline", on s3's lane. X and R are two
+    /// direct starts of s3 (R1-f: both queue), behind the owner. When X is refused, R stays
+    /// parked, and the core sleeps again for R's own instant (about t0+7), not a fresh budget
+    /// (about t0+10). (A start no longer has a second lane to be handed while it waits, #546
+    /// B3-3d D1.)
+    @Test("R2-j: two starts behind one owner: after the first's refusal, the second still ends at its own instant")
     func reparkKeepsTheJoinDeadline() async throws {
         let sc = try await scene()
         let t0 = sc.clock.now
@@ -1820,10 +1777,10 @@ struct JoinStartEndTests {
         }
         sc.clock.advance(to: t0 + .seconds(5))
         #expect(refused(await answer(x)), "X wasn't refused at t0+5")
-        // R was handed s3's lane and parked again, for .membership; the core sleeps for it.
+        // R stays queued on s3's lane; the core sleeps for its deadline.
         #expect(await sc.clock.waitForParked(2), "the core didn't sleep for R's deadline")
         let lanes = await sc.f.adapter.membershipLanesForTesting()
-        #expect(lanes.land.queue.count == 1, "R isn't queued on .membership: \(lanes.land)")
+        #expect(lanes.sessions[s3]?.queue.count == 1, "R isn't queued on s3's lane: \(String(describing: lanes.sessions[s3]))")
         // Its own instant is before t0+7; a fresh budget from the re-park would be after it.
         sc.clock.advance(to: t0 + .seconds(7))
         #expect(refused(await answer(r)), "R didn't end at its own instant")

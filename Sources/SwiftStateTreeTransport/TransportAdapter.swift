@@ -3199,6 +3199,10 @@ package actor TransportAdapter: TransportDelegate {
     ///   `JoinFlipError`. The membership queue is not held while it waits.
     /// Transport-level `.player` routing (`WebSocketTransport.send(_:to: .player(_))`) starts at
     /// the session mapping's commit, which runs after this returns (#546 B3-3d 1c-2c).
+    ///
+    /// Two joins of one player without a `joinAttempt` (the router passes one) are ordered by
+    /// their arrival at the land's join intake, not by their call order: the one that arrives
+    /// last takes the player over (#546 B3-3d D1). Join through `LandRouter` for call order.
     public func performJoin(
         playerSession: PlayerSession,
         clientID: ClientID,
@@ -3273,6 +3277,10 @@ package actor TransportAdapter: TransportDelegate {
     /// is handed to it. A hand-off that comes first wins, even past the deadline (release
     /// first, as a registration's `deadline:`).
     ///
+    /// Two joins of one player without a `joinAttempt` (the router passes one) are ordered by
+    /// their arrival at the land's join intake, not by their call order: the one that arrives
+    /// last takes the player over (#546 B3-3d D1). Join through `LandRouter` for call order.
+    ///
     /// `sessionID` is never reused across connections: a host or transport passes a fresh ID for every connection, also after the old one is fully gone (the contract, #652).
     /// Transport-level `.player` routing (`WebSocketTransport.send(_:to: .player(_))`) starts at
     /// the session mapping's commit, which runs after this returns (#546 B3-3d 1c-2c).
@@ -3331,14 +3339,14 @@ package actor TransportAdapter: TransportDelegate {
         // gets none: its budget's expiry ends it (`answerJoinBudget`), one decider.
         let waitBudget: Int64? = attemptEnd == nil ? joinDeadline.map { Self.nanoseconds(max(.zero, $0 - .now)) } : nil
         await holds.at(.admitJoinEntry)
-        // The session's lane orders the join's start and its end, and isn't held in between
-        // (#1097, I1): the keeper's join can wait for a tick, and the session's disconnect and
-        // registration would wait behind it.
-        // 1. Start, on the session's lane and `.membership`: the checks, the attempt's record,
-        //    and the keeper's join up to its intake. It also starts the attempt's completion. A
-        //    start the teardown ended before it ran answers no join (G1).
+        // The session's lane orders the join's start, and isn't held past its act (#1097, I1;
+        // #546 B3-3d D1): the keeper's join can wait for a tick, and the session's disconnect
+        // and registration would wait behind it.
+        // 1. Start, on the session's lane only: the map, then the checks, the attempt's record,
+        //    the keeper's join and its owed command. A start the teardown ended before it ran
+        //    answers no join (G1).
         // The start's chain on the adapter's core (#546 B3-2b, `AdapterFlows.joinStart`), begun in
-        // this segment, so its places on the session's lane and `.membership` are taken here. The
+        // this segment, so its place on the session's lane is taken here. The
         // core stamps the start's epoch at its admission (the flow's `.generation`, #1266), and
         // the start's act is fenced by it, past the commit too (G1): a teardown before the act
         // refuses it. What isn't a flow value waits here, under a key the actor mints.
@@ -3369,7 +3377,7 @@ package actor TransportAdapter: TransportDelegate {
         }
         do {
             _ = try await sendAndWait(.membership(item), cancellation: .ignoresCancel)
-        } catch FlowError.deadline(let link) where link == AdapterFlowBehavior.laneWaitLink {
+        } catch FlowError.deadline(let link) where link == AdapterFlowBehavior.joinStartLaneWaitLink {
             // #1295 R2: the lane gate's instant passed before the commit; its exit left the lanes.
             joinStartDeadlineRefusals += 1
             return nil
@@ -3416,7 +3424,7 @@ package actor TransportAdapter: TransportDelegate {
     /// The join's start, the start chain's one fenced act (#546 B3-2b): the checks, the attempt's
     /// record, the keeper's join and the attempt's completion. The act is fenced by the start's
     /// epoch, so a teardown before it refuses it. Nil: refused here, as a stale attempt. Otherwise
-    /// the keeper join's handle, whose intake the worker awaits.
+    /// the keeper join's handle; the worker awaits nothing more (#546 B3-3d D1).
     func joinStartAct(_ item: MembershipItem, mapped: JoinStartMapping) -> KeeperJoinHandle? {
         guard let key = item.key, let request = pendingJoinStarts[key] else { return nil }
         let sessionID = item.session
@@ -3514,7 +3522,10 @@ package actor TransportAdapter: TransportDelegate {
             staleJoinAttemptsRefused += 1
             return nil
         }
-        if let joinAttempt { memberJoinAttempts[sessionID] = joinAttempt }
+        if let joinAttempt {
+            memberJoinAttempts[sessionID] = joinAttempt
+            voidOlderAttempts(than: joinAttempt, of: PlayerID(playerSession.playerID), sessionID: sessionID)
+        }
 
         // The handle exists, and the record is written, before any await: a disconnect, a
         // close or the budget that comes while the join is on its way to its intake finds it.
@@ -4257,11 +4268,11 @@ package actor TransportAdapter: TransportDelegate {
         ])
     }
 
-    /// Whether router join `attempt` of `sessionID` is stale in the membership queue's order
-    /// (#97): its session's disconnect already ran here, or `playerID`'s member session joined
-    /// with a newer attempt. Admitting it would supersede that newer session.
+    /// Whether router join `attempt` of `sessionID` is stale (#97): its session's disconnect
+    /// already ran here, or `playerID`'s member session joined with a newer attempt. Admitting it
+    /// would supersede that newer session.
     ///
-    /// Checked before the keeper's join, in the membership queue's order. (Until #954 F2 the
+    /// Checked in the start's act, before the keeper's join. (Until #954 F2 the
     /// keeper asked again at CanJoin's decision, through `refusesStaleJoin`, #234.)
     private func staleJoinAttempt(_ attempt: UInt64, sessionID: SessionID, playerID: PlayerID) -> Bool {
         if endedSessions.contains(sessionID) { return true }
@@ -4274,6 +4285,28 @@ package actor TransportAdapter: TransportDelegate {
         }
     }
 
+    /// Ends the player's older router attempts on other sessions still short of their admission
+    /// (#546 B3-3d D1, 1c-2d), in the act of the newer attempt, before its keeper join. With the
+    /// start off the land lane, an older attempt can pass its own stale check and then reach the
+    /// keeper's intake after this one inserted: the intake would take over the newer entry (row
+    /// r6b). The keeper reads the void at its join's begin and every step before the insert
+    /// (the budget's path), so the older join is refused there. A direct join has no attempt
+    /// number and keeps newest-arrival-wins at the keeper's intake.
+    private func voidOlderAttempts(than attempt: UInt64, of playerID: PlayerID, sessionID: SessionID) {
+        var voided = false
+        for (other, record) in joinAttempts where other != sessionID && record.isLive && record.state == .started && record.names(playerID) {
+            guard let older = record.attempt, older < attempt, let end = record.attemptEnd else { continue }
+            if end.voidBySupersede() {
+                olderAttemptsVoidedByNewer += 1
+                voided = true
+            }
+        }
+        if voided { keeper.wakeVoidedJoins() }
+    }
+
+    /// Older router attempts a newer one of their player ended before their admission
+    /// (`voidOlderAttempts`, #546 B3-3d D1).
+    package private(set) var olderAttemptsVoidedByNewer = 0
 
     /// Inbound ingress: decides where a frame goes, and dispatches it only when its session has
     /// no queue (#69). A joining session's frames are deferred to its flip; a flipped session

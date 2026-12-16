@@ -437,6 +437,9 @@ struct LandRouterJoinTimeoutTests {
         bDisconnect.open()
         await bGone.value
         await h.router.waitForDisconnectForwardsForTesting()
+        // B's leave by generation is an owed call of its join's answer: wait for it before reading
+        // the state (the implicit-order sweep's owed-call delay, #1596).
+        try #require(await withinHangBound { await h.adapter.waitForJoinAnswerOwedIdleForTesting() }, "the join answer's owed calls never ended")
         #expect(await h.players == ["p1"])
         #expect(!(await h.adapter.endedSessions.contains(r)), "R was evicted")
 
@@ -501,35 +504,31 @@ struct LandRouterJoinTimeoutTests {
         #expect(await h.players == ["p1"])
     }
 
-    /// #1295 R1-d: a direct join's start held at the keeper's facade, before its intake, owns
-    /// `.membership`, so a router join's start queues behind it (#1333: this was a registration
-    /// held after its keeper read). Returns the owner, its gate and the queued signal (the owner
-    /// is its first arrival). Released, the owner joins as `p-owner`.
-    private func holdMembershipOwner(_ h: TimeoutHarness) async -> (owner: Task<TransportAdapter.JoinResult?, any Error>, gate: TestGate, queued: TestGate) {
-        let facade = TestGate(), queued = TestGate()
+    /// #1295 R1-d: `session`'s registration, held after its keeper read, owns the session's lane,
+    /// so a router join's start on that session queues behind it. Since #546 B3-3d D1 (1c-2d) a
+    /// start queues only behind its own session's items; until then the owner was another
+    /// session's join start held at the keeper's facade, on `.membership`. Returns the owner, its
+    /// gate and the queued signal (the owner is its first arrival).
+    private func holdSessionOwner(_ h: TimeoutHarness, _ session: SessionID) async -> (owner: Task<SessionRegistrationOutcome, Never>, gate: TestGate, queued: TestGate) {
+        let read = TestGate(), queued = TestGate()
         queued.open()
-        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.membershipQueued) { await queued.arrive() }.hook)
-        await h.container.keeper.installHolds(HoldRegistry<LandKeeperHoldPoint>().on(.join, arrival: 1) { await facade.arrive() }.hook)
+        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.membershipQueued) { await queued.arrive() }
+            .on(.registrationAfterKeeperRead, arrival: 1) { await read.arrive() }
+            .hook)
         let adapter = h.adapter
-        let landID = await adapter.landIDForOutbound
         let owner = Task {
-            await adapter.onConnect(sessionID: SessionID("s-owner"), clientID: ClientID("c-owner"))
-            return try await adapter.performJoin( // keeper-entry: allow the harness's own adapter; the in-turn join that owns .membership
-                playerSession: PlayerSession(playerID: "p-owner", deviceID: "dev", metadata: [:]),
-                clientID: ClientID("c-owner"), sessionID: SessionID("s-owner"), authInfo: nil,
-                joinResponse: testJoinResponseBuilder(landID: landID)
-            )
+            await adapter.registerSession(sessionID: session, clientID: ClientID("c-owner"), playerID: PlayerID("p-owner"), authInfo: nil)
         }
-        #expect(await facade.waitForArrivals(1))
-        return (owner, facade, queued)
+        #expect(await read.waitForArrivals(1), "the owner's registration never reached its keeper read")
+        return (owner, read, queued)
     }
 
-    /// R1-d's two orders: a router join's start queued behind a held owner, ended by its
+    /// R1-d's two orders: a router join's start queued behind its session's held owner, ended by its
     /// budget's expiry; the admission's nil reaches the router before (`admissionFirst`) or after
     /// the expiry's resume. One JOIN_DENIED either way, and no member.
     private func queuedStartEndedByExpiry(admissionFirst: Bool) async throws {
         let h = try await TimeoutHarness.make(budget: short)
-        let (owner, ownerGate, queued) = await holdMembershipOwner(h)
         let timer = TestGate(), answered = TestGate(), admitted = TestGate(), counted = TestGate()
         let disconnect = TestGate(), leftToExpiry = TestGate()
         counted.open()
@@ -544,9 +543,11 @@ struct LandRouterJoinTimeoutTests {
             .on(.joinBudgetAdmissionAnswered, arrival: 1) { await answered.arrive() }
             .on(.afterAdmit, arrival: 1) { await admitted.arrive() }
         await h.router.installHolds(registry.hook)
-        defer { timer.open(); answered.open(); admitted.open(); ownerGate.open(); disconnect.open() }
+        defer { timer.open(); answered.open(); admitted.open(); disconnect.open() }
         let session = SessionID("s-queued")
         let connection = await h.connect(session)
+        let (owner, ownerGate, queued) = await holdSessionOwner(h, session)
+        defer { ownerGate.open() }
         let join = try h.startJoin(session, player: "p1")
         #expect(await queued.waitForArrivals(2), "the join's start never queued behind the owner")
         #expect(await timer.waitForArrivals(1))
@@ -582,10 +583,16 @@ struct LandRouterJoinTimeoutTests {
         // ended (its binding removed), so the router forwards nothing to the adapter.
         disconnect.open()
         await h.expectTimedOut(connection, .admission)
-        #expect(!(await h.adapter.isJoined(sessionID: session)))
-        // The owner, released earlier, joins; the ended start never did.
-        #expect(try await owner.value?.completedInTurn == true)
-        #expect(await h.players == ["p-owner"])
+        // The owner, released earlier, ended; the ended start never joined. The session can
+        // still be bound, by the owner's own registration (as p-owner): with the admission's nil
+        // first, the router forwards no disconnect to the adapter, so nothing unbinds it. So the
+        // check names the start's player, not the session.
+        let ownerOutcome = await owner.value
+        let p1Sessions = await h.adapter.membershipSessionIDs(for: PlayerID("p1"))
+        let ownerSessions = await h.adapter.membershipSessionIDs(for: PlayerID("p-owner"))
+        #expect(p1Sessions.isEmpty, "the ended start's player is a member: \(p1Sessions); the owner \(ownerOutcome), its sessions \(ownerSessions)")
+        let players = await h.players
+        #expect(players.isEmpty, "the ended start joined: \(players)")
         #expect(await h.adapter.membershipLanesForTesting().allFree)
     }
 

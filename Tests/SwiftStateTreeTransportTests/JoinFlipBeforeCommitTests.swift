@@ -181,6 +181,9 @@ extension JoinFlipBeforeCommitTests {
         let answered = try await join.value
         #expect(answered?.completedInTurn == true && answered?.playerID == player, "the end didn't answer the flip's success: \(String(describing: answered))")
         #expect(await adapter.staleJoinAttemptsRefused == staleBefore, "the flipped join was counted stale against its connection")
+        // The hold's settle is an owed call of the join's answer: wait for it before reading the
+        // transport (the implicit-order sweep's owed-call delay, #1596).
+        try #require(await withinHangBound { await adapter.waitForJoinAnswerOwedIdleForTesting() }, "the join answer's owed calls never ended")
         #expect(await transport.mappingHoldsTaken == 1)
         #expect(await transport.mappingHoldsSettled + transport.redundantMappingUndos == 1, "the start's hold wasn't settled once")
         #expect(await transport.lateMappingCommits == 0)

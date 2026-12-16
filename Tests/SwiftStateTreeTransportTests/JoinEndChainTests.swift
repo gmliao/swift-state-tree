@@ -173,6 +173,8 @@ struct JoinEndChainTests {
 
         let forwarded = Task { await deferred.forward() }
         try #require(await withinHangBound { await forwarded.value }, "the disconnect never ended")
+        // The leave by generation is an owed call of the join's answer: wait for it before reading the keeper.
+        try #require(await withinHangBound { await f.adapter.waitForJoinAnswerOwedIdleForTesting() }, "the join answer's owed calls never ended")
         let state = await f.keeper.currentState()
         #expect(state.leaves == state.joins, "an entry of the join was left \(state.leaves) of \(state.joins) times")
     }
@@ -522,6 +524,80 @@ extension JoinStartMappingTests {
 enum JoinStartMappingEnd: String, Sendable, CustomTestStringConvertible {
     case fencedStart, disconnectedBeforeTheEnd, bound
     var testDescription: String { rawValue }
+}
+
+/// What comes while the start's map is in flight (#546 B3-3d 1c-2d): the start holds only its
+/// session's lane across the map.
+enum DuringTheMap: String, Sendable, CustomTestStringConvertible {
+    /// X2: the land's teardown.
+    case teardown
+    /// The session's own disconnect, an item of the same lane.
+    case disconnect
+    var testDescription: String { rawValue }
+}
+
+extension JoinStartMappingTests {
+    /// X2 (plan §R5.1, owned by 1c-2d) and its same-session twin: the start is held inside its
+    /// map (`.joinMapRequested`, before the transport's call). A teardown then moves the epoch,
+    /// so the start's act is refused after the map: no keeper join, and the map's hold is undone
+    /// once. The session's own disconnect queues behind the start on its lane: it can't run
+    /// during the map, and it ends the join the act started. Either way the hold is settled
+    /// exactly once, no join-answer state is left, and the lanes are free.
+    @Test("X2: what comes during the start's map settles the map's hold once", arguments: [DuringTheMap.teardown, .disconnect])
+    func duringTheMapSettlesTheHoldOnce(_ during: DuringTheMap) async throws {
+        let f = await JoinEndChainFixture()
+        _ = await f.transport.handleConnection(sessionID: f.session, connection: JoinEndChainConnection())
+        let gate = TestGate(), queued = TestGate()
+        defer { gate.open() }
+        queued.open()
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.joinMapRequested, arrival: 1) { await gate.arrive() }
+            .on(.membershipQueued) { await queued.arrive() }
+            .hook)
+        let join = f.admit()
+        try #require(await gate.waitForArrivals(1), "the start never reached its map")
+        var disconnect: Task<Void, Never>?
+        switch during {
+        case .teardown:
+            await f.adapter.endSessionTicketsForTeardown()
+        case .disconnect:
+            disconnect = Task { await f.adapter.onDisconnect(sessionID: f.session, clientID: f.client) }
+            try #require(await queued.waitForArrivals(2), "the disconnect never queued behind the start")
+            #expect(await f.keeper.currentState().leaves == 0, "the disconnect ran during the start's map")
+            // The start owns the session's lane across its map, with the disconnect its one
+            // waiter; the start takes no place on the land's lane (the disconnect does), and the
+            // session is still connected.
+            let lanes = await f.adapter.membershipLanesForTesting()
+            let lane = lanes.sessions[f.session]
+            let start = try #require(lane?.owner, "the start doesn't own its session's lane during the map")
+            #expect(lane?.queue.count == 1, "the session's lane holds \(lane?.queue.count ?? 0) waiters, not the disconnect alone")
+            #expect(lanes.land.owner != start && !lanes.land.queue.contains(start), "the start holds a place on the land's lane")
+            #expect(await f.adapter.isConnected(sessionID: f.session))
+        }
+        gate.open()
+        try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        if let disconnect {
+            try #require(await withinHangBound { await disconnect.value }, "the disconnect never ended")
+        }
+        await f.adapter.waitForJoinAnswerOwedIdleForTesting()
+        let residue = await f.adapter.joinAnswerResidueForTesting()
+        #expect(residue == (0, 0, 0), "the \(during) case left join-answer state: \(residue)")
+        #expect(await f.transport.mappingHoldsTaken == 1)
+        let settled = await f.transport.mappingHoldsSettled
+        #expect(settled == 1, "the \(during) case settled the map's hold \(settled) times")
+        #expect(await f.transport.redundantMappingUndos == 0, "the \(during) case settled the map's hold twice")
+        #expect(await f.transport.mappingRecordForTesting(f.session, for: f.player) == nil)
+        #expect(await f.adapter.membershipSessionIDs(for: f.player).isEmpty)
+        #expect(await f.adapter.membershipLanesForTesting().allFree)
+        let state = await f.keeper.currentState()
+        switch during {
+        case .teardown:
+            #expect(try await join.value == nil, "a start the teardown fenced answered a join")
+            #expect(state.joins == 0, "the fenced start ran a keeper join")
+        case .disconnect:
+            #expect(state.joins == state.leaves, "the disconnect left the entry \(state.leaves) times for \(state.joins) joins")
+        }
+    }
 }
 
 /// #546 B3-3d 1c-2c, rows x1–x3: the owed command's ends (plan §R6.12 X1–X3, §R6.4).
