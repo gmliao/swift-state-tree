@@ -247,3 +247,26 @@ Sources/SwiftStateTreeTransport/TransportAdapter.swift:4017
 -- Tests
    4 Tests/SwiftStateTreeTransportTests/JoinPendingInboundTests.swift
    1 Tests/SwiftStateTreeTransportTests/LandFailureCloseContractTests.swift
+== W12 file KeeperOnlyLeaveRetireTests
+   :113    :135    :136    :156    :254    :273    :292    :300 
+== W12 file RoutedJoinSupersededTests
+
+== W12 file JoinPendingInboundTests
+   :547    :573 
+== W12 file IntakeAdmittedMembershipTests
+   :252    :291    :294    :690    :721    :731    :852 
+== W12 file LeaveByEntryGenerationTests
+   :76    :79 
+== markTerminal|terminal phase
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:104
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:163
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:175
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:182
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:198
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:199
+== takenOver|entryTakenOver (code lines)
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:16
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:5338
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:209
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:594
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1496

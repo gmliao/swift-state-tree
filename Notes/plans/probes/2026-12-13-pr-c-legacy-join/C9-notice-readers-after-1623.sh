@@ -20,3 +20,11 @@ for s in 'KeeperEntryNoticeSink[^O]|KeeperEntryNoticeSink$' 'KeeperEntryNoticeSi
   echo "-- Sources"; grep_at "$s" Sources
   echo "-- Tests"; grep_at "$s" Tests | awk -F: '{print $1}' | sort | uniq -c | sed 's/^ */   /'
 done
+# Rev 1.5 r1 (Review V1, V2): every deleted symbol in the test files W12 called unchanged, and
+# who reads the sink's terminal phase and the takeover notice.
+for f in KeeperOnlyLeaveRetireTests RoutedJoinSupersededTests JoinPendingInboundTests IntakeAdmittedMembershipTests LeaveByEntryGenerationTests; do
+  echo "== W12 file $f"
+  git show "$ref:Tests/SwiftStateTreeTransportTests/$f.swift" | grep -nE '\.ticket\b|isCurrent\(|noticeTicket|entryMarks|retiredThrough|entriesClearedForGood|entryInserted|\.cleared\b|entryRead\(|markTerminal|registerSession\(|takenOver' | grep -v -E '^[0-9]+:\s*///' | awk -F: '{print "   :"$1}' | tr '\n' ' ' || true; echo
+done
+echo "== markTerminal|terminal phase"; grep_at 'markTerminal|\.terminal\b|state\.cleared' Sources
+echo "== takenOver|entryTakenOver (code lines)"; grep_at 'takenOver|entryTakenOver' Sources
