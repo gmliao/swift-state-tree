@@ -1,0 +1,134 @@
+# commit ca33e7d643e49b95f69ab83cb25df4865321e9c6 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# one run, with P23-m2-prototype.patch applied (proto branch 0cdc86571 on ca33e7d64); raw lines
+✔ Test "A script row splits on any white space, and a malformed, repeated or missing one fails" passed after 0.177 seconds.
+✔ Test "A malformed first marker doesn't hide a well-formed second one; two well-formed ones are refused" passed after 0.571 seconds.
+✔ Test "The lists here and the script's copy for its pre-filter are the same" passed after 0.571 seconds.
+✔ Test "A finding through the side names turnSide at its end, not the model" passed after 0.571 seconds.
+✔ Test "A marker with a reason allows its line; a marker without one doesn't" passed after 0.571 seconds.
+✔ Test "unchecked-state: the var is the next line after #endif; a blank line, an attribute line, a modifier line or a comment breaks the guard" passed after 0.571 seconds.
+✔ Test "The side by type" with 9 test cases passed after 0.571 seconds.
+✔ Test "A parameter that shares a member's name, and a closure passed beside `&model`" passed after 0.571 seconds.
+✔ Test "The good fixtures have no finding, and are read" passed after 0.571 seconds.
+✔ Test "An overload of a listed frame member, in the frame's file, is a finding: the exception is one declaration per name" passed after 0.571 seconds.
+✔ Test "machine-file: a task, nonisolated(unsafe) or @unchecked Sendable is found wherever the code is" with 5 test cases passed after 0.571 seconds.
+✔ Test "machine-file: those words in a comment or a string aren't code" with 24 test cases passed after 0.571 seconds.
+✔ Test "flow-access: an access type without its unavailable Sendable is found, by typealias or by withAccess" passed after 0.571 seconds.
+✔ Test "Overloads: a plain overload that needs a default, and the hold passed to a plain overload" passed after 0.571 seconds.
+✔ Test "The bad fixtures have the findings expected.txt lists, and no other" passed after 0.571 seconds.
+✔ Test "unchecked-state: an unguarded stored var is found wherever the code is" with 5 test cases passed after 0.571 seconds.
+✔ Test "A bare-port finding names the path to the port" passed after 43.567 seconds.
+✔ Test "A stray token is reported at its own line; a patched-in missing token has none, so the fallback reports line 1" passed after 43.621 seconds.
+✔ Test "Cases a text reader gets wrong" with 24 test cases passed after 43.621 seconds.
+✔ Test "A marker allows its own line: a comment holds it, a string doesn't" passed after 43.722 seconds.
+✔ Test "let-core: a TurnActor with a var core is found wherever the code is" with 5 test cases passed after 43.722 seconds.
+✔ Test "Bare port calls in a holder" with 20 test cases passed after 43.722 seconds.
+✔ Test "unchecked-state: a comment on the var's line or on #endif's line breaks the guard even when the var is the next line" passed after 43.722 seconds.
+✔ Test "isolated: a call is counted wherever the code is" with 5 test cases passed after 43.722 seconds.
+✔ Test "An unlisted member in the frame's file is checked: the list, not the file, is the exception" passed after 43.722 seconds.
+✔ Test "The text helper's fixture: the same findings, one per bad holder, with the path that reaches the model" passed after 43.722 seconds.
+✔ Test "A core's side store is reached only by the step frame (#700 K2-1)" with 11 test cases passed after 43.722 seconds.
+✔ Test "isolated: a call in a comment or a string isn't one" with 8 test cases passed after 43.722 seconds.
+✔ Test "The scope is by declaration, not by a word in the text" passed after 43.722 seconds.
+✔ Test "flow-act: nonisolated(unsafe) or @unchecked Sendable in a worker's body is found" with 8 test cases passed after 43.722 seconds.
+✔ Test "flow-act: the words outside a worker's body, or not as code, aren't findings" with 5 test cases passed after 43.722 seconds.
+✔ Test "let-mailbox: the core's own mailbox, assigned from core.mailbox, is the one shape allowed" passed after 43.722 seconds.
+✔ Test "machine-file: a file with no machine, or whose only TurnMachine is a protocol, may hold those words; with a machine they are findings" passed after 43.722 seconds.
+✔ Test "let-mailbox: those declarations in a comment or a string aren't code" with 16 test cases passed after 43.722 seconds.
+✔ Test "The keeper's turn side is held as its model is" with 5 test cases passed after 43.722 seconds.
+✔ Test "let-mailbox: a var mailbox and a foreign assignment are found wherever the code is" with 5 test cases passed after 43.722 seconds.
+✔ Test "let-core: a TurnActor in a comment or a string isn't one" with 8 test cases passed after 43.722 seconds.
+✔ Test "unchecked-state: a TurnCore in a comment or a string isn't one" with 8 test cases passed after 43.722 seconds.
+✔ Test "flow-access: a marked access type, in this file or another, Never, and a protocol's requirement aren't findings" passed after 43.751 seconds.
+✔ Test "Model and side members" with 7 test cases passed after 43.838 seconds.
+✔ Test "A file the parser had to recover is a finding with its line, not a silent loss of facts" passed after 43.841 seconds.
+✔ Test "The passing fixture has no finding" passed after 43.695 seconds.
+✔ Test "The failing fixture has one finding per case, and no other" passed after 43.704 seconds.
+✔ Test "A declaration split over lines is reported at its first line, once" passed after 43.348 seconds.
+✔ Test "A listed count that went down must be lowered" passed after 43.723 seconds.
+✔ Test "An extension in another file than its type's declaration still skips the type's parameter" passed after 43.342 seconds.
+✔ Test "TurnCore.swift missing, or without a stored var: the rule says so" passed after 43.702 seconds.
+✔ Test "Each table its own key; a type spelled twice in one declaration, a generic key, a parameter's type and Tests/ are no second table" passed after 43.348 seconds.
+✔ Test "A generic parameter is skipped only inside its own declaration: a concrete type of that name elsewhere counts" passed after 43.342 seconds.
+✔ Test "A getter, a copy, a closure type, a collection, an optional or a protocol requirement builds no table" with 9 test cases passed after 43.340 seconds.
+✔ Test "Each binding that builds a table counts: two on one line, after a semicolon, with observers, built by .init or in an init" with 5 test cases passed after 43.340 seconds.
+✔ Test "Keys are compared as spelled: K and K? are two keys, and so (a stated limit) are K and Module.K" passed after 43.340 seconds.
+✔ Suite "TurnRulesLint: domain" passed after 43.842 seconds.
+✔ Test "A key type shared by declarations under Sources/ and Examples/ is reported at each one" passed after 43.333 seconds.
+✔ Suite "Turn rules (cases a line reader gets wrong)" passed after 43.842 seconds.
+✔ Suite "Turn rules (the script's self-test fixtures)" passed after 43.842 seconds.
+✔ Test "A key that is a generic parameter, a protocol's associated type, or one of the extended type's (in any file) is skipped" with 3 test cases passed after 43.335 seconds.
+✔ Suite "Turn rules: one key type per GenerationTable (#1198)" passed after 43.844 seconds.
+✔ Test "The repository: no finding under Sources, Tests, Examples and Benchmarks" passed after 43.868 seconds.
+✔ Suite "Turn rules (lint on SwiftSyntax)" passed after 43.868 seconds.
+✔ Test "The repository: no holder touches the keeper's model or calls a port outside callOut" passed after 47.803 seconds.
+✔ Test "Mutant: `model` named in a handler body is found at that line" passed after 54.893 seconds.
+✔ Test "Mutant: a bare call on the keeper's transport in a handler body" passed after 55.110 seconds.
+✔ Test "Mutant: a real member that reaches the model through another, called in a handler body" passed after 75.328 seconds.
+✔ Suite "Model-holds rule (lint on SwiftSyntax)" passed after 75.329 seconds.
+✔ Test run with 59 tests in 6 suites passed after 75.329 seconds.
+✔ Test "An explicit .zero flip timeout override means none; any other override, or none, gives a timeout" passed after 0.035 seconds.
+✔ Test "The client-ID supplier names each connection attempt, a reused SessionID included" passed after 0.036 seconds.
+✔ Test "The record decoder entry reads a saved record's 3.x contents, complete" passed after 0.047 seconds.
+✔ Test "While the flip is held, no join awaits a sync turn; the release asks for one, which flips the join" passed after 0.078 seconds.
+✔ Suite "A held join flip re-arms no join sync turn (#700 4d-5)" passed after 0.083 seconds.
+✔ Test "admittedNotRegistered and the join commits through a real router attempt: keyed by the router's attempt number" passed after 0.083 seconds.
+✔ Test "A disconnect while pending fails the join, drops the deferred frames, and leaves no router state" passed after 0.084 seconds.
+✔ Test "Over the byte bound before the flip, the join fails the same way" passed after 0.087 seconds.
+✔ Test "A land teardown while the drain is held: the popped frame isn't dispatched, the rest is dropped" passed after 0.088 seconds.
+✔ Test "Over the frame count before the flip, the join fails with JOIN_INBOUND_OVERFLOW and the session closes" passed after 0.089 seconds.
+✔ Test "waitForDisconnectForwards returns only after the forward reached the adapter" passed after 0.090 seconds.
+✔ Test "A frame right after the JoinResponse, while the router is still pending, is decoded with the negotiated MessagePack and applied at once" passed after 0.091 seconds.
+✔ Test "A flip whose land's output gate is closed holds its deferred frames: no drain starts and nothing is routed (#1609, mutant M6)" passed after 0.091 seconds.
+✔ Test "No pending flip: returns at once with none, and not before an in-turn join's flip wait ends" passed after 0.091 seconds.
+✔ Test "A registration that rebinds the session to another player ends its inbound queue: the earlier player's popped frame isn't routed as the new one (#1609)" passed after 0.092 seconds.
+✔ Test "A disconnect during the drain stops it; the frames it still held are dropped" passed after 0.094 seconds.
+✔ Test "The no-pending-flip waiter returns when its task is cancelled, registered or not yet" passed after 0.093 seconds.
+✔ Test "The flip's commit starts the drain on the idle core: its first frame is popped when the commit returns (#1312 M1, row m4)" passed after 0.096 seconds.
+✔ Test "MessagePack: frames sent during the join are applied after OnJoin, in order" passed after 0.097 seconds.
+✔ Test "A drain started by a commit inside the core's running segment begins before the core's next input (#1312 M1, row m4)" passed after 0.098 seconds.
+✔ Test "A frame sent while its drain dispatches the first deferred one waits behind the rest" passed after 0.099 seconds.
+✔ Test "A drain held before its dispatch doesn't hold another session's join (#1312 M1, the lanes row)" passed after 0.099 seconds.
+✔ Test "Frames sent during the join are applied after OnJoin, in order, after the JoinResponse" passed after 0.099 seconds.
+✔ Test "The action-response waiter returns only after its acknowledgement ends, across a cancellation and a completion" passed after 0.099 seconds.
+✔ Test "A frame that arrives while the drain holds its last frame popped queues behind it and is applied last (#1312 M1, row m1-end)" passed after 0.100 seconds.
+✔ Test "A disconnect while submitAction returns a pending job: no task is tracked, nothing is sent, the slot is read" passed after 0.101 seconds.
+✔ Test "A disconnect while a drained action waits in its resolver: the rest is dispatched, the action is never applied, nothing is sent, and its slot is released" passed after 0.103 seconds.
+✔ Test "A disconnect with held actions: nothing is sent to the session, no task stays tracked, the keeper's slots are read" passed after 0.103 seconds.
+✔ Test "An ACK or an intake error held on its way back from the keeper across a disconnect and a reconnect is dropped" with 2 test cases passed after 0.104 seconds.
+✔ Test "Two held actions answer in completion order, each under its own requestID; a resolver-free action overtakes both" passed after 0.104 seconds.
+✔ Test "A land stop's leaves stop at stopLeave(session) before they reach the membership queue, so a test orders them" passed after 0.104 seconds.
+✘ Test "The action-response waiter returns on a real completion after it registered, and on cancellation, registered or not yet" recorded an issue at DifferentialHarnessHooksTests.swift:302:87: Issue recorded
+✘ Test "The action-response waiter returns on a real completion after it registered, and on cancellation, registered or not yet" failed after 0.106 seconds with 1 issue.
+✘ Suite "Differential harness hooks (#555)" failed after 0.107 seconds with 1 issue.
+✔ Test "A drain that ends after a rejoin started the next one under the same session ID leaves the next one's record (#610)" passed after 0.109 seconds.
+✔ Test "An old connection's pending answer, held until the SessionID reconnected with a new pending action, is dropped" passed after 0.110 seconds.
+✔ Test "A drain whose session ended during a dispatch doesn't take the next join's frames under the same session ID (#1033)" passed after 0.110 seconds.
+✔ Suite "Adapter: actions with resolvers don't block the session's chain (tick lands)" passed after 0.111 seconds.
+✔ Test "A client event's error reply goes only to the membership the event came in under: after a leave and a join under the same session ID it is dropped (#1039)" with 2 test cases passed after 0.110 seconds.
+✔ Test "A later join's drain after a rebind: every deferred frame is applied or counted as dropped, none lost (#1609)" passed after 0.110 seconds.
+✔ Test "Direct ingress: a frame routed while its session leaves and joins again under the same ID as another player is dropped, not submitted as the new player (#1039)" with 2 test cases passed after 0.111 seconds.
+✔ Test "Drain: a deferred frame routed while its session leaves and joins again under the same ID as another player is dropped, not submitted as the new player (#1039)" with 2 test cases passed after 0.113 seconds.
+✔ Test "An action that a resolver-free action overtakes replays in its recorded (resolvedAtTick, sequence) order" passed after 0.119 seconds.
+✔ Suite "Action jobs: the processing order is reconstructable from the record (tick lands)" passed after 0.119 seconds.
+✔ Test "an answer completed after another answer's failure closed the gate doesn't reach the transport (#696, #1610)" with 6 test cases passed after 0.149 seconds.
+✔ Test "an action sent between the keeper's failLand and its teardown gets no error reply (#696)" passed after 0.005 seconds.
+✔ Test "a turn after a noted answer failure ends the land with it: its caller gets landClosed and no sync phase runs (#704)" with 3 test cases passed after 0.020 seconds.
+✔ Test "Every site that renews or issues a session's ticket is listed; those that replace a live ticket end its inbound queue (#1609)" passed after 0.179 seconds.
+✔ Test "a sendEvent whose event doesn't encode notes its failure: the next turn ends the land with eventEncode (#704)" passed after 0.006 seconds.
+✔ Test "#1563: while a noted answer failure is held before its submit, a late connect is closed once with 4016 when it connects" passed after 0.005 seconds.
+✔ Test "with no turn due, the awaited submit ends the land with the noted failure (#704)" passed after 0.005 seconds.
+✔ Test "on a tick land, a tick after a noted failure ends the land before its handler: no event of that tick goes out (#704)" passed after 0.005 seconds.
+✔ Test "the sync loop's sync-only turn after a noted failure ends the land before its phase (#704)" passed after 0.006 seconds.
+✔ Test "a tickless action handler that calls the facade ends the land before the input turn's output step: the caller gets landClosed, no sync phase (Review r2 on #1089, S-A)" passed after 0.005 seconds.
+✔ Test "with no port attached, a tickless action handler that calls the facade still ends the land in the input turn: the caller gets landClosed, the backstop applies nothing (#1090)" passed after 0.005 seconds.
+✔ Test "the keeper's failure mailbox keeps the first failure noted" passed after 0.001 seconds.
+✔ Test "with the gate closed, a join gets no reply, and a router frame through the adapter is dropped (#696, plan test 3)" passed after 0.007 seconds.
+✔ Test "with the gate closed, a session's final frame and its close still go out (#696, plan test 4)" passed after 0.005 seconds.
+✔ Test "a second closer's submit that reaches the keeper first doesn't replace the noted first cause (#704)" passed after 0.006 seconds.
+✔ Test "a response completed before the gate closed but enqueued after it doesn't go out (#696)" passed after 0.007 seconds.
+✔ Test "a freeze's settle after a noted failure ends the land with it before its phase (#704, #546 L2d-1)" passed after 0.007 seconds.
+✔ Test "A failure queued between two actions applies the first, drops the second, and closes both callers; no frame of the failing pass goes out (core)" passed after 0.007 seconds.
+✔ Suite "A closed gate stops every frame, and the keeper sees a failure noted outside a turn (#696, #704)" passed after 0.260 seconds.
+✔ Test "Over the bound after the flip, the session gets INBOUND_OVERFLOW and is closed" with 2 test cases passed after 1.136 seconds.
+✔ Suite "Frames of a session whose join waits for its flip (#69)" passed after 1.136 seconds.
+✘ Test run with 58 tests in 6 suites failed after 1.136 seconds with 1 issue.
