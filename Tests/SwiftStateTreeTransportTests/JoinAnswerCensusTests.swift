@@ -30,6 +30,8 @@ struct JoinAnswerCensusTests {
             "joinEndDecide", "joinEndBind", "pendingJoinEnds", "PendingJoinEnd", "nextJoinEndKey",
             "joinEndFinish", "checkJoinAnswerCell", "joinAnswerCellDisagreement", "needsEntryRead",
             "bindActRan", "proceedToBind", "answerJoinEnd", "refuseJoinEndAsStale",
+            "sendingJoinResponse", "joinResponseSent", "sendingInitialSync", "sendJoinResponse",
+            "syncStateForNewPlayerNotInTurn",
         ]
         var found: [String] = []
         for (name, text) in try Self.sources() {

@@ -245,14 +245,14 @@ extension TransportAdapter {
 
     /// Tests only: returns once the outbound writer handed every queued frame to the transport,
     /// as `waitForOutboundDrain` checks, but woken by the writer's consumer instead of polled.
-    /// Background sync work (the delayed repair, the lag timer's request) is the caller's to
+    /// Background sync work (the lag timer's request) is the caller's to
     /// hold or await.
     func waitForOutboundIdleForTesting() async {
         await outboundWriter.waitForIdle()
     }
 
     /// Tests only: waits until no background sync work is left: every flow the adapter began
-    /// (the delayed repair, the lag timer's request) has ended, including any it began in turn, the keeper's requested sync work is done, and the
+    /// (the lag timer's request) has ended, including any it began in turn, the keeper's requested sync work is done, and the
     /// outbound writer has handed every frame to the transport.
     /// Every round awaits a real completion (a Task, the writer's sync-cycle drain, the outbound
     /// drain); `timeout` is only a backstop and returns `false`. Syncs the caller started itself

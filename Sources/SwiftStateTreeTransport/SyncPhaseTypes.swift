@@ -30,8 +30,6 @@ struct SyncLagPlanned: Sendable {
     var closes: [(sessionID: SessionID, code: UInt16)] = []
     /// The players whose full view this plan types as a resync.
     var resyncPlayers: Set<PlayerID> = []
-    /// The session whose join firstSync this plan is (`planFirstSync`): tracking starts at it.
-    var firstSyncSession: SessionID?
     /// This plan's resyncs made it reset the broadcast key scope (#90), and that frame's bytes
     /// over all recipients.
     var causedKeyScopeReset = false
@@ -62,9 +60,6 @@ struct SyncPhaseFrame: Sendable {
     /// tables and is sent ahead of the shared frame that brings them to live.
     var isFullViewBeforeSharedFrame = false
 }
-
-/// A standalone firstSync plan on a land with row addressing in effect (a programming error).
-struct StandaloneFirstSyncRefused: Error {}
 
 /// A session that receives this cycle's frames: joined and not in initial sync (#69).
 struct SyncPhaseRecipient: Sendable {
@@ -103,7 +98,7 @@ extension StateUpdate {
 /// Everything one sync phase sends and consumes.
 ///
 /// The sync phase of a room turn has two synchronous steps, run in the same actor turn:
-/// - **plan** (`planSyncPhase`, `planFirstSync`): reads the state
+/// - **plan** (`planSyncPhase`): reads the state
 ///   copy, the recipients and the event queue, passed as parameters; computes the diffs, staging
 ///   the cache updates in `staged` instead of writing them; encodes every frame. It changes
 ///   nothing else, except the encoders' dynamic key tables (see `keyScopeResetPending`). It also reads the adapter's
@@ -234,8 +229,6 @@ struct SyncOutputDigestInput {
     /// Recipients whose planned update was not sent at all: their per-player cache was not
     /// committed.
     var uncommitted: Set<PlayerID> = []
-    /// A firstSync plan: it records seed markers only, no output.
-    var isFirstSync = false
 
     static let broadcastScope = "broadcast"
     /// The events scope in `encodeDropScopes`: a consumed event without a canonical form.

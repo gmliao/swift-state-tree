@@ -462,27 +462,6 @@ struct ConnectReplacesCachedAuthenticationTests {
         await keeper.forceShutdown()
     }
 
-    /// The control: on one connection the cache is what later calls read. A registration that
-    /// carries no authentication is not a connect, and clears nothing.
-    @Test("Control: a connection keeps its authentication across its join and a later registration without one")
-    func oneConnectionKeepsItsAuthentication() async throws {
-        let (keeper, adapter) = await makeAdapter()
-        let session = SessionID("s-one"), client = ClientID("c-one")
-        await adapter.onConnect(sessionID: session, clientID: client, authInfo: AuthenticatedInfo(playerID: "p1"))
-        let first = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil, fallsBackToCachedAuthInfo: true)
-        #expect(first.playerID == "p1" && first.isVerified)
-        let joined = try #require(try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
-            playerSession: first, clientID: client, sessionID: session, authInfo: nil,
-            joinResponse: testJoinResponseBuilder(landID: await adapter.landIDForOutbound)))
-        #expect(joined.completedInTurn, "the join took the not-in-turn path")
-        // Deliberate: the row's subject is a registration without authentication after the join
-        // (the control for the router's cache below), so it registers again on purpose.
-        await adapter.registerSession(sessionID: session, clientID: client, playerID: PlayerID("p1"), authInfo: nil)
-        let later = await adapter.preparePlayerSession(sessionID: session, clientID: client, requestedPlayerID: nil, deviceID: nil, metadata: nil, authInfo: nil, fallsBackToCachedAuthInfo: true)
-        #expect(later.playerID == "p1", "\(later)")
-        #expect(later.isVerified)
-        await keeper.forceShutdown()
-    }
 
     /// The router's cache: the first connection under the ID carried a token and didn't join.
     /// The second carries none and names another player. With the cached token it would be

@@ -419,7 +419,7 @@ struct TransportAdapterJoinHeldEventsTests {
         await fixture.installHolds(returned: gate)
         let s1 = SessionID("s1")
         let join = Task { try await joinInTurn(fixture, session: s1, player: PlayerID("p1")) }
-        #expect(await gate.waitForArrivals(1), "the join did not reach registerSession")
+        #expect(await gate.waitForArrivals(1), "the join did not reach its answer step")
         // The tick consumes OnJoin: its events are queued (107) or held (json) with the
         // admission's stamp, before the registration.
         await fixture.keeper.stepTickOnce()
@@ -447,7 +447,7 @@ struct TransportAdapterJoinHeldEventsTests {
         await fixture.installHolds(returned: gate)
         let s0 = SessionID("s0"), s1 = SessionID("s1")
         let join = Task { try await joinInTurn(fixture, session: s1, player: PlayerID("p1")) }
-        #expect(await gate.waitForArrivals(1), "the join did not reach registerSession")
+        #expect(await gate.waitForArrivals(1), "the join did not reach its answer step")
         await fixture.keeper.stepTickOnce()
         await fixture.adapter.sendEvent(AnyServerEvent(HeldEventsTestEvent(note: "note-q")), to: .players([PlayerID("p1"), PlayerID("p0")]))
         await fixture.adapter.syncNow()

@@ -346,15 +346,6 @@ struct VerifierFixture {
     /// The tick ID of the test's `index`-th own tick (from 0).
     func tickID(_ index: Int) -> Int64 { testTicks.ids[index] }
 
-    /// Holds every failed plan's delayed follow-up cycle (`startDelayedFollowUpSync`) until the
-    /// returned gate opens, so the recorded outputs follow from the test's own steps, not from
-    /// whether a 100 ms timer fired first. Open it when the test is done with the record.
-    func holdFailedPlanFollowUps() async -> TestGate {
-        let gate = TestGate()
-        await adapter.installHolds(HoldRegistry.at(.failedPlanFollowUp) { await gate.arrive() })
-        return gate
-    }
-
     func join(_ n: Int, suffix: String = "") async throws {
         await adapter.onConnect(sessionID: SessionID("s\(n)\(suffix)"), clientID: ClientID("c\(n)"))
         if throughRouter {
@@ -1172,8 +1163,6 @@ struct SyncOutputVerifierTests {
     func combinedUnencodableEndsTheLand() async throws {
         let fails = VerifierSwitch()
         let f = await VerifierFixture.make(encoding: .json, encoder: VerifierFailingEncoder(fails: fails))
-        let followUps = await f.holdFailedPlanFollowUps()
-        defer { followUps.open() }
         try await f.join(1)
         await f.tick()
         fails.set(true)

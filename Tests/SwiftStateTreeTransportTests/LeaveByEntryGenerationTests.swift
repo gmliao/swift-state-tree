@@ -49,7 +49,7 @@ func directJoinWithForeignClientIDIsLeftByDisconnect() async throws {
 
 /// #1069: wait for the host's keeper-only leave to retire the session (4018) before rejoining,
 /// so the session's later disconnect finds no member and leaves nothing: the rejoined entry is
-/// the host's to leave (`registerSession`'s contract). Before #1069 the disconnect left it.
+/// the host's to leave. Before #1069 the disconnect left it.
 @Test("A host's keeper-only leave and rejoin under the session's own IDs: the leave retires the session, and the rejoined entry stays the host's (#1069)")
 func rejoinedEntryUnderTheSameIDsStaysAfterTheRetire() async throws {
     let f = try await rejoinFixture()
@@ -74,10 +74,9 @@ func rejoinedEntryUnderTheSameIDsStaysAfterTheRetire() async throws {
 func rejoinedEntryIsLeftByADisconnectBeforeTheNotice() async throws {
     let f = try await rejoinFixture()
     let hold = f.adapter.holdEntryNoticesForTesting()
-    let marks = await f.adapter.entryMarksForRetireTests(PlayerID("p1"))
     try await f.keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: f.session) // keeper-entry: allow the row is about a host's keeper-only leave
     try await f.rejoin()
-    #expect(await f.adapter.entryMarksForRetireTests(PlayerID("p1")) == marks, "control: the notices weren't parked")
+    #expect(hold.parked.count == 1, "control: the removal was parked")
     #expect(await withinHangBound { await f.transport.handleDisconnection(sessionID: f.session) }, "the disconnect never ended")
     await f.keeper.waitForInFlightWorkForTesting()
     hold.release()
