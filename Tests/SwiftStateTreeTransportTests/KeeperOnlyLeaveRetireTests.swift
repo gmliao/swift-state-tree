@@ -336,9 +336,41 @@ struct KeeperOnlyLeaveRetireInStepTests {
         #expect(await connection.closes.contains(SessionClose.Code.removedByHost) == false)
     }
 
-    /// r1 (Q3, the actor path): a removal in the mailbox, its wake held, when the session's own
-    /// disconnect runs. The session ends once: the removal is stepped at the disconnect's first
-    /// mailbox take and retires it, and the detach finds no member (one OnLeave, no second end).
+    /// r1 (Q3, the actor path): a removal in the mailbox, its wake held, before the session's own
+    /// disconnect starts. The session ends once: the removal is stepped at the disconnect's entry
+    /// (its first mailbox take) and retires it, and the detach finds no member (one OnLeave, no
+    /// second end). This covers the entry's take only; the gap after it, before the detach's
+    /// act, is `removalPendingInTheDetachGap`.
+    /// Codex D3 on #1623: the disconnect's entry has taken the mailbox, and its detach worker is
+    /// held before its act; the keeper removes the entry and its removal is appended, its wake
+    /// held. The detach unbinds before its first mailbox-taking query (`endSessionOwnState`'s
+    /// `unbind`), so the removal stepped there finds no binding: the disconnect ends the session,
+    /// and no retire is counted. Red with the unbind after `endInboundQueue` (M11), with H2's
+    /// deferral kept: the actor path isn't in a keeper step.
+    @Test("A removal appended between the disconnect's entry and its detach retires nothing (#1069 Codex D3)")
+    func removalPendingInTheDetachGap() async throws {
+        let f = try await HostRemovalFixture()
+        _ = try await f.join("p1", session: "s1", client: "c1")
+        let generation = try #require(await f.generation("p1"), "control: no keeper entry")
+        let detach = TestGate(), appended = TestGate()
+        defer { detach.open(); appended.open() }
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.disconnectBeforeDetach, arrival: 1) { await detach.arrive() }.hook)
+        let disconnect = Task { await f.adapter.onDisconnect(sessionID: SessionID("s1"), clientID: ClientID("c1")) }
+        try #require(await detach.waitForArrivals(1), "control: the detach worker never reached its hold")
+        let parked = f.adapter.holdEntryNoticesForTesting()
+        try await f.keeperLeave("p1", client: "c1", session: "s1")
+        _ = parked.park.takeAll()
+        let posting = Task { await f.adapter.postForTesting(.entryRemoved(PlayerID("p1"), generation), afterAppend: { await appended.arrive() }) }
+        try #require(await appended.waitForArrivals(1), "control: the removal wasn't appended")
+        detach.open()
+        #expect(await withinHangBound { await disconnect.value }, "the disconnect never ended")
+        appended.open()
+        #expect(await posting.value, "control: the removal wasn't accepted")
+        await f.takeNotices()
+        #expect(await f.adapter.sessionsRemovedByHost == 0, "the removal retired the session the disconnect was ending")
+        #expect(await !f.isJoined("s1"))
+    }
+
     @Test("A removal pending across the session's own disconnect: one end, at most one close")
     func removalPendingAcrossTheDisconnect() async throws {
         let f = try await HostRemovalFixture()

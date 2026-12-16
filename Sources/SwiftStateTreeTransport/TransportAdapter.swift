@@ -96,6 +96,10 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// A public `registerSession` (#531), after it read the keeper's entry and before it acts
     /// on what it read.
     case registrationAfterKeeperRead
+    /// The disconnect's detach worker, after the disconnect's entry took the mailbox and before
+    /// its `interimAct` (#1069, Codex D3 on #1623): a removal can be appended in between, since
+    /// the flow fence's read takes no mail.
+    case disconnectBeforeDetach
     /// A membership item, after its place on its session's lane is taken (its chain's `queued`
     /// link), before it waits for its turn: the event that it is queued (#531).
     case membershipQueued
@@ -2800,7 +2804,7 @@ package actor TransportAdapter: TransportDelegate {
     /// the adapter runs inside a keeper step (`TransportAdapter+LandKeeperTransport`).
     var keeperStepDepth = 0
 
-    /// Retires stepped inside a keeper step, run by the adapter's next job, in order.
+    /// Retires stepped inside a keeper step, run by a later adapter job, in order.
     private var deferredRetires: [EntryOfPlayer] = []
 
     private func runDeferredRetires() {
@@ -2825,7 +2829,7 @@ package actor TransportAdapter: TransportDelegate {
     /// a takeover's kick posts another notice (`entryTakenOver`), which retires nothing. From
     /// the land's closing latch on, the teardown owns every session's end, so a retire does
     /// nothing. A retire stepped inside a keeper step (an in-step port call's core query takes
-    /// the mailbox) runs in the adapter's next job instead, since its clear calls the keeper. It makes no keeper membership call (the binding names exactly one entry,
+    /// the mailbox) runs in a later adapter job instead, since its clear calls the keeper. It makes no keeper membership call (the binding names exactly one entry,
     /// so there is no identity fallback); its only keeper call is the sync stream's clear in
     /// `clearPlayerStateIfLastSession`, as the `.clearPlayerAfterJoinLeave` flush makes it.
     func retireSessions(of playerID: PlayerID, entry generation: Epoch) {
@@ -2834,7 +2838,7 @@ package actor TransportAdapter: TransportDelegate {
         // The land's end owns every session's end from its latch on (the teardown's close).
         if landClosingLatch { return }
         // Inside the keeper's step (a port call whose core query took the mailbox): the retire's
-        // clear would call the keeper from its own step. It runs in the adapter's next job,
+        // clear would call the keeper from its own step. It runs in a later adapter job,
         // after that step, and is idempotent by generation then too.
         if keeperStepDepth > 0 {
             deferredRetires.append(EntryOfPlayer(player: playerID, generation: generation))
