@@ -337,7 +337,7 @@ struct LandLifecycleLogTests {
             sessionID: session,
             authInfo: nil,
             joinResponse: { playerID, slot in
-                try? JSONEncoder().encode(TransportMessage.joinResponse(
+                try JSONEncoder().encode(TransportMessage.joinResponse(
                     requestID: "r", success: true, playerID: playerID.rawValue, playerSlot: slot, encoding: "json"
                 ))
             }

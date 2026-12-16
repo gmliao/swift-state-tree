@@ -124,7 +124,7 @@ private func recordTurnBoundaryRun(tick: Bool, forceTimer: Bool, path: String) a
                 playerSession: PlayerSession(playerID: "p\(n)", deviceID: "dev", metadata: [:]),
                 clientID: client, sessionID: session, authInfo: nil,
                 joinResponse: { playerID, slot in
-                    try? JSONEncoder().encode(TransportMessage.joinResponse(
+                    try JSONEncoder().encode(TransportMessage.joinResponse(
                         requestID: "r-\(playerID.rawValue)", success: true,
                         playerID: playerID.rawValue, playerSlot: slot, encoding: "json"
                     ))

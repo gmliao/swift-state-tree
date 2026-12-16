@@ -112,7 +112,7 @@ public struct TransportAdapterBenchmarkHandle<State: StateNodeProtocol>: Sendabl
         clientID: ClientID,
         sessionID: SessionID,
         authInfo: AuthenticatedInfo?,
-        joinResponse: @escaping @Sendable (PlayerID, Int32) -> Data?
+        joinResponse: @escaping @Sendable (PlayerID, Int32) throws -> Data
     ) async throws -> Joined? {
         guard let result = try await adapter.performJoin(
             playerSession: playerSession, clientID: clientID, sessionID: sessionID, authInfo: authInfo,

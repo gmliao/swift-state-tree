@@ -99,7 +99,7 @@ struct JoinFlipBeforeCommitTests {
         _ = await received.second.waitForArrivals(1)
         let joinFrames = await received.frames
         let slot = try #require(await adapter.getPlayerSlot(for: player))
-        let response = try #require(testJoinResponseBuilder(landID: landID)(player, slot))
+        let response = try testJoinResponseBuilder(landID: landID)(player, slot)
         #expect(joinFrames.contains(response), "the joiner had no JoinResponse before its mapping committed: \(joinFrames.count) frames")
         #expect(joinFrames.count > 1, "the joiner had no first sync after its JoinResponse")
         await transport.send(Data("to-player-before".utf8), to: .player(player))

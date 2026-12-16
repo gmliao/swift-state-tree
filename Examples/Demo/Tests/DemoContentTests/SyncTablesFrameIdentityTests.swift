@@ -30,7 +30,7 @@ private struct FrameIdentityRun<State: StateNodeProtocol> {
     let adapter: TransportAdapter
     let transport: FrameRecordingTransport
     /// The JoinResponse builder: each join completes in a turn, as the router's does (#1333).
-    let joinResponse: @Sendable (PlayerID, Int32) -> Data?
+    let joinResponse: @Sendable (PlayerID, Int32) throws -> Data
 
     init(
         definition: LandDefinition<State>,
@@ -44,7 +44,7 @@ private struct FrameIdentityRun<State: StateNodeProtocol> {
         transport = FrameRecordingTransport()
         let id = LandID(landID)
         joinResponse = { playerID, playerSlot in
-            try? TransportEncodingConfig.json.makeMessageEncoder().encode(TransportMessage.joinResponse(
+            try TransportEncodingConfig.json.makeMessageEncoder().encode(TransportMessage.joinResponse(
                 requestID: "frame-identity-join", success: true, landType: id.landType, landInstanceId: id.instanceId,
                 landID: id.rawValue, playerID: playerID.rawValue, playerSlot: playerSlot, encoding: nil,
                 reason: nil, stateUpdateFeatures: nil))

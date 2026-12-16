@@ -11,6 +11,9 @@
 #   closeOutputs              the keeper's own failLand, already in its turn
 # Any other function that calls it fails the census, naming the file, line and function.
 #
+# The admission pin (#1333 D3) checks that admitJoining posts the builder failure through
+# closeAndNoteOutsideTurn. A moved adapter must be accounted for here.
+#
 # Usage: scripts/gate-close-census.sh [DIR]     (default: Sources)
 #        scripts/gate-close-census.sh --self-test
 set -euo pipefail
@@ -82,3 +85,25 @@ SWIFT
 fi
 
 census "${1:-Sources}"
+
+# Admission must post failure mail before returning to the keeper (#1333 D3).
+adapter="${1:-Sources}/SwiftStateTreeTransport/TransportAdapter.swift"
+if [[ -f "$adapter" ]]; then
+  awk '
+    /func admitJoining\(/ { admission = 1 }
+    /^    }/ { admission = 0 }
+    admission && /^ +closeAndNoteOutsideTurn\(/ {
+      printf "ok    %s:%d in admitJoining via closeAndNoteOutsideTurn\n", FILENAME, FNR
+      found++
+    }
+    END {
+      if (found != 1) {
+        print "FAIL  expected one closeAndNoteOutsideTurn in admitJoining"
+        exit 1
+      }
+    }
+  ' "$adapter"
+else
+  echo "FAIL  $adapter not found: the admission pin looks in the wrong place"
+  exit 1
+fi
