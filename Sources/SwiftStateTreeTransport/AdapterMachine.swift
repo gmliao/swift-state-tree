@@ -1,3 +1,4 @@
+import Foundation
 import SwiftStateTree
 import SwiftStateTurns
 
@@ -87,6 +88,20 @@ package struct AdapterMachine: FlowHost {
         case freezeAwaitLateSettlesForTesting(count: Int)
         /// Sets the freeze's durations; the next admission reads them (plan §2.1, Codex M5).
         case setFreezeDurations(autoResume: Duration?, settleDeadline: Duration?)
+        /// A flipped session's deferred inbound frames (#1312 M1, `AdapterMachine+Inbound.swift`):
+        /// sent by the sync commit that flipped it, after its flip element was enqueued. With
+        /// `runs`, its drain starts in this step (the first pop and its dispatch's request);
+        /// without it (the land's output gate is closed), the frames are only held.
+        case inboundDrainStart(SessionID, frames: [Data], bytes: Int, runs: Bool)
+        /// A frame of a session whose queue exists, appended behind it (the ingress's step 4,
+        /// which checked the bound in the segment that sent it).
+        case inboundQueued(SessionID, Data)
+        /// A drain's dispatch returned (`Effect.inboundDispatch`): the next pop, or the drain's end.
+        case inboundDispatched(drain: UInt64)
+        /// Tests: answers once no drain of the session has a dispatch out (`.inboundDrainEnded`).
+        case awaitInboundDrainEnded(SessionID)
+        /// Tests: answers once at most `atMost` drains have a dispatch out (`.inboundDrainsOut`).
+        case awaitInboundDrainsOut(atMost: Int)
         /// Tests: answers once no flow is live (`.backgroundIdle`).
         case awaitIdle
         /// Tests: answers once no lag sync of `epoch` is live (`.lagSyncRetired`).
@@ -106,6 +121,9 @@ package struct AdapterMachine: FlowHost {
         case freezeKeeperResume(generation: UInt64)
         case freezeResumeSync(generation: UInt64, runSyncNow: Bool)
         case freezeJoinSync(generation: UInt64)
+        /// A drain's dispatch of one popped frame (#1312 M1, plan §2.2): the adapter routes it
+        /// after its entry check, and answers `.inboundDispatched`.
+        case inboundDispatch(drain: UInt64, SessionID, Data)
     }
 
     package enum Output {
@@ -168,6 +186,10 @@ package struct AdapterMachine: FlowHost {
         /// A join answer's decision takes its answer (#546 B3-3d 1c-2c, §R5.4, §R6.11): removed
         /// from the table in this query's step, `.joinAnswer(nil)` when it isn't there.
         case takeJoinAnswer(JoinAttemptIdentity)
+        /// The session's inbound queue ends (#1312 M1): `.count` of the frames it still held.
+        case inboundQueueEnd(SessionID)
+        /// Every inbound queue ends (the land's teardown): `.count` of the frames they held.
+        case inboundQueueEndAll
     }
 
     /// The keeper's notices (#546, plan §3.0 row c), posted in the keeper's step that inserted or
@@ -213,6 +235,9 @@ package struct AdapterMachine: FlowHost {
         /// step, never ended while the adapter lives, so an answer taken after the membership
         /// teardown still reaches its flush.
         case joinAnswers
+        /// An inbound drain (#1312 M1): live from its start until the result of its last
+        /// dispatch, so it always has one dispatch out.
+        case inboundDrain(UInt64)
     }
 
     /// What the machine's own barrier waits wait for (tests only).
@@ -235,6 +260,11 @@ package struct AdapterMachine: FlowHost {
         case freezeParkProbe(UInt64, resumed: Bool)
         /// Tests: the callers waiting for late settle results (`.freezeAwaitLateSettlesForTesting`).
         case freezeLateSettleProbe
+        /// Tests: the callers waiting until no drain of the session (its raw ID: a `SessionID`
+        /// isn't a turn key) has a dispatch out.
+        case inboundDrainEnded(String)
+        /// Tests: the callers waiting until at most this many drains have a dispatch out.
+        case inboundDrainsOut(Int)
     }
 
     /// A wait's answer: `true` once its condition holds.
@@ -294,6 +324,17 @@ package struct AdapterMachine: FlowHost {
     /// records one, its decision's query removes it (§R5.4, §R6.11).
     package var joinAnswers: [JoinAttemptIdentity: JoinAnswer] = [:]
 
+    /// Flipped sessions' deferred inbound frames (#1312 M1, `AdapterMachine+Inbound.swift`).
+    package var inboundQueues: [SessionID: InboundQueue] = [:]
+    /// The last inbound drain ID the machine assigned.
+    package var nextInboundDrain: UInt64 = 0
+    /// Each running drain's session, from its start until its last dispatch's result: a drain
+    /// always has one dispatch out while it is here.
+    package var inboundDrainsOut: [UInt64: SessionID] = [:]
+    /// Appends (`.inboundQueued`) that found no queue: none is expected, since the ingress reads
+    /// the queue in the segment that sends the append. Counted, never routed (tests read it).
+    package var inboundQueuedWithoutQueue: Int = 0
+
     /// The debug freeze (#1312 M4, `AdapterMachine+Freeze.swift`): the held span, if any.
     package var freeze: AdapterFreeze? = nil
     /// Bumped by each span's first admission; never reset.
@@ -333,7 +374,7 @@ package struct AdapterMachine: FlowHost {
 
     package func inputPolicy(for input: Input) -> InputPolicy<Key> {
         switch input {
-        case .awaitIdle, .awaitLagSyncRetired, .membership, .disconnect, .register,
+        case .awaitIdle, .awaitLagSyncRetired, .membership, .disconnect, .register, .awaitInboundDrainEnded, .awaitInboundDrainsOut,
              .freezeAwaitSettled, .freezeAwaitResumed, .freezeAwaitResumedForTesting, .freezeAwaitParkedForTesting, .freezeAwaitLateSettlesForTesting: .normal(waitsFor: nil, belongsTo: nil)
         default: .control
         }
@@ -387,6 +428,8 @@ package struct AdapterMachine: FlowHost {
              .freezeKeeperResumed, .freezeResumeSynced, .freezeJoinSynced, .setFreezeDurations, .freezeAwaitResumedForTesting, .freezeAwaitParkedForTesting,
              .freezeAwaitLateSettlesForTesting:
             handleFreeze(input, &turn)
+        case .inboundDrainStart, .inboundQueued, .inboundDispatched, .awaitInboundDrainEnded, .awaitInboundDrainsOut:
+            handleInbound(input, &turn)
         case .awaitIdle:
             park(on: .backgroundIdle, &turn)
         case .awaitLagSyncRetired(let epoch):
@@ -456,7 +499,9 @@ package struct AdapterMachine: FlowHost {
         case .lagSyncRetired(let epoch): !liveEpochs.contains(epoch)
         // A lane's waiter is released only by its handoff (`drainLanes`); a freeze waiter only
         // by the freeze's own steps.
-        case .lane, .freezeSettled, .freezeResumed, .freezeParkProbe, .freezeLateSettleProbe: false
+        // An inbound barrier is released by `releaseSettledWaits`, which reads the model.
+        case .lane, .freezeSettled, .freezeResumed, .freezeParkProbe, .freezeLateSettleProbe,
+             .inboundDrainEnded, .inboundDrainsOut: false
         }
     }
 
@@ -479,7 +524,10 @@ package struct AdapterMachine: FlowHost {
         pruneLagSyncEpochs()
         let idle = !hasBackgroundWork
         let liveEpochs = liveLagSyncEpochs()
-        let settled = flowHostRelease(where: { Self.settled($0, idle: idle, liveEpochs: liveEpochs) }, &turn)
+        let drainsOut = inboundDrainsOut
+        let settled = flowHostRelease(where: { key in
+            Self.settled(key, idle: idle, liveEpochs: liveEpochs) || Self.inboundSettled(key, drainsOut: drainsOut)
+        }, &turn)
         for wait in settled where wait.payload.host != nil {
             turn.reply(to: wait.caller, .success(true))
         }
@@ -492,6 +540,10 @@ package struct AdapterMachine: FlowHost {
             return .count(turn.waiterCount(on: key))
         case .takeJoinAnswer(let identity):
             return .joinAnswer(joinAnswers.removeValue(forKey: identity))
+        case .inboundQueueEnd(let sessionID):
+            return .count(endInboundQueue(sessionID))
+        case .inboundQueueEndAll:
+            return .count(endAllInboundQueues())
         case .entryReadBinds(let player, let entry, let lastIssued):
             if entriesClearedForGood { return .applied(false) }
             return .applied((entryMarks[player] ?? EntryMarks()).binds(entry: entry, lastIssued: lastIssued))
@@ -541,6 +593,7 @@ package struct AdapterMachine: FlowHost {
     package mutating func handleLateResult(_ input: Input, _ turn: inout Turn<AdapterMachine>) {
         checkLanesDrained()
         if case .freezeSettleResult = input { noteLateFreezeSettle(&turn) }
+        retireLateInboundDispatch(input)
         flowRouteLate(input)
         drainLanes(&turn)
         // An ended flow's worker returned: the waits that counted it may be settled now.

@@ -1,0 +1,23 @@
+# commit 96b078601b944429b5403a82cd669295c3b6aa09 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== the link kinds: apply writes (inout M), gate reads (M by value)
+440:    case apply(String, apply: @Sendable (inout M, inout M.Frame, any FlowValue) -> any FlowValue)
+463:    case gate(String, maxRuns: Int, resolves: FlowTypeCheck? = nil, run: FlowRun<M>? = nil,
+464:              body: @Sendable (M, borrowing M.Frame, any FlowValue, FlowGateWake) -> FlowGateStep<M>)
+== a gate's steps: open, wait, request, after (no write, no jump)
+2:    case open(any FlowValue)
+3:    case wait(M.BarrierKey, timeout: Duration?)
+6:    case waitUntil(M.BarrierKey, until: TurnInstant)
+10:    case request(any FlowValue, deadline: Duration?)
+12:    case after(Duration)
+== every move of a record's link index (forward only)
+1721:            record.link += 1
+1844:                    record.link += 1
+1901:                record.link += 1
+2356:                record.link += 1
+2363:                record.link += 1
+2379:                    record.link += 1
+2437:                        record.link += 1
+2457:                    record.link += 1
+== the host's one map from a flow request to an effect
+Sources/SwiftStateTurns/Flow.swift:1217:    static func flowEffect(_ seam: FlowSeam, _ call: FlowCall) -> Effect
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:574:    package static func flowEffect(_ seam: FlowSeam, _ call: FlowCall) -> Effect { .flow(seam, call) }

@@ -194,6 +194,26 @@ private func bounded(_ what: String, _ work: @escaping @Sendable () async -> Voi
     }
 }
 
+#if DEBUG
+/// What a body run in the adapter's core segment saw (row m4).
+private final class SegmentNotes: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ran = false
+    private var queuedInSegment: Int?
+
+    func set(ran: Bool, queuedInSegment: Int?) {
+        lock.lock(); defer { lock.unlock() }
+        self.ran = ran
+        self.queuedInSegment = queuedInSegment
+    }
+
+    var read: (ran: Bool, queuedInSegment: Int?) {
+        lock.lock(); defer { lock.unlock() }
+        return (ran, queuedInSegment)
+    }
+}
+#endif
+
 /// A router, its transport and one land, with a session connected.
 private struct PendingHarness {
     let transport: WebSocketTransport
@@ -400,6 +420,233 @@ struct JoinPendingInboundTests {
         #expect(await !h.router.isJoinPending(h.session))
     }
 
+    @Test("A frame that arrives while the drain holds its last frame popped queues behind it and is applied last (#1312 M1, row m1-end)")
+    func frameWhileTheLastPoppedFrameWaits() async throws {
+        let h = try await PendingHarness.make()
+        try await h.joinPending()
+        for tag in ["a", "b"] { try await h.send(tag) }
+        let gate = TestGate()
+        defer { gate.open() }
+        // Arrival 2 is "b", the last frame: the queue is empty, and the drain still runs.
+        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.inboundDrainDispatch, arrival: 2) { await gate.arrive() }.hook)
+        await h.flip()
+        #expect(await gate.waitForArrivals(1), "the drain never popped its last frame")
+        #expect(await h.adapter.inboundAfterFlipCount(h.session) == 0, "the queue's entry stays while its drain runs")
+        try await h.send("late")
+        #expect(await h.adapter.inboundAfterFlipCount(h.session) == 1, "the frame wasn't queued behind the drain's popped frame")
+        gate.open()
+        #expect(await h.connection.wait { $0.messages.filter { $0.kind == .actionResponse }.count == 3 }, "the three actions are answered")
+        try await bounded("the inbound drain") { [adapter = h.adapter, session = h.session] in
+            await adapter.waitForInboundDrainForTesting(session)
+        }
+        #expect(await h.log == ["joined", "a", "b", "late"])
+        #expect(await h.adapter.inboundAfterFlipCount(h.session) == nil, "the entry goes with the drain's end")
+    }
+
+    @Test("A drain held before its dispatch doesn't hold another session's join (#1312 M1, the lanes row)")
+    func drainHoldsNoMembershipLane() async throws {
+        let h = try await PendingHarness.make()
+        try await h.joinPending()
+        try await h.send("a")
+        let gate = TestGate()
+        defer { gate.open() }
+        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.inboundDrainDispatch, arrival: 1) { await gate.arrive() }.hook)
+        await h.flip()
+        #expect(await gate.waitForArrivals(1))
+        let s2 = SessionID("s-other")
+        _ = await h.transport.handleConnection(sessionID: s2, connection: PendingConnection())
+        let join = try JSONEncoder().encode(TransportMessage.join(
+            requestID: "join-2", landType: "pending-inbound", landInstanceId: "one",
+            playerID: "p2", deviceID: nil, metadata: StateUpdateFeature.joinMetadata
+        ))
+        let joined = await withinHangBound {
+            await h.transport.handleIncomingMessage(sessionID: s2, data: join)
+        }
+        #expect(joined, "another session's join waited for the held drain")
+        #expect(await h.adapter.membershipSessionIDs(for: PlayerID("p2")) == [s2])
+        #expect(await h.adapter.inboundDrainsRunningForTesting() == 1, "the drain is still held")
+        gate.open()
+        try await bounded("the inbound drain") { [adapter = h.adapter, session = h.session] in
+            await adapter.waitForInboundDrainForTesting(session)
+        }
+        #expect(await h.log.contains("a"))
+    }
+
+    @Test("The flip's commit starts the drain on the idle core: its first frame is popped when the commit returns (#1312 M1, row m4)")
+    func drainStartsInTheCommitsSegment() async throws {
+        let h = try await PendingHarness.make()
+        try await h.joinPending()
+        for tag in ["a", "b"] { try await h.send(tag) }
+        let gate = TestGate()
+        defer { gate.open() }
+        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.inboundDrainDispatch, arrival: 1) { await gate.arrive() }.hook)
+        await h.flip()
+        // No wait for the hold: the commit's send stepped the start (the core was idle), which
+        // popped "a" and filed its dispatch before the commit returned.
+        #expect(await h.adapter.inboundAfterFlipCount(h.session) == 1, "the first frame wasn't popped in the commit's segment")
+        #expect(await h.adapter.inboundDrainsRunningForTesting() == 1)
+        gate.open()
+        try await bounded("the inbound drain") { [adapter = h.adapter, session = h.session] in
+            await adapter.waitForInboundDrainForTesting(session)
+        }
+        #expect(await h.log == ["joined", "a", "b"])
+    }
+
+    // `runInCoreSegmentForTesting` is a debug build's hook.
+    #if DEBUG
+    @Test("A drain started by a commit inside the core's running segment begins before the core's next input (#1312 M1, row m4)")
+    func drainStartQueuedInTheCoreSegment() async throws {
+        let h = try await PendingHarness.make()
+        try await h.joinPending()
+        for tag in ["a", "b"] { try await h.send(tag) }
+        let late = try h.actionFrame("late")
+        let gate = TestGate()
+        defer { gate.open() }
+        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.inboundDrainDispatch, arrival: 1) { await gate.arrive() }.hook)
+        // No sync requested here: the flip must happen in the segment's commit below.
+        await h.adapter.setJoinFlipHeldForTesting(false, requestingSync: false)
+        #expect(await h.adapter.inboundAfterFlipCount(h.session) == nil, "flipped before the segment")
+        let notes = SegmentNotes()
+        let session = h.session
+        await h.adapter.runInCoreSegmentForTesting { adapter in
+            guard let ticket = adapter.keeperSyncTurnTicket() else { return }
+            _ = adapter.keeperSyncTurnNow(reason: .syncNow, ticket: ticket)
+            // The commit's start is queued to the segment's end: no queue yet.
+            notes.set(ran: true, queuedInSegment: adapter.inboundAfterFlipCount(session))
+            // The core's next input, queued behind the start: it finds the queue.
+            adapter.send(.inboundQueued(session, late))
+        }
+        let seen = notes.read
+        #expect(seen.ran, "the commit didn't run in the segment")
+        #expect(seen.queuedInSegment == nil, "the start stepped inside the segment")
+        #expect(await h.adapter.isJoined(sessionID: h.session), "the commit flipped the join")
+        // The start stepped first ("a" popped), then the append ("b", "late").
+        #expect(await h.adapter.inboundAfterFlipCount(h.session) == 2)
+        gate.open()
+        try await bounded("the inbound drain") { [adapter = h.adapter, session = h.session] in
+            await adapter.waitForInboundDrainForTesting(session)
+        }
+        #expect(await h.log == ["joined", "a", "b", "late"])
+    }
+    #endif
+
+    // The rebind's queue end is pinned at `registerBind` only. The join end's bind renews the
+    // ticket the same way, but no row reaches it with a queue: a joined session's join as
+    // another player is refused before the keeper's join (`admitJoin`, #1469), so its bind never
+    // rebinds a flipped session. The census row below checks that its queue end is there.
+    @Test("A registration that rebinds the session to another player ends its inbound queue: the earlier player's popped frame isn't routed as the new one (#1609)")
+    func rebindEndsTheInboundQueue() async throws {
+        let h = try await PendingHarness.make()
+        try await h.joinPending()
+        try await h.send("old")
+        let gate = TestGate()
+        defer { gate.open() }
+        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.inboundDrainDispatch, arrival: 1) { await gate.arrive() }.hook)
+        await h.flip()
+        #expect(await gate.waitForArrivals(1), "p1's frame wasn't popped")
+        let outcome = await h.adapter.registerSession(sessionID: h.session, clientID: ClientID("c-rebind"), playerID: PlayerID("p2"), authInfo: nil)
+        #expect(outcome == .registered)
+        #expect(await h.adapter.inboundAfterFlipCount(h.session) == nil, "the rebind left p1's queue")
+        gate.open()
+        try await bounded("the old drain's end") { [adapter = h.adapter, session = h.session] in
+            await adapter.waitForInboundDrainForTesting(session)
+        }
+        #expect(await h.adapter.inboundDroppedForJoiningSessions == 1, "p1's popped frame isn't counted as dropped")
+        #expect(await h.log == ["joined"], "p1's frame was routed after the rebind")
+    }
+
+    @Test("A later join's drain after a rebind: every deferred frame is applied or counted as dropped, none lost (#1609)")
+    func laterDrainLosesNoFrame() async throws {
+        let h = try await PendingHarness.make()
+        try await h.joinPending()
+        for tag in ["one", "two"] { try await h.send(tag) }
+        let gate = TestGate(), admitted = TestGate()
+        defer { gate.open() }
+        // Open, so arrivals only count: p2's join reaches it once registered, before its flip.
+        admitted.open()
+        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.inboundDrainDispatch, arrival: 1) { await gate.arrive() }
+            .on(.joinSyncRequested) { await admitted.arrive() }
+            .hook)
+        await h.flip()
+        #expect(await gate.waitForArrivals(1), "p1's first frame wasn't popped")
+        #expect(await h.adapter.registerSession(sessionID: h.session, clientID: ClientID("c-rebind"), playerID: PlayerID("p2"), authInfo: nil) == .registered)
+        // The adapter's own join of p2 on the session, held before its flip, with "three" deferred.
+        await h.adapter.setJoinFlipHeldForTesting(true)
+        let adapter = h.adapter, session = h.session
+        let response = testJoinResponseBuilder(landID: await adapter.landIDForOutbound)
+        let join = Task {
+            try await adapter.performJoin( // keeper-entry: allow the adapter's own join of the rebound player, which the router refuses (Codex's overwrite probe, #1609)
+                playerSession: PlayerSession(playerID: "p2", deviceID: "dev", metadata: [:]),
+                clientID: ClientID("c-rebind"), sessionID: session, authInfo: nil, joinResponse: response
+            )
+        }
+        defer { join.cancel() }
+        #expect(await admitted.waitForArrivals(1), "p2's join wasn't admitted")
+        try await h.send("three")
+        await h.flip()
+        _ = try? await join.value
+        gate.open()
+        try await bounded("the drains") { [adapter] in
+            await adapter.waitForInboundDrainForTesting(session)
+        }
+        let applied = await h.log.filter { ["one", "two", "three"].contains($0) }.count
+        #expect(await h.adapter.inboundDroppedForJoiningSessions + applied == 3, "a frame was lost: applied \(applied)")
+    }
+
+    @Test("Every site that renews or issues a session's ticket is listed; those that replace a live ticket end its inbound queue (#1609)")
+    func sessionTicketSiteCensus() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("Sources/SwiftStateTreeTransport/TransportAdapter.swift"), encoding: .utf8)
+        let funcName = try Regex(#"\bfunc\s+([A-Za-z_][A-Za-z0-9_]*)"#)
+        var function = ""
+        var sites: [String] = []
+        var bodies: [String: String] = [:]
+        for line in source.split(separator: "\n", omittingEmptySubsequences: false) {
+            if let match = line.firstMatch(of: funcName), let name = match.output[1].substring {
+                function = String(name)
+            }
+            bodies[function, default: ""] += line + "\n"
+            for kind in ["renew", "issue"] {
+                let count = line.components(separatedBy: "sessionTickets.\(kind)(").count - 1
+                sites += Array(repeating: "\(function) \(kind)", count: count)
+            }
+        }
+        // `registerBind`, `bindJoin` and `admitJoining` replace a live ticket and end the
+        // session's inbound queue there (`endInboundQueue`). `_registerSessionQueued` and
+        // `withInitialSync` issue only when the session has no ticket, so it has no queue.
+        #expect(sites == [
+            "_registerSessionQueued issue", "registerBind renew", "withInitialSync issue",
+            "admitJoining issue", "bindJoin renew",
+        ], "a new site that renews or issues the session's ticket must end its inbound queue; list it here")
+        for replacing in ["registerBind", "bindJoin", "admitJoining"] {
+            #expect(bodies[replacing]?.contains("endInboundQueue(sessionID)") == true, "\(replacing) doesn't end the inbound queue")
+        }
+    }
+
+    // `setCommitSeamForTesting` is a debug build's hook.
+    #if DEBUG
+    @Test("A flip whose land's output gate is closed holds its deferred frames: no drain starts and nothing is routed (#1609, mutant M6)")
+    func closedGateHoldsTheDeferredFrames() async throws {
+        let h = try await PendingHarness.make()
+        try await h.joinPending()
+        for tag in ["a", "b"] { try await h.send(tag) }
+        // The gate closes in the flip's commit, after its flips and before its enqueue, as a
+        // failure found there would close it.
+        await h.adapter.setCommitSeamForTesting(.beforeEnqueue) { adapter in
+            adapter.outputGate.close(LandFailure(kind: .syncEncode, detail: "closed by the test", position: LandFailurePosition(stage: .syncPhase)))
+        }
+        await h.flip()
+        #expect(await h.adapter.isJoined(sessionID: h.session), "the commit didn't flip the join")
+        #expect(await h.adapter.inboundAfterFlipCount(h.session) == 2, "the deferred frames aren't held")
+        #expect(await h.adapter.inboundDrainsRunningForTesting() == 0, "a drain started on a closed gate")
+        try await bounded("no drain to wait for") { [adapter = h.adapter, session = h.session] in
+            await adapter.waitForInboundDrainForTesting(session)
+        }
+        #expect(await h.log == ["joined"], "a deferred frame was routed on a closed gate")
+    }
+    #endif
+
     @Test("A frame sent while its drain dispatches the first deferred one waits behind the rest")
     func orderAcrossTheFlip() async throws {
         let h = try await PendingHarness.make()
@@ -582,11 +829,10 @@ struct JoinPendingInboundTests {
         await h.adapter.setEndedSessionCapacityForTesting(1)
         try await h.joinPending()
         try await h.send("a")
-        let first = TestGate(), second = TestGate(), firstEnded = TestGate()
+        let first = TestGate(), second = TestGate()
         await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
             .on(.inboundDrainDispatch, arrival: 1) { await first.arrive() }
             .on(.inboundDrainDispatch, arrival: 2) { await second.arrive() }
-            .on(.inboundDrainEnded, arrival: 1) { await firstEnded.arrive() }
             .hook)
         await h.flip()
         #expect(await first.waitForArrivals(1))
@@ -621,15 +867,19 @@ struct JoinPendingInboundTests {
         try await h.send("b")
         await h.flip()
         #expect(await second.waitForArrivals(1), "the second drain started while the first holds")
-        #expect(await h.adapter.inboundDrainsRunningForTesting() == 1)
+        // Two drain instances (#1312 M1): the first holds "a" popped, the second "b".
+        #expect(await h.adapter.inboundDrainsRunningForTesting() == 2)
 
-        // The first drain finds its session ended, counts "a" as dropped, and ends.
+        // The first drain's entry check finds the queue the second join's: it counts "a" as
+        // dropped, and its result ends it.
         let droppedBefore = await h.adapter.inboundDroppedForJoiningSessions
         first.open()
-        #expect(await firstEnded.waitForArrivals(1))
+        try await bounded("the first drain's end") { [adapter = h.adapter] in
+            await adapter.waitForInboundDrainsOutForTesting(atMost: 1)
+        }
         #expect(await h.adapter.inboundDroppedForJoiningSessions == droppedBefore + 1)
-        #expect(await h.adapter.inboundDrainsRunningForTesting() == 1, "the first drain's end left the second's record")
-        firstEnded.open()
+        #expect(await h.adapter.inboundDrainsRunningForTesting() == 1, "the first drain's end left the second running")
+        #expect(await h.adapter.inboundAfterFlipCount(h.session) == 0, "the first drain's end left the second's queue")
 
         second.open()
         try await bounded("the second drain") { [adapter = h.adapter, session = h.session] in
@@ -817,11 +1067,10 @@ struct JoinPendingInboundTests {
         await h.adapter.setEndedSessionCapacityForTesting(1)
         try await h.joinPending()
         try await h.send("a")
-        let firstDispatched = TestGate(), secondBeforeB = TestGate(), firstEnded = TestGate()
+        let firstDispatched = TestGate(), secondBeforeB = TestGate()
         await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
             .on(.inboundDrainDispatched, arrival: 1) { await firstDispatched.arrive() }
             .on(.inboundDrainDispatch, arrival: 2) { await secondBeforeB.arrive() }
-            .on(.inboundDrainEnded, arrival: 1) { await firstEnded.arrive() }
             .hook)
         await h.flip()
         // The first drain dispatched "a" and waits after the dispatch's await.
@@ -861,8 +1110,10 @@ struct JoinPendingInboundTests {
         // Waiting for the first drain's end before releasing the second is what makes the
         // failure deterministic: without it, the two resumes race and a missing check shows
         // only some of the time.
-        #expect(await firstEnded.waitForArrivals(1))
-        firstEnded.open()
+        try await bounded("the first drain's end") { [adapter = h.adapter] in
+            await adapter.waitForInboundDrainsOutForTesting(atMost: 1)
+        }
+        #expect(await h.adapter.inboundAfterFlipCount(h.session) == 1, "the first drain's end left \"c\" in the second's queue")
         secondBeforeB.open()
         try await bounded("the second drain") { [adapter = h.adapter, session = h.session] in
             await adapter.waitForInboundDrainForTesting(session)
