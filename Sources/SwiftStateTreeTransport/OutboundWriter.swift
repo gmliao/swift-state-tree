@@ -182,6 +182,9 @@ final class OutboundWriter: @unchecked Sendable {
     private var continuation: AsyncStream<OutboundElement>.Continuation?
     private let consumer: Task<Void, Never>
     private let counters: OutboundWriterCounters
+
+    /// Elements enqueued and not yet handed to the transport (`AdapterTestPort`'s settle reads it).
+    var queuedElements: Int { counters.lock.withLock { counters.elements } }
     private let maxBytes: Int
     private let logger: Logger
     private static let ceilingLogInterval: Duration = .seconds(2)

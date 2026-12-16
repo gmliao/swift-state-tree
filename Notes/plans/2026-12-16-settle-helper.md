@@ -1,6 +1,6 @@
 # A settle helper for test fixtures: the core and every executor around it (#1626 part b)
 
-Status: rev 0.2, plan only (0.2: Review's conditional GO, four shoulds folded: H1 the never-ending keys by grep, `.lagTimer` as a timer; H2 #1623's deferred retires and #1632's late completions as executors; H3 `AdapterTestPort`'s park; H4 `FixtureCores`, shared with #1622's T8). Written against main 7cf2a0be5 (#1626 merged as 1f89fba5b). The maintainer adopted #1626's part (b) on 2026-12-16; this plan starts from that survey's rev 0.2.3. Gate: Review, then the maintainer.
+Status: rev 0.3, plan only (0.3, with #1640: the executor table gains the closes outside both cores, the owed command's post window and the action response `Task`, from a grep of the adapter's `Task {` sites). Rev 0.2 (0.2: Review's conditional GO, four shoulds folded: H1 the never-ending keys by grep, `.lagTimer` as a timer; H2 #1623's deferred retires and #1632's late completions as executors; H3 `AdapterTestPort`'s park; H4 `FixtureCores`, shared with #1622's T8). Written against main 7cf2a0be5 (#1626 merged as 1f89fba5b). The maintainer adopted #1626's part (b) on 2026-12-16; this plan starts from that survey's rev 0.2.3. Gate: Review, then the maintainer.
 
 ## Problem
 
@@ -91,6 +91,10 @@ package enum FixtureSettleOutcome: Equatable, Sendable {
 | `WebSocketTransport` send drains | `flushSessionQueues` | only when the fixture has a `WebSocketTransport` | unchanged |
 | #1623's `deferredRetires` Task (Review H2) | none: a retire stepped inside a keeper step is deferred to the adapter's next job, a `Task { runDeferredRetires() }` outside both cores (`TransportAdapter.swift:2845` at #1623's head 798120917) | a read of `deferredRetires.isEmpty` through `FixtureCores.inFlight`, and a wait until it empties | if #1625's fix makes it a core input, this row merges into the adapter core's |
 | #1632's late action completions (Review H2) | none yet: an action completion that arrives after its request left the core (#1632, `feat/1312-m2-actions` @ f439a6973) runs outside both cores | its count through `FixtureCores.inFlight`; the PR names the counter once #1632 merges (assumption: #1632 keeps one) | merges into the adapter core's row if a later step makes it a core input |
+| Closes outside both cores (#1640 F3): `closeSessionDetached`'s `Task` (TA `closeSessionDetached`), tracked for tests or not, and the lag close's (`endAndCloseSession`) | `waitForDetachedClosesForTesting`, only for the tracked ones | counted (`detachedClosesInFlight`) and waited for in the pass; re-read in the final read | unchanged until M3 moves the land-failure close onto the adapter's core |
+| The join's owed command after the keeper's outcome (#1640 F4) | none | the window from `handle.outcome()` returning to its `.joinAnswered` post is counted with the owed calls (`joinAnswerPostOwed`); before the outcome it waits on the keeper, which the keeper core's settle covers | unchanged |
+| An action's response `Task` (`trackActionResponse`) | `waitForActionResponsesFinishedForTesting` | not yet: it waits on the keeper's action result, then finishes the reply on the adapter; #1632 (M2) moves the reply onto the adapter's core, which the core's settle then covers | replaced by M2 |
+| Not executors of the fixture's work: the join's flip timeout (`startJoinWaiter`, a timer like the keeper's loops), the profiler's records (no adapter state), the test-only waits' own tasks | – | not waited for | – |
 | The adapter's lag timer (`.lagTimer`, Review H1) | none: it runs on the adapter's core clock | treated like the keeper's loops: a settle returns between its firings; a row that needs it still holds the clock (`HeldTurnClock`) | unchanged |
 | Keeper loops (ticks, sync) | none: they run on the turn clock | not waited for: a settle returns between ticks (#1626 P1); a row that needs "quiet for good" keeps its loops off (`autoStartLoops: false`) or holds the clock | unchanged |
 
@@ -146,6 +150,8 @@ Each loop's `keeper.testPort.settle(within:)` becomes the fixture's `settle()`. 
 3. **Later conversions** go by suite, each with the delay probes before and after; the ones #1312's moves make redundant (the inbound-drain and background waits) are replaced as those moves land.
 
 ## Probes
+
+- Probes: none — rev 0.3's table rows (closes outside both cores, the owed command's post window, the action response `Task`) come from a grep of the adapter's `Task {` sites at #1640's head, and each counted row is pinned by a row of #1640 (`aDetachedCloseIsNamed`, `aHeldAnswerIsAtRestOnlyWhenParked`), not by a separate probe.
 
 - `Notes/plans/probes/2026-12-16-settle-helper/P1-loop-attribution.md` and `P1-loop-attribution.out`: Step 1's four builds (main with the writer delay; #1626's settle on top; the loop count; the loop bounded by time, diagnosis only), at 2e175ea9c, Swift 6.4.3 in `keeper-step-gate:4ed5e0210b244aab174450e`, debug.
 - Rev 0.2 (Review H1, H3): `Notes/plans/probes/2026-12-16-settle-helper/P2-never-ending-keys.md` and `.out`, the never-ending-keys grep above, run at main 52064a7f6, `feat/1312-m2-actions` f439a6973 and `feat/1069-retire-on-entry-removed` 798120917; and `git grep -nE "func (parkWorker|releaseParked|releaseOwner)" origin/main -- Sources`, which finds them in `Sources/SwiftStateTurns/SettleWait.swift:111`, `:135`, `:148`, on `TurnActor`. Both are read-only greps of the source, quoted where they're used.
