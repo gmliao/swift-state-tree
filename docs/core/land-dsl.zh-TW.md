@@ -46,7 +46,7 @@ Land("demo", using: GameState.self) {
 
 限制：沒有認證的 client 用同一個名字重連時，在伺服器看到舊連線關閉之前，可能被以 `JOIN_ALREADY_JOINED` 拒絕。連線沒有正常關閉就中斷時，這段時間最長約 50 秒（keepalive 的 ping 間隔加上 pong 逾時）。client 可以重試，或由 land 開啟 `UnverifiedTakeover`。
 
-重新連線時，若舊連線仍占用玩家名稱，每次因 `JOIN_ALREADY_JOINED` 遭拒都會計入該連線的拒絕額度（`HANDSHAKE_REFUSED_FRAME_BUDGET`，預設 8 次）。超過額度時，伺服器會關閉連線。若伺服器因房間正在關閉而拒絕加入，則不計入額度。
+重新連線時，若舊連線仍占用玩家名稱，每次因 `JOIN_ALREADY_JOINED` 遭拒都會計入該連線的拒絕額度（`HANDSHAKE_REFUSED_FRAME_BUDGET`，預設 8 次）。連線存續期間，計數不會減少。即使加入曾遭拒，舊的 session 離開後，仍可在同一條連線上加入。使用預設額度時，計數達 8 次後，請改用新連線重試。超過額度時，伺服器會關閉連線。若伺服器因房間正在關閉而拒絕加入，則不計入額度。
 
 ### 接管的過程
 

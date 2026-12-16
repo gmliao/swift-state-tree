@@ -214,7 +214,7 @@ A: Main error codes include:
 - `JOIN_SESSION_NOT_CONNECTED`: Connection not established
 - `JOIN_ALREADY_JOINED`: Already joined, also once the join's response was sent. Also a join that names a player who is in the land, or on the way in, from a session that isn't verified (see AccessControl in the Land DSL page). Also a join of a session that is still joined as another player: on a transport that reuses a session ID, the earlier connection's disconnect may not have been handled yet. Retry the join after the earlier session ends.
 - `JOIN_IN_PROGRESS`: A join is already in progress on this connection; wait for its response
-- `JOIN_DENIED`: Join denied. If the join that created the room receives “Land is shutting down, retry the join”, you can send a fresh join request. Other denials require separate handling.
+- `JOIN_DENIED`: Join denied. If the refusal message is "Land is shutting down, retry the join", you can send a fresh join request. Other denials require separate handling.
 - `JOIN_ROOM_FULL`: Room is full
 - `JOIN_ROOM_NOT_FOUND`: Room not found
 - `JOIN_LAND_TYPE_NOT_FOUND`: The join names a land type this server doesn't serve. Sent when the server creates lands on join (`allowAutoCreateOnJoin`), before any land is created. With auto-create off, such a join gets `JOIN_ROOM_NOT_FOUND` when it names an instance and `JOIN_DENIED` when it doesn't.
@@ -324,7 +324,7 @@ Lifetime {
 
 The timer starts when initialization completes. Each departure or refused join that leaves the land empty restarts the full delay. This delay also gives the first player time to join. Omit `DestroyWhenEmpty` for a land that should stay open. If the creating join stalls before it reaches the room, the server still collects the empty room when the delay expires.
 
-Wait for that request to receive `JOIN_DENIED` with the message “Land is shutting down, retry the join”. You can then send a fresh join on the open connection. Reconnect first if it closed. The code `JOIN_DENIED` alone does not establish that a retry is safe.
+Wait for that request to receive `JOIN_DENIED` with the message "Land is shutting down, retry the join". You can then send a fresh join on the open connection. Reconnect first if it closed. The code `JOIN_DENIED` alone does not establish that a retry is safe.
 
 ## Authentication & Security
 

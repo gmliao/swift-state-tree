@@ -1038,6 +1038,7 @@ struct CreatingJoinRetryTests {
         #expect(error.message == "Land is shutting down, retry the join")
         #expect(error.details?["requestID"]?.base as? String == "first")
 
+        #expect(await routed.refusedHandshakeFramesForTesting(SessionID("creator")) == 0)
         retry.withLock { $0 = true }
         let second = try await routed.begin(
             join: "p", session: "creator", instance: "one", requestID: "retry", connect: false

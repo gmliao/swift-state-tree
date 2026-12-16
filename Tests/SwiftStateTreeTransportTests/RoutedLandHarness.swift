@@ -88,6 +88,10 @@ final class RoutedLandHarness<State: StateNodeProtocol>: Sendable {
         await transport.handleConnection(sessionID: SessionID(session), connection: connection, authInfo: nil)
     }
 
+    func refusedHandshakeFramesForTesting(_ sessionID: SessionID) async -> Int {
+        await router.refusedHandshakeFramesForTesting(sessionID)
+    }
+
     /// Holds router steps without exposing the router or bypassing the join budget override.
     func installRouterHolds(_ hook: @escaping @Sendable (LandRouterHoldPoint) async -> Void) async {
         await router.installHolds(hook)
