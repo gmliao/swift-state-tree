@@ -181,7 +181,11 @@ private actor IntakeFenceTransport: Transport {
     func start() async throws {}
     func stop() async throws {}
     func send(_ message: Data, to target: SwiftStateTreeTransport.EventTarget) {}
-    func closeSession(_ sessionID: SessionID, with close: SessionClose) async {}
+    /// The close codes sent, per session (#1069: T4d reads the retire's 4018).
+    private(set) var closeCodes: [SessionID: [UInt16]] = [:]
+    func closeSession(_ sessionID: SessionID, with close: SessionClose) async {
+        closeCodes[sessionID, default: []].append(close.code)
+    }
     nonisolated var supportsCloseSession: Bool { true }
 }
 
@@ -289,6 +293,9 @@ private struct IntakeFenceFixture {
         #expect(await generation(of: player) == nil, "control: the leave removed the entry")
         #expect(await adapter.entryMarksForRetireTests(player) == before, "control: the removal notice wasn't parked")
     }
+
+    /// The close codes the transport sent the session.
+    func closeCodes(_ session: SessionID) async -> [UInt16] { await transport.closeCodes[session] ?? [] }
 
     /// Posts the parked notices and steps them (#1069): returns how many sessions they retired.
     func releaseNotices() async -> Int {
@@ -699,6 +706,8 @@ struct IntakeAdmittedMembershipTests {
         #expect(f.intakeTickets.isEmpty, "the frame of a retired session reached the intake: \(f.intakeTickets)")
         #expect(f.refusals.isEmpty)
         #expect(await f.state.total == 0)
+        try #require(await withinHangBound { await f.adapter.waitForOutboundIdleForTesting() }, "the writer never went idle")
+        #expect(await f.closeCodes(f.session) == [SessionClose.Code.removedByHost], "the client didn't get 4018")
     }
 
     @Test("T6d: never-downgrade keeps a dead generation: after a keeper-only leave, a registration with no entry and a keeper rejoin, the frame is refused until a re-registration")

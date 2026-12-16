@@ -1872,3 +1872,121 @@ extension RoutedJoinSupersededAtFlipTests {
     }
 }
 #endif
+
+/// #1069 r1: Codex's probes P1, P2 and P4 on #1623, as rows.
+extension RoutedJoinSupersededAtFlipTests {
+    /// P1 (H1): an overflow-refused join's owed leave, held at the keeper's `.leave` after the
+    /// adapter marked it; the teardown, then the release. The decided answer stands: the
+    /// overflow's error and close 1000, no 4018.
+    @Test("A decided overflow's owed leave across the teardown: the overflow's answer and 1000, no 4018 (#1069 r1)")
+    func decidedAnswerOwedLeaveAcrossTheTeardown() async throws {
+        let h = try await RoutedSupersedeHarness.make(joinEvents: 3)
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        await adapter.setHeldEventsLimitForTesting(count: 2, bytes: 1 << 20)
+        let leaving = TestGate()
+        defer { leaving.open() }
+        await h.container.keeper.installHolds(HoldRegistry.at(.leave) { await leaving.arrive() })
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        try #require(await leaving.waitForArrivals(1, within: testHangBound), "the owed leave never reached the keeper")
+        await adapter.endSessionTicketsForTeardown()
+        leaving.open()
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        #expect(closed, "the session wasn't closed")
+        await adapter.setJoinFlipHeldForTesting(false)
+        await adapter.waitForOutboundIdleForTesting()
+        let events = await connection.events
+        #expect(events == ["error:JOIN_EVENT_OVERFLOW:Too many events were held for the joining session", "close:1000"], "\(events)")
+        #expect(await adapter.sessionsRemovedByHost == 0)
+    }
+
+    /// P2 (S1): a host's removal pending when the teardown latches, before the join answer's
+    /// decision: the teardown owns the session's end, so the decision answers landClosed and
+    /// nothing closes it with 4018.
+    @Test("A host's removal pending at the teardown: the teardown's answer, no 4018 (#1069 r1)")
+    func pendingRemovalAtTheTeardown() async throws {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        let decision = TestGate()
+        defer { decision.open() }
+        await adapter.installHolds(HoldRegistry.at(.joinAnswerStep) { await decision.arrive() })
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        guard await decision.waitForArrivals(1) else { Issue.record("the join answer's decision never came"); return }
+        let generation = try #require(await h.container.keeper.entryGenerationForRetireTests(PlayerID("p1")), "control: no keeper entry")
+        let parked = adapter.holdEntryNoticesForTesting()
+        try await h.container.keeper.leaveEntry(playerID: PlayerID("p1"), generation: generation)
+        await adapter.releaseThenTeardownForRetireTests(parked)
+        decision.open()
+        #expect(await routedEnded.waitForArrivals(1), "the routed join's handler didn't return")
+        #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "the router's flip answer didn't end")
+        #expect(await withinHangBound { await adapter.waitForJoinAnswerOwedIdleForTesting() }, "the join answer's owed calls never ended")
+        await adapter.waitForOutboundIdleForTesting()
+        let events = await connection.events
+        #expect(!events.contains("close:\(SessionClose.Code.removedByHost)"), "\(events)")
+        #expect(!events.contains { $0.contains("the host removed the player") }, "\(events)")
+        #expect(await adapter.sessionsRemovedByHost == 0)
+        await adapter.setJoinFlipHeldForTesting(false)
+    }
+
+    /// P4 (Q3): a newer admission supersedes the old session while the old session's removal is
+    /// released into the mailbox from inside the admission (`setBeforeAdmissionAdvanceForTesting`).
+    /// The supersede unbinds before its first core query, so the removal's retire finds nothing:
+    /// one JOIN_DENIED and one 4017, one close element.
+    @Test("A supersede raced by its session's pending removal: one denial, one 4017, one close (#1069 r1)")
+    func supersedeRacedByAPendingRemoval() async throws {
+        let h = try await RoutedSupersedeHarness.make()
+        let adapter = h.container.transportAdapter
+        await adapter.setJoinFlipHeldForTesting(true)
+        let admitted = TestGate()
+        admitted.open()
+        await h.router.installHolds(HoldRegistry<LandRouterHoldPoint>()
+            .on(.afterAdmit, arrival: 1) { await admitted.arrive() }
+            .hook)
+        let (session, connection, gate) = await h.connect()
+        gate.open()
+        let routedEnded = TestGate()
+        defer { routedEnded.open() }
+        let routed = try h.startRoutedJoin(session, ended: routedEnded)
+        defer { routed.cancel() }
+        guard await admitted.waitForArrivals(1) else { Issue.record("the routed join was never admitted"); return }
+        let generation = try #require(await h.container.keeper.entryGenerationForRetireTests(PlayerID("p1")), "control: no keeper entry")
+        let held = adapter.holdEntryNoticesForTesting()
+        try await h.container.keeper.leaveEntry(playerID: PlayerID("p1"), generation: generation)
+        await adapter.trackDetachedClosesForTesting()
+        await adapter.setBeforeAdmissionAdvanceForTesting { _ in held.release() }
+        let (newer, _, newerGate) = await h.connect()
+        newerGate.open()
+        let newerEnded = TestGate()
+        newerEnded.open()
+        let newerJoin = try h.startRoutedJoin(newer, ended: newerEnded)
+        defer { newerJoin.cancel() }
+        let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
+        #expect(closed, "the old session wasn't closed")
+        await adapter.setJoinFlipHeldForTesting(false)
+        await adapter.waitForOutboundIdleForTesting()
+        let events = await connection.events
+        #expect(events == supersededAnswer, "\(events)")
+        #expect(await adapter.sessionsRemovedByHost == 0)
+        #expect(await adapter.queuedClosesForTesting().filter { $0.sessionID == session }.count == 1, "two closes were queued for the old session")
+    }
+}
+
+private extension TransportAdapter {
+    /// Releases the parked notices into the mailbox, then latches the teardown, in one segment:
+    /// the removal is stepped after the latch.
+    func releaseThenTeardownForRetireTests(_ parked: EntryNoticeHold) {
+        parked.release()
+        endSessionTicketsForTeardown()
+    }
+}

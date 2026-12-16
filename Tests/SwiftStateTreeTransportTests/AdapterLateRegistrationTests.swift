@@ -357,7 +357,7 @@ struct AdapterEntryNoticeSinkTests {
     /// also retires the session it repeats (4018), so the committed mapping goes with the
     /// retire's close, and the repeat is refused as an ended session's.
     @Test("A repeat registration held across a keeper-only leave of its session's entry is refused as ended: the retire closed the session (#1069)")
-    func refusedReregistrationPreservesCommittedTransportMapping() async throws {
+    func repeatRegistrationAcrossAKeeperOnlyLeaveIsRefusedAsEnded() async throws {
         let f = await LateRegistrationFixture()
         await f.connect(s1)
         try await f.keeperJoin(s1, c1, as: player)
@@ -561,4 +561,22 @@ struct AdapterEntryNoticeSinkTests {
         #expect(await registration.value == .refused(.entryReplaced))
         #expect(await f.adapter.syncNowReportingOutcome() == .skipped, "A holds no attachment")
     }
+}
+
+/// #1069 r1 (Q4): a keeper with no attached in-turn adapter has no kick retirement, so its
+/// takeover's kick posts a plain removal, and the adapter retires the old session with 4018:
+/// every removal has exactly one ender.
+@Test("An unattached adapter's session, taken over by a raw keeper join: retired with 4018 (#1069)")
+func unattachedTakeoverRetiresTheOldSession() async throws {
+    let f = await LateRegistrationFixture(attach: false)
+    let player = PlayerID("p1"), s1 = SessionID("s1"), c1 = ClientID("c1")
+    let connection = HostRemovalConnection()
+    _ = await f.transport.handleConnection(sessionID: s1, connection: connection)
+    try await f.keeperJoin(s1, c1, as: player)
+    try #require(await f.adapter.registerSession(sessionID: s1, clientID: c1, playerID: player, authInfo: nil, connectionGeneration: 1) == .registered)
+    try await f.keeperJoin(SessionID("s2"), ClientID("c2"), as: player)
+    _ = await f.adapter.waiterCountForTesting(.backgroundIdle)
+    #expect(await f.adapter.isJoined(sessionID: s1) == false, "the taken-over session stayed bound")
+    #expect(await withinHangBound { await connection.closed.waitForArrivals(1) }, "the taken-over session was never closed")
+    #expect(await connection.closes == [SessionClose.Code.removedByHost])
 }

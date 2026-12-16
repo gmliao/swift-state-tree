@@ -353,12 +353,17 @@ struct KeeperOnlyLeaveRetireInStepTests {
         let posting = Task { await f.adapter.postForTesting(.entryRemoved(PlayerID("p2"), g2), afterAppend: { await appended.arrive() }) }
         #expect(await appended.waitForArrivals(1), "control: the removal wasn't appended")
         let violations = await f.keeper.reentryViolationsForTesting
+        _ = await f.counts()
+        let streamBefore = await f.keeper.syncStreamCounterForTesting()
         // The takeover of p1: its kick's step calls the adapter in step.
         try await f.keeperJoin("p1", client: "c9", session: "s9")
         appended.open()
         _ = await posting.value
         await f.takeNotices()
+        #expect(f.keeper.failure == nil, "the land failed: \(String(describing: f.keeper.failure))")
         #expect(await f.keeper.reentryViolationsForTesting == violations, "the retire's clear re-entered the keeper inside its step")
+        _ = await f.counts()
+        #expect(await f.keeper.syncStreamCounterForTesting() > streamBefore, "the retire's clear wasn't recorded")
         #expect(await f.adapter.sessionsRemovedByHost == 1, "p2's session wasn't retired")
         #expect(await withinHangBound { await other.closed.waitForArrivals(1) }, "p2's session was never closed")
         #expect(await other.closes == [SessionClose.Code.removedByHost])
