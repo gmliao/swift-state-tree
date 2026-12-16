@@ -71,7 +71,7 @@ struct JoinFlipBeforeCommitTests {
         requested.open()
         await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
             // Parked: the owed commit stopped here is at rest for the fixture's settle.
-            .on(.registrationBound, arrival: 1) { await AdapterTestPort(adapter: adapter).parked { await bound.arrive() } }
+            .on(.registrationBound, arrival: 1) { await AdapterTestPort(adapter: adapter).parked(on: bound) }
             .on(.joinSyncRequested) { await requested.arrive() }
             .hook)
         let replied = HarnessGate()
@@ -162,7 +162,7 @@ extension JoinFlipBeforeCommitTests {
         let outcome = TestGate()
         defer { outcome.open() }
         // Parked: the answer stopped here is at rest for the fixture's settle.
-        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.keeperJoinOutcome, arrival: 1) { await AdapterTestPort(adapter: adapter).parked { await outcome.arrive() } }.hook)
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.keeperJoinOutcome, arrival: 1) { await AdapterTestPort(adapter: adapter).parked(on: outcome) }.hook)
         let replied = HarnessGate()
         keeper.testPort.attach(KeeperHarnessSeams(joinReplied: { if $0 == session { replied.open() } }))
         let landID = await adapter.landIDForOutbound
@@ -237,7 +237,7 @@ extension JoinFlipBeforeCommitTests {
         let requested = TestGate()
         defer { requested.open() }
         // Parked: the owed sync request stopped here is at rest for the fixture's settle.
-        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinSyncRequested, arrival: 1) { await AdapterTestPort(adapter: adapter).parked { await requested.arrive() } }.hook)
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinSyncRequested, arrival: 1) { await AdapterTestPort(adapter: adapter).parked(on: requested) }.hook)
         let landID = await adapter.landIDForOutbound
         let join = Task {
             try await adapter.admitJoin(
@@ -324,7 +324,7 @@ extension JoinFlipBeforeCommitTests {
         let bound = TestGate()
         defer { bound.open() }
         // Parked: the owed commit stopped here is at rest for the fixture's settle.
-        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBound, arrival: 1) { await AdapterTestPort(adapter: adapter).parked { await bound.arrive() } }.hook)
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBound, arrival: 1) { await AdapterTestPort(adapter: adapter).parked(on: bound) }.hook)
         let replied = HarnessGate()
         keeper.testPort.attach(KeeperHarnessSeams(joinReplied: { if $0 == session { replied.open() } }))
         let landID = await adapter.landIDForOutbound

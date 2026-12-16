@@ -4262,10 +4262,17 @@ package actor TransportAdapter: TransportDelegate {
     /// (Review S1 on #1640). Before the outcome the command waits on the keeper, which a
     /// harness's settle of the keeper's core covers.
     private(set) var joinAnswerPostOwed = 0
-    /// Test holds parked through `AdapterTestPort.parked`: work stopped there is at rest for a
-    /// harness's settle, as a worker parked on a test gate is in a core. Only a hold that a test
-    /// parks explicitly counts; an installed hook that passes through doesn't (Review S2).
-    private(set) var parkedTestHolds = 0
+    /// Test holds parked through `AdapterTestPort.parked`, each with its release condition:
+    /// work stopped there is at rest for a harness's settle, as a worker parked on a test gate is
+    /// in a core, but only while `isHeld` says so. Only a hold that a test parks explicitly
+    /// counts; an installed hook that passes through doesn't (Review S2). A hold whose gate is
+    /// opened stops counting in the opener's own segment, not after the hold's body returns and
+    /// its unpark hops onto the adapter (Review-2 on #1654: the commit after an opened hold ran
+    /// after the settle that should have waited for it).
+    private var parkedTestHoldConditions: [(id: UInt64, isHeld: @Sendable () -> Bool)] = []
+    private var nextParkedTestHold: UInt64 = 0
+    /// The parked holds still held, read now.
+    var parkedTestHolds: Int { parkedTestHoldConditions.reduce(0) { $0 + ($1.isHeld() ? 1 : 0) } }
     private var answerWorkAtRestWaiters: [CheckedContinuation<Void, Never>] = []
 
     /// The join answers' work outside both cores that isn't parked: owed calls and outcomes not
@@ -4275,19 +4282,21 @@ package actor TransportAdapter: TransportDelegate {
         return joinAnswerOwedInFlight + joinAnswerPostOwed - parkedTestHolds
     }
 
-    func parkTestHold() {
-        parkedTestHolds += 1
+    func parkTestHold(while isHeld: @escaping @Sendable () -> Bool) -> UInt64 {
+        nextParkedTestHold += 1
+        parkedTestHoldConditions.append((id: nextParkedTestHold, isHeld: isHeld))
         resumeAnswerWorkAtRestWaiters()
+        return nextParkedTestHold
     }
 
-    func unparkTestHold() {
-        parkedTestHolds -= 1
+    func unparkTestHold(_ id: UInt64) {
+        parkedTestHoldConditions.removeAll { $0.id == id }
     }
 
     /// Debug: a parked hold stops the answer's work, so there are never more parks than that
     /// work in flight; more means a row parked a hold outside it.
     private func assertParksWithinAnswerWork() {
-        assert(parkedTestHolds <= joinAnswerOwedInFlight + joinAnswerPostOwed, "a parked test hold outside the join answer's work")
+        assert(parkedTestHoldConditions.count <= joinAnswerOwedInFlight + joinAnswerPostOwed, "a parked test hold outside the join answer's work")
     }
 
     private func resumeAnswerWorkAtRestWaiters() {
