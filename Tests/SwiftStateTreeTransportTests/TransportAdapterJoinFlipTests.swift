@@ -457,20 +457,20 @@ struct TransportAdapterJoinFlipTests {
     )
     func flipTimeoutWaitsForTheJoinEnd(heldPastTheFlip: Bool) async throws {
         let fixture = try await makeFixture(tick: true)
-        // The old path's obligations against the cell's (#546 B3-3d 1c-2c): none disagree. A
-        // mutant that drops the decision's 4a gate makes the old path bind the timed-out join,
-        // which this records instead of trapping.
-        let disagreements = DisagreementLog()
-        await fixture.adapter.setJoinAnswerCellDisagreementForTesting { disagreements.append($0) }
-        defer { #expect(disagreements.entries.isEmpty, "the old path disagreed with the cell: \(disagreements.entries)") }
+        // Cell 4a's witness is the row's own (#546 B3-3d 1c-2e, the oracle gone): the answer says
+        // `.timeout`, the keeper's entry is left, no sync turn is requested for it, and the
+        // session gets no join response (it never flipped). A decision that bound the timed-out
+        // join fails them.
         // No timer: the test fires the timeout itself.
         await fixture.adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil)
         let held = await holdFlipsOnJoinFlow(fixture)
-        let endGate = TestGate()
+        let endGate = TestGate(), syncRequested = TestGate()
+        syncRequested.open()
         defer { endGate.open() }
         await fixture.adapter.installHolds(
             HoldRegistry<TransportAdapterHoldPoint>()
                 .on(.joinAnswerStep) { await endGate.arrive() }
+                .on(.joinSyncRequested) { await syncRequested.arrive() }
                 .hook
         )
         let s1 = SessionID("s1")
@@ -495,6 +495,7 @@ struct TransportAdapterJoinFlipTests {
             // kept its entry and requested its join sync): nothing bound, the entry left.
             await fixture.adapter.waitForJoinAnswerOwedIdleForTesting()
             #expect(await fixture.keeper.entrySession(for: PlayerID("p1")) == nil, "the timed-out join's entry stayed")
+            #expect(syncRequested.arrivalCount == 0, "the timed-out join requested its join sync")
         }
         #expect(await fixture.adapter.pendingChainRendezvousCountForTesting() == 0)
         try await waitForOutboundIdle(fixture)
@@ -1428,10 +1429,3 @@ private func expectPhaseCommitsNothing(
     try await requireCompletion("the land never drained") { await f.keeper.waitUntilDrained() }
 }
 
-/// The cell disagreements a test observes (#546 B3-3d 1c-2c).
-private final class DisagreementLog: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: [String] = []
-    func append(_ entry: String) { lock.withLock { stored.append(entry) } }
-    var entries: [String] { lock.withLock { stored } }
-}
