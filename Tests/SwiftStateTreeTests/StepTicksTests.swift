@@ -131,51 +131,62 @@ struct StepTicksTests {
         await keeper.forceShutdown()
     }
 
+    /// The deadline's own act is the observed event: the operation is cancelled (its handler
+    /// ran), not waited for. No elapsed check (#1602: a `< 10 s` bound on a 200 ms deadline
+    /// measured 20.8 s on a loaded runner): a stepper that ignores the deadline never returns,
+    /// which the suite's time limit reports; one that throws without cancelling fails at the count.
     @Test("an operation that never waits for a tick throws notAnswered at its deadline, steps no tick, and is cancelled")
     func neverAnsweredThrowsAtTheDeadline() async throws {
         let keeper = await stepTicksKeeper(tick: true)
         let gate = TestGate()
         defer { gate.open() }
-        let start = ContinuousClock.now
+        let cancels = StepTicksCancelCount()
         await #expect(throws: ManualTickError.notAnswered(afterTicks: 0)) {
             try await keeper.stepTicks(until: {
                 try await withTaskCancellationHandler {
                     await gate.arrive()
                     try Task.checkCancellation()
                 } onCancel: {
+                    cancels.note()
                     gate.open()
                 }
             }, within: .milliseconds(200))
         }
-        #expect(ContinuousClock.now - start < .seconds(10), "stepTicks took \(ContinuousClock.now - start)")
+        // The operation reached its gate, inside its handler: a cancel sent before then ran the
+        // handler at its install, so the count is settled here.
+        #expect(await gate.waitForArrivals(1), "the operation never started")
+        #expect(cancels.count == 1, "the deadline threw without cancelling the operation")
         #expect(await keeper.currentState().ticks == 0, "a tick was stepped with no join waiting")
         await keeper.forceShutdown()
     }
 
     /// #1333 (Review nit on #1314 r5): the caller's cancel is seen at once, not when the race
     /// between the call and a join waiting for a tick ends (the call, or the rest of `within:`).
-    /// Unfixed, the cancel waits out the 30 s deadline and the elapsed check below fails at that
-    /// line, inside the suite's limit.
+    /// Unfixed, the cancel waits out the 30 s deadline, whose path throws `notAnswered`, not
+    /// `CancellationError`: the row fails at its throw check, inside the suite's limit. The error's
+    /// kind names who cancelled; no elapsed check (#1602).
     @Test("cancelling the caller with no join pending returns promptly with CancellationError")
     func cancelledCallerReturnsPromptly() async throws {
         let keeper = await stepTicksKeeper(tick: true)
         let gate = TestGate()
         defer { gate.open() }
+        let cancels = StepTicksCancelCount()
         let caller = Task {
             try await keeper.stepTicks(until: { // keeper-entry: allow the row pins LandKeeper.stepTicks itself (#1333)
                 try await withTaskCancellationHandler {
                     await gate.arrive()
                     try Task.checkCancellation()
                 } onCancel: {
+                    cancels.note()
                     gate.open()
                 }
             }, within: .seconds(30))
         }
         #expect(await gate.waitForArrivals(1), "the operation never started")
-        let start = ContinuousClock.now
         caller.cancel()
         await #expect(throws: CancellationError.self) { try await caller.value }
-        #expect(ContinuousClock.now - start < .seconds(10), "the cancel took \(ContinuousClock.now - start) to be seen")
+        // The caller's cancel path awaits the call, so the handler has run by its answer.
+        #expect(cancels.count == 1, "the caller's cancel didn't reach the operation")
         #expect(await keeper.currentState().ticks == 0, "a tick was stepped with no join waiting")
         await keeper.forceShutdown()
     }
@@ -224,4 +235,12 @@ struct StepTicksTests {
         #expect(await keeper.currentState().ticks == 2)
         await keeper.forceShutdown()
     }
+}
+
+/// Counts an operation's cancel handler runs, synchronously (a handler can't await).
+private final class StepTicksCancelCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    func note() { lock.withLock { value += 1 } }
+    var count: Int { lock.withLock { value } }
 }
