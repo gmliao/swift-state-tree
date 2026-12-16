@@ -322,6 +322,8 @@ Lifetime {
 }
 ```
 
+The timer starts when initialization completes. Each departure or refused join that leaves the land empty restarts the full delay. This delay also gives the first player time to join. Omit `DestroyWhenEmpty` for a land that should stay open.
+
 ## Authentication & Security
 
 ### Q: How do I configure JWT authentication?

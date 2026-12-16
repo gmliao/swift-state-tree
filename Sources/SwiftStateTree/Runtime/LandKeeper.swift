@@ -5196,16 +5196,17 @@ extension KeeperModel {
     /// join instance ends (`flowReleaseAcquired`).
     var hasJoinInFlight: Bool { !membership.joinAttempts.isEmpty }
 
-    /// A firing of the empty-room timer was ignored because a leave was in flight, a join was
-    /// in flight or a reservation stood (#1097 step 6, #1167, #954 5c): that firing is spent, so when the last of them
-    /// ends the timer starts over if the room is empty. Only then: without an ignored firing,
-    /// the timer another path armed (or didn't) still answers.
-    mutating func rearmDestroyAfterIgnoredFiring(
+    /// A refused join starts a fresh delay (#1306). A leave that already armed a timer
+    /// restarts it only if a firing was ignored. In either case the last join, leave or
+    /// rejoin reservation must have ended before the room counts as empty.
+    mutating func rearmDestroyIfIdle(
         _ behavior: KeeperBehavior,
         _ side: inout KeeperTurnSide,
-        _ outputs: inout TurnOutputs
+        _ outputs: inout TurnOutputs,
+        joinEnded: Bool = false
     ) {
-        guard side.destroyFiringIgnored, membership.leavesInFlight.isEmpty, membership.rejoinReservations.isEmpty, !hasJoinInFlight else { return }
+        guard joinEnded || side.destroyFiringIgnored,
+              membership.leavesInFlight.isEmpty, membership.rejoinReservations.isEmpty, !hasJoinInFlight else { return }
         scheduleDestroyIfNeeded(behavior, &side, &outputs)
     }
 
@@ -6650,7 +6651,7 @@ extension KeeperModel {
             if case let .lifecycle(lifecycle) = item {
                 applyLifecycleItem(behavior, &side, lifecycle, executingTickId: executingTickId, into: &applied)
                 // The leave's window ended at its apply: a firing ignored for it starts over.
-                if lifecycle.kind == .leave { rearmDestroyAfterIgnoredFiring(behavior, &side, &outputs) }
+                if lifecycle.kind == .leave { rearmDestroyIfIdle(behavior, &side, &outputs) }
                 if lifecycle.kind == .join { joinResults.append(JoinInputResult(sequence: item.sequence)) }
                 outcomes[item.sequence] = .success(.none)
                 continue
@@ -7462,6 +7463,10 @@ extension KeeperModel {
             assert(startsNoLoop || syncLoopConfigured, "didInitialize before the sync loop was configured")
         }
         initializationPhase = .done
+        // The live land's first player gets the same delay as a returning player (#1306).
+        if side.destroyTimerOnCore {
+            scheduleDestroyIfNeeded(behavior, &side, &outputs)
+        }
     }
 
     /// The initialization flow's instance has no request in flight left, by any way out (F6a-1,

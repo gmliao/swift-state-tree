@@ -228,7 +228,13 @@ struct LandLifecycleLogTests {
         // so its `onLandDestroyed` reaches the manager after the replacement is stored.
         let old = try await create(manager, landID)
         await manager.detachLand(landID: landID)
-        let replacement = try await create(manager, landID)
+        // Only the old instance should time out while the replacement stands empty.
+        let replacement = try await manager.getOrCreateLand(
+            landID: landID,
+            definition: Land(landID.landType, using: LifecycleLogTestState.self) { Rules {} },
+            initialState: LifecycleLogTestState(),
+            metadata: [:]
+        )
         try await emptyAndDestroy(old)
 
         let records = sink.records

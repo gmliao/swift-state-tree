@@ -32,7 +32,7 @@ struct LandReleaseAck: ResponsePayload {
     let ok: Bool
 }
 
-private func releaseTestLand(_ landID: LandID) -> LandDefinition<LandReleaseTestState> {
+private func releaseTestLand(_ landID: LandID, destroyWhenEmpty: Bool = true) -> LandDefinition<LandReleaseTestState> {
     Land(landID.landType, using: LandReleaseTestState.self) {
         Rules {
             HandleAction(LandReleaseSetAction.self) { state, action, _ in
@@ -40,8 +40,10 @@ private func releaseTestLand(_ landID: LandID) -> LandDefinition<LandReleaseTest
                 return LandReleaseAck(ok: true)
             }
         }
-        Lifetime {
-            DestroyWhenEmpty(after: .milliseconds(10)) { _, _ in }
+        if destroyWhenEmpty {
+            Lifetime {
+                DestroyWhenEmpty(after: .milliseconds(10)) { _, _ in }
+            }
         }
     }
 }
@@ -212,11 +214,12 @@ struct LandReleaseTests {
     private func create(
         _ manager: LandManager<LandReleaseTestState>,
         _ landID: LandID,
-        ownsTransport: Bool = true
+        ownsTransport: Bool = true,
+        destroyWhenEmpty: Bool = true
     ) async throws -> WeakLand {
         let container = try await manager.getOrCreateLand(
             landID: landID,
-            definition: releaseTestLand(landID),
+            definition: releaseTestLand(landID, destroyWhenEmpty: destroyWhenEmpty),
             initialState: LandReleaseTestState(),
             metadata: [:]
         )
@@ -408,7 +411,10 @@ struct LandReleaseTests {
         await shared.setDelegate(delegate)
         let manager = makeManager(transport: shared)
         let gone = try await create(manager, LandID("land-release:shared-1"), ownsTransport: false)
-        let kept = try await create(manager, LandID("land-release:shared-2"), ownsTransport: false)
+        // The second land must stay empty until the first has drained and been released.
+        let kept = try await create(
+            manager, LandID("land-release:shared-2"), ownsTransport: false, destroyWhenEmpty: false
+        )
 
         try await emptyAndDestroy(try #require(gone.keeper))
         let released = await waitUntilReleased(gone)

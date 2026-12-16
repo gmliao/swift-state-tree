@@ -537,6 +537,8 @@ public enum LifetimeBuilder<State: StateNodeProtocol, Services: Sendable> {
 /// Defines the lifetime and periodic behaviors of the Land.
 ///
 /// Use this block to configure ticks, auto-destruction, and persistence.
+/// In the example, the first player has five minutes after initialization to join.
+/// Omit `DestroyWhenEmpty` for a land that should stay open.
 ///
 /// The closure gets a fresh configuration, not the land's: it doesn't see what other
 /// `Lifetime` blocks set, and every field reads as its default until it writes it. Each setting
@@ -697,7 +699,9 @@ public func StateSync<State: StateNodeProtocol>(
 
 /// Configures the Land to automatically destroy itself when empty.
 ///
-/// - Parameter duration: The duration to wait after the last player leaves before destroying.
+/// - Parameter duration: The grace period for the first player to join after initialization.
+///   A departure or refused join that leaves the land empty restarts the full delay.
+///   Omit this directive for a land that should stay open.
 public func DestroyWhenEmpty<State: StateNodeProtocol>(
     after duration: Duration,
     fileID: String = #fileID,
@@ -722,7 +726,9 @@ public func DestroyWhenEmpty<State: StateNodeProtocol>(
 /// (`ctx.serverInputs.submit`) is refused as draining (`.refused(.draining)`). `ctx.random` works.
 ///
 /// - Parameters:
-///   - duration: The duration to wait after the last player leaves before destroying.
+///   - duration: The grace period for the first player to join after initialization.
+///     A departure or refused join that leaves the land empty restarts the full delay.
+///     Omit this directive for a land that should stay open.
 ///   - handler: The cleanup handler to execute before destruction. It can't throw (#593), as
 ///     `OnFinalize`'s body can't.
 public func DestroyWhenEmpty<State: StateNodeProtocol>(

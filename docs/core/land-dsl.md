@@ -368,7 +368,7 @@ The `prepare` closure builds the resolver values from the State and the input, i
 
 - `Tick(every:)`: Game gameplay logic updates (can modify state)
 - `StateSync(every:)`: State synchronization (read-only callback, will be called)
-- `DestroyWhenEmpty(after:)`: Auto-close empty rooms
+- `DestroyWhenEmpty(after:)` The timer starts when initialization completes. Each departure or refused join that leaves the land empty restarts the full delay. This delay also gives the first player time to join. Omit `DestroyWhenEmpty` for a land that should stay open.
 - `PersistSnapshot(every:)`: Snapshot period
 - `OnInitialize` / `OnFinalize` / `AfterFinalize`. Like the input handlers, none of them throws after it writes (#593):
   - `OnFinalize` and the `DestroyWhenEmpty(after:_:)` handler take bodies that don't throw. `OnFinalize().prepare { } apply: { }` adds resolvers; `OnFinalize` has no `validate` stage. The land is ending, so nothing would act on a refusal: a body that calls throwing code handles its errors itself.
