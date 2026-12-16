@@ -304,7 +304,9 @@ private func releaseFlips(_ fixture: Fixture, _ held: Bool) async {
 
 /// Start a join that may be held across multiple steps. Its owner bounds the completion wait
 /// after releasing the holds or driving the turn that should complete it.
-private func startJoin(_ fixture: Fixture, session: SessionID, player: PlayerID) -> JoinTask {
+private func startJoin(
+    _ fixture: Fixture, session: SessionID, player: PlayerID, connectionGeneration: UInt64? = nil
+) -> JoinTask {
     Task {
         let client = ClientID("c-\(session.rawValue)")
         try await requireCompletion("session \(session.rawValue) never connected") {
@@ -315,6 +317,7 @@ private func startJoin(_ fixture: Fixture, session: SessionID, player: PlayerID)
             clientID: client,
             sessionID: session,
             authInfo: nil,
+            connectionGeneration: connectionGeneration,
             joinResponse: joinResponseBuilder
         ) }
         return try #require(result, "session \(session.rawValue) got no join result")
@@ -505,6 +508,17 @@ struct TransportAdapterJoinFlipTests {
     /// Run the old connection's timeout while the same player's new admission is held.
     @Test("An older connection's flip timeout spares the player's reconnect (#546 B3-2c)")
     func staleFlipTimeoutSparesTheNewerJoin() async throws {
+        try await checkStaleFlipTimeout(reusingID: false)
+    }
+
+    /// A generation-bearing join can reuse the ID. Removing timeOutJoin's ticket comparison
+    /// (MA) then lets the old timeout fail the new admission under the same key.
+    @Test("A stale flip timeout spares a newer admission under the same session ID")
+    func staleFlipTimeoutSparesReusedID() async throws {
+        try await checkStaleFlipTimeout(reusingID: true)
+    }
+
+    private func checkStaleFlipTimeout(reusingID: Bool) async throws {
         let fixture = try await makeFixture(tick: true)
         await fixture.adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil)
         let firstEnd = TestGate()
@@ -530,9 +544,11 @@ struct TransportAdapterJoinFlipTests {
         try await requireCompletion("the disconnect never returned") {
             await fixture.adapter.onDisconnect(sessionID: s1, clientID: ClientID("c-s1"))
         }
-        let s2 = SessionID("s2")
+        let s2 = reusingID ? s1 : SessionID("s2")
         let held = await holdFlipsOnJoinFlow(fixture)
-        let newer = startJoin(fixture, session: s2, player: PlayerID("p1"))
+        let newer = startJoin(
+            fixture, session: s2, player: PlayerID("p1"), connectionGeneration: reusingID ? 2 : nil
+        )
         defer { newer.cancel() }
         try await requireArrival(secondEnd, "the newer join's end never reached keeperJoinReturned")
         // Since #546 B3-3d 1c-2c the newer join's answer is no lane item: the stale timeout acts

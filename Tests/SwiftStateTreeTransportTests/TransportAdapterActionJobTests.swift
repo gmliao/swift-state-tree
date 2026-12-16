@@ -153,7 +153,7 @@ private struct Fixture {
     let adapter: TransportAdapter
     let transport: AdapterJobTransport
 
-    func join(_ session: SessionID, _ client: ClientID, as player: String) async throws {
+    func join(_ session: SessionID, _ client: ClientID, as player: String, connectionGeneration: UInt64? = nil) async throws {
         await adapter.onConnect(sessionID: session, clientID: client)
         // The adapter's in-turn join (#1333): its JoinResponse and firstSync go out at the flip.
         let result = try await joinSteppingTicksOnTickLand(keeper) { try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
@@ -161,6 +161,7 @@ private struct Fixture {
             clientID: client,
             sessionID: session,
             authInfo: nil,
+            connectionGeneration: connectionGeneration,
             joinResponse: testJoinResponseBuilder(landID: "adapter-job")
         ) }
         _ = try #require(result)
@@ -348,9 +349,22 @@ struct TransportAdapterActionJobTests {
 
     @Test("An ACK or an intake error held on its way back from the keeper across a disconnect and a reconnect is dropped", arguments: [false, true])
     func staleIntakeAnswer(unregistered: Bool) async throws {
+        try await checkStaleIntakeAnswer(unregistered: unregistered, reusingID: false)
+    }
+
+    /// With a generation-bearing reconnect on the same ID, removing finishActionResponse's
+    /// early ticket guard and the send's ifCurrent check (MB) delivers the old answer.
+    @Test("A held ACK or intake error cannot reach a new connection under the same session ID",
+          arguments: [false, true])
+    func staleIntakeAnswerOnReusedID(unregistered: Bool) async throws {
+        try await checkStaleIntakeAnswer(unregistered: unregistered, reusingID: true)
+    }
+
+    private func checkStaleIntakeAnswer(unregistered: Bool, reusingID: Bool) async throws {
         let f = await makeFixture()
         try await f.join(s1, c1, as: "p1")
         let submitted = HeldGate()
+        defer { submitted.open() }
         await f.keeper.installHolds(HoldRegistry.at(.actionSubmitted) { await submitted.arrive() })
         let baseline = await f.answers(for: s1)
         let sending = Task {
@@ -363,8 +377,8 @@ struct TransportAdapterActionJobTests {
         try await bounded("C's submit returns") { await submitted.waitUntilArrived() }
         await f.adapter.onDisconnect(sessionID: s1, clientID: c1)
         await f.keeper.installHolds(nil)
-        let s2 = SessionID("s2")
-        try await f.join(s2, c1, as: "p1")
+        let s2 = reusingID ? s1 : SessionID("s2")
+        try await f.join(s2, c1, as: "p1", connectionGeneration: reusingID ? 2 : nil)
         let rejoined = await f.answers(for: s2)
 
         submitted.open()
