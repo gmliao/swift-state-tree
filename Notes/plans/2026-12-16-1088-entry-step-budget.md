@@ -1,6 +1,6 @@
 # Bound work inside one turn-core entry (#1088)
 
-Revision 0.3, open decision, 2026-12-16. Source locations refer to ca33e7d64. The failure is a machine producing an unbounded chain of **completed** steps in one synchronous entry. A timer, cancellation or close waiting on that executor cannot interrupt it. A step that never returns needs separate supervision. The job-to-job paths of #1076 are outside this change.
+Revision 0.3, deferred (maintainer, 2026-12-16): decisions open until picked up before the public release. Source locations refer to ca33e7d64. The failure is a machine producing an unbounded chain of **completed** steps in one synchronous entry. A timer, cancellation or close waiting on that executor cannot interrupt it. A step that never returns needs separate supervision. The job-to-job paths of #1076 are outside this change.
 
 ## Three decisions for the maintainer
 
@@ -152,6 +152,8 @@ Repeat at supported load limits. Publish the maximum completed valid root per wo
 ## Probes
 
 The commands and raw test and benchmark output are in the paired files below. Each run used a debug build of the same base. P1–P3 describe cumulative throwaway modifications. P4 starts independently from the unmodified driver. No stop, signal or crash experiment was run.
+
+Probes: none — status update (rev 0.3 deferred).
 
 - Notes/plans/probes/2026-12-16-1088-entry-step-budget/P1-baseline.md — all three shapes exhaust the fixture cap on main. See [raw output](probes/2026-12-16-1088-entry-step-budget/P1-baseline.out).
 - Notes/plans/probes/2026-12-16-1088-entry-step-budget/P2-slices.md — another actor job runs in all three cases and the original final-count assertion stays red. See [raw output](probes/2026-12-16-1088-entry-step-budget/P2-slices.out).
