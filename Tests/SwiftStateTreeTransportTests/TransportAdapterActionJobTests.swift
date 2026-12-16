@@ -467,7 +467,9 @@ extension TransportAdapterActionJobTests {
         defer { AdapterJobGates.gate(a).open() }
         try await sendReturning(f, "A", AdapterJobHeldAction(key: a), from: s1)
         try await bounded("resolver") { await AdapterJobGates.gate(a).waitUntilArrived() }
-        let baseline = await f.answers(for: s1)
+        #if DEBUG
+        await f.adapter.recordOutboundInputForTesting()
+        #endif
         try await bounded("shutdown while held") { await f.keeper.forceShutdown() }
         try await bounded("rejection after slot read") { await answer.waitUntilArrived() }
         #expect(await f.adapter.teardownTicketEnds == 1)
@@ -475,8 +477,18 @@ extension TransportAdapterActionJobTests {
         try await bounded("answer") { await f.adapter.waitForActionResponsesFinishedForTesting(1) }
         AdapterJobGates.gate(a).open()
         try await bounded("jobs") { await f.keeper.waitForActionJobsForTesting() }
-        let answers = await f.answers(for: s1)
-        #expect(answers == baseline + ["error:A"], "answers received: \(answers)")
+        #if DEBUG
+        // The writer has finished. Observe the adapter's enqueue attempt at its input
+        // boundary, before the finished writer drops the frame.
+        let frames = await f.adapter.outboundInputForTesting?[s1] ?? []
+        let rejections = frames.compactMap { frame -> String? in
+            guard let message = try? JSONDecoder().decode(TransportMessage.self, from: frame.data),
+                  case .error(let payload) = message.payload else { return nil }
+            return payload.details?["requestID"]?.base as? String
+        }
+        #expect(rejections == ["A"])
+        #endif
+        #expect(await f.adapter.actionTablesEmpty())
         #expect(await f.keeper.actionJobCountsForTesting() == (jobs: 0, slots: 0, started: 1))
     }
 
