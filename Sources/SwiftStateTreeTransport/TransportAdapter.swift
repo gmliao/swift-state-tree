@@ -7663,6 +7663,8 @@ package actor TransportAdapter: TransportDelegate {
         return .actionResult(id, context, result)
     }
 
+    /// On land failure, the session fence counts a late answer here before it reaches
+    /// enqueue. The gate's framesDroppedLandFailed alone therefore undercounts drops.
     private(set) var staleActionAnswersDropped = 0
 
     /// A terminal close can keep the binding until disconnect. In particular, a failed
