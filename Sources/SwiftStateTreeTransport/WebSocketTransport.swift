@@ -9,7 +9,9 @@ import SwiftStateTree
 /// closed (`WebSocketTransport.closeSessionAfterQueuedFrames`), or a flush marker
 /// (`WebSocketTransport.flushSessionQueues`), whose waiter resumes when the drain reaches it.
 private enum SessionSendElement: Sendable {
-    case data(Data, WebSocketFrameKind)
+    /// `counted`: the frame was counted in its queue's `pendingSends` when queued (a harness
+    /// turned counting on), so the drain uncounts it after its send.
+    case data(Data, WebSocketFrameKind, counted: Bool)
     case close
     case flush(UInt64)
 }
@@ -118,7 +120,8 @@ private final class SendDrainEndRecord: @unchecked Sendable {
 
 /// Frames a session's queue holds and its drain hasn't finished sending (a harness's settle reads
 /// it, #1640 F2): counted at the yield, uncounted after the send, zeroed when the drain ends,
-/// since nothing still buffered is sent after that.
+/// since nothing still buffered is sent after that. Only while the transport counts
+/// (`countPendingSendsForHarness`); production never takes its lock.
 private final class SessionPendingSends: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
@@ -179,10 +182,12 @@ private struct SessionSendQueue: Sendable {
                 if Task.isCancelled { break }
                 let data: Data
                 let kind: WebSocketFrameKind
+                let countedSend: Bool
                 switch element {
-                case .data(let frame, let frameKind):
+                case .data(let frame, let frameKind, let counted):
                     data = frame
                     kind = frameKind
+                    countedSend = counted
                 case .close:
                     await onCloseMarker()
                     drainEnd.set(.closeMarker)
@@ -191,7 +196,7 @@ private struct SessionSendQueue: Sendable {
                     flushWaiters.resume(id)
                     continue
                 }
-                defer { pendingSends.done() }
+                defer { if countedSend { pendingSends.done() } }
                 do {
                     try await connection.send(data, kind: kind)
                 } catch {
@@ -462,9 +467,11 @@ public actor WebSocketTransport: Transport {
             framesDroppedAfterCloseMarker += 1
             return
         }
-        queue.pendingSends.add()
-        if case .terminated = queue.continuation.yield(.data(data, kind)) {
-            queue.pendingSends.done()
+        // One branch in production: the count is a harness's (#1640 F2).
+        let counted = countsPendingSends
+        if counted { queue.pendingSends.add() }
+        if case .terminated = queue.continuation.yield(.data(data, kind, counted: counted)) {
+            if counted { queue.pendingSends.done() }
             framesDroppedAfterSendFailure += 1
         }
     }
@@ -811,8 +818,20 @@ public actor WebSocketTransport: Transport {
         }
     }
 
-    /// Frames queued over every current session and not yet sent by its drain (a harness's
-    /// settle reads it in its final pass: a send queued after a flush's markers isn't flushed).
+    /// Whether `enqueue` counts each frame in its queue's `pendingSends`. Off unless a harness
+    /// turns it on, so production pays one branch per frame and no lock.
+    private var countsPendingSends = false
+
+    /// A harness's settle: from now on, count the frames queued per session until sent.
+    /// A frame queued before this isn't counted; the settle turns it on before its pass's flush
+    /// markers, which cover those frames.
+    package func countPendingSendsForHarness() {
+        countsPendingSends = true
+    }
+
+    /// Frames queued, while counting, over every current session and not yet sent by its drain
+    /// (a harness's settle reads it in its final pass: a send queued after a flush's markers
+    /// isn't flushed).
     package var pendingSendCount: Int {
         sessionQueues.values.reduce(0) { $0 + $1.pendingSends.value } // unordered: count-contains
     }

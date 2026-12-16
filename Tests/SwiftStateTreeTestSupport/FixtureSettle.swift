@@ -114,6 +114,9 @@ package struct FixtureSettle<State: StateNodeProtocol>: Sendable {
                 guard await within(bound, { await port.waitForDeferredRetiresRun() }) else { return .hung(notIdle: ["deferred retires"]) }
             }
             if let webSocket = cores.webSocket {
+                // Before the markers: a frame queued from here on is counted for the final read;
+                // one queued before is ahead of its session's marker.
+                await webSocket.countPendingSendsForHarness()
                 guard await within(bound, { await webSocket.flushSessionQueues() }) else { return .hung(notIdle: ["send drains"]) }
             }
             // The final read: nothing reached an executor since, and both cores settle at once.

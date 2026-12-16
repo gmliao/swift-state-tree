@@ -2222,6 +2222,8 @@ package actor TransportAdapter: TransportDelegate {
         let transport = self.transport
         detachedClosesInFlight += 1
         guard tracksDetachedClosesForTesting else {
+            // Weak: a close that never returns doesn't keep the adapter; an adapter gone by
+            // then has no count left to read.
             Task { [weak self] in
                 await transport.closeSession(sessionID, with: close, generation: generation)
                 await self?.detachedCloseReturned()
@@ -4275,7 +4277,10 @@ package actor TransportAdapter: TransportDelegate {
 
     /// The join answers' work outside both cores that isn't parked: owed calls and outcomes not
     /// yet posted, minus the parked test holds.
-    var joinAnswerWorkBusy: Int { joinAnswerOwedInFlight + joinAnswerPostOwed - parkedTestHolds }
+    var joinAnswerWorkBusy: Int {
+        assertParksWithinAnswerWork()
+        return joinAnswerOwedInFlight + joinAnswerPostOwed - parkedTestHolds
+    }
 
     func parkTestHold() {
         parkedTestHolds += 1
@@ -4284,6 +4289,12 @@ package actor TransportAdapter: TransportDelegate {
 
     func unparkTestHold() {
         parkedTestHolds -= 1
+    }
+
+    /// Debug: a parked hold stops the answer's work, so there are never more parks than that
+    /// work in flight; more means a row parked a hold outside it.
+    private func assertParksWithinAnswerWork() {
+        assert(parkedTestHolds <= joinAnswerOwedInFlight + joinAnswerPostOwed, "a parked test hold outside the join answer's work")
     }
 
     private func resumeAnswerWorkAtRestWaiters() {
@@ -5867,6 +5878,7 @@ package actor TransportAdapter: TransportDelegate {
         let holds = self.holds
         // A close outside both cores, counted with the detached ones for a harness's settle.
         detachedClosesInFlight += 1
+        // Weak, as the detached closes: a close that never returns doesn't keep the adapter.
         Task { [weak self] in
             await holds.at(.syncLagClose, isolation: nil)
             await transport.closeSession(sessionID, with: close, generation: generation)
