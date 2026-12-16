@@ -584,9 +584,7 @@ extension TransportAdapterActionJobTests {
         try await bounded("submit") { await submitted.waitUntilArrived() }
         try await bounded("keeper membership change") {
             try await f.keeper.leave(playerID: PlayerID("p1"), clientID: c1, sessionID: s1) // keeper-entry: allow Q1 changes only keeper membership
-            _ = try await joinSteppingTicksOnTickLand(f.keeper) {
-                try await f.keeper.join(playerID: PlayerID("p1"), clientID: c1, sessionID: s1) // keeper-entry: allow Q1 preserves the adapter connection
-            }
+            try await f.keeper.join(playerID: PlayerID("p1"), clientID: c1, sessionID: s1) // keeper-entry: allow Q1 preserves the adapter connection
         }
         submitted.open()
         try await bounded("send") { try await sending.value }
