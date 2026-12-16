@@ -2957,9 +2957,8 @@ package actor TransportAdapter: TransportDelegate {
         public let sessionID: SessionID
         /// Deterministic slot (Int32) for efficient transport encoding
         public let playerSlot: Int32
-        /// The join completed in a turn (#69): its JoinResponse and firstSync were sent in the
-        /// commit of a sync phase, after OnJoin. The caller sends neither. When false, the
-        /// caller sends the JoinResponse, then calls `syncStateForNewPlayer`.
+        /// The adapter commits the JoinResponse and firstSync after OnJoin.
+        @available(*, deprecated, message: "Joins complete in a turn. The adapter sends the JoinResponse and firstSync.")
         public var completedInTurn: Bool = false
     }
 
@@ -2977,9 +2976,8 @@ package actor TransportAdapter: TransportDelegate {
     /// they build the session with `preparePlayerSession`, from one source.
     ///
     /// - Parameter joinResponse: Builds the JSON JoinResponse frame from the final playerID and
-    ///   slot. With it, on the in-turn path (in-turn sync, a live keeper that admits in its join),
-    ///   the join completes in a turn (#69): this method returns once the session's JoinResponse
-    ///   and firstSync were committed after OnJoin (`completedInTurn`), or throws
+    ///   slot. This method returns after the join commits its JoinResponse and firstSync
+    ///   after OnJoin, or throws
     ///   `JoinFlipError`. The membership queue is not held while it waits.
     ///   If the builder throws, the land ends with `.responseEncode` at stage `.input` before
     ///   OnJoin runs. The join does not complete. This call throws `LandInputRejection.landClosed`
@@ -3002,42 +3000,6 @@ package actor TransportAdapter: TransportDelegate {
         joinResponse: @escaping @Sendable (PlayerID, Int32) throws -> Data,
         joinAttempt: UInt64? = nil
     ) async throws -> JoinResult? {
-        try await performJoinAnyPath(
-            playerSession: playerSession, clientID: clientID, sessionID: sessionID, authInfo: authInfo,
-            connectionGeneration: connectionGeneration, joinResponse: joinResponse, joinAttempt: joinAttempt)
-    }
-
-    /// A join without a JoinResponse builder: it doesn't complete in a turn, so the caller sends
-    /// the JoinResponse itself and then calls `syncStateForNewPlayer` (#1333). Tests and the
-    /// benchmarks join this way; the router joins in turn.
-    /// Transport-level `.player` routing (`WebSocketTransport.send(_:to: .player(_))`) starts at
-    /// the session mapping's commit, which runs after this returns (#546 B3-3d 1c-2c).
-    @available(*, deprecated, message: "join through LandRouter, or pass joinResponse: so the join completes in a turn (#1333)")
-    public func performJoin(
-        playerSession: PlayerSession,
-        clientID: ClientID,
-        sessionID: SessionID,
-        authInfo: AuthenticatedInfo?,
-        connectionGeneration: UInt64? = nil,
-        joinAttempt: UInt64? = nil
-    ) async throws -> JoinResult? {
-        try await performJoinAnyPath(
-            playerSession: playerSession, clientID: clientID, sessionID: sessionID, authInfo: authInfo,
-            connectionGeneration: connectionGeneration, joinResponse: nil, joinAttempt: joinAttempt)
-    }
-
-    /// `performJoin`'s body, with or without a builder: the library's own callers of the
-    /// not-in-turn join use it, so the public entry's deprecation warns only outside callers
-    /// (#1333 removes both).
-    package func performJoinAnyPath(
-        playerSession: PlayerSession,
-        clientID: ClientID,
-        sessionID: SessionID,
-        authInfo: AuthenticatedInfo?,
-        connectionGeneration: UInt64? = nil,
-        joinResponse: (@Sendable (PlayerID, Int32) throws -> Data)? = nil,
-        joinAttempt: UInt64? = nil
-    ) async throws -> JoinResult? {
         guard let result = try await admitJoin(
             playerSession: playerSession,
             clientID: clientID,
@@ -3057,9 +3019,9 @@ package actor TransportAdapter: TransportDelegate {
     /// and `playerSession.isVerified` are what the keeper uses, and `authInfo` isn't read for
     /// identity or eligibility.
     ///
-    /// The admission half of `performJoin`: returns once the join is admitted (or denied). A
-    /// join that completes in a turn (`completedInTurn`) hasn't flipped yet: await
-    /// `awaitJoined(sessionID:)` for that. Until the flip, the session's inbound frames are
+    /// The admission half of `performJoin` returns once the join is admitted or denied.
+    /// After admission, use `awaitJoined(sessionID:)` to wait for the flip.
+    /// Until the flip, the session's inbound frames are
     /// deferred, and applied in order after it (#69).
     ///
     /// If the `joinResponse` builder throws, the land ends with `.responseEncode` at stage
@@ -3087,7 +3049,7 @@ package actor TransportAdapter: TransportDelegate {
         sessionID: SessionID,
         authInfo: AuthenticatedInfo?,
         connectionGeneration: UInt64? = nil,
-        joinResponse: (@Sendable (PlayerID, Int32) throws -> Data)? = nil,
+        joinResponse: @escaping @Sendable (PlayerID, Int32) throws -> Data,
         joinAttempt: UInt64? = nil,
         joinDeadline: ContinuousClock.Instant? = nil
     ) async throws -> JoinResult? {
@@ -7307,16 +7269,7 @@ package actor TransportAdapter: TransportDelegate {
         return plan
     }
 
-    /// Sync state for a new player (first connection) using firstSync (OpArray format).
-    /// This sends the complete initial state as a series of patches (with compressed keys).
-    /// Automatically manages initialSyncingPlayers to prevent concurrent diff updates.
-    @available(*, deprecated, message: "join through LandRouter, or pass performJoin's joinResponse: so the firstSync is sent in the join's turn (#1333)")
-    public func syncStateForNewPlayer(playerID: PlayerID, sessionID: SessionID) async {
-        await syncStateForNewPlayerNotInTurn(playerID: playerID, sessionID: sessionID)
-    }
-
-    /// `syncStateForNewPlayer`'s body, for the library's own not-in-turn callers (the router's
-    /// not-in-turn branch, the benchmark handle) until #1333 removes them.
+    /// Internal first sync for the router fallback.
     package func syncStateForNewPlayerNotInTurn(playerID: PlayerID, sessionID: SessionID) async {
         _ = await withInitialSync(for: playerID, sessionID: sessionID) { ticket in
             await _syncStateForNewPlayer(playerID: playerID, sessionID: sessionID, ticket: ticket)

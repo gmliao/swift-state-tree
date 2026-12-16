@@ -80,33 +80,15 @@ public struct TransportAdapterBenchmarkHandle<State: StateNodeProtocol>: Sendabl
         public let playerSlot: Int32
         /// The join completed in a turn: its JoinResponse and firstSync were sent in a sync
         /// phase's commit, so the caller sends neither.
+        @available(*, deprecated, message: "Joins complete in a turn. The adapter sends the JoinResponse and firstSync.")
         public let completedInTurn: Bool
-    }
-
-    /// `nil` when the join was denied.
-    @available(*, deprecated, message: "a builder-less join doesn't complete in a turn; #1333 moves the benchmarks to the in-turn join")
-    nonisolated(nonsending) public func performJoin(
-        playerSession: PlayerSession,
-        clientID: ClientID,
-        sessionID: SessionID,
-        authInfo: AuthenticatedInfo?
-    ) async throws -> Joined? {
-        guard let result = try await adapter.performJoinAnyPath(
-            playerSession: playerSession, clientID: clientID, sessionID: sessionID, authInfo: authInfo
-        ) else { return nil }
-        return Joined(
-            playerID: result.playerID, sessionID: result.sessionID,
-            playerSlot: result.playerSlot, completedInTurn: result.completedInTurn
-        )
     }
 
     /// The in-turn join, the router's (#1333). `sessionID` is never reused across connections
     /// (the contract, #652): the JoinResponse `joinResponse` builds and the
     /// firstSync go out in the join's flip, after OnJoin, so the caller sends neither. Returns
     /// once the session flipped; `nil` when the join was denied; throws `JoinFlipError` when the
-    /// flip failed. It completes in a turn only when the keeper is bound to this adapter
-    /// (`keeper.attachTransport(keeperTransport)`): `Joined.completedInTurn` false is the fallback,
-    /// where nothing was sent to the session and every sync skips it.
+    /// flip failed. Attach the keeper with `keeper.attachTransport(keeperTransport)` before joining.
     nonisolated(nonsending) public func performJoin(
         playerSession: PlayerSession,
         clientID: ClientID,
@@ -122,11 +104,6 @@ public struct TransportAdapterBenchmarkHandle<State: StateNodeProtocol>: Sendabl
             playerID: result.playerID, sessionID: result.sessionID,
             playerSlot: result.playerSlot, completedInTurn: result.completedInTurn
         )
-    }
-
-    @available(*, deprecated, message: "goes with the builder-less performJoin (#1333)")
-    nonisolated(nonsending) public func syncStateForNewPlayer(playerID: PlayerID, sessionID: SessionID) async {
-        await adapter.syncStateForNewPlayerNotInTurn(playerID: playerID, sessionID: sessionID)
     }
 
     nonisolated(nonsending) public func syncNow() async {
