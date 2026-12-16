@@ -83,9 +83,12 @@ struct FixtureSettleTests {
         let timers: Set<String> = ["lagTimer"]
         #expect(AdapterMachine.liveAtRestKeyNames == started.subtracting(ended).union(timers),
                 "keys started and never ended: \(started.subtracting(ended).sorted()); the check ignores \(AdapterMachine.liveAtRestKeyNames.sorted())")
-        // The names and the predicate agree.
+        // The names and the predicate agree. A new key can't be left out of the predicate (its
+        // switch is exhaustive, so the build fails); these lines pin which side each key is on.
         #expect(AdapterMachine.isLiveAtRest(.joinAnswers) && AdapterMachine.isLiveAtRest(.land) && AdapterMachine.isLiveAtRest(.lagTimer))
+        #expect(AdapterMachine.isLiveAtRest(.entryRetires) && AdapterMachine.isLiveAtRest(.actionCompletions), "the keys #1623 and #1632 start and never end")
         #expect(!AdapterMachine.isLiveAtRest(.freeze) && !AdapterMachine.isLiveAtRest(.freezeResume(1)) && !AdapterMachine.isLiveAtRest(.inboundDrain(1)))
+        #expect(!AdapterMachine.isLiveAtRest(.action(1)), "an action in flight (#1632) is work a settle waits for")
     }
 
     @Test("a fixture at rest after a join settles")
