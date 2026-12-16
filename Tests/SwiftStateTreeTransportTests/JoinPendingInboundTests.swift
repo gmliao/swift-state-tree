@@ -576,7 +576,7 @@ struct JoinPendingInboundTests {
         let adapter = h.adapter, session = h.session
         let response = testJoinResponseBuilder(landID: await adapter.landIDForOutbound)
         let join = Task {
-            try await adapter.performJoin(
+            try await adapter.performJoin( // keeper-entry: allow the adapter's own join of the rebound player, which the router refuses (Codex's overwrite probe, #1609)
                 playerSession: PlayerSession(playerID: "p2", deviceID: "dev", metadata: [:]),
                 clientID: ClientID("c-rebind"), sessionID: session, authInfo: nil, joinResponse: response
             )
