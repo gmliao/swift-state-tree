@@ -106,7 +106,12 @@ enum FlowTimerChange { case keep, rearm(TurnInstant), clear }
   **The bar (the maintainer, 2026-12-16):** "the goal is that an agent can't write it wrong by accident; a deliberate bypass doesn't need blocking." These guards are like the `PlainData` and determinism lints: they catch honest mistakes, and a deliberate bypass is out of scope.
 
   Anything a round wants the next round to know, it writes into the model, where the next round reads it as current state. `@Sendable` still lets a closure capture a `Sendable` reference with mutable state (a `final class` holding a `Mutex`, or an actor; X1). The `inout M.Frame` is a second mutable input (X2). And a body can reach the behavior. So the rule has three parts, and the turn lint's flow rules gain a `step-body` check (SwiftSyntax, over the body's closure) for each:
-  - **captures (X1, confirmed on mini-2: a captured `Mutex` carried round 1's value into round 2):** the lint flags a step body that captures a reference type, the natural accidental shapes: a `Mutex` or a lock-guarded box, a `final class` instance, an actor, or a closure. Literals, `static let`s, types and value constants pass. The body's dependencies come through `FlowStep`. A worker's `run` may still capture its keeper and holds, as today.
+  - **captures (X1, confirmed on mini-2: a captured `Mutex` carried round 1's value into round 2), as a free-identifier rule (Review's nit: syntax can't see types).** The lint (SwiftSyntax, over the step body's closure) flags every free identifier: a name the body uses but doesn't bind as a parameter or a local. Exceptions:
+    - type names, and member access on a type (`Self.x`, `T.y`, `Foo.bar` with a capitalized base);
+    - literals;
+    - names a `// step-body: allow <name> — <reason>` comment on the link lists. Review reads those.
+
+    That catches the accidental shapes (a captured box, a captured `Mutex`, a captured actor or closure) whatever their type. A worker's `run` may still capture its keeper and holds, as today. The body's dependencies come through `FlowStep`.
   - **the frame (X2: the `inout` frame itself can't escape, the compiler refuses; a copy stored in a captured `Mutex` can):** a host frame is per-step scratch, built for the entry and dropped with it. The lint flags storing the frame, or a value read from it, anywhere but the model and the round's own locals. With the capture rule, that covers the accidental route.
   - **the behavior:** a body sees only `M.Behavior.StepReads`, the reads its definition declares (`reads:`). A behavior write moves to `owes`, run by the host after the final check. M4's `freezeSlots.writeSettled` becomes the owed effect `.writeSettled(g, payload)` (G2).
 
@@ -137,7 +142,12 @@ func flowInstances(group: String) -> [FlowInstanceID]   // reads; the host reads
 - **To an instance elsewhere** (a `.prepare` in flight, a `.gate`, a link before its first step link), the signal is postponed, as gen_statem's `postpone` is (P3):
   - **FIFO, in the record:** `record.signals: [any FlowValue]`, which is plain, so it is model state.
   - **Bounded:** the definition's `signalBound` (default 8). One more ends the instance with `FlowError.signalBound`, the framework's answer to its caller.
-  - **Delivered once,** at the next step link's first run, before that run's own wake. Each postponed signal is its own body run, in arrival order, and each is removed as it runs. Then the run's own wake follows (`.first`, or the result that brought it there).
+  - **Delivered once,** at the next step link's first run, before that run's own wake. Each postponed signal is removed as it runs.
+  - **The composition (Review's should on rev 0.1):** the step's runs are a sequence of wakes over the staged state, all in one step. First come the postponed signals, oldest first, then the run's own wake (`.first`, or the result that brought the instance there). Each run sees the model and the staging the previous run left.
+    - A run that returns `.keep` or `.idle` lets the next wake in the sequence run. Its timer change is applied, and a later run may change it again.
+    - A run that returns `.request`, `.open` or `.exit` ends the sequence. Its result is the step's. The run's own wake is consumed and doesn't run.
+    - Signals still queued when a sequence ends this way stay queued for `.request` and `.open`: they are delivered at the next step link's first run, or at this link's next wake. For `.exit` they are dropped and counted (`flows.signalsDropped`).
+    - An `answer` set by any run in the sequence is the round's one answer. A second run that sets it while `canAnswer` is already false is the framework's refusal (§3.1).
   - **Ordered against results** by the core's input order. A signal's sender input and a result input step in the order the core takes them. A postponed signal is always delivered before any wake that comes later.
   - **Dropped and counted when the instance never reaches a step link:** it exits, fails or is ended first (`flows.signalsDropped`). A signal has no caller, so nobody is answered.
   - **A definition that needs every signal** declares `signalsMustArrive`. The builder then requires its first link to be a step link and every later non-step link to come after its last step link, so a signal can't be postponed, only dropped after the end. M2 and M4 declare it; their links are all step links.
@@ -360,6 +370,11 @@ Nothing in the three needs a link that leads back, a body that awaits, or a sign
 - **The settled answer (X4):** each arm of M2's step that sets `answer`, with the final check failed in that step: the frame chain gets the abandonment answer once, and no `.actionAnswer` is sent.
 - **E1's rows:** P3's red cell, red first at the engine's base. Then the same order under `flowEndAll` and `flowEnd(where:)` with an abandoned request filed in the ending step: the worker launches cancelled, and its late result routes as late, not unmatched.
 - **P3's postponed-signal rows:** FIFO order; delivery before the run's own wake; the bound; dropped and counted on an exit before a step link; `signalsMustArrive`'s build refusals.
+- **The composition's rows:**
+  - two postponed signals that each return `.keep`, then the own wake runs: three runs in one step, in order, each seeing the previous run's model writes;
+  - **the first postponed signal exits:** nothing else runs. The second postponed signal and the own wake don't run, the second signal is counted in `signalsDropped`, and the caller is answered once;
+  - a postponed signal that returns `.request`: the own wake is consumed, and the remaining signal is delivered at the result's run;
+  - two runs that each set `answer`: the second is refused.
 - **The `step-body` lint's rows:** a capture of a `final class` with a `Mutex` (X1's shape) is refused; a frame read across rounds is refused, or the frame is refused to step bodies (X2); a behavior write is refused.
 - **The answer (X3, X4):** a round sets `answer` while `canAnswer` is false: the framework's refusal (debug trap, release error). A round that answers and is then settled by a failed final check: the caller gets the abandonment answer, exactly once. An answering round that also exits: one reply.
 - **The engine's own rows** (in the engine's PR): a step's seam checks per wake (drain, supersede, cancel before the answer, generation, fail-stop), signal delivery order, a postponed signal, `.keep`'s precondition, retiring a request on `.exit` and on a new `.request`, the request-and-timer race both ways, and `buildRefusal`'s new refusals. Each gets a `FlowMutations` switch, as the engine's rules have (`Flow.swift` header).
@@ -413,3 +428,5 @@ Probes: P3b — rev 0.1 (X3's alternative): `Notes/plans/probes/2026-12-16-flow-
 - **X1–X4** are mini-2's (issuecomment-7769700165 on #1641, standalone `swiftc`), relayed by Main and quoted in rev 0.1's fold, not rerun here.
 
 Probes: none — rev 0.1's wording against the maintainer's bar for the guards (the accidental shape, not a deliberate bypass); P3b and mini-2's X1–X4 as cited above.
+
+Probes: none — rev 0.1's fold of Review's should (the postponed signals' composition in one step) and nit (the capture lint as a free-identifier rule): plan text and rows only.
