@@ -702,6 +702,9 @@ public func StateSync<State: StateNodeProtocol>(
 /// - Parameter duration: The grace period for the first player to join after initialization.
 ///   A departure or refused join that leaves the land empty restarts the full delay.
 ///   Omit this directive for a land that should stay open.
+///   If the delay expires before a join reaches the land, even the join that created it,
+///   the land is destroyed and that join receives a retryable `JOIN_DENIED`
+///   ("Land is shutting down, retry the join").
 public func DestroyWhenEmpty<State: StateNodeProtocol>(
     after duration: Duration,
     fileID: String = #fileID,
@@ -729,6 +732,9 @@ public func DestroyWhenEmpty<State: StateNodeProtocol>(
 ///   - duration: The grace period for the first player to join after initialization.
 ///     A departure or refused join that leaves the land empty restarts the full delay.
 ///     Omit this directive for a land that should stay open.
+///     If the delay expires before a join reaches the land, even the join that created it,
+///     the land is destroyed and that join receives a retryable `JOIN_DENIED`
+///     ("Land is shutting down, retry the join").
 ///   - handler: The cleanup handler to execute before destruction. It can't throw (#593), as
 ///     `OnFinalize`'s body can't.
 public func DestroyWhenEmpty<State: StateNodeProtocol>(

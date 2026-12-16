@@ -275,7 +275,10 @@ func testLandManagerAutoRemovesDestroyedLand() async throws {
     // Act - Create land and join player
     let definition = landFactory(landID)
     let initialState = initialStateFactory(landID)
-    let container = try await manager.getOrCreateLand(landID: landID, definition: definition, initialState: initialState, metadata: [:])
+    let clock = HeldTurnClock()
+    let container = try await KeeperTurnClock.$forNewKeepers.withValue(clock) {
+        try await manager.getOrCreateLand(landID: landID, definition: definition, initialState: initialState, metadata: [:])
+    }
 
     // Verify land exists
     let landBeforeDestroy = await manager.getLand(landID: landID)
@@ -292,6 +295,7 @@ func testLandManagerAutoRemovesDestroyedLand() async throws {
     // The empty-room timer starts the destruction; it ends after the manager's onLandDestroyed
     // removed the land.
     let drainingKeeper = container.keeper
+    clock.advance(to: try #require(await drainingKeeper.destroyDeadlineForTesting()))
     #expect(await withinHangBound { await drainingKeeper.waitUntilDrainStartedForTesting() }, "the destruction never started")
     await container.keeper.waitUntilDrained()
     let landAfterDestroy = await manager.getLand(landID: landID)
@@ -338,7 +342,10 @@ func testLandManagerRecreatesDestroyedLandWithFreshState() async throws {
     // Act - Create land and join player
     let definition = landFactory(landID)
     let initialState = initialStateFactory(landID)
-    let container1 = try await manager.getOrCreateLand(landID: landID, definition: definition, initialState: initialState, metadata: [:])
+    let clock = HeldTurnClock()
+    let container1 = try await KeeperTurnClock.$forNewKeepers.withValue(clock) {
+        try await manager.getOrCreateLand(landID: landID, definition: definition, initialState: initialState, metadata: [:])
+    }
 
     // Join player and modify state using action
     _ = try await container1.keeper.join(playerID: playerID1, clientID: clientID1, sessionID: sessionID1)
@@ -361,6 +368,7 @@ func testLandManagerRecreatesDestroyedLandWithFreshState() async throws {
     // The empty-room timer starts the destruction; it ends after the manager's onLandDestroyed
     // removed the land.
     let drainingKeeper = container1.keeper
+    clock.advance(to: try #require(await drainingKeeper.destroyDeadlineForTesting()))
     #expect(await withinHangBound { await drainingKeeper.waitUntilDrainStartedForTesting() }, "the destruction never started")
     await container1.keeper.waitUntilDrained()
     let landAfterDestroy = await manager.getLand(landID: landID)
@@ -370,7 +378,9 @@ func testLandManagerRecreatesDestroyedLandWithFreshState() async throws {
 
     // Recreate land with same landID
     let newInitialState = initialStateFactory(landID)
-    let container2 = try await manager.getOrCreateLand(landID: landID, definition: definition, initialState: newInitialState, metadata: [:])
+    let container2 = try await KeeperTurnClock.$forNewKeepers.withValue(clock) {
+        try await manager.getOrCreateLand(landID: landID, definition: definition, initialState: newInitialState, metadata: [:])
+    }
 
     // Assert - New land should have fresh initial state (count = 0), not old state (count = 7)
     let stateAfterRecreate = await container2.keeper.currentState()

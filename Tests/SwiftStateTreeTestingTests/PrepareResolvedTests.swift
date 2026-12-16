@@ -124,7 +124,10 @@ struct PrepareResolvedTests {
             }
         }
         let routes = Routes()
-        let keeper = LandKeeper<ResolvedDrainState>(definition: definition, initialState: ResolvedDrainState(), landID: "resolved-drain:\(UUID().uuidString)") // keeper-entry: allow probe
+        // The forced stop must own the drain, including its destroy handler.
+        let keeper = KeeperTurnClock.$forNewKeepers.withValue(HeldTurnClock()) {
+            LandKeeper<ResolvedDrainState>(definition: definition, initialState: ResolvedDrainState(), landID: "resolved-drain:\(UUID().uuidString)") // keeper-entry: allow probe
+        }
         await keeper.awaitInitialization()
         await keeper.testPort.onSubModelReport { routes.append($0.route) }
         await keeper.forceShutdown()

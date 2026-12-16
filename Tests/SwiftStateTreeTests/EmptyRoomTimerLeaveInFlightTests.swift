@@ -125,7 +125,7 @@ struct EmptyRoomTimerLeaveInFlightTests {
 
     /// On a tick land a leave stays in flight from its append until the tick that applies its
     /// OnLeave. The timer the last append armed fires in that window and does nothing; the
-    /// apply ends the leaves and starts the timer over (`rearmDestroyAfterIgnoredFiring` in
+    /// apply ends the leaves and starts the timer over (`rearmDestroyIfIdle` in
     /// `applyInputs`).
     @Test("tick land: a firing while the OnLeave inputs wait for their tick drains nothing; the tick applies them and starts the timer over")
     func tickLandFiringWaitsForTheLeavesTick() async throws {
