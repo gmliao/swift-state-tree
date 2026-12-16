@@ -1,6 +1,6 @@
 # #1069: a keeper-only leave unbinds the adapter's session (#1335 F4's last check, with #1586)
 
-Status: rev 0.3, plan only. The maintainer chose Branch A, close on retire, with its own close code (recorded on #1069); Branch B is dropped. The rejoin question is still pending; the plan assumes the host's obligation. Rev 0.3 is written against main 0bffd453b and checked against 2e (#1608) and #1609, which land in the same adapter area first. Earlier revisions: rev 0.2.1 wrote both branches of the close question; rev 0.2 folded a second reader's GO with five musts (a spike on main) and aligned with #1592 round 2; rev 0.1 was against main f74db384e.
+Status: rev 0.3.1, plan only (0.3.1: Review's four shoulds and the nit, with the second track's findings). The maintainer chose Branch A, close on retire, with its own close code (recorded on #1069); Branch B is dropped. The rejoin question is still pending; the plan assumes the host's obligation. Rev 0.3 is written against main 0bffd453b and checked against 2e (#1608) and #1609, which land in the same adapter area first. Earlier revisions: rev 0.2.1 wrote both branches of the close question; rev 0.2 folded a second reader's GO with five musts (a spike on main) and aligned with #1592 round 2; rev 0.1 was against main f74db384e.
 
 ## Problem
 
@@ -25,7 +25,10 @@ So #1069's option 1 ("tell the adapter") needs no new protocol: the notice is th
 1. **The output and its key.** `handleMail(.entryRemoved(p, g))` also emits `.retireSessionsOfEntry(p, g)` for a new key `.entryRetires`, which the same step starts when it isn't live (`if !turn.isLive(.entryRetires) { _ = turn.start(.entryRetires) }`) and nothing ever ends while the adapter lives: the pattern of 1c-2c's `.joinAnswers`. There is no always-live key on main: `.land` is started only by a debug probe (AdapterMachine:372), and an output for a key that isn't live is dropped, counted in `droppedOutputs` (a second reader's spike hit exactly that). A row asserts `droppedOutputs` unchanged across a retire, as r31b does for the join answer.
 2. **What the retire ends.** Its flush, in one segment, takes every session the membership coordinator holds under `SenderTicket.entry(g)` for `p` and runs the parts of `endSupersededSession` (TransportAdapter, `supersedeSessions`) that end a session's own state:
    - `failInTurnJoin(sessionID:reason:removeRecord: true)` with a new `JoinFlipError.removedByHost` (a public enum case, which needs no approval);
-   - the session's inbound queue ended, its frames counted as dropped: `endInboundQueue(sessionID)` once #1609 lands (it ends the queue on every session end, and its census row lists the functions that must; the retire's flush joins that list), else `inboundAfterFlip` as the supersede drops it today;
+   - the session's inbound queue ended, its frames counted as dropped. Once #1609 lands this is `endInboundQueue(sessionID)`; until then it is `inboundAfterFlip`, dropped as the supersede drops it today.
+     - **Pinning it (Review S1).** #1609's `sessionTicketSiteCensus` covers only the `renew` and `issue` sites. The retire's PR extends it to `sessionTickets.end(` sites: each must call `endInboundQueue` or be listed with its reason, as the census already does for the sites that can't hold a flipped queue.
+     - **A row too:** a drain held mid-dispatch when the retire runs. The frame it popped is dropped at its entry check; the frames still queued are counted as dropped.
+     - **Name drift:** the census names `joinEndBind`, which 2e deletes (`bindJoin` takes its place). Whichever of #1609 and 2e merges second renames it.
    - `invalidateMembership`, `unregisterSession`;
    - `sessionTickets.end`, the lag state's end (`.lagEnd`), `connectionGenerations` removed;
    - `endedSessions`, `memberJoinAttempts` removed;
@@ -40,6 +43,10 @@ So #1069's option 1 ("tell the adapter") needs no new protocol: the notice is th
      - **Its owed leave by generation:** it finds the entry already gone and is dropped, counted as `notFound` once #1611 lands, with no second OnLeave.
    - A row holds the retire between the admission and the decision (`.joinAnswerStep`). It expects one answer, one 4018 close, one OnLeave and the router's denial at most once.
 7. **Phase.** The retire lands after 2e (#1608) and #1609, which touch the same adapter code; its PR rebases on both.
+
+**A lost notice (Review S2).** `KeeperEntryNoticeSink` counts a refused post as `overflowed`. Recovery raises the sink's generation, so stale *reads* can't bind. A lost `.entryRemoved` is never re-derived, though, so its session keeps #1069's bug. That is a watch gap without a relist (Kubernetes' list-watch after "resourceVersion too old"). The fix is a relist: after `recovered`, the keeper posts a snapshot of its current entries (player → generation) in a step of its own, and the adapter retires every binding whose `.entry(g)` isn't in it. That needs a new notice kind on the keeper's side, so it isn't in PR 1. Instead:
+- **PR 1:** a **Known limit**, named in the docs' 4018 paragraph, and a row that pins today's outcome. With `.entryRemoved` refused by a full mailbox, the session stays bound, and frames after the recovery are refused one by one.
+- **A follow-up issue for the relist, filed with PR 1.** Its row flips the pinned outcome: the session retires after the recovery.
 
 Rows (red first on main): P1 kept (the session unbound after a keeper-only leave, its next action not refused one by one); a newer entry of the player untouched (red under the no-generation-compare mutant); the adapter's own disconnect before and after the notice (one end, one OnLeave); the router's owed answer taken once; the player's state cleared when the session was its last; `droppedOutputs` unchanged across the retire; a notice overflow (a missed notice can't retire, and a read after the recovery doesn't either).
 
@@ -66,17 +73,17 @@ Branch B (keep the connection open and record a detached identity) is dropped wi
 ## Open questions
 
 - ~~Close the unbound session, or leave it connected?~~ Decided: close, with 4018 (Branch A).
-- **Pending, with the maintainer:** a host's keeper-only *rejoin* under the same IDs (#1069's "Reach"). Should the inserted notice rebind the session, or stay the host's obligation? The plan assumes **the host's obligation**, which is `registerSession`'s contract: the retire unbinds, and nothing rebinds from the inserted notice. If the answer is "rebind", it is a separate change on top: an `.entryInserted` reader, with its own rows.
+- **Pending, with the maintainer, and half moot under Branch A (Review S3):** a host's keeper-only *rejoin* under the same IDs (#1069's "Reach"). Rebinding is moot: the retire has closed the connection, so there is nothing to rebind. What stays is an entry with no session (R2's `players=1`) that only the host's leave removes. While it stays, the land never reaches its empty-room destroy. The plan keeps this **the host's obligation** (`registerSession`'s contract). PR 1 says so in one sentence in the 4018 doc paragraphs (`failure-handling.md`, `transport/README.md`, their `.zh-TW.md` twins) and in `keeper.leave`'s and `registerSession`'s doc comments: a keeper-only rejoin's entry is the host's to leave, and it keeps the land from emptying.
 
 ## Pull requests
 
 - **PR 1, the retire (Part of #1069; after #1608 and #1609):**
   - **adapter:** the `.entryRemoved` reader's output and its key, and the flush (§Proposal 1–4);
-  - **API:** `SessionClose.Code.removedByHost` (4018) and `JoinFlipError.removedByHost`;
+  - **API:** `SessionClose.Code.removedByHost` (4018) and `JoinFlipError.removedByHost`, both additive public enum cases and named in the PR's Public API list;
   - **router:** the `removedAnswer` it prebuilds;
-  - **SDK:** a `REMOVED_BY_HOST_CLOSE_CODE` constant;
+  - **SDK (Review S4):** a `REMOVED_BY_HOST_CLOSE_CODE` constant, with the same contract as 4017's: the app is told once, a pending action fails with `ConnectionClosedError` carrying 4018, and the SDK opens no new socket. Its doc says not to rejoin by itself, since the host removed the player. A TS test mirrors 4017's (`runtime-row-addressing.test.ts:228`). The SDK reconnects on no close code today; the test pins that for 4018;
   - **docs:** the 4018 line in `docs/core/failure-handling.md`, `docs/transport/README.md` and their `.zh-TW.md` twins;
-  - **tests:** R2's changed expectation and §Proposal's rows (red first on main), the 2e row (§6) and #1609's census entry.
+  - **tests:** R2's changed expectation; §Proposal's rows, red first on main; the 2e row (§6); the held-drain row and the census's `end(` sites (S1); the lost-notice row (S2); the TS 4018 test (S4).
   - Full track: adapter membership and its core.
 - **The rejoin answer:** if it is "rebind", that change is a follow-up PR; if it is "host's obligation", nothing more.
 
@@ -85,9 +92,11 @@ Branch B (keep the connection open and record a detached identity) is dropped wi
 P2 (rev 0.3): close codes in use, by `git grep`, no build. It ran at 60617c830, which is main 0bffd453b plus this plan's commit and changes no source file. The server uses 4008 and 4010–4017; 4009 and 4015 are unassigned; 4012 and 4013 are reserved. The SDK names 4013, 4016 and 4017. 4018 is used nowhere, so it doesn't collide.
 
 
+Probes: P1 — `Notes/plans/probes/2026-12-15-1069-keeper-only-leave/P1-keeper-only-leave.swift`, output `P1-keeper-only-leave.out`, main f74db384e: the session stays bound after a keeper-only leave.
+
 Probes: none — rev 0.2.1 quotes a second reader's relayed throwaway run on #1592's 6e86d42ed (the retire as written and with a kept identity, R0/R2/R3/R3b, 2 s caps), as it does its earlier spike on main; rev 0.2 folds a second reader's throwaway spike on main (its numbers quoted in §Proposal 4) and #1592's own rows (read); no probe file was added.
 
 
-`Notes/plans/probes/2026-12-15-1069-keeper-only-leave/P1-keeper-only-leave.swift`, output `P1-keeper-only-leave.out`, main f74db384e: the session stays bound after a keeper-only leave.
-
 Probes: P2 — `Notes/plans/probes/2026-12-15-1069-keeper-only-leave/P2-close-codes.sh`, output `P2-close-codes.out` (`git grep`, no build). Rev 0.3 also reads three things by `git show`: #1609's head 6201a75cd (`endInboundQueue` on every session end, and its census row); 2e's 25af9596b (the answer's record removed only by its decision; `endSupersededSession`); and #1592's R2 row on main.
+
+Probes: none — rev 0.3.1 folds Review's read: S1 reads #1609's `sessionTicketSiteCensus` at 6201a75cd (`git show`: `renew`/`issue` sites only, `joinEndBind` named); S2 reads `KeeperEntryNotices.swift` (`overflowed`/`recovered`) on main; S4 reads the SDK's 4017 test and `git grep -i reconnect sdk/ts/src` (no reconnect by close code); no new probe file.
