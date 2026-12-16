@@ -51,6 +51,10 @@ public protocol LandKeeperProtocol: Actor {
     ///   - sessionID: The session identifier.
     /// - Returns: The action result (type-erased as AnyCodable).
     /// - Throws: `LandError.actionNotRegistered` if no handler is found.
+    /// - Note: A direct call is unfenced: a player with no keeper entry is applied, as are the
+    ///   system player and client (#92, #1055). A host's serving path goes through the transport
+    ///   adapter instead, which admits the sender and fences its input with the entry's
+    ///   generation (`.entry`), so the keeper refuses it once that membership ended.
     func handleActionEnvelope(
         _ envelope: ActionEnvelope,
         playerID: PlayerID,
@@ -66,6 +70,10 @@ public protocol LandKeeperProtocol: Actor {
     ///   - clientID: The client instance.
     ///   - sessionID: The session identifier.
     /// - Throws: Errors thrown by the event handler (client events take no resolvers)
+    /// - Note: A direct call is unfenced: a player with no keeper entry is applied, as are the
+    ///   system player and client (#92, #1055). A host's serving path goes through the transport
+    ///   adapter instead, which admits the sender and fences its input with the entry's
+    ///   generation (`.entry`), so the keeper refuses it once that membership ended.
     func handleClientEvent(
         _ event: AnyClientEvent,
         playerID: PlayerID,

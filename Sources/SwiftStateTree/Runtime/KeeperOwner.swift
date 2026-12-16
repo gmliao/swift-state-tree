@@ -310,7 +310,8 @@ extension LiveLandTurns {
     }
 
     /// `LandKeeper.handleActionEnvelope(…)`: the intake without the job caps (an awaiting caller
-    /// holds its own wait), then the job's result for a `.pending` one.
+    /// holds its own wait), then the job's result for a `.pending` one. Unfenced, as the facade's
+    /// (#92, #1055): a player with no keeper entry is applied.
     func handleActionEnvelope(_ envelope: ActionEnvelope, playerID: PlayerID, clientID: ClientID, sessionID: SessionID) async throws -> AnyCodable {
         // A direct caller: unfenced (#1055), today's sender rule.
         switch try await submit(envelope, KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: .unfenced), enforcingLimits: false) {

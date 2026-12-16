@@ -2274,13 +2274,19 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol, DomainMem
 
     /// Handles an action envelope by decoding and dispatching to the registered handler.
     ///
-    /// This is used by transport adapters that receive type-erased `ActionEnvelope` payloads.
-    /// A tick land acknowledges the action at intake and applies it in its next tick; a tickless
-    /// land applies it in an input turn and returns its response. A re-evaluation keeper
+    /// For a direct caller with a type-erased `ActionEnvelope` (tests, benchmarks): the transport
+    /// adapter submits through the fenced intake instead (see the note). A tick land
+    /// acknowledges the action at intake and applies it in its next tick; a tickless land
+    /// applies it in an input turn and returns its response. A re-evaluation keeper
     /// (`init(reevaluating:)`) has no transport, so no adapter calls this on one: it applies only
     /// its recorded inputs.
     ///
     /// `submitAction` followed by `awaitActionResult` for an action whose resolvers run in a job.
+    ///
+    /// - Note: A direct call is unfenced: a player with no keeper entry is applied, as are the
+    ///   system player and client (#92, #1055). A host's serving path goes through the transport
+    ///   adapter instead, which admits the sender and fences its input with the entry's
+    ///   generation (`.entry`), so the keeper refuses it once that membership ended.
     public func handleActionEnvelope(
         _ envelope: ActionEnvelope,
         playerID: PlayerID,
@@ -2389,6 +2395,11 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol, DomainMem
     /// - On a tick land a handler's error is logged where the event is applied (the tick); this
     ///   call has already returned.
     /// - The caller (TransportAdapter) sends a thrown error to the client.
+    ///
+    /// - Note: A direct call is unfenced: a player with no keeper entry is applied, as are the
+    ///   system player and client (#92, #1055). A host's serving path goes through the transport
+    ///   adapter instead, which admits the sender and fences its input with the entry's
+    ///   generation (`.entry`), so the keeper refuses it once that membership ended.
     public func handleClientEvent(
         _ event: AnyClientEvent,
         playerID: PlayerID,
