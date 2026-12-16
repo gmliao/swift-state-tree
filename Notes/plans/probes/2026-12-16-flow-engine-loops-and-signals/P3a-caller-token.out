@@ -1,0 +1,5 @@
+# commit 5132e7f72c3af9e90aa2a62c1ee16823ec14ca4e · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== P3a-caller-token-once.swift (-emit-sil): exit 0
+== built and run: 1 1
+== P3a-caller-token-twice.swift (-emit-sil):
+P3a-caller-token-twice.swift:11:15: error: 'token' consumed more than once

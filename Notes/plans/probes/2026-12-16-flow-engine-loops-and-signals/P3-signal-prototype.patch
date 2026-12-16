@@ -1,0 +1,261 @@
+diff --git a/Sources/SwiftStateTurns/Flow.swift b/Sources/SwiftStateTurns/Flow.swift
+index c37359e89..d599d3422 100644
+--- a/Sources/SwiftStateTurns/Flow.swift
++++ b/Sources/SwiftStateTurns/Flow.swift
+@@ -152,6 +152,8 @@ package enum FlowGateWake: Sendable {
+     /// The gate's request succeeded with this value.
+     case result(any FlowValue)
+     case timer
++    /// P3 PROTOTYPE (#1637): an outside event delivered by `flowSignal`.
++    case signal(any FlowValue)
+ 
+     package var isFirst: Bool { if case .first = self { true } else { false } }
+ }
+@@ -174,6 +176,13 @@ package enum FlowGateStep<M: FlowHost> {
+     case request(any FlowValue, deadline: Duration?)
+     /// Arms the instance's timer; the gate runs again when it fires (a deferred re-check, D7).
+     case after(Duration)
++    /// P3 PROTOTYPE (#1637): sets the carried value, then does the inner step.
++    indirect case with(any FlowValue, FlowGateStep<M>)
++    /// P3 PROTOTYPE (#1637): a signal's wake leaves the request in flight.
++    case keep
++    /// P3 PROTOTYPE (#1637): the instance ends `.done` with this value; `abandoning` files a
++    /// request in this step first, so its worker launches cancelled (P20).
++    case exit(any FlowValue, abandoning: (any FlowValue)?)
+ }
+ 
+ /// What an exit answers the caller.
+@@ -1705,6 +1714,21 @@ extension FlowHost {
+         return FlowEntryResult(handoffs: staging.handoffs)
+     }
+ 
++    /// P3 PROTOTYPE (#1637): an outside event into a live instance parked at a gate (its request
++    /// in flight, its timer or its wait). The gate's body runs now, in the sender's step, woken
++    /// `.signal(value)`. No seam checks in the prototype.
++    @discardableResult
++    package mutating func flowSignal(_ id: FlowInstanceID, _ signal: any FlowValue, _ frame: inout Frame, _ turn: inout Turn<Self>) -> Bool {
++        flows.stepSettled = false
++        guard var record = flows.records[id], !waitsForEnd(record),
++              case .gate = Self.flowDefinitions(turn.behavior)[record.definition].links[record.link] else { return false }
++        var staging = FlowStaging<Self>()
++        staging.returnsHandoffs = true
++        advance(&record, id, wake: .signal(signal), &frame, &staging, &turn)
++        finishStep(&staging, &turn)
++        return true
++    }
++
+     /// Part 1 of a resume's or a timer's step: the seam, then the links.
+     mutating func wakeStep(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, byTimer: Bool,
+                            _ frame: inout Frame, _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
+@@ -2371,7 +2395,23 @@ extension FlowHost {
+                 let woke = wake
+                 wake = .first
+                 FlowTripwire.userCode("a gate's body")
+-                switch body(self, frame, record.value, woke) {
++                var gateStep = body(self, frame, record.value, woke)
++                while case .with(let carried, let inner) = gateStep {
++                    record.value = carried
++                    gateStep = inner
++                }
++                switch gateStep {
++                case .with:
++                    preconditionFailure("unwrapped above")
++                case .keep:
++                    precondition(record.inFlight != nil, "P3: .keep needs a request in flight")
++                    staging.writes[id] = record
++                    return
++                case .exit(let value, let abandoning):
++                    record.value = value
++                    if let ask = abandoning { stageRequest(&record, id, ask, nil, nil, &staging, &turn) }
++                    exit(record, id, .done, &staging, &turn)
++                    return
+                 case .open(let value):
+                     // #1266: the next link reads its instance from a stamped value (`Gated`).
+                     record.value = (value as? any FlowInstanceStamped)?.stamped(id) ?? value
+diff --git a/Sources/SwiftStateTurns/FlowBuilder.swift b/Sources/SwiftStateTurns/FlowBuilder.swift
+index 5641ef6bb..5065a023a 100644
+--- a/Sources/SwiftStateTurns/FlowBuilder.swift
++++ b/Sources/SwiftStateTurns/FlowBuilder.swift
+@@ -545,6 +545,7 @@ extension Flow {
+             case .released: .released
+             case .result(let value): .result(resolved(value))
+             case .timer: .timer
++            case .signal: preconditionFailure("P3 prototype: a typed gate takes no signal")
+             }
+             switch body(host, frame, flowCast(erased, mismatch), typed).step {
+             case .open(let next):
+diff --git a/Sources/SwiftStateTurnsTesting/FlowHarness.swift b/Sources/SwiftStateTurnsTesting/FlowHarness.swift
+index 5f0d09fec..af921e226 100644
+--- a/Sources/SwiftStateTurnsTesting/FlowHarness.swift
++++ b/Sources/SwiftStateTurnsTesting/FlowHarness.swift
+@@ -148,6 +148,7 @@ package enum FlowHarness {
+             case .waitUntil(let key, let instant): return done(.waitUntil(key, until: instant))
+             case .request(let request, let deadline): return done(.request(request, deadline: deadline))
+             case .after(let delay): return done(.after(delay))
++            case .with, .keep, .exit: preconditionFailure("P3 prototype: not in the harness")
+             }
+         case .after(_, let delay):
+             return done(.after(delay))
+diff --git a/Tests/SwiftStateTreeTests/KeeperFlowFrameTests.swift b/Tests/SwiftStateTreeTests/KeeperFlowFrameTests.swift
+index 3e280b43d..d6182aac1 100644
+--- a/Tests/SwiftStateTreeTests/KeeperFlowFrameTests.swift
++++ b/Tests/SwiftStateTreeTests/KeeperFlowFrameTests.swift
+@@ -127,7 +127,7 @@ private func makeDefinitions(_ log: FlowFrameLog, _ box: SentinelBox) -> [FlowDe
+         case .released:
+             log.note("resume entry")
+             return .open(value)
+-        case .result, .timer:
++        case .result, .timer, .signal:
+             log.note("unexpected wake")
+             return .open(value)
+         }
+diff --git a/Tests/SwiftStateTurnsTests/P3SignalPrototypeTests.swift b/Tests/SwiftStateTurnsTests/P3SignalPrototypeTests.swift
+new file mode 100644
+index 000000000..01c113912
+--- /dev/null
++++ b/Tests/SwiftStateTurnsTests/P3SignalPrototypeTests.swift
+@@ -0,0 +1,144 @@
++import Foundation
++import Synchronization
++import Testing
++import SwiftStateTree
++import SwiftStateTurns
++
++// P3 PROTOTYPE (#1637 plan rev 0 §4.2, §5): M2's disconnect-marking cells on a prototype of the
++// step link's signal, keep, exit and abandon (a throwaway patch to `Flow.swift`'s gate). Holds
++// at the point under test, never sleeps. Not for merge.
++
++@PlainData
++struct P3State: FlowValue {
++    var phase: Int      // 1 submitting, 2 awaiting
++    var marked: Bool
++    var begin: Int      // the submit's result: < 100 completed, >= 100 pending
++}
++
++final class P3Log: Sendable {
++    private let lines = Mutex<[String]>([])
++    func add(_ line: String) { lines.withLock { $0.append(line) } }
++    var all: [String] { lines.withLock { $0 } }
++}
++
++private func p3Definition(_ log: P3Log) -> FlowDefinition<FlowProbeMachine> {
++    let run: FlowRun<FlowProbeMachine> = { ask, worker in
++        let request = ask as! ProbeRequest
++        let fixture = worker.behavior.fixture
++        fixture.open("at " + request.gate)
++        _ = await fixture.waitUnlessCancelled(request.gate)
++        log.add("\(request.gate) cancelled=\(Task.isCancelled)")
++        return request.value
++    }
++    let gate: FlowLink<FlowProbeMachine> = .gate("action", maxRuns: 100, resolves: nil, run: run) { _, value, wake in
++        var s = (value as? P3State) ?? P3State(phase: 0, marked: false, begin: value as! Int)
++        switch wake {
++        case .first:
++            s.phase = 1
++            return .with(s, .request(ProbeRequest(gate: "submit", value: s.begin), deadline: nil))
++        case .signal:
++            s.marked = true
++            log.add("signal phase=\(s.phase)")
++            if s.phase == 2 { return .exit(s, abandoning: nil) }
++            return .with(s, .keep)
++        case .result(let result):
++            let v = result as! Int
++            if s.phase == 1 {
++                if v >= 100 {
++                    if s.marked {
++                        log.add("abandon \(v)")
++                        return .exit(s, abandoning: ProbeRequest(gate: "abandoned", value: 0))
++                    }
++                    s.phase = 2
++                    return .with(s, .request(ProbeRequest(gate: "await", value: 1), deadline: nil))
++                }
++                log.add("completed marked=\(s.marked)")
++                return .exit(s, abandoning: nil)
++            }
++            log.add("await done marked=\(s.marked)")
++            return .exit(s, abandoning: nil)
++        default:
++            preconditionFailure("P3: \(wake)")
++        }
++    }
++    let onDrain: @Sendable (FlowProbeMachine, Int) -> FlowExit<any FlowValue> = { _, _ in .refused(ProbeRefusal.landShuttingDown) }
++    let onSuperseded: @Sendable (FlowProbeMachine, Int) -> FlowExit<any FlowValue> = { _, _ in .refused(ProbeRefusal.superseded) }
++    let onCancelled: @Sendable (FlowProbeMachine, Int) -> FlowExit<any FlowValue> = { _, _ in .failed(CancellationError()) }
++    let onFailure: @Sendable (FlowProbeMachine, Int, any Error) -> FlowExit<any FlowValue> = { _, _, error in .failed(error) }
++    return FlowDefinition(name: "action", links: [gate], kind: .flow,
++                          onDrain: onDrain, onSuperseded: onSuperseded, onCancelled: onCancelled, onFailure: onFailure)
++}
++
++@Suite("P3 prototype (#1637): M2's disconnect marking on a signal into a waiting instance", .timeLimit(.minutes(1)))
++struct P3SignalPrototypeTests {
++    private func start(_ begin: Int) async -> (FlowProbeActor, P3Log) {
++        let log = P3Log()
++        let actor = FlowProbeActor([p3Definition(log)])
++        actor.board.onEvent { [fixture = actor.fixture] name in fixture.open("event " + name) }
++        await actor.send(.trigger(definition: 0, value: begin))
++        return (actor, log)
++    }
++
++    private func signal(_ actor: FlowProbeActor) async {
++        await actor.send(.hostStep { model, turn in
++            guard let id = model.flows.records.keys.first else { return }
++            var frame = FlowNoFrame()
++            _ = model.flowSignal(id, true, &frame, &turn)
++        })
++    }
++
++    private func live(_ actor: FlowProbeActor) async -> (records: Int, inFlight: Bool) {
++        await actor.read { m in (m.flows.records.count, m.flows.records.values.first?.inFlight != nil) }
++    }
++
++    @Test("cell: marking a submitting instance keeps its submit in flight; the submit's result finds the mark")
++    func markWhileSubmitting() async throws {
++        let (actor, log) = await start(5)
++        try #require(await actor.fixture.reach("at submit"))
++        await signal(actor)
++        let after = await live(actor)
++        #expect(after.records == 1 && after.inFlight, "the signal ended the instance or retired its submit")
++        actor.fixture.open("submit")
++        try #require(await actor.fixture.reach("event triggered"))
++        while await live(actor).records != 0 { await Task.yield() }
++        #expect(log.all == ["signal phase=1", "submit cancelled=false", "completed marked=true"], "\(log.all)")
++        await actor.send(.end)
++    }
++
++    @Test("cell: marking an awaiting instance ends it now: its await's worker is cancelled and its result comes back late")
++    func markWhileAwaiting() async throws {
++        let (actor, log) = await start(107)
++        try #require(await actor.fixture.reach("at submit"))
++        actor.fixture.open("submit")
++        try #require(await actor.fixture.reach("at await"))
++        await signal(actor)
++        #expect(await live(actor).records == 0, "the signal left the awaiting instance live")
++        try #require(await actor.fixture.reach("event late"))
++        #expect(log.all == ["submit cancelled=false", "signal phase=2", "await cancelled=true"], "\(log.all)")
++        await actor.send(.end)
++    }
++
++    @Test("cell: a marked instance's pending result files its await and ends in one step: the worker launches, cancelled (P20)")
++    func markedPendingAbandons() async throws {
++        let (actor, log) = await start(107)
++        try #require(await actor.fixture.reach("at submit"))
++        await signal(actor)
++        actor.fixture.open("submit")
++        try #require(await actor.fixture.reach("at abandoned"), "the abandoned await's worker never launched")
++        try #require(await actor.fixture.reach("event late"))
++        #expect(await live(actor).records == 0)
++        #expect(log.all == ["signal phase=1", "submit cancelled=false", "abandon 107", "abandoned cancelled=true"], "\(log.all)")
++        await actor.send(.end)
++    }
++
++    @Test("control, today's entry: flowEnd(where:) during the submit retires it (its worker is cancelled), the opposite of the first cell")
++    func flowEndRetiresTheSubmit() async throws {
++        let (actor, log) = await start(5)
++        try #require(await actor.fixture.reach("at submit"))
++        await actor.send(.hostStep { model, turn in model.flowEnd(where: { _, _ in true }, &turn) })
++        #expect(await live(actor).records == 0)
++        try #require(await actor.fixture.reach("event late"))
++        #expect(log.all == ["submit cancelled=true"], "\(log.all)")
++        await actor.send(.end)
++    }
++}

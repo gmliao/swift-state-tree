@@ -1,0 +1,34 @@
+# commit 5132e7f72c3af9e90aa2a62c1ee16823ec14ca4e · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+# with P3-signal-prototype.patch applied
+# built once (debug, macOS 27.2, the development Mac); `swift test --skip-build --filter P3SignalPrototypeTests` ×3; the lines below are the runs' printed lines as the session captured them (the loop printed all three runs to the terminal; only the last run's log file was kept)
+== run 1
+✔ Test "control, today's entry: flowEnd(where:) during the submit retires it (its worker is cancelled), the opposite of the first cell" passed after 0.004 seconds.
+✔ Test "cell: marking a submitting instance keeps its submit in flight; the submit's result finds the mark" passed after 0.004 seconds.
+✔ Test "cell: marking an awaiting instance ends it now: its await's worker is cancelled and its result comes back late" passed after 0.004 seconds.
+✘ Test "cell: a marked instance's pending result files its await and ends in one step: the worker launches, cancelled (P20)" recorded an issue at P3SignalPrototypeTests.swift:121:6: Time limit was exceeded: 60.000 seconds
+✘ Test "cell: a marked instance's pending result files its await and ends in one step: the worker launches, cancelled (P20)" recorded an issue at P3SignalPrototypeTests.swift:127:13: Issue recorded
+✘ Test "cell: a marked instance's pending result files its await and ends in one step: the worker launches, cancelled (P20)" recorded an issue at P3SignalPrototypeTests.swift:127:13: Expectation failed: await actor.fixture.reach("at abandoned")
+✘ Test "cell: a marked instance's pending result files its await and ends in one step: the worker launches, cancelled (P20)" failed after 63.041 seconds with 3 issues.
+✘ Suite "P3 prototype (#1637): M2's disconnect marking on a signal into a waiting instance" failed after 63.042 seconds with 3 issues.
+✘ Test run with 4 tests in 1 suite failed after 63.042 seconds with 3 issues.
+== run 2
+✔ Test "control, today's entry: flowEnd(where:) during the submit retires it (its worker is cancelled), the opposite of the first cell" passed after 0.002 seconds.
+✔ Test "cell: marking a submitting instance keeps its submit in flight; the submit's result finds the mark" passed after 0.002 seconds.
+✔ Test "cell: marking an awaiting instance ends it now: its await's worker is cancelled and its result comes back late" passed after 0.002 seconds.
+✘ Test "cell: a marked instance's pending result files its await and ends in one step: the worker launches, cancelled (P20)" recorded an issue at P3SignalPrototypeTests.swift:121:6: Time limit was exceeded: 60.000 seconds
+✘ Test "cell: a marked instance's pending result files its await and ends in one step: the worker launches, cancelled (P20)" recorded an issue at P3SignalPrototypeTests.swift:127:13: Issue recorded
+✘ Test "cell: a marked instance's pending result files its await and ends in one step: the worker launches, cancelled (P20)" recorded an issue at P3SignalPrototypeTests.swift:127:13: Expectation failed: await actor.fixture.reach("at abandoned")
+✘ Test "cell: a marked instance's pending result files its await and ends in one step: the worker launches, cancelled (P20)" failed after 61.796 seconds with 3 issues.
+✘ Suite "P3 prototype (#1637): M2's disconnect marking on a signal into a waiting instance" failed after 61.797 seconds with 3 issues.
+✘ Test run with 4 tests in 1 suite failed after 61.797 seconds with 3 issues.
+== run 3
+✔ Test "control, today's entry: flowEnd(where:) during the submit retires it (its worker is cancelled), the opposite of the first cell" passed after 0.002 seconds.
+✔ Test "cell: marking a submitting instance keeps its submit in flight; the submit's result finds the mark" passed after 0.002 seconds.
+✔ Test "cell: marking an awaiting instance ends it now: its await's worker is cancelled and its result comes back late" passed after 0.002 seconds.
+✘ Test "cell: a marked instance's pending result files its await and ends in one step: the worker launches, cancelled (P20)" recorded an issue at P3SignalPrototypeTests.swift:127:13: Issue recorded
+✘ Test "cell: a marked instance's pending result files its await and ends in one step: the worker launches, cancelled (P20)" recorded an issue at P3SignalPrototypeTests.swift:121:6: Time limit was exceeded: 60.000 seconds
+✘ Test "cell: a marked instance's pending result files its await and ends in one step: the worker launches, cancelled (P20)" recorded an issue at P3SignalPrototypeTests.swift:127:13: Expectation failed: await actor.fixture.reach("at abandoned")
+✘ Test "cell: a marked instance's pending result files its await and ends in one step: the worker launches, cancelled (P20)" failed after 62.662 seconds with 3 issues.
+✘ Suite "P3 prototype (#1637): M2's disconnect marking on a signal into a waiting instance" failed after 62.662 seconds with 3 issues.
+✘ Test run with 4 tests in 1 suite failed after 62.662 seconds with 3 issues.
+# The red cell, by reading: finishStep files a staged request only for a record still live (Flow.swift:2989–2990 at 5132e7f72, `guard var record = flows.records[id] else { continue }`); the exit removed it in the same step, so the abandoned request is dropped and its worker never launches.

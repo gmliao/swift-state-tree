@@ -1,0 +1,52 @@
+# commit 5132e7f72c3af9e90aa2a62c1ee16823ec14ca4e · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== a: a gate's body gets the model by value; apply and validate get it inout
+463:    case gate(String, maxRuns: Int, resolves: FlowTypeCheck? = nil, run: FlowRun<M>? = nil,
+464-              body: @Sendable (M, borrowing M.Frame, any FlowValue, FlowGateWake) -> FlowGateStep<M>)
+440:    case apply(String, apply: @Sendable (inout M, inout M.Frame, any FlowValue) -> any FlowValue)
+2374:                switch body(self, frame, record.value, woke) {
+== b: a record's link index only moves forward (every write)
+1721:            record.link += 1
+1844:                    record.link += 1
+1901:                record.link += 1
+2356:                record.link += 1
+2363:                record.link += 1
+2379:                    record.link += 1
+2437:                        record.link += 1
+2457:                    record.link += 1
+== c: a gate's failed request goes to onFailure; the body never sees the failure
+172:    /// again with its result as the wake (`.result`). A failed request (`run` threw), or one past
+173-    /// its deadline, takes `onFailure`, and the body doesn't see it.
+== d: one gate run returns one thing: a request, a timer, a wait or open
+2:166-    case open(any FlowValue)
+3:167-    case wait(M.BarrierKey, timeout: Duration?)
+6:170-    case waitUntil(M.BarrierKey, until: TurnInstant)
+10:174-    case request(any FlowValue, deadline: Duration?)
+12:176-    case after(Duration)
+== e: the record has a request slot and a timer slot apart
+949:    package var inFlight: RequestID?
+964:    package var timerAt: TurnInstant?
+== f: no entry carries an outside event into a live instance; the host's only entries that pick instances end them
+(no flowSignal)
+2089:    package mutating func flowEndAll(_ turn: inout Turn<Self>) {
+2136:    package mutating func flowEnd(where matches: (FlowInstanceID, String) -> Bool, skippingCommitted: Bool = false,
+2165:    package mutating func flowEndStale(_ turn: inout Turn<Self>) {
+== g: a frameless host's route discards what the entry returns (handoffs)
+3357:    package mutating func flowRoute(_ input: Input, _ turn: inout Turn<Self>) -> Bool {
+3358-        var frame = FlowNoFrame()
+3359-        return flowRoute(input, &frame, &turn) != nil
+3360-    }
+== h: a late result reports only that it was a flow's: no definition or link
+2007:    package mutating func flowRouteLate(_ input: Input) -> Bool {
+2008-        guard case let .result(seam, _)? = Self.flowEvent(of: input) else { return false }
+2009-        flowLateResult(seam)
+2010-        return true
+2011-    }
+== i: a filed call's definition name is internal to the engine's module
+2:197-    package let definition: Int
+3:198-    package let link: Int
+11:206-    let owner: FlowSetToken?
+12:207-    let name: String
+== j: the three hand-rolled chains, by key
+231:        case freeze
+233:        case freezeResume(UInt64)
+240:        case inboundDrain(UInt64)
