@@ -138,6 +138,8 @@ Two risks, answered:
 1. **A hand-placed hold hangs a settle that includes the core.** The :576-class row holds the keeper's turn record (`.turnRecord`) with a `TestGate`, which doesn't park through `KeeperTestPort.park`, so the core never counts as settled: `hung` after the 3 s bound. The executors-only settle returns. Either holds park (the harness's rule today for `.held` effects), or the settle takes an exclusion for named holds.
 2. **Something that never goes idle.** A running tick land doesn't hang the settle: it returns between ticks, and the land moves on after it (`round` 0 → 9 in 200 ms). So on a tick land "settled" means "quiet now", not "quiet for good"; a row that needs the latter stops the loop or drives ticks by hand (`autoStartLoops: false`, today's harness default). No exclusion list was needed.
 
+Probes (rev 0.2, Review S1): the attribution reruns are in `Notes/plans/probes/2026-12-16-controlled-scheduling-survey/P1-settle-all.out` (its last section), with the patches in `Notes/plans/probes/2026-12-16-controlled-scheduling-survey/P1-settle-all.md`.
+
 **Verdict (b).** Adopt as a helper, with one rule. One call replaced the owed-call waits at :116 and :1588 and stayed green under both delays where those rows ran; its quiet check (owed calls, writer elements, a second core settle) is the read-after-executor guard #1612 and :1588 needed. It needs a hand-placed hold to park, or it reports `hung`; that is the rule to add. The JoinFlip failures under the owed delays are the rows' own: main fails the same way without the settle (S1's reruns).
 
 ### P2: a scheduler over the keeper's workers (part a)
