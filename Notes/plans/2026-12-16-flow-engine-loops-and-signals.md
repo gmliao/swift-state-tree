@@ -2,6 +2,13 @@
 
 Rev 0.1, plan only. Base: main at 5132e7f72.
 
+**Rev 0.2 folds Review's triage of the second track's delta on rev 0.1:**
+- D2 (required): settlement answers a caller from the step's start, so a begun instance whose first round answered still gets its abandonment reply.
+- D5 (required): the payload rides in the wake as a non-optional opaque handle, with no presence to observe.
+- D3: `.wait` is refused on a signal wake, plus the ordering row.
+- D4: static helpers are qualified, plus the lint's fixtures.
+- The nit at §3.4's comment.
+
 **Rev 0.1 folds Review's NOT GO on rev 0** ("the shape is right"; Review's first track and the second track's triage, one comment on #1641). The fixes:
 - P1: signal entries return `FlowEntryResult`.
 - P2: the answer's value.
@@ -77,9 +84,8 @@ struct FlowStep {            // what the body is told
     let instance: FlowInstanceID
     let call: any FlowValue  // the begin's value, read-only
     let canAnswer: Bool      // the record still has an unanswered caller (Q2); the engine owns the caller itself (X3)
-    let beginPayload: FlowOpaquePayload?   // the begin's round only; opaque: it can only be moved into a `FlowAsk` (§3.4, P4)
-    let resultPayload: FlowOpaquePayload?  // a result's round only; opaque: it can only be moved into an owed effect (G2)
-    let wake: FlowStepWake   // .first, .result(v), .failure(e) (only with `failures: true`), .timer, .released, .signal(v)
+    let wake: FlowStepWake   // .first(payload:), .result(v, payload:), .failure(e) (only with `failures: true`), .timer, .released, .signal(v)
+                             // `payload`: a non-optional `FlowOpaquePayload` (§3.4, D5)
     let now: TurnInstant
     let behavior: M.Behavior.StepReads    // only the reads the definition declares (`reads:`); no writes (§3.1)
 }
@@ -107,7 +113,8 @@ enum FlowTimerChange { case keep, rearm(TurnInstant), clear }
 
   Anything a round wants the next round to know, it writes into the model, where the next round reads it as current state. `@Sendable` still lets a closure capture a `Sendable` reference with mutable state (a `final class` holding a `Mutex`, or an actor; X1). The `inout M.Frame` is a second mutable input (X2). And a body can reach the behavior. So the rule has three parts, and the turn lint's flow rules gain a `step-body` check (SwiftSyntax, over the body's closure) for each:
   - **captures (X1, confirmed on mini-2: a captured `Mutex` carried round 1's value into round 2), as a free-identifier rule (Review's nit: syntax can't see types).** The lint (SwiftSyntax, over the step body's closure) flags every free identifier: a name the body uses but doesn't bind as a parameter or a local. Exceptions:
-    - type names, and member access on a type (`Self.x`, `T.y`, `Foo.bar` with a capitalized base);
+    - type names, and member access on a type (`Self.x`, `T.y`, `Foo.bar` with a capitalized base), so a static helper is written `Self.release(...)` (D4);
+    - contextual members with a leading dot (`.released`, `.first(let p)`);
     - literals;
     - names a `// step-body: allow <name> — <reason>` comment on the link lists. Review reads those.
 
@@ -123,7 +130,7 @@ enum FlowTimerChange { case keep, rearm(TurnInstant), clear }
 - **`.open(value)` retires** a request still in flight (its worker cancelled, its result late) and clears the timer before the next link runs (P6). M4's span moves to "resume" with neither out, but the rule holds for any definition.
 - **A new `.request` or `.exit` while a request is in flight** retires that request with its key, as `flowEnd` does. Its worker is cancelled and its result comes back late. This is redux-saga's `race` loser.
 - **`.request(ask, deadline:, timer:)`** arms the request and the timer together. Whichever comes first wakes the body (d).
-- **Exactly one answer (Q2; X3, X4).** The engine keeps the caller on the record, and a round only names a value (`answer`). The engine stages the reply and the clearing of the caller as one write of the round, so a settled round drops both and the settlement answers the caller with the abandonment answer. An `.exit` in the answering round finds no caller and sends nothing more. The value is the caller's reply: M2's frame chain gets `true`, its `.success(true)` (P2). Every exit that finds the caller still on the record answers it with the exit's value, as today's exits do. P3a (rev 0's token) and P3b (the `~Escapable` alternative) are kept as the evidence for this choice.
+- **Exactly one answer (Q2; X3, X4).** The engine keeps the caller on the record, and a round only names a value (`answer`). The engine stages the reply and the clearing of the caller as one write of the round, so a settled round drops both and the settlement answers the caller with the abandonment answer. **Settlement reads the caller from the step's start, not from the staged record (D2).** Today it recovers the caller from the live record, the staged write or the staged removal (`Flow.swift:3063–3074` at 5132e7f72). A begun instance has no live record, so a first round that answers clears the only caller it has, and a failed final check would then send nothing. The step therefore keeps `staging.callersAtStart: [FlowInstanceID: InputID]`: each touched instance's caller as it stood when the step first touched it, the begin's caller for a begun one. A settled step answers every caller in that map whose reply it dropped, once. An `.exit` in the answering round finds no caller and sends nothing more. The value is the caller's reply: M2's frame chain gets `true`, its `.success(true)` (P2). Every exit that finds the caller still on the record answers it with the exit's value, as today's exits do. P3a (rev 0's token) and P3b (the `~Escapable` alternative) are kept as the evidence for this choice.
 - **`failures: true`** delivers a failed request as `.failure(e)` instead of taking `onFailure` (c). A deadline still takes `onFailure`.
 - **Forward only, as replay sees it.** A round is one step, driven by one typed input (a result, a timer, the sender's input), so #612's replay of typed inputs replays it. The link index still only moves forward (`.open` moves to the next link). A loop is a link that runs again, as a gate already does, not a link that leads back.
 
@@ -144,6 +151,7 @@ func flowInstances(group: String) -> [FlowInstanceID]   // reads; the host reads
   - **Bounded:** the definition's `signalBound` (default 8). One more ends the instance with `FlowError.signalBound`, the framework's answer to its caller.
   - **Delivered once,** at the next step link's first run, before that run's own wake. Each postponed signal is removed as it runs.
   - **The composition (Review's should on rev 0.1):** the step's runs are a sequence of wakes over the staged state, all in one step. First come the postponed signals, oldest first, then the run's own wake (`.first`, or the result that brought the instance there). Each run sees the model and the staging the previous run left.
+    - **A signal run may not return `.wait` (D3).** A barrier wait belongs to a link's own wake. A signal run that returns one is the framework's refusal (a debug trap, `FlowError.waitOnSignal` in release). Statically, the typed builder's signal wake has no `.wait` in its return type.
     - A run that returns `.keep` or `.idle` lets the next wake in the sequence run. Its timer change is applied, and a later run may change it again.
     - A run that returns `.request`, `.open` or `.exit` ends the sequence. Its result is the step's. The run's own wake is consumed and doesn't run.
     - Signals still queued when a sequence ends this way stay queued for `.request` and `.open`: they are delivered at the next step link's first run, or at this link's next wake. For `.exit` they are dropped and counted (`flows.signalsDropped`).
@@ -161,19 +169,27 @@ func flowInstances(group: String) -> [FlowInstanceID]   // reads; the host reads
 - **`flowRouteLate` returns a `FlowLateResult`: the definition, the link label, and the request's kind** (g; P5b). The kind is the filing's own tag: `FlowAsk`'s `kind`, a plain `String` the filing round sets and the engine keeps with the request in `flows.retiring`. A late submit and a late await of M2's one step link are told apart by it. The host does its accounting with no instance: M2 counts a late `await`, never a late `submit`.
 - **`FlowCall.name` becomes `package`** (h). The host's `flowEffect` can then map a definition's call to its own effect: M1's dispatch, which must run on the adapter's actor, not in a worker.
 
-### 3.4 The begin payload (#1321)
+### 3.4 Payloads in the wake (#1321; D5; G2's option (a))
 
 ```swift
 mutating func flowBegin(_ definition: Int, caller: InputID?, value: any FlowValue, payload: (any Sendable)?, _ turn: inout Turn<Self>) -> FlowEntryResult
-// FlowStep.beginPayload: (any Sendable)?, set only on the begin's own round (wake .first)
+// the begin's round:  wake .first(payload: FlowOpaquePayload)       — non-optional
+// a result's round:   wake .result(value, payload: FlowOpaquePayload) — non-optional; for a request whose worker returned one (G2)
+struct FlowOpaquePayload: ~Copyable { /* no accessor, no presence test */ }
+// its only uses, both consuming:
+//   FlowAsk(ask, payload: consume payload)      — into the request the round files (the worker reads FlowWorker.payload)
+//   M.Owed.carrying(effect, consume payload)    — into an owed effect the host runs after the final check (G2)
 ```
 
-- **Only the begin's round sees it, and opaquely.** `FlowOpaquePayload` has no accessor. Its only use is `FlowAsk(ask, payload: step.beginPayload)`, and the worker reads it from `FlowWorker.payload`, as #1332 built. So no decision can depend on it (P4). A round that files no request drops it.
+- **No decision can see it, or see whether it is there (D5).** The handle is non-optional, has no accessor and no presence test, and its only uses move it into a request or into an owed effect. Both run outside the decision: the worker runs the request, and the host runs the owed effect after the final check. Live, the engine backs the handle with the real value. On replay it backs it with an empty one. The body's decisions are the same either way, because they can't read it, and replay runs neither the worker nor the owed effect. Rev 0.1's `FlowOpaquePayload?` let a body test presence, and M4's `step.resultPayload!` would trap on a replay that passed none. Both are gone.
+- **`~Copyable`, so it moves once.** A round that moves it nowhere drops it (the live value is released; the rows check it with a weak reference).
+- **The begin payload is #1321's input side** (M2's envelope). **The result payload is G2's option (a)** (M4's settled copy). If the maintainer answers G2 otherwise, `.result` keeps its `payload:` for the begin's symmetry, and M4 alone changes. The engine's shape doesn't.
 - **It is never in the record or the model,** so replay and `@PlainData` are untouched. A later round has no way to reach it: no carry-over (Q1).
 - **Rows (engine PR):**
   - an ended-at-begin instance never launches its payload's worker;
-  - a payload dropped by a round that files none is released (a weak reference's probe);
-  - a must-not-compile check that a step body can't store it: the payload isn't `PlainData`, under `-emit-sil` (`Notes/solutions`' sendability probe rule).
+  - a payload a round moves nowhere is released (a weak reference's probe);
+  - **an absent-payload replay of a begin, and of a result with a payload** (D5): the same rounds run with an empty handle, the same decisions and model writes, no trap. The worker and the owed effect don't run;
+  - a must-not-compile check that a body can't read the handle or store it: no accessor, and `~Copyable` and not `PlainData`, under `-emit-sil`.
 
 ### 3.5 What stays
 
@@ -236,9 +252,9 @@ AdapterMachine.flow("action", call: ActionIntake.self)                     // th
         let intake = step.call as! ActionIntake
         let id = step.instance
         switch (model.actions[id]?.phase, step.wake) {
-        case (nil, .first):
+        case (nil, .first(let envelope)):                                    // the begin payload (D5): moved, never read
             model.actions[id] = ActionInstance(phase: .submitting, connectionEnded: false)
-            return .init(then: .request(FlowAsk(ActionAsk.submit(intake), payload: step.beginPayload), deadline: nil, timer: nil))
+            return .init(then: .request(FlowAsk(ActionAsk.submit(intake), payload: consume envelope), deadline: nil, timer: nil))
         case (_, .signal(ActionSignal.connectionEnded)):
             model.actions[id]?.connectionEnded = true
             if case .awaiting? = model.actions[id]?.phase {                  // its await's worker is cancelled: the slot is read
@@ -302,14 +318,14 @@ AdapterMachine.flow("freeze", trigger: UInt64.self)                    // genera
         case .signal(FreezeSignal.admitted):                            // each admission re-arms (Codex M5)
             return .init(then: model.freeze?.settled == nil ? .keep(timer: .rearm(step.now + model.freezeAutoResumeTimeout))   // the settle is out
                                                             : .idle(timer: .rearm(step.now + model.freezeAutoResumeTimeout)))  // settled
-        case .result(let settled):                                      // the publish's reads, in this segment
-            if let ended = step.behavior.landEnd() { return release(&model, ended, bySettle: true) }   // a declared read (`reads:`)
+        case .result(let settled, let copy):                            // the publish's reads, in this segment; `copy`: the result payload (G2)
+            if let ended = step.behavior.landEnd() { return Self.release(&model, ended, bySettle: true) }   // a declared read (`reads:`)
             model.freeze?.settled = settled.facts                       // plain facts; the copy rides as the result payload (G2)
             return .init(then: .idle(timer: .keep),                      // no request out; the auto-resume stays armed (P6)
-                         owes: [.writeSettled(gen, step.resultPayload!), .answerSettledWaiters(gen)])
-        case .failure(let outcome): return release(&model, outcome, bySettle: true)
-        case .timer:                return release(&model, .released, bySettle: false, autoResumed: true)
-        case .signal(FreezeSignal.lastResumed): return release(&model, .released, bySettle: false)
+                         owes: [.carrying(.writeSettled(gen), consume copy), .answerSettledWaiters(gen)])
+        case .failure(let outcome): return Self.release(&model, outcome, bySettle: true)
+        case .timer:                return Self.release(&model, .released, bySettle: false, autoResumed: true)
+        case .signal(FreezeSignal.lastResumed): return Self.release(&model, .released, bySettle: false)
         }
     }   // release: model.freeze = nil, freezeEnded[g] = …, owes [.clearSettled(g), .freezeReleased(g), waiter answers],
         // .open(gen): the settle, if still out, is retired (its worker cancelled), the timer cleared (P6)
@@ -374,7 +390,11 @@ Nothing in the three needs a link that leads back, a body that awaits, or a sign
   - two postponed signals that each return `.keep`, then the own wake runs: three runs in one step, in order, each seeing the previous run's model writes;
   - **the first postponed signal exits:** nothing else runs. The second postponed signal and the own wake don't run, the second signal is counted in `signalsDropped`, and the caller is answered once;
   - a postponed signal that returns `.request`: the own wake is consumed, and the remaining signal is delivered at the result's run;
-  - two runs that each set `answer`: the second is refused.
+  - two runs that each set `answer`: the second is refused;
+  - **the order across a retained signal (D3):** a postponed signal is retained across a `.request`, a fresh signal arrives while that request is out, and the older one is delivered first;
+  - a signal run that returns `.wait`: refused.
+- **The settled first answer (D2):** a begun instance whose first round answers and returns `.exit`, and one whose first round answers and returns `.request`, each with the final check failed. Each caller gets exactly one reply, the abandonment answer (`landFailed`).
+- **The lint's fixtures (D4):** an unqualified static helper call in a step body (`release(&model, …)`) is flagged; the qualified call (`Self.release(&model, …)`) passes; a contextual enum case (`.released`, `.first`) passes.
 - **The `step-body` lint's rows:** a capture of a `final class` with a `Mutex` (X1's shape) is refused; a frame read across rounds is refused, or the frame is refused to step bodies (X2); a behavior write is refused.
 - **The answer (X3, X4):** a round sets `answer` while `canAnswer` is false: the framework's refusal (debug trap, release error). A round that answers and is then settled by a failed final check: the caller gets the abandonment answer, exactly once. An answering round that also exits: one reply.
 - **The engine's own rows** (in the engine's PR): a step's seam checks per wake (drain, supersede, cancel before the answer, generation, fail-stop), signal delivery order, a postponed signal, `.keep`'s precondition, retiring a request on `.exit` and on a new `.request`, the request-and-timer race both ways, and `buildRefusal`'s new refusals. Each gets a `FlowMutations` switch, as the engine's rules have (`Flow.swift` header).
@@ -430,3 +450,5 @@ Probes: P3b — rev 0.1 (X3's alternative): `Notes/plans/probes/2026-12-16-flow-
 Probes: none — rev 0.1's wording against the maintainer's bar for the guards (the accidental shape, not a deliberate bypass); P3b and mini-2's X1–X4 as cited above.
 
 Probes: none — rev 0.1's fold of Review's should (the postponed signals' composition in one step) and nit (the capture lint as a free-identifier rule): plan text and rows only.
+
+Probes: none — rev 0.2's fold of Review's triage (D2, D5, D3, D4 and a nit): plan text and rows; D2 reads `Flow.swift:3063–3074` at 5132e7f72, quoted.
