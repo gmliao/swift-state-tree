@@ -185,7 +185,8 @@ extension LiveLandTurns {
         admitThroughTransport: Bool,
         intake: KeeperJoinIntake? = nil,
         attemptEnded: (@Sendable () -> Bool)? = nil,
-        inserted: (@Sendable () -> Void)? = nil
+        inserted: (@Sendable () -> Void)? = nil,
+        routerAttempt: UInt64? = nil
     ) async throws -> KeeperJoinOutcome {
         do {
             try await ensureInitialized()
@@ -199,7 +200,8 @@ extension LiveLandTurns {
         // (#555's harness on the core, K2-3).
         await keeperHolds.holds.at(.join)
         let cancellation = KeeperCallerCancellation()
-        let call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, callerCancellation: cancellation, intake: intake, attemptEnded: attemptEnded, inserted: inserted, harnessMarks: KeeperHarnessJoinMarks(keeperHolds.harness, session: sessionID))
+        var call = KeeperJoinCall(session: session, clientID: clientID, sessionID: sessionID, services: services, admitThroughTransport: admitThroughTransport, callerCancellation: cancellation, intake: intake, attemptEnded: attemptEnded, inserted: inserted, harnessMarks: KeeperHarnessJoinMarks(keeperHolds.harness, session: sessionID))
+        call.routerAttempt = routerAttempt
         let reply: KeeperReply
         do {
             reply = try await withTaskCancellationHandler {
@@ -310,7 +312,8 @@ extension LiveLandTurns {
     }
 
     /// `LandKeeper.handleActionEnvelope(…)`: the intake without the job caps (an awaiting caller
-    /// holds its own wait), then the job's result for a `.pending` one.
+    /// holds its own wait), then the job's result for a `.pending` one. Unfenced, as the facade's
+    /// (#92, #1055): a player with no keeper entry is applied.
     func handleActionEnvelope(_ envelope: ActionEnvelope, playerID: PlayerID, clientID: ClientID, sessionID: SessionID) async throws -> AnyCodable {
         // A direct caller: unfenced (#1055), today's sender rule.
         switch try await submit(envelope, KeeperCaller(playerID: playerID, clientID: clientID, sessionID: sessionID, ticket: .unfenced), enforcingLimits: false) {
