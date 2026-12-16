@@ -234,7 +234,8 @@ extension JoinFlipBeforeCommitTests {
         await adapter.setJoinFlipHeldForTesting(true)
         let requested = TestGate()
         defer { requested.open() }
-        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinSyncRequested, arrival: 1) { await requested.arrive() }.hook)
+        // Parked: the owed sync request stopped here is at rest for the fixture's settle.
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.joinSyncRequested, arrival: 1) { await AdapterTestPort(adapter: adapter).parked { await requested.arrive() } }.hook)
         let landID = await adapter.landIDForOutbound
         let join = Task {
             try await adapter.admitJoin(
