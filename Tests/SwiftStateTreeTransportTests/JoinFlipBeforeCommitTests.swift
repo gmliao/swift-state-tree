@@ -117,9 +117,10 @@ struct JoinFlipBeforeCommitTests {
         bound.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
         #expect(try await join.value?.playerID == player)
-        // The commit is an owed call that runs after the answer (#1588): read it after the owed
-        // calls end, not after the join's reply.
-        try #require(await withinHangBound { await adapter.waitForJoinAnswerOwedIdleForTesting() }, "the join answer's owed calls never ended")
+        // The commit is an owed call that runs after the answer (#1588): read it once the fixture
+        // settles (the owed calls with the cores and the writer), not after the join's reply.
+        let committed = await fixture.settle()
+        try #require(committed.isSettled, "the fixture never settled: \(committed)")
         #expect(await transport.mappingRecordForTesting(session, for: player).map { $0.holds == 0 && $0.active } == true)
         await transport.send(Data("to-player-after".utf8), to: .player(player))
         await transport.send(Data("marker".utf8), to: .session(session))
@@ -196,9 +197,10 @@ extension JoinFlipBeforeCommitTests {
         let answered = try await join.value
         #expect(answered?.completedInTurn == true && answered?.playerID == player, "the end didn't answer the flip's success: \(String(describing: answered))")
         #expect(await adapter.staleJoinAttemptsRefused == staleBefore, "the flipped join was counted stale against its connection")
-        // The hold's settle is an owed call of the join's answer: wait for it before reading the
-        // transport (the implicit-order sweep's owed-call delay, #1596).
-        try #require(await withinHangBound { await adapter.waitForJoinAnswerOwedIdleForTesting() }, "the join answer's owed calls never ended")
+        // The hold's settle is an owed call of the join's answer: settle the fixture before
+        // reading the transport (the implicit-order sweep's owed-call delay, #1596).
+        let ended = await fixture.settle()
+        try #require(ended.isSettled, "the fixture never settled: \(ended)")
         #expect(await transport.mappingHoldsTaken == 1)
         #expect(await transport.mappingHoldsSettled + transport.redundantMappingUndos == 1, "the start's hold wasn't settled once")
         #expect(await transport.lateMappingCommits == 0)
