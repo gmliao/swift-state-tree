@@ -486,13 +486,14 @@ public actor LandManager<State: StateNodeProtocol>: LandManagerProtocol where St
                 metadata: metadata
             )
             await holds.at(.publish)
-            // Same synchronous segment as the publication: a land whose initialization already
-            // failed (#104) is torn down, and its `onLandDestroyed` may have run before it was
-            // stored (found nothing to remove) or never reach this manager (no transport yet).
+            // Check in the publication segment. Initialization failure or an empty timeout can
+            // start teardown before publication. The removal callback may have found nothing
+            // to remove or never reached this manager if the transport was not attached.
             // Its drain flag is set before that callback, so a land not draining here is
             // removed by its callback later, as any other.
             guard !container.keeper.isDraining else {
-                logger.warning("Created land was torn down before it was published (its initialization failed)", metadata: [
+                let cause = container.keeper.destructionCause?.rawValue ?? "unknown"
+                logger.warning("Created land was torn down before it was published (\(cause))", metadata: [
                     "landID": .string(landID.stringValue),
                 ])
                 // Its teardown may have finished before its adapter was wired, so nothing in it

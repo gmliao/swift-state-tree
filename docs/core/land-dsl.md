@@ -46,7 +46,7 @@ A session is verified when the server vouches for the player it names: the conne
 
 Limit: a client with no authentication that reconnects by name can be refused with `JOIN_ALREADY_JOINED` until the server has seen its old connection close. After a connection that dropped without closing, that can take up to about 50 seconds (the keepalive's ping interval plus its pong timeout). The client retries, or the land turns `UnverifiedTakeover` on.
 
-A retry has a budget. Each refused join counts as a refused frame for its connection, and the count never goes back down while the connection lives. A connection that passes the budget is closed (`HANDSHAKE_REFUSED_FRAME_BUDGET`, 8 by default). So a client gets at most eight refused tries on one connection; after that it retries on a new connection. A refused connection can still join: once the old session has left, its next join succeeds.
+When reconnecting by name, each `JOIN_ALREADY_JOINED` refusal counts against the connection's refused-frame budget (`HANDSHAKE_REFUSED_FRAME_BUDGET`, 8 by default). The count never decreases during the connection's lifetime. A refused join can still succeed on the same connection once the old session leaves. With the default budget, retry on a new connection after eight counted refusals. The server closes the connection if the count exceeds the budget. A refusal because the land is shutting down does not count.
 
 ### What a takeover looks like
 
@@ -368,7 +368,8 @@ The `prepare` closure builds the resolver values from the State and the input, i
 
 - `Tick(every:)`: Game gameplay logic updates (can modify state)
 - `StateSync(every:)`: State synchronization (read-only callback, will be called)
-- `DestroyWhenEmpty(after:)`: Auto-close empty rooms. The timer starts when initialization completes. Each departure or refused join that leaves the land empty restarts the full delay. This delay also gives the first player time to join. Omit `DestroyWhenEmpty` for a land that should stay open. If the delay expires before a join reaches the land, even the join that created it, the land is destroyed and that join receives a retryable `JOIN_DENIED` ("Land is shutting down, retry the join").
+- `DestroyWhenEmpty(after:)`: Auto-close empty rooms. The timer starts when initialization completes. Each departure or refused join that leaves the land empty restarts the full delay. This delay also gives the first player time to join. Omit `DestroyWhenEmpty` for a land that should stay open. If the creating join stalls before it reaches the room, the server still collects the empty room when the delay expires.
+  Wait for that request to receive `JOIN_DENIED` with the message "Land is shutting down, retry the join". You can then send a fresh join on the open connection. Reconnect first if it closed. The code `JOIN_DENIED` alone does not establish that a retry is safe.
 - `PersistSnapshot(every:)`: Snapshot period
 - `OnInitialize` / `OnFinalize` / `AfterFinalize`. Like the input handlers, none of them throws after it writes (#593):
   - `OnFinalize` and the `DestroyWhenEmpty(after:_:)` handler take bodies that don't throw. `OnFinalize().prepare { } apply: { }` adds resolvers; `OnFinalize` has no `validate` stage. The land is ending, so nothing would act on a refusal: a body that calls throwing code handles its errors itself.
