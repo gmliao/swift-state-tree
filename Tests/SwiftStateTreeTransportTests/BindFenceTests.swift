@@ -471,6 +471,9 @@ struct BindFenceJoinEndTests {
         try #require(await closeGate.waitForArrivals(1), "stop never reached its close")
         gate.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
+        // The commit is an owed call after the answer (#1588): it lands before stop's close is
+        // let go, so stop's disconnect comes after it, as the row describes.
+        try #require(await withinHangBound { await f.adapter.waitForJoinAnswerOwedIdleForTesting() }, "the join answer's owed calls never ended")
         closeGate.open()
         try #require(await withinHangBound { await stop.value }, "stop never ended")
         #expect(await f.transport.lateMappingCommits == 1, "the commit after stop wasn't counted")

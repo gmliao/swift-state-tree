@@ -1317,6 +1317,9 @@ struct TransportAdapterDebugFreezeTests {
         defer { join.cancel() }
         try #require(await registered.waitForArrivals(1, within: testHangBound), "carol's join never registered")
         #expect(await f.adapter.isJoining(carol.session), "flipped while frozen")
+        // Carol's join sync request is an owed call after her answer (#1588): the baselines are
+        // read after it, so the resume's chain is the only thing they count.
+        try #require(await withinHangBound { await f.adapter.waitForJoinAnswerOwedIdleForTesting() }, "carol's owed calls never ended")
 
         // The resume's sync meets back-pressure: the writer-drain retry owns the rest.
         await f.adapter.setWriterBackPressureOverrideForTesting { true }

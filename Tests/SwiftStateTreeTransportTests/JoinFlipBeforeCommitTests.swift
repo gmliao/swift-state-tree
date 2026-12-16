@@ -111,6 +111,9 @@ struct JoinFlipBeforeCommitTests {
         bound.open()
         try #require(await withinHangBound { _ = await join.result }, "the join never ended")
         #expect(try await join.value?.playerID == player)
+        // The commit is an owed call that runs after the answer (#1588): read it after the owed
+        // calls end, not after the join's reply.
+        try #require(await withinHangBound { await adapter.waitForJoinAnswerOwedIdleForTesting() }, "the join answer's owed calls never ended")
         #expect(await transport.mappingRecordForTesting(session, for: player).map { $0.holds == 0 && $0.active } == true)
         await transport.send(Data("to-player-after".utf8), to: .player(player))
         await transport.send(Data("marker".utf8), to: .session(session))
