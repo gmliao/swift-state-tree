@@ -624,6 +624,29 @@ struct JoinPendingInboundTests {
         }
     }
 
+    // `setCommitSeamForTesting` is a debug build's hook.
+    #if DEBUG
+    @Test("A flip whose land's output gate is closed holds its deferred frames: no drain starts and nothing is routed (#1609, mutant M6)")
+    func closedGateHoldsTheDeferredFrames() async throws {
+        let h = try await PendingHarness.make()
+        try await h.joinPending()
+        for tag in ["a", "b"] { try await h.send(tag) }
+        // The gate closes in the flip's commit, after its flips and before its enqueue, as a
+        // failure found there would close it.
+        await h.adapter.setCommitSeamForTesting(.beforeEnqueue) { adapter in
+            adapter.outputGate.close(LandFailure(kind: .syncEncode, detail: "closed by the test", position: LandFailurePosition(stage: .syncPhase)))
+        }
+        await h.flip()
+        #expect(await h.adapter.isJoined(sessionID: h.session), "the commit didn't flip the join")
+        #expect(await h.adapter.inboundAfterFlipCount(h.session) == 2, "the deferred frames aren't held")
+        #expect(await h.adapter.inboundDrainsRunningForTesting() == 0, "a drain started on a closed gate")
+        try await bounded("no drain to wait for") { [adapter = h.adapter, session = h.session] in
+            await adapter.waitForInboundDrainForTesting(session)
+        }
+        #expect(await h.log == ["joined"], "a deferred frame was routed on a closed gate")
+    }
+    #endif
+
     @Test("A frame sent while its drain dispatches the first deferred one waits behind the rest")
     func orderAcrossTheFlip() async throws {
         let h = try await PendingHarness.make()
