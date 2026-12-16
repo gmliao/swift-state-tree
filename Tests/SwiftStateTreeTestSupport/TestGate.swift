@@ -81,6 +81,12 @@ package final class TestGate: @unchecked Sendable {
         for waiter in resumed { waiter.resume() }
     }
 
+    /// Whether `open()` was called, read under the gate's lock: true from inside `open()`'s own
+    /// segment, before it returns.
+    package var isOpened: Bool {
+        lock.withLock { isOpen }
+    }
+
     /// Number of `arrive()` calls so far.
     package var arrivalCount: Int {
         lock.lock()

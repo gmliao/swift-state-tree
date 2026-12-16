@@ -111,7 +111,7 @@ struct FixtureSettleTests {
         defer { gate.open() }
         let port = AdapterTestPort(adapter: harness.adapter)
         await harness.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.keeperJoinOutcome, arrival: 1) {
-            if parked { await port.parked { await gate.arrive() } } else { await gate.arrive() }
+            if parked { await port.parked(on: gate) } else { await gate.arrive() }
         }.hook)
         let call = harness.begin(join: "p1", session: "s1")
         #expect(await gate.waitForArrivals(1), "the answer never reached its hold")
@@ -124,6 +124,39 @@ struct FixtureSettleTests {
             #expect(await settle.settle(within: .milliseconds(300)) == .hung(notIdle: ["join answer's work"]))
         }
         gate.open()
+        _ = try await harness.reply(of: call)
+        let after = await settle.settle()
+        #expect(after.isSettled, "\(after)")
+    }
+
+    /// Review-2 on #1654: a parked hold that is opened is no longer at rest, from `open()` on.
+    /// The hold's body stops once more after its gate opens (`released`, not parked), which is
+    /// where the old unpark's hop left a window: the answer's work must read busy there, not at
+    /// rest before the work the gate let go runs.
+    @Test("an opened parked hold is busy until its body returns (Review-2 on #1654)")
+    func anOpenedParkedHoldIsBusy() async throws {
+        let harness = try await AdapterTestHarness(makeSettleFixtureLand(), initialState: SettleFixtureState(), transport: UntypedPayloadTransport())
+        let gate = TestGate(), released = TestGate()
+        defer { gate.open(); released.open() }
+        let port = AdapterTestPort(adapter: harness.adapter)
+        await harness.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.keeperJoinOutcome, arrival: 1) {
+            await port.parked(while: { !gate.isOpened }) {
+                await gate.arrive()
+                await released.arrive()
+            }
+        }.hook)
+        let call = harness.begin(join: "p1", session: "s1")
+        #expect(await gate.waitForArrivals(1), "the answer never reached its hold")
+        let settle = FixtureSettle(FixtureCores(keeper: harness.keeper, adapter: harness.adapter))
+        let held = await settle.settle()
+        #expect(held.isSettled, "a parked hold isn't at rest: \(held)")
+        gate.open()
+        #expect(await released.waitForArrivals(1), "the body never passed its gate")
+        // Read directly, no bound to expire: the opened hold's work is busy, though its body
+        // hasn't returned and its unpark hasn't run.
+        let cores = FixtureCores(keeper: harness.keeper, adapter: harness.adapter)
+        #expect(await cores.inFlight.joinAnswerWork > 0, "an opened hold still counted as parked")
+        released.open()
         _ = try await harness.reply(of: call)
         let after = await settle.settle()
         #expect(after.isSettled, "\(after)")
