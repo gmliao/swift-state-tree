@@ -1718,17 +1718,28 @@ package actor TransportAdapter: TransportDelegate {
 
     /// The keeper's leave of a disconnect's plan, which triggers the leave's sync. Awaited by the
     /// leave chain's `keeperLeave` worker, through the keeper port the flows' behavior holds.
-    /// A failure of OnLeave is logged and the disconnect goes on.
+    /// A failure of OnLeave is logged and the disconnect goes on. The adapter names the keeper's
+    /// entry by generation whenever the plan knows it (`memberEntry`): a direct join's client ID
+    /// need not be the transport's, and the keeper's identity leave drops a mismatched one
+    /// (#1586). If a host's keeper-only rejoin moved the entry on, the same keeper step falls
+    /// back to the plan's IDs, as the identity leave did.
     static func keeperLeave(_ plan: LeavePlan, keeper: any AdapterKeeperPort) async -> (any Error)? {
         guard let playerID = plan.playerID else { return nil }
         do {
-            if plan.attemptInFlight {
+            if let memberEntry = plan.memberEntry, plan.attemptInFlight {
+                // The in-flight join's own entry, by generation alone: the plan's IDs could
+                // name the entry that join inserts.
+                try await keeper.leaveEntry(playerID: playerID, generation: memberEntry)
+            } else if let memberEntry = plan.memberEntry {
+                // By generation, then by the plan's IDs if a host's keeper-only rejoin moved
+                // the entry on: one keeper step, no read across an await.
+                try await keeper.leaveEntryOrIdentity(playerID: playerID, generation: memberEntry, clientID: plan.clientID, sessionID: plan.sessionID)
+            } else if plan.attemptInFlight {
                 // No generation: the binding was made by `registerSession`, which makes no
                 // keeper entry. An entry a host put in the keeper for that player by a join on
                 // the keeper directly isn't left here: the public leave names entries by client
                 // and session, and could remove the one the join in flight inserted under the
                 // same IDs. The host that made it leaves it.
-                if let memberEntry = plan.memberEntry { try await keeper.leaveEntry(playerID: playerID, generation: memberEntry) }
             } else {
                 try await keeper.leave(playerID: playerID, clientID: plan.clientID, sessionID: plan.sessionID)
             }
@@ -3203,7 +3214,10 @@ package actor TransportAdapter: TransportDelegate {
     ///
     /// Two joins of one player without a `joinAttempt` (the router passes one) are ordered by
     /// their arrival at the land's join intake, not by their call order: the one that arrives
-    /// last takes the player over (#546 B3-3d D1). Join through `LandRouter` for call order.
+    /// last takes the player over (#546 B3-3d D1). Join through `LandRouter` for call order:
+    /// with a `joinAttempt`, the keeper's intake refuses an attempt older than the player's
+    /// entry's or an in-flight attempt's (#548). An older attempt whose newer one has already
+    /// left joins: there is nothing newer to protect.
     public func performJoin(
         playerSession: PlayerSession,
         clientID: ClientID,
@@ -3280,7 +3294,10 @@ package actor TransportAdapter: TransportDelegate {
     ///
     /// Two joins of one player without a `joinAttempt` (the router passes one) are ordered by
     /// their arrival at the land's join intake, not by their call order: the one that arrives
-    /// last takes the player over (#546 B3-3d D1). Join through `LandRouter` for call order.
+    /// last takes the player over (#546 B3-3d D1). Join through `LandRouter` for call order:
+    /// with a `joinAttempt`, the keeper's intake refuses an attempt older than the player's
+    /// entry's or an in-flight attempt's (#548). An older attempt whose newer one has already
+    /// left joins: there is nothing newer to protect.
     ///
     /// `sessionID` is never reused across connections: a host or transport passes a fresh ID for every connection, also after the old one is fully gone (the contract, #652).
     /// Transport-level `.player` routing (`WebSocketTransport.send(_:to: .player(_))`) starts at
@@ -3523,10 +3540,9 @@ package actor TransportAdapter: TransportDelegate {
             staleJoinAttemptsRefused += 1
             return nil
         }
-        if let joinAttempt {
-            memberJoinAttempts[sessionID] = joinAttempt
-            voidOlderAttempts(than: joinAttempt, of: PlayerID(playerSession.playerID), sessionID: sessionID)
-        }
+        // An older attempt of the player on another session that reaches the keeper's intake
+        // after this one is refused there, by its router attempt number (#548).
+        if let joinAttempt { memberJoinAttempts[sessionID] = joinAttempt }
 
         // The handle exists, and the record is written, before any await: a disconnect, a
         // close or the budget that comes while the join is on its way to its intake finds it.
@@ -3549,7 +3565,8 @@ package actor TransportAdapter: TransportDelegate {
             services: LandServices(),
             admitThroughTransport: true,
             attemptEnded: attemptEnded,
-            inserted: inserted
+            inserted: inserted,
+            routerAttempt: joinAttempt
         )
         var record = JoinAttemptRecord(
             handle: handle, authInfo: authInfo, joinResponse: joinResponse, joinDeadline: joinDeadline,
@@ -4285,29 +4302,6 @@ package actor TransportAdapter: TransportDelegate {
             other != sessionID && record.isLive && (record.attempt ?? 0) > attempt && record.names(playerID)
         }
     }
-
-    /// Ends the player's older router attempts on other sessions still short of their admission
-    /// (#546 B3-3d D1, 1c-2d), in the act of the newer attempt, before its keeper join. With the
-    /// start off the land lane, an older attempt can pass its own stale check and then reach the
-    /// keeper's intake after this one inserted: the intake would take over the newer entry (row
-    /// r6b). The keeper reads the void at its join's begin and every step before the insert
-    /// (the budget's path), so the older join is refused there. A direct join has no attempt
-    /// number and keeps newest-arrival-wins at the keeper's intake.
-    private func voidOlderAttempts(than attempt: UInt64, of playerID: PlayerID, sessionID: SessionID) {
-        var voided = false
-        for (other, record) in joinAttempts where other != sessionID && record.isLive && record.state == .started && record.names(playerID) { // unordered: per-session-bookkeeping
-            guard let older = record.attempt, older < attempt, let end = record.attemptEnd else { continue }
-            if end.voidBySupersede() {
-                olderAttemptsVoidedByNewer += 1
-                voided = true
-            }
-        }
-        if voided { keeper.wakeVoidedJoins() }
-    }
-
-    /// Older router attempts a newer one of their player ended before their admission
-    /// (`voidOlderAttempts`, #546 B3-3d D1).
-    package private(set) var olderAttemptsVoidedByNewer = 0
 
     /// Inbound ingress: decides where a frame goes, and dispatches it only when its session has
     /// no queue (#69). A joining session's frames are deferred to its flip; a flipped session

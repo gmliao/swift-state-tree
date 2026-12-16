@@ -584,6 +584,9 @@ struct KeeperPlayerEntry: Sendable {
     var deviceID: String?
     var isGuest: Bool
     var metadata: [String: String]
+    /// The router's attempt number of the join that inserted this entry, nil for a join no router
+    /// numbered (#548): an older attempt's intake is refused against it (`joinIntake`).
+    var routerAttempt: UInt64?
 
     init(deviceID: String? = nil, isGuest: Bool = false, metadata: [String: String] = [:]) {
         clientID = nil

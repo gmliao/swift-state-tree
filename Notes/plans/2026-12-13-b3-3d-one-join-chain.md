@@ -70,7 +70,7 @@ The map can't sit inside `makeJoinStart`: that function is synchronous, and `map
 
 D1's first check (§2 D1) assumed the attempt fence also fences the keeper's intake. It doesn't. The keeper's intake (`joinIntake`) reads the player's entry and takes over a live one; no router attempt number reaches it. The adapter's `staleJoinAttempt` runs only in the older attempt's act. So with the start off the land lane, an older attempt held past its act and before its intake could take over a newer session's entry. Row r6b is red at 1c-2d's lane change (74eba30a1).
 
-The fix in 1c-2d: the newer attempt's act ends the player's older router attempts on other sessions that are still at `keeperStarted` (`JoinAttemptEnd.voidBySupersede()`, one locked decision as `expire()`), and wakes the keeper (`wakeVoidedJoins`). The keeper reads the void at the join's begin, through the caller flag (`callerCancelled`), the budget's path. So the older join is refused before its intake. An older attempt already admitted is left to the newer join's takeover, as before. Mutant M-A (no void) turns r6b red.
+The fix in 1c-2d: the newer attempt's act ends the player's older router attempts on other sessions that are still at `keeperStarted` (`JoinAttemptEnd.voidBySupersede()`, one locked decision as `expire()`), and wakes the keeper (`wakeVoidedJoins`). The keeper reads the void at the join's begin, through the caller flag (`callerCancelled`), the budget's path. So the older join is refused before its intake. An older attempt already admitted is left to the newer join's takeover, as before. Mutant M-A (no void) turns r6b red. (Replaced by #548's keeper intake: the router's attempt number is checked at `joinIntake`, and the void is deleted.)
 
 Replay: the void adds a writer to an existing flag (`JoinAttemptEnd.ended`, also written by the router's disconnect and the budget's expiry), read through the existing caller-flag channel; its wake is the recorded `.joinVoided` mail (§R5.3). No new kind of read.
 
@@ -1705,3 +1705,5 @@ Round 3 (rev 3, GO with two shoulds, folded in rev 3a):
 Probes: none — wording only: host and session names replaced with neutral wording; no claim changes.
 
 Probes: P16.4-b (`Notes/plans/probes/2026-12-13-b3-3d-one-join-chain/P16.4-b-join-error-census.md`, output `P16.4-b-join-error-census.out`) rerun at #1588's head: its earlier header named ebf6354b4, which a rebase left off every branch; the census's matches and lines are unchanged.
+
+Probes: none — a pointer only: D1's void is noted as replaced by #548's keeper intake; the claim is pinned by #548's rows (r6b, the in-flight row), not by a probe.
