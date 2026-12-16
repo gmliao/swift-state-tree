@@ -573,11 +573,35 @@ struct JoinPendingInboundTests {
     }
     #endif
 
-    // The rebind's queue end is pinned at `registerBind` only. The join end's bind renews the
-    // ticket the same way, but no row reaches it with a queue: a joined session's join as
-    // another player is refused before the keeper's join (`admitJoin`, #1469), so its bind never
-    // rebinds a flipped session. The census row below checks that its queue end is there.
-    @Test("A registration that rebinds the session to another player ends its inbound queue: the earlier player's popped frame isn't routed as the new one (#1609)")
+    /// Rejoin the same player on a new keeper entry while the old drain is held.
+    /// #1469 refuses another player on this session, and #1188 refuses the same live entry.
+    /// Park the removal until admission replaces the binding so the retire sees the new generation.
+    private func rejoinBeforeFlip(_ h: PendingHarness) async throws {
+        let player = PlayerID("p1")
+        let keeper = h.container.keeper
+        let old = try #require(await keeper.entryGenerationForRetireTests(player))
+        let notices = h.adapter.holdEntryNoticesForTesting()
+        do {
+            defer { notices.release() }
+            try await keeper.leaveEntry(playerID: player, generation: old)
+            #expect(notices.parked.contains(.removed(player, old)))
+            await h.adapter.setJoinFlipHeldForTesting(true)
+            let response = testJoinResponseBuilder(landID: await h.adapter.landIDForOutbound)
+            let admission = try await h.adapter.admitJoin(
+                playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev", metadata: [:]),
+                clientID: ClientID("c-rebind"), sessionID: h.session, authInfo: nil, joinResponse: response
+            )
+            _ = try #require(admission)
+            let current = try #require(await keeper.entryGenerationForRetireTests(player))
+            #expect(current != old)
+        }
+        _ = await h.adapter.waiterCountForTesting(.backgroundIdle)
+        #expect(await h.adapter.sessionsRemovedByHost == 0)
+        #expect(await !h.connection.closed, "the stale removal closed the new entry with 4018")
+        #expect(await h.adapter.inboundAfterFlipCount(h.session) == nil, "admission left the old queue")
+    }
+
+    @Test("A new entry ends the old inbound queue before its popped frame can reach the new generation (#1609)")
     func rebindEndsTheInboundQueue() async throws {
         let h = try await PendingHarness.make()
         try await h.joinPending()
@@ -587,15 +611,16 @@ struct JoinPendingInboundTests {
         await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.inboundDrainDispatch, arrival: 1) { await gate.arrive() }.hook)
         await h.flip()
         #expect(await gate.waitForArrivals(1), "p1's frame wasn't popped")
-        let outcome = await h.adapter.registerSession(sessionID: h.session, clientID: ClientID("c-rebind"), playerID: PlayerID("p2"), authInfo: nil)
-        #expect(outcome == .registered)
-        #expect(await h.adapter.inboundAfterFlipCount(h.session) == nil, "the rebind left p1's queue")
+        try await rejoinBeforeFlip(h)
+        await h.flip()
+        try await h.adapter.awaitJoined(sessionID: h.session)
         gate.open()
         try await bounded("the old drain's end") { [adapter = h.adapter, session = h.session] in
             await adapter.waitForInboundDrainForTesting(session)
         }
         #expect(await h.adapter.inboundDroppedForJoiningSessions == 1, "p1's popped frame isn't counted as dropped")
-        #expect(await h.log == ["joined"], "p1's frame was routed after the rebind")
+        #expect(await h.log == ["joined", "joined"], "the old frame was routed after the rebind")
+        #expect(await !h.connection.closed)
     }
 
     @Test("A later join's drain after a rebind: every deferred frame is applied or counted as dropped, none lost (#1609)")
@@ -603,36 +628,23 @@ struct JoinPendingInboundTests {
         let h = try await PendingHarness.make()
         try await h.joinPending()
         for tag in ["one", "two"] { try await h.send(tag) }
-        let gate = TestGate(), admitted = TestGate()
+        let gate = TestGate()
         defer { gate.open() }
-        // Open, so arrivals only count: p2's join reaches it once registered, before its flip.
-        admitted.open()
-        await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
-            .on(.inboundDrainDispatch, arrival: 1) { await gate.arrive() }
-            .on(.joinSyncRequested) { await admitted.arrive() }
-            .hook)
-        await h.flip()
-        #expect(await gate.waitForArrivals(1), "p1's first frame wasn't popped")
-        #expect(await h.adapter.registerSession(sessionID: h.session, clientID: ClientID("c-rebind"), playerID: PlayerID("p2"), authInfo: nil) == .registered)
-        // The adapter's own join of p2 on the session, held before its flip, with "three" deferred.
-        await h.adapter.setJoinFlipHeldForTesting(true)
         let adapter = h.adapter, session = h.session
-        let response = testJoinResponseBuilder(landID: await adapter.landIDForOutbound)
-        let join = Task {
-            try await adapter.performJoin( // keeper-entry: allow the adapter's own join of the rebound player, which the router refuses (Codex's overwrite probe, #1609)
-                playerSession: PlayerSession(playerID: "p2", deviceID: "dev", metadata: [:]),
-                clientID: ClientID("c-rebind"), sessionID: session, authInfo: nil, joinResponse: response
-            )
-        }
-        defer { join.cancel() }
-        #expect(await admitted.waitForArrivals(1), "p2's join wasn't admitted")
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.inboundDrainDispatch, arrival: 1) { await gate.arrive() }.hook)
+        await h.flip()
+        try #require(await gate.waitForArrivals(1), "p1's first frame wasn't popped")
+        try await rejoinBeforeFlip(h)
         try await h.send("three")
         await h.flip()
-        _ = try? await join.value
+        try await adapter.awaitJoined(sessionID: session)
         gate.open()
         try await bounded("the drains") { [adapter] in
             await adapter.waitForInboundDrainForTesting(session)
         }
+        #expect(await !h.connection.closed)
+        #expect(await h.log.allSatisfy { $0 != "one" && $0 != "two" })
         let applied = await h.log.filter { ["one", "two", "three"].contains($0) }.count
         #expect(await h.adapter.inboundDroppedForJoiningSessions + applied == 3, "a frame was lost: applied \(applied)")
     }
@@ -683,22 +695,18 @@ struct JoinPendingInboundTests {
                 sites += Array(repeating: "\(function) \(kind)", count: count)
             }
         }
-        // `registerBind`, `bindJoin` and `admitJoining` replace a live ticket and end the
-        // session's inbound queue there (`endInboundQueue`). `_registerSessionQueued` and
-        // `withInitialSync` issue only when the session has no ticket, so it has no queue.
+        // `admitJoining` replaces a live ticket and ends the
+        // session's inbound queue there (`endInboundQueue`).
         // Ends (#1069): `endSessionOwnState` (a disconnect) and `endServerClosedSession` (a
         // supersede, a retire) end a member's ticket and its inbound queue with it.
-        // `releaseRegistrationTicket` ends a ticket only when the session isn't a member, and
         // `abandonJoining` before the join's flip: neither session has a flipped queue (the
         // abandon discards the deferred frames, `discardDeferredInbound`).
         #expect(sites == [
-            "endSessionOwnState end", "_registerSessionQueued issue", "registerBind renew",
-            "releaseRegistrationTicket end", "withInitialSync issue", "admitJoining issue",
-            "endServerClosedSession end", "abandonJoining end", "bindJoin renew",
+            "endSessionOwnState end",
+            "admitJoining issue",
+            "endServerClosedSession end", "abandonJoining end",
         ], "a new site that renews, issues or ends the session's ticket must end its inbound queue; list it here")
-        for replacing in ["registerBind", "bindJoin", "admitJoining"] {
-            #expect(bodies[replacing]?.contains("endInboundQueue(sessionID)") == true, "\(replacing) doesn't end the inbound queue")
-        }
+        #expect(bodies["admitJoining"]?.contains("endInboundQueue(sessionID)") == true, "admission does not end the inbound queue")
         #expect(bodies["endSessionOwnState"]?.contains("endInboundQueue(sessionID)") == true, "the disconnect doesn't end the inbound queue")
         #expect(bodies["endServerClosedSession"]?.contains("endInboundQueue(old)") == true, "the supersede's and the retire's end doesn't end the inbound queue")
         #expect(bodies["abandonJoining"]?.contains("discardDeferredInbound(of: sessionID)") == true, "the abandon doesn't discard the deferred frames")

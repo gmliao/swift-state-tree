@@ -244,9 +244,7 @@ enum KeeperInput: Sendable {
     /// the call's flag. It only wakes a join parked on its player's leave, which the flag then
     /// voids; every other pre-insert step reads the flag itself. A `.control` input.
     case joinCallerCancelled
-    /// `submitSyncStream`'s drafts (the adapter's awaited callers: the `.legacyCycle` branch, the
-    /// disconnect's clear). `outsideTurn`: the adapter's standalone registration and fallback
-    /// admission, as the keeper's entry takes it (K2 §16 item 6).
+    /// Drafts submitted by the adapter when it clears a session's sync stream.
     case syncStreamDraft([SyncStreamDraft], outsideTurn: Bool)
 
     // Results of `run`.
@@ -1031,7 +1029,6 @@ extension KeeperModel {
             stepRunningOnFailure(behavior, store, &turn) { m, side, _ in
                 side.sharedDrainFlag.set(cause: cause)
                 m.players.removeAll()
-                m.noteEntriesCleared(behavior)
                 side.playerServices.removeAll()
                 m.membership.clearForTeardown()
             }
@@ -3146,7 +3143,6 @@ extension KeeperModel {
         guard drainPhase == .notStarted, !draining, initializationFailure == nil, behavior.config.mode == .live else {
             stepRunningOnFailure(behavior, store, &turn) { m, side, _ in
                 m.players.removeAll()
-                m.noteEntriesCleared(behavior)
                 side.playerServices.removeAll()
                 m.membership.clearForTeardown()
                 m.dropPendingInputs(behavior, &side, reason: "forceShutdown")
@@ -3239,7 +3235,6 @@ extension KeeperModel {
     mutating func tearDownAfterFailedInitialization(_ behavior: KeeperBehavior, _ store: KeeperSideStore, _ turn: inout Turn<KeeperModel>) {
         stepRunningOnFailure(behavior, store, &turn) { m, side, _ in
             m.players.removeAll()
-            m.noteEntriesCleared(behavior)
             side.playerServices.removeAll()
             m.membership.clearForTeardown()
             m.dropPendingInputs(behavior, &side, reason: "initialization failed")

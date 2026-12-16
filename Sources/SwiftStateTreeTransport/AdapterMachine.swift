@@ -3,11 +3,8 @@ import SwiftStateTree
 import SwiftStateTurns
 
 /// `TransportAdapter`'s turn machine (#546; plans `Notes/plans/2026-12-05-adapter-b1-b2-on-the-turn-core.md`
-/// §3 and `Notes/plans/2026-12-09-b2-adapter-chains.md`). B2-1 gives it the adapter's two
-/// background syncs as flows (#954's chain API): the behind-commit repair and the lag timer's
-/// sync request (`AdapterFlows`). Each was a `Task` the adapter kept by id; each is now a flow
-/// instance, whose end is its retirement, and the test waits for them are barrier waits of the
-/// machine's own (`.backgroundIdle`, `.lagSyncRetired`).
+/// §3 and `Notes/plans/2026-12-09-b2-adapter-chains.md`). The lag timer requests a sync through a flow.
+/// Tests wait for its retirement on the machine's backgroundIdle and lagSyncRetired barriers.
 ///
 /// Non-generic: it holds no `State`-typed value. B2's `State`-typed reads go through the land's
 /// one erasure point (`LandOps`, #1097), not through this type. Its steps start no work and
@@ -17,9 +14,6 @@ import SwiftStateTurns
 @TurnMachine
 package struct AdapterMachine: FlowHost {
     package enum Input: Sendable {
-        /// Begins a behind-commit repair (`AdapterFlows.repair`): a sync after a delay, under the
-        /// binding the repair was armed under.
-        case repair
         /// Begins the lag timer's sync request for `epoch` (`AdapterFlows.lagSync`), unless one of
         /// that epoch is live: one request in flight per epoch.
         case lagSync(epoch: UInt64)
@@ -46,9 +40,6 @@ package struct AdapterMachine: FlowHost {
         /// Begins a disconnect's leave chain (`AdapterFlows.disconnect`, B3-1b): its caller is
         /// answered once the keeper's leave returned and the player's state was cleared.
         case disconnect(MembershipItem)
-        /// Begins a registration's chain (`AdapterFlows.register`, #546 B3-1): its caller is
-        /// answered once the bind ran, or refused if it never got its lanes.
-        case register(MembershipItem)
         /// The teardown's epoch end (G1): the epoch moves, and every join start that hasn't
         /// started its body ends.
         case membershipTeardown
@@ -191,10 +182,6 @@ package struct AdapterMachine: FlowHost {
         case freezeDeferSync
         /// Tests: how many callers wait on `key` (`Turn.waiterCount(on:)`).
         case waiterCountForTesting(BarrierKey)
-        /// Row c's fence for a binding of `player` (#546): `.applied(true)` when a read of
-        /// `entry` (nil: none, when the last issue was `lastIssued`) still binds. As every entry,
-        /// it takes the mailbox first, so the keeper's notices posted before it are counted.
-        case entryReadBinds(PlayerID, entry: Epoch?, lastIssued: Epoch)
         /// A join answer's decision takes its answer (#546 B3-3d 1c-2c, §R5.4, §R6.11): removed
         /// from the table in this query's step, `.joinAnswer(nil)` when it isn't there.
         case takeJoinAnswer(JoinAttemptIdentity)
@@ -212,13 +199,7 @@ package struct AdapterMachine: FlowHost {
     /// removed a player's entry, or cleared them all (`KeeperEntryNoticeSink`, which the adapter
     /// installs on its keeper).
     package enum Mail: Sendable {
-        case entryInserted(PlayerID, Epoch)
         case entryRemoved(PlayerID, Epoch)
-        /// Removed by a takeover's kick (`KeeperEntryNotice.takenOver`): a removal for the fence
-        /// only; the takeover ends the old session itself.
-        case entryTakenOver(PlayerID, Epoch)
-        /// Every entry was cleared (the land's end). Terminal; the keeper's slot latches it too.
-        case entriesCleared
         /// A join attempt's answer (#546 B3-3d 1c-2c, plan §R5.1), posted on the credit its
         /// intake reserved, by its owed command's one exit: every return, throw and cancel.
         case joinAnswered(JoinAnswer)
@@ -339,12 +320,6 @@ package struct AdapterMachine: FlowHost {
     /// The membership epoch: moved by each teardown. The membership flow's `.generation` for a
     /// join start (G1's intake fence): the core stamps it at the start's admission (#1266).
     package var membershipEpoch: UInt64 = 0
-    /// Row c's two marks per player (#546), raised only by the keeper's notices (`Mail`). Kept for
-    /// the land's life: a stale read must stay refusable after the player's state is cleared.
-    package var entryMarks: [PlayerID: EntryMarks] = [:]
-    /// Row c: the keeper cleared every entry (`entriesCleared`, the land's shutdown or failure).
-    /// Terminal: no read binds after it, an absent entry's included (Review on #1269).
-    package var entriesClearedForGood: Bool = false
     /// Join answers taken and not yet decided, by attempt (#546 B3-3d 1c-2c): the mail's step
     /// records one, its decision's query removes it (§R5.4, §R6.11).
     package var joinAnswers: [JoinAttemptIdentity: JoinAnswer] = [:]
@@ -389,7 +364,7 @@ package struct AdapterMachine: FlowHost {
     /// (`AdapterFlowBehavior.membershipStartIndex`).
     package func flowBeginTarget(for input: Input) -> (definition: Int, value: any FlowValue)? {
         switch input {
-        case .membership(let item), .disconnect(let item), .register(let item):
+        case .membership(let item), .disconnect(let item):
             (AdapterFlowBehavior.membershipStartIndex(for: item), item)
         default:
             nil
@@ -403,7 +378,7 @@ package struct AdapterMachine: FlowHost {
 
     package func inputPolicy(for input: Input) -> InputPolicy<Key> {
         switch input {
-        case .actionReceived, .awaitIdle, .awaitLagSyncRetired, .membership, .disconnect, .register, .awaitInboundDrainEnded, .awaitInboundDrainsOut,
+        case .actionReceived, .awaitIdle, .awaitLagSyncRetired, .membership, .disconnect, .awaitInboundDrainEnded, .awaitInboundDrainsOut,
              .freezeAwaitSettled, .freezeAwaitResumed, .freezeAwaitResumedForTesting, .freezeAwaitParkedForTesting, .freezeAwaitLateSettlesForTesting: .normal(waitsFor: nil, belongsTo: nil)
         default: .control
         }
@@ -412,8 +387,6 @@ package struct AdapterMachine: FlowHost {
     package mutating func handle(_ input: Input, _ turn: inout Turn<AdapterMachine>) {
         checkLanesDrained()
         switch input {
-        case .repair:
-            flowBegin(turn.behavior.repairStart, value: true, &turn)
         case .lagSync(let epoch):
             // A request of an older epoch (stopped or restarted since it was queued) begins
             // nothing, as the tick and the after-pass ignore one (Review on #1236).
@@ -444,7 +417,7 @@ package struct AdapterMachine: FlowHost {
             if lagTimerInterval != nil { turn.emit(.lagViewNeeded(epoch: lagTimerEpoch), for: .lagTimer) }
         case .result, .resume, .timer:
             flowRoute(input, &turn)
-        case .membership(let item), .disconnect(let item), .register(let item):
+        case .membership(let item), .disconnect(let item):
             beginMembership(item, &turn)
         case .membershipTeardown:
             endMembershipEpoch(&turn)
@@ -579,9 +552,6 @@ package struct AdapterMachine: FlowHost {
             return .count(endAllInboundQueues())
         case .takeMailbox:
             return .done
-        case .entryReadBinds(let player, let entry, let lastIssued):
-            if entriesClearedForGood { return .applied(false) }
-            return .applied((entryMarks[player] ?? EntryMarks()).binds(entry: entry, lastIssued: lastIssued))
         case .lagTick(let epoch, _) where epoch != lagTimerEpoch:
             return .stopped
         case .lagTimerAfterPass(let epoch, let goesOn, let at):
@@ -596,28 +566,15 @@ package struct AdapterMachine: FlowHost {
         return answerLag(query, &turn)
     }
 
-    /// A keeper notice (row c): an insert raises `currentAt`, a removal `retiredThrough` and asks
-    /// for the retire of the sessions bound to the removed entry (#1069).
+    /// A keeper removal requests retirement of sessions bound to that entry's generation (#1069).
     package mutating func handleMail(_ mail: Mail, _ turn: inout MailTurn<AdapterMachine>) {
-        // The core takes its mailbox: an overflowed notice sink is current again under a new
-        // generation (Review on #1269), so only reads from after the gap bind.
         turn.behavior.entryNoticeSink.recoverAfterMailboxTake()
         switch mail {
-        case .entryInserted(let player, let generation):
-            entryMarks[player, default: EntryMarks()].currentAt = max(entryMarks[player]?.currentAt ?? Epoch(rawValue: 0), generation)
         case .entryRemoved(let player, let generation):
-            entryMarks[player, default: EntryMarks()].retiredThrough = max(entryMarks[player]?.retiredThrough ?? Epoch(rawValue: 0), generation)
             // Every removal, whoever made it: the flush finds no session when the adapter's own
             // leave, disconnect or supersede unbound it first (idempotent by generation).
             if !turn.isLive(.entryRetires) { _ = turn.start(.entryRetires) }
             turn.emit(.retireSessionsOfEntry(player, generation), for: .entryRetires)
-        case .entryTakenOver(let player, let generation):
-            // A takeover's kick: the takeover's own retirement ends the old session, as a
-            // supersede (4017), at the kick or at the newer session's admission. Retiring it
-            // here, between the two, would close it with 4018 instead.
-            entryMarks[player, default: EntryMarks()].retiredThrough = max(entryMarks[player]?.retiredThrough ?? Epoch(rawValue: 0), generation)
-        case .entriesCleared:
-            entriesClearedForGood = true
         case .joinAnswered(let answer):
             // The step records the answer and asks for its decision; nothing else (§R5.4 step 1).
             joinAnswers[answer.identity] = answer

@@ -118,10 +118,7 @@ private func makeFixture(
     return Fixture(keeper: keeper, adapter: adapter, sent: sent)
 }
 
-/// The builder-less join, kept for `unattachedJoinIsRefused` only: a keeper without its
-/// transport has no in-turn join, and since #546 B3-3d 1c-2c refuses it `.notAttached`
-/// (it retired `joinBeforeSetTransport`, which admitted it).
-private func legacyJoin(
+private func joinUnattached(
     _ fixture: Fixture,
     session: SessionID,
     client: ClientID,
@@ -132,7 +129,8 @@ private func legacyJoin(
         playerSession: PlayerSession(playerID: player.rawValue, deviceID: "dev-\(client.rawValue)", metadata: [:]),
         clientID: client,
         sessionID: session,
-        authInfo: nil
+        authInfo: nil,
+        joinResponse: testJoinResponseBuilder(landID: "joining-admission")
     ) }
     return try #require(result)
 }
@@ -295,14 +293,14 @@ struct TransportAdapterJoiningAdmissionTests {
 
     /// §R16.4.8 (#546 B3-3d 1c-2c, red first): an adapter that isn't its keeper's transport
     /// can't have a join admitted in a keeper step, so the join is refused with `.notAttached`
-    /// and admits nothing. Today the adapter's own fallback admits it (`joinEndAdmit`).
+    /// and admits nothing.
     @Test("An unattached join is refused with notAttached, and leaves no member, mapping or keeper entry")
     func unattachedJoinIsRefused() async throws {
         let fixture = await makeFixture(tick: true, attachTransport: false)
         let s1 = SessionID("s1"), player = PlayerID("p1")
         var thrown: (any Error)?
         do {
-            _ = try await legacyJoin(fixture, session: s1, client: ClientID("c1"), player: player)
+            _ = try await joinUnattached(fixture, session: s1, client: ClientID("c1"), player: player)
         } catch {
             thrown = error
         }
