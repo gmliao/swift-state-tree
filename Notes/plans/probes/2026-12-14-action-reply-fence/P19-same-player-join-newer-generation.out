@@ -1,0 +1,22 @@
+# commit 55a2570a06619d278272dd1ff1d36b8e4aae8d29 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== run 1
+◇ Test "PROBE P19: a same-player performJoin with a newer generation on a joined session while its answer is held" started.
+PROBE P19 second join: returned nil generation before=Optional(1) after=Optional(1)
+PROBE P19 after old disconnect: joined=false generation=nil
+PROBE P19 answer A reached the session after the second join: false
+✔ Test "PROBE P19: a same-player performJoin with a newer generation on a joined session while its answer is held" passed after 0.021 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.021 seconds.
+== run 2
+◇ Test "PROBE P19: a same-player performJoin with a newer generation on a joined session while its answer is held" started.
+PROBE P19 second join: returned nil generation before=Optional(1) after=Optional(1)
+PROBE P19 after old disconnect: joined=false generation=nil
+PROBE P19 answer A reached the session after the second join: false
+✔ Test "PROBE P19: a same-player performJoin with a newer generation on a joined session while its answer is held" passed after 0.016 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.016 seconds.
+== run 3
+◇ Test "PROBE P19: a same-player performJoin with a newer generation on a joined session while its answer is held" started.
+PROBE P19 second join: returned nil generation before=Optional(1) after=Optional(1)
+PROBE P19 after old disconnect: joined=false generation=nil
+PROBE P19 answer A reached the session after the second join: false
+✔ Test "PROBE P19: a same-player performJoin with a newer generation on a joined session while its answer is held" passed after 0.016 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.016 seconds.

@@ -45,7 +45,9 @@ extension TransportAdapter {
     /// Test-only: no serving path calls this. Bound with no keeper entry, the session's input is
     /// unfenced, so the keeper applies it for a player that never joined; a production caller
     /// would open that path into the serving adapter, which today fences every sender with its
-    /// entry's generation (#1105, 2d).
+    /// entry's generation (#1105, 2d). It would also reopen #1312's q2g gap: a newer
+    /// connection registered under the ID leaves the old connection's action ticket current.
+    /// `scripts/check-register-session-callers.py` refuses a call outside Tests/.
     ///
     /// - Parameters:
     ///   - connectionGeneration: The transport connection generation read when the session's
