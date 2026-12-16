@@ -336,6 +336,34 @@ struct KeeperOnlyLeaveRetireInStepTests {
         #expect(await connection.closes.contains(SessionClose.Code.removedByHost) == false)
     }
 
+    /// r1 (Q3, the actor path): a removal in the mailbox, its wake held, when the session's own
+    /// disconnect runs. The session ends once: the removal is stepped at the disconnect's first
+    /// mailbox take and retires it, and the detach finds no member (one OnLeave, no second end).
+    @Test("A removal pending across the session's own disconnect: one end, at most one close")
+    func removalPendingAcrossTheDisconnect() async throws {
+        let f = try await HostRemovalFixture()
+        let connection = try await f.join("p1", session: "s1", client: "c1")
+        let g1 = try #require(await f.generation("p1"), "control: no keeper entry")
+        let hold = f.adapter.holdEntryNoticesForTesting()
+        try await f.keeperLeave("p1", client: "c1", session: "s1")
+        _ = hold.park.takeAll()
+        let appended = TestGate()
+        let posting = Task { await f.adapter.postForTesting(.entryRemoved(PlayerID("p1"), g1), afterAppend: { await appended.arrive() }) }
+        #expect(await appended.waitForArrivals(1), "control: the removal wasn't appended")
+        #expect(await withinHangBound { await f.transport.handleDisconnection(sessionID: SessionID("s1")) }, "the disconnect never ended")
+        appended.open()
+        _ = await posting.value
+        await f.takeNotices()
+        // The disconnect's first core entry takes the mailbox before its detach (no mail can be
+        // appended inside the detach's segment: the keeper shares the executor), so the removal
+        // is stepped first and retires the bound session once; the detach then finds nothing.
+        #expect(await f.adapter.sessionsRemovedByHost == 1, "the removal wasn't stepped before the detach")
+        let closes = await connection.closes
+        #expect(closes.count <= 1, "two closes: \(closes)")
+        let counts = await f.counts()
+        #expect(counts.players == 0 && counts.leaves == 1, "\(counts)")
+    }
+
     /// H2: a removal notice in the adapter's mailbox, not yet stepped, when a keeper step calls
     /// into the adapter (a takeover's kick: `retireSessionInStep` → `endSupersededSession`, whose
     /// core queries take the mailbox first). The retire must not run inside the keeper's step.

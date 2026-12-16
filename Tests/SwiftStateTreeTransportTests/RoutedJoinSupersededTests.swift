@@ -638,8 +638,8 @@ struct RoutedJoinSupersededAtFlipTests {
         let generation = try #require(await h.container.keeper.entryGenerationForRetireTests(PlayerID("p1")), "control: no keeper entry")
         try await h.container.keeper.leaveEntry(playerID: PlayerID("p1"), generation: generation)
         let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
-        #expect(closed, "the retire didn't close the session")
-        #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "the router's flip answer didn't end")
+        guard closed else { Issue.record("the retire didn't close the session: \(await connection.events)"); return }
+        guard await withinHangBound({ await h.router.waitForNoPendingFlipForTesting() }) else { Issue.record("the router's flip answer didn't end"); return }
         await adapter.waitForOutboundIdleForTesting()
         let events = await connection.events
         #expect(events == [
@@ -674,7 +674,7 @@ struct RoutedJoinSupersededAtFlipTests {
         #expect(await adapter.sessionsRemovedByHost == 1, "control: the leave didn't retire the session")
         decision.open()
         #expect(await routedEnded.waitForArrivals(1), "the routed join's handler didn't return")
-        #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "the router's flip answer didn't end")
+        guard await withinHangBound({ await h.router.waitForNoPendingFlipForTesting() }) else { Issue.record("the router's flip answer didn't end"); return }
         #expect(await withinHangBound { await adapter.waitForJoinAnswerOwedIdleForTesting() }, "the join answer's owed calls never ended")
         await adapter.waitForOutboundIdleForTesting()
         await h.container.keeper.waitForInFlightWorkForTesting()
@@ -711,8 +711,8 @@ struct RoutedJoinSupersededAtFlipTests {
         _ = await adapter.outboundWriter.finish(timeout: .seconds(1))
         try await h.container.keeper.leaveEntry(playerID: PlayerID("p1"), generation: generation)
         let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
-        #expect(closed, "the retire didn't close the session")
-        #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "the router's flip answer didn't end")
+        guard closed else { Issue.record("the retire didn't close the session: \(await connection.events)"); return }
+        guard await withinHangBound({ await h.router.waitForNoPendingFlipForTesting() }) else { Issue.record("the router's flip answer didn't end"); return }
         await h.transport.flushSessionQueues()
         let events = await connection.events
         #expect(events == ["close:\(SessionClose.Code.removedByHost)"], "\(events)")
@@ -745,16 +745,20 @@ struct RoutedJoinSupersededAtFlipTests {
         guard await admitted.waitForArrivals(1) else { Issue.record("the routed join was never admitted"); return }
         let generation = try #require(await h.container.keeper.entryGenerationForRetireTests(PlayerID("p1")), "control: no keeper entry")
         try await h.container.keeper.leaveEntry(playerID: PlayerID("p1"), generation: generation)
-        #expect(await withinHangBound { await h.router.waitForNoPendingFlipForTesting() }, "the router's flip answer didn't end")
+        guard await withinHangBound({ await h.router.waitForNoPendingFlipForTesting() }) else { Issue.record("the router's flip answer didn't end"); return }
         // Before the transport's report of the close reaches the router.
         let frame = try JSONEncoder().encode(TransportMessage.join(
             requestID: "join-again", landType: "routed-supersede", landInstanceId: "one",
             playerID: "p1", deviceID: nil, metadata: StateUpdateFeature.joinMetadata))
+        let droppedBefore = await h.router.framesDroppedAfterRefusalForTesting
         await h.router.onMessage(frame, from: session)
+        // Dropped as a refused session's frame (`refusedSessions`, set because `.removedByHost`
+        // closes the session), not handled in the handshake the attempt's end returned it to.
+        #expect(await h.router.framesDroppedAfterRefusalForTesting == droppedBefore + 1, "the frame wasn't dropped as a refused session's")
         #expect(await h.router.refusedHandshakeFramesForTesting(session) == 0, "the frame was counted as a refusal")
         disconnect.open()
         let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
-        #expect(closed, "the retire didn't close the session")
+        guard closed else { Issue.record("the retire didn't close the session: \(await connection.events)"); return }
         await adapter.waitForOutboundIdleForTesting()
         let events = await connection.events
         #expect(events.filter { $0.hasPrefix("close:") } == ["close:\(SessionClose.Code.removedByHost)"], "\(events)")
@@ -791,7 +795,7 @@ struct RoutedJoinSupersededAtFlipTests {
         await h.transport.handleDisconnection(sessionID: new)
         newGate.open()
         let closed = await withinHangBound { await oldConnection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
-        #expect(closed, "the old session was never closed")
+        guard closed else { Issue.record("the old session was never closed"); return }
         let oldEvents = await oldConnection.events
         #expect(oldEvents.last == "close:\(SessionClose.Code.superseded)", "\(oldEvents)")
         #expect(await adapter.isJoined(sessionID: old) == false, "the old session is still bound")
@@ -815,7 +819,7 @@ struct RoutedJoinSupersededAtFlipTests {
         let generation = try #require(await h.container.keeper.entryGenerationForRetireTests(PlayerID("p1")), "control: no keeper entry")
         try await h.container.keeper.leaveEntry(playerID: PlayerID("p1"), generation: generation)
         let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
-        #expect(closed, "the retire didn't close the session")
+        guard closed else { Issue.record("the retire didn't close the session: \(await connection.events)"); return }
         let events = await connection.events
         #expect(events.first == "joinResponse", "\(events)")
         #expect(events.last == "close:\(SessionClose.Code.removedByHost)", "\(events)")
@@ -1897,7 +1901,7 @@ extension RoutedJoinSupersededAtFlipTests {
         await adapter.endSessionTicketsForTeardown()
         leaving.open()
         let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
-        #expect(closed, "the session wasn't closed")
+        guard closed else { Issue.record("the session wasn't closed: \(await connection.events)"); return }
         await adapter.setJoinFlipHeldForTesting(false)
         await adapter.waitForOutboundIdleForTesting()
         let events = await connection.events
@@ -1972,7 +1976,7 @@ extension RoutedJoinSupersededAtFlipTests {
         let newerJoin = try h.startRoutedJoin(newer, ended: newerEnded)
         defer { newerJoin.cancel() }
         let closed = await withinHangBound { await connection.waitFor { $0.contains { $0.hasPrefix("close:") } } }
-        #expect(closed, "the old session wasn't closed")
+        guard closed else { Issue.record("the old session wasn't closed: \(await connection.events)"); return }
         await adapter.setJoinFlipHeldForTesting(false)
         await adapter.waitForOutboundIdleForTesting()
         let events = await connection.events
