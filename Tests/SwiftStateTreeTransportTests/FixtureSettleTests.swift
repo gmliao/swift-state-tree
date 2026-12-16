@@ -160,18 +160,20 @@ struct FixtureSettleTests {
         defer { gate.open() }
         let session = SessionID("behind-marker")
         _ = await transport.handleConnection(sessionID: session, connection: GatedConnection(gate: gate))
-        let queued = HarnessGate()
+        // Open: it only counts the hook's first run, so the send goes in once.
+        let queued = TestGate()
+        queued.open()
         // The first pass's markers are queued: the send goes in behind them, owed when the
         // flush returns.
         await transport.setFlushMarkersQueuedForTesting {
-            guard !queued.isOpen else { return }
-            queued.open()
+            guard queued.arrivalCount == 0 else { return }
+            await queued.arrive()
             await transport.send(Data("behind".utf8), to: .session(session))
         }
         let fixture = FixtureSettle(FixtureCores(keeper: harness.keeper, adapter: harness.adapter, webSocket: transport))
         // The bound only ends a wait for an event the gate keeps from coming; it orders nothing.
         #expect(await fixture.settle(within: .milliseconds(300)) == .hung(notIdle: ["send drains"]))
-        #expect(queued.isOpen, "control: the send went in behind the markers")
+        #expect(queued.arrivalCount == 1, "control: the send went in behind the markers")
         gate.open()
         let after = await fixture.settle()
         #expect(after.isSettled, "\(after)")
