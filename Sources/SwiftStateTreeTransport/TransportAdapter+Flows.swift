@@ -559,6 +559,13 @@ extension TransportAdapter: FlowFenceHost {
         return nestedEntryProbeRefused ?? false
     }
 
+    /// Tests: runs `body` on the adapter inside its core's segment (`flush`), where a send
+    /// queues to the segment's end (#1312 M1, row m4: a sync commit that runs there).
+    package func runInCoreSegmentForTesting(_ body: @escaping @Sendable (isolated TransportAdapter) -> Void) {
+        coreSegmentBodyForTesting = body
+        send(.nestedEntryProbe(emits: true))
+    }
+
     /// The probe's entry, from a read, a step or `flush`. Each kind is one the actor makes: a
     /// lag query, the send that ends the lag syncs (none live here), a lag read.
     func noteNestedEntryProbe() {

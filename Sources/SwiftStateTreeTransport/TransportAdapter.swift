@@ -62,13 +62,12 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// After the initial sync read the state, before it checks its ticket and commits: the
     /// operation holds a state copy that a disconnect and rejoin can make stale (#98).
     case initialSyncAfterRead
-    /// A flipped session's deferred-inbound drain, before it dispatches its next frame (#69).
+    /// A flipped session's deferred-inbound drain, in its dispatch's effect after the core
+    /// popped the frame, before the dispatch's entry check (#69; #1312 M1, row m2).
     case inboundDrainDispatch
     /// A flipped session's deferred-inbound drain, after a frame's dispatch returned and before
-    /// the loop reads the session's queue again (#1033).
+    /// its result steps the next pop (#1033).
     case inboundDrainDispatched
-    /// A drain's Task, after its drain ended and it removed its own record (#610).
-    case inboundDrainEnded
     /// A decoded inbound frame in `dispatchInbound`, after it read the sender's membership stamp
     /// and before the routing table's call (#1039): the first point of the window in which the
     /// sender can leave and join again before its frame is handled.
@@ -649,24 +648,13 @@ package actor TransportAdapter: TransportDelegate {
         /// Encoded bytes of `heldEvents`.
         var heldBytes = 0
         /// Inbound frames from the session while its in-turn join waits for its flip (#69), in
-        /// arrival order: applied after the flip (`inboundAfterFlip`), dropped if the join fails.
+        /// arrival order: applied after the flip (the core's queue, #1312 M1), dropped if the join
+        /// fails.
         var deferredInbound: [Data] = []
         /// Bytes of `deferredInbound`.
         var deferredInboundBytes = 0
     }
 
-    /// A flipped session's deferred inbound frames, applied one at a time by its drain
-    /// (`drainInbound`) (#69). While the entry exists, new frames of the session are appended
-    /// here instead of dispatched, so none overtakes the deferred ones; it is removed only in
-    /// the segment that finds the queue empty after a dispatch.
-    struct InboundDrain: Sendable {
-        let ticket: SessionTicket
-        var frames: [Data]
-        var bytes: Int
-    }
-
-    /// Drains of flipped sessions' deferred inbound frames (#69).
-    var inboundAfterFlip: [SessionID: InboundDrain] = [:]
     /// Sessions closed for an inbound overflow after their flip, until their disconnect: their
     /// later frames are dropped and counted, never dispatched (#69). The close only ends the
     /// outbound side, and its disconnect can take up to the final-frame timeout to arrive.
@@ -682,44 +670,38 @@ package actor TransportAdapter: TransportDelegate {
     /// Test override of the deferred-inbound bound (`JoinFlipConfig.deferredInboundMax(Bytes)`).
     private var deferredInboundLimitOverride: (count: Int, bytes: Int)?
 
-    /// Frames waiting in the session's drain after its flip (tests).
+    /// Frames waiting in the session's drain after its flip (tests): nil when the session has
+    /// no queue (#1312 M1: the core's `inboundQueues`).
     func inboundAfterFlipCount(_ sessionID: SessionID) -> Int? {
-        inboundAfterFlip[sessionID]?.frames.count
+        core.read { $0.inboundQueues[sessionID]?.frames.count }
     }
 
-    /// The drain running for each session, and the token of the start that made it, so a test
-    /// can await its end in every build (#610). An entry goes when its drain's Task ends, so
-    /// none outlives the drain; the token keeps an ending drain from removing a later one's.
-    private var inboundDrainsRunning: [SessionID: (token: UInt64, task: Task<Void, Never>)] = [:]
-    private var nextInboundDrainToken: UInt64 = 0
-
-    /// Tests only: returns once the session's running drain has ended (it dispatched every frame
-    /// it held, or the session ended), or at once when none runs. Production never awaits it:
-    /// work that must follow a session's drained frames goes through the membership queue.
+    /// Tests only: returns once no drain of the session has a dispatch out (its last dispatch's
+    /// result stepped, or it found its session ended), or at once when none runs; also when the
+    /// caller's task is cancelled. Production never awaits it: work that must follow a
+    /// session's drained frames goes through the membership queue.
     func waitForInboundDrainForTesting(_ sessionID: SessionID) async {
-        await inboundDrainsRunning[sessionID]?.task.value
+        _ = try? await sendAndWait(.awaitInboundDrainEnded(sessionID), cancellation: .cancelsCall)
     }
 
-    /// Tests only: how many sessions have a drain running.
+    /// Tests only: returns once at most `atMost` drains have a dispatch out (a drain's end has
+    /// stepped), or when the caller's task is cancelled.
+    func waitForInboundDrainsOutForTesting(atMost: Int) async {
+        _ = try? await sendAndWait(.awaitInboundDrainsOut(atMost: atMost), cancellation: .cancelsCall)
+    }
+
+    /// Tests only: how many drains run (each has one dispatch out).
     func inboundDrainsRunningForTesting() -> Int {
-        inboundDrainsRunning.count
+        core.read { $0.inboundDrainsOut.count }
     }
 
-    /// Starts the session's drain in a Task of its own and records it until the Task ends.
-    private func startInboundDrain(_ sessionID: SessionID, ticket: SessionTicket) {
-        nextInboundDrainToken += 1
-        let token = nextInboundDrainToken
-        // `ticket` is the queue's this drain owns: a later join under the same session ID has
-        // a new one.
-        // Actor-isolated: the Task can't run before this segment records it.
-        let task = Task {
-            await self.drainInbound(sessionID, ticket: ticket)
-            if self.inboundDrainsRunning[sessionID]?.token == token {
-                self.inboundDrainsRunning.removeValue(forKey: sessionID)
-            }
-            await self.holds.at(.inboundDrainEnded)
+    /// The session's inbound queue ends (#1312 M1): the frames it still held are counted as
+    /// dropped. A drain whose dispatch is out ends at its result, and a frame it popped but
+    /// hasn't checked yet is dropped at its entry check.
+    private func endInboundQueue(_ sessionID: SessionID) {
+        if case .count(let dropped)? = lagQuery("endInboundQueue", .inboundQueueEnd(sessionID)) {
+            inboundDroppedForJoiningSessions += dropped
         }
-        inboundDrainsRunning[sessionID] = (token, task)
     }
 
     func setDeferredInboundLimitForTesting(count: Int, bytes: Int) {
@@ -1628,11 +1610,9 @@ package actor TransportAdapter: TransportDelegate {
         routerAnswerOwed.removeValue(forKey: sessionID)
         failInTurnJoin(sessionID: sessionID, reason: .disconnected, removeRecord: true)
         joiningSessions.removeValue(forKey: sessionID)
-        // A drain in progress stops at its next step (its ticket ends below); what it still
+        // A drain in progress stops at its next step (its queue's entry goes); what it still
         // holds is dropped now.
-        if let drain = inboundAfterFlip.removeValue(forKey: sessionID) {
-            inboundDroppedForJoiningSessions += drain.frames.count
-        }
+        endInboundQueue(sessionID)
         inboundClosedSessions.remove(sessionID)
         sessionTickets.end(SessionLifeKey(sessionID))
         _ = lagQuery("endSyncLag", .lagEnd(sessionID))
@@ -2286,11 +2266,10 @@ package actor TransportAdapter: TransportDelegate {
         coreSend("endSessionTicketsForTeardown", .membershipTeardown)
         _ = lagQuery("endSyncLag", .lagEndAll)
         // Every drain stops: what they still hold is dropped now, and a frame one of them has
-        // popped is dropped when its dispatch step finds the ended ticket.
-        for drain in inboundAfterFlip.values {
-            inboundDroppedForJoiningSessions += drain.frames.count
+        // popped is dropped when its dispatch's entry check finds its queue gone.
+        if case .count(let dropped)? = lagQuery("endInboundQueues", .inboundQueueEndAll) {
+            inboundDroppedForJoiningSessions += dropped
         }
-        inboundAfterFlip.removeAll()
         for sessionID in Array(joinWaiters.keys) {
             failInTurnJoin(sessionID: sessionID, reason: .landClosed)
         }
@@ -2750,9 +2729,7 @@ package actor TransportAdapter: TransportDelegate {
         // Before the membership goes: its queued targeted events still match it, and are
         // counted with its held ones.
         failInTurnJoin(sessionID: old, reason: .superseded, removeRecord: true)
-        if let drain = inboundAfterFlip.removeValue(forKey: old) {
-            inboundDroppedForJoiningSessions += drain.frames.count
-        }
+        endInboundQueue(old)
         membershipCoordinator.invalidateMembership(sessionID: old, playerID: playerID)
         membershipCoordinator.unregisterSession(sessionID: old)
         sessionTickets.end(SessionLifeKey(old))
@@ -4328,8 +4305,10 @@ package actor TransportAdapter: TransportDelegate {
             deferInbound(message, from: sessionID, joinFailed: inTurn.failed)
             return
         }
-        if inboundAfterFlip[sessionID] != nil {
-            queueBehindDrain(message, from: sessionID)
+        // Step 4 (#1312 M1, §2.4): the core's queue, read in this segment. An entry exists while
+        // its drain runs, also with its last frame popped and not yet dispatched (row m1-end).
+        if let queued = lagRead("inboundQueueView", { $0.inboundQueueView(sessionID) }) ?? nil {
+            queueBehindDrain(message, from: sessionID, queued: queued)
             return
         }
         await dispatchInbound(message, from: sessionID)
@@ -4356,18 +4335,21 @@ package actor TransportAdapter: TransportDelegate {
 
     /// A flipped session's frame while its deferred frames drain: queued behind them. Over the
     /// bound the session is closed: it lost an action it sent, so it must reconnect.
-    private func queueBehindDrain(_ message: Data, from sessionID: SessionID) {
-        guard var drain = inboundAfterFlip[sessionID] else { return }
+    /// The bound is checked here, against the queue read in this segment; the append is a core
+    /// input, which steps before this segment ends (the core is idle at the ingress), so the
+    /// next frame's read sees it.
+    private func queueBehindDrain(_ message: Data, from sessionID: SessionID, queued: InboundQueueView) {
         let limit = deferredInboundLimit
-        if drain.frames.count + 1 > limit.count || drain.bytes + message.count > limit.bytes {
-            inboundAfterFlip.removeValue(forKey: sessionID)
+        if queued.count + 1 > limit.count || queued.bytes + message.count > limit.bytes {
+            // The queue ends and counts what it held; this frame is dropped too.
+            endInboundQueue(sessionID)
             // Terminal in this segment: no later frame of the session is dispatched.
             inboundClosedSessions.insert(sessionID)
-            inboundDroppedForJoiningSessions += drain.frames.count + 1
+            inboundDroppedForJoiningSessions += 1
             inboundOverflowClosures += 1
             logger.warning("Closing a session whose inbound frames went over the bound after its join", metadata: [
                 "sessionID": .string(sessionID.rawValue),
-                "queued": .stringConvertible(drain.frames.count),
+                "queued": .stringConvertible(queued.count),
             ])
             let error = ErrorPayload(
                 code: .inboundOverflow,
@@ -4380,44 +4362,25 @@ package actor TransportAdapter: TransportDelegate {
             }
             return
         }
-        drain.frames.append(message)
-        drain.bytes += message.count
-        inboundAfterFlip[sessionID] = drain
+        coreSend("inboundQueued", .inboundQueued(sessionID, message))
     }
 
-    /// Applies a flipped session's deferred frames one at a time, oldest first (#69). The
-    /// entry stays while a dispatch is awaited (it is the active-drain marker); it goes in the
-    /// segment that finds the queue empty, or when the session ends (disconnect, supersede,
-    /// land teardown), which also drops what it holds.
-    ///
-    /// `ticket` is the queue's when the drain started. The loop reads the queue again by session
-    /// ID after each awaited dispatch, so it stops once the entry there is another join's (the
-    /// session ended and joined again under the same ID, which starts that join's own drain):
-    /// it neither pops nor removes that queue (#1033).
-    private func drainInbound(_ sessionID: SessionID, ticket: SessionTicket) async {
-        while true {
-            guard var drain = inboundAfterFlip[sessionID], drain.ticket == ticket else { return }
-            guard !drain.frames.isEmpty else {
-                inboundAfterFlip.removeValue(forKey: sessionID)
-                return
-            }
-            let frame = drain.frames.removeFirst()
-            drain.bytes -= frame.count
-            inboundAfterFlip[sessionID] = drain
-            await holds.at(.inboundDrainDispatch)
-            // A session that ended between the pop and here (the hold point is the step's only
-            // suspension): the popped frame isn't dispatched, and is counted as dropped.
-            guard sessionTickets.isCurrent(drain.ticket) else {
-                inboundDroppedForJoiningSessions += 1
-                return
-            }
-            await dispatchInbound(frame, from: sessionID)
-            await holds.at(.inboundDrainDispatched)
+    /// A drain's dispatch of a frame its step popped (#1312 M1, §2.2). The entry check runs
+    /// first, in the segment that starts the routing, before any await: the effect hopped off
+    /// the adapter after the pop, so the session may have ended since (its queue's entry went),
+    /// or a later join under the same session ID may own the queue now (#1033). Either way the
+    /// frame isn't routed, and it is counted as dropped. A frame past the check finishes its
+    /// routing, as before M1.
+    func dispatchDrainedInbound(_ message: Data, from sessionID: SessionID, drain: UInt64) async {
+        guard lagRead("inboundDrainEntry", { $0.inboundQueues[sessionID]?.drain == drain }) == true else {
+            inboundDroppedForJoiningSessions += 1
+            return
         }
+        await dispatchInbound(message, from: sessionID)
     }
 
     /// Decodes and routes one inbound frame. Never goes through the ingress, so a drained frame
-    /// isn't queued again.
+    /// isn't queued again. A drained frame comes through `dispatchDrainedInbound`'s entry check.
     private func dispatchInbound(_ message: Data, from sessionID: SessionID) async {
         let messageSize = message.count
 
@@ -5196,6 +5159,9 @@ package actor TransportAdapter: TransportDelegate {
     var nestedEntryProbeKind: CoreEntryKind = .query
     /// Tests: whether `flush` makes the nested-entry probe's entry inside a read it opens.
     var nestedEntryProbeInRead = false
+    /// Tests: what `flush` runs instead of the nested-entry probe, once
+    /// (`runInCoreSegmentForTesting`).
+    var coreSegmentBodyForTesting: (@Sendable (isolated TransportAdapter) -> Void)?
     /// Tests: what the next sync commit does in its part 3 (`SyncCommitPart3Probe`).
     private var syncCommitPart3Probe: SyncCommitPart3Probe?
     /// Tests: the keeper's sync ticket the `.keeperSyncTurn` probe enters with.
@@ -5753,9 +5719,7 @@ package actor TransportAdapter: TransportDelegate {
             markJoinAttemptClosed(sessionID, generation: generation)
             endedSessions.insert(sessionID)
             inboundClosedSessions.insert(sessionID)
-            if let drain = inboundAfterFlip.removeValue(forKey: sessionID) {
-                inboundDroppedForJoiningSessions += drain.frames.count
-            }
+            endInboundQueue(sessionID)
         }
         logger.error("Land failed; closing its sessions with 4016", metadata: [
             "landID": .string(landID),
@@ -5796,9 +5760,7 @@ package actor TransportAdapter: TransportDelegate {
         endedSessions.insert(sessionID)
         inboundClosedSessions.insert(sessionID)
         // A drain of its deferred inbound in progress stops too: what it still holds is dropped.
-        if let drain = inboundAfterFlip.removeValue(forKey: sessionID) {
-            inboundDroppedForJoiningSessions += drain.frames.count
-        }
+        endInboundQueue(sessionID)
         let transport = self.transport
         // A refused read (the land is ending) closes with the default grace.
         let close = SessionClose(code: code, reason: reason, closeGrace: (syncLagPolicy ?? .default).closeGrace)
@@ -6418,7 +6380,7 @@ package actor TransportAdapter: TransportDelegate {
         commitSeamsForTesting.removeValue(forKey: .afterPlan)?(self)
         #endif
         var frames = plan.frames.map { sessionFrame($0.data, kind: $0.kind, to: $0.sessionID) }
-        var drainsToStart: [(sessionID: SessionID, ticket: SessionTicket)] = []
+        var drainsToStart: [(sessionID: SessionID, frames: [Data], bytes: Int)] = []
         let flipsBefore = inTurnJoinFlips
         var flippedSessions = Set<SessionID>()
         for flip in plan.flips where joiningSessions[flip.sessionID]?.ticket == flip.ticket {
@@ -6445,12 +6407,7 @@ package actor TransportAdapter: TransportDelegate {
             // The frames the session sent while joining are applied after its flip, in order,
             // by a drain started once this element is enqueued (#69).
             if !joining.deferredInbound.isEmpty {
-                inboundAfterFlip[flip.sessionID] = InboundDrain(
-                    ticket: joining.ticket,
-                    frames: joining.deferredInbound,
-                    bytes: joining.deferredInboundBytes
-                )
-                drainsToStart.append((flip.sessionID, joining.ticket))
+                drainsToStart.append((flip.sessionID, joining.deferredInbound, joining.deferredInboundBytes))
             }
             eventsHeldForJoiningSessions += joining.heldEvents.count
             inTurnJoinFlips += 1
@@ -6500,13 +6457,18 @@ package actor TransportAdapter: TransportDelegate {
         #endif
         // A failed land sends no new state or event frame (#535 output gate), and starts no
         // inbound drain; the join failures below still run.
-        if !outputGate.isClosed {
+        let gateOpen = !outputGate.isClosed
+        if gateOpen {
             enqueueFrames(frames, isSyncCycle: isSyncCycle)
-            // After the whole flip element (JoinResponse, firstSync, held events) is enqueued: the
-            // flipped sessions' deferred frames, each from a Task of its own, never inline here.
-            for drain in drainsToStart {
-                startInboundDrain(drain.sessionID, ticket: drain.ticket)
-            }
+        }
+        // After the whole flip element (JoinResponse, firstSync, held events) is enqueued: the
+        // flipped sessions' deferred frames become the core's queues (#1312 M1, §2.2, row m4).
+        // A send, never a call into the routing here: the core steps it now when it is idle
+        // (the first pop and its dispatch's request), or at the end of its running segment, so
+        // the drain begins before any later input of the core. Its dispatches run as effects,
+        // after this segment. With the gate closed the frames are only held, as before M1.
+        for drain in drainsToStart {
+            coreSend("inboundDrainStart", .inboundDrainStart(drain.sessionID, frames: drain.frames, bytes: drain.bytes, runs: gateOpen))
         }
         // After the commit: the joins this plan's events took over the held-event bound. A full
         // plan left them out of its flips.

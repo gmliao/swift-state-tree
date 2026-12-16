@@ -1,3 +1,4 @@
+import Foundation
 import SwiftStateTree
 import SwiftStateTurns
 
@@ -21,6 +22,10 @@ extension TransportAdapter: TurnActor {
             .freezeResumeSynced(generation: generation, continues: await freezeResumeSyncWork(runSyncNow: runSyncNow))
         case .freezeJoinSync(let generation):
             await freezeJoinSyncWork(generation: generation)
+        // An inbound drain's dispatch (#1312 M1, plan §2.2): the hold sits between this hop and
+        // the dispatch's entry check (row m2), which runs in the segment that starts the routing.
+        case let .inboundDispatch(drain, sessionID, frame):
+            await inboundDispatchWork(drain: drain, sessionID: sessionID, frame: frame)
         }
     }
 
@@ -37,10 +42,22 @@ extension TransportAdapter: TurnActor {
             case let .clearPlayerAfterJoinLeave(session, player): clearPlayerAfterJoinLeave(session, player)
             #if DEBUG
             case .nestedEntryProbe:
-                if nestedEntryProbeInRead { core.read { _ in noteNestedEntryProbe() } } else { noteNestedEntryProbe() }
+                if let body = coreSegmentBodyForTesting {
+                    coreSegmentBodyForTesting = nil
+                    body(self)
+                } else if nestedEntryProbeInRead { core.read { _ in noteNestedEntryProbe() } } else { noteNestedEntryProbe() }
             #endif
             }
         }
+    }
+
+    /// An inbound drain's dispatch of one popped frame: the test holds around it, the routing,
+    /// then the result that steps the drain's next pop.
+    @concurrent nonisolated func inboundDispatchWork(drain: UInt64, sessionID: SessionID, frame: Data) async -> AdapterMachine.Input {
+        await flowBehavior.holds.at(.inboundDrainDispatch)
+        await dispatchDrainedInbound(frame, from: sessionID, drain: drain)
+        await flowBehavior.holds.at(.inboundDrainDispatched)
+        return .inboundDispatched(drain: drain)
     }
 
     /// Whether a background sync (a flow) is live.
