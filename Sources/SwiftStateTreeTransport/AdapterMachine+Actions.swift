@@ -23,9 +23,6 @@ extension AdapterMachine {
         }
 
         let sessionID: SessionID
-        let requestID: String
-        let typeName: String
-        let handleStart: TurnInstant
         var phase: Phase = .submitting
         var connectionEnded: Bool = false
 
@@ -48,10 +45,7 @@ extension AdapterMachine {
                 turn.reply(to: caller, .success(false))
                 return
             }
-            actions[id] = ActionInstance(
-                sessionID: context.sessionID, requestID: context.requestID,
-                typeName: context.envelope.typeIdentifier, handleStart: turn.now
-            )
+            actions[id] = ActionInstance(sessionID: context.sessionID)
             actionsBySession[context.sessionID, default: []].insert(id)
             turn.reply(to: caller, .success(true), after: request)
 

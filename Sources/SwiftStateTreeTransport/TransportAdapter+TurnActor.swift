@@ -31,7 +31,7 @@ extension TransportAdapter: TurnActor {
         }
     }
 
-    private func wakeAfterActionFailure(_ failure: LandFailure) async -> AdapterMachine.Input? {
+    private nonisolated func wakeAfterActionFailure(_ failure: LandFailure) async -> AdapterMachine.Input? {
         await submitNotedFailure(failure)
         return nil
     }
