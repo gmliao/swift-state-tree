@@ -696,14 +696,9 @@ final class DiffRun: @unchecked Sendable {
         try await drainWriter(.tick)
         await keeper.stepTickOnce()
         try await expectAnswered(name, after: pending.replied)
-        // The commit's answer resumes the adapter, which registers the session and requests the
-        // joiner's sync-only turn. The cycle waits for that: run while the registration is on
-        // its way, it would race the request for the keeper, and the joiner's seed, its first
-        // output and the wire sequence after them would depend on which came first.
-        try await awaitIngress(name)
-        try await bounded("no pending flip after \(name)'s join's tick") { [router] in
-            await router.waitForNoPendingFlipForTesting()
-        }
+        // No wait before the cycle (#1328): the join's in-step admission registers the session,
+        // so the tick just stepped flipped the joiner in its own sync pass and no sync request
+        // is left to race the cycle (#546 B3-3d 1c-2b).
         try await sync()
     }
 
@@ -739,9 +734,8 @@ final class DiffRun: @unchecked Sendable {
         try await drainWriter(.tick)
         await keeper.stepTickOnce()
         pendingTickJoins[name]?.ticked = true
-        // The cycle runs once the join reached the hold, as `stepTheJoinsTick` waits for the
-        // frame: the commit resumes the router and the adapter, whose registration and sync
-        // request would otherwise race the cycle for the keeper.
+        // The cycle runs once the join reached the hold, so the hold's position is the
+        // scenario's, after the commit.
         guard try await bounded("\(hold) after \(name)'s join's tick", { await gate.waitForArrivals(count) }) else {
             throw DiffRunFailure("\(name)'s join never reached \(hold) after its tick")
         }
