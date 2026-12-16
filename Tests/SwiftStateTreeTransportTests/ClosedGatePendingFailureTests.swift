@@ -540,8 +540,11 @@ struct ClosedGatePendingFailureTests {
     /// batch on the core: a frozen action has no sequence yet). Then the failure is submitted,
     /// then B: B queues behind the failure item (the test waits for its third queued input). The next pass
     /// applies A and ends at the failure, so B never applies; both callers get landClosed, and
-    /// nothing of the failing pass goes out (#1089 r1, S-2).
-    @Test("A failure queued between two actions applies the first, drops the second, and closes both callers; no frame goes out (core)")
+    /// nothing of the failing pass goes out (#1089 r1, S-2). The earlier action's turn committed
+    /// its own sync before A was queued, and that frame is legitimate output; the baseline is
+    /// read only once the writer has handed it over, so the count covers the failing pass alone
+    /// (#1612).
+    @Test("A failure queued between two actions applies the first, drops the second, and closes both callers; no frame of the failing pass goes out (core)")
     func failureBetweenQueuedActionsClosesEveryCaller() async throws {
         let land = try await UntypedPayloadLand.make(makeClosedGateLand(), encoding: .messagepack)
         await land.adapter.waitForOutboundIdleForTesting()
@@ -555,6 +558,8 @@ struct ClosedGatePendingFailureTests {
         try #require(await record.waitForArrivals(1), "the earlier action's record is held")
         let a = Task { try await land.okActionThroughKeeper(amount: 10) }
         try #require(await queued.wait(count: 2), "A is queued behind the held turn")
+        // The earlier turn's committed sync may still be in the writer (#1612).
+        await land.adapter.waitForOutboundIdleForTesting()
         let sentBefore = await land.transport.sends
         await land.keeper.submitLandFailure(LandFailure(
             kind: .responseEncode, detail: "test", position: LandFailurePosition(stage: .actionResponse)))
