@@ -72,14 +72,14 @@ struct KeeperMembership {
         joinAttempts[attempt] = KeeperJoinAttempt(requested: requested, sessionID: sessionID, place: place, routerAttempt: routerAttempt)
     }
 
-    /// F-a: a keeper leave of `sessionID`'s player marks that session's join attempts in flight,
-    /// which their resolve and commit links refuse as superseded (main's answer for a leave
-    /// during OnJoin's resolvers, R2).
     /// Counts a leave that removed nothing, by `reason`.
     mutating func noteLeaveDropped(_ reason: KeeperLeaveDrop) {
         leaveDrops.count(reason)
     }
 
+    /// F-a: a keeper leave of `sessionID`'s player marks that session's join attempts in flight,
+    /// which their resolve and commit links refuse as superseded (main's answer for a leave
+    /// during OnJoin's resolvers, R2).
     mutating func noteSessionLeft(of player: PlayerID, sessionID: SessionID) {
         for (key, record) in joinAttempts where record.sessionID == sessionID && record.requested == player {
             joinAttempts[key]?.sessionLeft = true
