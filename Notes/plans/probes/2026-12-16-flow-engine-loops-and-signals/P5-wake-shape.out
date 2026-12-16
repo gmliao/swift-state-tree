@@ -1,0 +1,12 @@
+# commit 26fe6131ddf22775086a5890d9c3656852c971d5 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+shape: P5-wake-shape.swift:77:35: error: copy of noncopyable typed value. This is a compiler bug. Please file a bug with a small example of the bug
+shapeA: compiles (SIL)
+shapeB: compiles (SIL)
+shapeC: compiles (SIL)
+multicase: P5-wake-multicase.swift:6:5: error: matching a non-'Copyable' value using a case label that has multiple patterns is not implemented
+twice: P5-wake-twice.swift:6:21: error: 'payload' consumed more than once
+copyout: P5-wake-copyout.swift:4:13: error: implicit conversion to 'P?' is consuming
+peek: P5-wake-peekuse.swift:1:43: error: 'box' is inaccessible due to 'fileprivate' protection level
+run shapeA: exit 5
+run shapeB: exit 5
+run shapeC: exit 5

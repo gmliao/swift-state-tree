@@ -46,7 +46,7 @@ Land("demo", using: GameState.self) {
 
 限制：沒有認證的 client 用同一個名字重連時，在伺服器看到舊連線關閉之前，可能被以 `JOIN_ALREADY_JOINED` 拒絕。連線沒有正常關閉就中斷時，這段時間最長約 50 秒（keepalive 的 ping 間隔加上 pong 逾時）。client 可以重試，或由 land 開啟 `UnverifiedTakeover`。
 
-重試有額度。每一次被拒絕的 join 都算作該連線的一個被拒絕 frame，而且連線存在期間這個計數不會減少。超過額度的連線會被關閉（`HANDSHAKE_REFUSED_FRAME_BUDGET`，預設 8）。所以一條連線最多只有八次被拒絕的嘗試；之後 client 要改用新的連線重試。被拒絕過的連線仍然可以加入：舊的 session 離開之後，它的下一次 join 會成功。
+重新連線時，若舊連線仍占用玩家名稱，每次因 `JOIN_ALREADY_JOINED` 遭拒都會計入該連線的拒絕額度（`HANDSHAKE_REFUSED_FRAME_BUDGET`，預設 8 次）。連線存續期間，計數不會減少。即使加入曾遭拒，舊的 session 離開後，仍可在同一條連線上加入。使用預設額度時，計數達 8 次後，請改用新連線重試。超過額度時，伺服器會關閉連線。若伺服器因房間正在關閉而拒絕加入，則不計入額度。
 
 ### 接管的過程
 
@@ -368,7 +368,8 @@ HandleAction(AddToCartAction.self).prepare { _, action, _ in
 
 - `Tick(every:)`：遊戲邏輯更新（可修改 state）
 - `StateSync(every:)`：狀態同步（只讀 callback，會被調用）
-- `DestroyWhenEmpty(after:)`：空房間自動關閉。初始化完成時，計時器開始倒數。每次玩家離開或加入遭拒後，若房間仍是空的，計時器就會從頭倒數。這段時間也是等待第一位玩家加入的寬限期。若要讓房間常駐，請省略 `DestroyWhenEmpty`。若倒數結束時加入請求尚未抵達房間，即使是建立該房間的加入請求，房間也會被銷毀，該請求會收到可重試的 `JOIN_DENIED`（「Land is shutting down, retry the join」）。
+- `DestroyWhenEmpty(after:)`：空房間自動關閉。初始化完成時，計時器開始倒數。每次玩家離開或加入遭拒後，若房間仍是空的，計時器就會從頭倒數。這段時間也是等待第一位玩家加入的寬限期。若要讓房間常駐，請省略 `DestroyWhenEmpty`。建立房間的加入請求若在抵達房間前停滯，房間仍會在倒數結束時因無人加入而被銷毀。
+  等該次請求收到 `JOIN_DENIED` 且訊息為「Land is shutting down, retry the join」後，就可以在仍開啟的連線上送出新的加入請求。若連線已關閉，請先重新連線。單憑 `JOIN_DENIED` 無法判斷是否可以重試。
 - `PersistSnapshot(every:)`：快照週期
 - `OnInitialize` / `OnFinalize` / `AfterFinalize`。與 input handler 相同，它們寫入後都不會再拋出錯誤（#593）：
   - `OnFinalize` 與 `DestroyWhenEmpty(after:_:)` 的 handler 接受不會拋出錯誤的 body。`OnFinalize().prepare { } apply: { }` 加上 resolver；`OnFinalize` 沒有 `validate` 階段。Land 正在結束，沒有人會處理拒絕：body 若呼叫會拋出錯誤的程式碼，要自己處理錯誤。

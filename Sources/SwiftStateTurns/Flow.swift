@@ -108,6 +108,27 @@ package enum FlowError: Error, Equatable, Sendable {
     /// has moved since (#1266): it ends before its next link, at a wake's seam, at an act, or at
     /// the host's sweep (`flowEndStale`). `current` is nil when the source names none now.
     case generationEnded(began: UInt64, current: UInt64?)
+    /// #1637: a step round returned `.keep` on the wake of its own request's result or failure:
+    /// the request is done, and `.idle` is the spelling. The framework's answer.
+    case stepKeepAfterResult(link: Int)
+    /// #1637: a step round's answer names another instance (the erased path; a typed body can't
+    /// write it). The framework's answer; a debug build stops first.
+    case stepAnswerForAnotherInstance(link: Int)
+    /// #1637: a step round's answer found its instance's caller already answered or absent: a
+    /// token kept past its round (a deliberate bypass: swapped into a captured box) and replied
+    /// with later. The round's owed effects and `then` are dropped and the instance ends, so the
+    /// caller is answered exactly once; its model writes stay. Counted in `staleAnswers`. The
+    /// framework's answer.
+    case stepAnswerWithoutCaller(link: Int)
+    /// #1637: a step round returned `.wait`, which parks the caller, but the instance has no
+    /// caller (it was answered mid-flow, or it is a trigger's). The round's owed effects and
+    /// `then` are dropped and the instance ends; its model writes stay. The framework's answer.
+    case stepWaitWithoutCaller(link: Int)
+    /// #1637: a step round returned `.wait` with an answer (only the erased initializer can
+    /// write it): the answer would release the caller the wait parks. Refused before anything is
+    /// staged: the answer, the owed effects and `then` are dropped, the model writes stay, and
+    /// the caller gets this failure. The framework's answer.
+    case stepWaitWithAnswer(link: Int)
 }
 
 /// What a value the host fills must be at its seam (the value a flow begins with, a request's
@@ -204,7 +225,8 @@ package struct FlowCall: Sendable {
     /// link carries none.
     package let payload: (any Sendable)?
     let owner: FlowSetToken?
-    let name: String
+    /// The flow's name. Package (#1637): a host routes a late result by it (M1).
+    package let name: String
 }
 
 /// What a `.prepare` link's turn side decides (#1321, #1417): a request, with its ask (plain, as
@@ -464,13 +486,19 @@ package enum FlowLink<M: FlowHost>: Sendable {
               body: @Sendable (M, borrowing M.Frame, any FlowValue, FlowGateWake) -> FlowGateStep<M>)
     /// A delay: the next link gets the same value in the timer's step, after the seam checks.
     case after(String, delay: Duration)
+    /// #1637: a step link, run once per wake (`FlowStep`), until it opens or exits. No carried
+    /// value: each round reads the model (Q1). `maxRuns`: nil, unbounded. `resolves`: what its
+    /// requests resolve to, checked before a result reaches the body. `failures`: a failed
+    /// request wakes the body (`.failure`) instead of taking `onFailure`; a deadline still takes
+    /// `onFailure`.
+    case step(String, maxRuns: Int?, resolves: FlowTypeCheck?, failures: Bool, run: FlowRun<M>?, body: FlowStepBody<M>)
 
     /// The link's label, as the definition declared it: a host resolves a link index it reads
     /// in a framework answer (`FlowError.landFailed(_:at:)`) by label, once (#1278 F-b).
     package var label: String {
         switch self {
         case let .apply(label, _), let .validate(label, _, _, _), let .prepare(label, _, _, _, _, _),
-             let .gate(label, _, _, _, _), let .after(label, _):
+             let .gate(label, _, _, _, _), let .after(label, _), let .step(label, _, _, _, _, _):
             label
         }
     }
@@ -481,13 +509,15 @@ package enum FlowLink<M: FlowHost>: Sendable {
         switch self {
         case .prepare(_, _, _, _, let run, _): run
         case .gate(_, _, _, let run, _): run
+        case .step(_, _, _, _, let run, _): run
         case .apply, .validate, .after: nil
         }
     }
 
     package var name: String {
         switch self {
-        case .apply(let name, _), .validate(let name, _, _, _), .prepare(let name, _, _, _, _, _), .gate(let name, _, _, _, _), .after(let name, _): name
+        case .apply(let name, _), .validate(let name, _, _, _), .prepare(let name, _, _, _, _, _), .gate(let name, _, _, _, _), .after(let name, _),
+             .step(let name, _, _, _, _, _): name
         }
     }
 }
@@ -691,7 +721,7 @@ extension FlowDefinition {
         // before it.
         switch links[commitLink] {
         case .validate, .apply: break
-        case .prepare, .gate, .after: return start
+        case .prepare, .gate, .after, .step: return start
         }
         while start > 0 {
             switch links[start - 1] {
@@ -701,7 +731,7 @@ extension FlowDefinition {
             case .prepare:
                 // Its decision runs in the result's entry, which goes on into the commit.
                 start -= 1
-            case .gate, .after:
+            case .gate, .after, .step:
                 break
             }
             break
@@ -911,6 +941,26 @@ package struct FlowMutations: OptionSet, Sendable, Hashable {
     /// The foundation rule's tripwire (#1239): the engine sets `deciding` only after the
     /// decision ran, so nothing between `validate` and `apply` is held.
     package static let decidingSetAfterDecision = FlowMutations(rawValue: 1 << 38)
+    /// #1637 E1: an exit's abandoned request is filed after its key ended, so the core refuses it
+    /// and its worker never launches (P3's red cell).
+    package static let abandonedAfterKeyEnd = FlowMutations(rawValue: 1 << 39)
+    /// #1637: a step round with a stale answer isn't refused: its `then` still applies.
+    package static let staleAnswerKeepsThen = FlowMutations(rawValue: 1 << 40)
+    /// #1637: a step round refused for a stale answer still commits its owed effects.
+    package static let staleAnswerRunsOwes = FlowMutations(rawValue: 1 << 41)
+    /// #1637: the answer token's presence read from the step's start (`callersAtStart`), not the
+    /// staged caller, so a run after an answering run in one step gets a token.
+    package static let tokenFromCallersAtStart = FlowMutations(rawValue: 1 << 42)
+    /// #1637: a step's reply doesn't clear the record's caller.
+    package static let replyKeepsCaller = FlowMutations(rawValue: 1 << 43)
+    /// #1637: a step's `.wait` with no caller falls to the gate's generic refusal.
+    package static let stepWaitWithoutCallerParks = FlowMutations(rawValue: 1 << 44)
+    /// #1637: a step's `now` reads the wall clock instead of the core's segment clock.
+    package static let stepNowReadsWallClock = FlowMutations(rawValue: 1 << 45)
+    /// #1637: a `.wait` round's answer is staged before the wait is checked.
+    package static let waitAnswerStagedFirst = FlowMutations(rawValue: 1 << 46)
+    /// #1637: a `.keep` round's answer on a result wake is staged before the `.keep` is checked.
+    package static let keepAnswerStagedFirst = FlowMutations(rawValue: 1 << 47)
 }
 
 /// How a gate's wait failed to register (§4.5), mapped in the resume's step.
@@ -1020,6 +1070,13 @@ package struct FlowTable<M: FlowHost>: Sendable {
     /// Filings the ended core refused (a begin or a gate after `endAll`), each closed with
     /// `landClosed` in its commit.
     package var unfiledClosed = 0
+    /// #1637 E1: abandoned requests the core refused to file (the key or the core had ended).
+    package var abandonedUnfiled = 0
+    /// #1637: step answers refused because the caller was already answered or absent.
+    package var staleAnswers = 0
+    /// #1637: the host effects committed step rounds owe, in commit order, until the host takes
+    /// them (`flowTakeOwed`).
+    package var owed: [M.FlowOwed] = []
     /// Wrong pairings the engine detected: a value of another type than its seam's
     /// (`FlowError.mismatch`), or a caller's flow begun with no caller (`FlowError.noCaller`). A
     /// trigger's flow has nobody to answer, so this count is what says it happened. It counts
@@ -1199,6 +1256,10 @@ package protocol FlowHost: TurnMachine where BarrierPayload == FlowWait<HostWait
     /// (`borrowing` before the decision, `inout` to `apply`). `FlowNoFrame` for a host with
     /// nothing to lend; such a host keeps the frameless spelling of every entry and link.
     associatedtype Frame = FlowNoFrame
+    /// #1637: a host effect a step round owes (`FlowStepNext.owes`): committed with its step and
+    /// taken by the host after the entry (`flowTakeOwed`), in the same step, after the final
+    /// check; a settled step drops it. `Never` for a host whose steps owe nothing.
+    associatedtype FlowOwed: PlainData & Sendable = Never
     var flows: FlowTable<Self> { get set }
     /// The host's flows. The engine calls this several times in a step, so it returns
     /// definitions built once and kept in the behavior; a host that builds its chains here
@@ -1284,6 +1345,9 @@ package struct FlowStaging<M: FlowHost> {
         ids.formUnion(writes.keys)
         ids.formUnion(removed.map(\.0))
         ids.formUnion(requests.map(\.0))
+        ids.formUnion(abandoned.map(\.0))
+        ids.formUnion(retires.map(\.0))
+        ids.formUnion(timerClears)
         ids.formUnion(waits.map(\.0))
         ids.formUnion(rewaits)
         ids.formUnion(timers.map(\.0))
@@ -1309,6 +1373,22 @@ package struct FlowStaging<M: FlowHost> {
         removed.count > 1 ? removedIDs.contains(id) : removed.first?.0 == id
     }
     var requests: [(FlowInstanceID, Int, FlowCall, Duration?)] = []
+    /// #1637 E1: requests an exit abandons (a step link's `abandons`). Each is filed by the
+    /// commit while its instance's key is still live, retired at once (its late result routes
+    /// as late, not unmatched), and only then does the key end and the record drop: P20's
+    /// Turn order. Never kept in the record.
+    var abandoned: [(FlowInstanceID, Int, FlowCall, Duration?)] = []
+    /// #1637: requests a step round retired while its instance lives on (a new request, `.idle`,
+    /// `.wait`, `.open`): cancelled at the commit, before the step's own filings.
+    var retires: [(FlowInstanceID, RequestID)] = []
+    /// #1637: instances whose timer a step round disarmed.
+    var timerClears: [FlowInstanceID] = []
+    /// #1637: the host effects this step's rounds owe, committed with it.
+    var owes: [M.FlowOwed] = []
+    /// #1637 D2: each touched instance's caller as it stood when the step first touched it (the
+    /// begin's caller for a begun one). A settled step answers these, whatever a dropped round
+    /// staged.
+    var callersAtStart: [FlowInstanceID: InputID] = [:]
     /// A gate's wait: its budget, and the limit part 1 computed (nil: computed at the commit).
     var waits: [(FlowInstanceID, InputID, M.BarrierKey, Duration?, WaitLimit?)] = []
     var rewaits: [FlowInstanceID] = []
@@ -1503,6 +1583,14 @@ extension FlowHost {
     /// none (#1266).
     package func flowIsLive(_ instance: FlowInstanceID) -> Bool { flows.records[instance] != nil }
 
+    /// #1637: the host effects committed step rounds owe, in commit order; the host runs them in
+    /// the same step, after the entry returned.
+    package mutating func flowTakeOwed() -> [FlowOwed] {
+        let owed = flows.owed
+        flows.owed.removeAll()
+        return owed
+    }
+
     /// The failed land's framework answer; `exit` stamps the record's link into it.
     var landFailedExit: FlowExitKind { .framework(FlowError.landFailed(flows.landFailure ?? "", at: nil)) }
 
@@ -1545,6 +1633,7 @@ extension FlowHost {
         let id = FlowInstanceID(raw: flows.nextInstance)
         var record = FlowRecord<Self>(definition: definition, link: 0, caller: caller, value: value, call: value)
         staging.begun.append(id)
+        if let caller { staging.callersAtStart[id] = caller }
         // The input's own begin is the step's first begin of the stamped definition: it takes the
         // core's admission stamp here, once, on every path (an exit below included). A later begin
         // of that definition in the same step reads the source then.
@@ -1819,9 +1908,20 @@ extension FlowHost {
             return FlowEntryResult(handoffs: staging.handoffs)
         }
         let definition = Self.flowDefinitions(turn.behavior)[record.definition]
-        let failure: (any Error)? = if case .failure(let error) = result { error } else { nil }
+        var failure: (any Error)? = if case .failure(let error) = result { error } else { nil }
+        // #1637: a step link declared `failures: true` gets a failed request as its wake.
+        var stepFailure: (any Error)?
+        if let error = failure, case .step(_, _, _, true, _, _) = definition.links[record.link] {
+            stepFailure = error
+            failure = nil
+        }
         if let kind = seamExit(record, seam.instance, .result, failure: failure, order: order(of: definition), &turn) {
             exit(record, seam.instance, kind, &staging, &turn)
+        } else if let stepFailure {
+            advance(&record, seam.instance, wake: .failure(stepFailure), &frame, &staging, &turn)
+        } else if case .success(let value) = result, case .step = definition.links[record.link],
+                  resolves(definition.links[record.link])?.mismatch(value, link: record.link) == nil {
+            advance(&record, seam.instance, wake: .result(value), &frame, &staging, &turn)
         } else if case .success(let value) = result,
                   let error = resolves(definition.links[record.link])?.mismatch(value, link: record.link) {
             // The result is the host's worker's, erased on its way here: one of another type
@@ -1860,6 +1960,7 @@ extension FlowHost {
     func resolves(_ link: FlowLink<Self>) -> FlowTypeCheck? {
         switch link {
         case .gate(_, _, let resolves, _, _): resolves
+        case .step(_, _, let resolves, _, _, _): resolves
         case .prepare(_, _, _, _, _, let decision): decision.input
         case .apply, .validate, .after: nil
         }
@@ -1933,6 +2034,7 @@ extension FlowHost {
             // A late nil (#1213): the worker of a request already closed returned no input, so
             // no late result will take its retiring entry; it leaves here, and no exit runs.
             // False for a request that isn't a flow's: the host's own.
+            if why == .cancelled, flows.retiring[request] != nil { return true }   // #1637: a step's retire
             return why == .noResult && !mutant(.lateNilIgnored) && flows.retiring.removeValue(forKey: request) != nil
         }
         let oneTerminal = rule(.oneTerminalPerRequest)
@@ -2339,7 +2441,7 @@ extension FlowHost {
     /// Runs the instance's links from `record.link` until it parks or ends.
     /// `wake`: what woke the gate at `record.link`, if the instance is parked in one. It is that
     /// link's alone: a gate reached later in this step runs for the first time.
-    mutating func advance(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, wake: FlowGateWake = .first,
+    mutating func advance(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, wake: FlowWakeEvent = .first,
                           _ frame: inout Frame, _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
         let definition = Self.flowDefinitions(turn.behavior)[record.definition]
         var wake = wake
@@ -2368,7 +2470,7 @@ extension FlowHost {
                     exit(record, id, .failure(FlowError.gateBound(link: record.link)), &staging, &turn)
                     return
                 }
-                let woke = wake
+                let woke = wake.gate
                 wake = .first
                 FlowTripwire.userCode("a gate's body")
                 switch body(self, frame, record.value, woke) {
@@ -2393,6 +2495,15 @@ extension FlowHost {
             case .after(_, let delay):
                 stageTimer(&record, id, delay, &staging, &turn)
                 return
+            case .step(_, let maxRuns, _, _, _, let body):
+                record.runs += 1
+                if let maxRuns, record.runs > maxRuns {
+                    exit(record, id, .failure(FlowError.gateBound(link: record.link)), &staging, &turn)
+                    return
+                }
+                let woke = wake
+                wake = .first
+                if !runStepRound(&record, id, woke, body, &frame, &staging, &turn) { return }
             case .prepare(_, let deadline, let runsIn, let files, _, let decision):
                 FlowTripwire.userCode("a link's prepare")
                 switch files(self, frame, record.value) {
@@ -2493,6 +2604,169 @@ extension FlowHost {
         record.timerAt = at
         staging.timers.append((id, at))
         staging.writes[id] = record
+    }
+
+    /// #1637: one round of a step link: the body, then its answer, its owed effects and its
+    /// `then`. True when the step opened (the loop runs the next link).
+    mutating func runStepRound(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, _ woke: FlowWakeEvent,
+                               _ body: FlowStepBody<Self>, _ frame: inout Frame,
+                               _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) -> Bool {
+        let link = record.link
+        // Presence from the staged record (Review's pin 1): a run after an answering run in this
+        // step finds the caller cleared.
+        let unanswered = mutant(.tokenFromCallersAtStart) ? staging.callersAtStart[id] != nil || record.caller != nil : record.caller != nil
+        let token: FlowAnswerToken? = unanswered ? FlowAnswerToken(instance: id) : nil
+        let stepWake: FlowStepWake<any FlowValue, any FlowValue> = switch woke {
+        case .first: .first(payload: .empty)
+        case .result(let value): .result(value, payload: .empty)
+        case .failure(let error): .failure(error)
+        case .timer: .timer
+        case .released: .released
+        }
+        // `now` is read lazily: a body that never reads it samples no clock (D27).
+        let step = mutant(.stepNowReadsWallClock)
+            ? FlowStep(instance: id, call: record.call, clock: { TurnInstant(nanoseconds: Int64(DispatchTime.now().uptimeNanoseconds % 1_000_000_000)) })
+            : FlowStep(instance: id, call: record.call, clock: { [core = turn.core] in core.segmentNow() })
+        FlowTripwire.userCode("a step's body")
+        #if DEBUG
+        turn.core.rt.flowDeciding = true
+        var next = body(&self, &frame, step, stepWake, token)
+        turn.core.rt.flowDeciding = false
+        #else
+        var next = body(&self, &frame, step, stepWake, token)
+        #endif
+        // Every `then` this round's switch refuses is refused here, before the answer is staged,
+        // so the caller gets the refusal, never a success for a round that didn't happen
+        // (Review's G1 and fold 3 on #1650). The switch keeps its own checks, which only the
+        // mutants below reach.
+        let shape = next.then.shape
+        let refusal: FlowError? =
+            if shape == .wait, next.hasAnswer, !mutant(.waitAnswerStagedFirst) { .stepWaitWithAnswer(link: link) }
+            else if shape == .keep, woke.endsRequest, !mutant(.keepAnswerStagedFirst) { .stepKeepAfterResult(link: link) }
+            else if shape == .wait, record.caller == nil, !mutant(.stepWaitWithoutCallerParks) { .stepWaitWithoutCaller(link: link) }
+            else { nil }
+        if let refusal {
+            // The answer, the owed effects and `then` are dropped; the model writes stay.
+            _ = next.answer.take()
+            exit(record, id, .framework(refusal), &staging, &turn)
+            return false
+        }
+        // The answer: staged with the caller's clear, as one write of the round (X4).
+        if let reply = next.answer.take() {
+            if reply.instance != id {
+                // Its owed effects and `then` are dropped and the instance ends; its model writes
+                // stay (no rollback, as for a stale answer).
+                assertionFailure("#1637 flow engine: a step's answer names instance \(reply.instance), not \(id)")
+                exit(record, id, .framework(FlowError.stepAnswerForAnotherInstance(link: link)), &staging, &turn)
+                return false
+            }
+            if let caller = record.caller {
+                staging.replies.append((caller, .success(Self.flowReply(reply.value))))
+                if !mutant(.replyKeepsCaller) { record.caller = nil }
+            } else if !mutant(.staleAnswerKeepsThen) {
+                // A stale answer (a token kept past its round): its owed effects and its `then`
+                // are dropped and the instance ends. Its model and frame writes stay, as a failed
+                // final check's do (no rollback: a snapshot per round would copy every touched
+                // collection); § Limits.
+                if mutant(.staleAnswerRunsOwes) { staging.owes.append(contentsOf: next.owes) }
+                flows.staleAnswers += 1
+                exit(record, id, .framework(FlowError.stepAnswerWithoutCaller(link: link)), &staging, &turn)
+                return false
+            }
+        }
+        // Committed only by a round that isn't refused.
+        let owes = next.owes
+        // Retires the request still in flight (its worker cancelled at the commit, its result late).
+        func retireInFlight(_ record: inout FlowRecord<Self>, _ staging: inout FlowStaging<Self>) {
+            if let request = record.inFlight {
+                staging.retires.append((id, request))
+                record.inFlight = nil
+            }
+        }
+        func applyTimer(_ change: FlowTimerChange, _ record: inout FlowRecord<Self>, _ staging: inout FlowStaging<Self>) {
+            switch change {
+            case .keep: break
+            case .rearm(let at):
+                record.timerAt = at
+                staging.timers.append((id, at))
+            case .clear:
+                if record.timerAt != nil {
+                    record.timerAt = nil
+                    staging.timerClears.append(id)
+                }
+            }
+        }
+        switch consume next.then {
+        case .request(let ask, let payload, let deadline, let timer):
+            staging.owes.append(contentsOf: owes)
+            retireInFlight(&record, &staging)
+            applyTimer(timer, &record, &staging)
+            stageRequest(&record, id, ask, payload.value, deadline, &staging, &turn)
+            return false
+        case .keep(let timer):
+            // Refused before the answer is staged, above; reached here only by the mutants.
+            if woke.endsRequest {
+                exit(record, id, .framework(FlowError.stepKeepAfterResult(link: link)), &staging, &turn)
+                return false
+            }
+            staging.owes.append(contentsOf: owes)
+            applyTimer(timer, &record, &staging)
+            staging.writes[id] = record
+            return false
+        case .idle(let timer):
+            staging.owes.append(contentsOf: owes)
+            retireInFlight(&record, &staging)
+            applyTimer(timer, &record, &staging)
+            staging.writes[id] = record
+            return false
+        case .wait(let key, let timeout):
+            // `.wait` parks the caller: with none (answered mid-flow, or a trigger's flow) it is
+            // refused, as a stale answer is, not left to the gate's generic refusal. Refused before
+            // the answer is staged, above; reached here only by the mutants.
+            if record.caller == nil, !mutant(.stepWaitWithoutCallerParks) {
+                exit(record, id, .framework(FlowError.stepWaitWithoutCaller(link: link)), &staging, &turn)
+                return false
+            }
+            staging.owes.append(contentsOf: owes)
+            retireInFlight(&record, &staging)
+            applyTimer(.clear, &record, &staging)
+            parkAtGate(&record, id, key, .budget(timeout), &staging, &turn)
+            return false
+        case .open(let value):
+            staging.owes.append(contentsOf: owes)
+            retireInFlight(&record, &staging)
+            applyTimer(.clear, &record, &staging)
+            record.value = (value as? any FlowInstanceStamped)?.stamped(id) ?? value
+            record.runs = 0
+            record.link += 1
+            return true
+        case .exit(let end):
+            // The removal retires the request in flight with the key (the commit's removed loop).
+            staging.owes.append(contentsOf: owes)
+            endStep(&record, id, end, &staging, &turn)
+            return false
+        case .exitAbandoning(let end, let ask, let payload, let deadline):
+            staging.owes.append(contentsOf: owes)
+            let declared = Self.flowDefinitions(turn.behavior)[record.definition]
+            if deadline != nil, rule(.deadlinesBeforeCheck) { _ = turn.now }
+            staging.abandoned.append((id, link, FlowCall(definition: record.definition, link: link, ask: ask, payload: payload.value,
+                                                         owner: declared.owner, name: declared.name), deadline))
+            endStep(&record, id, end, &staging, &turn)
+            return false
+        }
+    }
+
+    /// A step's exit: `.done` answers a still-unanswered caller with the value; `.failed` takes
+    /// `onFailure`. A timer still armed is dropped with the key.
+    mutating func endStep(_ record: inout FlowRecord<Self>, _ id: FlowInstanceID, _ end: FlowStepEnd,
+                          _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
+        switch end {
+        case .done(let value):
+            record.value = value
+            exit(record, id, .done, &staging, &turn)
+        case .failed(let error):
+            exit(record, id, .failure(error), &staging, &turn)
+        }
     }
 
     /// A link's decision refused: the instance exits with `onFailure`. A refusal in the commit's
@@ -2829,6 +3103,28 @@ extension FlowHost {
     /// fence are released. A backstop: `flowBegin` answers a begin on an ended core before any
     /// link runs, and the end's walk ends every other instance, so no filing reaches an ended
     /// core today.
+    /// #1637 E1: files the requests `id`'s exit abandoned and retires each at once. A filing the
+    /// core refuses (an ended key, an ended core) drops it: nobody waits on an abandoned request,
+    /// and the exit answered the instance's caller.
+    mutating func fileAbandoned(_ id: FlowInstanceID, _ record: FlowRecord<Self>,
+                                _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
+        guard staging.abandoned.contains(where: { $0.0 == id }) else { return }
+        var filing = record
+        // A begun instance's removed record has no generation yet (the commit stamps only the
+        // staged writes): its key's, started earlier in this commit.
+        if filing.generation == nil { filing.generation = turn.generation(of: Self.flowKey(id)) }
+        for (owner, link, request, deadline) in staging.abandoned where owner == id {
+            filing.inFlight = nil
+            guard fileRequest(&filing, id, link, request, deadline, &turn), let filed = filing.inFlight,
+                  let seam = flows.inFlight.removeValue(forKey: filed) else {
+                flows.abandonedUnfiled += 1
+                continue
+            }
+            retire(filed, seam, &turn)
+            witness(.retiredBy, "\(filed) abandoned")
+        }
+    }
+
     mutating func closeUnfiled(_ record: FlowRecord<Self>, _ id: FlowInstanceID,
                                _ staging: inout FlowStaging<Self>, _ turn: inout Turn<Self>) {
         flows.unfiledClosed += 1
@@ -2942,10 +3238,26 @@ extension FlowHost {
                 }
             }
             if let sequence = record.inputTurn { flows.inputTurns.removeValue(forKey: sequence) }
+            // #1637 E1: file, retire, end the key, drop the record. An abandoned request needs
+            // the live key to file; the key's end then launches its worker cancelled (P20).
+            if !mutant(.abandonedAfterKeyEnd) { fileAbandoned(id, record, &staging, &turn) }
             flows.records.removeValue(forKey: id)
             turn.end(Self.flowKey(id))
+            if mutant(.abandonedAfterKeyEnd) { fileAbandoned(id, record, &staging, &turn) }
         }
         for (id, record) in staging.writes { flows.records[id] = record }
+        // #1637: the requests a step round retired: moved to `retiring` and cancelled before this
+        // step's own filings (its worker is cancelled; its result comes back late).
+        for (id, request) in staging.retires {
+            guard let seam = flows.inFlight.removeValue(forKey: request) else { continue }
+            retire(request, seam, &turn)
+            turn.cancel(request)
+            witness(.retiredBy, "\(request) step \(id)")
+        }
+        for id in staging.timerClears where flows.records[id]?.timerAt == nil {
+            turn.core.rt.dropTimer(of: Self.flowKey(id))
+        }
+        flows.owed.append(contentsOf: staging.owes)
         for (id, link, request, deadline) in staging.requests {
             guard var record = flows.records[id] else { continue }
             if fileRequest(&record, id, link, request, deadline, &turn) {
@@ -3064,7 +3376,10 @@ extension FlowHost {
         if rule(.dropStepOwnsInputTurn) { endsHere += staging.droppedInputTurns }
         for id in endsHere {
             let record = flows.records.removeValue(forKey: id)
-            let caller = record?.caller ?? staging.writes[id]?.caller ?? staging.removed.first(where: { $0.0 == id })?.1.caller
+            // D2 (#1637): the caller as it stood at the step's start, so a round that answered
+            // and was settled still has it answered here.
+            let caller = staging.callersAtStart[id] ?? record?.caller ?? staging.writes[id]?.caller
+                ?? staging.removed.first(where: { $0.0 == id })?.1.caller
             // A dropped input turn was at it; a begun instance is where its write left it.
             let place: FlowPlace? = if staging.droppedInputTurns.contains(id), let link = (record ?? staging.writes[id])?.link {
                 FlowPlace(link: link, phase: .pendingInputTurn)
@@ -3206,6 +3521,9 @@ extension FlowTable: PlainData where M.BarrierKey: PlainData {
             PlainDataCheck.field(table.commitClockReads)
             PlainDataCheck.field(table.waitsToReport)
             PlainDataCheck.field(table.unfiledClosed)
+            PlainDataCheck.field(table.abandonedUnfiled)
+            PlainDataCheck.field(table.staleAnswers)
+            PlainDataCheck.field(table.owed)
         }
     }
 }
@@ -3352,11 +3670,13 @@ package enum FlowEvent: Sendable {
 
 /// A frameless host's entries (plan §7.5): today's spelling, each passing the empty frame on.
 extension FlowHost where Frame == FlowNoFrame {
-    /// `flowRoute(_:_:_:)` for a frameless host: whether `input` was the engine's.
+    /// `flowRoute(_:_:_:)` for a frameless host: the entry's result (its handoffs), or nil when
+    /// `input` wasn't the engine's (#1637: a frameless host reads what the entry returns, as a
+    /// framed one does; the owed effects come from `flowTakeOwed()`).
     @discardableResult
-    package mutating func flowRoute(_ input: Input, _ turn: inout Turn<Self>) -> Bool {
+    package mutating func flowRoute(_ input: Input, _ turn: inout Turn<Self>) -> FlowEntryResult? {
         var frame = FlowNoFrame()
-        return flowRoute(input, &frame, &turn) != nil
+        return flowRoute(input, &frame, &turn)
     }
 
     @discardableResult

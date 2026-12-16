@@ -956,3 +956,93 @@ struct LandRouterFlipFailureGenerationTests {
         ))
     }
 }
+
+@PlainData
+private struct CreatingJoinResolver: Resolver {
+    typealias Dependencies = NoServices
+    typealias Output = FailedInitOutput
+    static let publication = TestGate()
+    static let lookup = TestGate()
+    let beforePublication: Bool
+
+    func resolve(_ deps: NoServices) async throws -> FailedInitOutput {
+        await (beforePublication ? Self.publication : Self.lookup).arrive()
+        return FailedInitOutput(value: 0)
+    }
+}
+
+@Suite("Creating join retries", .timeLimit(.minutes(2)))
+struct CreatingJoinRetryTests {
+    @Test("An empty timeout denies only the creating request and a fresh join succeeds", arguments: [true, false])
+    func retryCreatingJoin(beforePublication: Bool) async throws {
+        let initialization = beforePublication ? CreatingJoinResolver.publication : CreatingJoinResolver.lookup
+        let held = TestGate()
+        defer {
+            initialization.open()
+            held.open()
+        }
+        // Only the first instance should race the timer. Give the retry ample time for intake.
+        let retry = Mutex(false)
+        let factory: @Sendable (LandID) -> LandDefinition<JoinAttemptState> = { _ in
+            let delay: Duration = retry.withLock { $0 } ? .seconds(3600) : .milliseconds(1)
+            return Land("join-attempt", using: JoinAttemptState.self) {
+                Rules {}
+                Lifetime {
+                    OnInitialize().prepare { _, _ in
+                        CreatingJoinResolver(beforePublication: beforePublication)
+                    } apply: { _, _, _ in }
+                    DestroyWhenEmpty(after: delay) { _, _ in }
+                }
+            }
+        }
+        let routed = try await RoutedLandHarness(
+            landType: "join-attempt", definition: factory, initialState: { _ in JoinAttemptState() }
+        )
+        let manager = routed.manager
+        if beforePublication {
+            await manager.installHolds(HoldRegistry.at(.publish) { await held.arrive() })
+        } else {
+            await routed.installRouterHolds(HoldRegistry.at(.afterLand) { await held.arrive() })
+        }
+        let connection = AttemptConnection()
+        await routed.connect("creator", connection: connection)
+        let join = try await routed.begin(
+            join: "p", session: "creator", instance: "one", requestID: "first", connect: false
+        )
+        try #require(await held.waitForArrivals(1))
+        let old = try #require(await manager.lastBuiltKeeperForTesting)
+        initialization.open()
+        try #require(await withinHangBound { await old.waitUntilDrainStartedForTesting() })
+        #expect(old.destructionCause == .emptyTimeout)
+        held.open()
+        let denied = try await routed.reply(of: join, session: "creator")
+        #expect(denied == nil)
+
+        try #require(await connection.waitUntilMessages { !$0.isEmpty })
+        #expect(await connection.frames.count == 1)
+        #expect(await !connection.closed)
+        guard case .error(let error) = await connection.messages.first?.payload else {
+            Issue.record("Expected a single creating join denial")
+            return
+        }
+        #expect(error.code == "JOIN_DENIED")
+        #expect(error.message == "Land is shutting down, retry the join")
+        #expect(error.details?["requestID"]?.base as? String == "first")
+
+        #expect(await routed.refusedHandshakeFramesForTesting(SessionID("creator")) == 0)
+        retry.withLock { $0 = true }
+        let second = try await routed.begin(
+            join: "p", session: "creator", instance: "one", requestID: "retry", connect: false
+        )
+        let admitted = try await routed.reply(of: second, session: "creator")
+        #expect(admitted == LandID(landType: "join-attempt", instanceId: "one"))
+        try #require(await connection.waitForJoinResponse())
+        let id = LandID(landType: "join-attempt", instanceId: "one")
+        let live = try #require(await manager.liveLand(landID: id))
+        #expect(live.keeper !== old)
+        #expect(await live.keeper.playerCount() == 1)
+        #expect(await connection.joinResponses == 1)
+        #expect(await connection.errorCodes == ["JOIN_DENIED"])
+        await manager.shutdownAllLands()
+    }
+}

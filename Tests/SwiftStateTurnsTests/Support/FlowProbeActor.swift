@@ -112,6 +112,11 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
     nonisolated let board: ProbeBoard
     nonisolated let behavior: ProbeBehavior
     nonisolated let calls = ProbeCallLog()
+    /// Each worker's result, with its seam, in the order the workers returned (#1637's replay row).
+    nonisolated let results = ProbeResultLog()
+    /// #1637's replay row: a filed request's worker doesn't run (`perform` holds it, then returns
+    /// nothing); the test sends the live run's result for its seam.
+    nonisolated let replaysResults: Bool
     /// The acts its workers made (`probeRun`, through their `FlowWorker`).
     var acts: [Bool] { behavior.acts.all }
     /// The mail each step took and a replay's divergences. A lock-guarded box, not actor state:
@@ -167,6 +172,11 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
             "supersedeAfterCheck": .supersedeAfterCheck, "supersedeEndsInPartOne": .supersedeEndsInPartOne,
             "supersedeSkipsInputTurn": .supersedeSkipsInputTurn,
             "decidingLeftSet": .decidingLeftSet, "decidingSetAfterDecision": .decidingSetAfterDecision,
+            "abandonedAfterKeyEnd": .abandonedAfterKeyEnd,
+            "staleAnswerKeepsThen": .staleAnswerKeepsThen, "staleAnswerRunsOwes": .staleAnswerRunsOwes,
+            "tokenFromCallersAtStart": .tokenFromCallersAtStart, "replyKeepsCaller": .replyKeepsCaller,
+            "stepWaitWithoutCallerParks": .stepWaitWithoutCallerParks, "stepNowReadsWallClock": .stepNowReadsWallClock,
+            "waitAnswerStagedFirst": .waitAnswerStagedFirst, "keepAnswerStagedFirst": .keepAnswerStagedFirst,
         ]
         var mutations: FlowMutations = []
         for name in EnvHelpers.getEnvString(key: "FLOW_PROBE_MUTANT", defaultValue: "").split(separator: ",") {
@@ -178,7 +188,8 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
 
     init(_ definitions: [FlowDefinition<FlowProbeMachine>], rules: FlowRules = rulesFromEnvironment,
          mutations: FlowMutations = mutationsFromEnvironment, fixture: Fixture = Fixture(),
-         board: ProbeBoard = ProbeBoard(), holdReturn: (@Sendable (ReturnPoint) async -> Void)? = nil) {
+         board: ProbeBoard = ProbeBoard(), holdReturn: (@Sendable (ReturnPoint) async -> Void)? = nil, replaysResults: Bool = false) {
+        self.replaysResults = replaysResults
         let clock = TestClock(fixture: fixture)
         var returnHolds = HoldPoints<ReturnPoint>()
         returnHolds.install(holdReturn)
@@ -205,6 +216,12 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
         switch effect {
         case .flow(let seam, let call):
             calls.append(seam, call)
+            // #1637's replay row: the worker doesn't run; the test sends the recorded result.
+            if replaysResults, let request = call.ask as? ProbeRequest {
+                fixture.open("perform " + request.gate)
+                _ = await fixture.waitUnlessCancelled("replay " + request.gate)
+                return nil
+            }
             // The host answers in place of the link's `run` (`hostAnswers`): another type than
             // the link resolves.
             if let request = call.ask as? ProbeRequest, request.hostAnswers {
@@ -217,6 +234,7 @@ actor FlowProbeActor: TurnActor, FlowFenceHost {
                 _ = await fixture.waitUnlessCancelled("before " + request.gate)
             }
             let result = await flowRun(seam, call, behavior: behavior)
+            results.append(seam, result)
             if case .failure(let error) = result, error is ProbeNoResult { return nil }
             if let request = call.ask as? ProbeRequest, request.hostDropsResult { return nil }
             return .result(seam, result)

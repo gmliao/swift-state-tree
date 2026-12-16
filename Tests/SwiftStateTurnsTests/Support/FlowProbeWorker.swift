@@ -79,3 +79,11 @@ final class ProbeCallLog: @unchecked Sendable {
     /// copy, so a payload's lifetime case clears it before it waits for the payload's release.
     func removeAll() { lock.withLock { values = [] } }
 }
+
+/// The results the workers returned, with their seams (#1637's replay row).
+final class ProbeResultLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [(FlowSeam, Result<any FlowValue, any Error>)] = []
+    func append(_ seam: FlowSeam, _ result: Result<any FlowValue, any Error>) { lock.withLock { values.append((seam, result)) } }
+    var all: [(FlowSeam, Result<any FlowValue, any Error>)] { lock.withLock { values } }
+}
