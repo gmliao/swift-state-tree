@@ -1,0 +1,86 @@
+// Sources/SwiftStateTreeTransport/AdapterTestPort.swift
+//
+// The adapter's port for a test harness (#1626 part b, `Notes/plans/2026-12-16-settle-helper.md`),
+// as `KeeperTestPort` is the keeper's: a settle of the adapter's turn core and the reads a
+// fixture's settle needs of the executors around it. A harness reads the adapter through here,
+// not through new `…ForTesting` hooks.
+
+import Foundation
+import SwiftStateTree
+import SwiftStateTurns
+
+/// How the adapter's core settled.
+package enum AdapterSettleOutcome: Equatable, Sendable {
+    case settled
+    /// A debug freeze holds a span (`.freeze` is live).
+    case frozen
+    /// The bound ran out first.
+    case hung
+}
+
+extension AdapterMachine {
+    /// The keys that stay live while the adapter is at rest: `.joinAnswers` and `.land` never end
+    /// while the adapter lives, and `.lagTimer` is live while its timer runs, like a keeper's loop.
+    /// The list is checked against the source by a row (`AdapterSettleKeysTests`): a key that a
+    /// step starts and no step ends must be here.
+    package static func isLiveAtRest(_ key: Key) -> Bool {
+        switch key {
+        case .joinAnswers, .land, .lagTimer: return true
+        case .flow, .freeze, .freezeResume, .inboundDrain: return false
+        }
+    }
+
+    /// The names of `isLiveAtRest`'s keys, for the row that checks them against the source.
+    package static let liveAtRestKeyNames: Set<String> = ["joinAnswers", "land", "lagTimer"]
+
+    /// A harness's settle check of the adapter's core, in one read: settled when no mail waits,
+    /// no untracked effect is in flight unless parked on a test gate, and no key is live but the
+    /// ones live at rest. `.frozen` while a debug freeze holds a span.
+    static func harnessSettle(_ view: TurnSettleView<AdapterMachine>) -> AdapterSettleOutcome? {
+        if view.isLive(.freeze) { return .frozen }
+        guard !view.hasMail else { return nil }
+        guard view.untrackedEffects - view.parkedUntracked == 0 else { return nil }
+        guard !view.hasLiveKey(where: { !isLiveAtRest($0) }) else { return nil }
+        return .settled
+    }
+}
+
+/// A live adapter's port for a test harness.
+package struct AdapterTestPort: Sendable {
+    let adapter: TransportAdapter
+
+    package init(adapter: TransportAdapter) { self.adapter = adapter }
+
+    /// Waits until the adapter's core is settled (`AdapterMachine.harnessSettle`), answered in the
+    /// segment that leaves it so. `hung`: `bound` ran out first.
+    package func settle(within bound: Duration) async -> AdapterSettleOutcome {
+        let adapter = self.adapter
+        let call = Task { await Self.settle(adapter) }
+        let timer = Task { try? await safeTaskSleep(for: bound); call.cancel() }
+        defer { timer.cancel() }
+        return await withTaskCancellationHandler { await call.value } onCancel: { call.cancel() } ?? .hung
+    }
+
+    private static func settle(_ adapter: isolated TransportAdapter) async -> AdapterSettleOutcome? {
+        await adapter.waitForSettle(AdapterMachine.harnessSettle)
+    }
+
+    /// The join answers' owed calls in flight (2e: they run after the answer) and not held at a
+    /// hold point: a held one is at rest, as a parked worker is in a core (the park rule).
+    package var joinAnswerOwedBusy: Int {
+        get async { await adapter.joinAnswerOwedInFlight - adapter.joinAnswerOwedHeld }
+    }
+
+    /// Returns once every owed call in flight is done or held at a hold point.
+    package func waitForJoinAnswerOwedAtRest() async {
+        await adapter.waitForJoinAnswerOwedAtRest()
+    }
+
+    /// Elements the outbound writer holds and hasn't handed to the transport.
+    package var outboundQueuedElements: Int { adapter.outboundWriter.queuedElements }
+
+    /// Returns once the outbound writer has handed every queued element to the transport.
+    package func waitForOutboundIdle() async {
+        await adapter.waitForOutboundIdleForTesting()
+    }
+}

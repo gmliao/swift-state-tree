@@ -83,8 +83,13 @@ struct JoinFlipBeforeCommitTests {
                 authInfo: nil, connectionGeneration: generation, joinResponse: testJoinResponseBuilder(landID: landID))
         }
         // The commit tick: stepped until the keeper replied to the join.
+        // The fixture's settle, not the keeper's alone: the join's progress also waits on the
+        // adapter's core and the writer, and a keeper-only settle let this loop spend its 8 steps
+        // before that work landed (#1626 S1, the settle plan's step 1).
+        let fixture = FixtureSettle(FixtureCores(keeper: keeper, adapter: adapter, webSocket: transport))
         for _ in 0 ..< 8 where !replied.isOpen {
-            _ = await keeper.testPort.settle(within: testHangBound)
+            let settled = await fixture.settle()
+            #expect(settled.isSettled, "the fixture never settled: \(settled)")
             if replied.isOpen { break }
             await keeper.stepTickOnce() // keeper-entry: allow steps the commit tick by hand, against the transport's mapping hold
         }
@@ -163,8 +168,13 @@ extension JoinFlipBeforeCommitTests {
                 playerSession: PlayerSession(playerID: player.rawValue), clientID: ClientID("c1"), sessionID: session,
                 authInfo: nil, connectionGeneration: generation, joinResponse: testJoinResponseBuilder(landID: landID), joinAttempt: 1)
         }
+        // The fixture's settle, not the keeper's alone: the join's progress also waits on the
+        // adapter's core and the writer, and a keeper-only settle let this loop spend its 8 steps
+        // before that work landed (#1626 S1, the settle plan's step 1).
+        let fixture = FixtureSettle(FixtureCores(keeper: keeper, adapter: adapter, webSocket: transport))
         for _ in 0 ..< 8 where !replied.isOpen {
-            _ = await keeper.testPort.settle(within: testHangBound)
+            let settled = await fixture.settle()
+            #expect(settled.isSettled, "the fixture never settled: \(settled)")
             if replied.isOpen { break }
             await keeper.stepTickOnce() // keeper-entry: allow steps the commit tick by hand, against the transport's mapping hold
         }
@@ -230,8 +240,13 @@ extension JoinFlipBeforeCommitTests {
                 authInfo: nil, connectionGeneration: generation, joinResponse: testJoinResponseBuilder(landID: landID), joinAttempt: 1)
         }
         defer { join.cancel() }
+        // The fixture's settle, not the keeper's alone: the join's progress also waits on the
+        // adapter's core and the writer, and a keeper-only settle let this loop spend its 8 steps
+        // before that work landed (#1626 S1, the settle plan's step 1).
+        let fixture = FixtureSettle(FixtureCores(keeper: keeper, adapter: adapter, webSocket: transport))
         for _ in 0 ..< 8 where requested.arrivalCount == 0 {
-            _ = await keeper.testPort.settle(within: testHangBound)
+            let settled = await fixture.settle()
+            #expect(settled.isSettled, "the fixture never settled: \(settled)")
             if requested.arrivalCount > 0 { break }
             await keeper.stepTickOnce() // keeper-entry: allow steps the commit tick by hand, against the transport's mapping hold
         }
@@ -312,8 +327,13 @@ extension JoinFlipBeforeCommitTests {
                 playerSession: PlayerSession(playerID: player.rawValue), clientID: ClientID("c1"), sessionID: session,
                 authInfo: nil, connectionGeneration: generation, joinResponse: testJoinResponseBuilder(landID: landID))
         }
+        // The fixture's settle, not the keeper's alone: the join's progress also waits on the
+        // adapter's core and the writer, and a keeper-only settle let this loop spend its 8 steps
+        // before that work landed (#1626 S1, the settle plan's step 1).
+        let fixture = FixtureSettle(FixtureCores(keeper: keeper, adapter: adapter, webSocket: transport))
         for _ in 0 ..< 8 where !replied.isOpen {
-            _ = await keeper.testPort.settle(within: testHangBound)
+            let settled = await fixture.settle()
+            #expect(settled.isSettled, "the fixture never settled: \(settled)")
             if replied.isOpen { break }
             await keeper.stepTickOnce() // keeper-entry: allow steps the commit tick by hand, against the transport's mapping hold
         }

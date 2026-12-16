@@ -4141,7 +4141,7 @@ package actor TransportAdapter: TransportDelegate {
                     if followUp.undoMapping {
                         await webSocketTransport.unregisterSession(plan.sessionID, for: plan.playerID, owner: owner)
                     } else {
-                        await holds.at(.registrationBound)
+                        await self.atOwedHold(holds, .registrationBound)
                         _ = await webSocketTransport.commitMapping(plan.sessionID, for: plan.playerID, owner: owner)
                     }
                 }
@@ -4153,7 +4153,7 @@ package actor TransportAdapter: TransportDelegate {
                     await self.sendJoinAnswerLeaveCompleted(plan)
                 }
                 if followUp.requestSync {
-                    await holds.at(.joinSyncRequested)
+                    await self.atOwedHold(holds, .joinSyncRequested)
                     await keeper.requestJoinSyncTurn()
                 }
             } else if let owner = plan.mappingOwner, let webSocketTransport = transport as? WebSocketTransport {
@@ -4207,14 +4207,44 @@ package actor TransportAdapter: TransportDelegate {
     private var landClosingLatch = false
 
     /// Owed join-answer calls in flight (tests wait for zero).
-    private var joinAnswerOwedInFlight = 0
+    private(set) var joinAnswerOwedInFlight = 0
     private var joinAnswerOwedIdleWaiters: [CheckedContinuation<Void, Never>] = []
     private func joinAnswerOwedEnded() {
         joinAnswerOwedInFlight -= 1
+        resumeOwedAtRestWaiters()
         guard joinAnswerOwedInFlight == 0 else { return }
         let waiters = joinAnswerOwedIdleWaiters
         joinAnswerOwedIdleWaiters = []
         for waiter in waiters { waiter.resume() }
+    }
+
+    /// Owed calls stopped at a hold point now (a test's hook holds them): at rest for a
+    /// harness's settle, as a worker parked on a test gate is in a core (`AdapterTestPort`).
+    private(set) var joinAnswerOwedHeld = 0
+    private var joinAnswerOwedAtRestWaiters: [CheckedContinuation<Void, Never>] = []
+
+    /// An owed call's hold: counted as held while a hook holds it. With no hook installed it
+    /// returns without suspending, as `HoldPoints.at` does.
+    private func atOwedHold(_ holds: HoldPoints<TransportAdapterHoldPoint>, _ point: TransportAdapterHoldPoint) async {
+        guard holds.isInstalled else { return }
+        joinAnswerOwedHeld += 1
+        resumeOwedAtRestWaiters()
+        await holds.at(point)
+        joinAnswerOwedHeld -= 1
+    }
+
+    private func resumeOwedAtRestWaiters() {
+        guard joinAnswerOwedInFlight - joinAnswerOwedHeld == 0, !joinAnswerOwedAtRestWaiters.isEmpty else { return }
+        let waiters = joinAnswerOwedAtRestWaiters
+        joinAnswerOwedAtRestWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
+    /// Returns once every owed call in flight is either done or held at a hold point
+    /// (`AdapterTestPort`'s settle).
+    func waitForJoinAnswerOwedAtRest() async {
+        if joinAnswerOwedInFlight - joinAnswerOwedHeld == 0 { return }
+        await withCheckedContinuation { joinAnswerOwedAtRestWaiters.append($0) }
     }
 
     /// Tests: returns once no join answer's owed calls are in flight (r18: the hold settled).

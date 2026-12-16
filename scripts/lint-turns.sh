@@ -201,6 +201,7 @@ Sources/SwiftStateTreeReevaluationMonitor/ReevaluationRunnerService.swift 2 exis
 Sources/SwiftStateTreeTesting/DeterminismCheck.swift 3 test driver: the join call and its tick-wait race, no keeper state, #954 5c
 Sources/SwiftStateTreeTesting/KeeperTestHarness.swift 4 existing at #1253, and the deinit that releases the harness parks in the core: a sync deinit cannot await the core, no keeper state, #1154
 Sources/SwiftStateTreeTesting/KeeperReplay.swift 1 test driver: the replay tick loop raced against its hang bound, no keeper state, #1319
+Sources/SwiftStateTreeTransport/AdapterTestPort.swift 2 the settle wait bounded as in KeeperTestPort: the call and its timer, which only cancel the call and touch no adapter state (#1626 b)
 Sources/SwiftStateTreeTransport/Diagnostics/TransportProfilingActor.swift 2 existing at #1253
 Sources/SwiftStateTreeTransport/LandManager.swift 4 existing at #1253
 Sources/SwiftStateTreeTransport/LandRouter.swift 5 existing at #1253
