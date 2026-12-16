@@ -265,7 +265,7 @@ struct DrainJoinResolver: ContextResolver {
 }
 
 /// Tickless, with lifecycle resolvers and destroy-when-empty after 1 ms.
-private func makeLifecycleDrainDefinition() -> LandDefinition<DrainTestState> {
+private func makeLifecycleDrainDefinition(destroyWhenEmpty: Bool) -> LandDefinition<DrainTestState> {
     Land("drain-test", using: DrainTestState.self) {
         Rules {
             OnJoin(resolvers: DrainJoinResolver.self) { state, _, ctx in
@@ -275,8 +275,10 @@ private func makeLifecycleDrainDefinition() -> LandDefinition<DrainTestState> {
                 state.log.append("leave:\(ctx.playerID.rawValue)")
             }
         }
+        if destroyWhenEmpty {
+            Lifetime { DestroyWhenEmpty(after: .milliseconds(1)) { _, _ in } }
+        }
         Lifetime {
-            DestroyWhenEmpty(after: .milliseconds(1)) { _, _ in }
             OnFinalize { state, _ in
                 state.log.append("finalize")
             }
@@ -312,7 +314,7 @@ private func makeLifecycleKeeper(
     // On `clock` when given (#1446): the empty-room timer fires when the case advances it.
     KeeperTurnClock.$forNewKeepers.withValue(clock) {
         LandKeeper<DrainTestState>(
-            definition: makeLifecycleDrainDefinition(),
+            definition: makeLifecycleDrainDefinition(destroyWhenEmpty: clock != nil),
             initialState: DrainTestState(),
             autoStartLoops: false,
             landID: "drain-lifecycle:\(gateKey)",

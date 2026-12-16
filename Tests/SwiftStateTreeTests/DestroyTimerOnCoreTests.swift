@@ -143,7 +143,7 @@ struct DestroyTimerOnCoreTests {
     }
 
     /// e3: a re-arm on a live key supersedes. The room empties at t0; at t1 a join whose
-    /// resolvers fail re-arms (the `.flowStep` handler's F-c arm): no player came back, so nothing
+    /// resolvers fail re-arms (`pruneJoinRows` then `rearmDestroyIfIdle(joinEnded:)`): no player came back, so nothing
     /// ended the key. The deadline moves to t1 + delay; t0 + delay passes with no fire, and t1 +
     /// delay drains (M3: the arm skipped while the key is live → the deadline stays t0 + delay).
     @Test("e3: a failed join's re-arm on a live key moves the deadline; the old one passes with no fire")

@@ -367,7 +367,8 @@ struct ResolverDeadlineTests {
     @Test("An OnJoin resolver that throws (no deadline): no player is left, and the empty land is still destroyed", arguments: [false, true])
     func throwingOnJoinResolver(throughSession: Bool) async throws {
         let transport = DestroyRecorder()
-        let keeper = makeKeeper(destroyWhenEmpty: true, transport: transport)
+        let clock = HeldTurnClock()
+        let keeper = onHeldClock(clock) { makeKeeper(destroyWhenEmpty: true, transport: transport) }
         try await withDeadline(.zero, metrics: ResolverDeadlineMetrics()) {
             do {
                 if throughSession {
@@ -385,7 +386,8 @@ struct ResolverDeadlineTests {
             }
         }
         #expect(await keeper.playerCount() == 0, "the inserted player is removed")
-        // The insert cancelled the destroy timer; the failure reschedules it.
+        // Fire the deadline the failed attempt left behind.
+        clock.advance(to: try #require(await keeper.destroyDeadlineForTesting()))
         _ = try await withinDeadline("the empty land is destroyed") { () async -> Void in
             await transport.waitUntilDestroyed()
         }

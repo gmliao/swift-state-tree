@@ -161,21 +161,21 @@ struct DeterminismResolverActionTests {
                 definition, script: [.join("p1"), .leave("p1"), .action("p1", DetBump(tag: "late")), .ticks(1)],
                 ticks: 1, sessions: 1, trace: nil, environment: [:]
             ) { landID in
-                let keeper = LandKeeper(
-                    definition: definition, initialState: DetState(),
-                    autoStartLoops: false, enableLoopPhaseOffset: false, landID: landID
-                )
-                let timerReleased = TestGate()
+                let clock = HeldTurnClock()
+                let keeper = KeeperTurnClock.$forNewKeepers.withValue(clock) {
+                    LandKeeper(
+                        definition: definition, initialState: DetState(),
+                        autoStartLoops: false, enableLoopPhaseOffset: false, landID: landID
+                    )
+                }
                 await keeper.installHolds { [weak keeper] point in
-                    switch point {
-                    case .destroyTimerFired:
-                        await timerReleased.arrive()
-                    case .waitForActionJobs:
-                        timerReleased.open()
-                        await keeper?.waitUntilDrainStartedForTesting()
-                    default:
-                        break
+                    guard point == .waitForActionJobs, let keeper else { return }
+                    guard let deadline = await keeper.destroyDeadlineForTesting() else {
+                        Issue.record("The scripted leave did not arm destruction")
+                        return
                     }
+                    clock.advance(to: deadline)
+                    await keeper.waitUntilDrainStartedForTesting()
                 }
                 return keeper
             }

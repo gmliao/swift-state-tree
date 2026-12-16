@@ -870,7 +870,7 @@ extension KeeperModel {
             // attempt's end re-arms the timer if it leaves the room empty (the step that prunes its row).
             // A leave in flight is the same (#1167): its player is out of `players` but its
             // OnLeave isn't applied yet, and a drain now would drop it. The leave's end re-arms
-            // the timer (`rearmDestroyAfterIgnoredFiring`).
+            // the timer (`rearmDestroyIfIdle`).
             // A join in flight is the same (#954 5c): on a tick land the join flow commits at the
             // next tick, and only the commit inserts the player and cancels the timer. The
             // attempt's end re-arms it (`endOfStep`, `pruneJoinRows`).
@@ -926,10 +926,6 @@ extension KeeperModel {
             let handoffs = withFlowFrameOnFailure(behavior, store, &turn, handsOff: true) { m, frame, turn in
                 guard let entry = m.flowRoute(input, &frame, &turn) else {
                     preconditionFailure("#1238: a .flowStep input is the engine's")
-                }
-                // F-c: a join its resolvers' failure ended arms the empty-room check.
-                if case let .result(seam, result) = step, m.joinResultArmsEmptyRoom(seam, result) {
-                    frame.withSideAndOutputs { side, outputs in m.scheduleDestroyIfNeeded(behavior, &side, &outputs) }
                 }
                 return entry
             }
@@ -1490,10 +1486,12 @@ extension KeeperModel {
         // The one end hook of the join rows (c1): an attempt with no record left.
         let attempts = membership.joinAttempts
         let ended = behavior.flowReads?.pruneJoinRows(live: { attempts[$0] != nil }) ?? 0
-        // A firing ignored for a join in flight starts over, with the full delay, once the
-        // last attempt has ended without a player (#954 5c). A committed join inserted its player: nothing is armed.
-        if ended > 0, store.withSide({ $0.destroyFiringIgnored }) {
-            stepUnlessFailed(behavior, store, &turn) { m, side, outputs in m.rearmDestroyAfterIgnoredFiring(behavior, &side, &outputs) }
+        // Intake, validation and resolver refusals all end a join row here (#1306).
+        // A committed join has inserted its player and cancelled the timer.
+        if ended > 0, players.isEmpty, behavior.ops.config.destroyWhenEmptyAfter != nil {
+            stepUnlessFailed(behavior, store, &turn) { m, side, outputs in
+                m.rearmDestroyIfIdle(behavior, &side, &outputs, joinEnded: true)
+            }
         }
         // The teardown's request again, after the last place in the step that can fail the land:
         // the takeover waits' release and the join rows' pruning (a failure posted from a reply),

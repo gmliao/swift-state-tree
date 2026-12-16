@@ -32,7 +32,7 @@ struct LandReleaseAck: ResponsePayload {
     let ok: Bool
 }
 
-private func releaseTestLand(_ landID: LandID) -> LandDefinition<LandReleaseTestState> {
+private func releaseTestLand(_ landID: LandID, destroyWhenEmpty: Bool = false) -> LandDefinition<LandReleaseTestState> {
     Land(landID.landType, using: LandReleaseTestState.self) {
         Rules {
             HandleAction(LandReleaseSetAction.self) { state, action, _ in
@@ -40,8 +40,10 @@ private func releaseTestLand(_ landID: LandID) -> LandDefinition<LandReleaseTest
                 return LandReleaseAck(ok: true)
             }
         }
-        Lifetime {
-            DestroyWhenEmpty(after: .milliseconds(10)) { _, _ in }
+        if destroyWhenEmpty {
+            Lifetime {
+                DestroyWhenEmpty(after: .milliseconds(10)) { _, _ in }
+            }
         }
     }
 }
@@ -163,9 +165,10 @@ private func waitUntilReleased(_ land: WeakLand) async -> Bool {
 }
 
 /// The empty-room path: one player joins and leaves, and the land's timer destroys it.
-private func emptyAndDestroy(_ keeper: LandKeeper<LandReleaseTestState>, player: String = "p1") async throws {
+private func emptyAndDestroy(_ keeper: LandKeeper<LandReleaseTestState>, clock: HeldTurnClock, player: String = "p1") async throws {
     _ = try await keeper.join(playerID: PlayerID(player), clientID: ClientID("c-\(player)"), sessionID: SessionID("s-\(player)"))
     try await keeper.leave(playerID: PlayerID(player), clientID: ClientID("c-\(player)"))
+    clock.advance(to: try #require(await keeper.destroyDeadlineForTesting()))
     await keeper.waitUntilDrainStartedForTesting()
     await keeper.waitUntilDrained()
 }
@@ -212,14 +215,17 @@ struct LandReleaseTests {
     private func create(
         _ manager: LandManager<LandReleaseTestState>,
         _ landID: LandID,
-        ownsTransport: Bool = true
+        ownsTransport: Bool = true,
+        clock: HeldTurnClock? = nil
     ) async throws -> WeakLand {
-        let container = try await manager.getOrCreateLand(
-            landID: landID,
-            definition: releaseTestLand(landID),
-            initialState: LandReleaseTestState(),
-            metadata: [:]
-        )
+        let container = try await KeeperTurnClock.$forNewKeepers.withValue(clock) {
+            try await manager.getOrCreateLand(
+                landID: landID,
+                definition: releaseTestLand(landID, destroyWhenEmpty: clock != nil),
+                initialState: LandReleaseTestState(),
+                metadata: [:]
+            )
+        }
         return WeakLand(container, ownsTransport: ownsTransport)
     }
 
@@ -227,8 +233,9 @@ struct LandReleaseTests {
     func emptyRoomTimer() async throws {
         let manager = makeManager()
         let landID = LandID("land-release:empty")
-        let land = try await create(manager, landID)
-        try await emptyAndDestroy(try #require(land.keeper))
+        let clock = HeldTurnClock()
+        let land = try await create(manager, landID, clock: clock)
+        try await emptyAndDestroy(try #require(land.keeper), clock: clock)
         #expect(await manager.getLand(landID: landID) == nil)
         let released = await waitUntilReleased(land)
         #expect(released, "after the empty-room destruction: \(land.description)")
@@ -250,10 +257,11 @@ struct LandReleaseTests {
     func removalByID() async throws {
         let manager = makeManager()
         let landID = LandID("land-release:removed")
-        let land = try await create(manager, landID)
+        let clock = HeldTurnClock()
+        let land = try await create(manager, landID, clock: clock)
         await manager.detachLand(landID: landID)
         #expect(await manager.getLand(landID: landID) == nil)
-        try await emptyAndDestroy(try #require(land.keeper))
+        try await emptyAndDestroy(try #require(land.keeper), clock: clock)
         let released = await waitUntilReleased(land)
         #expect(released, "after removal by ID and destruction: \(land.description)")
     }
@@ -407,10 +415,12 @@ struct LandReleaseTests {
         let delegate = SharedTransportDelegate()
         await shared.setDelegate(delegate)
         let manager = makeManager(transport: shared)
-        let gone = try await create(manager, LandID("land-release:shared-1"), ownsTransport: false)
+        let clock = HeldTurnClock()
+        let gone = try await create(manager, LandID("land-release:shared-1"), ownsTransport: false, clock: clock)
+        // The second land must stay empty until the first has drained and been released.
         let kept = try await create(manager, LandID("land-release:shared-2"), ownsTransport: false)
 
-        try await emptyAndDestroy(try #require(gone.keeper))
+        try await emptyAndDestroy(try #require(gone.keeper), clock: clock)
         let released = await waitUntilReleased(gone)
         #expect(released, "destroyed land on a shared transport: \(gone.description)")
 

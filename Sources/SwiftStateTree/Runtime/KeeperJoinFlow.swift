@@ -141,20 +141,6 @@ enum KeeperJoinFlowAnswer: KeeperFlowAnswer {
     }
 }
 
-extension KeeperModel {
-    /// F-c (Review on #1278): a join refused because its resolvers failed arms the empty-room
-    /// check, as main's rollback of a failed OnJoin does (`onJoinResolversFailed`). The merged
-    /// prepare can't tell CanJoin's resolvers from OnJoin's, so any resolver failure arms it;
-    /// main arms none for a CanJoin denial or a land nobody joined (filed separately).
-    /// `scheduleDestroyIfNeeded` itself checks that the land is empty and not draining. The
-    /// worker's failure ends the instance at its result seam (`onFailure`), outside a batch, so
-    /// this reads the result the step took, after the step ended the instance.
-    func joinResultArmsEmptyRoom(_ seam: FlowSeam, _ result: Result<any FlowValue, any Error>) -> Bool {
-        guard case let .failure(error) = result, error is ResolverExecutionError else { return false }
-        return !flowIsLive(seam.instance)
-    }
-}
-
 /// #1278 F-b (Review's (ii), then (2)): the join's answer when the land's end ended its
 /// instance, as main answers a join at the same place. The engine's framework answer carries
 /// the place (`FlowPlace`: the link, and what the instance waited for there); the keeper

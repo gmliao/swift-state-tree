@@ -720,11 +720,10 @@ func testOnFinalize() async throws {
         }
     }
     
-    let keeper = LandKeeper<DemoLandState>(
-        definition: definition,
-        initialState: DemoLandState(),
-        services: LandServices()
-    )
+    let clock = HeldTurnClock()
+    let keeper = onHeldClock(clock) {
+        LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), services: LandServices())
+    }
     
     // Join and then leave to trigger shutdown
     let playerID = PlayerID("test-player")
@@ -732,7 +731,7 @@ func testOnFinalize() async throws {
     let sessionID = SessionID("test-session")
     
     try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
-    try await leaveAndAwaitTheTimersDrain(keeper, playerID: playerID, clientID: clientID)
+    try await leaveAndAwaitTheTimersDrain(keeper, clock: clock, playerID: playerID, clientID: clientID)
 
     let state = await keeper.currentState()
     #expect(state.ticks == 999, "OnFinalize should set ticks to 999")
@@ -768,11 +767,10 @@ func testAfterFinalize() async throws {
         }
     }
     
-    let keeper = LandKeeper<DemoLandState>(
-        definition: definition,
-        initialState: DemoLandState(),
-        services: LandServices()
-    )
+    let clock = HeldTurnClock()
+    let keeper = onHeldClock(clock) {
+        LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), services: LandServices())
+    }
     
     // Join and then leave to trigger shutdown
     let playerID = PlayerID("test-player")
@@ -780,7 +778,7 @@ func testAfterFinalize() async throws {
     let sessionID = SessionID("test-session")
     
     try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
-    try await leaveAndAwaitTheTimersDrain(keeper, playerID: playerID, clientID: clientID)
+    try await leaveAndAwaitTheTimersDrain(keeper, clock: clock, playerID: playerID, clientID: clientID)
     
     #expect(await order.getStatus(), "AfterFinalize should be called")
     
@@ -819,11 +817,10 @@ func testDestroyWhenEmptyDestroysAfterDelay() async throws {
         }
     }
     
-    let keeper = LandKeeper<DemoLandState>(
-        definition: definition,
-        initialState: DemoLandState(),
-        services: LandServices()
-    )
+    let clock = HeldTurnClock()
+    let keeper = onHeldClock(clock) {
+        LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), services: LandServices())
+    }
     
     // Join and then leave to trigger shutdown
     let playerID = PlayerID("test-player")
@@ -832,7 +829,7 @@ func testDestroyWhenEmptyDestroysAfterDelay() async throws {
     let sessionID = SessionID("test-session")
     
     try await keeper.join(playerID: playerID, clientID: clientID, sessionID: sessionID)
-    try await leaveAndAwaitTheTimersDrain(keeper, playerID: playerID, clientID: clientID)
+    try await leaveAndAwaitTheTimersDrain(keeper, clock: clock, playerID: playerID, clientID: clientID)
     
     #expect(await tracker.getStatus(), "AfterFinalize should be called after destroy delay")
     
@@ -1041,11 +1038,10 @@ func testDestroyWhenEmptyDoesNotDestroyWithPlayers() async throws {
         }
     }
     
-    let keeper = LandKeeper<DemoLandState>(
-        definition: definition,
-        initialState: DemoLandState(),
-        services: LandServices()
-    )
+    let clock = HeldTurnClock()
+    let keeper = onHeldClock(clock) {
+        LandKeeper<DemoLandState>(definition: definition, initialState: DemoLandState(), services: LandServices())
+    }
     
     let playerID = PlayerID("test-player")
     let clientID = ClientID("test-client")
@@ -1145,15 +1141,16 @@ func testCanJoinWithResolver() async throws {
     #expect(state.players.count == 1)
 }
 
-/// Leaves the last player, then waits for the drain the empty-room timer starts on the system
-/// clock and for its end (#1446: the timer is a core key, with no task to await).
+/// Advance the held clock only after the last player leaves, then await the drain.
 private func leaveAndAwaitTheTimersDrain<State: StateNodeProtocol>(
     _ keeper: LandKeeper<State>,
+    clock: HeldTurnClock,
     playerID: PlayerID,
     clientID: ClientID
 ) async throws {
     try await keeper.leave(playerID: playerID, clientID: clientID)
     try #require(await keeper.destroyDeadlineForTesting() != nil || keeper.isDraining, "leaving the last player arms the timer")
+    clock.advance(to: try #require(await keeper.destroyDeadlineForTesting()))
     try #require(await withinHangBound { await keeper.waitUntilDrainStartedForTesting() }, "the timer never started the drain")
     try #require(await withinHangBound { await keeper.waitUntilDrained() }, "the drain never ended")
 }

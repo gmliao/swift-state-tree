@@ -466,7 +466,10 @@ struct GracefulShutdownTests {
     func destroyInProgressJoined() async throws {
         let events = Events()
         let f = try await Fixture.make(land: makeLand(events: events, destroyWhenEmpty: true))
-        let (session, _) = try await f.join("p1")
+        let clock = HeldTurnClock()
+        let (session, _) = try await KeeperTurnClock.$forNewKeepers.withValue(clock) {
+            try await f.join("p1")
+        }
         let keeper = try await f.keeper()
         let drainGate = Gate()
         await keeper.installHolds(holdsDrainStart: true) { point in
@@ -474,6 +477,8 @@ struct GracefulShutdownTests {
         }
         // The player leaves: the land empties and its empty-room timer starts the destruction.
         await f.server.transport.handleDisconnection(sessionID: session)
+        await f.server.landRouter.waitForDisconnectForwardsForTesting()
+        clock.advance(to: try #require(await keeper.destroyDeadlineForTesting()))
         #expect(await drainGate.waitForArrivals(1), "the empty-room destruction is held at its start")
 
         // The shutdown lists the land while its destruction is held; only then is it let go.

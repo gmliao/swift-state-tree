@@ -106,24 +106,28 @@ private func makeManager(_ sink: LineSink) async -> LandManager<LifecycleLogTest
 
 private func create(
     _ manager: LandManager<LifecycleLogTestState>,
-    _ landID: LandID
+    _ landID: LandID,
+    clock: HeldTurnClock? = nil
 ) async throws -> LandContainer<LifecycleLogTestState> {
-    try await manager.getOrCreateLand(
-        landID: landID,
-        definition: emptyTimeoutLand(landID),
-        initialState: LifecycleLogTestState(),
-        metadata: [:]
-    )
+    let definition = clock == nil
+        ? Land(landID.landType, using: LifecycleLogTestState.self) { Rules {} }
+        : emptyTimeoutLand(landID)
+    return try await KeeperTurnClock.$forNewKeepers.withValue(clock) {
+        try await manager.getOrCreateLand(
+            landID: landID, definition: definition, initialState: LifecycleLogTestState(), metadata: [:]
+        )
+    }
 }
 
 /// Joins and leaves one player, so the empty-room timer starts; returns once the destruction,
 /// the manager's `onLandDestroyed` included, is over.
-private func emptyAndDestroy(_ container: LandContainer<LifecycleLogTestState>) async throws {
+private func emptyAndDestroy(_ container: LandContainer<LifecycleLogTestState>, clock: HeldTurnClock) async throws {
     let player = PlayerID("p1")
     let client = ClientID("c1")
     _ = try await container.keeper.join(playerID: player, clientID: client, sessionID: SessionID("s1"))
     try await container.keeper.leave(playerID: player, clientID: client)
     let drainingKeeper = container.keeper
+    clock.advance(to: try #require(await drainingKeeper.destroyDeadlineForTesting()))
     #expect(await withinHangBound { await drainingKeeper.waitUntilDrainStartedForTesting() }, "the destruction never started")
     await container.keeper.waitUntilDrained()
 }
@@ -141,7 +145,8 @@ struct LandLifecycleLogTests {
         let sink = LineSink()
         let manager = await makeManager(sink)
         let landID = LandID(landType: "lifecycle", instanceId: "room-1")
-        try await emptyAndDestroy(try await create(manager, landID))
+        let clock = HeldTurnClock()
+        try await emptyAndDestroy(try await create(manager, landID, clock: clock), clock: clock)
 
         let records = sink.records
         #expect(records.map(\.event) == [.created, .destroyed])
@@ -160,7 +165,8 @@ struct LandLifecycleLogTests {
         let sink = LineSink()
         let manager = await makeManager(sink)
         let landID = LandID(landType: "lifecycle", instanceId: "room-1")
-        try await emptyAndDestroy(try await create(manager, landID))
+        let clock = HeldTurnClock()
+        try await emptyAndDestroy(try await create(manager, landID, clock: clock), clock: clock)
         _ = try await create(manager, landID)
 
         let created = sink.records.filter { $0.event == .created }
@@ -207,10 +213,11 @@ struct LandLifecycleLogTests {
         let sink = LineSink()
         let manager = await makeManager(sink)
         let landID = LandID(landType: "lifecycle", instanceId: "room-3")
-        let container = try await create(manager, landID)
+        let clock = HeldTurnClock()
+        let container = try await create(manager, landID, clock: clock)
         await manager.detachLand(landID: landID)
         #expect(sink.records.map(\.event) == [.created, .removed])
-        try await emptyAndDestroy(container)
+        try await emptyAndDestroy(container, clock: clock)
 
         let records = sink.records
         #expect(records.map(\.event) == [.created, .removed, .destroyed])
@@ -226,10 +233,12 @@ struct LandLifecycleLogTests {
         let landID = LandID(landType: "lifecycle", instanceId: "room-5")
         // Removed by ID, the old instance isn't draining: the new creation doesn't wait for it,
         // so its `onLandDestroyed` reaches the manager after the replacement is stored.
-        let old = try await create(manager, landID)
+        let clock = HeldTurnClock()
+        let old = try await create(manager, landID, clock: clock)
         await manager.detachLand(landID: landID)
+        // Only the old instance should time out while the replacement stands empty.
         let replacement = try await create(manager, landID)
-        try await emptyAndDestroy(old)
+        try await emptyAndDestroy(old, clock: clock)
 
         let records = sink.records
         #expect(records.map(\.event) == [.created, .removed, .created, .destroyed])
@@ -284,9 +293,10 @@ struct LandLifecycleLogTests {
             initialStateFactory: { _ in LifecycleLogTestState() }
         )
         await manager.installLifecycleLog(log)
-        let first = try await create(manager, LandID(landType: "lifecycle", instanceId: "room-7"))
+        let clock = HeldTurnClock()
+        let first = try await create(manager, LandID(landType: "lifecycle", instanceId: "room-7"), clock: clock)
         #expect(log.isDisabled)
-        try await emptyAndDestroy(first)
+        try await emptyAndDestroy(first, clock: clock)
         let second = try await create(manager, LandID(landType: "lifecycle", instanceId: "room-8"))
         #expect(await manager.getLand(landID: second.landID) != nil, "creations still succeed")
         #expect(attempts.records.count == 1, "no write after the first failure")

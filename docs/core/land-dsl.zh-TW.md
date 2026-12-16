@@ -368,7 +368,7 @@ HandleAction(AddToCartAction.self).prepare { _, action, _ in
 
 - `Tick(every:)`：遊戲邏輯更新（可修改 state）
 - `StateSync(every:)`：狀態同步（只讀 callback，會被調用）
-- `DestroyWhenEmpty(after:)`：空房間自動關閉
+- `DestroyWhenEmpty(after:)`：空房間自動關閉。初始化完成時，計時器開始倒數。每次玩家離開或加入遭拒後，若房間仍是空的，計時器就會從頭倒數。這段時間也是等待第一位玩家加入的寬限期。若要讓房間常駐，請省略 `DestroyWhenEmpty`。若倒數結束時加入請求尚未抵達房間，即使是建立該房間的加入請求，房間也會被銷毀，該請求會收到可重試的 `JOIN_DENIED`（「Land is shutting down, retry the join」）。
 - `PersistSnapshot(every:)`：快照週期
 - `OnInitialize` / `OnFinalize` / `AfterFinalize`。與 input handler 相同，它們寫入後都不會再拋出錯誤（#593）：
   - `OnFinalize` 與 `DestroyWhenEmpty(after:_:)` 的 handler 接受不會拋出錯誤的 body。`OnFinalize().prepare { } apply: { }` 加上 resolver；`OnFinalize` 沒有 `validate` 階段。Land 正在結束，沒有人會處理拒絕：body 若呼叫會拋出錯誤的程式碼，要自己處理錯誤。
