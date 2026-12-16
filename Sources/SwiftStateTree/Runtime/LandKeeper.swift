@@ -186,6 +186,9 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol, DomainMem
     var inputsSkippedAfterDestroy: Int { modelCounter("inputsSkippedAfterDestroy", refused: 0) { $0.inputsSkippedAfterDestroy } }
     var joinSyncTicks: Int { modelCounter("joinSyncTicks", refused: 0) { $0.joinSyncTicks } }
     var supersededSenderRejections: Int { modelCounter("supersededSenderRejections", refused: 0) { $0.supersededSenderRejections } }
+    /// The leaves that removed nothing, by reason: a lost leave (`clientMismatchOwnSession`)
+    /// apart from the stale ones a takeover, a reconnect or a kick leaves behind.
+    package var leaveDrops: KeeperLeaveDrops { modelCounter("leaveDrops", refused: KeeperLeaveDrops()) { $0.membership.leaveDrops } }
     var joinSyncWaitsForCommit: Bool { modelCounter("joinSyncWaitsForCommit", refused: false) { $0.joinSyncWaitsForCommit } }
 
     /// A test read of the model on either path, with no refused value: a read from inside a step
@@ -5269,6 +5272,7 @@ extension KeeperModel {
             if behavior.logger.logLevel <= .debug {
                 behavior.logger.debug("Leave called for player \(playerID.rawValue) but not found in players dictionary")
             }
+            membership.noteLeaveDropped(.notFound)
             return .done
         }
         // A kick's leave of an entry that a newer one replaced meanwhile: the slot is no longer
@@ -5278,6 +5282,7 @@ extension KeeperModel {
                 if behavior.logger.logLevel <= .debug {
                     behavior.logger.debug("Kick's leave for player \(playerID.rawValue) found a newer entry: left to the kick's re-check")
                 }
+                membership.noteLeaveDropped(.entryMoved)
                 return .done
             }
             // The entry moved on: the ordinary leave's checks, by the caller's IDs.
@@ -5286,6 +5291,22 @@ extension KeeperModel {
 
         // Verify this is the correct client (should always match since we only allow one client per playerID)
         guard byEntryIdentity || session.clientID == clientID else {
+            // A session ID names one connection (#652): a leave of the entry's own session by
+            // another client is never a stale leave, and the entry outlives the session (#1586's
+            // class). A host that reuses session IDs sees this warning on stale leaves (another
+            // client rejoined under the same ID, then the first client's leave arrives); #911's
+            // generation check keeps that out of the adapter.
+            if let sessionID, sessionID == session.lastSessionID {
+                membership.noteLeaveDropped(.clientMismatchOwnSession)
+                behavior.logger.warning("A leave of the entry's own session named another client: the entry stays", metadata: [
+                    "playerID": .string(playerID.rawValue),
+                    "sessionID": .string(sessionID.rawValue),
+                    "entryClientID": .string(session.clientID?.rawValue ?? "nil"),
+                    "leaveClientID": .string(clientID.rawValue),
+                ])
+                return .done
+            }
+            membership.noteLeaveDropped(sessionID == nil ? .clientMismatchNoSession : .clientMismatchOtherSession)
             if behavior.logger.logLevel <= .debug {
                 behavior.logger.debug("Leave called for player \(playerID.rawValue) with mismatched clientID: expected=\(session.clientID?.rawValue ?? "nil"), received=\(clientID.rawValue)")
             }
@@ -5295,6 +5316,7 @@ extension KeeperModel {
             if behavior.logger.logLevel <= .debug {
                 behavior.logger.debug("Leave called for player \(playerID.rawValue) with mismatched session: expected=\(recorded.rawValue), received=\(sessionID.rawValue)")
             }
+            membership.noteLeaveDropped(.sessionMismatch)
             return .done
         }
 
