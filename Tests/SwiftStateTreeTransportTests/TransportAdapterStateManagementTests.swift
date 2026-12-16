@@ -337,23 +337,24 @@ func testStateQueryMethodsAcrossReconnectLifecycle() async throws {
     #expect(await adapter.getPlayerID(for: session) == nil, "Disconnected session should not map to player")
     #expect(await adapter.getSessions(for: player).isEmpty, "Player should not have active sessions after disconnect")
 
-    await adapter.onConnect(sessionID: session, clientID: secondClient)
+    let reconnected = SessionID("sess-reconnect-new")
+    await adapter.onConnect(sessionID: reconnected, clientID: secondClient)
 
-    #expect(await adapter.isConnected(sessionID: session), "Session should be connected after reconnect")
-    #expect(!(await adapter.isJoined(sessionID: session)), "Reconnected session should not be joined yet")
-    #expect(await adapter.getPlayerID(for: session) == nil, "Reconnected session should not map to player before join")
+    #expect(await adapter.isConnected(sessionID: reconnected), "Session should be connected after reconnect")
+    #expect(!(await adapter.isJoined(sessionID: reconnected)), "Reconnected session should not be joined yet")
+    #expect(await adapter.getPlayerID(for: reconnected) == nil, "Reconnected session should not map to player before join")
     #expect(await adapter.getSessions(for: player).isEmpty, "Player should have no mapped sessions before rejoin")
 
     try await simulateRouterJoin(
         adapter: adapter,
         keeper: keeper,
-        sessionID: session,
+        sessionID: reconnected,
         clientID: secondClient,
         playerID: player
     )
 
-    #expect(await adapter.isConnected(sessionID: session), "Session should remain connected after rejoin")
-    #expect(await adapter.isJoined(sessionID: session), "Session should be joined after rejoin")
-    #expect(await adapter.getPlayerID(for: session) == player, "Session should remap to player after rejoin")
-    #expect(await adapter.getSessions(for: player) == [session], "Player should map to rejoined session")
+    #expect(await adapter.isConnected(sessionID: reconnected), "Session should remain connected after rejoin")
+    #expect(await adapter.isJoined(sessionID: reconnected), "Session should be joined after rejoin")
+    #expect(await adapter.getPlayerID(for: reconnected) == player, "Session should remap to player after rejoin")
+    #expect(await adapter.getSessions(for: player) == [reconnected], "Player should map to rejoined session")
 }

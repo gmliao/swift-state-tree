@@ -118,8 +118,8 @@ package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
             // the final player ID and slot and sent at the flip, before firstSync.
             let encoding = await adapter.getMessageEncoding()
             let features = adapter.stateUpdateFeatures
-            let joinResponse: @Sendable (PlayerID, Int32) -> Data? = { playerID, playerSlot in
-                try? TransportEncodingConfig.json.makeMessageEncoder().encode(TransportMessage.joinResponse(
+            let joinResponse: @Sendable (PlayerID, Int32) throws -> Data = { playerID, playerSlot in
+                try TransportEncodingConfig.json.makeMessageEncoder().encode(TransportMessage.joinResponse(
                     requestID: "harness-\(client)", success: true, landType: landID.landType,
                     landInstanceId: landID.instanceId, landID: landID.rawValue, playerID: playerID.rawValue,
                     playerSlot: playerSlot, encoding: encoding, reason: nil,

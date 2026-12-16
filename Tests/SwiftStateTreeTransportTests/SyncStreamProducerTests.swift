@@ -119,7 +119,8 @@ private struct SyncStreamFixture<S: StateNodeProtocol> {
         return SyncStreamFixture<S>(keeper: keeper, adapter: adapter)
     }
 
-    func join() async throws {
+    func join(on replacement: SessionID? = nil) async throws {
+        let session = replacement ?? self.session
         await adapter.onConnect(sessionID: session, clientID: client)
         try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: player)
     }
@@ -272,7 +273,7 @@ struct SyncStreamProducerTests {
         try await f.join()
         await f.tick()
         await f.adapter.onDisconnect(sessionID: f.session, clientID: f.client)
-        try await f.join()
+        try await f.join(on: SessionID("sst-reconnected"))
         let found = markers(try await f.stream())
         #expect(found.map(\.kind) == [.seed, .clear, .seed])
         #expect(found.map(\.playerID) == Array(repeating: f.player.rawValue, count: 3))

@@ -268,8 +268,8 @@ private func makeFixture(
     return fixture
 }
 
-private let joinResponseBuilder: @Sendable (PlayerID, Int32) -> Data? = { playerID, slot in
-    try? JSONEncoder().encode(TransportMessage.joinResponse(
+private let joinResponseBuilder: @Sendable (PlayerID, Int32) throws -> Data = { playerID, slot in
+    try JSONEncoder().encode(TransportMessage.joinResponse(
         requestID: "r-\(playerID.rawValue)",
         success: true,
         playerID: playerID.rawValue,

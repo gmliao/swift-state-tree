@@ -1,0 +1,475 @@
+diff --git a/Sources/SwiftStateTreeTransport/AdapterMachine+Actions.swift b/Sources/SwiftStateTreeTransport/AdapterMachine+Actions.swift
+new file mode 100644
+index 000000000..168dcd08d
+--- /dev/null
++++ b/Sources/SwiftStateTreeTransport/AdapterMachine+Actions.swift
+@@ -0,0 +1,84 @@
++import Foundation
++import SwiftStateTree
++import SwiftStateTurns
++
++// PROTOTYPE (#1312 M2 prep, plan rev 6 §5.3), not for review: a pending action's answer as a
++// request on the adapter's core, keyed per await, and the session's end (`.actionsEnd`) ending
++// the keys of the awaits in flight. Only the pending half of §5.3; the intake stays actor code.
++
++/// What a pending answer needs back from its await: the request's identity and what the
++/// answer's send reads. Carried by the effect and its result, never stored in the model.
++package struct ActionAwaitContext: Sendable {
++    package let sessionID: SessionID
++    package let sequence: Int64
++    package let requestID: String
++    package let envelope: ActionEnvelope
++    package let playerID: PlayerID
++    package let handleStart: ContinuousClock.Instant
++    package let ticket: ActionResponseTicket
++}
++
++extension AdapterMachine {
++    /// The action inputs (`handle`).
++    mutating func handleActions(_ input: Input, _ turn: inout Turn<AdapterMachine>) {
++        switch input {
++        case let .actionAwaitStart(context, abandoned):
++            nextActionAwait += 1
++            let id = nextActionAwait
++            turn.start(.actionAwait(id))
++            guard turn.request(.actionAwait(id: id, context), for: .actionAwait(id)) != nil else {
++                turn.end(.actionAwait(id))
++                actionAwaitsFinished += 1
++                return
++            }
++            if abandoned {
++                // The connection ended before the await was filed: the worker still launches,
++                // cancelled (P20), so the job is cancelled and its slot read; no answer.
++                turn.end(.actionAwait(id))
++                return
++            }
++            actionAwaits[id] = context.sessionID
++        case let .actionAwaited(id, context, outcome):
++            actionAwaitsFinished += 1
++            guard actionAwaits.removeValue(forKey: id) != nil else {
++                turn.end(.actionAwait(id))
++                return
++            }
++            turn.emit(.actionAnswer(context, outcome), for: .actionAwait(id))
++            turn.end(.actionAwait(id))
++        case .awaitActionAwaitsFinished(let count):
++            guard let caller = turn.input else { return }
++            if actionAwaitsFinished >= count {
++                turn.reply(to: caller, .success(true))
++                return
++            }
++            switch turn.wait(caller, on: .actionAwaitsFinished(count), holding: .host(0)) {
++            case .waiting: break
++            case .refused, .expired: turn.reply(to: caller, .failure(CancellationError()))
++            }
++        default:
++            break
++        }
++    }
++
++    /// The session's end: every await in flight for it ends, which cancels its worker
++    /// (structured cancellation); the count ended.
++    mutating func endActions(_ sessionID: SessionID, _ turn: inout Turn<AdapterMachine>) -> Int {
++        let ids = actionAwaits.filter { $0.value == sessionID }.map(\.key).sorted()
++        for id in ids {
++            actionAwaits.removeValue(forKey: id)
++            turn.end(.actionAwait(id))
++        }
++        return ids.count
++    }
++
++    /// An await whose key ended before its result stepped: it finished, with nothing sent.
++    mutating func retireLateActionAwait(_ input: Input) {
++        if case .actionAwaited = input { actionAwaitsFinished += 1 }
++    }
++
++    static func actionsSettled(_ key: BarrierKey, finished: Int) -> Bool {
++        if case .actionAwaitsFinished(let count) = key { return finished >= count }
++        return false
++    }
++}
+diff --git a/Sources/SwiftStateTreeTransport/AdapterMachine+Lag.swift b/Sources/SwiftStateTreeTransport/AdapterMachine+Lag.swift
+index f135cb47f..504b25a61 100644
+--- a/Sources/SwiftStateTreeTransport/AdapterMachine+Lag.swift
++++ b/Sources/SwiftStateTreeTransport/AdapterMachine+Lag.swift
+@@ -111,7 +111,7 @@ extension AdapterMachine {
+         case .lagTick(_, let ended):
+             return .tick(lagTick(at: turn.now, ended: ended))
+         case .waiterCountForTesting, .lagTimerAfterPass, .entryReadBinds, .freezeAdmit, .freezeResume, .freezeIsCurrent, .freezeDeferSync, .takeJoinAnswer,
+-             .inboundQueueEnd, .inboundQueueEndAll:
++             .inboundQueueEnd, .inboundQueueEndAll, .actionsEnd:
+             preconditionFailure("answerLag: \(query) is answered by answer(_:_:)")
+         }
+     }
+diff --git a/Sources/SwiftStateTreeTransport/AdapterMachine.swift b/Sources/SwiftStateTreeTransport/AdapterMachine.swift
+index 477b693b8..ed13b1ae7 100644
+--- a/Sources/SwiftStateTreeTransport/AdapterMachine.swift
++++ b/Sources/SwiftStateTreeTransport/AdapterMachine.swift
+@@ -102,6 +102,13 @@ package struct AdapterMachine: FlowHost {
+         case awaitInboundDrainEnded(SessionID)
+         /// Tests: answers once at most `atMost` drains have a dispatch out (`.inboundDrainsOut`).
+         case awaitInboundDrainsOut(atMost: Int)
++        /// PROTOTYPE (#1312 M2): a pending action's await is filed; `abandoned`: its connection
++        /// ended before, so the await only reads the slot, cancelled.
++        case actionAwaitStart(ActionAwaitContext, abandoned: Bool)
++        /// PROTOTYPE: a pending action's await returned.
++        case actionAwaited(id: UInt64, ActionAwaitContext, Result<InputOutcome, any Error>)
++        /// PROTOTYPE tests: answers once `count` awaits have finished (`.actionAwaitsFinished`).
++        case awaitActionAwaitsFinished(Int)
+         /// Tests: answers once no flow is live (`.backgroundIdle`).
+         case awaitIdle
+         /// Tests: answers once no lag sync of `epoch` is live (`.lagSyncRetired`).
+@@ -124,6 +131,8 @@ package struct AdapterMachine: FlowHost {
+         /// A drain's dispatch of one popped frame (#1312 M1, plan §2.2): the adapter routes it
+         /// after its entry check, and answers `.inboundDispatched`.
+         case inboundDispatch(drain: UInt64, SessionID, Data)
++        /// PROTOTYPE (#1312 M2): a pending action's await (`awaitActionResult`).
++        case actionAwait(id: UInt64, ActionAwaitContext)
+     }
+ 
+     package enum Output {
+@@ -139,6 +148,8 @@ package struct AdapterMachine: FlowHost {
+         case decideJoinAnswer(JoinAttemptIdentity)
+         /// The closed admission's last-session clear after its owed leave (`clearPlayerAfterJoinLeave`).
+         case clearPlayerAfterJoinLeave(SessionID, PlayerID)
++        /// PROTOTYPE (#1312 M2): a pending action's answer, sent by `flush` in this segment.
++        case actionAnswer(ActionAwaitContext, Result<InputOutcome, any Error>)
+         #if DEBUG
+         /// Tests: `flush` runs the nested-entry probe inside the core's segment.
+         case nestedEntryProbe
+@@ -190,6 +201,8 @@ package struct AdapterMachine: FlowHost {
+         case inboundQueueEnd(SessionID)
+         /// Every inbound queue ends (the land's teardown): `.count` of the frames they held.
+         case inboundQueueEndAll
++        /// PROTOTYPE (#1312 M2): the session's pending action awaits end: `.count` ended.
++        case actionsEnd(SessionID)
+     }
+ 
+     /// The keeper's notices (#546, plan §3.0 row c), posted in the keeper's step that inserted or
+@@ -238,6 +251,8 @@ package struct AdapterMachine: FlowHost {
+         /// An inbound drain (#1312 M1): live from its start until the result of its last
+         /// dispatch, so it always has one dispatch out.
+         case inboundDrain(UInt64)
++        /// PROTOTYPE (#1312 M2): a pending action's await, live while it is out.
++        case actionAwait(UInt64)
+     }
+ 
+     /// What the machine's own barrier waits wait for (tests only).
+@@ -265,6 +280,8 @@ package struct AdapterMachine: FlowHost {
+         case inboundDrainEnded(String)
+         /// Tests: the callers waiting until at most this many drains have a dispatch out.
+         case inboundDrainsOut(Int)
++        /// PROTOTYPE: at least this many action awaits finished.
++        case actionAwaitsFinished(Int)
+     }
+ 
+     /// A wait's answer: `true` once its condition holds.
+@@ -335,6 +352,12 @@ package struct AdapterMachine: FlowHost {
+     /// the queue in the segment that sends the append. Counted, never routed (tests read it).
+     package var inboundQueuedWithoutQueue: Int = 0
+ 
++    /// PROTOTYPE (#1312 M2): each pending action's await in flight, by await ID.
++    package var actionAwaits: [UInt64: SessionID] = [:]
++    package var nextActionAwait: UInt64 = 0
++    /// Awaits finished, answered or dropped (tests read it through the barrier).
++    package var actionAwaitsFinished: Int = 0
++
+     /// The debug freeze (#1312 M4, `AdapterMachine+Freeze.swift`): the held span, if any.
+     package var freeze: AdapterFreeze? = nil
+     /// Bumped by each span's first admission; never reset.
+@@ -374,7 +397,7 @@ package struct AdapterMachine: FlowHost {
+ 
+     package func inputPolicy(for input: Input) -> InputPolicy<Key> {
+         switch input {
+-        case .awaitIdle, .awaitLagSyncRetired, .membership, .disconnect, .register, .awaitInboundDrainEnded, .awaitInboundDrainsOut,
++        case .awaitIdle, .awaitLagSyncRetired, .membership, .disconnect, .register, .awaitInboundDrainEnded, .awaitInboundDrainsOut, .awaitActionAwaitsFinished,
+              .freezeAwaitSettled, .freezeAwaitResumed, .freezeAwaitResumedForTesting, .freezeAwaitParkedForTesting, .freezeAwaitLateSettlesForTesting: .normal(waitsFor: nil, belongsTo: nil)
+         default: .control
+         }
+@@ -430,6 +453,8 @@ package struct AdapterMachine: FlowHost {
+             handleFreeze(input, &turn)
+         case .inboundDrainStart, .inboundQueued, .inboundDispatched, .awaitInboundDrainEnded, .awaitInboundDrainsOut:
+             handleInbound(input, &turn)
++        case .actionAwaitStart, .actionAwaited, .awaitActionAwaitsFinished:
++            handleActions(input, &turn)
+         case .awaitIdle:
+             park(on: .backgroundIdle, &turn)
+         case .awaitLagSyncRetired(let epoch):
+@@ -501,7 +526,7 @@ package struct AdapterMachine: FlowHost {
+         // by the freeze's own steps.
+         // An inbound barrier is released by `releaseSettledWaits`, which reads the model.
+         case .lane, .freezeSettled, .freezeResumed, .freezeParkProbe, .freezeLateSettleProbe,
+-             .inboundDrainEnded, .inboundDrainsOut: false
++             .inboundDrainEnded, .inboundDrainsOut, .actionAwaitsFinished: false
+         }
+     }
+ 
+@@ -525,8 +550,10 @@ package struct AdapterMachine: FlowHost {
+         let idle = !hasBackgroundWork
+         let liveEpochs = liveLagSyncEpochs()
+         let drainsOut = inboundDrainsOut
++        let finished = actionAwaitsFinished
+         let settled = flowHostRelease(where: { key in
+             Self.settled(key, idle: idle, liveEpochs: liveEpochs) || Self.inboundSettled(key, drainsOut: drainsOut)
++                || Self.actionsSettled(key, finished: finished)
+         }, &turn)
+         for wait in settled where wait.payload.host != nil {
+             turn.reply(to: wait.caller, .success(true))
+@@ -544,6 +571,8 @@ package struct AdapterMachine: FlowHost {
+             return .count(endInboundQueue(sessionID))
+         case .inboundQueueEndAll:
+             return .count(endAllInboundQueues())
++        case .actionsEnd(let sessionID):
++            return .count(endActions(sessionID, &turn))
+         case .entryReadBinds(let player, let entry, let lastIssued):
+             if entriesClearedForGood { return .applied(false) }
+             return .applied((entryMarks[player] ?? EntryMarks()).binds(entry: entry, lastIssued: lastIssued))
+@@ -594,6 +623,7 @@ package struct AdapterMachine: FlowHost {
+         checkLanesDrained()
+         if case .freezeSettleResult = input { noteLateFreezeSettle(&turn) }
+         retireLateInboundDispatch(input)
++        retireLateActionAwait(input)
+         flowRouteLate(input)
+         drainLanes(&turn)
+         // An ended flow's worker returned: the waits that counted it may be settled now.
+diff --git a/Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift b/Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift
+index 6a6c17af3..e9732e1e8 100644
+--- a/Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift
++++ b/Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift
+@@ -26,6 +26,8 @@ extension TransportAdapter: TurnActor {
+         // the dispatch's entry check (row m2), which runs in the segment that starts the routing.
+         case let .inboundDispatch(drain, sessionID, frame):
+             await inboundDispatchWork(drain: drain, sessionID: sessionID, frame: frame)
++        case let .actionAwait(id, context):
++            await actionAwaitWork(id: id, context)
+         }
+     }
+ 
+@@ -40,6 +42,7 @@ extension TransportAdapter: TurnActor {
+                 logFreezeAutoResumed(count: count)
+             case .decideJoinAnswer(let identity): decideJoinAnswer(identity)
+             case let .clearPlayerAfterJoinLeave(session, player): clearPlayerAfterJoinLeave(session, player)
++            case let .actionAnswer(context, outcome): sendPendingActionAnswer(context, outcome)
+             #if DEBUG
+             case .nestedEntryProbe:
+                 if let body = coreSegmentBodyForTesting {
+diff --git a/Sources/SwiftStateTreeTransport/TransportAdapter.swift b/Sources/SwiftStateTreeTransport/TransportAdapter.swift
+index 00d622bf1..131f77dd2 100644
+--- a/Sources/SwiftStateTreeTransport/TransportAdapter.swift
++++ b/Sources/SwiftStateTreeTransport/TransportAdapter.swift
+@@ -630,16 +630,9 @@ package actor TransportAdapter: TransportDelegate {
+     /// is current, so it never acts for a session that ended meanwhile, also when a later
+     /// connection reuses the SessionID.
+     private var sessionTickets = GenerationTable<SessionLifeKey>()
+-    /// Per session, the tasks that answer its pending action jobs (an action with resolvers on
+-    /// a tick land), keyed by the job's sequence. A disconnect cancels and drops them.
+-    private var actionResponseTasks: [SessionID: [Int64: Task<Void, Never>]] = [:]
+     /// A session's ticket for its action response tasks, ended on disconnect: a job submitted
+     /// before the disconnect but returned after it gets no tracked task and no response.
+     private var actionResponseTickets = GenerationTable<ActionResponseKey>()
+-    /// Tests only: pending answers finished (sent or dropped), and the waiters for a count.
+-    private var actionResponsesFinished = 0
+-    private var actionResponsesFinishedWaiters: [Int: (count: Int, continuation: CheckedContinuation<Void, Never>)] = [:]
+-    private var nextActionResponsesFinishedWaiter = 0
+ 
+     /// A session admitted by a join (#69) whose initial sync hasn't started yet.
+     struct JoiningSession: Sendable {
+@@ -1623,7 +1616,8 @@ package actor TransportAdapter: TransportDelegate {
+         // Pending action responses: nothing is sent to the closed session. Cancelling a task
+         // cancels its job (its caller stopped waiting); the task still reads the job's slot.
+         actionResponseTickets.end(ActionResponseKey(sessionID))
+-        actionResponseTasks.removeValue(forKey: sessionID)?.values.forEach { $0.cancel() }
++        // PROTOTYPE (#1312 M2): the session's awaits in flight end; each end cancels its worker.
++        _ = lagQuery("actionsEnd", .actionsEnd(sessionID))
+     }
+ 
+     /// What a player's last session takes with it, after the keeper's leave: the sync cache,
+@@ -5319,7 +5313,7 @@ package actor TransportAdapter: TransportDelegate {
+ 
+     /// Tests: the session's pending action jobs whose answers the adapter still tracks.
+     package func pendingActionCountForTesting(_ sessionID: SessionID) -> Int {
+-        actionResponseTasks[sessionID]?.count ?? 0
++        core.read { $0.actionAwaits.values.filter { $0 == sessionID }.count } // unordered: count-contains
+     }
+ 
+     /// Tests: whether the lag timer is running.
+@@ -7528,10 +7522,9 @@ package actor TransportAdapter: TransportDelegate {
+         }
+     }
+     
+-    /// Starts the task that answers the pending job `sequence`. It always reads the job's slot
+-    /// once (so the keeper never keeps it), and answers only while `ticket` is current. Called
+-    /// in the segment `submitAction` returned in; if the session disconnected during that
+-    /// await, the task is cancelled at once and not tracked.
++    /// PROTOTYPE (#1312 M2, plan rev 6 §5.3): a pending job's answer is a request on the core,
++    /// keyed per await. Filed in the segment `submitAction` returned in; a connection already
++    /// ended files it abandoned, so its worker only reads the slot, cancelled (P20).
+     private func trackActionResponse(
+         sequence: Int64,
+         ticket: ActionResponseTicket,
+@@ -7541,125 +7534,60 @@ package actor TransportAdapter: TransportDelegate {
+         sessionID: SessionID,
+         handleStart: ContinuousClock.Instant
+     ) {
+-        let keeper = self.keeper
+-        let task = Task { [weak self] in
+-            let outcome: Result<InputOutcome, any Error>
+-            do {
+-                outcome = .success(try await keeper.awaitActionResult(sequence: sequence))
+-            } catch {
+-                outcome = .failure(error)
+-            }
+-            await self?.finishActionResponse(
+-                sequence: sequence,
+-                ticket: ticket,
+-                outcome: outcome,
+-                requestID: requestID,
+-                envelope: envelope,
+-                playerID: playerID,
+-                sessionID: sessionID,
+-                handleStart: handleStart
+-            )
+-        }
+-        guard actionResponseTickets.isCurrent(ticket) else {
+-            task.cancel()
+-            return
+-        }
+-        actionResponseTasks[sessionID, default: [:]][sequence] = task
++        let context = ActionAwaitContext(
++            sessionID: sessionID, sequence: sequence, requestID: requestID, envelope: envelope,
++            playerID: playerID, handleStart: handleStart, ticket: ticket
++        )
++        _ = coreSend("trackActionResponse", .actionAwaitStart(context, abandoned: !actionResponseTickets.isCurrent(ticket)))
+     }
+ 
+-    /// A pending job's outcome: answered if the session's ticket is still current.
+-    private func finishActionResponse(
+-        sequence: Int64,
+-        ticket: ActionResponseTicket,
+-        outcome: Result<InputOutcome, any Error>,
+-        requestID: String,
+-        envelope: ActionEnvelope,
+-        playerID: PlayerID,
+-        sessionID: SessionID,
+-        handleStart: ContinuousClock.Instant
+-    ) async {
+-        await holds.at(.actionResponse)
+-        defer { noteActionResponseFinished() }
+-        guard actionResponseTickets.isCurrent(ticket) else { return }
+-        // Sequences are unique per keeper, so this entry is this task's.
+-        actionResponseTasks[sessionID]?.removeValue(forKey: sequence)
+-        if actionResponseTasks[sessionID]?.isEmpty == true {
+-            actionResponseTasks.removeValue(forKey: sessionID)
++    /// The await's work, off the actor: the job's slot, then the hold `.actionResponse` (where a
++    /// disconnect ends the key, and this result comes back late and is dropped).
++    @concurrent nonisolated func actionAwaitWork(id: UInt64, _ context: ActionAwaitContext) async -> AdapterMachine.Input {
++        let outcome: Result<InputOutcome, any Error>
++        do {
++            outcome = .success(try await keeper.awaitActionResult(sequence: context.sequence))
++        } catch {
++            outcome = .failure(error)
+         }
++        await flowBehavior.holds.at(.actionResponse)
++        return .actionAwaited(id: id, context, outcome)
++    }
++
++    /// A pending job's answer, in the result's step's segment (`flush`): the instance was live in
++    /// that step, and the ticket is checked again at the send, in this segment.
++    func sendPendingActionAnswer(_ context: ActionAwaitContext, _ outcome: Result<InputOutcome, any Error>) {
++        let failure: LandFailure?
+         switch outcome {
+         case .success(let response):
+             profilerCounters?.incrementActions()
+-            await recordProfiling(startTime: handleStart, operation: .handle)
+-            // Checked again after that await, in the send's own segment.
+-            if let failure = sendActionResponse(
+-                requestID: requestID,
+-                actionType: envelope.typeIdentifier,
+-                response: response,
+-                playerID: playerID,
+-                sessionID: sessionID,
+-                ticket: ticket
+-            ) {
+-                await submitNotedFailure(failure)
+-            }
++            let start = context.handleStart
++            Task { await self.recordProfiling(startTime: start, operation: .handle) }
++            failure = sendActionResponse(
++                requestID: context.requestID, actionType: context.envelope.typeIdentifier, response: response,
++                playerID: context.playerID, sessionID: context.sessionID, ticket: context.ticket
++            )
+         case .failure(let error):
+-            if let failure = handleActionError(
+-                error: error,
+-                requestID: requestID,
+-                envelope: envelope,
+-                playerID: playerID,
+-                sessionID: sessionID,
+-                ticket: ticket
+-            ) {
+-                await submitNotedFailure(failure)
+-            }
+-        }
+-    }
+-
+-    private func noteActionResponseFinished() {
+-        actionResponsesFinished += 1
+-        let ready = actionResponsesFinishedWaiters.filter { $0.value.count <= actionResponsesFinished } // unordered: concurrent-order-not-observable
+-        for (id, waiter) in ready { // unordered: concurrent-order-not-observable
+-            actionResponsesFinishedWaiters.removeValue(forKey: id)
+-            waiter.continuation.resume()
++            failure = handleActionError(
++                error: error, requestID: context.requestID, envelope: context.envelope,
++                playerID: context.playerID, sessionID: context.sessionID, ticket: context.ticket
++            )
+         }
++        if let failure { Task { await self.submitNotedFailure(failure) } }
+     }
+ 
+-    /// Tests only: returns once `count` pending answers have finished (sent or dropped), or when
+-    /// the waiting task is cancelled, so a count that is never reached doesn't leave the waiter
+-    /// suspended past its test (#555). Each waiter is removed under the adapter's isolation and
+-    /// resumed exactly once.
+-    ///
+-    /// - Parameter registered: called once the waiter is stored (not when it returns at once or
+-    ///   is cancelled first), so a test acts after registration rather than after a delay. It has
+-    ///   finished by the time the waiter returns.
++    /// Tests only (PROTOTYPE: a core barrier): returns once `count` pending answers have
++    /// finished (sent or dropped), or when the caller's task is cancelled. `registered` is
++    /// called before the wait is submitted (the prototype doesn't report its registration).
+     func waitForActionResponsesFinishedForTesting(_ count: Int, registered: @escaping @Sendable () async -> Void = {}) async {
+-        guard actionResponsesFinished < count else { return }
+-        let id = nextActionResponsesFinishedWaiter
+-        nextActionResponsesFinishedWaiter += 1
+-        // Joined before returning, so the acknowledgement has run when the waiter returns.
+-        var acknowledgement: Task<Void, Never>?
+-        await withTaskCancellationHandler {
+-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+-                if Task.isCancelled {
+-                    continuation.resume()
+-                    return
+-                }
+-                actionResponsesFinishedWaiters[id] = (count, continuation)
+-                acknowledgement = Task { await registered() }
+-            }
+-        } onCancel: {
+-            Task { await self.cancelActionResponsesFinishedWaiter(id) }
+-        }
+-        await acknowledgement?.value
+-    }
+-
+-    private func cancelActionResponsesFinishedWaiter(_ id: Int) {
+-        actionResponsesFinishedWaiters.removeValue(forKey: id)?.continuation.resume()
++        if lagRead("actionAwaitsFinished", { $0.actionAwaitsFinished >= count }) == true { return }
++        await registered()
++        _ = try? await sendAndWait(.awaitActionAwaitsFinished(count), cancellation: .cancelsCall)
+     }
+ 
+-    /// Tests only: the action response tasks still tracked, over all sessions.
++    /// Tests only: the action awaits still in flight, over all sessions.
+     func actionResponseTaskCountForTesting() -> Int {
+-        actionResponseTasks.values.reduce(0) { $0 + $1.count } // unordered: count-contains
++        core.read { $0.actionAwaits.count }
+     }
+ 
+     /// Send successful action response to client, if `ticket` is still current (checked in

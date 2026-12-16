@@ -161,11 +161,11 @@ private func rowAddressingEnv(tables: Bool, dirtyTracking: Bool = true, perPlaye
     return config
 }
 
-private let rowAddressingJoinResponse: @Sendable (PlayerID, Int32) -> Data? = { playerID, slot in
+private let rowAddressingJoinResponse: @Sendable (PlayerID, Int32) throws -> Data = { playerID, slot in
     // Sorted keys: runs compared frame by frame get the same bytes.
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
-    return try? encoder.encode(TransportMessage.joinResponse(
+    return try encoder.encode(TransportMessage.joinResponse(
         requestID: "r-\(playerID.rawValue)", success: true, playerID: playerID.rawValue, playerSlot: slot, encoding: "json"
     ))
 }

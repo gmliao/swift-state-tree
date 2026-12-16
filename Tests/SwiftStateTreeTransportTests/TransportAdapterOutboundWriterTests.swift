@@ -275,12 +275,12 @@ struct TransportAdapterOutboundWriterTests {
         await adapter.waitForOutboundIdleForTesting()
         #expect(!transport.frames(for: session).contains { contains($0, "wr-late-frame") }, "late frame for an ended session must be dropped")
 
-        // A new connection under the same SessionID joins: frames flow again.
-        await adapter.onConnect(sessionID: session, clientID: client)
-        try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: session, clientID: client, playerID: player)
-        await adapter.enqueueOutbound(Data("wr-after-rejoin".utf8), to: session)
+        let replacement = SessionID("wr-reconnected")
+        await adapter.onConnect(sessionID: replacement, clientID: client)
+        try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: replacement, clientID: client, playerID: player)
+        await adapter.enqueueOutbound(Data("wr-after-rejoin".utf8), to: replacement)
         await adapter.waitForOutboundIdleForTesting()
-        #expect(transport.frames(for: session).contains { contains($0, "wr-after-rejoin") })
+        #expect(transport.frames(for: replacement).contains { contains($0, "wr-after-rejoin") })
     }
 
     @Test("ceiling: a dropped element disconnects the sessions it addressed; others are unaffected; no later frame reaches them")

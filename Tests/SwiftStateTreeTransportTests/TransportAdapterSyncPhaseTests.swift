@@ -1188,8 +1188,8 @@ struct TransportAdapterSyncPhaseLateJoinerTests {
 }
 
 /// A JoinResponse for the in-turn join path; the test clients skip it (not a state update).
-private let syncPhaseJoinResponse: @Sendable (PlayerID, Int32) -> Data? = { playerID, slot in
-    try? JSONEncoder().encode(TransportMessage.joinResponse(
+private let syncPhaseJoinResponse: @Sendable (PlayerID, Int32) throws -> Data = { playerID, slot in
+    try JSONEncoder().encode(TransportMessage.joinResponse(
         requestID: "r-\(playerID.rawValue)",
         success: true,
         playerID: playerID.rawValue,

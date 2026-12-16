@@ -51,7 +51,7 @@ private struct FrameIdentityRun<State: StateNodeProtocol> {
     let adapter: TransportAdapter
     let transport: FrameRecordingTransport
     /// The JoinResponse builder: each join completes in a turn, as the router's does (#1333).
-    let joinResponse: @Sendable (PlayerID, Int32) -> Data?
+    let joinResponse: @Sendable (PlayerID, Int32) throws -> Data
 
     init(
         definition: LandDefinition<State>,
@@ -66,7 +66,7 @@ private struct FrameIdentityRun<State: StateNodeProtocol> {
         transport = FrameRecordingTransport()
         let id = LandID(landID)
         joinResponse = { playerID, playerSlot in
-            try? TransportEncodingConfig.json.makeMessageEncoder().encode(TransportMessage.joinResponse(
+            try TransportEncodingConfig.json.makeMessageEncoder().encode(TransportMessage.joinResponse(
                 requestID: "frame-identity-join", success: true, landType: id.landType, landInstanceId: id.instanceId,
                 landID: id.rawValue, playerID: playerID.rawValue, playerSlot: playerSlot, encoding: nil,
                 reason: nil, stateUpdateFeatures: nil))
@@ -87,8 +87,8 @@ private struct FrameIdentityRun<State: StateNodeProtocol> {
         _ = await keeper.attachTransport(adapter)
     }
 
-    func join(_ name: String) async throws {
-        let session = SessionID(fixed: "s-\(name)"), client = ClientID("c-\(name)")
+    func join(_ name: String, suffix: String = "") async throws {
+        let session = SessionID(fixed: "s-\(name)\(suffix)"), client = ClientID("c-\(name)")
         await adapter.onConnect(sessionID: session, clientID: client)
         let joined = try await keeper.stepTicks(until: { try await adapter.performJoin(
             playerSession: PlayerSession(playerID: name),
@@ -116,12 +116,12 @@ private struct FrameIdentityRun<State: StateNodeProtocol> {
         await boundedWait("settle: the adapter's outbound writer going idle") { await adapter.waitForOutboundIdleForTesting() }
     }
 
-    func event(_ payload: some ClientEventPayload, as name: String) async throws {
+    func event(_ payload: some ClientEventPayload, as name: String, suffix: String = "") async throws {
         let keeper = keeper, event = AnyClientEvent(payload)
         try await boundedCall("event \(type(of: payload)) as \(name)") {
             try await keeper.handleClientEvent(
                 event,
-                playerID: PlayerID(name), clientID: ClientID("c-\(name)"), sessionID: SessionID(fixed: "s-\(name)")
+                playerID: PlayerID(name), clientID: ClientID("c-\(name)"), sessionID: SessionID(fixed: "s-\(name)\(suffix)")
             )
         }
         await settle()
@@ -324,8 +324,8 @@ struct SyncTablesFrameIdentityTests {
                 }
                 if tick == ticks / 4 { try await run.event(PlaceTurretEvent(x: 40, y: 30), as: "alice") }
                 if tick == ticks * 5 / 12 { await run.leave("bob") }
-                if tick == ticks * 5 / 8 { try await run.join("bob") }
-                if tick > ticks * 5 / 8, tick % 9 == 2 { try await run.event(ShootEvent(), as: "bob") }
+                if tick == ticks * 5 / 8 { try await run.join("bob", suffix: "-new") }
+                if tick > ticks * 5 / 8, tick % 9 == 2 { try await run.event(ShootEvent(), as: "bob", suffix: "-new") }
                 await run.tick()
                 if let monsterCap, capReachedAt == nil, await run.keeper.currentState().monsters.count >= monsterCap {
                     capReachedAt = tick
@@ -363,7 +363,7 @@ struct SyncTablesFrameIdentityTests {
                 )
             }
             if tick == ticks / 2 { await run.leave("p1") }
-            if tick == ticks * 2 / 3 { try await run.join("p1") }
+            if tick == ticks * 2 / 3 { try await run.join("p1", suffix: "-new") }
             if tick == ticks * 3 / 4 { try await run.action(SetMotionAction(enabled: false), as: "p0") }
             if tick == ticks * 5 / 6 { try await run.action(SetMotionAction(enabled: true), as: "p0") }
             await run.tick()
@@ -425,7 +425,7 @@ struct SyncTablesFrameIdentityTests {
             for tick in 0..<ticks {
                 if tick == ticks / 8 { try await run.join("carol") }
                 if tick == ticks / 3 { await run.leave("bob") }
-                if tick == ticks / 2 { try await run.join("bob") }
+                if tick == ticks / 2 { try await run.join("bob", suffix: "-new") }
                 if tick == ticks * 3 / 4 { try await run.join("dave") }
                 await run.tick()
                 if tick % 2 == 1 { await run.sync() }
