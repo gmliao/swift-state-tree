@@ -42,4 +42,19 @@ struct EventLogTests {
         #expect(result == !cancelFirst)
         #expect(log.waiterCount == 0)
     }
+
+    @Test("An already cancelled wait succeeds only if the event is present", arguments: [true, false])
+    func alreadyCancelledWait(eventPresent: Bool) async {
+        let log = EventLog()
+        if eventPresent { log.append("ready") }
+        let wait = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            let start = ContinuousClock.now
+            let result = await log.waitFor("ready")
+            return (result, start.duration(to: .now))
+        }
+        let (result, elapsed) = await wait.value
+        #expect(result == eventPresent)
+        #expect(elapsed < .seconds(5))
+    }
 }

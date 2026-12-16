@@ -27,7 +27,7 @@ declarations (`func registerSession(`) are skipped. It can't see an unapplied re
 covers those.
 
 Usage: scripts/check-register-session-callers.py [--self-test] [repo root]
-Exit: 0 no caller, 1 a caller found (one line each), 2 usage.
+Exit: 0 no caller, 1 a caller found (one line each), 2 usage or invalid work tree.
 """
 import os
 import re
@@ -36,6 +36,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+INVALID_ROOT = "check-register-session-callers: root is not a Git work tree"
 CALL = re.compile(r"\bregisterSession\s*\(\s*sessionID\s*:")
 # The implementation both wrappers call (Review on #1619): a direct call skips the wrappers but
 # not the gap.
@@ -131,6 +132,15 @@ def self_test() -> int:
     }
     failures = 0
     with tempfile.TemporaryDirectory() as tmp:
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), tmp],
+            capture_output=True, encoding="utf-8",
+            env={**os.environ, "GIT_CEILING_DIRECTORIES": str(Path(tmp).resolve().parent)},
+        )
+        if result.returncode != 2 or result.stdout or result.stderr != INVALID_ROOT + "\n":
+            print("self-test: expected one diagnostic and exit 2 outside a Git work tree", file=sys.stderr)
+            failures += 1
+    with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         for rel, (text, _) in cases.items():
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -176,7 +186,11 @@ def main(argv: list[str]) -> int:
         print(__doc__.strip().splitlines()[-2], file=sys.stderr)
         return 2
     root = Path(args[0]) if args else Path(__file__).resolve().parent.parent
-    findings = check(root)
+    try:
+        findings = check(root)
+    except (subprocess.CalledProcessError, FileNotFoundError, NotADirectoryError):
+        print(INVALID_ROOT, file=sys.stderr)
+        return 2
     for finding in findings:
         print(finding)
     if findings:

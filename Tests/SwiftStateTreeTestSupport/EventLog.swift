@@ -40,6 +40,7 @@ package final class EventLog: @unchecked Sendable {
     }
 
     /// Returns true when the log meets `condition`, or false on cancellation or `testHangBound`.
+    /// A condition met at registration wins even if cancellation or expiry came first.
     /// The condition runs under the log's lock and must not call back into the log.
     @discardableResult
     package func waitFor(_ condition: @escaping @Sendable ([String]) -> Bool) async -> Bool {
@@ -56,8 +57,9 @@ package final class EventLog: @unchecked Sendable {
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 let result: Bool? = lock.withLock {
-                    guard registering.remove(id) != nil else { return false }
+                    let reserved = registering.remove(id) != nil
                     if condition(stored) { return true }
+                    guard reserved else { return false }
                     waiters[id] = Waiter(condition: condition, continuation: continuation)
                     return nil
                 }
