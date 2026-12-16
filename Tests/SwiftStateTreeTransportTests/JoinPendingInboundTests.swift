@@ -499,7 +499,9 @@ struct JoinPendingInboundTests {
         let gate = TestGate()
         defer { gate.open() }
         await h.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.inboundDrainDispatch, arrival: 1) { await gate.arrive() }.hook)
-        await h.adapter.setJoinFlipHeldForTesting(false)
+        // No sync requested here: the flip must happen in the segment's commit below.
+        await h.adapter.setJoinFlipHeldForTesting(false, requestingSync: false)
+        #expect(await h.adapter.inboundAfterFlipCount(h.session) == nil, "flipped before the segment")
         let notes = SegmentNotes()
         let session = h.session
         await h.adapter.runInCoreSegmentForTesting { adapter in

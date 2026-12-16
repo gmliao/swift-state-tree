@@ -65,7 +65,7 @@ extension AdapterMachine {
         case .inboundDispatched(let drain):
             inboundDispatched(drain, &turn)
         case .awaitInboundDrainEnded(let sessionID):
-            parkInbound(on: .inboundDrainEnded(sessionID), &turn)
+            parkInbound(on: .inboundDrainEnded(sessionID.rawValue), &turn)
         case .awaitInboundDrainsOut(let atMost):
             parkInbound(on: .inboundDrainsOut(atMost), &turn)
         default:
@@ -140,7 +140,7 @@ extension AdapterMachine {
     /// Whether the inbound barrier `key` holds, given the drains with a dispatch out.
     static func inboundSettled(_ key: BarrierKey, drainsOut: [UInt64: SessionID]) -> Bool {
         switch key {
-        case .inboundDrainEnded(let sessionID): !drainsOut.values.contains(sessionID)
+        case .inboundDrainEnded(let rawID): !drainsOut.values.contains { $0.rawValue == rawID }
         case .inboundDrainsOut(let atMost): drainsOut.count <= atMost
         default: false
         }

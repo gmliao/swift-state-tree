@@ -260,8 +260,9 @@ package struct AdapterMachine: FlowHost {
         case freezeParkProbe(UInt64, resumed: Bool)
         /// Tests: the callers waiting for late settle results (`.freezeAwaitLateSettlesForTesting`).
         case freezeLateSettleProbe
-        /// Tests: the callers waiting until no drain of the session has a dispatch out.
-        case inboundDrainEnded(SessionID)
+        /// Tests: the callers waiting until no drain of the session (its raw ID: a `SessionID`
+        /// isn't a turn key) has a dispatch out.
+        case inboundDrainEnded(String)
         /// Tests: the callers waiting until at most this many drains have a dispatch out.
         case inboundDrainsOut(Int)
     }

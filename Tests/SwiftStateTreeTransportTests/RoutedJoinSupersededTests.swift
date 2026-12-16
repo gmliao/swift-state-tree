@@ -896,7 +896,7 @@ struct RoutedJoinSupersededInCommitTests {
             #expect(await adapter.isJoinFailedForTesting(a), "A's join isn't marked failed")
             #expect(await adapter.inTurnJoinFlips == 1, "only C's flip counts")
             #expect(await adapter.syncLagUnackedCountForTesting(a) == nil, "A is lag-tracked")
-            #expect(await adapter.inboundAfterFlip[a] == nil, "A has an inbound drain for its deferred frame")
+            #expect(await adapter.inboundAfterFlipCount(a) == nil, "A has an inbound drain for its deferred frame")
             // The commit left A's waiter alone: still unresolved while the close's disconnect is
             // held before it reaches the adapter.
             let atCommit = await adapter.flipWaiterResultForTesting(a)
