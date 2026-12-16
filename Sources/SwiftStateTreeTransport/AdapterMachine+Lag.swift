@@ -111,7 +111,7 @@ extension AdapterMachine {
         case .lagTick(_, let ended):
             return .tick(lagTick(at: turn.now, ended: ended))
         case .waiterCountForTesting, .lagTimerAfterPass, .entryReadBinds, .freezeAdmit, .freezeResume, .freezeIsCurrent, .freezeDeferSync, .takeJoinAnswer,
-             .inboundQueueEnd, .inboundQueueEndAll, .takeMailbox:
+             .inboundQueueEnd, .inboundQueueEndAll, .takeMailbox, .actionsEnd:
             preconditionFailure("answerLag: \(query) is answered by answer(_:_:)")
         }
     }

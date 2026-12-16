@@ -45,7 +45,7 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     case resumeBetweenEntries
     /// The resume chain's keeper resume, before it calls the keeper.
     case freezeKeeperResume
-    /// A pending action's answer (`finishActionResponse`), before it checks its ticket.
+    /// A pending action's answer after the keeper returns and before the worker files it.
     case actionResponse
     /// A failure found outside a keeper turn (an answer or an event that didn't encode, a
     /// joiner's first sync that failed), after the output gate closed and the failure was noted
@@ -646,12 +646,6 @@ package actor TransportAdapter: TransportDelegate {
     /// is current, so it never acts for a session that ended meanwhile, also when a later
     /// connection reuses the SessionID.
     private var sessionTickets = GenerationTable<SessionLifeKey>()
-    /// Per session, the tasks that answer its pending action jobs (an action with resolvers on
-    /// a tick land), keyed by the job's sequence. A disconnect cancels and drops them.
-    private var actionResponseTasks: [SessionID: [Int64: Task<Void, Never>]] = [:]
-    /// A session's ticket for its action response tasks, ended on disconnect: a job submitted
-    /// before the disconnect but returned after it gets no tracked task and no response.
-    private var actionResponseTickets = GenerationTable<ActionResponseKey>()
     /// Tests only: pending answers finished (sent or dropped), and the waiters for a count.
     private var actionResponsesFinished = 0
     private var actionResponsesFinishedWaiters: [Int: (count: Int, continuation: CheckedContinuation<Void, Never>)] = [:]
@@ -1643,10 +1637,7 @@ package actor TransportAdapter: TransportDelegate {
         inboundClosedSessions.remove(sessionID)
         sessionTickets.end(SessionLifeKey(sessionID))
         _ = lagQuery("endSyncLag", .lagEnd(sessionID))
-        // Pending action responses: nothing is sent to the closed session. Cancelling a task
-        // cancels its job (its caller stopped waiting); the task still reads the job's slot.
-        actionResponseTickets.end(ActionResponseKey(sessionID))
-        actionResponseTasks.removeValue(forKey: sessionID)?.values.forEach { $0.cancel() }
+        _ = lagQuery("endActions", .actionsEnd(sessionID))
     }
 
     /// What a player's last session takes with it, after the keeper's leave: the sync cache,
@@ -2908,6 +2899,8 @@ package actor TransportAdapter: TransportDelegate {
         sessionTickets.end(SessionLifeKey(old))
         endInboundQueue(old)
         _ = lagQuery("endSyncLag", .lagEnd(old))
+        // A superseded session's bounded outbound marker can be evicted before its answer.
+        _ = lagQuery("endActions", .actionsEnd(old))
         connectionGenerations.removeValue(forKey: old)
         // The join's JOIN_DENIED and the close as one writer element, so the close can't
         // overtake it (#1443); before the session is marked ended, which drops its frames.
@@ -4371,7 +4364,8 @@ package actor TransportAdapter: TransportDelegate {
                 code: .inboundOverflow,
                 message: "Too many frames were sent while the join completed"
             )
-            if let data = try? messageEncoder.encode(TransportMessage.error(error)) {
+            if !errorReplyEncodingFaultForTesting,
+               let data = try? messageEncoder.encode(TransportMessage.error(error)) {
                 sendFinalFrameAndClose(data, kind: messageEncoder.encoding.frameKind, to: sessionID)
             } else {
                 closeSessionDetached(sessionID, generation: nil)
@@ -5482,7 +5476,9 @@ package actor TransportAdapter: TransportDelegate {
 
     /// Tests: the session's pending action jobs whose answers the adapter still tracks.
     package func pendingActionCountForTesting(_ sessionID: SessionID) -> Int {
-        actionResponseTasks[sessionID]?.count ?? 0
+        lagRead("pendingActionCount") { model in
+            model.actionsBySession[sessionID]?.count(where: { model.actions[$0]?.awaiting == true }) ?? 0
+        } ?? 0
     }
 
     /// Tests: whether the lag timer is running.
@@ -7632,156 +7628,78 @@ package actor TransportAdapter: TransportDelegate {
         sessionID: SessionID,
         senderTicket: SenderTicket
     ) async {
-        // Every answer to this request, an ACK, a response or an error, is sent only while this
-        // ticket is current: a disconnect ends it, so a reconnect that reuses the SessionID never
-        // gets the old connection's answer.
-        let ticket = actionResponseTickets.ticket(for: ActionResponseKey(sessionID)) ?? actionResponseTickets.issue(ActionResponseKey(sessionID))
+        let context = AdapterMachine.ActionContext(
+            sessionID: sessionID, requestID: requestID, envelope: envelope,
+            playerID: playerID, clientID: clientID, ticket: senderTicket, start: .now
+        )
+        _ = try? await sendAndWait(.actionReceived(context), cancellation: .ignoresCancel)
+    }
+
+    @concurrent nonisolated func submitActionWork(
+        _ id: UInt64, _ context: AdapterMachine.ActionContext
+    ) async -> AdapterMachine.Input {
         do {
-            let typeIdentifier = envelope.typeIdentifier
-            let handleStart = ContinuousClock.now
-
-            // Submitted on the inbound chain; an action with resolvers on a tick land comes back
-            // pending, and is answered from a tracked task, so the chain moves on.
-            let response: InputOutcome
-            // The membership the frame was admitted under (#1055): the keeper's intake refuses it
-            // if that membership ended before the intake ran.
-            switch try await keeper.submitAction(
-                envelope,
-                playerID: playerID,
-                clientID: clientID,
-                sessionID: sessionID,
-                ticket: senderTicket
-            ) {
-            case .completed(let completed):
-                response = completed
-            case .pending(let sequence):
-                trackActionResponse(
-                    sequence: sequence,
-                    ticket: ticket,
-                    requestID: requestID,
-                    envelope: envelope,
-                    playerID: playerID,
-                    sessionID: sessionID,
-                    handleStart: handleStart
-                )
-                return
-            }
-
-            profilerCounters?.incrementActions()
-            await recordProfiling(startTime: handleStart, operation: .handle)
-
-            if let failure = sendActionResponse(
-                requestID: requestID,
-                actionType: typeIdentifier,
-                response: response,
-                playerID: playerID,
-                sessionID: sessionID,
-                ticket: ticket
-            ) {
-                await submitNotedFailure(failure)
-            }
+            let result = try await keeper.submitAction(
+                context.envelope, playerID: context.playerID, clientID: context.clientID,
+                sessionID: context.sessionID, ticket: context.ticket
+            )
+            return .actionSubmitted(id, context, .success(result))
         } catch {
-            if let failure = handleActionError(
-                error: error,
-                requestID: requestID,
-                envelope: envelope,
-                playerID: playerID,
-                sessionID: sessionID,
-                ticket: ticket
-            ) {
-                await submitNotedFailure(failure)
-            }
+            return .actionSubmitted(id, context, .failure(error))
         }
     }
-    
-    /// Starts the task that answers the pending job `sequence`. It always reads the job's slot
-    /// once (so the keeper never keeps it), and answers only while `ticket` is current. Called
-    /// in the segment `submitAction` returned in; if the session disconnected during that
-    /// await, the task is cancelled at once and not tracked.
-    private func trackActionResponse(
-        sequence: Int64,
-        ticket: ActionResponseTicket,
-        requestID: String,
-        envelope: ActionEnvelope,
-        playerID: PlayerID,
-        sessionID: SessionID,
-        handleStart: ContinuousClock.Instant
-    ) {
-        let keeper = self.keeper
-        let task = Task { [weak self] in
-            let outcome: Result<InputOutcome, any Error>
-            do {
-                outcome = .success(try await keeper.awaitActionResult(sequence: sequence))
-            } catch {
-                outcome = .failure(error)
-            }
-            await self?.finishActionResponse(
-                sequence: sequence,
-                ticket: ticket,
-                outcome: outcome,
-                requestID: requestID,
-                envelope: envelope,
-                playerID: playerID,
-                sessionID: sessionID,
-                handleStart: handleStart
-            )
+
+    @concurrent nonisolated func awaitActionWork(
+        _ id: UInt64, _ context: AdapterMachine.ActionContext, _ sequence: Int64
+    ) async -> AdapterMachine.Input {
+        // A cancelled worker still consumes the keeper's slot and files its completion.
+        let result: Result<InputOutcome, any Error>
+        do {
+            result = .success(try await keeper.awaitActionResult(sequence: sequence))
+        } catch {
+            result = .failure(error)
         }
-        guard actionResponseTickets.isCurrent(ticket) else {
-            task.cancel()
+        await flowBehavior.holds.at(.actionResponse)
+        return .actionResult(id, context, result)
+    }
+
+    /// On land failure, the session fence counts a late answer here before it reaches
+    /// enqueue. The gate's framesDroppedLandFailed alone therefore undercounts drops.
+    private(set) var staleActionAnswersDropped = 0
+
+    /// A terminal close can keep the binding until disconnect. In particular, a failed
+    /// overflow reply closes inbound without installing an outbound end marker.
+    private func actionOutboundEnded(_ sessionID: SessionID) -> Bool {
+        endedSessions.contains(sessionID) || inboundClosedSessions.contains(sessionID)
+    }
+
+    func flushActionAnswer(_ context: AdapterMachine.ActionContext, _ outcome: Result<InputOutcome, any Error>) {
+        guard !actionOutboundEnded(context.sessionID) else {
+            staleActionAnswersDropped += 1
             return
         }
-        actionResponseTasks[sessionID, default: [:]][sequence] = task
-    }
-
-    /// A pending job's outcome: answered if the session's ticket is still current.
-    private func finishActionResponse(
-        sequence: Int64,
-        ticket: ActionResponseTicket,
-        outcome: Result<InputOutcome, any Error>,
-        requestID: String,
-        envelope: ActionEnvelope,
-        playerID: PlayerID,
-        sessionID: SessionID,
-        handleStart: ContinuousClock.Instant
-    ) async {
-        await holds.at(.actionResponse)
-        defer { noteActionResponseFinished() }
-        guard actionResponseTickets.isCurrent(ticket) else { return }
-        // Sequences are unique per keeper, so this entry is this task's.
-        actionResponseTasks[sessionID]?.removeValue(forKey: sequence)
-        if actionResponseTasks[sessionID]?.isEmpty == true {
-            actionResponseTasks.removeValue(forKey: sessionID)
-        }
+        let failure: LandFailure?
         switch outcome {
         case .success(let response):
             profilerCounters?.incrementActions()
-            await recordProfiling(startTime: handleStart, operation: .handle)
-            // Checked again after that await, in the send's own segment.
-            if let failure = sendActionResponse(
-                requestID: requestID,
-                actionType: envelope.typeIdentifier,
-                response: response,
-                playerID: playerID,
-                sessionID: sessionID,
-                ticket: ticket
-            ) {
-                await submitNotedFailure(failure)
-            }
+            // Measure handling through the decision, before encoding and queueing the reply.
+            if profiler != nil { recordProfiling(startTime: context.start, operation: .handle) }
+            failure = sendActionResponse(
+                requestID: context.requestID, actionType: context.envelope.typeIdentifier,
+                response: response, playerID: context.playerID, sessionID: context.sessionID
+            )
         case .failure(let error):
-            if let failure = handleActionError(
-                error: error,
-                requestID: requestID,
-                envelope: envelope,
-                playerID: playerID,
-                sessionID: sessionID,
-                ticket: ticket
-            ) {
-                await submitNotedFailure(failure)
-            }
+            failure = handleActionError(
+                error: error, requestID: context.requestID, envelope: context.envelope,
+                playerID: context.playerID, sessionID: context.sessionID
+            )
         }
+        if let failure { coreSend("actionEncodingFailed", .actionEncodingFailed(failure)) }
     }
 
-    private func noteActionResponseFinished() {
+    func actionResponsesFinishedForTesting() -> Int { actionResponsesFinished }
+
+    func noteActionResponseFinished() {
         actionResponsesFinished += 1
         let ready = actionResponsesFinishedWaiters.filter { $0.value.count <= actionResponsesFinished } // unordered: concurrent-order-not-observable
         for (id, waiter) in ready { // unordered: concurrent-order-not-observable
@@ -7823,28 +7741,19 @@ package actor TransportAdapter: TransportDelegate {
         actionResponsesFinishedWaiters.removeValue(forKey: id)?.continuation.resume()
     }
 
-    /// Tests only: the action response tasks still tracked, over all sessions.
+    /// Retired workers still reporting late completions no longer count.
     func actionResponseTaskCountForTesting() -> Int {
-        actionResponseTasks.values.reduce(0) { $0 + $1.count } // unordered: count-contains
+        lagRead("actionResponseTaskCount") { $0.actions.values.count(where: { $0.awaiting }) } ?? 0 // unordered: count-contains
     }
 
-    /// Send successful action response to client, if `ticket` is still current (checked in
-    /// the same segment as the enqueue).
-    ///
-    /// A response that doesn't encode (a value that isn't a payload type on a compressed
-    /// encoding, #544) would leave its client without an answer: the land ends. The output gate
-    /// closes here, in this segment, and the caller submits the returned failure to the keeper.
-    /// A response that reaches this helper is encoded before its ticket is checked, so a stale
-    /// request's response that doesn't encode ends the land too: the failure is in the type,
-    /// and the next current response of that type would fail the same way. A pending response
-    /// whose ticket is already stale in `finishActionResponse` returns before this helper runs.
+    /// Called synchronously from flush after the connection check. Encoding failure closes
+    /// the gate here and the keeper wake runs independently.
     private func sendActionResponse(
         requestID: String,
         actionType: String,
         response: InputOutcome,
         playerID: PlayerID,
-        sessionID: SessionID,
-        ticket: ActionResponseTicket
+        sessionID: SessionID
     ) -> LandFailure? {
         do {
             // From the outcome, so the response isn't boxed on its way to the frame (#700 K1a);
@@ -7879,10 +7788,7 @@ package actor TransportAdapter: TransportDelegate {
                 ])
             }
 
-            let sent: Void? = actionResponseTickets.ifCurrent(ticket) { _ in
-                enqueueOutbound(responseData, to: sessionID, kind: messageEncoder.encoding.frameKind)
-            }
-            if sent == nil { droppedStaleActionAnswer(requestID: requestID, sessionID: sessionID) }
+            enqueueOutbound(responseData, to: sessionID, kind: messageEncoder.encoding.frameKind)
             return nil
         } catch {
             logger.error("❌ Action response did not encode; the land ends", metadata: [
@@ -7921,26 +7827,18 @@ package actor TransportAdapter: TransportDelegate {
     /// Submits a failure already noted on the keeper (`closeAndNoteOutsideTurn`). It wakes a
     /// keeper with no turn due; a keeper that ran a step since the note has already failed, and
     /// keeps the first cause.
-    private func submitNotedFailure(_ failure: LandFailure) async {
+    func submitNotedFailure(_ failure: LandFailure) async {
         await holds.at(.failureSubmit)
         await keeper.submitLandFailure(failure)
     }
 
-    /// Handle action processing error and send error response, if `ticket` is still current
-    /// (checked in the same segment as the enqueue).
-    ///
-    /// An error reply that doesn't encode would leave its client without an answer, as a
-    /// response would (`sendActionResponse`): the land ends (#691). The output gate closes here,
-    /// in this segment, and the caller submits the returned failure to the keeper. As for a
-    /// response, a reply that reaches this helper is encoded before its ticket is checked, so a
-    /// stale request's reply that doesn't encode ends the land too.
+    /// Encode a current action's rejection in the same segment as its connection check.
     private func handleActionError(
         error: Error,
         requestID: String,
         envelope: ActionEnvelope,
         playerID: PlayerID,
-        sessionID: SessionID,
-        ticket: ActionResponseTicket
+        sessionID: SessionID
     ) -> LandFailure? {
         if let rejection = error as? LandInputRejection {
             // Expected, not a handler error, as in the client-event branch: the land is
@@ -7986,10 +7884,7 @@ package actor TransportAdapter: TransportDelegate {
                 )
             }
             let errorData = try messageEncoder.encode(errorResponse)
-            let sent: Void? = actionResponseTickets.ifCurrent(ticket) { _ in
-                enqueueOutbound(errorData, to: sessionID, kind: messageEncoder.encoding.frameKind)
-            }
-            if sent == nil { droppedStaleActionAnswer(requestID: requestID, sessionID: sessionID) }
+            enqueueOutbound(errorData, to: sessionID, kind: messageEncoder.encoding.frameKind)
             return nil
         } catch {
             logger.error("❌ Action error reply did not encode; the land ends", metadata: [
@@ -8007,15 +7902,6 @@ package actor TransportAdapter: TransportDelegate {
         }
     }
     
-    /// An answer for a connection that ended before it was sent (its ticket ended).
-    private func droppedStaleActionAnswer(requestID: String, sessionID: SessionID) {
-        if logger.logLevel <= .debug {
-            logger.debug("Action answer dropped: its connection ended", metadata: [
-                "requestID": .string(requestID),
-                "sessionID": .string(sessionID.rawValue),
-            ])
-        }
-    }
 
     // MARK: - State Query Methods
 

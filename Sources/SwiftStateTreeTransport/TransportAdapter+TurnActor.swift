@@ -4,13 +4,15 @@ import SwiftStateTurns
 
 /// `TransportAdapter` on the turn core (#546 B1; plan
 /// `Notes/plans/2026-12-05-adapter-b1-b2-on-the-turn-core.md` §3): a `TurnActor` on the keeper's
-/// executor, as the keeper's own core is (`LiveLandTurns`). Its one effect is a flow's work
-/// (B2-1, `TransportAdapter+Flows.swift`); its one output is the lag timer's wake (B2-2).
+/// executor, as the keeper's own core is (`LiveLandTurns`).
 extension TransportAdapter: TurnActor {
     package typealias M = AdapterMachine
 
     @concurrent package nonisolated func perform(_ effect: AdapterMachine.Effect) async -> AdapterMachine.Input? {
         switch effect {
+        case let .actionSubmit(id, context): await submitActionWork(id, context)
+        case let .actionAwait(id, context, sequence): await awaitActionWork(id, context, sequence)
+        case .landFailureSubmit(let failure): await wakeAfterActionFailure(failure)
         case .flow(let seam, let call): .result(seam, await flowRun(seam, call, behavior: flowBehavior))
         // The debug freeze's requests (#1312 M4): reads and keeper calls only; each result is a
         // step's input, whose step re-reads the record.
@@ -29,9 +31,16 @@ extension TransportAdapter: TurnActor {
         }
     }
 
+    private nonisolated func wakeAfterActionFailure(_ failure: LandFailure) async -> AdapterMachine.Input? {
+        await submitNotedFailure(failure)
+        return nil
+    }
+
     package func flush(_ outputs: consuming [AdapterMachine.Output]) {
         for output in outputs {
             switch output {
+            case let .actionAnswer(context, outcome): flushActionAnswer(context, outcome)
+            case .actionFinished: noteActionResponseFinished()
             case .lagViewNeeded(let epoch): runSyncLagTimerPass(epoch: epoch)
             case .freezeReleased(let generation):
                 // In the release's segment, as today's release reads it (TA's `runSyncNow`).

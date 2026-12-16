@@ -18,6 +18,11 @@ struct PendingInboundState: StateNodeProtocol {
 }
 
 @Payload
+struct PendingOrderEvent: ClientEventPayload {
+    let tag: String
+}
+
+@Payload
 struct PendingTagAction: ActionPayload {
     typealias Response = PendingTagResponse
     let tag: String
@@ -228,11 +233,15 @@ private struct PendingHarness {
 
     static func make(encoding: TransportEncodingConfig = .json) async throws -> PendingHarness {
         let definition = Land("pending-inbound", using: PendingInboundState.self) {
+            ClientEvents { Register(PendingOrderEvent.self) }
             ServerEvents {
                 Register(PendingJoinEvent.self)
                 Register(PendingActionEvent.self)
             }
             Rules {
+                HandleEvent(PendingOrderEvent.self) { state, event, _ in
+                    state.log.append(event.tag)
+                }
                 OnJoin { state, ctx in
                     state.log.append("joined")
                     ctx.emitEvent(PendingJoinEvent(note: "onJoin"), to: .session(ctx.sessionID))
@@ -332,6 +341,40 @@ private struct PendingHarness {
     .resolverDeadlinesOff
 )
 struct JoinPendingInboundTests {
+    @Test("M2-1 and M2-6: intake orders a drained action, queued event and direct action, with sync before ACK")
+    func intakeAcrossDrain() async throws {
+        let h = try await PendingHarness.make()
+        try await h.joinPending()
+        try await h.send("held-action")
+        let gate = TestGate()
+        defer { gate.open() }
+        await h.container.keeper.installHolds(HoldRegistry.at(.actionSubmitted) { await gate.arrive() })
+        await h.flip()
+        #expect(await gate.waitForArrivals(1))
+        let event = AnyClientEvent(PendingOrderEvent(tag: "during"))
+        let data = try h.encoding.makeCodec().encode(TransportMessage.event(event: .fromClient(event: event)))
+        await h.transport.handleIncomingMessage(sessionID: h.session, data: data)
+        #expect(await h.adapter.inboundAfterFlipCount(h.session) == 1)
+        #expect(await h.log == ["joined", "held-action"])
+        await h.adapter.syncNow()
+        gate.open()
+        try await bounded("drain after intake") { [adapter = h.adapter, session = h.session] in
+            await adapter.waitForInboundDrainForTesting(session)
+        }
+        try await h.send("direct")
+        #expect(await h.connection.wait { $0.messages.filter { $0.kind == .actionResponse }.count == 2 })
+        #expect(await h.log == ["joined", "held-action", "during", "direct"])
+        let frames = await h.connection.frames
+        let sync = try #require(frames.firstIndex {
+            String(decoding: $0, as: UTF8.self).contains("held-action") &&
+                (try? JSONDecoder().decode(TransportMessage.self, from: $0)) == nil
+        })
+        let ack = try #require(frames.firstIndex {
+            (try? JSONDecoder().decode(TransportMessage.self, from: $0))?.kind == .actionResponse
+        })
+        #expect(sync < ack)
+    }
+
     @Test("Frames sent during the join are applied after OnJoin, in order, after the JoinResponse")
     func framesDuringJoinApplyAfterOnJoin() async throws {
         let h = try await PendingHarness.make()

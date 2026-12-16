@@ -12,6 +12,38 @@ import Testing
 @testable import SwiftStateTreeTransport
 import SwiftStateTreeTestSupport
 
+private enum HostRemovalActionGates {
+    private static let keys = KeyedGates(firstKey: 80_000) { TestGate() }
+    static func freshKey() -> Int { keys.freshKey() }
+    static func gate(_ key: Int) -> TestGate { keys.gate(key) }
+}
+
+@Payload
+struct HostRemovalPendingAction: ActionPayload {
+    typealias Response = HostRemovalPendingReply
+    let key: Int
+}
+
+@Payload
+struct HostRemovalPendingReply: ResponsePayload {
+    let ok: Bool
+}
+
+@PlainData
+struct HostRemovalPendingOutput: ResolverOutput {}
+
+@PlainData
+struct HostRemovalPendingResolver: Resolver {
+    typealias Dependencies = NoServices
+    typealias Output = HostRemovalPendingOutput
+    let key: Int
+
+    func resolve(_ deps: NoServices) async throws -> HostRemovalPendingOutput {
+        await HostRemovalActionGates.gate(key).arrive()
+        return HostRemovalPendingOutput()
+    }
+}
+
 @StateNodeBuilder
 struct HostRemovalState: StateNodeProtocol {
     @Sync(.broadcast) var joins: Int = 0
@@ -52,6 +84,9 @@ struct HostRemovalFixture {
         let definition = Land("keeper-only-leave", using: HostRemovalState.self) {
             AccessControl { UnverifiedTakeover() }
             Rules {
+                HandleAction(HostRemovalPendingAction.self).prepare { _, action, _ in
+                    HostRemovalPendingResolver(key: action.key)
+                } apply: { _, _, _, _ in HostRemovalPendingReply(ok: true) }
                 OnJoin { state, _ in state.joins += 1 }
                 OnLeave { state, _ in state.leaves += 1 }
             }
@@ -158,6 +193,50 @@ struct KeeperOnlyLeaveRetireTests {
         #expect(await connection.closes == [SessionClose.Code.removedByHost])
         let counts = await f.counts()
         #expect(counts.players == 0 && counts.joins == 1 && counts.leaves == 1, "\(counts)")
+    }
+
+    @Test("Q1 (rev. #1623): a keeper-only leave retires the connection and drops its held ACK")
+    func keeperRemovalDropsHeldActionAnswer() async throws {
+        let f = try await HostRemovalFixture()
+        let connection = try await f.join("p1", session: "s1", client: "c1")
+        let key = HostRemovalActionGates.freshKey()
+        let resolver = HostRemovalActionGates.gate(key)
+        let held = TestGate()
+        defer { resolver.open(); held.open() }
+        await f.adapter.installHolds(HoldRegistry.at(.actionResponse) { await held.arrive() })
+        let envelope = ActionEnvelope(typeIdentifier: String(describing: HostRemovalPendingAction.self),
+                                      payload: AnyCodable(HostRemovalPendingAction(key: key)))
+        let frame = try JSONEncoder().encode(TransportMessage.action(requestID: "A", action: envelope))
+        let before = await f.adapter.actionResponsesFinishedForTesting()
+        await f.adapter.onMessage(frame, from: SessionID("s1"))
+        try #require(await withinHangBound { await resolver.waitForArrivals(1) })
+        resolver.open()
+        try #require(await withinHangBound { await held.waitForArrivals(1) })
+        #expect(await f.keeper.actionJobCountsForTesting().slots == 0)
+        #expect(await f.adapter.pendingActionCountForTesting(SessionID("s1")) == 1)
+        #if DEBUG
+        await f.adapter.setErrorReplyEncodingFaultForTesting(true)
+        #endif
+        try await f.keeperLeave("p1", client: "c1", session: "s1")
+        await f.takeNotices()
+        #expect(await f.adapter.sessionsRemovedByHost == 1)
+        #expect(await withinHangBound { await connection.closed.waitForArrivals(1) })
+        #expect(await connection.closes == [SessionClose.Code.removedByHost])
+        #expect(await f.adapter.actionTablesEmpty(), "host removal retires A before the worker returns")
+        held.open()
+        try #require(await withinHangBound {
+            await f.adapter.waitForActionResponsesFinishedForTesting(before + 1)
+        })
+        #expect(await f.adapter.actionResponsesFinishedForTesting() == before + 1)
+        #expect(await f.adapter.staleActionAnswersDropped == 0, "no answer reached the encoding fence")
+        #expect(!f.adapter.outputGate.isClosed)
+        let frames = await connection.sent
+        for frame in frames {
+            guard let message = try? JSONDecoder().decode(TransportMessage.self, from: frame) else { continue }
+            if case .actionResponse = message.payload { Issue.record("unexpected ACK") }
+            if case .error = message.payload { Issue.record("unexpected error") }
+        }
+        #expect(await f.adapter.actionTablesEmpty())
     }
 
     /// §3: the player's last session retired: its state goes, and the sync stream's clear is
