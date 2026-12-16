@@ -46,3 +46,10 @@ HEAD 65c02c19 (origin/probe/invariant-m8-diag)
 PROBE-INV site=flush checks=45 withQueue=1 withRecordedTicket=1
 PROBE-INV site=registerBind after renew checks=2 withQueue=2 withRecordedTicket=2
 PROBE-INV checks=47 violations=2 avgNs=46345 totalMs=2 first=["[registerBind after renew] session s-pending: queue started under Optional(s-pending@1), ticket now Optional(s-pending@2)", "[registerBind after renew] session s-pending: queue started under Optional(s-pending@1), ticket now Optional(s-pending@2)"]
+
+## invrel: release build (-c release -Xswiftc -enable-testing), Transport module
+HEAD 6db09340 (origin/probe/invariant)
+== build exit 0 988s
+== invrel run 1 filter 'SwiftStateTreeTransportTests' exit 0 64s
+24604:━ Test run with 1426 tests in 217 suites passed after 5.973 seconds with 1 known issue.
+PROBE-INV checks=3216 violations=0 avgNs=1093 totalMs=3 first=[]
