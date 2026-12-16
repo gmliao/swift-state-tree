@@ -7,7 +7,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { StateTreeRuntime } from './runtime'
 import { ConnectionClosedError } from './errors'
-import { INVALID_ROW_ENTRY_CLOSE_CODE, SUPERSEDED_CLOSE_CODE, pathIndexTableFor, rowPatchIndicesOf, truncatedCloseReason } from './protocol'
+import { INVALID_ROW_ENTRY_CLOSE_CODE, REMOVED_BY_HOST_CLOSE_CODE, SUPERSEDED_CLOSE_CODE, pathIndexTableFor, rowPatchIndicesOf, truncatedCloseReason } from './protocol'
 import { registerWebSocketFactory, type WebSocketConnection, type WebSocketFactory } from './websocket'
 import { MessageEncodingValues, StateUpdateEncodingValues } from '../types/transport'
 import type { ProtocolSchema } from '../codegen/schema'
@@ -246,6 +246,33 @@ describe('the superseded close (4017)', () => {
     const error = await pending
     expect(error).toBeInstanceOf(ConnectionClosedError)
     expect((error as ConnectionClosedError).closeCode).toBe(SUPERSEDED_CLOSE_CODE)
+    await settle()
+    expect(sockets).toHaveLength(1)
+    expect(runtime.connected).toBe(false)
+  })
+})
+
+describe('the removed-by-host close (4018)', () => {
+  beforeEach(() => {
+    sockets = []
+    registerWebSocketFactory(factory)
+  })
+
+  it('is 4018, and the app is told once without a reconnect (#1069)', async () => {
+    expect(REMOVED_BY_HOST_CLOSE_CODE).toBe(4018)
+    const runtime = makeRuntime()
+    const onDisconnect = vi.fn()
+    runtime.onDisconnect(onDisconnect)
+    const socket = await connect(runtime)
+    const { view } = await join(runtime, socket)
+    const pending = view.sendAction('Noop', {}).catch((error: unknown) => error)
+    // The server closed this connection because the host removed the player from the land.
+    socket.serverClose(4018, 'removed by the host')
+    expect(onDisconnect).toHaveBeenCalledTimes(1)
+    expect(onDisconnect).toHaveBeenCalledWith(REMOVED_BY_HOST_CLOSE_CODE, 'removed by the host', true)
+    const error = await pending
+    expect(error).toBeInstanceOf(ConnectionClosedError)
+    expect((error as ConnectionClosedError).closeCode).toBe(REMOVED_BY_HOST_CLOSE_CODE)
     await settle()
     expect(sockets).toHaveLength(1)
     expect(runtime.connected).toBe(false)
