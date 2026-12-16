@@ -51,6 +51,10 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// joiner's first sync that failed), after the output gate closed and the failure was noted
     /// on the keeper, before it is submitted (`submitNotedFailure`, #701, #704).
     case failureSubmit
+    /// The land failure's close of every session (`closeSessionsForLandFailure`), before it
+    /// ends them: a frame that arrives while it waits here reaches the adapter's intake, and one
+    /// that arrives after it is dropped there as the closed session's (#1610).
+    case landFailureClose
     /// An in-turn freeze settle after its writer wait, before its keeper turn
     /// (`LandKeeper.settleTurn`): a release, refreeze, shutdown or expiry here is caught by the
     /// turn's fence (#546 L2d-1).
@@ -5579,6 +5583,7 @@ package actor TransportAdapter: TransportDelegate {
     /// session's disconnect, and the manager drops the land by its epoch when the keeper's
     /// destroy calls `onLandDestroyed`.
     func closeSessionsForLandFailure(_ failure: LandFailure) async {
+        await holds.at(.landFailureClose)
         let sessions = membershipCoordinator.connectedSessions
             .union(membershipCoordinator.joinedSessions)
             .sorted { $0.rawValue < $1.rawValue }
