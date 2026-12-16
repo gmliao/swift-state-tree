@@ -19,19 +19,20 @@ package enum AdapterSettleOutcome: Equatable, Sendable {
 }
 
 extension AdapterMachine {
-    /// The keys that stay live while the adapter is at rest: `.joinAnswers`, `.land` and
-    /// `.entryRetires` (#1623) never end while the adapter lives, and `.lagTimer` is live while its timer runs, like a keeper's loop.
+    /// The keys that stay live while the adapter is at rest: `.joinAnswers`, `.land`,
+    /// `.entryRetires` (#1623) and `.actionCompletions` (#1632) never end while the adapter lives,
+    /// and `.lagTimer` is live while its timer runs, like a keeper's loop.
     /// The list is checked against the source by a row (`AdapterSettleKeysTests`): a key that a
     /// step starts and no step ends must be here.
     package static func isLiveAtRest(_ key: Key) -> Bool {
         switch key {
-        case .joinAnswers, .land, .lagTimer, .entryRetires: return true
-        case .flow, .freeze, .freezeResume, .inboundDrain: return false
+        case .joinAnswers, .land, .lagTimer, .entryRetires, .actionCompletions: return true
+        case .flow, .freeze, .freezeResume, .inboundDrain, .action: return false
         }
     }
 
     /// The names of `isLiveAtRest`'s keys, for the row that checks them against the source.
-    package static let liveAtRestKeyNames: Set<String> = ["joinAnswers", "land", "lagTimer", "entryRetires"]
+    package static let liveAtRestKeyNames: Set<String> = ["joinAnswers", "land", "lagTimer", "entryRetires", "actionCompletions"]
 
     /// A harness's settle check of the adapter's core, in one read: settled when no mail waits,
     /// no untracked effect is in flight unless parked on a test gate, and no key is live but the
