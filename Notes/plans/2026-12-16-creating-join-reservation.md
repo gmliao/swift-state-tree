@@ -84,15 +84,16 @@ Handoff itself never rearms. Even immediate refusal has a registered flow row, s
 
 ## Pull requests
 
-One implementation pull request carries both work items and T11. The warning and guidance explain the same race without changing the timer or the join protocol.
+One implementation pull request carries both work items and T11–T12. The warning and guidance explain the same race without changing the timer or the join protocol.
 
 ## Tests
 
-P1 and P2 remain baseline observations. T1–T10 tested proposed holds and are out of scope under option 4.
+T12 turns P1 and P2 into client regression tests. T1–T10 tested proposed holds and are out of scope under option 4.
 
 | Row | What it pins | Mutant it kills |
 |---|---|---|
 | T11 | Capture the publication warning for P2 and a failed initialization. Require emptyTimeout and initializationFailed respectively with the correct ID, rejection in both and no warning for the control. | Hard-code either cause or log every publication. |
+| T12 | In separate runs, hold the creating join at `.publish` and `.afterLand` until the 1 ms empty timer drains the room. Require exactly one client frame, `JOIN_DENIED` with “Land is shutting down, retry the join”. Send a fresh join for the same room on that connection and verify admission on a different keeper. | Map the refusal to a non-retryable error, send an extra frame or reuse the drained keeper. |
 
 ## Probes
 
@@ -100,4 +101,4 @@ P1 and P2 remain baseline observations. T1–T10 tested proposed holds and are o
 
 `Notes/plans/probes/2026-12-16-creating-join-reservation/P2-before-publication.md` — [P2 source](probes/2026-12-16-creating-join-reservation/P2-before-publication.md) and [output](probes/2026-12-16-creating-join-reservation/P2-before-publication.out) compare a 1 ms timer with no timer at 738365467. While publication was held, the timed keeper reported emptyTimeout and the control reported no cause. Only the control published and reached the router gate. Protection added at publication would miss that drain. The earlier ungated warning alone established no cause. Neither probe tests a proposed fix.
 
-Probes: none — Rev 0.2 records the maintainer decision using the existing P1 and P2 observations.
+Probes: none — T12 specifies regression coverage for the existing P1 and P2 observations and the documented retry.
