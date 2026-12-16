@@ -1,0 +1,249 @@
+# commit 11bf4d093ffbcecf1b934fc982b7eea0732f0933 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== KeeperEntryNoticeSink[^O]|KeeperEntryNoticeSink$
+-- Sources
+Sources/SwiftStateTree/Runtime/AdapterKeeperPort.swift:84
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:29
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:46
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:154
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:159
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:172
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1370
+Sources/SwiftStateTreeTransport/EntryNoticePark.swift:56
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:157
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:339
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:166
+-- Tests
+   2 Tests/SwiftStateTreeTests/KeeperEntryNoticeSlotTests.swift
+== KeeperEntryNoticeSinkOwner
+-- Sources
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:28
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:5474
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:165
+-- Tests
+== KeeperEntryNoticeSlot
+-- Sources
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:153
+Sources/SwiftStateTree/Runtime/KeeperModel.swift:346
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1093
+-- Tests
+   4 Tests/SwiftStateTreeTests/KeeperEntryNoticeSlotTests.swift
+== installEntryNoticeSink|bindEntryNoticeSink
+-- Sources
+Sources/SwiftStateTree/Runtime/AdapterKeeperPort.swift:84
+Sources/SwiftStateTree/Runtime/KeeperMachine.swift:2514
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1370
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:5473
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1511
+-- Tests
+== entryRead\(
+-- Sources
+Sources/SwiftStateTree/Runtime/AdapterKeeperPort.swift:78
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:764
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1380
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1382
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:350
+-- Tests
+== \.inserted\(|case inserted
+-- Sources
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:9
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:135
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:620
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1494
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:3765
+-- Tests
+   1 Tests/SwiftStateTreeTests/KeeperEntryNoticeSlotTests.swift
+== \.removed\(|case removed
+-- Sources
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:11
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:5338
+Sources/SwiftStateTreeTransport/Diagnostics/LandLifecycleLog.swift:17
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1495
+Sources/SwiftStateTreeTransport/TransportEnvKeys.swift:114
+-- Tests
+   2 Tests/SwiftStateTreeTransportTests/AdapterLateRegistrationTests.swift
+   1 Tests/SwiftStateTreeTransportTests/DrainsFixtureKeepersTrait.swift
+   1 Tests/SwiftStateTreeTransportTests/KeeperOnlyLeaveRetireTests.swift
+== \.takenOver\(|case takenOver
+-- Sources
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:16
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:5338
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1496
+-- Tests
+== \.cleared\b|case cleared
+-- Sources
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:19
+-- Tests
+== entryInserted
+-- Sources
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:205
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:586
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1494
+-- Tests
+   1 Tests/SwiftStateTreeTransportTests/KeeperOnlyLeaveRetireTests.swift
+== entryRemoved
+-- Sources
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:206
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:588
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1495
+-- Tests
+   3 Tests/SwiftStateTreeTransportTests/KeeperOnlyLeaveRetireTests.swift
+== entryTakenOver
+-- Sources
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:209
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:594
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1496
+-- Tests
+== entriesCleared\b
+-- Sources
+-- Tests
+== entriesClearedForGood
+-- Sources
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:335
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:563
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:600
+-- Tests
+== entryMarks
+-- Sources
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:332
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:564
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:587
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:589
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:598
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2033
+-- Tests
+   2 Tests/SwiftStateTreeTransportTests/AdapterLateRegistrationTests.swift
+   2 Tests/SwiftStateTreeTransportTests/IntakeAdmittedMembershipTests.swift
+   3 Tests/SwiftStateTreeTransportTests/KeeperOnlyLeaveRetireTests.swift
+   2 Tests/SwiftStateTreeTransportTests/LeaveByEntryGenerationTests.swift
+== entryReadBinds
+-- Sources
+Sources/SwiftStateTreeTransport/AdapterMachine+Lag.swift:113
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:188
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:562
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1946
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1947
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2031
+-- Tests
+== noteRegistrationMarks
+-- Sources
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1995
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2030
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2091
+-- Tests
+== noticeTicket
+-- Sources
+Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift:94
+Sources/SwiftStateTreeTransport/AdapterMachine+Membership.swift:108
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:65
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:66
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:349
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:352
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1946
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1951
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1958
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1966
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1995
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2030
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2031
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2091
+-- Tests
+== recoverAfterMailboxTake
+-- Sources
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:130
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:584
+-- Tests
+   1 Tests/SwiftStateTreeTests/KeeperEntryNoticeSlotTests.swift
+== retireSessionsOfEntry|retireSessions\(
+-- Sources
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:144
+Sources/SwiftStateTreeTransport/AdapterMachine.swift:593
+Sources/SwiftStateTreeTransport/TransportAdapter+TurnActor.swift:43
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2809
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2831
+-- Tests
+   1 Tests/SwiftStateTreeTransportTests/KeeperOnlyLeaveRetireTests.swift
+== ownEntryLeaves
+-- Sources
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2797
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2833
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4158
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4165
+-- Tests
+== keeperStepDepth
+-- Sources
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:25
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:26
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:39
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:40
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:51
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:52
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:61
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:62
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:71
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:72
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:111
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:112
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:126
+Sources/SwiftStateTreeTransport/TransportAdapter+LandKeeperTransport.swift:127
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2801
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2839
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:6053
+-- Tests
+== holdEntryNoticesForTesting|EntryNoticePark|EntryNoticeHold
+-- Sources
+Sources/SwiftStateTreeTransport/EntryNoticePark.swift:24
+Sources/SwiftStateTreeTransport/EntryNoticePark.swift:54
+Sources/SwiftStateTreeTransport/EntryNoticePark.swift:55
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:170
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:174
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:176
+-- Tests
+   1 Tests/SwiftStateTreeTransportTests/AdapterLateRegistrationTests.swift
+   2 Tests/SwiftStateTreeTransportTests/IntakeAdmittedMembershipTests.swift
+   8 Tests/SwiftStateTreeTransportTests/KeeperOnlyLeaveRetireTests.swift
+   1 Tests/SwiftStateTreeTransportTests/LeaveByEntryGenerationTests.swift
+   3 Tests/SwiftStateTreeTransportTests/RoutedJoinSupersededTests.swift
+== refusedDeliveries
+-- Sources
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:56
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:86
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:114
+-- Tests
+   2 Tests/SwiftStateTreeTransportTests/AdapterLateRegistrationTests.swift
+   2 Tests/SwiftStateTreeTransportTests/KeeperOnlyLeaveRetireTests.swift
+== phase == \.live|\.overflowed|\.recovered
+-- Sources
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:74
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:80
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:115
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:116
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:120
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:132
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:137
+Sources/SwiftStateTree/Runtime/KeeperEntryNotices.swift:175
+Sources/SwiftStateTreeTransport/SyncLag.swift:133
+Sources/SwiftStateTreeTransport/SyncLag.swift:143
+Sources/SwiftStateTreeTransport/SyncLag.swift:150
+Sources/SwiftStateTreeTransport/SyncLag.swift:218
+Sources/SwiftStateTreeTransport/SyncLag.swift:222
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1501
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:1505
+-- Tests
+   1 Tests/SwiftStateTreeTests/KeeperEntryNoticeSlotTests.swift
+   8 Tests/SwiftStateTreeTransportTests/AdapterLateRegistrationTests.swift
+   1 Tests/SwiftStateTreeTransportTests/KeeperOnlyLeaveRetireTests.swift
+   6 Tests/SwiftStateTreeTransportTests/SyncLagTrackerTests.swift
+== \.unfenced = ticket
+-- Sources
+Sources/SwiftStateTreeTransport/MembershipCoordinator.swift:105
+-- Tests
+== registerBind
+-- Sources
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:71
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:72
+Sources/SwiftStateTreeTransport/TransportAdapter+Flows.swift:372
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:2051
+Sources/SwiftStateTreeTransport/TransportAdapter.swift:4017
+-- Tests
+   4 Tests/SwiftStateTreeTransportTests/JoinPendingInboundTests.swift
+   1 Tests/SwiftStateTreeTransportTests/LandFailureCloseContractTests.swift
