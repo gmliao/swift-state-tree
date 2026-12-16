@@ -185,11 +185,23 @@ struct HeldFailureNeverArrived: Error, CustomStringConvertible {
     var description: String { "\(label): the failure never held before its submit" }
 }
 
-/// Releases the hold and waits for the land to end.
-func releaseAndDrain(_ land: UntypedPayloadLand, _ submit: TestGate, _ failing: Task<Void, any Error>) async throws {
+/// Holds the keeper's own check of a noted failure (`.landFailureCheck`, #1498). The note posts
+/// mail whose check ends an idle land by itself, with no submit and no other step (#1610): a row
+/// that needs the land not yet failed while it acts holds the check, and hands the gate to
+/// `releaseAndDrain`, which opens it once the submit has returned.
+func holdTheNotedFailureCheck(_ land: UntypedPayloadLand) async -> TestGate {
+    let check = TestGate()
+    await land.keeper.installHolds { point in if point == .landFailureCheck { await check.arrive() } }
+    return check
+}
+
+/// Releases the hold and waits for the land to end. `check`: the keeper's held check
+/// (`holdTheNotedFailureCheck`), opened once the submit has returned, so the submit ends the land.
+func releaseAndDrain(_ land: UntypedPayloadLand, _ submit: TestGate, _ failing: Task<Void, any Error>, check: TestGate? = nil) async throws {
     submit.open()
     // Bounded (Review r2 on #1092): a drain that never ends fails here, not at the suite limit.
     try #require(await withinHangBound { _ = await failing.result }, "the held failure never returned")
+    check?.open()
     try await failing.value
     await land.adapter.installHolds(nil)
     try #require(await land.keeper.waitForFailureForTesting(), "the land never failed")
@@ -321,17 +333,19 @@ struct ClosedGatePendingFailureTests {
     func lateConnectWhileANotedFailureIsHeld() async throws {
         let land = try await UntypedPayloadLand.make(makeClosedGateLand(), encoding: .messagepack)
         await land.adapter.waitForOutboundIdleForTesting()
+        // The land isn't failed while the row acts: the note's own check is held (#1610).
+        let check = await holdTheNotedFailureCheck(land)
         let (submit, failing) = try await holdAtFailureSubmit(land, "late connect") {
             try await land.sendUnencodableAction(requestID: "a")
         }
-        // Released on an early exit too, so the held failure never outlives the test.
-        defer { submit.open() }
+        // Released on an early exit too, so neither hold outlives the test.
+        defer { submit.open(); check.open() }
         #expect(land.adapter.outputGate.failure?.kind == .responseEncode, "not the out-of-turn site")
         let late = SessionID("late")
         await land.adapter.onConnect(sessionID: late, clientID: ClientID("late-c"))
         #expect(await !land.adapter.isConnected(sessionID: late), "the closed adapter took the late session")
         #expect(await land.transport.closes == [SessionClose.Code.landFailed], "not closed when it connected")
-        try await releaseAndDrain(land, submit, failing)
+        try await releaseAndDrain(land, submit, failing, check: check)
         // The joined session's close, and no second close of the late one.
         #expect(await land.transport.closes == [SessionClose.Code.landFailed, SessionClose.Code.landFailed])
     }
@@ -340,13 +354,15 @@ struct ClosedGatePendingFailureTests {
     func submitEndsALandWithNoTurnDue() async throws {
         let land = try await UntypedPayloadLand.make(makeClosedGateLand(), encoding: .messagepack)
         await land.adapter.waitForOutboundIdleForTesting()
+        // The land isn't failed while the row acts: the note's own check is held (#1610).
+        let check = await holdTheNotedFailureCheck(land)
         let (submit, failing) = try await holdAtFailureSubmit(land, "no turn") {
             try await land.sendUnencodableAction(requestID: "a")
         }
-        // Released on an early exit too, so the held failure never outlives the test.
-        defer { submit.open() }
+        // Released on an early exit too, so neither hold outlives the test.
+        defer { submit.open(); check.open() }
         #expect(land.keeper.failure == nil, "no keeper step ran during the hold")
-        try await releaseAndDrain(land, submit, failing)
+        try await releaseAndDrain(land, submit, failing, check: check)
         #expect(land.keeper.failure?.kind == .responseEncode)
         #expect(await land.transport.closes == [SessionClose.Code.landFailed])
     }
@@ -480,11 +496,13 @@ struct ClosedGatePendingFailureTests {
     func finalFrameStillGoesOut() async throws {
         let land = try await UntypedPayloadLand.make(makeClosedGateLand(), encoding: .messagepack)
         await land.adapter.waitForOutboundIdleForTesting()
+        // The land isn't failed while the row acts: the note's own check is held (#1610).
+        let check = await holdTheNotedFailureCheck(land)
         let (submit, failing) = try await holdAtFailureSubmit(land, "final frame") {
             try await land.sendUnencodableAction(requestID: "a")
         }
-        // Released on an early exit too, so the held failure never outlives the test.
-        defer { submit.open() }
+        // Released on an early exit too, so neither hold outlives the test.
+        defer { submit.open(); check.open() }
         let sentBefore = await land.transport.sends
         // The door a join ended before its admission, an inbound overflow after the join and the
         // router's join failure use (`endJoinBeforeAdmission`, TA:1789 and :2390, LR:1420).
@@ -492,7 +510,7 @@ struct ClosedGatePendingFailureTests {
         await land.adapter.waitForOutboundIdleForTesting()
         #expect(await land.transport.sends == sentBefore + 1, "the final frame goes out")
         #expect(await land.transport.plainCloses == [UntypedPayloadLand.session], "the close behind it goes out")
-        try await releaseAndDrain(land, submit, failing)
+        try await releaseAndDrain(land, submit, failing, check: check)
     }
 
     @Test("a second closer's submit that reaches the keeper first doesn't replace the noted first cause (#704)")
