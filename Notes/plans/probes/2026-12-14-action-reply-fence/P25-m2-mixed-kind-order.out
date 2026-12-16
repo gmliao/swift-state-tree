@@ -1,0 +1,13 @@
+# commit f439a6973de7e1f6c11bbd013652c0983a5f09ab · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== run 1
+✔ Test "M2-1 and M2-6: intake orders a drained action, queued event and direct action, with sync before ACK" passed after 0.036 seconds.
+✔ Suite "Frames of a session whose join waits for its flip (#69)" passed after 0.036 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.036 seconds.
+== run 2
+✔ Test "M2-1 and M2-6: intake orders a drained action, queued event and direct action, with sync before ACK" passed after 0.028 seconds.
+✔ Suite "Frames of a session whose join waits for its flip (#69)" passed after 0.028 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.028 seconds.
+== run 3
+✔ Test "M2-1 and M2-6: intake orders a drained action, queued event and direct action, with sync before ACK" passed after 0.028 seconds.
+✔ Suite "Frames of a session whose join waits for its flip (#69)" passed after 0.028 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.028 seconds.
