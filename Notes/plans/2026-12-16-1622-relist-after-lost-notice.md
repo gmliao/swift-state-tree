@@ -1,6 +1,6 @@
 # #1622: relist the keeper's entries after a lost entry notice
 
-Status: rev 0.1, plan only. Follows #1069 (PR #1623, the retire on `.entryRemoved`) and #1333's C-3 (plan rev 1.5 r2: one entry notice kind, the fence's generation and marks deleted). Written against main 4dfad41bb, with #1623's head 798120917 for the retire's code. Gate: Review. Lands after #1623 and C-3 (W4 above); it edits the same notice file and the adapter's mail.
+Status: rev 0.2, plan only (rev 0.2: Review's NOT GO on rev 0.1. M1: the snapshot carries the keeper's generation mark, since an in-step admission binds before the snapshot is stepped; S1: the replay lens; S2: T8's case for bindings newer than the mark; N1; probe Q2). Rev 0.1: Follows #1069 (PR #1623, the retire on `.entryRemoved`) and #1333's C-3 (plan rev 1.5 r2: one entry notice kind, the fence's generation and marks deleted). Written against main 4dfad41bb, with #1623's head 798120917 for the retire's code. Gate: Review. Lands after #1623 and C-3 (W4 above); it edits the same notice file and the adapter's mail.
 
 ## Problem
 
@@ -13,11 +13,20 @@ This is a watch with no relist. A Kubernetes informer that loses its watch ("res
 ### The relist as a marker in the notice channel
 
 1. On `recovered` (the sink's report, `TransportAdapter` :1509 at 798120917, run from the adapter core's mailbox take), the adapter asks the keeper for a relist. The keeper has its own mailbox. The request goes to it through a **standing credit**, like `.joinVoided`'s (`KeeperCredits.postVoid`, :67). The credit means at most one request is outstanding, and a full keeper mailbox can't refuse it. It is posted with no await.
-2. The keeper's mail step for that request (`KeeperMail.relistEntries`, handled in `handleMail`) re-arms the credit. It then posts one notice through the slot, `KeeperEntryNotice.listed([PlayerID: Epoch])`, a copy of the keeper's entry map (`players` → each entry's generation). The step changes no land or keeper state, so it is not an input and records nothing. Reevaluation keepers have no adapter and post nowhere (an empty slot).
-3. The adapter's mail `.entriesListed(snapshot)` is handled like `.entryRemoved`, as one retire per stale binding. For every session bound `.entry(g)` to player p where `snapshot[p] != g`, the step emits `.retireSessionsOfEntry(p, g)` under `.entryRetires`. The existing retire then does its own checks: player and generation, current membership, the closing latch, `ownEntryLeaves`, and the in-step deferral (K4 of #1333's plan). An own leave's binding is skipped there as for a removal, so the relist never replaces a decided answer.
+2. The keeper's mail step for that request (`KeeperMail.relistEntries`, handled in `handleMail`) re-arms the credit. It then posts one notice through the slot, `KeeperEntryNotice.listed([PlayerID: Epoch], mark: Epoch)`. It carries a copy of the keeper's entry map (`players` → each entry's generation) and the **generation mark**, the last entry generation the keeper has issued (`entryGenerations.lastIssued`), as of the same step. The step changes no land or keeper state, so it is not an input and records nothing. Reevaluation keepers have no adapter and post nowhere (an empty slot).
+3. The adapter's mail `.entriesListed(snapshot)` is handled like `.entryRemoved`, as one retire per stale binding. For every session bound `.entry(g)` to player p where **`g ≤ mark`** and `snapshot[p] != g`, the step emits `.retireSessionsOfEntry(p, g)` under `.entryRetires`. The existing retire then does its own checks: player and generation, current membership, the closing latch, `ownEntryLeaves`, and the in-step deferral (K4 of #1333's plan). An own leave's binding is skipped there as for a removal, so the relist never replaces a decided answer.
+
+**The mark, and why the channel alone isn't enough (Review M1 on rev 0.1).** The notice channel isn't the only way a binding is made. The in-step admission (`admitJoining`, TA :2418 at 798120917) binds a session (`registerPlayer`, :2427) and then ends its inbound queue (:2437), whose `lagQuery` takes the adapter's mailbox. Suppose the keeper's step takes the relist mail and posts `.listed(S)`, and then, in the same step, joins q at g′ with an in-step admission. Then `.listed(S)` is stepped inside that admission, after q was bound `.entry(g′)`, and S lacks q. Without the mark, q's fresh session would be retired with 4018: deferred to a later adapter job, and still current when it runs.
+
+The mark settles it like a Kubernetes list's `resourceVersion`: the snapshot speaks only for entries up to the mark. Entry generations are keeper-global and monotone (probe Q2):
+- one `EpochCounter` per keeper (`KeeperModel.entryGenerations`);
+- minted only by `next()` (`last += 1`) at the join's insert (`KeeperJoinFlow` :615);
+- never assigned or reset.
+
+So any entry inserted after the snapshot's step has a generation above the mark, and the relist leaves its binding alone. If that entry is then removed, its own `.removed` retires it. A binding at or below the mark whose entry isn't in S is an entry the keeper had removed by the snapshot's step, so retiring it is right.
 
 **Why this order is safe (a consistent cut).** The keeper posts every notice under the slot's lock, and the adapter's mailbox is FIFO. So `.listed` reaches the adapter after every notice the keeper posted before the relist step and before every notice it posts after. That is the Chandy–Lamport marker: the snapshot is a cut that agrees with the channel.
-- A binding whose entry the keeper inserted **after** the relist step can't exist when `.listed` is stepped. The adapter binds a join in a step that first takes its mailbox, and by then `.listed` is ahead of the join's own answer.
+- A binding whose entry the keeper inserted **after** the relist step has a generation above the mark, and the relist skips it. It may be bound before `.listed` is stepped (the in-step admission, M1) or after.
 - A binding to an entry that was **in** the snapshot is left alone.
 - A removal **after** the snapshot is delivered as its own `.removed`. If that is refused too, the sink overflows again, and the next recovery relists again.
 
@@ -25,15 +34,17 @@ This is a watch with no relist. A Kubernetes informer that loses its watch ("res
 
 **Liveness.** Each relist answers one recovery. If `.listed` is refused (the mailbox overflowed again), the sink overflows, the next take recovers it, and a new relist follows. The credit allows one request in flight, so an overflow storm makes one relist per recovery, not one per lost notice.
 
+**Replay (Review S1).** The relist changes no land or keeper state. Its mail step queues no input, and its notice goes to the adapter, which a reevaluation keeper doesn't have (an empty slot). Mail takes are not recorded today: the core's record hook (`onMailTaken`) has no setter in Sources (Q2). If keeper mail is recorded later (the replay-in-the-turn-core direction), `.relistEntries` replays as a step that posts to an empty slot. The credit follows `.joinVoided`'s rule (`voidTaken`: under a replay the credit was never spent, so nothing is re-armed). It counts against the step's mail budget like any mail (`mailBudget`, at most the mailbox's capacity per step, `TurnActor` :145, :296). The credit keeps at most one request outstanding, so a relist costs one unit of that budget.
+
 **Cost.** One map copy of the keeper's entries per recovery, O(players). A recovery follows only an overflow of a 1024-slot mailbox, which is rare by design.
 
 ### Work items (for a requirements table)
 
 - **R1.** `KeeperMail.relistEntries`, its standing credit in `KeeperCredits` (armed at the keeper's start, re-armed by its consumer, dropped at the keeper's end, as `voidCredit`), and a nonisolated `requestEntryRelist()` on the keeper port (`AdapterKeeperPort`) that posts through it.
-- **R2.** `handleMail`'s arm posts `.listed(snapshot)` through `entryNotices` (the slot), in the mail step. No `turn.run`, no queued input, no record.
-- **R3.** `KeeperEntryNotice.listed([PlayerID: Epoch])`; the adapter's deliver arm maps it to `AdapterMachine.Mail.entriesListed`.
+- **R2.** `handleMail`'s arm posts `.listed(snapshot, mark: entryGenerations.lastIssued)` through `entryNotices` (the slot), in the mail step. No `turn.run`, no queued input, no record.
+- **R3.** `KeeperEntryNotice.listed([PlayerID: Epoch], mark: Epoch)`; the adapter's deliver arm maps it to `AdapterMachine.Mail.entriesListed`.
 - **R4.** On the sink's `recovered` report, the adapter calls `keeper.requestEntryRelist()`. It runs in the core's mailbox take, with no await, and is idempotent through the credit.
-- **R5.** `.entriesListed`'s step emits `.retireSessionsOfEntry(p, g)` for each stale `.entry(g)` binding. It reads the bindings the membership already holds, through the machine's read of the adapter's members or through an output the flush expands; implementation picks one and the review reads it. Nothing else changes in the retire.
+- **R5.** `.entriesListed`'s step emits `.retireSessionsOfEntry(p, g)` for each stale `.entry(g)` binding with `g ≤ mark`. It reads the bindings the membership already holds, through the machine's read of the adapter's members or through an output the flush expands; implementation picks one and the review reads it. Nothing else changes in the retire.
 - **R6.** Docs: remove the Known limit in `docs/core/failure-handling.md` and `docs/transport/README.md` and their `.zh-TW.md` twins, and say that a lost removal notice is retired after the mailbox recovers.
 - **R7.** The cross-core invariant (below) as a permanent debug-only test helper, with its rows.
 
@@ -57,7 +68,8 @@ Each row is red first at the base (#1623 and C-3 merged), unless it says otherwi
 
 - **T1, the Known limit flips.** `lostRemovalNoticeRetiresNothing` becomes `lostRemovalNoticeIsRetiredAfterTheRelist`. The fill is refused, the keeper-only leave's removal is lost, the mailbox takes, the sink recovers, and the relist retires the session: one 4018, `sessionsRemovedByHost == 1`.
 - **T2, a binding in the snapshot stays.** Two players, one lost removal: only the removed player's session is retired, and the other's binding and its frames are untouched.
-- **T3, a binding after the snapshot stays.** The relist request is held at the keeper's mail step (a hold on `.relistEntries`). A new join for another player commits and its admission is held. The relist posts, the join's admission is released, and the new session is bound and not retired. This row pins the cut; it is green at the base only because no relist exists, so its red-first is a mutant that builds the snapshot in the adapter's flush instead (the pull).
+- **T3, a binding after the snapshot stays (across steps).** The relist request is held at the keeper's mail step (a hold on `.relistEntries`). A new join for another player commits and its admission is held. The relist posts, the join's admission is released, and the new session is bound and not retired. Its red-first is MR2 (the pull).
+- **T3b, in one keeper step (Review M1).** The relist mail and a join for q are taken in the same keeper step: the mail first (the step takes its mail before its body), then the join, which inserts q at g′ and admits in step. The in-step admission's `endInboundQueue` steps `.listed(S)` after q is bound `.entry(g′)`. Expected: q's session isn't retired (`sessionsRemovedByHost == 0`, no 4018), and it stays joined after the deferred job runs. Red under MR5.
 - **T4, the snapshot is refused too.** The mailbox is filled again before `.listed` is posted. A second recovery relists, and the session is retired once.
 - **T5, an own leave in flight.** The adapter's owed leave for p at g (its `ownEntryLeaves` mark) is in progress when `.listed`, without p, is stepped. The decided answer stays (the overflow's, with 1000), with no 4018. This is the relist's twin of #1623's `decidedAnswerOwedLeaveAcrossTheTeardown`.
 - **T6, in a keeper step.** `.listed` is stepped by an in-step port call (depth > 0). The retire is deferred to a later adapter job, and the keeper's failure stays nil (#1623's H2 twin).
@@ -69,6 +81,8 @@ Each row is red first at the base (#1623 and C-3 merged), unless it says otherwi
   - (d) `(p, g)` is in `ownEntryLeaves`;
   - (e) a relist is owed: the sink is `overflowed`, or the relist credit is spent (a request in the keeper's mailbox), or `.entriesListed` is in the adapter's mailbox. This is the survey's third case, "the drop recorded and a recovery pending".
 
+  And one transition check, for a binding newer than a mark (Review S2): when the adapter steps `.entriesListed(S, mark)`, no binding with `g > mark` is retired by it. The helper records the retires each `.entriesListed` step emits and asserts that each has `g ≤ mark`. The state cases above can't see it: such a binding is (a) until the wrong retire ends it, and then it is gone, not violated.
+
   It needs `TurnMailbox.contentsForTesting`, debug only and package level, to read the adapter's mail (P4's `contentsForProbe`). It runs over two scenarios: #1069's keeper-only leave, and T1's lost notice, each also with a final check after the notices settle. Acceptance: zero violations at every segment end in both. At the base, the lost-notice scenario fails at the step after the recovery (case (e) no longer holds and nothing retires). That is P4's "lost final VIOLATION" line, now at the step that makes it.
 
   P4's caveat applies: a nested entry into a sibling core that takes the other core's mail (#1625) reads as a lost notice unless the check counts mail a sibling took as delivered. T8 runs on scenarios that make no such entry; if #1625's fix changes that, T8 gains the case.
@@ -77,6 +91,7 @@ Each row is red first at the base (#1623 and C-3 merged), unless it says otherwi
 - MR1: the adapter doesn't request the relist on `recovered`. Killed by T1 and T8.
 - MR2: the snapshot is taken in the adapter's flush (the pull) instead of the keeper's step. Killed by T3.
 - MR3: `.entriesListed`' step skips the own-leave check. Killed by T5.
+- MR5: `.entriesListed`'s step drops the `g ≤ mark` test. Killed by T3b and T8's transition check.
 - MR4: the relist request goes as plain mail instead of through the credit. Killed by a row where the keeper's mailbox is full when the adapter recovers. Plain mail is refused there and the relist is lost (T4's twin on the keeper's side).
 
 ## Decisions for Review
@@ -95,4 +110,10 @@ Each row is red first at the base (#1623 and C-3 merged), unless it says otherwi
   - the segment-end hook (`TurnActor` :1082) and the lost-notice row (:288).
 - #1626's probe P4 (the controlled scheduling survey's part (d), on that PR's branch until it merges): the invariant's shape and its violation at the refused post. T8 is that probe made permanent, with cases (c)–(e) added.
 
-Read, not run: the FIFO order of the slot's post into the adapter's mailbox (`KeeperEntryNoticeSlot.post` delivers under its lock, and the mailbox appends in order); that a keeper mail step can post through the slot (the join flow's insert posts from a step); that a mail step records nothing (`handleMail`'s other arms record nothing unless they queue an input). T3 and T8 run the first two.
+- `Notes/plans/probes/2026-12-16-1622-relist/Q2-generation-mark.sh`, output `Q2-generation-mark.out`, git grep at 798120917, no build (rev 0.2).
+  - `EpochCounter`'s only write is `next()`'s `last += 1`. The keeper's `entryGenerations` is minted at one place (`KeeperJoinFlow` :615), only read elsewhere (`lastIssued`), and never assigned or reset. So the generations are keeper-global and monotone.
+  - No setter of `onMailTaken` in Sources, so mail takes aren't recorded.
+  - The mail budget: `TurnActor` :145, :292–:297.
+  - The in-step admission binds (`registerPlayer`, :2427) before its mailbox-taking `endInboundQueue` (:2437, whose `lagQuery` is at :725–:726). That is M1's window.
+
+Read, not run: the FIFO order of the slot's post into the adapter's mailbox (`KeeperEntryNoticeSlot.post` delivers under its lock, and the mailbox appends in order); that a keeper mail step can post through the slot (`leaveBegin` posts `.removed` from a step, `LandKeeper` :5338); that a mail step records nothing (`handleMail`'s other arms record nothing unless they queue an input). T3 and T8 run the first two.

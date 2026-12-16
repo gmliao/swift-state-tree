@@ -1,0 +1,38 @@
+# commit 79812091791bcce9334ea9a4fb0ca25be20bb2e8 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== EpochCounter: its only write is next()
+40:public struct EpochCounter: Sendable {
+41:    private var last: UInt64 = 0
+47:        last += 1
+52:    public var lastIssued: Epoch { Epoch(rawValue: last) }
+== every use of the keeper's entryGenerations
+Sources/SwiftStateTree/Runtime/KeeperJoinFlow.swift:615:        let generation = entryGenerations.next()
+Sources/SwiftStateTree/Runtime/KeeperModel.swift:34:    var entryGenerations: EpochCounter = EpochCounter()
+Sources/SwiftStateTree/Runtime/KeeperOwner.swift:768:             model.entryGenerations.lastIssued)
+Sources/SwiftStateTree/Runtime/LandKeeper.swift:1390:            lastIssued: model.entryGenerations.lastIssued
+== any assignment or reset of it (expect none but the declaration)
+== who sets onMailTaken (the mail-take record hook)
+== the mail budget per step
+Sources/SwiftStateTurns/TurnActor.swift:145:            core.mailBudget = mailbox.capacity
+Sources/SwiftStateTurns/TurnActor.swift:292:        if core.mailBudget == 0 { return false }
+Sources/SwiftStateTurns/TurnActor.swift:296:        while core.mailBudget > 0, let mail = mailbox.removeHead(atOrBelow: watermark) {
+Sources/SwiftStateTurns/TurnActor.swift:297:            core.mailBudget -= 1
+Sources/SwiftStateTurns/TurnActor.swift:1088:                mailLeft = core.mailBudget == 0 && !mailbox.isEmpty
+Sources/SwiftStateTurns/TurnCore.swift:361:    @usableFromInline var mailBudget = 0
+== the in-step admission's mailbox-taking query after its bind (Review M1)
+725:    private func endInboundQueue(_ sessionID: SessionID) {
+1644:        endInboundQueue(sessionID)
+1647:        _ = lagQuery("endSyncLag", .lagEnd(sessionID))
+2120:            _ = lagQuery("endSyncLag", .lagEnd(sessionID))
+2125:            endInboundQueue(sessionID)
+2130:        _ = membershipCoordinator.registerPlayer(
+2319:        _ = lagQuery("endSyncLag", .lagEndAll)
+2418:    private func admitJoining(
+2427:        _ = membershipCoordinator.registerPlayer(
+2437:        endInboundQueue(sessionID)
+2898:        _ = lagQuery("endSyncLag", .lagEnd(old))
+4019:            _ = lagQuery("endSyncLag", .lagEnd(sessionID))
+4022:            endInboundQueue(sessionID)
+4028:            _ = membershipCoordinator.registerPlayer(
+4340:            endInboundQueue(sessionID)
+5718:            endInboundQueue(sessionID)
+5759:        endInboundQueue(sessionID)
