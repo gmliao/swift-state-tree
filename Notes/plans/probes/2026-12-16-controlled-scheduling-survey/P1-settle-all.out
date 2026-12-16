@@ -87,3 +87,58 @@ HEAD fdd92d98 (origin/probe/control-owed-delay)
 35:✔ Test run with 4 tests in 1 suite passed after 0.478 seconds.
 == rco run 3 filter 'JoinFlipBeforeCommitTests' exit 0 51s
 35:✔ Test run with 4 tests in 1 suite passed after 0.480 seconds.
+
+## Attribution reruns, writer delay: JoinFlipBeforeCommitTests and RoutedJoinSupersededTests ×3
+
+### rsw (settle + 100 ms writer delay @ 54cc34d62)
+HEAD 54cc34d6 (origin/probe/settle-all-writer-delay)
+== build exit 0 284s
+== rsw run 1 filter 'JoinFlipBeforeCommitTests' exit 0 57s
+36:✔ Test run with 4 tests in 1 suite passed after 0.278 seconds.
+== rsw run 2 filter 'JoinFlipBeforeCommitTests' exit 1 110s
+21:✘ Test "A joiner's first action between its answer and its hold's commit is handled as the bound player's" recorded an issue at JoinFlipBeforeCommitTests.swift:320:13: Expectation failed: await bound.waitForArrivals(1, within: testHangBound)
+24:✘ Test "A held flip's sync request and the next tick's sync phase, in either order, give the joiner the same bytes (r32b)" recorded an issue at JoinFlipBeforeCommitTests.swift:238:13: Expectation failed: await requested.waitForArrivals(1)
+27:✘ Test "A join that flipped, then ended before its end ran, answers the flip's success and isn't counted stale" recorded an issue with 1 argument ender → finalFrameClose at JoinFlipBeforeCommitTests.swift:171:13: Expectation failed: await outcome.waitForArrivals(1, within: testHangBound)
+30:✘ Test "A tick land's joiner has its join frames before its mapping commits; a transport player send reaches it only after" recorded an issue at JoinFlipBeforeCommitTests.swift:91:13: Expectation failed: await bound.waitForArrivals(1, within: testHangBound)
+33:✘ Test "A join that flipped, then ended before its end ran, answers the flip's success and isn't counted stale" recorded an issue with 1 argument ender → teardown at JoinFlipBeforeCommitTests.swift:171:13: Expectation failed: await outcome.waitForArrivals(1, within: testHangBound)
+67:✘ Test run with 4 tests in 1 suite failed after 60.062 seconds with 5 issues.
+== rsw run 3 filter 'JoinFlipBeforeCommitTests' exit 0 50s
+36:✔ Test run with 4 tests in 1 suite passed after 0.278 seconds.
+== rsw run 1 filter 'RoutedJoinSupersededTests' exit 1 51s
+430:✘ Test "r23h (lag close): closed after the flip, before the router handles the success: the join's frames, then the close, no router frame" recorded an issue at RoutedJoinSupersededTests.swift:1192:9: Expectation failed: events.first == "joinResponse"
+597:✘ Test run with 32 tests in 14 suites failed after 0.289 seconds with 1 issue.
+== rsw run 2 filter 'RoutedJoinSupersededTests' exit 1 50s
+431:✘ Test "r23h (lag close): closed after the flip, before the router handles the success: the join's frames, then the close, no router frame" recorded an issue at RoutedJoinSupersededTests.swift:1192:9: Expectation failed: events.first == "joinResponse"
+597:✘ Test run with 32 tests in 14 suites failed after 0.288 seconds with 1 issue.
+== rsw run 3 filter 'RoutedJoinSupersededTests' exit 1 50s
+460:✘ Test "r23h (lag close): closed after the flip, before the router handles the success: the join's frames, then the close, no router frame" recorded an issue at RoutedJoinSupersededTests.swift:1192:9: Expectation failed: events.first == "joinResponse"
+597:✘ Test run with 32 tests in 14 suites failed after 0.291 seconds with 1 issue.
+
+### rcw (main 2e175ea9c + 100 ms writer delay, no settle @ 97e3372fd)
+HEAD 97e3372f (origin/probe/control-writer-delay)
+== build exit 0 286s
+== rcw run 1 filter 'JoinFlipBeforeCommitTests' exit 0 58s
+35:✔ Test run with 4 tests in 1 suite passed after 0.276 seconds.
+== rcw run 2 filter 'JoinFlipBeforeCommitTests' exit 0 49s
+35:✔ Test run with 4 tests in 1 suite passed after 0.274 seconds.
+== rcw run 3 filter 'JoinFlipBeforeCommitTests' exit 0 51s
+35:✔ Test run with 4 tests in 1 suite passed after 0.275 seconds.
+== rcw run 1 filter 'RoutedJoinSupersededTests' exit 1 49s
+495:✘ Test "r23h (lag close): closed after the flip, before the router handles the success: the join's frames, then the close, no router frame" recorded an issue at RoutedJoinSupersededTests.swift:1192:9: Expectation failed: events.first == "joinResponse"
+596:✘ Test run with 32 tests in 14 suites failed after 0.296 seconds with 1 issue.
+== rcw run 2 filter 'RoutedJoinSupersededTests' exit 1 49s
+472:✘ Test "r23h (lag close): closed after the flip, before the router handles the success: the join's frames, then the close, no router frame" recorded an issue at RoutedJoinSupersededTests.swift:1192:9: Expectation failed: events.first == "joinResponse"
+596:✘ Test run with 32 tests in 14 suites failed after 0.292 seconds with 1 issue.
+== rcw run 3 filter 'RoutedJoinSupersededTests' exit 1 50s
+492:✘ Test "r23h (lag close): closed after the flip, before the router handles the success: the join's frames, then the close, no router frame" recorded an issue at RoutedJoinSupersededTests.swift:1192:9: Expectation failed: events.first == "joinResponse"
+596:✘ Test run with 32 tests in 14 suites failed after 0.291 seconds with 1 issue.
+
+## Writer delay, the settle build, serial (--no-parallel) ×3
+HEAD 54cc34d6 (origin/probe/settle-all-writer-delay)
+== build exit 0 282s
+== rswnp run 1 filter 'JoinFlipBeforeCommitTests' exit 0 62s
+36:✔ Test run with 4 tests in 1 suite passed after 0.915 seconds.
+== rswnp run 2 filter 'JoinFlipBeforeCommitTests' exit 0 54s
+36:✔ Test run with 4 tests in 1 suite passed after 0.900 seconds.
+== rswnp run 3 filter 'JoinFlipBeforeCommitTests' exit 0 50s
+36:✔ Test run with 4 tests in 1 suite passed after 0.902 seconds.
