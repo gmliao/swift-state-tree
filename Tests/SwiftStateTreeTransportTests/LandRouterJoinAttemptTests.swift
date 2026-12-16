@@ -6,6 +6,7 @@
 // from Tasks of their own, since a held join keeps its `onMessage` call suspended.
 
 import Foundation
+import Synchronization
 import Testing
 @testable import SwiftStateTree
 @_spi(Diagnostics) @testable import SwiftStateTreeTransport
@@ -141,7 +142,7 @@ private struct AttemptHarness {
     var adapter: TransportAdapter { container.transportAdapter }
     var keeper: LandKeeper<JoinAttemptState> { container.keeper }
 
-    static func make() async throws -> AttemptHarness {
+    static func make(onJoin: @escaping @Sendable () -> Void = {}) async throws -> AttemptHarness {
         let definition = Land("join-attempt", using: JoinAttemptState.self) {
             AccessControl { UnverifiedTakeover() }  // these tests take over by name, without a token (#1097 step 6)
             Rules {
@@ -149,6 +150,7 @@ private struct AttemptHarness {
                     session.playerID == "deny" ? .deny(reason: "denied") : .allow
                 }
                 OnJoin { state, ctx in
+                    onJoin()
                     state.players.append(ctx.playerID.rawValue)
                 }
                 OnLeave { state, ctx in
@@ -252,6 +254,36 @@ private struct AttemptHarness {
 
 @Suite("LandRouter: one join attempt at a time, no ghost join (#97, #99)", .joinBudgetOff)
 struct LandRouterJoinAttemptTests {
+    @Test("A throwing JoinResponse builder fails the land before OnJoin and never falls back")
+    func throwingJoinResponse() async throws {
+        enum EncodeError: Error { case failed }
+        let joined = Mutex(false)
+        let h = try await AttemptHarness.make { joined.withLock { $0 = true } }
+        let session = SessionID("throwing-builder")
+        let connection = await h.connect(session)
+        let registry = HoldRegistry<LandRouterHoldPoint>()
+        await h.router.installHolds(registry.hook)
+        await h.router.installJoinResponseEncoderForTesting { _ in throw EncodeError.failed }
+
+        await h.router.onMessage(try h.joinFrame("throw", player: "p1"), from: session)
+        await h.adapter.waitForOutboundIdleForTesting()
+        await h.transport.flushSessionQueues()
+
+        let failure = h.keeper.failure
+        #expect(failure?.kind == .responseEncode)
+        #expect(failure?.position.stage == .input)
+        #expect(failure?.detail == "JoinResponse did not encode")
+        let didJoin = joined.withLock { $0 }
+        #expect(!didJoin)
+        #expect(await h.adapter.inTurnAdmissionCountForTesting == 0)
+        #expect(registry.arrivalCount(at: .sendingJoinResponse) == 0)
+        #expect(registry.arrivalCount(at: .sendingInitialSync) == 0)
+        #expect(await connection.joinResponses == 0)
+        // A firstSync is a state frame, outside the transport message envelope.
+        let frames = await connection.frames
+        #expect(await connection.messages.count == frames.count)
+    }
+
     @Test("A second join during the first is answered JOIN_IN_PROGRESS; the first completes alone")
     func secondJoinInProgress() async throws {
         let h = try await AttemptHarness.make()

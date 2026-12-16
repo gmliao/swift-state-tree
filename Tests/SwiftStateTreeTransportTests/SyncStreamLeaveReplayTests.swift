@@ -134,7 +134,7 @@ private func recordLeaveCase(_ leaveCase: LeaveReplayCase, tick: Bool, path: Str
                 playerSession: PlayerSession(playerID: "p\(player)", deviceID: "dev", metadata: [:]),
                 clientID: clientID, sessionID: sessionID, authInfo: nil,
                 joinResponse: { playerID, slot in
-                    try? JSONEncoder().encode(TransportMessage.joinResponse(
+                    try JSONEncoder().encode(TransportMessage.joinResponse(
                         requestID: "r-\(session)", success: true,
                         playerID: playerID.rawValue, playerSlot: slot, encoding: "json"
                     ))
@@ -247,7 +247,7 @@ struct SyncStreamLeaveReplayTests {
             playerSession: PlayerSession(playerID: "p2", deviceID: "dev", metadata: [:]),
             clientID: ClientID("c-s2"), sessionID: SessionID("s2"), authInfo: nil,
             joinResponse: { playerID, slot in
-                try? JSONEncoder().encode(TransportMessage.joinResponse(
+                try JSONEncoder().encode(TransportMessage.joinResponse(
                     requestID: "r-s2", success: true, playerID: playerID.rawValue, playerSlot: slot, encoding: "json"
                 ))
             }

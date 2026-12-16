@@ -82,3 +82,22 @@ SWIFT
 fi
 
 census "${1:-Sources}"
+
+# Admission must post failure mail before returning to the keeper (#1333 D3).
+adapter="${1:-Sources}/SwiftStateTreeTransport/TransportAdapter.swift"
+if [[ -f "$adapter" ]]; then
+  awk '
+    /func admitJoining\(/ { admission = 1 }
+    /^    }/ { admission = 0 }
+    admission && /^ +closeAndNoteOutsideTurn\(/ {
+      printf "ok    %s:%d in admitJoining via closeAndNoteOutsideTurn\n", FILENAME, FNR
+      found++
+    }
+    END {
+      if (found != 1) {
+        print "FAIL  expected one closeAndNoteOutsideTurn in admitJoining"
+        exit 1
+      }
+    }
+  ' "$adapter"
+fi

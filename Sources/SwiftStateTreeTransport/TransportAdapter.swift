@@ -876,7 +876,7 @@ package actor TransportAdapter: TransportDelegate {
         let authInfo: AuthenticatedInfo?
         /// Builds the JSON JoinResponse from the final playerID and slot. With it, an in-turn
         /// admission completes the join in a turn (`InTurnJoin`).
-        let joinResponse: (@Sendable (PlayerID, Int32) -> Data?)?
+        let joinResponse: (@Sendable (PlayerID, Int32) throws -> Data)?
         /// When the join's budget runs out (#104): the flip waits for what is left of it.
         let joinDeadline: ContinuousClock.Instant?
         /// The router's attempt number, for the stale checks.
@@ -2379,7 +2379,7 @@ package actor TransportAdapter: TransportDelegate {
     // MARK: - Admission (#69)
 
     /// Admits `sessionID` as joining `playerID`: membership, player slot and the `.joining`
-    /// mark, in one synchronous segment. Returns the slot.
+    /// mark, in one synchronous segment.
     ///
     /// One session per player, newest wins (#92): the player's other sessions are superseded in
     /// the same segment (`supersedeSessions`), so there is never a moment with two members.
@@ -2388,9 +2388,9 @@ package actor TransportAdapter: TransportDelegate {
         playerID: PlayerID,
         authInfo: AuthenticatedInfo?,
         ticket: SenderTicket,
-        inTurn: (joinSequence: Int64?, joinResponse: @Sendable (PlayerID, Int32) -> Data?, joinDeadline: ContinuousClock.Instant?, attemptEnd: JoinAttemptEnd?)? = nil,
+        inTurn: (joinSequence: Int64?, joinResponse: @Sendable (PlayerID, Int32) throws -> Data, joinDeadline: ContinuousClock.Instant?, attemptEnd: JoinAttemptEnd?)? = nil,
         clears: SyncStreamClearSink? = nil
-    ) -> Int32 {
+    ) -> JoinAdmission {
         applySessionPerPlayerPolicy(to: playerID, keeping: sessionID, clears: clears)
         _ = membershipCoordinator.registerPlayer(
             sessionID: sessionID,
@@ -2405,7 +2405,18 @@ package actor TransportAdapter: TransportDelegate {
         endInboundQueue(sessionID)
         let ticket = sessionTickets.issue(SessionLifeKey(sessionID))
         var joining = JoiningSession(playerID: playerID, playerSlot: slot, ticket: ticket)
-        if let inTurn, let response = inTurn.joinResponse(playerID, slot) {
+        if let inTurn {
+            let response: Data
+            do {
+                response = try inTurn.joinResponse(playerID, slot)
+            } catch {
+                // The keeper takes failure mail immediately after admission, before OnJoin.
+                closeAndNoteOutsideTurn(LandFailure(
+                    kind: .responseEncode, detail: "JoinResponse did not encode",
+                    position: LandFailurePosition(stage: .input)
+                ))
+                return .notAdmitted
+            }
             nextInTurnJoinOrder += 1
             joining.inTurn = InTurnJoin(
                 joinSequence: inTurn.joinSequence,
@@ -2417,7 +2428,7 @@ package actor TransportAdapter: TransportDelegate {
             startJoinWaiter(sessionID: sessionID, ticket: ticket, joinDeadline: inTurn.joinDeadline, attemptEnd: inTurn.attemptEnd)
         }
         joiningSessions[sessionID] = joining
-        return slot
+        return joining.inTurn == nil ? .admitted : .admittedCompletesInTurn
     }
 
     /// The waiter of an in-turn join and its timeout. The timeout runs through the membership
@@ -2934,7 +2945,7 @@ package actor TransportAdapter: TransportDelegate {
         admissionAdvanceTestHook?(sessionID)
         if let attemptEnd = expected.attemptEnd, !attemptEnd.advance(to: .admitted) { return .notAdmitted }
         joinAttempts[sessionID]?.state = .admitted(entryGeneration)
-        _ = admitJoining(
+        let admission = admitJoining(
             sessionID: sessionID,
             playerID: playerID,
             authInfo: expected.authInfo,
@@ -2942,12 +2953,13 @@ package actor TransportAdapter: TransportDelegate {
             inTurn: expected.joinResponse.map { (joinSequence: joinSequence, joinResponse: $0, joinDeadline: expected.joinDeadline, attemptEnd: expected.attemptEnd) },
             clears: clears
         )
+        if case .notAdmitted = admission { return .notAdmitted }
         // D2d step 4 (#546 B3-3d 1c-2b, #1328): the join end's registration writes, in the
         // admission's segment. A join admitted at its commit tick is then ready to flip in that
         // tick's own sync phase; the end's bind commits the start's hold and answers.
         bindAdmissionInStep(expected, sessionID: sessionID, clientID: clientID)
         inTurnAdmissionCountForTesting += 1
-        return joiningSessions[sessionID]?.inTurn != nil ? .admittedCompletesInTurn : .admitted
+        return admission
     }
 
     /// The registration writes the join end's bind made before #546 B3-3d 1c-2b, made by the
@@ -3213,7 +3225,7 @@ package actor TransportAdapter: TransportDelegate {
         sessionID: SessionID,
         authInfo: AuthenticatedInfo?,
         connectionGeneration: UInt64? = nil,
-        joinResponse: @escaping @Sendable (PlayerID, Int32) -> Data?,
+        joinResponse: @escaping @Sendable (PlayerID, Int32) throws -> Data,
         joinAttempt: UInt64? = nil
     ) async throws -> JoinResult? {
         try await performJoinAnyPath(
@@ -3249,7 +3261,7 @@ package actor TransportAdapter: TransportDelegate {
         sessionID: SessionID,
         authInfo: AuthenticatedInfo?,
         connectionGeneration: UInt64? = nil,
-        joinResponse: (@Sendable (PlayerID, Int32) -> Data?)? = nil,
+        joinResponse: (@Sendable (PlayerID, Int32) throws -> Data)? = nil,
         joinAttempt: UInt64? = nil
     ) async throws -> JoinResult? {
         guard let result = try await admitJoin(
@@ -3297,7 +3309,7 @@ package actor TransportAdapter: TransportDelegate {
         sessionID: SessionID,
         authInfo: AuthenticatedInfo?,
         connectionGeneration: UInt64? = nil,
-        joinResponse: (@Sendable (PlayerID, Int32) -> Data?)? = nil,
+        joinResponse: (@Sendable (PlayerID, Int32) throws -> Data)? = nil,
         joinAttempt: UInt64? = nil,
         joinDeadline: ContinuousClock.Instant? = nil
     ) async throws -> JoinResult? {
@@ -3323,7 +3335,7 @@ package actor TransportAdapter: TransportDelegate {
         sessionID: SessionID,
         authInfo: AuthenticatedInfo?,
         connectionGeneration: UInt64?,
-        joinResponse: (@Sendable (PlayerID, Int32) -> Data?)?,
+        joinResponse: (@Sendable (PlayerID, Int32) throws -> Data)?,
         joinAttempt: UInt64?,
         joinDeadline: ContinuousClock.Instant?,
         attemptEnd: JoinAttemptEnd?
@@ -3411,7 +3423,7 @@ package actor TransportAdapter: TransportDelegate {
         let clientID: ClientID
         let authInfo: AuthenticatedInfo?
         let connectionGeneration: UInt64?
-        let joinResponse: (@Sendable (PlayerID, Int32) -> Data?)?
+        let joinResponse: (@Sendable (PlayerID, Int32) throws -> Data)?
         let joinAttempt: UInt64?
         let joinDeadline: ContinuousClock.Instant?
         let attemptEnd: JoinAttemptEnd?
@@ -3455,7 +3467,7 @@ package actor TransportAdapter: TransportDelegate {
         clientID: ClientID,
         authInfo: AuthenticatedInfo?,
         connectionGeneration: UInt64?,
-        joinResponse: (@Sendable (PlayerID, Int32) -> Data?)?,
+        joinResponse: (@Sendable (PlayerID, Int32) throws -> Data)?,
         joinAttempt: UInt64?,
         joinDeadline: ContinuousClock.Instant?,
         attemptEnd: JoinAttemptEnd?,

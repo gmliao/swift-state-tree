@@ -10,10 +10,10 @@ import SwiftStateTreeTransport
 /// A JSON JoinResponse frame for `landID`, from the final player ID and slot, as the router builds
 /// it, except that `encoding` and `stateUpdateFeatures` stay nil where the router fills them in
 /// (LandRouter's join): no benchmark client reads them.
-func benchmarkJoinResponse(landID: String) -> @Sendable (PlayerID, Int32) -> Data? {
+func benchmarkJoinResponse(landID: String) -> @Sendable (PlayerID, Int32) throws -> Data {
     let id = LandID(landID)
     return { playerID, playerSlot in
-        try? TransportEncodingConfig.json.makeMessageEncoder().encode(TransportMessage.joinResponse(
+        try TransportEncodingConfig.json.makeMessageEncoder().encode(TransportMessage.joinResponse(
             requestID: "benchmark-join", success: true, landType: id.landType, landInstanceId: id.instanceId,
             landID: id.rawValue, playerID: playerID.rawValue, playerSlot: playerSlot, encoding: nil,
             reason: nil, stateUpdateFeatures: nil))

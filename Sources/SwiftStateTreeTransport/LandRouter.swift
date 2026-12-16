@@ -208,6 +208,12 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     /// close) or later connect came between (#1215).
     private var connectTickets = GenerationTable<RouterConnectKey>()
 
+    private var joinResponseEncoderForTesting: (@Sendable (TransportMessage) throws -> Data)?
+
+    func installJoinResponseEncoderForTesting(_ encode: @escaping @Sendable (TransportMessage) throws -> Data) {
+        joinResponseEncoderForTesting = encode
+    }
+
     /// Installs (or, with `nil`, removes) the hold hook (tests).
     func installHolds(_ hook: (@Sendable (LandRouterHoldPoint) async -> Void)?) {
         holds.install(hook)
@@ -1139,7 +1145,10 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
         let encoding = await adapter.getMessageEncoding()
         // The land's list (the adapter's effective one, checked above).
         let features = adapter.stateUpdateFeatures
-        let joinResponse: @Sendable (PlayerID, Int32) -> Data? = { playerID, playerSlot in
+        let encode: @Sendable (TransportMessage) throws -> Data = joinResponseEncoderForTesting ?? {
+            try TransportEncodingConfig.json.makeMessageEncoder().encode($0)
+        }
+        let joinResponse: @Sendable (PlayerID, Int32) throws -> Data = { playerID, playerSlot in
             let response = TransportMessage.joinResponse(
                 requestID: requestID,
                 success: true,
@@ -1152,7 +1161,7 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
                 reason: nil,
                 stateUpdateFeatures: features.isEmpty ? nil : features
             )
-            return try? TransportEncodingConfig.json.makeMessageEncoder().encode(response)
+            return try encode(response)
         }
         await holds.at(.beforeAdmit)
 

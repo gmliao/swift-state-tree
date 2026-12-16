@@ -364,7 +364,7 @@ struct VerifierFixture {
                 joinResponse: { playerID, slot in
                     let encoder = JSONEncoder()
                     encoder.outputFormatting = [.sortedKeys]
-                    return try? encoder.encode(TransportMessage.joinResponse(
+                    return try encoder.encode(TransportMessage.joinResponse(
                         requestID: "r-\(playerID.rawValue)", success: true, playerID: playerID.rawValue, playerSlot: slot, encoding: "json"
                     ))
                 }
