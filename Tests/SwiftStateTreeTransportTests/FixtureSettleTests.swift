@@ -136,6 +136,8 @@ struct FixtureSettleTests {
         defer { gate.open() }
         let session = SessionID("blocked")
         _ = await transport.handleConnection(sessionID: session, connection: GatedConnection(gate: gate))
+        // Counting is a harness's opt-in; the settle turns it on at its pass, after this send.
+        await transport.countPendingSendsForHarness()
         await transport.send(Data("frame".utf8), to: .session(session))
         #expect(await gate.waitForArrivals(1), "the drain never reached its send")
         let fixture = FixtureSettle(FixtureCores(keeper: harness.keeper, adapter: harness.adapter, webSocket: transport))
@@ -145,6 +147,35 @@ struct FixtureSettleTests {
         gate.open()
         let after = await fixture.settle()
         #expect(after.isSettled, "\(after)")
+    }
+
+    /// #1640 F2, the second track's S4b: a send queued after the pass's flush markers (from the
+    /// markers' hook) isn't covered by the flush, so only the final read's pending-send count
+    /// sees it. The settle must not return `.settled` while that send is still with the drain.
+    @Test("a send queued behind the flush markers keeps the settle busy until written (#1640 F2)")
+    func aSendBehindTheFlushMarkersIsNamed() async throws {
+        let transport = WebSocketTransport()
+        let harness = try await AdapterTestHarness(makeSettleFixtureLand(), initialState: SettleFixtureState(), transport: transport)
+        let gate = TestGate()
+        defer { gate.open() }
+        let session = SessionID("behind-marker")
+        _ = await transport.handleConnection(sessionID: session, connection: GatedConnection(gate: gate))
+        let queued = HarnessGate()
+        // The first pass's markers are queued: the send goes in behind them, owed when the
+        // flush returns.
+        await transport.setFlushMarkersQueuedForTesting {
+            guard !queued.isOpen else { return }
+            queued.open()
+            await transport.send(Data("behind".utf8), to: .session(session))
+        }
+        let fixture = FixtureSettle(FixtureCores(keeper: harness.keeper, adapter: harness.adapter, webSocket: transport))
+        // The bound only ends a wait for an event the gate keeps from coming; it orders nothing.
+        #expect(await fixture.settle(within: .milliseconds(300)) == .hung(notIdle: ["send drains"]))
+        #expect(queued.isOpen, "control: the send went in behind the markers")
+        gate.open()
+        let after = await fixture.settle()
+        #expect(after.isSettled, "\(after)")
+        #expect(await transport.pendingSendCount == 0, "the send was written")
     }
 
     /// #1640 F3: a detached close (`closeSessionDetached`) still in the transport keeps the
