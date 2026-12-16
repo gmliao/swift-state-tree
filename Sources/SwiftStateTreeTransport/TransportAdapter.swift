@@ -2297,7 +2297,6 @@ package actor TransportAdapter: TransportDelegate {
         // Z (§R6.3): latched before the core send, which steps pending mail first, so a join
         // answer decided in that step reads the land as closing (C-M4).
         landClosingLatch = true
-        ownEntryLeaves.removeAll()
         sessionTickets.endAll()
         // The membership epoch ends (G1): a join start that hasn't run never runs.
         coreSend("endSessionTicketsForTeardown", .membershipTeardown)
@@ -2782,9 +2781,21 @@ package actor TransportAdapter: TransportDelegate {
     /// its return: the retire leaves those to the answer, whose own path ends the session (the
     /// router's final frame and close, the land's teardown, or whatever ended its ticket). The
     /// return drops the mark after a core entry has taken the mailbox (`leaveForJoinAnswer`),
-    /// so a delivered notice has consumed it and a lost one leaves none. Cleared at the
-    /// teardown too.
+    /// so a delivered notice has consumed it and a lost one leaves none.
     private var ownEntryLeaves: Set<EntryOfPlayer> = []
+
+    /// How deep the keeper's in-step port calls are nested on this adapter (#1069): above zero,
+    /// the adapter runs inside a keeper step (`TransportAdapter+LandKeeperTransport`).
+    var keeperStepDepth = 0
+
+    /// Retires stepped inside a keeper step, run by the adapter's next job, in order.
+    private var deferredRetires: [EntryOfPlayer] = []
+
+    private func runDeferredRetires() {
+        let retires = deferredRetires
+        deferredRetires = []
+        for retire in retires { retireSessions(of: retire.player, entry: retire.generation) }
+    }
 
     /// Sessions closed with 4018 because the host removed their player's keeper entry (#1069).
     package private(set) var sessionsRemovedByHost = 0
@@ -2799,12 +2810,25 @@ package actor TransportAdapter: TransportDelegate {
     /// entry; no notice names it) and another player's are kept. The adapter's own leave,
     /// disconnect or supersede unbinds its session before the notice is stepped, so then this
     /// finds nothing; a join answer's owed leave is skipped by its mark (`ownEntryLeaves`), and
-    /// a takeover's kick posts another notice (`entryTakenOver`), which retires nothing. It makes no keeper membership call (the binding names exactly one entry,
+    /// a takeover's kick posts another notice (`entryTakenOver`), which retires nothing. From
+    /// the land's closing latch on, the teardown owns every session's end, so a retire does
+    /// nothing. A retire stepped inside a keeper step (an in-step port call's core query takes
+    /// the mailbox) runs in the adapter's next job instead, since its clear calls the keeper. It makes no keeper membership call (the binding names exactly one entry,
     /// so there is no identity fallback); its only keeper call is the sync stream's clear in
     /// `clearPlayerStateIfLastSession`, as the `.clearPlayerAfterJoinLeave` flush makes it.
     func retireSessions(of playerID: PlayerID, entry generation: Epoch) {
         // A join answer's own leave of the entry: its decision answered the join already.
         if ownEntryLeaves.remove(EntryOfPlayer(player: playerID, generation: generation)) != nil { return }
+        // The land's end owns every session's end from its latch on (the teardown's close).
+        if landClosingLatch { return }
+        // Inside the keeper's step (a port call whose core query took the mailbox): the retire's
+        // clear would call the keeper from its own step. It runs in the adapter's next job,
+        // after that step, and is idempotent by generation then too.
+        if keeperStepDepth > 0 {
+            deferredRetires.append(EntryOfPlayer(player: playerID, generation: generation))
+            if deferredRetires.count == 1 { Task { self.runDeferredRetires() } }
+            return
+        }
         let retired = membershipCoordinator.sessionIDs(for: playerID).filter {
             membershipCoordinator.admittedTicket(for: $0) == .entry(generation)
         }

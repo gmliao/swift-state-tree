@@ -303,3 +303,64 @@ struct KeeperOnlyLeaveLostNoticeTests {
         #expect(await connection.closes.isEmpty)
     }
 }
+
+@Suite("#1069 r0: the retire against the keeper's own steps", .timeLimit(.minutes(2)))
+struct KeeperOnlyLeaveRetireInStepTests {
+    /// S2: a host's raw keeper join of a player the adapter binds is a takeover: its kick posts
+    /// `takenOver`, and the kick's retirement (`retireSessionInStep`) ends the old session with
+    /// 4017 in the same step.
+    @Test("A host's raw keeper join of a bound player: the old session ends with 4017, not 4018")
+    func rawKeeperJoinTakeoverClosesWith4017() async throws {
+        let f = try await HostRemovalFixture()
+        let old = try await f.join("p1", session: "s1", client: "c1")
+        try await f.keeperJoin("p1", client: "c9", session: "s9")
+        await f.takeNotices()
+        #expect(await withinHangBound { await old.closed.waitForArrivals(1) }, "the old session was never closed")
+        #expect(await old.closes == [SessionClose.Code.superseded])
+        #expect(await f.isJoined("s1") == false)
+        #expect(await f.adapter.sessionsRemovedByHost == 0)
+    }
+
+    /// S1: from the land's closing latch on, the teardown owns every session's end. A host's
+    /// removal stepped after the latch retires nothing: the session gets the teardown's close.
+    @Test("A host's removal stepped after the land's closing latch retires nothing: no 4018")
+    func removalAfterTheClosingLatchRetiresNothing() async throws {
+        let f = try await HostRemovalFixture()
+        let connection = try await f.join("p1", session: "s1", client: "c1")
+        let hold = f.adapter.holdEntryNoticesForTesting()
+        try await f.keeperLeave("p1", client: "c1", session: "s1")
+        await f.adapter.endSessionTicketsForTeardown()
+        hold.release()
+        await f.takeNotices()
+        #expect(await f.adapter.sessionsRemovedByHost == 0, "a retire ran after the latch")
+        #expect(await connection.closes.contains(SessionClose.Code.removedByHost) == false)
+    }
+
+    /// H2: a removal notice in the adapter's mailbox, not yet stepped, when a keeper step calls
+    /// into the adapter (a takeover's kick: `retireSessionInStep` → `endSupersededSession`, whose
+    /// core queries take the mailbox first). The retire must not run inside the keeper's step.
+    @Test("A removal pending in the adapter's mailbox during a keeper step's port call: the retire runs outside the step")
+    func pendingRemovalDuringAnInStepPortCall() async throws {
+        let f = try await HostRemovalFixture(recording: true)
+        _ = try await f.join("p1", session: "s1", client: "c1")
+        let other = try await f.join("p2", session: "s2", client: "c2")
+        let g2 = try #require(await f.generation("p2"), "control: no keeper entry for p2")
+        // p2's removal, appended to the mailbox with its wake held: the core doesn't step it.
+        let hold = f.adapter.holdEntryNoticesForTesting()
+        try await f.keeperLeave("p2", client: "c2", session: "s2")
+        _ = hold.park.takeAll()
+        let appended = TestGate()
+        let posting = Task { await f.adapter.postForTesting(.entryRemoved(PlayerID("p2"), g2), afterAppend: { await appended.arrive() }) }
+        #expect(await appended.waitForArrivals(1), "control: the removal wasn't appended")
+        let violations = await f.keeper.reentryViolationsForTesting
+        // The takeover of p1: its kick's step calls the adapter in step.
+        try await f.keeperJoin("p1", client: "c9", session: "s9")
+        appended.open()
+        _ = await posting.value
+        await f.takeNotices()
+        #expect(await f.keeper.reentryViolationsForTesting == violations, "the retire's clear re-entered the keeper inside its step")
+        #expect(await f.adapter.sessionsRemovedByHost == 1, "p2's session wasn't retired")
+        #expect(await withinHangBound { await other.closed.waitForArrivals(1) }, "p2's session was never closed")
+        #expect(await other.closes == [SessionClose.Code.removedByHost])
+    }
+}
