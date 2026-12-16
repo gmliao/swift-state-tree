@@ -2141,8 +2141,8 @@ package actor TransportAdapter: TransportDelegate {
     /// connection the start mapped had ended (#546 B3-3d D2d step 2). Diagnostics.
     package private(set) var endedConnectionAdmissionsRefused = 0
 
-    /// Join starts that started no keeper join because the transport mapped nothing and its
-    /// ledger said the accepted connection ended (#546 B3-3d D2d, 1c-2a). Diagnostics.
+    /// Unmapped starts refused before the keeper join because the connection ledger
+    /// or the direct session's disconnect marked it ended (#546, #1178).
     package private(set) var joinStartsUnmapped = 0
 
     /// The ledger read an admission makes (#546 B3-3d D2d step 2): the connection of the
@@ -3470,11 +3470,12 @@ package actor TransportAdapter: TransportDelegate {
             staleJoinAttemptsRefused += 1
             return nil
         }
-        // The transport mapped nothing, and its ledger says the accepted connection ended (#546
-        // B3-3d D2d, 1c-2a): no keeper join runs for it. Nothing reaches the connection, as at
-        // a bind whose connection the transport removed. With nothing known (no accepted
-        // generation), the join goes on unmapped, as the bind did before (BindFence r2c).
-        if case .unmapped = mapped, connectionEnded(connectionGeneration, of: sessionID) {
+        // Keep the accepted-generation check specific to a failed WebSocket map (r19).
+        // A direct start without a generation must respect a completed disconnect even
+        // when the transport does not map sessions (#1178).
+        let endedDirectStart = joinAttempt == nil && connectionGeneration == nil
+            && (mapped == .unmapped || mapped == .notAsked) && endedSessions.contains(sessionID)
+        if endedDirectStart || (mapped == .unmapped && connectionEnded(connectionGeneration, of: sessionID)) {
             joinStartsUnmapped += 1
             return nil
         }

@@ -192,8 +192,8 @@ private func recordLeaveCase(_ leaveCase: LeaveReplayCase, tick: Bool, path: Str
         await step()
     case .rejoinAfterLeave:
         await disconnect("s2")
-        try await join(2, session: "s2")
-        try await act(2, session: "s2", 7)
+        try await join(2, session: "s2-new")
+        try await act(2, session: "s2-new", 7)
         await step()
     }
     try await act(1, session: "s1", 8)

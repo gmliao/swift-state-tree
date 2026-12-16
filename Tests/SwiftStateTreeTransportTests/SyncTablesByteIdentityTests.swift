@@ -48,10 +48,10 @@ extension DirtyIdentityRun {
         try await step(1, remove: -5, removeUnit: -3)
         await sync()
         // A player that left comes back (the shared script's `leave(2)`): its whole view again.
-        try await join(2)
-        try await step(2, move: 2, item: "again", hitUnit: 1)
+        try await join(2, suffix: "-new")
+        try await step(2, suffix: "-new", move: 2, item: "again", hitUnit: 1)
         await sync()
-        await leave(2)
+        await leave(2, suffix: "-new")
         try await step(1, title: "after")
         await sync()
     }
