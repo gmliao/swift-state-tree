@@ -74,12 +74,12 @@ Freeze reads and requests from workers run after a hop. In-step clears return dr
 
 ## Probes
 
-Evidence under Notes/plans/probes/2026-12-16-1625-nested-entry-no-mail/ includes the temporary patches and raw marker lines. Probe file numbers are separate from the test scenario IDs.
+The following files include the temporary patches and raw marker lines. Probe file numbers are separate from the test scenario IDs.
 
-- P1-control.md and P1-control.out record 3,664 pending calls on main, including 1,048 in the broadcast suite.
-- P2-skip.md and P2-skip.out record 7,148 pending calls with both automatic checks and mailbox bookkeeping bypassed. All 1,510 Transport tests passed in each serial run with the same known issue (#363). The separate byte filter passed 10 tests. There were no failure lines to classify.
-- P3-wakes.md and P3-wakes.out show one target delivery in each of four held-wake runs. The edge budget stayed at two and the remainder budget stayed at zero with the flag set. The first environment-controlled attempt still took mail and failed the before-release checks. The recorded treatment uses an explicit file switch and reports its mode.
-- P4-after-C3.md and P4-after-C3.out repeat the serial treatment on 88dca13fa with a per-mailbox repeated-head check.
+- [`Notes/plans/probes/2026-12-16-1625-nested-entry-no-mail/P1-control.md`](probes/2026-12-16-1625-nested-entry-no-mail/P1-control.md) and [output](probes/2026-12-16-1625-nested-entry-no-mail/P1-control.out) record 3,664 pending calls on main, including 1,048 in the broadcast suite.
+- [`Notes/plans/probes/2026-12-16-1625-nested-entry-no-mail/P2-skip.md`](probes/2026-12-16-1625-nested-entry-no-mail/P2-skip.md) and [output](probes/2026-12-16-1625-nested-entry-no-mail/P2-skip.out) record 7,148 pending calls with both automatic checks and mailbox bookkeeping bypassed. All 1,510 Transport tests passed in each serial run with the same known issue (#363). The separate byte filter passed 10 tests. There were no failure lines to classify.
+- [`Notes/plans/probes/2026-12-16-1625-nested-entry-no-mail/P3-wakes.md`](probes/2026-12-16-1625-nested-entry-no-mail/P3-wakes.md) and [output](probes/2026-12-16-1625-nested-entry-no-mail/P3-wakes.out) show one target delivery in each of four held-wake runs. The edge budget stayed at two and the remainder budget stayed at zero with the flag set. The first environment-controlled attempt still took mail and failed the before-release checks. The recorded treatment uses an explicit file switch and reports its mode.
+- [`Notes/plans/probes/2026-12-16-1625-nested-entry-no-mail/P4-after-C3.md`](probes/2026-12-16-1625-nested-entry-no-mail/P4-after-C3.md) and [output](probes/2026-12-16-1625-nested-entry-no-mail/P4-after-C3.out) repeat the serial treatment on 88dca13fa with a per-mailbox repeated-head check.
 
 **The #1291-only attribution was wrong.** The older 2,232 observations lack case and test labels. Their exact attribution cannot be recovered from suite proximity in a parallel run. The new serial control found just 13 in #1291. The following counts group by last suite start. The first five are the largest in both runs. Columns I, R, T and J are insertion, removal, takeover and join answer at the queue head in the skip run. Lag and inbound are queries here, not mail variants.
 
