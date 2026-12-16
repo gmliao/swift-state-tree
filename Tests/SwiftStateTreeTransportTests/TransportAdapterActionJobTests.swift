@@ -1,11 +1,11 @@
 // Tests/SwiftStateTreeTransportTests/TransportAdapterActionJobTests.swift
 //
 // On a tick land, the adapter submits an action on the session's inbound chain and answers an
-// action with resolvers from a tracked task, so the chain moves on while the resolvers run.
+// action with resolvers from a tracked request, so the chain moves on while the resolvers run.
 // Responses come in completion order, each under its own requestID. A disconnect drops the
 // session's pending responses: nothing is sent to it, no task stays tracked, and the keeper's
 // slots are read. Every answer (a pending one, an ACK, an error) is checked against the
-// connection's ticket, so a reconnected player gets none of the old ones.
+// connection's lifetime, so a reconnected player gets none of the old ones.
 // Interleavings are forced with gates and hold points; waits are on continuations, bounded.
 
 import Foundation
@@ -182,6 +182,10 @@ private struct Fixture {
 private func makeFixture() async -> Fixture {
     let definition = Land("adapter-job", using: AdapterJobTestState.self) {
         Rules {
+            HandleAction(UnencodableResponseAction.self) { state, _, _ in
+                state.total += 1
+                return UnencodableReply(marker: UnencodableMarker())
+            }
             HandleAction(AdapterJobHeldAction.self).prepare { _, action, _ in AdapterJobHeldResolver(key: action.key) } apply: {
                 _, _, _, _ in
                 AdapterJobAck(ok: true)
@@ -335,11 +339,13 @@ struct TransportAdapterActionJobTests {
         let baseline = await f.answers(for: s1)
         let sending = Task { try await f.send("A", AdapterJobHeldAction(key: a), from: s1) }
         try await bounded("A's submit returns") { await submitted.waitUntilArrived() }
+        #expect(await f.adapter.pendingActionCountForTesting(s1) == 0)
 
         await f.adapter.onDisconnect(sessionID: s1, clientID: c1)
         submitted.open()
         try await bounded("the send") { try await sending.value }
         #expect(await f.adapter.actionResponseTaskCountForTesting() == 0, "no task is tracked for the ended connection")
+        #expect(await f.adapter.actionTablesEmpty())
         try await bounded("A's answer finishes") { await f.adapter.waitForActionResponsesFinishedForTesting(1) }
         #expect(await f.answers(for: s1) == baseline)
         AdapterJobGates.gate(a).open()
@@ -381,10 +387,114 @@ struct TransportAdapterActionJobTests {
         try await f.join(s2, c1, as: "p1", connectionGeneration: reusingID ? 2 : nil)
         let rejoined = await f.answers(for: s2)
 
+        await f.adapter.setErrorReplyEncodingFaultForTesting(true)
         submitted.open()
         try await bounded("the send") { try await sending.value }
+        #expect(!f.adapter.outputGate.isClosed)
+        #expect(await f.adapter.actionTablesEmpty())
         #expect(await f.answers(for: s2) == rejoined, "the new connection gets no answer for C")
         #expect(rejoined.isEmpty)
         #expect(await f.answers(for: s1) == baseline)
+    }
+}
+
+private extension TransportAdapter {
+    func actionTablesEmpty() -> Bool {
+        lagRead("actionTablesEmpty") { $0.actions.isEmpty && $0.actionsBySession.isEmpty } == true
+    }
+}
+
+extension TransportAdapterActionJobTests {
+    @Test("M2-7 control: encoding a current unencodable ACK closes the output gate")
+    func currentUnencodableAck() async throws {
+        let f = await makeFixture()
+        try await f.join(s1, c1, as: "p1")
+        try await sendReturning(f, "C", UnencodableResponseAction(tag: "live"), from: s1)
+        #expect(f.adapter.outputGate.isClosed)
+    }
+
+    @Test("M2-7: a stale successful intake skips encoding an unencodable ACK")
+    func staleUnencodableAck() async throws {
+        let f = await makeFixture()
+        try await f.join(s1, c1, as: "p1")
+        let submitted = HeldGate()
+        defer { submitted.open() }
+        await f.keeper.installHolds(HoldRegistry.at(.actionSubmitted) { await submitted.arrive() })
+        let sending = Task { try await f.send("C", UnencodableResponseAction(tag: "stale"), from: s1) }
+        try await bounded("submitted") { await submitted.waitUntilArrived() }
+        await f.adapter.onDisconnect(sessionID: s1, clientID: c1)
+        submitted.open()
+        try await bounded("send") { try await sending.value }
+        #expect(!f.adapter.outputGate.isClosed)
+        #expect(await f.answers(for: s1).isEmpty)
+    }
+
+    @Test("M2-2: a stale pending answer whose error reply can't encode is dropped, and the land doesn't fail")
+    func pendingStaleAnswerEncodeFaultDoesntFailTheLand() async throws {
+        let f = await makeFixture()
+        try await f.join(s1, c1, as: "p1")
+        let a = AdapterJobGates.freshKey()
+        let answerHold = HeldGate()
+        await f.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.actionResponse, arrival: 1) {
+            await answerHold.arrive()
+        }.hook)
+        try await sendReturning(f, "A", AdapterJobHeldAction(key: a), from: s1)
+        try await bounded("A's resolver") { await AdapterJobGates.gate(a).waitUntilArrived() }
+        await f.adapter.onDisconnect(sessionID: s1, clientID: c1)
+        try await bounded("A's answer is held") { await answerHold.waitUntilArrived() }
+        #expect(await f.keeper.actionJobCountsForTesting().slots == 0, "the held worker already read the slot")
+        await f.adapter.setErrorReplyEncodingFaultForTesting(true)
+        let registered = TestGate()
+        registered.open()
+        let waiter = Task {
+            await f.adapter.waitForActionResponsesFinishedForTesting(1) { await registered.arrive() }
+        }
+        #expect(await registered.waitForArrivals(1), "M2-9: retirement alone cannot finish the answer")
+        answerHold.open()
+        try await bounded("late completion") { await waiter.value }
+        try await bounded("A's answer finishes") { await f.adapter.waitForActionResponsesFinishedForTesting(1) }
+        #expect(!f.adapter.outputGate.isClosed, "a stale answer's encode failure failed the land")
+        AdapterJobGates.gate(a).open()
+        try await bounded("the keeper's jobs") { await f.keeper.waitForActionJobsForTesting() }
+    }
+}
+
+extension TransportAdapterActionJobTests {
+    @Test("M2-5: shutdown rejects a pending action and its slot is consumed")
+    func pendingAtTeardown() async throws {
+        let f = await makeFixture()
+        try await f.join(s1, c1, as: "p1")
+        let a = AdapterJobGates.freshKey()
+        defer { AdapterJobGates.gate(a).open() }
+        try await sendReturning(f, "A", AdapterJobHeldAction(key: a), from: s1)
+        try await bounded("resolver") { await AdapterJobGates.gate(a).waitUntilArrived() }
+        let baseline = await f.answers(for: s1)
+        try await bounded("shutdown while held") { await f.keeper.forceShutdown() }
+        try await bounded("answer") { await f.adapter.waitForActionResponsesFinishedForTesting(1) }
+        AdapterJobGates.gate(a).open()
+        try await bounded("jobs") { await f.keeper.waitForActionJobsForTesting() }
+        let answers = await f.answers(for: s1)
+        #expect(answers == baseline + ["error:A"], "answers received: \(answers)")
+        #expect(await f.keeper.actionJobCountsForTesting() == (jobs: 0, slots: 0, started: 1))
+    }
+
+    @Test("Q1: a keeper-only rejoin preserves the connection's held ACK")
+    func keeperOnlyRejoin() async throws {
+        let f = await makeFixture()
+        try await f.join(s1, c1, as: "p1")
+        let submitted = HeldGate()
+        defer { submitted.open() }
+        await f.keeper.installHolds(HoldRegistry.at(.actionSubmitted) { await submitted.arrive() })
+        let sending = Task { try await f.send("A", AdapterJobPlainAction(amount: 1), from: s1) }
+        try await bounded("submit") { await submitted.waitUntilArrived() }
+        try await bounded("keeper membership change") {
+            try await f.keeper.leave(playerID: PlayerID("p1"), clientID: c1, sessionID: s1)
+            _ = try await joinSteppingTicksOnTickLand(f.keeper) {
+                try await f.keeper.join(playerID: PlayerID("p1"), clientID: c1, sessionID: s1)
+            }
+        }
+        submitted.open()
+        try await bounded("send") { try await sending.value }
+        #expect(await f.answers(for: s1) == ["A"])
     }
 }

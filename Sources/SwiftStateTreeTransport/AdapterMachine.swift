@@ -98,6 +98,10 @@ package struct AdapterMachine: FlowHost {
         case inboundQueued(SessionID, Data)
         /// A drain's dispatch returned (`Effect.inboundDispatch`): the next pop, or the drain's end.
         case inboundDispatched(drain: UInt64)
+        case actionReceived(ActionContext)
+        case actionSubmitted(UInt64, ActionContext, Result<ActionSubmission, any Error>)
+        case actionResult(UInt64, ActionContext, Result<InputOutcome, any Error>)
+        case actionEncodingFailed(LandFailure)
         /// Tests: answers once no drain of the session has a dispatch out (`.inboundDrainEnded`).
         case awaitInboundDrainEnded(SessionID)
         /// Tests: answers once at most `atMost` drains have a dispatch out (`.inboundDrainsOut`).
@@ -124,9 +128,15 @@ package struct AdapterMachine: FlowHost {
         /// A drain's dispatch of one popped frame (#1312 M1, plan §2.2): the adapter routes it
         /// after its entry check, and answers `.inboundDispatched`.
         case inboundDispatch(drain: UInt64, SessionID, Data)
+        case actionSubmit(UInt64, ActionContext)
+        case actionAwait(UInt64, ActionContext, Int64)
+        case actionProfile(ContinuousClock.Instant)
+        case landFailureSubmit(LandFailure)
     }
 
     package enum Output {
+        case actionAnswer(ActionContext, Result<InputOutcome, any Error>)
+        case actionFinished
         /// A freeze span was released: `flush` samples the events it kept and starts the resume.
         case freezeReleased(generation: UInt64)
         /// The auto-resume released a span of `count` references: `flush` logs it.
@@ -196,6 +206,7 @@ package struct AdapterMachine: FlowHost {
         /// Nothing but the entry's mailbox take (#1069): the keeper's notices posted before it
         /// are stepped, and their outputs flushed, when it returns. `.done`.
         case takeMailbox
+        case actionsEnd(SessionID)
     }
 
     /// The keeper's notices (#546, plan §3.0 row c), posted in the keeper's step that inserted or
@@ -251,6 +262,8 @@ package struct AdapterMachine: FlowHost {
         /// An inbound drain (#1312 M1): live from its start until the result of its last
         /// dispatch, so it always has one dispatch out.
         case inboundDrain(UInt64)
+        case action(UInt64)
+        case actionCompletions
     }
 
     /// What the machine's own barrier waits wait for (tests only).
@@ -348,6 +361,10 @@ package struct AdapterMachine: FlowHost {
     /// the queue in the segment that sends the append. Counted, never routed (tests read it).
     package var inboundQueuedWithoutQueue: Int = 0
 
+    package var actions: [UInt64: ActionInstance] = [:]
+    package var actionsBySession: [SessionID: Set<UInt64>] = [:]
+    package var nextActionID: UInt64 = 0
+
     /// The debug freeze (#1312 M4, `AdapterMachine+Freeze.swift`): the held span, if any.
     package var freeze: AdapterFreeze? = nil
     /// Bumped by each span's first admission; never reset.
@@ -387,7 +404,7 @@ package struct AdapterMachine: FlowHost {
 
     package func inputPolicy(for input: Input) -> InputPolicy<Key> {
         switch input {
-        case .awaitIdle, .awaitLagSyncRetired, .membership, .disconnect, .register, .awaitInboundDrainEnded, .awaitInboundDrainsOut,
+        case .actionReceived, .awaitIdle, .awaitLagSyncRetired, .membership, .disconnect, .register, .awaitInboundDrainEnded, .awaitInboundDrainsOut,
              .freezeAwaitSettled, .freezeAwaitResumed, .freezeAwaitResumedForTesting, .freezeAwaitParkedForTesting, .freezeAwaitLateSettlesForTesting: .normal(waitsFor: nil, belongsTo: nil)
         default: .control
         }
@@ -441,6 +458,8 @@ package struct AdapterMachine: FlowHost {
              .freezeKeeperResumed, .freezeResumeSynced, .freezeJoinSynced, .setFreezeDurations, .freezeAwaitResumedForTesting, .freezeAwaitParkedForTesting,
              .freezeAwaitLateSettlesForTesting:
             handleFreeze(input, &turn)
+        case .actionReceived, .actionSubmitted, .actionResult, .actionEncodingFailed:
+            handleActions(input, &turn)
         case .inboundDrainStart, .inboundQueued, .inboundDispatched, .awaitInboundDrainEnded, .awaitInboundDrainsOut:
             handleInbound(input, &turn)
         case .awaitIdle:
@@ -553,6 +572,8 @@ package struct AdapterMachine: FlowHost {
             return .count(turn.waiterCount(on: key))
         case .takeJoinAnswer(let identity):
             return .joinAnswer(joinAnswers.removeValue(forKey: identity))
+        case .actionsEnd(let sessionID):
+            return .count(endActions(sessionID, &turn))
         case .inboundQueueEnd(let sessionID):
             return .count(endInboundQueue(sessionID))
         case .inboundQueueEndAll:
@@ -618,6 +639,7 @@ package struct AdapterMachine: FlowHost {
     package mutating func handleLateResult(_ input: Input, _ turn: inout Turn<AdapterMachine>) {
         checkLanesDrained()
         if case .freezeSettleResult = input { noteLateFreezeSettle(&turn) }
+        if case .actionResult = input { turn.emit(.actionFinished, for: .actionCompletions) }
         retireLateInboundDispatch(input)
         flowRouteLate(input)
         drainLanes(&turn)
