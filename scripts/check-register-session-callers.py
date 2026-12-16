@@ -1,20 +1,8 @@
 #!/usr/bin/env python3
-"""The adapter's `registerSession(sessionID:...)` has no caller outside Tests/ (#1312 q2g).
+"""Keep the removed adapter registration out of production (#1312 q2g, #1333).
 
-`TransportAdapter.registerSession(sessionID:clientID:playerID:authInfo:...)` binds a session
-without the router's join. A newer connection registered through it under a joined session's
-ID replaces the session's connection generation while the old connection's action answer is
-pending; the old connection's disconnect then ends nothing, and that answer reaches the newer
-connection (probe P14 in Notes/plans/2026-12-14-action-reply-fence.md, q2g). Through the
-router the same window is refused (P15), and a same-player `performJoin` doesn't replace the
-generation (P19). The fix for this path, q2g's (a), is not scheduled; what protects production
-is that nothing outside the tests calls it. The baseline is zero: any call outside Tests/ is
-refused. A production caller takes q2g's (a) and its row with it, and then removes this check.
-The method's doc gives a second reason it is test-only (#1105): bound with no keeper entry,
-the session's input is unfenced.
-
-It also refuses a call of `_registerSessionQueued(`, the implementation both wrappers call,
-anywhere but exactly its two calls in `TransportAdapter+Membership.swift` (Review on #1619).
+Both registerSession(sessionID:...) and _registerSessionQueued bypassed the router's
+connection-generation checks. Neither has a caller allowance after the wrappers' removal.
 
 What it reads: every tracked `.swift` file under the repository root outside `Tests/`, `Notes/` (a
 plan's probe sources run as tests), `.build/`, `node_modules/` and hidden directories, with
@@ -38,19 +26,14 @@ from pathlib import Path
 
 INVALID_ROOT = "check-register-session-callers: root is not a Git work tree"
 CALL = re.compile(r"\bregisterSession\s*\(\s*sessionID\s*:")
-# The implementation both wrappers call (Review on #1619): a direct call skips the wrappers but
-# not the gap.
 QUEUED = re.compile(r"\b_registerSessionQueued\s*\(")
-# Exactly the two wrapper calls, `registerSession(...)` and `registerSession(...waitBudget:)`.
-QUEUED_ALLOWED = {"Sources/SwiftStateTreeTransport/TransportAdapter+Membership.swift": 2}
 DECLARATION = re.compile(r"\bfunc\s+$")
 SKIP_DIRS = {"Tests", "Notes", ".build", "node_modules"}
 # One pass, in source order: a string literal (triple-quoted first) or a comment, whichever
 # starts first, so `//` inside a string doesn't hide the rest of its line, and a quote inside a
 # comment doesn't open a string.
 LEXEME = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|/\*[\s\S]*?\*/|//[^\n]*')
-NOTE = ("(#1312 q2g: a production caller needs q2g's fix (a) first; "
-        "see Notes/plans/2026-12-14-action-reply-fence.md)")
+NOTE = "(#1312 q2g, #1333: use the in-turn join)"
 
 
 def strip_comments(text: str) -> str:
@@ -87,17 +70,9 @@ def check(root: Path) -> list[str]:
         rel = path.relative_to(root).as_posix()
         text = strip_comments(path.read_text(encoding="utf-8"))
         for line in calls(CALL, text):
-            findings.append(f"{rel}:{line}: calls the adapter's test-only registerSession(sessionID:...) outside Tests/ {NOTE}")
-        queued = calls(QUEUED, text)
-        allowed = QUEUED_ALLOWED.get(rel)
-        if allowed is None:
-            for line in queued:
-                findings.append(f"{rel}:{line}: calls _registerSessionQueued, registerSession's implementation, outside its two wrappers {NOTE}")
-        elif len(queued) != allowed:
-            findings.append(
-                f"{rel}: {len(queued)} call(s) of _registerSessionQueued at lines {queued}, expected exactly "
-                f"{allowed} (registerSession's two wrappers); a new caller is refused {NOTE}"
-            )
+            findings.append(f"{rel}:{line}: calls the adapter's removed registerSession(sessionID:...) outside Tests/ {NOTE}")
+        for line in calls(QUEUED, text):
+            findings.append(f"{rel}:{line}: calls the removed _registerSessionQueued {NOTE}")
     return findings
 
 
@@ -125,8 +100,7 @@ def self_test() -> int:
         "Sources/A/QueuedCall.swift": ("_ = await adapter._registerSessionQueued(\n    sessionID: s, clientID: c, playerID: p, authInfo: nil)\n", 1),
         "Sources/A/QueuedDeclaration.swift": ("func _registerSessionQueued(\n    sessionID: SessionID) async {}\n", 0),
         "Sources/SwiftStateTreeTransport/TransportAdapter+Membership.swift": (
-            "func registerSession() async {\n    await _registerSessionQueued(sessionID: s)\n}\n"
-            "func registerSession(waitBudget: Duration) async {\n    await _registerSessionQueued(sessionID: s)\n}\n", 0),
+            "func wrapper() async { await _registerSessionQueued(sessionID: s) }\n", 1),
         "Tests/T/QueuedCall.swift": ("await adapter._registerSessionQueued(sessionID: s)\n", 0),
         ".build/x/Call.swift": ("await adapter.registerSession(sessionID: s, clientID: c, playerID: p, authInfo: nil)\n", 0),
     }
@@ -160,17 +134,6 @@ def self_test() -> int:
         multiline = [f for f in findings if f.startswith("Sources/A/Multiline.swift:")]
         if multiline and not multiline[0].startswith("Sources/A/Multiline.swift:1:"):
             print(f"self-test: the multiline call's line is wrong: {multiline[0]}", file=sys.stderr)
-            failures += 1
-    # A third call in the wrappers' own file is refused: the allowance is exact.
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        rel = "Sources/SwiftStateTreeTransport/TransportAdapter+Membership.swift"
-        (root / rel).parent.mkdir(parents=True)
-        (root / rel).write_text("".join(f"func w{i}() async {{ await _registerSessionQueued(sessionID: s) }}\n" for i in range(3)), encoding="utf-8")
-        track_fixtures(root)
-        third = check(root)
-        if len(third) != 1 or "3 call(s)" not in third[0]:
-            print(f"self-test: a third call in the wrappers' file: {third}", file=sys.stderr)
             failures += 1
     if failures:
         return 1

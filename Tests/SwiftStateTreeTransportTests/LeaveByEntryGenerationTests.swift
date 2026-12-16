@@ -74,10 +74,9 @@ func rejoinedEntryUnderTheSameIDsStaysAfterTheRetire() async throws {
 func rejoinedEntryIsLeftByADisconnectBeforeTheNotice() async throws {
     let f = try await rejoinFixture()
     let hold = f.adapter.holdEntryNoticesForTesting()
-    let marks = await f.adapter.entryMarksForRetireTests(PlayerID("p1"))
     try await f.keeper.leave(playerID: PlayerID("p1"), clientID: ClientID("c1"), sessionID: f.session) // keeper-entry: allow the row is about a host's keeper-only leave
     try await f.rejoin()
-    #expect(await f.adapter.entryMarksForRetireTests(PlayerID("p1")) == marks, "control: the notices weren't parked")
+    #expect(hold.parked.count == 1, "control: the removal was parked")
     #expect(await withinHangBound { await f.transport.handleDisconnection(sessionID: f.session) }, "the disconnect never ended")
     await f.keeper.waitForInFlightWorkForTesting()
     hold.release()

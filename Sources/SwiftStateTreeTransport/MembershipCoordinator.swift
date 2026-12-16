@@ -85,13 +85,7 @@ final class MembershipCoordinator: Sendable {
     ///
     /// `ticket` is the keeper membership the session's input is admitted under (#1055). It is
     /// written before the early return below, so a re-registration of the same membership
-    /// after a same-ID rejoin carries the new entry's generation. An `.unfenced` registration
-    /// never replaces a fenced ticket of the same player: a registration that found no keeper
-    /// entry (the player left before its read) keeps the session fenced to the membership that
-    /// ended, so its input is refused instead of applied as a non-member. The kept generation
-    /// can be dead: if the keeper then inserts a new entry for the player (a keeper-only
-    /// rejoin), the session's input is refused as `replaced` until a registration after the
-    /// insert binds the new generation (`TransportAdapter.registerSession`'s contract).
+    /// after a same-ID rejoin carries the new entry's generation.
     func registerPlayer(
         sessionID: SessionID,
         playerID: PlayerID,
@@ -101,13 +95,7 @@ final class MembershipCoordinator: Sendable {
         if let authInfo = authInfo {
             sessionToAuthInfo[sessionID] = authInfo
         }
-        let keepsFenced: Bool
-        if case .unfenced = ticket, sessionToPlayer[sessionID] == playerID, case .entry? = admittedTickets[sessionID] {
-            keepsFenced = true
-        } else {
-            keepsFenced = false
-        }
-        if !keepsFenced { admittedTickets[sessionID] = ticket }
+        admittedTickets[sessionID] = ticket
         // A re-registration of the same membership (an in-turn join registers its player at
         // admission and again at transport registration) keeps its stamp, so events queued in
         // between with it stay current (#69). Bound means the session maps to this player and

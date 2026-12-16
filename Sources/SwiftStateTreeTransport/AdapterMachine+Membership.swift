@@ -28,9 +28,7 @@ package struct MembershipItem: FlowValue, Equatable {
     package var session: SessionID
     /// A join's start: the teardown ends it until it runs, and an older epoch's is refused.
     package var joinStart: Bool
-    /// The sender's rendezvous: its pending data on the actor (a registration's
-    /// `pendingRegistrations`, a join start's, a join end's, a flip timeout's); nil for a
-    /// disconnect. A rendezvous only: nothing compares it as a fence.
+    /// Key for the caller's pending data on the actor.
     package var key: UInt64? = nil
     /// A disconnect (B3-1b): the leave chain, for the client and connection generation below.
     package var disconnect: Bool = false
@@ -39,18 +37,13 @@ package struct MembershipItem: FlowValue, Equatable {
     package var flipTimeout: Bool = false
     /// A disconnect's client.
     package var clientID: ClientID? = nil
-    /// A disconnect's connection generation; nil acts by ID. A registration's and a join
-    /// start's accepted one (a start maps it, #546 B3-3d 1c-2a).
+    /// The disconnect or join start's connection generation.
     package var generation: UInt64? = nil
-    /// A registration (#546 B3-1): the register chain, for `playerID`, `clientID` and
-    /// `generation`. Its auth info and ticket stay on the actor, by the item's `key`.
-    package var register: Bool = false
-    /// A registration's player, a join start's requested one (it maps it), and a join end's.
+    /// The player requested at the join start.
     package var playerID: PlayerID? = nil
-    /// A registration's wait budget, from its caller's deadline (#1291): taken by the actor at
-    /// the send, in nanoseconds; nil waits for its lanes with no bound.
+    /// A direct join's lane wait budget in nanoseconds. Nil waits without a deadline.
     package var waitBudgetNanoseconds: Int64? = nil
-    /// The instant on the core's clock the registration's lane wait ends at: stamped by the
+    /// The instant on the core's clock the join's lane wait ends at: stamped by the
     /// begin from the budget (`beginMembership`), so every park of its gate keeps it.
     package var waitUntilNanoseconds: Int64? = nil
 
@@ -59,53 +52,6 @@ package struct MembershipItem: FlowValue, Equatable {
     package init(session: SessionID, joinStart: Bool) {
         self.session = session
         self.joinStart = joinStart
-    }
-}
-
-/// A registration's way through its chain (#546 B3-1, plan §3.0 rows c and e), decided by its
-/// `read` link (`TransportAdapter.registerCheck`) and carried to its bind.
-@PlainData
-package struct RegisterPlan: FlowValue, Equatable {
-    /// The registration's key on the actor (`pendingRegistrations`), from its item's `key`; 0
-    /// when the item carried none, which names no pending registration.
-    package var key: UInt64
-    package var sessionID: SessionID
-    package var playerID: PlayerID
-    /// Whether the registration goes on to the transport and the bind; false: it ended at the
-    /// check (refused, dropped, or nothing to do).
-    package var proceeds: Bool
-    /// The keeper's entry generation the read found (row c's `m`); nil: no entry.
-    package var entryGeneration: Epoch?
-    /// The last entry generation issued when the read ran (row c's `h`, for an absent entry).
-    package var lastIssued: Epoch
-    /// The connection generation the registration was accepted for; nil: the live one.
-    package var acceptedGeneration: UInt64?
-    /// The transport's answer (row e): the live connection's generation when it accepted the
-    /// registration's connection; nil when it refused or wasn't asked.
-    package var acceptedByTransport: UInt64?
-    /// The owner token of the transport's hold on this registration's mapping (#1274, #546
-    /// B3-4 D2): the chain commits it after a bind that bound and undoes it otherwise, so it
-    /// never touches another call's hold or a committed mapping.
-    package var mappingOwner: UInt64?
-    /// Whether the transport was asked (a `WebSocketTransport`).
-    package var transportAsked: Bool
-    /// The entry notice sink's ticket, taken before the keeper read (`KeeperEntryNoticeSink`);
-    /// the bind needs it still current.
-    package var noticeTicket: UInt64?
-
-    package init(key: UInt64, sessionID: SessionID, playerID: PlayerID, proceeds: Bool, entryGeneration: Epoch?,
-                 lastIssued: Epoch, acceptedGeneration: UInt64?) {
-        self.key = key
-        self.sessionID = sessionID
-        self.playerID = playerID
-        self.proceeds = proceeds
-        self.entryGeneration = entryGeneration
-        self.lastIssued = lastIssued
-        self.acceptedGeneration = acceptedGeneration
-        self.acceptedByTransport = nil
-        self.mappingOwner = nil
-        self.transportAsked = false
-        self.noticeTicket = nil
     }
 }
 
@@ -178,25 +124,6 @@ package struct LeavePlan: FlowValue, Equatable {
     }
 }
 
-/// Row c's two marks for a player (#546, plan §3.0 row c): `currentAt`, the highest entry the
-/// keeper inserted, and `retiredThrough`, the highest it removed.
-@PlainData
-package struct EntryMarks: Equatable {
-    package var currentAt: Epoch = Epoch(rawValue: 0)
-    package var retiredThrough: Epoch = Epoch(rawValue: 0)
-
-    package init() {}
-
-    /// A read of entry `m` binds only if `m > retiredThrough && m >= currentAt`; a read that
-    /// found none, when the last issue was `h`, only if no entry of the player above `h` was
-    /// inserted or removed since (`currentAt <= h && retiredThrough <= h`). The land's clear is
-    /// terminal and refuses every read (`AdapterMachine.entriesClearedForGood`).
-    package func binds(entry: Epoch?, lastIssued: Epoch) -> Bool {
-        if let m = entry { return m > retiredThrough && m >= currentAt }
-        return currentAt <= lastIssued && retiredThrough <= lastIssued
-    }
-}
-
 /// A lane's owner and its waiters, oldest first, by item ID.
 @PlainData
 package struct MembershipLane: Equatable {
@@ -246,7 +173,7 @@ extension AdapterMachine {
         // #1291, #1295: a registration's deadline, or a direct join start's `joinDeadline`,
         // becomes an absolute instant once, here; its gate waits until it at every park. One
         // clock read, only for an item with a budget (a router join's start has none).
-        if item.register || item.joinStart, let budget = item.waitBudgetNanoseconds {
+        if item.joinStart, let budget = item.waitBudgetNanoseconds {
             // Saturating (`TurnInstant + Duration`): a far-future deadline stays in the future.
             item.waitUntilNanoseconds = (turn.now + .nanoseconds(max(0, budget))).nanoseconds
         }

@@ -11,6 +11,7 @@
 // itself keeps a raw call marked `// keeper-entry: allow #1333`.
 
 import Foundation
+import Logging
 import SwiftStateTree
 import SwiftStateTreeTesting
 @testable import SwiftStateTreeTransport
@@ -66,6 +67,7 @@ package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
         landID: String? = nil,
         services: LandServices = LandServices(),
         recording: Bool = false,
+        logger: Logger? = nil,
         transportEnvConfig: TransportEnvConfig = AdapterTestHarness.pinnedEnvConfig(),
         hangBound: Duration = TurnDriver.hangBound,
         adapterOptions: AdapterTestOptions = AdapterTestOptions(),
@@ -83,7 +85,7 @@ package final class AdapterTestHarness<State: StateNodeProtocol>: Sendable {
             stateUpdateEncoder: options.stateUpdateEncoder ?? JSONStateUpdateEncoder(),
             encodingConfig: options.encodingConfig, pathHashes: options.pathHashes,
             suppressMissingPathHashesWarning: options.suppressMissingPathHashesWarning,
-            joinsThroughRouter: options.joinsThroughRouter, clock: options.clock)
+            logger: logger, joinsThroughRouter: options.joinsThroughRouter, clock: options.clock)
         await Self.setDelegate(adapter, on: transport)
         // The join budget off (#1319 §3.2, #1543): no flip timeout, whatever `JOIN_TIMEOUT_MS`
         // or the test-scoped override says, so a loaded runner never fails a join on the

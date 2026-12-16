@@ -2,8 +2,7 @@
 //
 // Requested sync turns (#546 L2a): on an in-turn adapter, `syncNow()` and the adapter's other
 // sync requests are one sync-only turn on the keeper, through the port the keeper is bound to.
-// These tests pin the binding (attached transport, or the first requester of a keeper never
-// attached), the ticket of a delayed request, the freeze checked before back-pressure, and a
+// These tests pin the binding to the attached transport, the ticket of a delayed request, the freeze checked before back-pressure, and a
 // request on a failed land.
 
 import Foundation
@@ -62,9 +61,10 @@ private struct RequestedSyncTurnFixture {
         if attached {
             try await simulateRouterJoin(adapter: adapter, keeper: keeper, sessionID: f.session, clientID: f.client, playerID: f.player)
         } else {
-            // A keeper with a member that was never bound exists only on the not-in-turn join
-            // (the in-turn join binds it): legacy path, removed with it in PR C (#1333).
-            try await simulateRouterJoinNotInTurn(adapter: adapter, keeper: keeper, sessionID: f.session, clientID: f.client, playerID: f.player)
+            _ = try await keeper.join( // keeper-entry: allow the sync request requires an unattached keeper
+                session: PlayerSession(playerID: f.player.rawValue, isVerified: true),
+                clientID: f.client, sessionID: f.session, services: LandServices()
+            )
         }
         await adapter.waitForOutboundIdleForTesting()
         return f
@@ -117,7 +117,19 @@ struct TransportAdapterRequestedSyncTurnTests {
         // The attach hands the adapter its attachment; its requests run from then on.
         let attached = await f.keeper.attachTransport(f.adapter)
         guard case .success = attached else { Issue.record("the attach: \(attached)"); return }
+        let session = SessionID("attached-session"), client = ClientID("attached-client")
+        await f.adapter.onConnect(sessionID: session, clientID: client)
+        try await simulateRouterJoin(
+            adapter: f.adapter, keeper: f.keeper, sessionID: session, clientID: client, playerID: PlayerID("attached-player")
+        )
+        await f.adapter.waitForOutboundIdleForTesting()
+        // The first sync may have cleared stamp 1. Only the requested turn can clear stamp 2.
+        try await f.set(2)
+        #expect(await f.keeper.currentState().getDirtyFields().contains("stamp"))
+        let phases = await f.adapter.syncPhasesEnteredForTesting
         #expect(await f.adapter.syncNowReportingOutcome() == .committed(clearDirtyFlags: true))
+        #expect(await f.adapter.syncPhasesEnteredForTesting == phases + 1)
+        #expect(await !f.keeper.currentState().getDirtyFields().contains("stamp"))
         // A second adapter of the same keeper holds no attachment: still refused.
         let other = RequestedSyncTurnFixture.makeAdapter(keeper: f.keeper, transport: BlockingTransport())
         #expect(await other.syncNowReportingOutcome() == .skipped)

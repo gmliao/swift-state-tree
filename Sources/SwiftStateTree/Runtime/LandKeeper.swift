@@ -1374,23 +1374,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol, DomainMem
     /// How many binding changes replaced another adapter's entry notice sink.
     package nonisolated var entryNoticeSinkReplacements: Int { behavior.entryNotices.replacements }
 
-    /// The player's entry, as `entrySession(for:)`, and the last entry generation issued in the
-    /// land, from one synchronous read (#546 row c: an absent entry binds only while the adapter
-    /// knows no entry of the player above it).
-    package func entryRead(for playerID: PlayerID) -> KeeperEntryRead {
-        if let liveTurns {
-            let read = forwardSync(to: liveTurns) { $0.entryRead(for: playerID) }
-            return KeeperEntryRead(
-                entry: read.entry.map { (clientID: $0.clientID, sessionID: $0.sessionID, generation: $0.generation) },
-                lastIssued: read.lastIssued
-            )
-        }
-        return KeeperEntryRead(
-            entry: model.players[playerID].map { (clientID: $0.clientID, sessionID: $0.lastSessionID, generation: $0.generation) },
-            lastIssued: model.entryGenerations.lastIssued
-        )
-    }
-
     /// Returns the current number of players in the land.
     ///
     /// This counts unique players (not connections), as a player can have multiple connections.
@@ -2780,7 +2763,6 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol, DomainMem
         withTurn { m, side, _ in
             side.sharedDrainFlag.set(cause: cause)
             m.players.removeAll()
-            m.noteEntriesCleared(behavior)
             side.playerServices.removeAll()
             m.membership.clearForTeardown()
         }
@@ -5262,10 +5244,7 @@ extension KeeperModel {
         // through the identity checks below, with the caller's client and session IDs, in this
         // same step (`leaveEntryOrIdentity`, #1586). Those are the ordinary leave's checks: a
         // newer entry of the same client with no recorded session is left by the client match.
-        identityIfMoved: Bool = false,
-        // A takeover's kick (`joinIntakeApply`): the removal notice says so, and the adapter
-        // leaves the old session to the takeover's own retirement (#1069).
-        byTakeover: Bool = false
+        identityIfMoved: Bool = false
     ) -> KeeperLeaveRequest {
         // Without a generation, the entry's own identity would skip every check below and
         // remove by the player's key alone.
@@ -5336,7 +5315,7 @@ extension KeeperModel {
         players.removeValue(forKey: playerID)
         side.removePlayerServices(of: playerID, generation: session.generation)
         // Row c's notice, in the step of the removal (#546): posted to the adapter's sink.
-        behavior.entryNotices.post(byTakeover ? .takenOver(playerID, session.generation) : .removed(playerID, session.generation))
+        behavior.entryNotices.post(.removed(playerID, session.generation))
         // Its pending actions can't be delivered any more (the ticket names this entry).
         cancelActionJobs(behavior, &side, &outputs, ofEntryGeneration: session.generation)
 
@@ -5478,13 +5457,6 @@ extension KeeperModel {
                 "replacements": .stringConvertible(behavior.entryNotices.replacements),
             ])
         }
-    }
-
-    /// Row c's land-wide notice (#546): every entry was cleared in this step (the land's shutdown
-    /// or failure). A live keeper only; a re-evaluation keeper has no adapter.
-    func noteEntriesCleared(_ behavior: KeeperBehavior) {
-        guard behavior.config.mode == .live else { return }
-        behavior.entryNotices.post(.cleared)
     }
 
     /// Numbers and records one marker: `make` gets its `streamIndex`. A seed goes into the frame
@@ -5655,7 +5627,6 @@ extension KeeperModel {
         releaseHeldInputsForDrain(behavior, &side)
         side.resumeShutdownTurnWaiters()
         players.removeAll()
-        noteEntriesCleared(behavior)
         side.playerServices.removeAll()
         membership.clearForTeardown()
         endAllLeavesInFlight(&side)
@@ -6555,7 +6526,6 @@ extension KeeperModel {
             // would find the land not yet draining and insert after the shutdown turn (#943).
             if behavior.config.mode == .live {
                 players.removeAll()
-                noteEntriesCleared(behavior)
                 side.playerServices.removeAll()
                 membership.clearForTeardown()
             }
