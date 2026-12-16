@@ -1,6 +1,6 @@
 # Controlled scheduling for our tests: a survey and four probes
 
-Status: rev 0.1, survey and recommendation only; no Sources change is proposed for merge here. Written against main ca33e7d64; the probes ran on the bases each names (2e175ea9c, a3eadc917, #1609's head d1cce9a22). Gate: Review, then the maintainer.
+Status: rev 0.2 (Review's GO at rev 0.1 with four shoulds, folded: S1 the JoinFlip attribution, S2 the repo's test clocks, S3 P4's in-flight cases for #1623 and #1625, S4 the decisions up front and the repository sources), survey and recommendation only; no Sources change is proposed for merge here. Written against main ca33e7d64; the probes ran on the bases each names (2e175ea9c, a3eadc917, #1609's head d1cce9a22). Gate: Review, then the maintainer.
 
 ## Question
 
@@ -16,6 +16,14 @@ A fourth question came with the two cores that now exchange mail:
 
 - **(d) Composition.** The adapter and the keeper each run a turn core; the bugs between them (#1069, a lost notice, 2e's cell, #548, #1610) need an invariant over both cores plus the mail in flight.
 
+## Decisions for the maintainer
+
+1. **Adopt the settle helper (part b), with the park rule?** Recommended. Cost: two read-only counters in Sources, one helper in TestSupport, and one rule (a hand-placed hold parks through `KeeperTestPort.park`, or the core settle reports `hung`). Test-only, so it can go whenever a Code slot is free.
+2. **Per-step invariants (parts c and d)?** Recommended, in two steps: (d)'s cross-core check now, as the acceptance check for #1623 (the retire) and #1622 (the relist); (c)'s for #1609's rule only after #1312's later steps move the session tickets onto the adapter's core. Cost: debug-only checks, about 3 µs each in debug (P3).
+3. **A scheduler harness for chosen rows (part a)?** Recommended last, after two core hooks: an "input queued" report and edge wakes as choices. Cost: four DEBUG hooks in `TurnActor` (ForTesting +4) plus those two; seeded random or PCT, about 0.2 s a run. Its first row: P2's order no row covers.
+
+Order against the main line (Review): (b) any time; (d) with #1623 and #1622; (c) after #1312's ticket move; (a) last.
+
 ## Recommendation
 
 **Partial.** In order of cost against payoff:
@@ -27,6 +35,19 @@ A fourth question came with the two cores that now exchange mail:
 How they fit together: the scheduler chooses the order, the invariants judge every state on the way, and the settle decides when a run is over. One harness holds all three; each works alone.
 
 If the maintainer adopts any part, the unsuitable-to-pause list below is empty today, so nothing is paused first; the next step is a plan per part: the settle helper and its park rule, a scheduler harness whose first row is P2's uncovered order, and the per-step checks once the tickets move.
+
+## Sources read in the repository
+
+| Source | What it says here |
+|---|---|
+| `Notes/solutions/2026-11-05-hold-points-not-timing-in-race-tests.md` | Today's rule: force an interleaving with a hold, never timing. A scheduler replaces the hold where it reaches; it doesn't bring timing back |
+| `Notes/solutions/2026-11-17-a-hang-guard-in-a-task-group-waits-for-the-hang.md`, `2026-11-21-a-hang-bound-cannot-end-a-wait-that-ignores-cancellation.md` | P2's first build hit exactly this with `EventLog.waitFor` (#1624) |
+| `Notes/solutions/2026-11-26-a-harness-that-stands-in-for-the-loops-must-start-each-phase-with-an-idle-writer.md`, `2026-11-28-a-fast-read-must-hold-every-worker-that-can-change-it.md` | Part (b)'s class: a read before an executor finished |
+| `Notes/solutions/2026-12-15-a-no-fire-witness-after-a-held-clock-advance-reads-the-key-table.md` (#1578) | The held clock's park count, for a scheduler that advances it |
+| The owed-wait entries of 2e (#1588, #1606) | Why `waitForJoinAnswerOwedIdleForTesting` exists; P1 folds it into one settle |
+| #1154 (`KeeperTestPort.settle`, `KeeperModel.harnessSettle`) | The core half of P1's settle, and its park rule |
+| #1598 | The perturbation-mode proposal; P1's delay probes are its manual form, and :1192 is its kind of row |
+| #1382 | Per-step model invariants: parts (c) and (d) |
 
 ## Prior art
 
@@ -82,7 +103,8 @@ What a scheduler could replace (assumption, from P2's reach): the holds whose on
 | WebSocket send drain (:656) | A per-session `AsyncStream` drain Task in `WebSocketTransport` | No | Settle via `flushSessionQueues` (P1) |
 | Join answer's owed calls (:1588) | Adapter Tasks after the reply | No | Settle via `waitForJoinAnswerOwedIdleForTesting` (P1) |
 | Mailbox edge wakes | A wake `Task` per edge (`TurnMailbox.append` → `post`) | Partly: `onEdgeWakeHoldForTesting` exists | A scheduler choice per wake |
-| Tick and other timers | The keeper's loop Tasks | No: they run on the clock | A test clock (Akka `ManualTime`, Coyote's mock timers); P1 shows the settle returns between ticks |
+| Timers on a `TurnClock` | The keeper's core timers and its loops' phase offset and fixed-rate schedule (`KeeperTurnClock.forNewKeepers`, F6d), and the adapter's core (`TransportAdapter`'s `coreClock`) | Yes, as a choice, once the clock is held: the repo's test clocks already drive them. `HeldTurnClock` (TestSupport; 16 files, e.g. DestroyTimerOnCore, EmptyRoomTimer*, JoinTakeoverStep6, KeeperCorePath, TransportAdapterSyncLag), `ManualTickClock` (LandKeeperLoopPhaseOffsetTests) and the turns fixture's `TestClock` | A scheduler takes "advance the held clock to the next sleeper" as one more option. The trap from #1578 applies: wait for the sleep to park (`waitForParked`) before `move(to:)`, and note that it counts every park, not only the timer's (`Notes/solutions/2026-12-15-a-no-fire-witness-after-a-held-clock-advance-reads-the-key-table.md`). P1 shows the settle returns between ticks of a loop on the system clock |
+| Timers on the wall clock | `safeTaskSleep` in Sources: the resolver deadline (`ResolverExecutor`), the keeper's bounded waits (`KeeperOwner`, `LandKeeper`'s hang bounds and its retry delay), `LiveLandTurns`' delayed post, the reevaluation recorder's flush, `Deadline` | No | Each would move onto the `TurnClock` first; out of scope for a test scheduler (assumption: none of them decides an order a row tests today) |
 | NIO channel handlers | NIO event loops | No | Out of scope; FoundationDB's answer is a simulated network |
 
 ## Probes
@@ -109,14 +131,14 @@ Results (verified, `P1-settle-all.out`; one run of each build):
 Other rows in the same suites, in the builds with the delays:
 
 - **Writer delay:** `JoinFlipBeforeCommitTests:320` ✘ (a 60 s wait for its bound arrival) and `RoutedJoinSupersededTests:1192` (r23h) ✘. On main 2e175ea9c with the same delay and no settle (the control), :1192 is red too, so it relies on the writer's timing by itself (#1598's class). JoinFlip was green in the control.
-- **Owed delays:** `JoinFlipBeforeCommitTests` :91, :171 (×2), :238, :320 ✘, all 60 s waits, the first of them before the row that calls the settle. The control was green. Attribution is pending: three runs of each build, posted with the PR.
+- **Owed delays:** `JoinFlipBeforeCommitTests` :91, :171 (×2), :238, :320 ✘, all 60 s waits, the first of them before the row that calls the settle. **Attributed (Review S1), three more runs of each build:** with the settle, green, green, red (:320, :171, :238); main with the same delays and no settle, red (:171), green, green. So the suite fails intermittently under the owed delays with or without the settle (2 of 4 runs against 1 of 4; too few to tell the rates apart): the rows' own reliance on the owed calls' timing (#1598's class), not the settle's. Run 1 of the control (one run, earlier) was green, which is why it looked like the settle at first.
 
 Two risks, answered:
 
 1. **A hand-placed hold hangs a settle that includes the core.** The :576-class row holds the keeper's turn record (`.turnRecord`) with a `TestGate`, which doesn't park through `KeeperTestPort.park`, so the core never counts as settled: `hung` after the 3 s bound. The executors-only settle returns. Either holds park (the harness's rule today for `.held` effects), or the settle takes an exclusion for named holds.
 2. **Something that never goes idle.** A running tick land doesn't hang the settle: it returns between ticks, and the land moves on after it (`round` 0 → 9 in 200 ms). So on a tick land "settled" means "quiet now", not "quiet for good"; a row that needs the latter stops the loop or drives ticks by hand (`autoStartLoops: false`, today's harness default). No exclusion list was needed.
 
-**Verdict (b).** Adopt as a helper, with one rule. One call replaced the owed-call waits at :116 and :1588 and stayed green under both delays where those rows ran; its quiet check (owed calls, writer elements, a second core settle) is the read-after-executor guard #1612 and :1588 needed. It needs a hand-placed hold to park, or it reports `hung`; that is the rule to add. The JoinFlip failures under the owed delays are not yet attributed (pending reruns).
+**Verdict (b).** Adopt as a helper, with one rule. One call replaced the owed-call waits at :116 and :1588 and stayed green under both delays where those rows ran; its quiet check (owed calls, writer elements, a second core settle) is the read-after-executor guard #1612 and :1588 needed. It needs a hand-placed hold to park, or it reports `hung`; that is the rule to add. The JoinFlip failures under the owed delays are the rows' own: main fails the same way without the settle (S1's reruns).
 
 ### P2: a scheduler over the keeper's workers (part a)
 
@@ -188,6 +210,7 @@ PROBE-COMP lost final VIOLATION s1→p1@1 keeper=none mailbox=1024
 - **#1069's bug, at the step that makes it.** The adapter's first segment takes the notice (it records only `entryMarks`), and its segment end finds the binding with neither the entry nor the notice: the violation names the step, not a later read.
 - **The lost notice (Review S2).** With the mailbox at its capacity (1024), the keeper's post is refused (`refusedCount` 1 → 2), and the keeper's own segment end already fails the check: no notice in flight, no entry. The failure is at the post, not at a read after it.
 - Neither row has a hand-placed hold. The first build crashed in the test's own final check, which read the cores with `assumeIsolated` off the domain's executor; the segment-end checks ran on it and were fine.
+- **The invariant's "in flight" must grow with the main line (Review S3).** #1623 (r0 fold, ba2e90d15) defers a retire stepped inside a keeper step to the adapter's next job (`deferredRetires`): between that step and the job the binding has neither its entry nor its notice in the mailbox, a correct state the check as written calls a violation. So the third case is "or the retire is in the adapter's deferred list", and with #1625's fix in, whatever replaces a sibling's nested take. With those cases named, P4 is the acceptance check for #1069's retire (#1623) and the relist (#1622): the first row turns green with the retire, the lost-notice row with the relist.
 - The same seam at the core level: #1625 (a nested entry into a sibling core takes that core's mail) is a step of one core consuming the other's mailbox, the state P4's invariant reads as "in flight". A cross-core invariant has to count mail a sibling took as delivered, or that issue's path reads as a lost notice.
 - Not done: putting both cores under one scheduler. The two states above came from the natural order and a forced overflow; a joint scheduler would add the orders between the two cores' steps (the notice's delivery against an adapter registration), which P2's limits (edge wakes, inputs queued) apply to twice.
 
@@ -208,7 +231,7 @@ None, as of main ca33e7d64. The rows that failed intermittently today were each 
 | `ClosedGatePendingFailureTests` :215 (#1610) | test condition: two legal orders, one staged | the order traced; both now arguments | fixed, #1613 |
 | `RoutedJoinSupersededTests` :1588 under delay C (#1598) | test condition: read before the owed calls ended | #1598's Linux baseline | fixed, #1606 |
 
-Red only under a delay probe, never seen intermittent without one, so not on the list (P1): `RoutedJoinSupersededTests:1192` (r23h) under the 100 ms writer delay, red on main too: a #1598-class reliance on the writer's timing, which a perturbation mode (#1598 item 2) would catch. The JoinFlip rows under the owed delays wait for their attribution.
+Red only under a delay probe, never seen intermittent without one, so not on the list (P1): `RoutedJoinSupersededTests:1192` (r23h) under the 100 ms writer delay, red on main too: a #1598-class reliance on the writer's timing, which a perturbation mode (#1598 item 2) would catch. `JoinFlipBeforeCommitTests` :91, :171, :238, :320 under the owed delays, red on main too in 1 of 4 runs: the same class.
 
 ## Pull requests
 
