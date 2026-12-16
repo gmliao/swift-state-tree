@@ -1,0 +1,95 @@
+# commit 2e175ea9cfb29fc627821a224424d93aa193d140 · Swift version 6.4.3 (swift-6.4.3-RELEASE)
+
+## control-writer-delay
+HEAD 97e3372f (origin/probe/control-writer-delay)
+Swift version 6.4.3 (swift-6.4.3-RELEASE)
+== build exit 0 367s
+== a-control-writer-delay: 10 runs, red=2
+      8 ✔ Test run with 4 tests in 1 suite passed after N s.
+      1 ✘ Test run with 4 tests in 1 suite failed after N s with 1 issue.
+      1 ✘ Test run with 4 tests in 1 suite failed after N s with 5 issues.
+runs with :215 red: 0
+      2 at JoinFlipBeforeCommitTests.swift:171
+      2 at JoinFlipBeforeCommitTests.swift:238
+      1 at JoinFlipBeforeCommitTests.swift:320
+      1 at JoinFlipBeforeCommitTests.swift:91
+
+## settle-all-writer-delay
+HEAD 54cc34d6 (origin/probe/settle-all-writer-delay)
+Swift version 6.4.3 (swift-6.4.3-RELEASE)
+== build exit 0 371s
+== a-settle-all-writer-delay: 10 runs, red=3
+      7 ✔ Test run with 4 tests in 1 suite passed after N s.
+      1 ✘ Test run with 4 tests in 1 suite failed after N s with 1 issue.
+      1 ✘ Test run with 4 tests in 1 suite failed after N s with 2 issues.
+      1 ✘ Test run with 4 tests in 1 suite failed after N s with 4 issues.
+runs with :215 red: 0
+      1 at JoinFlipBeforeCommitTests.swift:171
+      2 at JoinFlipBeforeCommitTests.swift:238
+      2 at JoinFlipBeforeCommitTests.swift:320
+      2 at JoinFlipBeforeCommitTests.swift:91
+
+## joinflip-loop-diag
+HEAD 57cb569f (origin/probe/joinflip-loop-diag)
+Swift version 6.4.3 (swift-6.4.3-RELEASE)
+== build exit 0 281s
+== a-joinflip-loop-diag: 20 runs, red=2
+     18 ✔ Test run with 4 tests in 1 suite passed after N s.
+      2 ✘ Test run with 4 tests in 1 suite failed after N s with 5 issues.
+runs with :215 red: 0
+      4 at JoinFlipBeforeCommitTests.swift:177
+      2 at JoinFlipBeforeCommitTests.swift:247
+      2 at JoinFlipBeforeCommitTests.swift:332
+      2 at JoinFlipBeforeCommitTests.swift:94
+     12 PROBE-LOOP row1 iterations=4 done=true
+      4 PROBE-LOOP row1 iterations=5 done=true
+      2 PROBE-LOOP row1 iterations=6 done=true
+      2 PROBE-LOOP row1 iterations=8 done=false
+     28 PROBE-LOOP row2 iterations=4 done=true
+      4 PROBE-LOOP row2 iterations=5 done=true
+      4 PROBE-LOOP row2 iterations=6 done=true
+      4 PROBE-LOOP row2 iterations=8 done=false
+      1 PROBE-LOOP row3 iterations=6 done=true
+     17 PROBE-LOOP row3 iterations=7 done=true
+      4 PROBE-LOOP row3 iterations=8 done=false
+     16 PROBE-LOOP row3 iterations=8 done=true
+     14 PROBE-LOOP row4 iterations=4 done=true
+      3 PROBE-LOOP row4 iterations=5 done=true
+      1 PROBE-LOOP row4 iterations=7 done=true
+      2 PROBE-LOOP row4 iterations=8 done=false
+
+## joinflip-loop-fix
+HEAD effdf9d7 (origin/probe/joinflip-loop-fix)
+Swift version 6.4.3 (swift-6.4.3-RELEASE)
+== build exit 0 213s
+== a-joinflip-loop-fix: 20 runs, red=0
+     20 ✔ Test run with 4 tests in 1 suite passed after N s.
+runs with :215 red: 0
+      1 PROBE-LOOP row1 iterations=10 done=true
+      3 PROBE-LOOP row1 iterations=4 done=true
+      6 PROBE-LOOP row1 iterations=5 done=true
+      2 PROBE-LOOP row1 iterations=6 done=true
+      3 PROBE-LOOP row1 iterations=7 done=true
+      2 PROBE-LOOP row1 iterations=8 done=true
+      3 PROBE-LOOP row1 iterations=9 done=true
+      1 PROBE-LOOP row2 iterations=10 done=true
+      6 PROBE-LOOP row2 iterations=4 done=true
+      6 PROBE-LOOP row2 iterations=5 done=true
+     10 PROBE-LOOP row2 iterations=6 done=true
+      5 PROBE-LOOP row2 iterations=7 done=true
+      5 PROBE-LOOP row2 iterations=8 done=true
+      7 PROBE-LOOP row2 iterations=9 done=true
+      3 PROBE-LOOP row3 iterations=10 done=true
+      6 PROBE-LOOP row3 iterations=11 done=true
+      1 PROBE-LOOP row3 iterations=12 done=true
+      1 PROBE-LOOP row3 iterations=15 done=true
+      2 PROBE-LOOP row3 iterations=6 done=true
+     14 PROBE-LOOP row3 iterations=7 done=true
+     10 PROBE-LOOP row3 iterations=8 done=true
+      3 PROBE-LOOP row3 iterations=9 done=true
+      3 PROBE-LOOP row4 iterations=4 done=true
+      5 PROBE-LOOP row4 iterations=5 done=true
+      3 PROBE-LOOP row4 iterations=6 done=true
+      3 PROBE-LOOP row4 iterations=7 done=true
+      4 PROBE-LOOP row4 iterations=8 done=true
+      2 PROBE-LOOP row4 iterations=9 done=true
