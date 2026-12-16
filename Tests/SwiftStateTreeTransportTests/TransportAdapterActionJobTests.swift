@@ -395,6 +395,14 @@ struct TransportAdapterActionJobTests {
 }
 
 private extension TransportAdapter {
+    func pendingSequence(_ session: SessionID) -> Int64? {
+        lagRead("pendingSequence") { model -> Int64? in
+            guard let ids = model.actionsBySession[session], ids.count == 1,
+                  let id = ids.first, case .awaiting(let sequence) = model.actions[id]?.phase else { return nil }
+            return sequence
+        } ?? nil
+    }
+
     func actionTablesEmpty() -> Bool {
         lagRead("actionTablesEmpty") { $0.actions.isEmpty && $0.actionsBySession.isEmpty } == true
     }
@@ -467,16 +475,24 @@ extension TransportAdapterActionJobTests {
         defer { AdapterJobGates.gate(a).open() }
         try await sendReturning(f, "A", AdapterJobHeldAction(key: a), from: s1)
         try await bounded("resolver") { await AdapterJobGates.gate(a).waitUntilArrived() }
+        // A submitted await may still be waiting to start. Shut down only once the
+        // keeper has the reader whose rejection this row observes.
+        let sequence = try #require(await f.adapter.pendingSequence(s1))
+        let parked = await f.keeper.watchActionSlotForTesting(sequence, waiter: true)
+        try await bounded("pending answer reader parked") {
+            var iterator = parked.makeAsyncIterator()
+            #expect(await iterator.next() != nil)
+        }
         #if DEBUG
         await f.adapter.recordOutboundInputForTesting()
         #endif
         try await bounded("shutdown while held") { await f.keeper.forceShutdown() }
         try await bounded("rejection after slot read") { await answer.waitUntilArrived() }
         #expect(await f.adapter.teardownTicketEnds == 1)
-        answer.open()
-        try await bounded("answer") { await f.adapter.waitForActionResponsesFinishedForTesting(1) }
         AdapterJobGates.gate(a).open()
         try await bounded("jobs") { await f.keeper.waitForActionJobsForTesting() }
+        answer.open()
+        try await bounded("answer") { await f.adapter.waitForActionResponsesFinishedForTesting(1) }
         #if DEBUG
         // The writer has finished. Observe the adapter's enqueue attempt at its input
         // boundary, before the finished writer drops the frame.
@@ -489,7 +505,8 @@ extension TransportAdapterActionJobTests {
         #expect(rejections == ["A"])
         #endif
         #expect(await f.adapter.actionTablesEmpty())
-        #expect(await f.keeper.actionJobCountsForTesting() == (jobs: 0, slots: 0, started: 1))
+        let counts = await f.keeper.actionJobCountsForTesting()
+        #expect(counts == (jobs: 0, slots: 0, started: 1))
     }
 
     @Test("Q1: a keeper-only rejoin preserves the connection's held ACK")
