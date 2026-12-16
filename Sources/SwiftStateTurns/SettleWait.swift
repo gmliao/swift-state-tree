@@ -22,6 +22,11 @@
     /// The machine as it stands. A copy: the check reads it, never writes it.
     package var machine: M { core.machine }
     package func isLive(_ key: M.Key) -> Bool { core.rt.live[key] != nil }
+    /// Whether any live key meets `predicate`: a check that ignores some keys (a key that never
+    /// ends while its machine lives) asks for the rest.
+    package func hasLiveKey(where predicate: (M.Key) -> Bool) -> Bool {
+        core.rt.live.keys.contains(where: predicate) // unordered: count-contains
+    }
     /// Untracked effects (`Turn.run`) in flight, parked ones included.
     package var untrackedEffects: Int { core.rt.untrackedEffects }
     /// Of those, the ones parked on a test gate.

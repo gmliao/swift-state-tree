@@ -2211,8 +2211,14 @@ package actor TransportAdapter: TransportDelegate {
     /// wait for frames queued for the session; `closeSessionBehindQueuedFrames` does (#909).
     func closeSessionDetached(_ sessionID: SessionID, generation: UInt64?, with close: SessionClose = .normal) {
         let transport = self.transport
+        detachedClosesInFlight += 1
         guard tracksDetachedClosesForTesting else {
-            Task { await transport.closeSession(sessionID, with: close, generation: generation) }
+            // Weak: a close that never returns doesn't keep the adapter; an adapter gone by
+            // then has no count left to read.
+            Task { [weak self] in
+                await transport.closeSession(sessionID, with: close, generation: generation)
+                await self?.detachedCloseReturned()
+            }
             return
         }
         let id = nextDetachedCloseID
@@ -2246,6 +2252,27 @@ package actor TransportAdapter: TransportDelegate {
 
     private func detachedCloseEnded(_ id: UInt64) {
         detachedCloses[id] = nil
+        detachedCloseReturned()
+    }
+
+    /// Closes started outside both cores and not yet returned from the transport: the detached
+    /// ones (`closeSessionDetached`), tracked or not, and the lag close's (`endAndCloseSession`).
+    /// An executor a harness's settle waits for (#1640 F3).
+    private(set) var detachedClosesInFlight = 0
+    private var detachedClosesIdleWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private func detachedCloseReturned() {
+        detachedClosesInFlight -= 1
+        guard detachedClosesInFlight == 0 else { return }
+        let waiters = detachedClosesIdleWaiters
+        detachedClosesIdleWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
+    /// Returns once every detached close has returned from the transport (`AdapterTestPort`).
+    func waitForDetachedClosesIdle() async {
+        if detachedClosesInFlight == 0 { return }
+        await withCheckedContinuation { detachedClosesIdleWaiters.append($0) }
     }
 
     /// Tests only (#555): whether `closeSessionDetached` keeps each close's handle, so
@@ -2814,6 +2841,20 @@ package actor TransportAdapter: TransportDelegate {
         let retires = deferredRetires
         deferredRetires = []
         for retire in retires { retireSessions(of: retire.player, entry: retire.generation) }
+        let waiters = deferredRetiresIdleWaiters
+        deferredRetiresIdleWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
+    /// Retires deferred to a later adapter job and not yet run: work outside both cores that a
+    /// harness's settle waits for (`AdapterTestPort`).
+    var deferredRetiresPending: Int { deferredRetires.count }
+    private var deferredRetiresIdleWaiters: [CheckedContinuation<Void, Never>] = []
+
+    /// Returns once no retire is deferred.
+    func waitForDeferredRetiresRun() async {
+        if deferredRetires.isEmpty { return }
+        await withCheckedContinuation { deferredRetiresIdleWaiters.append($0) }
     }
 
     /// Sessions closed with 4018 because the host removed their player's keeper entry (#1069).
@@ -3738,6 +3779,8 @@ package actor TransportAdapter: TransportDelegate {
                 if failure == .thrown { thrown = error }
                 ended = .failed(failure)
             }
+            // The outcome is back: from here to the post, the answer is work outside both cores.
+            self.joinAnswerPostOwed += 1
             await self.holds.at(.keeperJoinOutcomeBeforeReturn)
             // On the adapter, in the segment that resumes with the keeper's answer: the outcome's
             // publication to the attempt (`outcomeReceived`), the linearization point the
@@ -3774,6 +3817,9 @@ package actor TransportAdapter: TransportDelegate {
         joinAnswerCallers[answer.identity] = JoinAnswerCaller(clientID: clientID, continuation: continuation)
         if let thrown { joinAnswerThrown[answer.identity] = thrown }
         credit.post(.joinAnswered(answer))
+        // Posted: the answer is the core's mail now, which the core's settle sees.
+        joinAnswerPostOwed -= 1
+        resumeAnswerWorkAtRestWaiters()
     }
 
     /// The keeper's outcome the plain answer carries, as the decision reads it.
@@ -4200,14 +4246,62 @@ package actor TransportAdapter: TransportDelegate {
     private var landClosingLatch = false
 
     /// Owed join-answer calls in flight (tests wait for zero).
-    private var joinAnswerOwedInFlight = 0
+    private(set) var joinAnswerOwedInFlight = 0
     private var joinAnswerOwedIdleWaiters: [CheckedContinuation<Void, Never>] = []
     private func joinAnswerOwedEnded() {
         joinAnswerOwedInFlight -= 1
+        resumeAnswerWorkAtRestWaiters()
         guard joinAnswerOwedInFlight == 0 else { return }
         let waiters = joinAnswerOwedIdleWaiters
         joinAnswerOwedIdleWaiters = []
         for waiter in waiters { waiter.resume() }
+    }
+
+    /// Join answers whose keeper outcome came back and whose `.joinAnswered` isn't posted yet:
+    /// the owed command's window between `handle.outcome()` and its post, outside both cores
+    /// (Review S1 on #1640). Before the outcome the command waits on the keeper, which a
+    /// harness's settle of the keeper's core covers.
+    private(set) var joinAnswerPostOwed = 0
+    /// Test holds parked through `AdapterTestPort.parked`: work stopped there is at rest for a
+    /// harness's settle, as a worker parked on a test gate is in a core. Only a hold that a test
+    /// parks explicitly counts; an installed hook that passes through doesn't (Review S2).
+    private(set) var parkedTestHolds = 0
+    private var answerWorkAtRestWaiters: [CheckedContinuation<Void, Never>] = []
+
+    /// The join answers' work outside both cores that isn't parked: owed calls and outcomes not
+    /// yet posted, minus the parked test holds.
+    var joinAnswerWorkBusy: Int {
+        assertParksWithinAnswerWork()
+        return joinAnswerOwedInFlight + joinAnswerPostOwed - parkedTestHolds
+    }
+
+    func parkTestHold() {
+        parkedTestHolds += 1
+        resumeAnswerWorkAtRestWaiters()
+    }
+
+    func unparkTestHold() {
+        parkedTestHolds -= 1
+    }
+
+    /// Debug: a parked hold stops the answer's work, so there are never more parks than that
+    /// work in flight; more means a row parked a hold outside it.
+    private func assertParksWithinAnswerWork() {
+        assert(parkedTestHolds <= joinAnswerOwedInFlight + joinAnswerPostOwed, "a parked test hold outside the join answer's work")
+    }
+
+    private func resumeAnswerWorkAtRestWaiters() {
+        guard joinAnswerWorkBusy <= 0, !answerWorkAtRestWaiters.isEmpty else { return }
+        let waiters = answerWorkAtRestWaiters
+        answerWorkAtRestWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
+    /// Returns once the join answers' work outside both cores is done or parked
+    /// (`AdapterTestPort`'s settle).
+    func waitForJoinAnswerWorkAtRest() async {
+        if joinAnswerWorkBusy <= 0 { return }
+        await withCheckedContinuation { answerWorkAtRestWaiters.append($0) }
     }
 
     /// Tests: returns once no join answer's owed calls are in flight (r18: the hold settled).
@@ -5778,10 +5872,14 @@ package actor TransportAdapter: TransportDelegate {
         // A refused read (the land is ending) closes with the default grace.
         let close = SessionClose(code: code, reason: reason, closeGrace: (syncLagPolicy ?? .default).closeGrace)
         let holds = self.holds
-        Task {
+        // A close outside both cores, counted with the detached ones for a harness's settle.
+        detachedClosesInFlight += 1
+        // Weak, as the detached closes: a close that never returns doesn't keep the adapter.
+        Task { [weak self] in
             await holds.at(.syncLagClose, isolation: nil)
             await transport.closeSession(sessionID, with: close, generation: generation)
             await holds.at(.syncLagClosed, isolation: nil)
+            await self?.detachedCloseReturned()
         }
     }
 
