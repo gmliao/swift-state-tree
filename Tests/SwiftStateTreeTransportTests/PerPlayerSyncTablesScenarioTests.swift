@@ -159,10 +159,6 @@ private struct PPScenarioRun<State: StateNodeProtocol> {
     /// The adapter core's clock, moved by hand: the sync-lag decisions read it (with the sync
     /// sequence on).
     let clock = SyncLagManualClock()
-    /// Holds each failed plan's delayed follow-up cycle (`startDelayedFollowUpSync`), so the
-    /// frames follow from the script's own syncs, not from whether a 100 ms timer fired first
-    /// in one configuration and not in another. Opened when the script is done (`finish`).
-    let followUps = TestGate()
 
     init(
         definition: LandDefinition<State>,
@@ -194,12 +190,7 @@ private struct PPScenarioRun<State: StateNodeProtocol> {
         await adapter.setMergedBroadcastFrameFaultForTesting { faults.mergedFrame() }
         await adapter.setSyncPlanFaultForTesting { if faults.takePlan() { throw PPScenarioPlanFault() } }
         await adapter.setSyncLagTimerIntervalForTesting(.seconds(3600))
-        let followUps = self.followUps
-        await adapter.installHolds(HoldRegistry.at(.failedPlanFollowUp) { await followUps.arrive() })
     }
-
-    /// Lets the held follow-up cycles run once the frames are read.
-    func finish() { followUps.open() }
 
     /// The sequence of the last state frame `name`'s session got (opcode JSON array frames).
     func lastSeq(_ name: String) async throws -> UInt64 {
@@ -249,7 +240,7 @@ private struct PPScenarioRun<State: StateNodeProtocol> {
     }
 
     /// Waits on events only: the keeper's in-flight work, then the writer handing every queued
-    /// frame to the transport. Background sync work is held (`followUps`).
+    /// frame to the transport.
     func awaitIdle() async {
         await keeper.waitForInFlightWorkForTesting()
         await adapter.waitForOutboundIdleForTesting()
@@ -280,8 +271,6 @@ private func comparePPScenario<State: StateNodeProtocol>(
         )
         #expect(await run.adapter.usesSyncTablesForTesting() == config.tables, sourceLocation: sourceLocation)
         #expect(await run.adapter.usesPerPlayerTablesForTesting() == config.perPlayerTables, sourceLocation: sourceLocation)
-        // Held follow-ups resume even when the script throws.
-        defer { run.finish() }
         try await script(run)
         frames.append(await run.transport.sent)
     }
@@ -308,7 +297,6 @@ private func comparePPFailure<State: StateNodeProtocol>(
             definition: definition(), tables: config.tables, perPlayerTables: config.perPlayerTables,
             onePass: onePass, dirtyTracking: dirtyTracking, encoding: encoding
         )
-        defer { run.finish() }
         try await script(run)
         try #require(await run.keeper.waitForFailureForTesting(), "\(label): the land failed", sourceLocation: sourceLocation)
         check(try #require(run.keeper.failure, sourceLocation: sourceLocation))
@@ -489,7 +477,6 @@ struct PerPlayerSyncTablesScenarioTests {
                     // The merged broadcast frame exists with opcode 107 (messagepack) only.
                     guard fault != .mergedFrame || encodingName == "messagepack" else {
                         run.faults.setMergedFrame(false)
-                        run.finish()
                         continue
                     }
                     let before = await run.transport.sent.count
@@ -497,7 +484,6 @@ struct PerPlayerSyncTablesScenarioTests {
                     try #require(await run.keeper.waitForFailureForTesting(), "the land failed")
                     #expect(run.keeper.failure?.position.stage == .syncPhase, "\(label): the land failed in the sync phase")
                     #expect(await run.transport.sent.count == before, "\(label): the failing cycle sent nothing")
-                    run.finish()
                 }
             }
         }
@@ -551,7 +537,6 @@ struct PerPlayerSyncTablesScenarioTests {
             #expect(toFirst == 0, "\(label): the superseded session got p1's change: \(toFirst)")
             #expect(toSecond == 1, "\(label): the newer session didn't get p1's change: \(toSecond)")
             #expect(!after.contains { $0.target == "session(s-p2)" }, "\(label): p2 gets nothing")
-            run.finish()
         }
     }
 }

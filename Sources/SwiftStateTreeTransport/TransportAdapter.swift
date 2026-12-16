@@ -33,9 +33,6 @@ enum TransportAdapterHoldPoint: Hashable, Sendable {
     /// (`.joinAnswerLeaveCompleted`) is sent: a closed admission's or cell 7's clear, after its
     /// leave.
     case joinAnswerLeaveCompleted
-    /// The delayed follow-up of a dropped initial sync (#564), before its `syncNow()`, so a test
-    /// decides when that cycle runs instead of racing its 100 ms delay.
-    case failedPlanFollowUp
     /// The debug freeze (#1312 M4): a `debugFreeze()` caller between its admission and its
     /// wait entry, so a test runs the settle's result (or a release) between them.
     case freezeBetweenEntries
@@ -974,9 +971,6 @@ package actor TransportAdapter: TransportDelegate {
     /// Tests only: plans that filled a `SyncOutputDigestInput`.
     private(set) var syncOutputDigestCountForTesting = 0
 
-    /// Delay of the follow-up after a dropped initial sync (#564) on a land without periodic sync.
-    static var syncFailedPlanFollowUpDelay: Duration { .milliseconds(100) }
-
 
     /// Tests only: per-player state updates of a player for which this returns `true` fail to
     /// encode (any update type, any encoding).
@@ -1210,7 +1204,7 @@ package actor TransportAdapter: TransportDelegate {
         // The keeper core's limits (`LandTurnCoreLimits`). The lag timer and the lag decisions read
         // the core's clock (B2-D4, B2-D6), so a test passes its clock here.
         self.coreClock = clock
-        let flowBehavior = AdapterFlowBehavior(followUpDelay: Self.syncFailedPlanFollowUpDelay, keeper: keeper, transport: transport)
+        let flowBehavior = AdapterFlowBehavior(keeper: keeper, transport: transport)
         self.flowBehavior = flowBehavior
         self.core = TurnCore(
             machine: AdapterMachine(), behavior: flowBehavior, queueLimit: LandTurnCoreLimits.queueLimit,
@@ -4736,7 +4730,7 @@ package actor TransportAdapter: TransportDelegate {
         _ = await keeper.syncTurnNow(attachment: keeperAttachment, reason: .syncNow, ticket: nil)
     }
 
-    /// Tests: returns once no background sync task is left (the delayed repair, or the lag
+    /// Tests: returns once no background sync task is left (the lag
     /// timer's request) and the keeper has no requested sync work pending (a writer-drain
     /// retry, a join-sync turn, a requested turn after a turn). The
     /// differential harness runs with its loops off and awaits this after each sync it asks for,
@@ -4858,13 +4852,6 @@ package actor TransportAdapter: TransportDelegate {
 
     func waitForKeeperRequestedSyncWorkForTesting() async {
         await keeper.waitForRequestedSyncTurnsForTesting()
-    }
-
-    /// A behind-commit repair: a flow on the adapter's core (`AdapterFlows.repair`, B2-1). The
-    /// ticket is taken before the delay, so a repair armed under an older binding retires
-    /// without a turn.
-    private func startDelayedFollowUpSync() {
-        coreSend("startDelayedFollowUpSync", .repair)
     }
 
     /// Sync cycles skipped so far (tests and diagnostics, such as a benchmark checking that every
@@ -7142,7 +7129,7 @@ package actor TransportAdapter: TransportDelegate {
         // moved the broadcast cache past the read, and the next diff starts from the cache, so a
         // firstSync from the read would leave this client behind on the fields that changed in
         // between (#564). The player stays unmarked, so the next cycle sends its whole view from
-        // that cycle's own state; without periodic sync a follow-up runs that cycle. One drop is
+        // that cycle's own state. One drop is
         // enough: that view and the broadcast cache it leaves come from the same plan and commit,
         // so they can't diverge. Every commit counts, another player's firstSync too, which may
         // drop a read that was still current: conservative, the view only comes a cycle later.
@@ -7152,9 +7139,6 @@ package actor TransportAdapter: TransportDelegate {
                 "sessionID": .string(sessionID.rawValue),
                 "playerID": .string(playerID.rawValue),
             ])
-            // The failed-plan follow-up, not counted as a failed plan: nothing failed, and one
-            // drop happens per join at most.
-            if !keeper.hasPeriodicSync { startDelayedFollowUpSync() }
             return
         }
         do {

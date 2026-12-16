@@ -49,11 +49,10 @@ private struct RequestedSyncTurnFixture {
 
     /// `attached`: the keeper gets the adapter as its transport; otherwise it is never attached,
     /// and refuses its sync requests (#1522).
-    /// `clock`: the adapter core's clock (its flows' delays), the system's unless a test holds it.
-    static func make(attached: Bool, clock: any TurnClock = SystemTurnClock()) async throws -> RequestedSyncTurnFixture {
+    static func make(attached: Bool) async throws -> RequestedSyncTurnFixture {
         let transport = BlockingTransport()
         let keeper = LandKeeper<RequestedSyncTurnState>(definition: requestedSyncTurnLand(), initialState: RequestedSyncTurnState())
-        let adapter = makeAdapter(keeper: keeper, transport: transport, clock: clock)
+        let adapter = makeAdapter(keeper: keeper, transport: transport)
         if attached { _ = await keeper.attachTransport(adapter) }
         await transport.setDelegate(adapter)
         let f = RequestedSyncTurnFixture(keeper: keeper, adapter: adapter, transport: transport)
@@ -72,8 +71,7 @@ private struct RequestedSyncTurnFixture {
 
     static func makeAdapter(
         keeper: LandKeeper<RequestedSyncTurnState>,
-        transport: BlockingTransport,
-        clock: any TurnClock = SystemTurnClock()
+        transport: BlockingTransport
     ) -> TransportAdapter {
         TransportAdapter(
             keeper: keeper,
@@ -88,7 +86,7 @@ private struct RequestedSyncTurnFixture {
             encodingConfig: .json,
             // As the convenience init does: this land's joins don't come through a router.
             joinsThroughRouter: false,
-            clock: clock
+            clock: SystemTurnClock()
         )
     }
 
@@ -171,54 +169,25 @@ struct TransportAdapterRequestedSyncTurnTests {
         #expect(await f.keeper.syncTurnNow(attachment: f.keeper.attachmentForTesting, reason: .lagTimer, ticket: ticket) == .committed(clearDirtyFlags: true))
     }
 
-    /// The adapter core's clock is held, so the rebind happens inside the repair's delay: after
-    /// its ticket link and before its delay ends. A ticket taken anywhere after the delay (at the
-    /// sync link's start, or after its hold: #1229's M5) is current and runs a phase.
-    @Test("a behind-commit repair takes its ticket before its delay: an attach refused during the delay changes nothing, and the repair runs its phase through A (#546 B2-1; #1522 §5.1)")
-    func repairArmedBeforeARefusedAttachRunsItsPhase() async throws {
-        let clock = HeldTurnClock()
-        let f = try await RequestedSyncTurnFixture.make(attached: true, clock: clock)
-        // A change for a sync to carry; the keeper's own requested work for it settles first.
+    @Test("f6 (#1312 M4): a lag sync while frozen leaves its sync to the resume and ends nothing; the resume runs it")
+    func lagSyncWhileFrozenDefersToTheResume() async throws {
+        let f = try await RequestedSyncTurnFixture.make(attached: true)
         try await f.set(1)
         #expect(await withinHangBound { await f.adapter.waitForKeeperRequestedSyncWorkForTesting() }, "the keeper's requested sync work never settled")
-        let delayEnds = clock.now + TransportAdapter.syncFailedPlanFollowUpDelay
-        await f.adapter.beginBackgroundSyncForTesting()
-        // The ticket link returned and the delay's timer is armed: the core sleeps until it ends.
-        #expect(await clock.waitForSleep(until: delayEnds), "the repair's delay was never armed")
-        // B's attach inside the delay is refused: the binding doesn't move, so the repair's
-        // ticket stays current.
-        let other = RequestedSyncTurnFixture.makeAdapter(keeper: f.keeper, transport: BlockingTransport())
-        let refused = await f.keeper.attachTransport(other)
-        guard case .failure(.alreadyAttached) = refused else { Issue.record("B's attach: \(refused)"); return }
-        try await f.set(2)
-        #expect(await withinHangBound { await f.adapter.waitForKeeperRequestedSyncWorkForTesting() }, "the keeper's requested sync work never settled")
-        let phasesBefore = await f.adapter.syncPhasesEnteredForTesting
-        clock.advance(to: delayEnds)
-        #expect(await withinHangBound { await f.adapter.waitForBackgroundSyncsForTesting() }, "the repair's background sync never finished")
-        #expect(await f.adapter.hasLiveBackgroundSyncs == false, "the repair didn't retire")
-        #expect(await f.adapter.syncPhasesEnteredForTesting > phasesBefore, "the repair ran its phase through A")
-    }
-
-    /// f6 (#1312 M4): the repair path of P3's four. The repair's delay is held on the core's
-    /// clock while the land freezes; when it ends, the repair's phase runs while frozen.
-    @Test("f6 (#1312 M4): a behind-commit repair whose phase runs while frozen leaves its sync to the resume and ends nothing; the resume runs it")
-    func repairWhileFrozenDefersToTheResume() async throws {
-        let clock = HeldTurnClock()
-        let f = try await RequestedSyncTurnFixture.make(attached: true, clock: clock)
-        try await f.set(1)
-        #expect(await withinHangBound { await f.adapter.waitForKeeperRequestedSyncWorkForTesting() }, "the keeper's requested sync work never settled")
-        let delayEnds = clock.now + TransportAdapter.syncFailedPlanFollowUpDelay
-        await f.adapter.beginBackgroundSyncForTesting()
-        #expect(await clock.waitForSleep(until: delayEnds), "the repair's delay was never armed")
+        let gate = TestGate()
+        defer { gate.open() }
+        await f.adapter.installHolds(HoldRegistry.at(.syncLagTimerSync) { await gate.arrive() })
+        await f.adapter.beginBackgroundSyncForTesting(lagEpoch: f.adapter.syncLagTimerEpochForTesting)
+        try #require(await gate.waitForArrivals(1), "the lag sync never reached its hold")
         let token = try await f.adapter.debugFreeze().freezeToken
-        #expect(await f.adapter.freezeForTesting()?.deferredSyncNow != true, "a sync was deferred before the repair's phase")
-        let repairsBefore = await f.keeper.requestedSyncTurnsForTesting[.behindCommitRepair, default: 0]
+        #expect(await f.adapter.freezeForTesting()?.deferredSyncNow != true, "a sync was deferred before the lag sync's phase")
+        let requestsBefore = await f.keeper.requestedSyncTurnsForTesting[.lagTimer, default: 0]
 
-        clock.advance(to: delayEnds)
-        #expect(await withinHangBound { await f.adapter.waitForBackgroundSyncsForTesting() }, "the repair's background sync never finished")
-        #expect(await f.keeper.requestedSyncTurnsForTesting[.behindCommitRepair, default: 0] == repairsBefore + 1, "the repair didn't request its phase")
-        #expect(await f.adapter.freezeForTesting()?.deferredSyncNow == true, "the repair's phase didn't leave its sync to the resume")
-        #expect(f.keeper.failure == nil, "the repair's deferral ended the land")
+        gate.open()
+        #expect(await withinHangBound { await f.adapter.waitForBackgroundSyncsForTesting() }, "the lag sync's background sync never finished")
+        #expect(await f.keeper.requestedSyncTurnsForTesting[.lagTimer, default: 0] == requestsBefore + 1, "the lag sync didn't request its phase")
+        #expect(await f.adapter.freezeForTesting()?.deferredSyncNow == true, "the lag sync's phase didn't leave its sync to the resume")
+        #expect(f.keeper.failure == nil, "the lag sync's deferral ended the land")
 
         let resumesBefore = await f.keeper.requestedSyncTurnsForTesting[.resume, default: 0]
         _ = await f.adapter.debugResume(freezeToken: token)

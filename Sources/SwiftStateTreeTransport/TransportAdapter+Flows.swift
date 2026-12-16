@@ -3,14 +3,12 @@ import Synchronization
 import SwiftStateTree
 import SwiftStateTurns
 
-// B2-1 (#546, Notes/plans/2026-12-09-b2-adapter-chains.md): the adapter's two background syncs as
+// B2-1 (#546, Notes/plans/2026-12-09-b2-adapter-chains.md): the lag timer and membership work as
 // flows on its turn core (#954). The machine (`AdapterMachine`) begins and ends them; this file
 // holds their definitions, the behavior that carries them, and the access a worker acts through.
 
 /// The flows' names: the machine ends the lag syncs by name.
 package enum AdapterFlows {
-    /// The behind-commit repair: a ticket now, a sync after `followUpDelay` under it.
-    package static let repair = "repair"
     /// The lag timer's sync request: a ticket, then a sync under it.
     package static let lagSync = "lagSync"
     /// A disconnect's leave chain (B3-1b): its lanes, `detach`, then `keeperLeave`, the commit
@@ -25,9 +23,6 @@ package enum AdapterFlows {
     /// last link.
     package static let flipTimeout = "flipTimeout"
 }
-
-/// A sync ticket is a flow's value: the repair carries it across its delay.
-extension Ticket: FlowValue where Key == SyncBindingKey {}
 
 /// What a worker's act gets from the adapter (D64): the two keeper calls a background sync makes,
 /// through the adapter, on their shared executor. Not `Sendable`, and it keeps the adapter
@@ -129,7 +124,6 @@ package final class AdapterHoldBox: @unchecked Sendable {
 /// The adapter machine's behavior: its flows and what their workers read.
 package final class AdapterFlowBehavior: Sendable {
     package let definitions: [FlowDefinition<AdapterMachine>]
-    let repairStart: FlowStart<AdapterMachine, FlowTrigger, Bool>
     let lagSyncStart: FlowStart<AdapterMachine, FlowTrigger, UInt64>
     let disconnectStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
     let joinStartStart: FlowStart<AdapterMachine, FlowCaller, MembershipItem>
@@ -153,10 +147,9 @@ package final class AdapterFlowBehavior: Sendable {
     }
     #endif
 
-    init(followUpDelay: Duration, keeper: any AdapterKeeperPort, transport: any Transport) {
+    init(keeper: any AdapterKeeperPort, transport: any Transport) {
         let holds = holds
         var set = FlowSet<AdapterMachine>()
-        repairStart = set.add(Self.repair(followUpDelay: followUpDelay, holds: holds))
         lagSyncStart = set.add(Self.lagSync(holds: holds))
         disconnectStart = set.add(Self.disconnect(keeper: keeper, holds: holds))
         joinStartStart = set.add(Self.joinStart(transport: transport, holds: holds))
@@ -167,9 +160,9 @@ package final class AdapterFlowBehavior: Sendable {
                      "AdapterFlowBehavior: the membership starts' indices moved; update membershipStartIndex")
     }
 
-    private static let disconnectIndex = 2
-    private static let joinStartIndex = 3
-    private static let flipTimeoutIndex = 4
+    private static let disconnectIndex = 1
+    private static let joinStartIndex = 2
+    private static let flipTimeoutIndex = 3
 
     /// The definition a membership input begins (#1266): the one choice the admission's stamp
     /// (`AdapterMachine.flowBeginTarget`) and the begin (`membershipStart(for:)`) both make, so
@@ -188,26 +181,6 @@ package final class AdapterFlowBehavior: Sendable {
         case Self.joinStartIndex: joinStartStart
         default: flipTimeoutStart
         }
-    }
-
-    /// The behind-commit repair: the ticket is taken first, so a repair armed under an older
-    /// binding retires without a turn; then the delay, then the sync.
-    private static func repair(followUpDelay: Duration, holds: AdapterHoldBox) -> TypedFlow<AdapterMachine, FlowTrigger, Bool> {
-        AdapterMachine.flow(AdapterFlows.repair, trigger: Bool.self)
-            .prepare("ticket", resolving: SyncTurnTicket?.self, yields: SyncTurnTicket?.self) { _, _ in true } run: { _, worker in
-                await worker.interimAct { access in access.syncTurnTicket() } ?? nil
-            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, ticket, _ in ticket }
-            .after("delay", delay: followUpDelay)
-            .prepare("sync", resolving: Bool.self, yields: Bool.self) { _, ticket in ticket } run: { ticket, worker in
-                await holds.at(.failedPlanFollowUp)
-                guard let ticket else { return false }
-                return await worker.interimAct { access in _ = access.syncTurnNow(reason: .behindCommitRepair, ticket: ticket) } != nil
-            } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, ran, _ in ran }
-            .onDrain { _, _ in .done(false) }
-            .unsuperseded()
-            .uncancellable()
-            .onFailure { _, _, error in .failed(error) }
-            .end()
     }
 
     /// The lag timer's sync request for an epoch: a ticket, the hold, then the sync. The epoch's

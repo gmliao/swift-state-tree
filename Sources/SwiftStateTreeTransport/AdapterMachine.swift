@@ -3,11 +3,8 @@ import SwiftStateTree
 import SwiftStateTurns
 
 /// `TransportAdapter`'s turn machine (#546; plans `Notes/plans/2026-12-05-adapter-b1-b2-on-the-turn-core.md`
-/// §3 and `Notes/plans/2026-12-09-b2-adapter-chains.md`). B2-1 gives it the adapter's two
-/// background syncs as flows (#954's chain API): the behind-commit repair and the lag timer's
-/// sync request (`AdapterFlows`). Each was a `Task` the adapter kept by id; each is now a flow
-/// instance, whose end is its retirement, and the test waits for them are barrier waits of the
-/// machine's own (`.backgroundIdle`, `.lagSyncRetired`).
+/// §3 and `Notes/plans/2026-12-09-b2-adapter-chains.md`). The lag timer requests a sync through a flow.
+/// Tests wait for its retirement on the machine's backgroundIdle and lagSyncRetired barriers.
 ///
 /// Non-generic: it holds no `State`-typed value. B2's `State`-typed reads go through the land's
 /// one erasure point (`LandOps`, #1097), not through this type. Its steps start no work and
@@ -17,9 +14,6 @@ import SwiftStateTurns
 @TurnMachine
 package struct AdapterMachine: FlowHost {
     package enum Input: Sendable {
-        /// Begins a behind-commit repair (`AdapterFlows.repair`): a sync after a delay, under the
-        /// binding the repair was armed under.
-        case repair
         /// Begins the lag timer's sync request for `epoch` (`AdapterFlows.lagSync`), unless one of
         /// that epoch is live: one request in flight per epoch.
         case lagSync(epoch: UInt64)
@@ -393,8 +387,6 @@ package struct AdapterMachine: FlowHost {
     package mutating func handle(_ input: Input, _ turn: inout Turn<AdapterMachine>) {
         checkLanesDrained()
         switch input {
-        case .repair:
-            flowBegin(turn.behavior.repairStart, value: true, &turn)
         case .lagSync(let epoch):
             // A request of an older epoch (stopped or restarted since it was queued) begins
             // nothing, as the tick and the after-pass ignore one (Review on #1236).
