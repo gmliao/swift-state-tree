@@ -82,13 +82,7 @@ Branch B (keep the connection open and record a detached identity) is dropped wi
 
 ## Probes
 
-P2 (rev 0.3, `git grep` at main 0bffd453b, no build): close codes in use.
-```
-Sources/SwiftStateTreeTransport/Transport.swift: sendBacklog 4008; (4009 unassigned); slowConsumer 4010; unresponsive 4011; unencodableView 4012 (reserved); (4013 reserved: the SDK's invalidRowEntry); landStopped 4014; (4015 unassigned); landFailed 4016; superseded 4017
-sdk/ts/src/core/protocol.ts: INVALID_ROW_ENTRY_CLOSE_CODE = 4013, LAND_FAILED_CLOSE_CODE = 4016, SUPERSEDED_CLOSE_CODE = 4017
-git grep -n 4018 -- Sources Tests docs sdk Tools: (no match)
-```
-4018 is used nowhere, so it doesn't collide.
+P2 (rev 0.3): close codes in use, by `git grep`, no build. It ran at 60617c830, which is main 0bffd453b plus this plan's commit and changes no source file. The server uses 4008 and 4010–4017; 4009 and 4015 are unassigned; 4012 and 4013 are reserved. The SDK names 4013, 4016 and 4017. 4018 is used nowhere, so it doesn't collide.
 
 
 Probes: none — rev 0.2.1 quotes a second reader's relayed throwaway run on #1592's 6e86d42ed (the retire as written and with a kept identity, R0/R2/R3/R3b, 2 s caps), as it does its earlier spike on main; rev 0.2 folds a second reader's throwaway spike on main (its numbers quoted in §Proposal 4) and #1592's own rows (read); no probe file was added.
@@ -96,4 +90,4 @@ Probes: none — rev 0.2.1 quotes a second reader's relayed throwaway run on #15
 
 `Notes/plans/probes/2026-12-15-1069-keeper-only-leave/P1-keeper-only-leave.swift`, output `P1-keeper-only-leave.out`, main f74db384e: the session stays bound after a keeper-only leave.
 
-Probes: P2 above: `git grep` at main 0bffd453b for the close codes (4018 unused), no build. Rev 0.3 also reads three things by `git show`, with no new probe file: #1609's head 6201a75cd (`endInboundQueue` on every session end, and its census row); 2e's 25af9596b (the answer's record removed only by its decision; `endSupersededSession`); and #1592's R2 row on main.
+Probes: P2 — `Notes/plans/probes/2026-12-15-1069-keeper-only-leave/P2-close-codes.sh`, output `P2-close-codes.out` (`git grep`, no build). Rev 0.3 also reads three things by `git show`: #1609's head 6201a75cd (`endInboundQueue` on every session end, and its census row); 2e's 25af9596b (the answer's record removed only by its decision; `endSupersededSession`); and #1592's R2 row on main.
