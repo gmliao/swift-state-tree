@@ -269,6 +269,9 @@ struct LandRouterJoinAttemptTests {
         await h.adapter.waitForOutboundIdleForTesting()
         await h.transport.flushSessionQueues()
 
+        #expect(await connection.waitUntilClosed())
+        #expect(await connection.closeCodes == [4016])
+        #expect(await connection.errorCodes.isEmpty)
         let failure = h.keeper.failure
         #expect(failure?.kind == .responseEncode)
         #expect(failure?.position.stage == .input)

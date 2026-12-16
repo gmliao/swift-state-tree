@@ -2379,7 +2379,10 @@ package actor TransportAdapter: TransportDelegate {
     // MARK: - Admission (#69)
 
     /// Admits `sessionID` as joining `playerID`: membership, player slot and the `.joining`
-    /// mark, in one synchronous segment.
+    /// mark, in one synchronous segment. Returns `.admittedCompletesInTurn` with a builder or
+    /// `.admitted` without one. If the builder throws, closes the gate, notes the failure and
+    /// returns `.notAdmitted`. The supersession, membership and slot writes already made stay
+    /// in place until the land's failure ends them.
     ///
     /// One session per player, newest wins (#92): the player's other sessions are superseded in
     /// the same segment (`supersedeSessions`), so there is never a moment with two members.
@@ -3210,6 +3213,9 @@ package actor TransportAdapter: TransportDelegate {
     ///   the join completes in a turn (#69): this method returns once the session's JoinResponse
     ///   and firstSync were committed after OnJoin (`completedInTurn`), or throws
     ///   `JoinFlipError`. The membership queue is not held while it waits.
+    ///   If the builder throws, the land ends with `.responseEncode` at stage `.input` before
+    ///   OnJoin runs. The join does not complete. This call throws `LandInputRejection.landClosed`
+    ///   on a tickless land or `JoinError.landShuttingDown` on a ticking land.
     /// Transport-level `.player` routing (`WebSocketTransport.send(_:to: .player(_))`) starts at
     /// the session mapping's commit, which runs after this returns (#546 B3-3d 1c-2c).
     ///
@@ -3287,6 +3293,11 @@ package actor TransportAdapter: TransportDelegate {
     /// join that completes in a turn (`completedInTurn`) hasn't flipped yet: await
     /// `awaitJoined(sessionID:)` for that. Until the flip, the session's inbound frames are
     /// deferred, and applied in order after it (#69).
+    ///
+    /// If the `joinResponse` builder throws, the land ends with `.responseEncode` at stage
+    /// `.input` before OnJoin runs. The join does not complete. This call throws
+    /// `LandInputRejection.landClosed` on a tickless land or `JoinError.landShuttingDown`
+    /// on a ticking land.
     ///
     /// `joinDeadline` also bounds the wait for the membership order (#1295): the admission is
     /// refused (nil), having done nothing, if its deadline's wake is delivered before the order
