@@ -5,7 +5,7 @@
 // Responses come in completion order, each under its own requestID. A disconnect drops the
 // session's pending responses: nothing is sent to it, no task stays tracked, and the keeper's
 // slots are read. Every answer (a pending one, an ACK, an error) is checked against the
-// connection's ticket, so a reconnect that reuses the SessionID gets none of the old ones.
+// connection's ticket, so a reconnected player gets none of the old ones.
 // Interleavings are forced with gates and hold points; waits are on continuations, bounded.
 
 import Foundation
@@ -280,7 +280,7 @@ struct TransportAdapterActionJobTests {
         #expect(await f.keeper.actionJobCountsForTesting() == (jobs: 0, slots: 0, started: 2))
     }
 
-    @Test("An old connection's pending answer, held until the SessionID reconnected with a new pending action, is dropped")
+    @Test("An old connection's pending answer, held until the player reconnected with a new pending action, is dropped")
     func staleAnswerAfterReconnect() async throws {
         let f = await makeFixture()
         try await f.join(s1, c1, as: "p1")
@@ -302,22 +302,24 @@ struct TransportAdapterActionJobTests {
         // answer stays held at the adapter, which is what this test pins.
         AdapterJobGates.gate(a).open()
         try await bounded("A's job") { await f.keeper.waitForActionJobsForTesting() }
-        try await f.join(s1, c1, as: "p1")
-        try await sendReturning(f, "B", AdapterJobHeldAction(key: b), from: s1)
+        let s2 = SessionID("s2")
+        try await f.join(s2, c1, as: "p1")
+        try await sendReturning(f, "B", AdapterJobHeldAction(key: b), from: s2)
         try await bounded("B's resolver") { await AdapterJobGates.gate(b).waitUntilArrived() }
         #expect(await f.adapter.actionResponseTaskCountForTesting() == 1, "B's task is tracked")
-        #expect(await f.adapter.pendingActionCountForTesting(s1) == 1, "pendingActionCount: B's, by session (#555)")
+        #expect(await f.adapter.pendingActionCountForTesting(s2) == 1, "pendingActionCount: B's, by session (#555)")
 
         answerHold.open()
         try await bounded("A's answer finishes") { await f.adapter.waitForActionResponsesFinishedForTesting(1) }
-        #expect(await f.answers(for: s1) == baseline, "the new connection gets no answer for A")
+        #expect(await f.answers(for: s1) == baseline)
+        #expect(await f.answers(for: s2).isEmpty, "the new connection gets no answer for A")
         #expect(await f.adapter.actionResponseTaskCountForTesting() == 1, "B's task is still tracked")
 
         AdapterJobGates.gate(b).open()
         try await bounded("B's answer") { await f.adapter.waitForActionResponsesFinishedForTesting(2) }
-        #expect(await f.answers(for: s1) == baseline + ["B"])
+        #expect(await f.answers(for: s2) == ["B"])
         #expect(await f.adapter.actionResponseTaskCountForTesting() == 0)
-        #expect(await f.adapter.pendingActionCountForTesting(s1) == 0)
+        #expect(await f.adapter.pendingActionCountForTesting(s2) == 0)
         try await bounded("the keeper's jobs") { await f.keeper.waitForActionJobsForTesting() }
         #expect(await f.keeper.actionJobCountsForTesting().slots == 0)
     }
@@ -361,12 +363,14 @@ struct TransportAdapterActionJobTests {
         try await bounded("C's submit returns") { await submitted.waitUntilArrived() }
         await f.adapter.onDisconnect(sessionID: s1, clientID: c1)
         await f.keeper.installHolds(nil)
-        try await f.join(s1, c1, as: "p1")
-        let rejoined = await f.answers(for: s1)
+        let s2 = SessionID("s2")
+        try await f.join(s2, c1, as: "p1")
+        let rejoined = await f.answers(for: s2)
 
         submitted.open()
         try await bounded("the send") { try await sending.value }
-        #expect(await f.answers(for: s1) == rejoined, "the new connection gets no answer for C")
-        #expect(rejoined == baseline)
+        #expect(await f.answers(for: s2) == rejoined, "the new connection gets no answer for C")
+        #expect(rejoined.isEmpty)
+        #expect(await f.answers(for: s1) == baseline)
     }
 }

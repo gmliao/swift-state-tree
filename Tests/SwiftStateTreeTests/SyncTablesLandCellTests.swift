@@ -92,8 +92,8 @@ private struct LandCellRun<State: StateNodeProtocol> {
         await keeper.setTransport(adapter)
     }
 
-    func join(_ name: String) async throws {
-        let session = SessionID("s-\(name)"), client = ClientID("c-\(name)")
+    func join(_ name: String, suffix: String = "") async throws {
+        let session = SessionID("s-\(name)\(suffix)"), client = ClientID("c-\(name)")
         await adapter.onConnect(sessionID: session, clientID: client)
         let landID = self.landID
         _ = try await joinSteppingTicksOnTickLand(keeper) { try await adapter.performJoin( // keeper-entry: allow the fixture's own adapter; the in-turn join with a JoinResponse (#1333)
@@ -139,7 +139,7 @@ private struct LandCellRun<State: StateNodeProtocol> {
             }
             if index == ops.count / 4 { try await join("carol") }
             if index == ops.count / 2 { await leave("bob") }
-            if index == ops.count * 3 / 4 { try await join("bob") }
+            if index == ops.count * 3 / 4 { try await join("bob", suffix: "-new") }
         }
         await sync()
         await afterSync?()

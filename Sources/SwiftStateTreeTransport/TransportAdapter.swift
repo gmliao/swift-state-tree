@@ -3485,12 +3485,12 @@ package actor TransportAdapter: TransportDelegate {
             staleJoinAttemptsRefused += 1
             return nil
         }
-        // An unmapped start cannot join after its accepted generation ended (r19).
-        // For a direct caller without a generation, the disconnect's ended mark is
-        // sufficient evidence too (#1178). Unknown sessions can still join unmapped.
-        if case .unmapped = mapped,
-           connectionEnded(connectionGeneration, of: sessionID)
-            || (joinAttempt == nil && connectionGeneration == nil && endedSessions.contains(sessionID)) {
+        // Keep the accepted-generation check specific to a failed WebSocket map (r19).
+        // A direct start without a generation must respect a completed disconnect even
+        // when the transport does not map sessions (#1178).
+        let endedDirectStart = joinAttempt == nil && connectionGeneration == nil
+            && (mapped == .unmapped || mapped == .notAsked) && endedSessions.contains(sessionID)
+        if endedDirectStart || (mapped == .unmapped && connectionEnded(connectionGeneration, of: sessionID)) {
             joinStartsUnmapped += 1
             return nil
         }

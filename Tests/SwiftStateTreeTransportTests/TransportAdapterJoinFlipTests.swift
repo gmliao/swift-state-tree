@@ -502,11 +502,8 @@ struct TransportAdapterJoinFlipTests {
         #expect(await fixture.sent.kinds(for: s1) == (heldPastTheFlip ? ["joinResponse", "firstSync"] : []))
     }
 
-    /// `timeOutJoin` compares the admission's ticket (#546 B3-2c, Review S2): an older
-    /// admission's timeout that runs while a newer admission of the same session is joining
-    /// leaves the newer one alone. The newer join reconnects on the same session ID after the
-    /// older one joined and disconnected; its end holds the lanes until the old timeout queued.
-    @Test("An older admission's flip timeout doesn't fail a newer join of the same session (#546 B3-2c)")
+    /// Run the old connection's timeout while the same player's new admission is held.
+    @Test("An older connection's flip timeout spares the player's reconnect (#546 B3-2c)")
     func staleFlipTimeoutSparesTheNewerJoin() async throws {
         let fixture = try await makeFixture(tick: true)
         await fixture.adapter.setJoinFlipLimitsForTesting(timeout: .zero, budget: nil)
@@ -533,16 +530,15 @@ struct TransportAdapterJoinFlipTests {
         try await requireCompletion("the disconnect never returned") {
             await fixture.adapter.onDisconnect(sessionID: s1, clientID: ClientID("c-s1"))
         }
-        // The newer admission of the same session, held in its end. On the join flow its flip is
-        // held too, so it is still joining when the stale timeout acts (#954 5c).
+        let s2 = SessionID("s2")
         let held = await holdFlipsOnJoinFlow(fixture)
-        let newer = startJoin(fixture, session: s1, player: PlayerID("p1"))
+        let newer = startJoin(fixture, session: s2, player: PlayerID("p1"))
         defer { newer.cancel() }
         try await requireArrival(secondEnd, "the newer join's end never reached keeperJoinReturned")
         // Since #546 B3-3d 1c-2c the newer join's answer is no lane item: the stale timeout acts
         // at once, while the newer join is still joining and its answer is held.
         try await requireCompletion("the stale timeout's chain never ended") { await staleTimeout() }
-        #expect(await fixture.adapter.isJoiningInTurn(s1), "the stale timeout failed the newer join")
+        #expect(await fixture.adapter.isJoiningInTurn(s2), "the stale timeout failed the newer join")
         secondEnd.open()
         await releaseFlips(fixture, held)
         try await stepTick(fixture)

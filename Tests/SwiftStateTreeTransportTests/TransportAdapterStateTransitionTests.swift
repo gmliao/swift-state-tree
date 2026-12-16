@@ -99,7 +99,7 @@ func testMultipleStateTransitions() async throws {
     // reconnect is a new session ID (the transport refuses an ID in use, #1159), so the guest's
     // player is the client's: every iteration joins as the same guest, and an entry the
     // previous leave left behind would refuse the next join (the land doesn't take over by
-    // name). "Multiple state transitions on one session ID, at the adapter" reuses the ID.
+    // name). "A direct join cannot reuse a disconnected session ID" reuses the ID.
     let h = try await RouterJoinHarness.make(
         definition,
         initialState: { StateTransitionTestState() },
@@ -162,8 +162,8 @@ func testMultipleStateTransitions() async throws {
 
 /// Reusing a disconnected ID violates #652. Even if a host reports another connect,
 /// the adapter must refuse the unmapped direct join before it reaches the keeper (#1178).
-@Test("Multiple state transitions on one session ID, at the adapter")
-func testMultipleStateTransitionsOnOneSessionID() async throws {
+@Test("A direct join cannot reuse a disconnected session ID")
+func testDirectJoinRefusesReusedSessionID() async throws {
     let definition = Land(
         "state-transition-test",
         using: StateTransitionTestState.self

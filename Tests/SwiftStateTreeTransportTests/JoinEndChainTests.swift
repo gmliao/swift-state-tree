@@ -89,7 +89,7 @@ private struct JoinEndChainFixture {
     let client = ClientID("c1")
 
     /// `denies`: CanJoin denies every join (r18's denied end).
-    init(denies: Bool = false) async {
+    init(denies: Bool = false, customTransport: RecordingTransport? = nil) async {
         let definition = Land("join-end-chain", using: JoinEndChainState.self) {
             AccessControl { UnverifiedTakeover() }
             Rules {
@@ -102,8 +102,10 @@ private struct JoinEndChainFixture {
         }
         await transport.setClientIDSupplierForTesting { generation in ClientID("c\(generation)") }
         keeper = LandKeeper(definition: definition, initialState: JoinEndChainState(), autoStartLoops: false)
-        adapter = TransportAdapter(keeper: keeper, transport: transport, landID: "join-end-chain")
-        await transport.setDelegate(adapter)
+        let activeTransport: any Transport = customTransport ?? transport
+        adapter = TransportAdapter(keeper: keeper, transport: activeTransport, landID: "join-end-chain")
+        if let customTransport { await customTransport.setDelegate(adapter) }
+        else { await transport.setDelegate(adapter) }
         await keeper.setTransport(adapter)
     }
 
@@ -358,7 +360,16 @@ struct JoinStartMappingTests {
     @Test("A direct join without a generation cannot revive a disconnected session",
           arguments: [false, true], [false, true])
     func directDisconnectAheadOfStart(webSocket: Bool, builder: Bool) async throws {
-        let f = await JoinEndChainFixture()
+        try await checkDisconnectedStart(await JoinEndChainFixture(), webSocket: webSocket, builder: builder)
+    }
+
+    @Test("A custom transport cannot revive a disconnected session with a direct join", arguments: [false, true])
+    func customDisconnectAheadOfStart(builder: Bool) async throws {
+        let f = await JoinEndChainFixture(customTransport: RecordingTransport())
+        try await checkDisconnectedStart(f, webSocket: false, builder: builder)
+    }
+
+    private func checkDisconnectedStart(_ f: JoinEndChainFixture, webSocket: Bool, builder: Bool) async throws {
         await f.keeper.awaitInitialization()
         let start = TestGate()
         defer { start.open() }
