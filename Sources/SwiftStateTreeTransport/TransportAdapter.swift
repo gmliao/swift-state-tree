@@ -2502,21 +2502,6 @@ package actor TransportAdapter: TransportDelegate {
     /// that reuses the ID (#531). A record that isn't live is a connection that has gone: a
     /// connection under the ID now is a later one, and a close with the old generation would
     /// be dropped by the transport, so the close goes by ID.
-    /// Whether `generation` names another connection than the one the adapter knows under the
-    /// ID: the registered one, or, before the registration, a live join attempt's (any other
-    /// generation) or a gone attempt's (an older one). The rule the disconnect and the final
-    /// frame apply (#911, #1097 I1). A decision made for another connection changes none of
-    /// the session's state, so a refusal for an older connection doesn't end the live one's
-    /// outbound (#1247 review). Nil: not another.
-    func isAnotherConnection(_ sessionID: SessionID, generation: UInt64?) -> Bool {
-        guard let generation else { return false }
-        if let current = connectionGenerations[sessionID] { return current != generation }
-        if let record = joinAttempts[sessionID], let own = record.connectionGeneration {
-            return record.isLive ? generation != own : generation < own
-        }
-        return false
-    }
-
     func closeGeneration(of sessionID: SessionID) -> UInt64? {
         connectionGenerations[sessionID] ?? joinAttempts[sessionID].flatMap { $0.isLive ? $0.connectionGeneration : nil }
     }
@@ -3242,7 +3227,7 @@ package actor TransportAdapter: TransportDelegate {
             let answer = JoinAnswer(identity: identity, playerID: playerID, ended: ended)
             await self.holds.at(.joinAnswerStep)
             return try await withCheckedThrowingContinuation { continuation in
-                self.awaitJoinAnswer(answer, thrown: thrown, clientID: clientID, credit: credit, continuation: continuation)
+                self.awaitJoinAnswer(answer, thrown: thrown, credit: credit, continuation: continuation)
             }
         }
         pendingJoinStarts[key]?.completion = completion
@@ -3251,12 +3236,7 @@ package actor TransportAdapter: TransportDelegate {
 
     /// A join's caller, waiting for its answer's decision (#546 B3-3d 1c-2c, §R16.4.1): by the
     /// attempt's identity, so two attempts of one session never read each other's answer.
-    private struct JoinAnswerCaller {
-        let clientID: ClientID
-        let continuation: CheckedContinuation<JoinResult?, any Error>
-    }
-
-    private var joinAnswerCallers: [JoinAttemptIdentity: JoinAnswerCaller] = [:]
+    private var joinAnswerCallers: [JoinAttemptIdentity: CheckedContinuation<JoinResult?, any Error>] = [:]
     /// A user-thrown error's object for its caller (#546 B3-3d 1c-2c, P16.4-b), by the attempt's
     /// identity: written by the owed command in its post's segment, taken by the answer's
     /// decision, which answers the caller with it. The transport's own object for its caller;
@@ -3264,9 +3244,9 @@ package actor TransportAdapter: TransportDelegate {
     private var joinAnswerThrown: [JoinAttemptIdentity: any Error] = [:]
 
     /// The owed command's one exit: the caller's slot, then the credited post, in one segment.
-    private func awaitJoinAnswer(_ answer: JoinAnswer, thrown: (any Error)?, clientID: ClientID, credit: MailCredit<AdapterMachine.Mail>, continuation: CheckedContinuation<JoinResult?, any Error>) {
+    private func awaitJoinAnswer(_ answer: JoinAnswer, thrown: (any Error)?, credit: MailCredit<AdapterMachine.Mail>, continuation: CheckedContinuation<JoinResult?, any Error>) {
         precondition(joinAnswerCallers[answer.identity] == nil, "two attempts with one identity (#546 §R16.4.1, P16.4-a)")
-        joinAnswerCallers[answer.identity] = JoinAnswerCaller(clientID: clientID, continuation: continuation)
+        joinAnswerCallers[answer.identity] = continuation
         if let thrown { joinAnswerThrown[answer.identity] = thrown }
         credit.post(.joinAnswered(answer))
         // Posted: the answer is the core's mail now, which the core's settle sees.
@@ -3304,7 +3284,7 @@ package actor TransportAdapter: TransportDelegate {
         guard case .joinAnswer(let taken)? = lagQuery("decideJoinAnswer", .takeJoinAnswer(identity)), let answer = taken else {
             assertionFailure("a join answer's decision found no answer (#546 B3-3d 1c-2c)")
             joinAnswerThrown.removeValue(forKey: identity)
-            caller.continuation.resume(throwing: MembershipItemRefused.ended)
+            caller.resume(throwing: MembershipItemRefused.ended)
             return
         }
         let sessionID = identity.sessionID
@@ -3322,11 +3302,8 @@ package actor TransportAdapter: TransportDelegate {
         // the caller's answer (#546 B3-3d 1c-2e).
         let cell = JoinAnswerCell.of(joinAnswerFlags(sessionID, answer.ended))
         var plan = JoinEndPlan(sessionID: sessionID, playerID: record.requestedPlayer)
-        plan.acceptedGeneration = record.connectionGeneration
         // The start's mapping (#546 B3-3d 1c-2a), taken before the keeper's join: the owed calls
         // commit it in cell 5 and undo it in every other.
-        plan.transportAsked = record.transportAsked
-        plan.acceptedByTransport = record.mappedGeneration
         plan.mappingOwner = record.mappingOwner
         var followUp: JoinEndFollowUp?
         let answerResult: Result<JoinResult?, any Error>
@@ -3342,7 +3319,7 @@ package actor TransportAdapter: TransportDelegate {
                 preconditionFailure("an inserted join's outcome carries its entry's generation (#1055)")
             }
             plan.entryGeneration = entryGeneration
-            (answerResult, followUp) = decideInsertedJoin(cell, record, &plan, clientID: caller.clientID, ledgerEnded: ledgerEnded)
+            (answerResult, followUp) = decideInsertedJoin(cell, record, &plan, ledgerEnded: ledgerEnded)
         }
         // 7 (C-M5): an inserted, unadmitted entry of a closed connection owes the player's
         // last-session clear after its leave, as a closed admission does (its undo clears).
@@ -3357,9 +3334,9 @@ package actor TransportAdapter: TransportDelegate {
         // closed admission's) belongs to a session that ended, where no retry on the same
         // session can come (Codex C-F4).
         if cell != .bound, plan.leaveGeneration != nil, answerResult.isRefusal {
-            runJoinAnswerOwed(plan, followUp, clearAfterLeave: clearAfterLeave, answerAfterLeave: (caller.continuation, answerResult))
+            runJoinAnswerOwed(plan, followUp, clearAfterLeave: clearAfterLeave, answerAfterLeave: (caller, answerResult))
         } else {
-            caller.continuation.resume(with: answerResult)
+            caller.resume(with: answerResult)
             runJoinAnswerOwed(plan, followUp, clearAfterLeave: clearAfterLeave, answerAfterLeave: nil)
         }
     }
@@ -3413,7 +3390,7 @@ package actor TransportAdapter: TransportDelegate {
     /// obligations; the answer is §3's one function (`insertedJoinAnswer`), read from the state
     /// before the writes. Every cell but `bound` leaves the entry by its generation.
     private func decideInsertedJoin(
-        _ cell: JoinAnswerCell, _ record: JoinAttemptRecord, _ plan: inout JoinEndPlan, clientID: ClientID, ledgerEnded: Bool
+        _ cell: JoinAnswerCell, _ record: JoinAttemptRecord, _ plan: inout JoinEndPlan, ledgerEnded: Bool
     ) -> (Result<JoinResult?, any Error>, JoinEndFollowUp?) {
         let sessionID = plan.sessionID
         let mapped = plan.mappingOwner != nil
@@ -3496,13 +3473,13 @@ package actor TransportAdapter: TransportDelegate {
             joinEndUndoClosed(plan)
             return (answer, JoinEndFollowUp(undoMapping: mapped, undoClosed: true))
         case .bound:
-            return bindJoin(record, plan: &plan, clientID: clientID)
+            return bindJoin(record, plan: &plan)
         }
     }
 
     /// Cell 5: the bind's writes, in the decision's segment. The admission's ticket is current
-    /// (T), so the resolve below can't fail; the rebind's renewal runs in the same segment.
-    private func bindJoin(_ record: JoinAttemptRecord, plan: inout JoinEndPlan, clientID: ClientID) -> (Result<JoinResult?, any Error>, JoinEndFollowUp?) {
+    /// (T), so the resolve below can't fail.
+    private func bindJoin(_ record: JoinAttemptRecord, plan: inout JoinEndPlan) -> (Result<JoinResult?, any Error>, JoinEndFollowUp?) {
         let sessionID = plan.sessionID, playerID = plan.playerID
         let mapped = plan.mappingOwner != nil
         guard let entryGeneration = plan.entryGeneration else { preconditionFailure("a bound join names its entry") }
@@ -3511,46 +3488,11 @@ package actor TransportAdapter: TransportDelegate {
         // The flip moved the session's ticket from its joining record to the session.
         let carried = flipped ? sessionTickets.ticket(for: SessionLifeKey(sessionID)) : joining?.ticket
         plan.slot = record.flippedSlot ?? joining?.playerSlot ?? 0
-        guard let carried, var ticket = sessionTickets.resolve(carried) else {
+        guard let carried, let ticket = sessionTickets.resolve(carried) else {
             assertionFailure("cell 5 read a current ticket in this segment")
             memberJoinAttempts.removeValue(forKey: sessionID)
             undoBindInStep(record, sessionID: sessionID)
             return (staleJoinAnswer(), JoinEndFollowUp(undoMapping: mapped, leaveGeneration: entryGeneration))
-        }
-        // Rebinding the session to another player starts a new generation: work captured for
-        // the previous player's binding must not act on it.
-        if let previous = membershipCoordinator.playerID(for: sessionID), previous != playerID {
-            guard let renewed = sessionTickets.renew(ticket) else {
-                // `resolve` above and `renew` run in one segment: the ticket can't end between.
-                assertionFailure("a ticket resolved in this segment can't fail its renewal")
-                memberJoinAttempts.removeValue(forKey: sessionID)
-                return (staleJoinAnswer(), JoinEndFollowUp(undoMapping: mapped, leaveGeneration: entryGeneration))
-            }
-            ticket = renewed
-            _ = lagQuery("endSyncLag", .lagEnd(sessionID))
-            // The previous player's deferred frames end with its ticket (#1609, Codex MF1), as at admission.
-            endInboundQueue(sessionID)
-        }
-        // The registration writes, unless the keeper's in-step admission made them (D2d step 4,
-        // #546 B3-3d 1c-2b).
-        if record.boundInStep != true {
-            applySessionPerPlayerPolicy(to: playerID, keeping: sessionID)
-            _ = membershipCoordinator.registerPlayer(
-                sessionID: sessionID,
-                playerID: playerID,
-                authInfo: record.authInfo,
-                ticket: .entry(entryGeneration)
-            )
-            membershipCoordinator.registerClient(sessionID: sessionID, clientID: clientID)
-            // The session's connection generation (see `connectionGenerations`): the transport's
-            // answer, or the accepted one for another transport. Group targets are expanded from
-            // this adapter's membership, not from the transport's maps.
-            endedSessions.remove(sessionID)
-            if plan.transportAsked {
-                if let generation = plan.acceptedByTransport { connectionGenerations[sessionID] = generation }
-            } else if let generation = plan.acceptedGeneration {
-                connectionGenerations[sessionID] = generation
-            }
         }
         logger.info("Session registered via Router: session=\(sessionID.rawValue), player=\(playerID.rawValue)")
         // Ready once registered (and its OnJoin consumed): a land without periodic sync runs

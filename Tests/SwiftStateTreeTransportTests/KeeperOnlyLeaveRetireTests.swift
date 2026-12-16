@@ -351,7 +351,7 @@ private struct RecoveryHandler: LogHandler {
 
     func log(level: Logger.Level, message: Logger.Message, metadata: Logger.Metadata?,
              source: String, file: String, function: String, line: UInt) {
-        if message.description.hasPrefix("Entry notices recovered") { count.record() }
+        if message.description == "Entry notices recovered after an overflow" { count.record() }
     }
 }
 

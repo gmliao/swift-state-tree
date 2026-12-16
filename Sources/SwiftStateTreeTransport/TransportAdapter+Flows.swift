@@ -331,7 +331,7 @@ extension AdapterFlowBehavior {
     }
 
     /// The index of the lane links' `wait` gate in a flow on both lanes (`lane`, `membership`,
-    /// `queued`, `wait`): the one link with a deadline, a registration's (#1291).
+    /// `queued`, `wait`): the link that honors an optional lane deadline (#1291).
     static let laneWaitLink = 3
 
     /// The index of the `wait` gate in a join start's flow, on its session's lane only (`lane`,
@@ -390,7 +390,7 @@ extension AdapterFlowBehavior {
             } validate: { _, _ -> FlowVerdict<Void> in .accept(()) } apply: { _, item, _ in item }
             .gate("wait", yields: MembershipItem.self, maxRuns: 64) { model, item, _ in
                 if model.ownsLanes(item) { return .open(item) }
-                // #1291: a registration with its caller's deadline waits until its instant
+                // #1291: an item with a deadline waits until its instant
                 // (absolute, so a re-park after one lane's handoff keeps it); the rest unbounded.
                 if let until = item.waitUntilNanoseconds { return .wait(.lane(item.id), until: TurnInstant(nanoseconds: until)) }
                 return .wait(.lane(item.id))

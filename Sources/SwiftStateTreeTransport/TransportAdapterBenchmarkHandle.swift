@@ -102,7 +102,7 @@ public struct TransportAdapterBenchmarkHandle<State: StateNodeProtocol>: Sendabl
         ) else { return nil }
         return Joined(
             playerID: result.playerID, sessionID: result.sessionID,
-            playerSlot: result.playerSlot, completedInTurn: result.completedInTurn
+            playerSlot: result.playerSlot, completedInTurn: true
         )
     }
 

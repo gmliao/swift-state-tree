@@ -695,7 +695,7 @@ struct JoinPendingInboundTests {
                 sites += Array(repeating: "\(function) \(kind)", count: count)
             }
         }
-        // `bindJoin` and `admitJoining` replace a live ticket and end the
+        // `admitJoining` replaces a live ticket and ends the
         // session's inbound queue there (`endInboundQueue`).
         // Ends (#1069): `endSessionOwnState` (a disconnect) and `endServerClosedSession` (a
         // supersede, a retire) end a member's ticket and its inbound queue with it.
@@ -704,11 +704,9 @@ struct JoinPendingInboundTests {
         #expect(sites == [
             "endSessionOwnState end",
             "admitJoining issue",
-            "endServerClosedSession end", "abandonJoining end", "bindJoin renew",
+            "endServerClosedSession end", "abandonJoining end",
         ], "a new site that renews, issues or ends the session's ticket must end its inbound queue; list it here")
-        for replacing in ["bindJoin", "admitJoining"] {
-            #expect(bodies[replacing]?.contains("endInboundQueue(sessionID)") == true, "\(replacing) doesn't end the inbound queue")
-        }
+        #expect(bodies["admitJoining"]?.contains("endInboundQueue(sessionID)") == true, "admission does not end the inbound queue")
         #expect(bodies["endSessionOwnState"]?.contains("endInboundQueue(sessionID)") == true, "the disconnect doesn't end the inbound queue")
         #expect(bodies["endServerClosedSession"]?.contains("endInboundQueue(old)") == true, "the supersede's and the retire's end doesn't end the inbound queue")
         #expect(bodies["abandonJoining"]?.contains("discardDeferredInbound(of: sessionID)") == true, "the abandon doesn't discard the deferred frames")

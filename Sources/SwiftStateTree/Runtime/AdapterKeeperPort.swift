@@ -52,11 +52,9 @@ package protocol AdapterKeeperPort: LandKeeperProtocol {
     /// has moved on, in the same keeper step (#1586).
     func leaveEntryOrIdentity(playerID: PlayerID, generation: Epoch, clientID: ClientID, sessionID: SessionID?) async throws
     func entrySession(for playerID: PlayerID) -> (clientID: ClientID?, sessionID: SessionID?, generation: Epoch)?
-    /// Installs the adapter's entry notice sink at its init (#546 row c), only into an empty
-    /// slot: the keeper posts every entry insert, removal and clear to it. False when the keeper
-    /// has another adapter's sink: this one stays unbound until a binding change (`setTransport`
-    /// with this adapter, or its first request's bind) installs it, and the sink it replaces is
-    /// then no longer current, so that adapter's registrations refuse (`.entryReplaced`).
+    /// Installs the adapter's sink for entry removals if the slot is empty (#546 row c).
+    /// Returns false if another sink occupies the slot. Binding a transport that owns a
+    /// sink makes that sink current for subsequent removals.
     nonisolated func installEntryNoticeSink(_ sink: KeeperEntryNoticeSink) -> Bool
 
     // MARK: Inputs and the freeze

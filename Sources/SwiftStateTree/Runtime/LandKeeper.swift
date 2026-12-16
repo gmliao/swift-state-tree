@@ -1349,13 +1349,8 @@ public actor LandKeeper<State: StateNodeProtocol>: LandKeeperProtocol, DomainMem
     /// `performInitialization`. When `false`, the land syncs only when someone requests it.
     public nonisolated var hasPeriodicSync: Bool { behavior.hasPeriodicSync }
 
-    /// The player's entry as the keeper's joins left it: its client and its last session, or
-    /// nil when the player has no entry. The realtime adapter's `registerSession` reads it to
-    /// refuse a registration whose session the entry doesn't name (#531), by the rule of
-    /// `rejectSenderIfSuperseded`, and binds the session's input to the entry's `generation`
-    /// (#1055). A synchronous read: the adapter shares this executor, so the read and its bind
-    /// are one segment. The core forward (`forwardSync`, `assumeIsolated`) keeps it synchronous;
-    /// it must stay so.
+    /// Returns the current entry's client, last session and generation, or nil if the player
+    /// has no entry. The live keeper reads all three together on its turn core.
     package func entrySession(for playerID: PlayerID) -> (clientID: ClientID?, sessionID: SessionID?, generation: Epoch)? {
         if let liveTurns {
             let entry = forwardSync(to: liveTurns) { $0.entrySession(for: playerID) }
@@ -5453,7 +5448,7 @@ extension KeeperModel {
     func bindEntryNoticeSink(_ behavior: KeeperBehavior, of port: any LandKeeperTransport) {
         guard behavior.config.mode == .live, let owner = port as? any KeeperEntryNoticeSinkOwner else { return }
         if behavior.entryNotices.bind(owner.entryNoticeSink) { // lint-allow: bare-port: a package requirement whose one conformer (TransportAdapter) answers a stored reference; no host code runs
-            behavior.logger.debug("Entry notice sink replaced by the bound adapter's: the earlier adapter's registrations refuse (.entryReplaced)", metadata: [
+            behavior.logger.debug("The bound adapter replaced the previous entry notice sink", metadata: [
                 "replacements": .stringConvertible(behavior.entryNotices.replacements),
             ])
         }

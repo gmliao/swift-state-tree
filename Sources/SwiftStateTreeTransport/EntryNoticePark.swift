@@ -2,13 +2,10 @@ import Foundation
 import Synchronization
 import SwiftStateTree
 
-/// Tests (#1069): parks the keeper's entry notices at the adapter's deliver, before they reach
-/// its core's mailbox, so a row can step the keeper's removal and still read the adapter as
-/// it was before the notice: its `entryMarks` unchanged, its sessions still bound. The release
-/// posts the parked notices in order through the sink, as if delivered then.
+/// Tests can hold entry removals before they reach the adapter's mailbox (#1069).
+/// A test can then inspect the still-bound sessions after the keeper removes an entry.
 ///
-/// Every notice kind is parked (inserted, removed, cleared), first in first out, so the order
-/// the keeper posted them in is the order the core takes them in.
+/// Releasing the hold posts the removals through the sink in the order the keeper sent them.
 ///
 /// While parked, the sink reports every notice accepted: the sink stays `live` and no overflow
 /// is simulated. A row about a lost notice needs a real refusal (a full mailbox), never this

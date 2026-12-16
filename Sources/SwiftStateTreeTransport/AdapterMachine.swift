@@ -566,8 +566,7 @@ package struct AdapterMachine: FlowHost {
         return answerLag(query, &turn)
     }
 
-    /// A keeper notice (row c): an insert raises `currentAt`, a removal `retiredThrough` and asks
-    /// for the retire of the sessions bound to the removed entry (#1069).
+    /// A keeper removal requests retirement of sessions bound to that entry's generation (#1069).
     package mutating func handleMail(_ mail: Mail, _ turn: inout MailTurn<AdapterMachine>) {
         turn.behavior.entryNoticeSink.recoverAfterMailboxTake()
         switch mail {

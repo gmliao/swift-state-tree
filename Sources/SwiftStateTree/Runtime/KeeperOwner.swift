@@ -697,7 +697,7 @@ extension LiveLandTurns {
     struct EntrySession: Sendable {
         let clientID: ClientID?
         let sessionID: SessionID?
-        /// The entry's generation, which `registerSession` binds the session's input to (#1055).
+        /// Identifies this entry even if the player rejoins with the same client and session IDs.
         let generation: Epoch
     }
 

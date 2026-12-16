@@ -532,8 +532,7 @@ struct IntakeAdmittedMembershipTests {
         arguments: IntakeFenceInput.allCases
     )
     func registeredSessionLeaveInWindow(_ input: IntakeFenceInput) async throws {
-        // Both paths since #700 4d-5 PR C: the public `registerSession` reads `entrySession`,
-        // which the facade forwards to the core.
+        // The host uses admitJoin with a response builder and awaits the flip before sending.
         let f = await IntakeFenceFixture()
         try await f.hostJoin()
         defer { f.resumeOnExit() }

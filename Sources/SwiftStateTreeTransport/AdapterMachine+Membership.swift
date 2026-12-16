@@ -80,13 +80,6 @@ package struct JoinEndPlan: FlowValue, Equatable {
     package var leaveGeneration: Epoch? = nil
     /// The session's slot, from its admission.
     package var slot: Int32 = 0
-    /// The connection generation the attempt was accepted for; nil: the live one.
-    package var acceptedGeneration: UInt64? = nil
-    /// Whether the transport was asked (a `WebSocketTransport`).
-    package var transportAsked: Bool = false
-    /// The transport's answer: the mapped connection's generation; nil when it refused or
-    /// wasn't asked.
-    package var acceptedByTransport: UInt64? = nil
     /// The owner token of the transport's hold on this end's mapping (#1274, #546 B3-4 D2):
     /// committed after a bind that bound, undone otherwise.
     package var mappingOwner: UInt64? = nil

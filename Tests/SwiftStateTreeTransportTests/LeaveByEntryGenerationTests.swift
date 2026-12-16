@@ -49,7 +49,7 @@ func directJoinWithForeignClientIDIsLeftByDisconnect() async throws {
 
 /// #1069: wait for the host's keeper-only leave to retire the session (4018) before rejoining,
 /// so the session's later disconnect finds no member and leaves nothing: the rejoined entry is
-/// the host's to leave (`registerSession`'s contract). Before #1069 the disconnect left it.
+/// the host's to leave. Before #1069 the disconnect left it.
 @Test("A host's keeper-only leave and rejoin under the session's own IDs: the leave retires the session, and the rejoined entry stays the host's (#1069)")
 func rejoinedEntryUnderTheSameIDsStaysAfterTheRetire() async throws {
     let f = try await rejoinFixture()

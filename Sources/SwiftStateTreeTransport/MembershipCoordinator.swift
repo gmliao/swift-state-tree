@@ -96,11 +96,9 @@ final class MembershipCoordinator: Sendable {
             sessionToAuthInfo[sessionID] = authInfo
         }
         admittedTickets[sessionID] = ticket
-        // A re-registration of the same membership (an in-turn join registers its player at
-        // admission and again at transport registration) keeps its stamp, so events queued in
-        // between with it stay current (#69). Bound means the session maps to this player and
-        // has a live version; every way a membership ends removes one of the two, so this can
-        // only keep the current admission's binding.
+        // Reusing a live session-player binding preserves its stamp, so queued events
+        // for that membership stay current (#69). Ending the membership removes the
+        // player mapping or the version, preventing a later admission from reusing it.
         if sessionToPlayer[sessionID] == playerID, let version = membershipVersionBySession[sessionID] {
             return MembershipStamp(playerID: playerID, version: version)
         }
