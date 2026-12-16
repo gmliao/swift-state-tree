@@ -331,6 +331,9 @@ package struct AdapterMachine: FlowHost {
     /// Each running drain's session, from its start until its last dispatch's result: a drain
     /// always has one dispatch out while it is here.
     package var inboundDrainsOut: [UInt64: SessionID] = [:]
+    /// Appends (`.inboundQueued`) that found no queue: none is expected, since the ingress reads
+    /// the queue in the segment that sends the append. Counted, never routed (tests read it).
+    package var inboundQueuedWithoutQueue: Int = 0
 
     /// The debug freeze (#1312 M4, `AdapterMachine+Freeze.swift`): the held span, if any.
     package var freeze: AdapterFreeze? = nil

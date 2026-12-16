@@ -56,9 +56,12 @@ extension AdapterMachine {
         case let .inboundDrainStart(sessionID, frames, bytes, runs):
             startInboundDrain(sessionID, frames: frames, bytes: bytes, runs: runs, &turn)
         case let .inboundQueued(sessionID, frame):
-            // The ingress checked the bound in the segment that sent this; a session whose queue
-            // ended since (it can't, between the read and this step) drops nothing here.
-            guard var queue = inboundQueues[sessionID] else { return }
+            // The ingress read the queue in the segment that sent this, and nothing steps between
+            // that read and this step; a frame that still finds no queue is counted, not routed.
+            guard var queue = inboundQueues[sessionID] else {
+                inboundQueuedWithoutQueue += 1
+                return
+            }
             queue.frames.append(frame)
             queue.bytes += frame.count
             inboundQueues[sessionID] = queue

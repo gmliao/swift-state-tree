@@ -194,6 +194,7 @@ private func bounded(_ what: String, _ work: @escaping @Sendable () async -> Voi
     }
 }
 
+#if DEBUG
 /// What a body run in the adapter's core segment saw (row m4).
 private final class SegmentNotes: @unchecked Sendable {
     private let lock = NSLock()
@@ -211,6 +212,7 @@ private final class SegmentNotes: @unchecked Sendable {
         return (ran, queuedInSegment)
     }
 }
+#endif
 
 /// A router, its transport and one land, with a session connected.
 private struct PendingHarness {
@@ -490,6 +492,8 @@ struct JoinPendingInboundTests {
         #expect(await h.log == ["joined", "a", "b"])
     }
 
+    // `runInCoreSegmentForTesting` is a debug build's hook.
+    #if DEBUG
     @Test("A drain started by a commit inside the core's running segment begins before the core's next input (#1312 M1, row m4)")
     func drainStartQueuedInTheCoreSegment() async throws {
         let h = try await PendingHarness.make()
@@ -524,6 +528,7 @@ struct JoinPendingInboundTests {
         }
         #expect(await h.log == ["joined", "a", "b", "late"])
     }
+    #endif
 
     @Test("A frame sent while its drain dispatches the first deferred one waits behind the rest")
     func orderAcrossTheFlip() async throws {
