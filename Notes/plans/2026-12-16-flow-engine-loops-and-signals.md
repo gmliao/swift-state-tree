@@ -435,6 +435,10 @@ Nothing in the three needs a link that leads back, a body that awaits, or a sign
   - "§4.2's marking cells play on a signal into a waiting instance": **verified** for `keep` and for the cancelling exit (P3, green ×3). The `abandons` cell is **red** on the prototype (P3), which gives engine requirement E1.
   - "M1 and M4 fit": on paper (§4.1, §4.3), checked by their PRs' unchanged rows.
 
+## Limits
+
+- **A deliberate move of the `~Copyable` `FlowOpaquePayload` into a captured `Mutex` (a swap) still compiles: the same hole as X3.** The second track found it on rev 0.2 (E1–E3). Under the maintainer's bar (§3.1: accidental shapes are guarded, a deliberate bypass isn't), it is a documented limit, not a guard. The D4 free-identifier lint flags the capture that the swap needs.
+
 ## Probes
 
 Probes: P1, P2, P3a, P3 — rev 0; P3b — rev 0.1: `Notes/plans/probes/2026-12-16-flow-engine-loops-and-signals/P1-engine-facts.sh`, `Notes/plans/probes/2026-12-16-flow-engine-loops-and-signals/P2-host-entry-ends.sh`, `Notes/plans/probes/2026-12-16-flow-engine-loops-and-signals/P3a-caller-token.sh` (with its two `.swift` files), `Notes/plans/probes/2026-12-16-flow-engine-loops-and-signals/P3-signal-prototype.sh` (with `P3-signal-prototype.patch`), each with its `.out` beside it.
@@ -452,3 +456,5 @@ Probes: none — rev 0.1's wording against the maintainer's bar for the guards (
 Probes: none — rev 0.1's fold of Review's should (the postponed signals' composition in one step) and nit (the capture lint as a free-identifier rule): plan text and rows only.
 
 Probes: none — rev 0.2's fold of Review's triage (D2, D5, D3, D4 and a nit): plan text and rows; D2 reads `Flow.swift:3063–3074` at 5132e7f72, quoted.
+
+Probes: none — the Limits line Review's final GO asked for (the second track's finding on rev 0.2: the payload's swap into a captured `Mutex` compiles), plan text only.
