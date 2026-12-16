@@ -49,8 +49,22 @@ actor Opcode107RecordingTransport: Transport {
 
     /// The closes with a code, in order (`closeSession(_:with:)`).
     private(set) var closes: [SessionClose] = []
+    /// The sessions of those closes, in the same order (#1580: the lag pass's close order).
+    private(set) var closedSessions: [SessionID] = []
+    private var closeWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
     func closeSession(_ sessionID: SessionID, with close: SessionClose) async {
         closes.append(close)
+        closedSessions.append(sessionID)
+        let ready = closeWaiters.filter { $0.count <= closes.count }
+        closeWaiters.removeAll { $0.count <= closes.count }
+        for waiter in ready { waiter.continuation.resume() }
+    }
+
+    /// Returns once `count` closes have reached the transport: the adapter closes a session
+    /// from a task, after the decision's turn.
+    func waitForCloses(_ count: Int) async {
+        if closes.count >= count { return }
+        await withCheckedContinuation { closeWaiters.append((count, $0)) }
     }
 }
 

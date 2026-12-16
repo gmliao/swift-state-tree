@@ -153,6 +153,14 @@ private struct SessionSendQueue: Sendable {
                 flushWaiters.endAll()
             }
             for await element in stream {
+                // A cancelled drain still reads what the stream buffered (an `AsyncStream` hands
+                // out buffered elements after `finish`). The at-once close cancels the drain, and
+                // that cancel decides: nothing queued behind it goes out, and no close marker
+                // behind it runs its close (#1603). A send already with the connection completes,
+                // and so does one for an element taken just before the cancel; on NIO a send that
+                // lands after the close is dropped (`sendOnLoop` checks `isClosed`), so that
+                // element goes out before the close frame or not at all.
+                if Task.isCancelled { break }
                 let data: Data
                 let kind: WebSocketFrameKind
                 switch element {
