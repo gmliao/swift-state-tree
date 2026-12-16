@@ -163,3 +163,5 @@ Probes: P2 — `Notes/plans/probes/2026-12-15-1069-keeper-only-leave/P2-close-co
 Probes: none — rev 0.3.1 folds Review's read: S1 reads #1609's `sessionTicketSiteCensus` at 6201a75cd (`git show`: `renew`/`issue` sites only, `joinEndBind` named); S2 reads `KeeperEntryNotices.swift` (`overflowed`/`recovered`) on main; S4 reads the SDK's 4017 test and `git grep -i reconnect sdk/ts/src` (no reconnect by close code); no new probe file.
 
 Probes: P2 rerun at rev 0.3.1's head after the rebase on dbf0abdfa (its output replaced: the earlier header named a commit the rebase dropped). Rev 0.3.1's second-track folds read three things on main dbf0abdfa by `git show`: TransportAdapter:2113 (`registerSession`'s ticket); `AdapterLateRegistrationTests` :355–377; and `OutboundWriter.enqueue`'s refusals. No new probe file.
+
+Probes: none — rev 0.3.2 is the code PR's plan edit: its two findings (a takeover's kick, a join answer's owed leave) came from the code's own test rows on the first run (`RoutedJoinSupersededAtFlipTests`, TakeoverRetiresOldSessionTests' teardown rows and r23c red), which are kept as the PR's rows, with the takeover's worst-exit row added; no probe file.
