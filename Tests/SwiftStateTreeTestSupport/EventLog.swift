@@ -16,13 +16,16 @@ package final class EventLog: @unchecked Sendable {
     private var stored: [String] = []
     private var waiters: [Int: Waiter] = [:]
     private var nextWaiterID = 0
-    /// Waits whose hang bound ran out before they registered.
-    private var expiredWaiterIDs: Set<Int> = []
+    /// Reserved until registration. Cancellation or expiry can take the reservation first.
+    private var registering: Set<Int> = []
 
     package init() {}
 
     /// Every event so far, in order.
     package var events: [String] { lock.withLock { stored } }
+
+    /// Registered waits still eligible for an append.
+    package var waiterCount: Int { lock.withLock { waiters.count } }
 
     /// Appends `event` and resumes every wait whose condition the log now meets.
     package func append(_ event: String) {
@@ -36,13 +39,13 @@ package final class EventLog: @unchecked Sendable {
         for continuation in ready { continuation.resume(returning: true) }
     }
 
-    /// Waits until the log meets `condition`; resumed by `append`, not by polling. `false` after
-    /// `testHangBound`, when the event never comes. `condition` runs under the log's lock, on the
-    /// appending thread: it must not call back into the log.
+    /// Returns true when the log meets `condition`, or false on cancellation or `testHangBound`.
+    /// The condition runs under the log's lock and must not call back into the log.
     @discardableResult
     package func waitFor(_ condition: @escaping @Sendable ([String]) -> Bool) async -> Bool {
         let id = lock.withLock { () -> Int in
             defer { nextWaiterID += 1 }
+            registering.insert(nextWaiterID)
             return nextWaiterID
         }
         let hangGuard = Task { [weak self] in
@@ -50,20 +53,18 @@ package final class EventLog: @unchecked Sendable {
             self?.expire(id)
         }
         defer { hangGuard.cancel() }
-        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            lock.lock()
-            if condition(stored) {
-                lock.unlock()
-                continuation.resume(returning: true)
-                return
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let result: Bool? = lock.withLock {
+                    guard registering.remove(id) != nil else { return false }
+                    if condition(stored) { return true }
+                    waiters[id] = Waiter(condition: condition, continuation: continuation)
+                    return nil
+                }
+                if let result { continuation.resume(returning: result) }
             }
-            if expiredWaiterIDs.remove(id) != nil {
-                lock.unlock()
-                continuation.resume(returning: false)
-                return
-            }
-            waiters[id] = Waiter(condition: condition, continuation: continuation)
-            lock.unlock()
+        } onCancel: {
+            self.expire(id)
         }
     }
 
@@ -75,11 +76,8 @@ package final class EventLog: @unchecked Sendable {
 
     private func expire(_ id: Int) {
         let waiter: Waiter? = lock.withLock {
-            guard let waiter = waiters.removeValue(forKey: id) else {
-                expiredWaiterIDs.insert(id)
-                return nil
-            }
-            return waiter
+            registering.remove(id)
+            return waiters.removeValue(forKey: id)
         }
         waiter?.continuation.resume(returning: false)
     }
