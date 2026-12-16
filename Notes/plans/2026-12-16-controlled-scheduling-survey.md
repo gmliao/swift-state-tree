@@ -187,6 +187,8 @@ Results (verified, `P3-inbound-ticket-invariant.out`; debug, one run each):
 
 The per-step check missed M8, and the diagnostic says why: M8's break is made in the adapter's actor code (`registerBind` renews the session ticket, `sessionTickets.renew`), not in a core step, and no core step runs while the stale queue lives (the flush-time check saw a queue in 1 of its 45 steps). A check placed at the renew catches it at once: `queue started under s-pending@1, ticket now s-pending@2`.
 
+Probes (rev 0.2.3): the release run is the last section of `Notes/plans/probes/2026-12-16-controlled-scheduling-survey/P3-inbound-ticket-invariant.out`.
+
 **Verdict (c).** Partial, and an argument for #1312's later steps. A check after each core step catches a break of a rule whose state the core owns; #1609's rule spans the core's inbound queue and the actor's `sessionTickets`, so the step that breaks it isn't a core step and the check never runs at it. Two ways to close it: move the session tickets into the adapter's core (#1312's later steps; then every renew is a step and the per-step check sees it), or check at each ticket mutation (a census in another form). The first is the structural answer this probe argues for. Cost in debug: about 3 µs a check, 10 ms over the module's 1470 tests; release (`-c release -Xswiftc -enable-testing`, the module's 1426 tests the release build runs): 3216 checks, about 1.1 µs each, 3 ms in all over a 6.0 s run, 0 violations. Time only: allocations per check were not measured (the check reads the model's queue keys into a sorted array, so at least one allocation per check with a queue).
 
 ### P4: #1069's invariant across the two cores (part d)
