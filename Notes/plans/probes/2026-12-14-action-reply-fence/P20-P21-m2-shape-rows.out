@@ -1,0 +1,22 @@
+# commit ca33e7d643e49b95f69ab83cb25df4865321e9c6 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== run 1
+✔ Test "A request abandoned in the step that made it, before its worker started, has its worker cancelled at the launch" with 2 test cases passed after 0.004 seconds.
+✔ Suite "An abandoned request's worker is cancelled (structured cancellation)" passed after 0.004 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.004 seconds.
+✔ Test "A disconnect while submitAction returns a pending job: no task is tracked, nothing is sent, the slot is read" passed after 0.020 seconds.
+✔ Suite "Adapter: actions with resolvers don't block the session's chain (tick lands)" passed after 0.020 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.020 seconds.
+== run 2
+✔ Test "A request abandoned in the step that made it, before its worker started, has its worker cancelled at the launch" with 2 test cases passed after 0.001 seconds.
+✔ Suite "An abandoned request's worker is cancelled (structured cancellation)" passed after 0.001 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.001 seconds.
+✔ Test "A disconnect while submitAction returns a pending job: no task is tracked, nothing is sent, the slot is read" passed after 0.017 seconds.
+✔ Suite "Adapter: actions with resolvers don't block the session's chain (tick lands)" passed after 0.017 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.017 seconds.
+== run 3
+✔ Test "A request abandoned in the step that made it, before its worker started, has its worker cancelled at the launch" with 2 test cases passed after 0.001 seconds.
+✔ Suite "An abandoned request's worker is cancelled (structured cancellation)" passed after 0.001 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.001 seconds.
+✔ Test "A disconnect while submitAction returns a pending job: no task is tracked, nothing is sent, the slot is read" passed after 0.016 seconds.
+✔ Suite "Adapter: actions with resolvers don't block the session's chain (tick lands)" passed after 0.016 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.016 seconds.
