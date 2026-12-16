@@ -1,0 +1,13 @@
+# commit 4dfad41bbd4b6cecd43b8b7f2e18a88b69cc28b7 · Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== run 1
+✔ Test "A client event's error reply goes only to the membership the event came in under: after a leave and a join under the same session ID it is dropped (#1039)" with 2 test cases passed after 0.052 seconds.
+✔ Suite "Frames of a session whose join waits for its flip (#69)" passed after 0.052 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.052 seconds.
+== run 2
+✔ Test "A client event's error reply goes only to the membership the event came in under: after a leave and a join under the same session ID it is dropped (#1039)" with 2 test cases passed after 0.037 seconds.
+✔ Suite "Frames of a session whose join waits for its flip (#69)" passed after 0.037 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.037 seconds.
+== run 3
+✔ Test "A client event's error reply goes only to the membership the event came in under: after a leave and a join under the same session ID it is dropped (#1039)" with 2 test cases passed after 0.049 seconds.
+✔ Suite "Frames of a session whose join waits for its flip (#69)" passed after 0.049 seconds.
+✔ Test run with 1 test in 1 suite passed after 0.050 seconds.
