@@ -1,11 +1,11 @@
 # Bound work inside one turn-core entry (#1088)
 
-Revision 0.2, open decision, 2026-12-16. Source locations refer to ca33e7d64. The failure is a machine producing an unbounded chain of **completed** steps in one synchronous entry. A timer, cancellation or close waiting on that executor cannot interrupt it. A step that never returns needs separate supervision. The job-to-job paths of #1076 are outside this change.
+Revision 0.3, open decision, 2026-12-16. Source locations refer to ca33e7d64. The failure is a machine producing an unbounded chain of **completed** steps in one synchronous entry. A timer, cancellation or close waiting on that executor cannot interrupt it. A step that never returns needs separate supervision. The job-to-job paths of #1076 are outside this change.
 
 ## Three decisions for the maintainer
 
-1. **Should one runaway machine stop the service or just its land?** I recommend stopping the process only for a proven machine-contract violation (a2), consistent with the core's existing checks. Ordinary land handlers cannot create the three loops through the supported API, but a large finite workload could still exceed a numeric limit, so keep shared hosts on land containment (a1) unless that risk is ruled out.
-2. **How much work should one request be allowed to cause?** Start with 1,048,576 steps including work the request generates, and save that number with each recording. Validate the largest supported loads before enforcement, since a lower limit catches bugs sooner but may reject valid work.
+1. **What should happen when one request keeps generating work?** I recommend first logging how many steps valid requests take without interrupting them, then stopping the process only when a request exceeds a limit well above the measured maximum. If other lands must stay online, choose the more expensive single-land shutdown in PR 2 instead.
+2. **Must replay independently verify why work stopped?** During the measurement freeze, I recommend counting only while the service runs and logging a stop marker, so replay reports the decision as “unverifiable.” Independent verification would require changing the frozen recording format to save the limit and identify which request caused each step.
 3. **Should other work get a turn before that limit?** I recommend keeping today's ordering for now. Sharing time helps responsiveness, but it changes when a close can run and adds ordering information to replay.
 
 ## Which failure policy applies?
@@ -35,17 +35,17 @@ Scope this conclusion to ordinary Rules, handlers and resolvers on the live keep
 | selfQuery | The same flush never calls query. The sync facade checks for reentry before calling query (Runtime/KeeperOwner.swift:48–71, 103–132). The typed answers in Runtime/KeeperMachine.swift:1860–1985 cannot install a new flush callback. Land/LandContext.swift:232–253 emits events or requests sync through a scoped output handler. Neither is a KeeperOutput asking another question. |
 | abandonLoop | Runtime/KeeperMachine.swift:1340–1364 gives a flow first refusal, otherwise ends a tracked sync follow-up or returns. It removes that record at :2305–2306. SwiftStateTurns/Flow.swift:1927–1976 retires a closed request or routes failure through a framework definition. Runtime/KeeperFlows.swift:87–99 selects those definitions (KeeperJoinFlow.swift:12–14, KeeperLeaveFlow.swift:16–19, KeeperDrainFlow.swift:19–20, KeeperInitializationFlow.swift:28–29). A resolver supplies data, never a Turn, request key or handleAbandoned override. It cannot install the probe's restart, arm and end cycle. |
 
-The apparent escape through `LandContext.serverInputs` is asynchronous (Land/ServerInput.swift:79, Runtime/LandKeeper.swift:1131–1134, Runtime/KeeperOwner.swift:411–424). A result enters via the owner's admission query or a call, outside the synchronous handler. Resolver execution similarly leaves the step (Runtime/LiveLandTurns.swift:662–675). A user can generate more **entries** this way, which is #1076 territory. This analysis excludes the three specific loops, not every conceivable source of many steps. Before selecting a2 for a host, establish an upper bound on legal fan-out, including teardown and barrier releases. If no such bound exists, keep a1 or instrument without stopping until containment is available.
+The apparent escape through `LandContext.serverInputs` is asynchronous (Land/ServerInput.swift:79, Runtime/LandKeeper.swift:1131–1134, Runtime/KeeperOwner.swift:411–424). A result enters via the owner's admission query or a call, outside the synchronous handler. Resolver execution similarly leaves the step (Runtime/LiveLandTurns.swift:662–675). A user can generate more **entries** this way, which is #1076 territory. This analysis excludes the three specific loops, not every conceivable source of many steps. The supported API supplies no universal bound on valid work. Measure it before choosing the limit, and repeat that measurement when workload limits or machine behavior change.
 
 ## What to count
 
-Use a draft inclusive limit of 1,048,576 machine steps. Completing exactly N with no successor is legal. Refuse the attempted N+1 before it changes the machine. Count work, never elapsed time. A dispatch ordinal is unsuitable because an entry boundary can increment it without a step and mail can step without incrementing it.
+Use 1,048,576 machine steps as a measurement reference only. Choose the inclusive enforcement limit N after Phase 0. Completing exactly N with no successor is legal. Refuse the attempted N+1 before it changes the machine. Count work, never elapsed time. A dispatch ordinal is unsuitable because an entry boundary can increment it without a step and mail can step without incrementing it.
 
 Paths below are relative to Sources/SwiftStateTurns unless qualified.
 
 The existing caps cover specific work. `mailBudget` takes mailbox capacity per live entry (TurnActor.swift:145, 296–297). `maxReleasesPerBatch` limits parked releases per segment (:1005, 1034–1055). `maxFiresPerWake` admits 64 live deadlines per wake (TurnCore.swift:506 and TurnActor.swift:614–617). None bounds repeated deferred sends, nested answers or abandonment. The proposed step count spans those paths as well as capped work.
 
-- Put a remaining count next to `inSegment` in TurnCore.swift:158. Select the logical root in TurnActor.swift:135–146 before taking mail. Initialize its count only on the first admission. A replay or continuation restores the recorded or inherited account. A single entry can run a products-first segment at :265–283 and then its own work. Resetting at runSegment would buy another allowance. Audit timer wake collection (:614–634) and deadline firing (:679–734) separately. Repeated beginEntry calls inside a synchronous host loop are separate logical entries, not a bound on that host loop.
+- Put a remaining count next to `inSegment` in TurnCore.swift:158. Select the logical root in TurnActor.swift:135–146 before taking mail. Initialize its count only on the first admission. A slicing continuation restores the inherited count. Only the full recording option below restores counts in replay. A single entry can run a products-first segment at :265–283 and then its own work. Resetting at runSegment would buy another allowance. Audit timer wake collection (:614–634) and deadline firing (:679–734) separately. Repeated beginEntry calls inside a synchronous host loop are separate logical entries, not a bound on that host loop.
 - Charge the common step prologue at TurnCore.swift:676–683 before the write borrow. It covers normal, stale, abandoned, mail and answer steps (:710–750) and Barrier.swift:441–444. For a recoverable refusal reserve the step **before** taking ownership of its input or advancing its ordinal. A check in enterStep alone is too late for recovery. Keep the charge in one place, with an assertion that the reservation is consumed exactly once. Count a parked input on execution, never on enqueue.
 - The driver is TurnActor.swift:991–1068. After products, it takes mail, abandonment, wait endings, deferred sends, parked releases and due follow-ups in that order. A flush self-send queues at :399–406 and runs at :1027–1032. An abandonment steps at :1015–1021. The release cap at :1034 only governs parked releases.
 - A flush self-query at :121–126 takes an answer synchronously. It skips beginEntry inside the segment and can emit the next output on every pass through drainProducts (:1113–1122). The outer loop may never regain control. Check the query itself, including multiple calls in one flush. Mail also drains products at :296–303. Never suspend a write borrow, split validate from apply, or separate a commit from effects and reply (handler principles 2, 6 and 7).
@@ -57,11 +57,19 @@ The existing caps cover specific work. `mailBudget` takes mailbox capacity per l
 
 P4 recorded a 20-mail chain with capacity eight. Live steps per entry were **[1, 9, 8, 4]** and replay's were **[1, 21, 0]**. The machine logs and step totals agreed. A naive physical reset with N = 10 would accept the live run and trip only in replay. This is a counterexample to identical grouping, not a proposal to limit self-mail (#1076).
 
-### Recording rule
+### What belongs to one request?
 
-Save **N**, the counting-rule version and policy in the record header before admitting work. Assign a logical root ID at external admission and attach it to each charged item. Synchronous sends, answers, abandonment and their descendants inherit the root. A continuation created solely by slicing keeps it too. A distinct external admission, worker return, scheduled timer or normal #1076 job starts fresh. For mailbox work, record the root with each hand-out, including the first item of a new live wake. If work from several roots shares an entry, restore each root's own count when switching. Do not charge unrelated mail merely because the physical take ran first. Retire a count when its last descendant completes. This requires accounting for pending products and outstanding continuations, not a global reset when beginEntry runs.
+A logical root is the request that started a chain of work. Assign it at external admission. Synchronous sends, answers, abandonment and their descendants inherit the current root. A continuation created solely by slicing keeps it too. A distinct external admission, worker return, scheduled timer or normal #1076 job starts fresh. When different roots share an entry, restore each count on return and retire it after its last descendant. A single counter reset at beginEntry cannot do this.
 
-Replay uses the recorded assignments, never a physical job boundary. With identical steps per root, attempted N+1 is a derived output. Check the recorded root and terminal ordinal against that output. A truncated record may lack the input or descendants that caused the trip. Mark that prefix incomplete and do not infer a successful end or a failure from missing data. For older formats lacking the header or assignments, report the budget verdict as unverifiable rather than substituting the local configuration.
+**Mail posted by the root's own flush starts a fresh root at hand-out**, even if the current entry takes it immediately (TurnActor.swift:174–185, 296–303, 320–328). The post crosses the mailbox boundary. Its live chain already spends mailBudget and hands back the executor when that runs out. This keeps self-mail in #1076 path D and synchronous self-send in #1088 path E. Synchronous work generated by a mail handler counts against that mail's root. With N = 10, P4's 20 separate mail deliveries should not trip the limit under either grouping.
+
+### Two recording options
+
+The measurement rounds freeze the record format. Sources/SwiftStateTree/Runtime/ReevaluationRecordLog.swift:23–29 defines the 3.5 preamble, :57–95 defines the header, turn and footer fields and :275–282 checks reader compatibility.
+
+**Live only (recommended for PR 1).** Count in memory, keeping ownership on deferred work. Phase 0 logs observations only. In Phase 1 write a best-effort terminal marker to the host diagnostic log before stopping, with recording correlation ID, limit, root, count and step kind. Keep it outside the frozen file. No new header, per-step bytes or reader migration. Replay can verify the surviving state prefix and display the marker if available, but must report the budget verdict as **unverifiable** even when the marker exists. A lost marker is not evidence of success.
+
+**Full replay (after the freeze).** This is a record-format change. Version the format, save N, counting-rule version and policy in the header, and persist the root ID for every charged item and mail hand-out. Record enough step and terminal ordering to compare the attempted N+1 under different job schedules. This adds recording work and storage proportional to charged items, reader and writer changes, migration tests and a new measurement baseline. Include these in PR 1 only if independent verification is required and the freeze is lifted. Replay derives the trip from the complete charged sequence and assignments. For missing inputs, truncated traces or older records without assignments, return **unverifiable**.
 
 Core mail replay differs from land reevaluation. SwiftStateTree/Runtime/LandKeeper+ReplayLegacy.swift:311–345 groups by input sequence and pass ordinal, and :782–810 processes pending actions or recorded passes and honors replayFailureEnd. It does not run every live driver step. Until the record reproduces those steps, use an explicit terminal marker for the land failure and verify the available state prefix separately. A process stop cannot guarantee that marker reaches storage.
 
@@ -75,13 +83,13 @@ A synchronous query returns an arbitrary `M.Answer`. There is no universal refus
 
 Preserve fixed answers before failing unresolved callers. Reuse the publication order at TurnActor.swift:1123–1147 and take the first fixed barrier answers from settling, releasing and released (:1217–1243). Deduplicate by caller, remove the waiter before resuming, and never overwrite success with a generic closed error. Normal barrier publication owes a hook. Define a terminal path that publishes fixed results without running arbitrary hooks, and prevent new output from restarting the loop.
 
-If only a helper halted, a healthy keeper can attempt its normal failure drain. If the keeper halted, it cannot run leave, destroy or finalize steps (LandKeeper.swift:6955–7010). Treat the record as an incomplete prefix, never promise a final record. Apply the recording rule above. A complete root trace reproduces the cutoff. If only the land prefix survives, use the terminal marker when available.
+If only a helper halted, a healthy keeper can attempt its normal failure drain. If the keeper halted, it cannot run leave, destroy or finalize steps (LandKeeper.swift:6955–7010). Treat the record as an incomplete prefix, never promise a final record. Apply the selected recording option above. A complete root trace reproduces the cutoff. If only the land prefix survives, use the terminal marker when available.
 
 ### a2. Stop the process at the first over-budget step
 
 Use the same counter with a package-internal policy switch and a nonreturning failure branch immediately before the borrow at TurnCore.swift:676–679. Include machine type, entry, step kind and limit in a bounded diagnostic. No new public API. Avoid calling the machine to describe its state. Do not compile the guard out of optimized builds.
 
-This works inside a nested query without synthesizing an answer. No sentinel unwind, staged reply delivery or cleanup is guaranteed. The process loses unrelated lands as well as the offender. Only previously durable record prefixes survive. A complete trace can reproduce the cutoff, but a final record and leave or destroy hooks cannot be promised. A supervisor can restart a process but cannot reconstruct missing commits. Choose this only with explicit approval of that failure domain. No process-stop experiment is part of this plan.
+This works inside a nested query without synthesizing an answer. No sentinel unwind, staged reply delivery or cleanup is guaranteed. The process loses unrelated lands as well as the offender. Only previously durable record prefixes survive. Only the full recording option with a complete trace can reproduce the cutoff, but a final record and leave or destroy hooks cannot be promised. A supervisor can restart a process but cannot reconstruct missing commits. Choose this only with explicit approval of that failure domain. No process-stop experiment is part of this plan.
 
 ### c. Resume the remainder at the head
 
@@ -97,10 +105,24 @@ Combine the slice check above with a separate logical count at TurnCore.swift:67
 
 Before a trip, use c's reply, scheduling and replay rules. On a trip use a1's sentinel and fixed-answer path or a2's process policy, with the same hook and record losses. Record the root and slice boundaries for replay. A counting-only hit is diagnostic, never containment. This combination adds both policy costs and is justified only if legitimate long chains need responsiveness below N.
 
-## Ranked options
+## Phase 0 measurement plan
 
-1. **a2 first only for a proven machine-only fault and an approved process-wide failure.** An unreturning machine is a programming fault. A pre-borrow limit reaches all three shapes without exposing partially delivered output or manufacturing a generic answer. It bounds completed steps even on a single executor and leaves ordinary ordering intact. Keep the action internal so a future containment implementation need not change callers. Do not enable a process stop in a shared host without a restart and blast-radius decision.
-2. **a1 for installations that require isolation.** If losing unrelated lands is unacceptable, do the query migration and external teardown first. Require an explicit incomplete-record marker and a policy for lost cleanup. A log-and-continue action buys neither isolation nor termination.
+Count and log only. No refusal, termination, scheduling change or record-format edit. Instrument the common prologue in TurnCore.swift:676 and the root boundaries above. Keep a per-core high-water mark and a histogram by workload, machine and step kind. Capture the largest root's initiating operation, total steps, breakdown by kind, peak pending work, configuration, load size and run ID. Sample a still-running root at increasing milestones so a stuck chain need not finish to be visible. Export summaries outside the step. Separate bounded synthetic loops from the valid workload maximum.
+
+| Workload | Where to measure | Largest valid cases to include |
+|---|---|---|
+| Initialization | KeeperMachine.swift:2077–2134 and KeeperInitializationFlow.swift | Cold start, full resolver sets, queued joins, initialization refusal and cleanup |
+| Teardown | KeeperMachine.swift:3253–3297, 3340–3356 and KeeperDrainFlow.swift | Populated land with outstanding actions, joins, timers and waits, normal shutdown and failure drain |
+| Barrier releases | Barrier.swift:324–391, 441–444 and TurnActor.swift:1023–1057 | Largest supported simultaneous release, cancellation and expiry batches, including work generated by each hook |
+| Benchmarks | Sources/KeeperStepBench, TurnsBench, TurnsMailboxBench and SwiftStateTreeBenchmarks | Highest supported player and queue sizes, mailbox on and off, largest valid batches. Report count and instrumentation cost separately. |
+| End to end | Tools/CLI/test-e2e-ci.sh and the game-inclusive CLI suite | All four encodings, joins, takeover, reconnect, disconnect, sync and shutdown on Demo and GameDemo |
+
+Repeat at supported load limits. Publish the maximum completed valid root per workload and the overall maximum M, with any incomplete run called out. Investigate outliers and incomplete runs before enabling enforcement. A sample maximum is not a proof of an upper bound.
+
+## Ranked options after measurement
+
+1. **Phase 1 — a2.** Use a pre-borrow process stop with N well above M. Document the margin and growth assumptions, rerun the workload matrix with the proposed threshold and require zero valid trips. The three loops are machine faults, and a process stop avoids manufacturing a synchronous answer. The remaining cost is that a false positive stops every land. Require a restart plan.
+2. **a1 only if isolation is required.** Budget PR 2's fallible query migration, external teardown and terminal reply handling before enforcement. Keep Phase 0 observation in place until this work is ready.
 3. **c plus a tripwire** only for a measured need to interleave long but valid chains. Budget by logical root, specify the replay protocol first and retain the hard ceiling.
 4. **c alone** can share executor time. It does not establish termination or protect the cost of unbounded work.
 
@@ -112,17 +134,18 @@ Before a trip, use c's reply, scheduling and replay rules. On a trip use a1's se
 
 ## Acceptance before shipping
 
-- Test N−1, N and attempted N+1 for every step kind. Exact N must drain a staged final reply without tripping. Verify mail belonging to the current root spends its allowance, and unrelated mail retains its own account. Exercise a limit of 10 on P4 with recorded roots and require matching verdicts. Verify a query-only flush cannot skip the check. Never charge an empty wake or a read.
+- Test N−1, N and attempted N+1 for every step kind. Exact N must drain a staged final reply without tripping. Verify each mail starts fresh and its synchronous children inherit its count. At N = 10 require no live trip on P4, an unverifiable verdict for live-only replay and no trip with full replay. Verify a query-only flush cannot skip the check. Never charge an empty wake or a read.
 - Exercise two cores sharing a domain. Hold the keeper frame, exhaust the callee and require either the approved terminal action or exactly one sentinel failure, gate closure and no subsequent commit. Exercise fallback failure while already draining.
 - For a1, arrange a normal reply, a fixed barrier answer, an unanswered waiter and a late completion. Require exactly one publication of each fixed result, one failure of the unresolved waiter, no resurrected worker and an explicit incomplete record when the keeper is lost.
 - For c, assert FIFO and close eligibility with a queued competitor, concurrent mail and scoped cancellation. Compare replay with a different scheduling order and verify the same terminal ordinal, clock and outputs. Include completion of a finite chain at Q and Q+1.
-- Characterize the largest valid initialization, teardown and mailbox batches before fixing N. Keep diagnostic and specialization checks in the normal performance gate. The debug probe below cannot set a regression threshold.
+- Run the Phase 0 matrix before fixing N. At a slice boundary, prove every retained class still has a wake, including due follow-ups behind a capped release. Keep diagnostic and specialization checks in the normal performance gate. The debug probe below cannot set a regression threshold.
 
 ## Pull requests
 
 | PR | One commit | Reason for grouping |
 |---|---|---|
-| 1 | Implement the recorded root assignments, header N, approved counting and action policy with E/E2/E3, boundary, nested-call and performance tests. Include package documentation. | One driver change and its guards. Blocked on failure scope and limit. |
+| 0 | Count and log live roots, exercise the Phase 0 matrix and publish the maximum and cost. | Measurement blocks setting N. No recording changes. |
+| 1 | Enforce the measured limit with E/E2/E3, boundary, nested-call and performance tests and package documentation. Default to a live diagnostic marker and unverifiable replay. | Policy decision after PR 0. Full replay would expand this commit to include the versioned format, root trace and compatibility tests after the freeze. |
 | 2, only if isolation replaces a2 | Migrate synchronous host queries and implement sentinel propagation, terminal waiter publication, external drain and incomplete-record assertions together. | Large cross-module change. Required before enabling a1. If a2 is declined, land this prerequisite before activating the guard in PR 1. |
 | 3, only if scheduling is requested | Implement slice-aware ordering, continuation accounting and versioned replay with differential tests. | Separately reviewable change to scheduling and the record contract. |
 
@@ -134,6 +157,8 @@ The commands and raw test and benchmark output are in the paired files below. Ea
 - Notes/plans/probes/2026-12-16-1088-entry-step-budget/P2-slices.md — another actor job runs in all three cases and the original final-count assertion stays red. See [raw output](probes/2026-12-16-1088-entry-step-budget/P2-slices.out).
 - Notes/plans/probes/2026-12-16-1088-entry-step-budget/P3-count.md — carrying the count across slices detects each overrun once without stopping it. See [raw output](probes/2026-12-16-1088-entry-step-budget/P3-count.out).
 - Notes/plans/probes/2026-12-16-1088-entry-step-budget/P4-replay.md — the same 22 steps have different entry boundaries live and in replay. See [raw output](probes/2026-12-16-1088-entry-step-budget/P4-replay.out).
+
+Revision 0.3 uses Notes/plans/probes/2026-12-16-1088-entry-step-budget/P4-replay.out to distinguish physical grouping from attribution. The N = 10 verdict above is a proposed acceptance criterion. P4 measured grouping only.
 
 ### Reading the experiment
 
@@ -180,3 +205,6 @@ These are short entries. They exercise bookkeeping without a spill, excluding co
 | TurnActor.swift driver history via git log -L, 546db40e8, 63f3db182, 76e550dfe, 3ab0e0202, 241eef121, b2cc440d3, 5b413d507 | The driver gained follow-ups, a shared continuation, mail, barriers, worker cancellation and admission stamps. | Preserve the existing continuation and require cancellation and stamp tests for slicing. |
 | Erlang reductions, Akka throughput and Tokio cooperative budgets (general knowledge) | Each gives other work an opportunity to run at a scheduling boundary. | Test competing progress separately from termination. |
 | Roblox script timeout, Redis lua-time-limit and SCRIPT KILL, PostgreSQL statement timeout (general knowledge) | A script or statement can be the unit of containment. Redis distinguishes a busy script from a safe kill. | Treat detection, permission to stop and failure scope as separate decisions. |
+| #1620 review of revision 0.2, T1 and T2 | Measurement freezes the current recording format. Valid work has no established maximum. | Split observation from enforcement and price independent verification separately. |
+| #1076 maintainer scope comment and #1620 U1 | Flush-posted mail is path D. Synchronous send, query and abandonment are path E. | Start a new root on mail delivery, including mail taken before the current entry returns. |
+| Sources/SwiftStateTree/Runtime/ReevaluationRecordLog.swift:23–29, 57–95, 275–282 | The 3.5 framing and reader checks lack a per-step attribution field. | Place the live marker in diagnostics and defer new record bytes until the freeze ends. |
