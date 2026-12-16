@@ -247,20 +247,6 @@ final class JoinAttemptEnd: @unchecked Sendable {
         }
     }
 
-    /// A newer router attempt of the player started its keeper join (#546 B3-3d D1, 1c-2d): one
-    /// locked decision, as `expire()`. At `keeperStarted` the attempt is ended (or already was),
-    /// and true tells the caller to wake the keeper, whose steps before the insert read the flag:
-    /// a join still short of its intake is refused at its begin, so it never takes over the newer
-    /// session's entry. From `admitted` on nothing changes: the join is the handler's, and a
-    /// newer join's intake takes over its entry, as before.
-    func voidBySupersede() -> Bool {
-        lock.withLock {
-            guard lifecycle == .keeperStarted else { return false }
-            ended = true
-            return true
-        }
-    }
-
     /// The router's answer to this join if a newer join of its player supersedes it after its
     /// admission (#1443): the JOIN_DENIED frame, prebuilt by the router before the admission.
     /// The adapter, which decides that supersede's 4017 close, sends it as the session's last

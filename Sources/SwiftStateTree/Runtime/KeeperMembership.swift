@@ -59,14 +59,14 @@ struct KeeperMembership {
 
     /// Records attempt `attempt`'s intake: its requested player and, when it returns to an entry
     /// it took over or a leave in flight, the player's place.
-    mutating func beginAttempt(_ attempt: UInt64, requested: PlayerID, sessionID: SessionID, holdsPlace: Bool) {
+    mutating func beginAttempt(_ attempt: UInt64, requested: PlayerID, sessionID: SessionID, holdsPlace: Bool, routerAttempt: UInt64? = nil) {
         var place: Epoch?
         if holdsPlace {
             let epoch = rejoinReservationEpochs.next()
             rejoinReservations[requested, default: []].insert(epoch)
             place = epoch
         }
-        joinAttempts[attempt] = KeeperJoinAttempt(requested: requested, sessionID: sessionID, place: place)
+        joinAttempts[attempt] = KeeperJoinAttempt(requested: requested, sessionID: sessionID, place: place, routerAttempt: routerAttempt)
     }
 
     /// F-a: a keeper leave of `sessionID`'s player marks that session's join attempts in flight,
