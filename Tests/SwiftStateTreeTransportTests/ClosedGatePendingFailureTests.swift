@@ -540,8 +540,13 @@ struct ClosedGatePendingFailureTests {
         await land.adapter.waitForOutboundIdleForTesting()
         // B, a pending job (its action has a resolver, on a tick land): its answer holds after
         // its turn, before its ticket check and enqueue.
-        let answer = TestGate()
-        await land.adapter.installHolds(HoldRegistry.at(.actionResponse) { await answer.arrive() })
+        // Keep the session live until B reaches the closed output gate. Otherwise the
+        // failure's session close can retire B first, bypassing the gate entirely.
+        let answer = TestGate(), close = TestGate()
+        defer { answer.open(); close.open() }
+        await land.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
+            .on(.actionResponse) { await answer.arrive() }
+            .on(.landFailureClose) { await close.arrive() }.hook)
         let envelope = ActionEnvelope(
             typeIdentifier: String(describing: HooksPingAction.self),
             payload: AnyCodable(HooksPingAction(tag: "b"))
@@ -556,11 +561,12 @@ struct ClosedGatePendingFailureTests {
         let sentBefore = await land.transport.sends
         let droppedBefore = await land.adapter.framesDroppedLandFailed
         answer.open()
-        await land.adapter.installHolds(nil)
         #expect(await withinHangBound { await land.adapter.waitForActionResponsesFinishedForTesting(1) }, "B's answer finished")
         await land.adapter.waitForOutboundIdleForTesting()
         #expect(await land.transport.sends == sentBefore, "B's completed response doesn't go out")
         #expect(await land.adapter.framesDroppedLandFailed > droppedBefore, "the gate counted it")
+        close.open()
+        await land.adapter.installHolds(nil)
         await land.keeper.stepTickOnce()
         #expect(land.keeper.failure?.kind == .responseEncode)
         await land.keeper.waitUntilDrained()
