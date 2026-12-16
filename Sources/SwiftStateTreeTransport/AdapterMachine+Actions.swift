@@ -44,6 +44,7 @@ extension AdapterMachine {
             if !turn.isLive(.actionCompletions) { _ = turn.start(.actionCompletions) }
             turn.start(.action(id))
             guard let request = turn.request(.actionSubmit(id, context), for: .action(id)) else {
+                turn.end(.action(id))
                 turn.reply(to: caller, .success(false))
                 return
             }
