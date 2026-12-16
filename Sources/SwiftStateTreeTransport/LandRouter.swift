@@ -208,8 +208,10 @@ public actor LandRouter<State: StateNodeProtocol>: TransportDelegate {
     /// close) or later connect came between (#1215).
     private var connectTickets = GenerationTable<RouterConnectKey>()
 
+    /// Overrides this router's handshake encoder so tests can force a JoinResponse failure.
     private var joinResponseEncoderForTesting: (@Sendable (TransportMessage) throws -> Data)?
 
+    /// Installs the override on the router actor before the test sends its join.
     func installJoinResponseEncoderForTesting(_ encode: @escaping @Sendable (TransportMessage) throws -> Data) {
         joinResponseEncoderForTesting = encode
     }
