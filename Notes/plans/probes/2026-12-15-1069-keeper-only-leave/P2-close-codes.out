@@ -1,0 +1,18 @@
+# commit 5b32a3ceba1f14b5bab0a2ccd93c70c7ed9b5371 · swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+== SessionClose.Code (server)
+Sources/SwiftStateTreeTransport/Transport.swift:294:        public static let sendBacklog: UInt16 = 4008
+Sources/SwiftStateTreeTransport/Transport.swift:295:        // 4009 is unassigned: a sync-lag resync happens in place, without a close.
+Sources/SwiftStateTreeTransport/Transport.swift:298:        public static let slowConsumer: UInt16 = 4010
+Sources/SwiftStateTreeTransport/Transport.swift:300:        public static let unresponsive: UInt16 = 4011
+Sources/SwiftStateTreeTransport/Transport.swift:305:        public static let unencodableView: UInt16 = 4012
+Sources/SwiftStateTreeTransport/Transport.swift:306:        // 4013 is reserved: the TypeScript SDK sends it (`invalidRowEntry`) when a row entry
+Sources/SwiftStateTreeTransport/Transport.swift:311:        public static let landStopped: UInt16 = 4014
+Sources/SwiftStateTreeTransport/Transport.swift:312:        // 4015 is unassigned: no sync failure is confined to one session (#535).
+Sources/SwiftStateTreeTransport/Transport.swift:316:        public static let landFailed: UInt16 = 4016
+Sources/SwiftStateTreeTransport/Transport.swift:321:        public static let superseded: UInt16 = 4017
+== SDK close-code constants
+sdk/ts/src/core/protocol.ts:367:export const INVALID_ROW_ENTRY_CLOSE_CODE = 4013
+sdk/ts/src/core/protocol.ts:375:export const LAND_FAILED_CLOSE_CODE = 4016
+sdk/ts/src/core/protocol.ts:383:export const SUPERSEDED_CLOSE_CODE = 4017
+== 4018 anywhere
+(no match)

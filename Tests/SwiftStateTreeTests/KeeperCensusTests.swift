@@ -301,6 +301,8 @@ enum KeeperCensus {
             // #1335 F4a: the leave flows' windows and their numbers.
             "model.membership.leaveFlowWindows": .model,
             "model.membership.leaveFlowNumbers": .model,
+            // The dropped leaves by reason: bookkeeping, no land state.
+            "model.membership.leaveDrops": .model,
             "model.membership.joinInputTurnTakesSequence": .model,
             "model.membership.rejoinReservationEpochs": .model,
             "model.membership.rejoinReservations": .model,
