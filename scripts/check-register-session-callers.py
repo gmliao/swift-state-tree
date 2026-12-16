@@ -13,9 +13,13 @@ refused. A production caller takes q2g's (a) and its row with it, and then remov
 The method's doc gives a second reason it is test-only (#1105): bound with no keeper entry,
 the session's input is unfenced.
 
+It also refuses a call of `_registerSessionQueued(`, the implementation both wrappers call,
+anywhere but exactly its two calls in `TransportAdapter+Membership.swift` (Review on #1619).
+
 What it reads: every `.swift` file under the repository root outside `Tests/`, `Notes/` (a
 plan's probe sources run as tests), `.build/`, `node_modules/` and hidden directories, with
-`//` and `/* */` comments removed. It matches the labeled form `registerSession(sessionID:`
+string literals and `//` and `/* */` comments blanked (one pass in source order, so a `//`
+inside a string doesn't hide the rest of its line). It matches the labeled form `registerSession(sessionID:`
 (spaces and newlines allowed between the tokens), which is the adapter's; the transport's
 `registerSession(_:for:)` takes its session unlabeled and doesn't match. The adapter's own
 declarations (`func registerSession(`) are skipped. It can't see an unapplied reference
@@ -31,16 +35,24 @@ import tempfile
 from pathlib import Path
 
 CALL = re.compile(r"\bregisterSession\s*\(\s*sessionID\s*:")
+# The implementation both wrappers call (Review on #1619): a direct call skips the wrappers but
+# not the gap.
+QUEUED = re.compile(r"\b_registerSessionQueued\s*\(")
+# Exactly the two wrapper calls, `registerSession(...)` and `registerSession(...waitBudget:)`.
+QUEUED_ALLOWED = {"Sources/SwiftStateTreeTransport/TransportAdapter+Membership.swift": 2}
 DECLARATION = re.compile(r"\bfunc\s+$")
 SKIP_DIRS = {"Tests", "Notes", ".build", "node_modules"}
-BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
-LINE_COMMENT = re.compile(r"//[^\n]*")
+# One pass, in source order: a string literal (triple-quoted first) or a comment, whichever
+# starts first, so `//` inside a string doesn't hide the rest of its line, and a quote inside a
+# comment doesn't open a string.
+LEXEME = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|/\*[\s\S]*?\*/|//[^\n]*')
+NOTE = ("(#1312 q2g: a production caller needs q2g's fix (a) first; "
+        "see Notes/plans/2026-12-14-action-reply-fence.md)")
 
 
 def strip_comments(text: str) -> str:
-    """Comments blanked, newlines kept, so a finding's line number is the file's."""
-    text = BLOCK_COMMENT.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
-    return LINE_COMMENT.sub("", text)
+    """Comments and string literals blanked, newlines kept, so a finding's line is the file's."""
+    return LEXEME.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
 
 
 def swift_files(root: Path):
@@ -51,18 +63,32 @@ def swift_files(root: Path):
         yield path
 
 
+def calls(pattern: re.Pattern, text: str) -> list[int]:
+    """The lines of `pattern`'s calls in `text`, declarations skipped."""
+    lines = []
+    for match in pattern.finditer(text):
+        if DECLARATION.search(text[max(0, match.start() - 16):match.start()]):
+            continue
+        lines.append(text.count("\n", 0, match.start()) + 1)
+    return lines
+
+
 def check(root: Path) -> list[str]:
     findings = []
     for path in swift_files(root):
+        rel = path.relative_to(root).as_posix()
         text = strip_comments(path.read_text(encoding="utf-8"))
-        for match in CALL.finditer(text):
-            if DECLARATION.search(text[max(0, match.start() - 16):match.start()]):
-                continue
-            line = text.count("\n", 0, match.start()) + 1
+        for line in calls(CALL, text):
+            findings.append(f"{rel}:{line}: calls the adapter's test-only registerSession(sessionID:...) outside Tests/ {NOTE}")
+        queued = calls(QUEUED, text)
+        allowed = QUEUED_ALLOWED.get(rel)
+        if allowed is None:
+            for line in queued:
+                findings.append(f"{rel}:{line}: calls _registerSessionQueued, registerSession's implementation, outside its two wrappers {NOTE}")
+        elif len(queued) != allowed:
             findings.append(
-                f"{path.relative_to(root).as_posix()}:{line}: calls the adapter's test-only "
-                "registerSession(sessionID:...) outside Tests/ (#1312 q2g: a production caller "
-                "needs q2g's fix (a) first; see Notes/plans/2026-12-14-action-reply-fence.md)"
+                f"{rel}: {len(queued)} call(s) of _registerSessionQueued at lines {queued}, expected exactly "
+                f"{allowed} (registerSession's two wrappers); a new caller is refused {NOTE}"
             )
     return findings
 
@@ -78,6 +104,14 @@ def self_test() -> int:
         "Sources/A/Transport.swift": ("_ = transport.registerSession(sessionID, for: player)\n", 0),
         "Tests/T/Call.swift": ("await adapter.registerSession(sessionID: s, clientID: c, playerID: p, authInfo: nil)\n", 0),
         "Notes/plans/probes/P1.swift": ("await adapter.registerSession(sessionID: s, clientID: c, playerID: p, authInfo: nil)\n", 0),
+        "Sources/A/StringThenCall.swift": ('let s = "http://x"; await adapter.registerSession(sessionID: s, clientID: c, playerID: p, authInfo: nil)\n', 1),
+        "Sources/A/CallInString.swift": ('let s = "registerSession(sessionID: s) and _registerSessionQueued(sessionID: s)"\n', 0),
+        "Sources/A/QueuedCall.swift": ("_ = await adapter._registerSessionQueued(\n    sessionID: s, clientID: c, playerID: p, authInfo: nil)\n", 1),
+        "Sources/A/QueuedDeclaration.swift": ("func _registerSessionQueued(\n    sessionID: SessionID) async {}\n", 0),
+        "Sources/SwiftStateTreeTransport/TransportAdapter+Membership.swift": (
+            "func registerSession() async {\n    await _registerSessionQueued(sessionID: s)\n}\n"
+            "func registerSession(waitBudget: Duration) async {\n    await _registerSessionQueued(sessionID: s)\n}\n", 0),
+        "Tests/T/QueuedCall.swift": ("await adapter._registerSessionQueued(sessionID: s)\n", 0),
         ".build/x/Call.swift": ("await adapter.registerSession(sessionID: s, clientID: c, playerID: p, authInfo: nil)\n", 0),
     }
     failures = 0
@@ -95,6 +129,16 @@ def self_test() -> int:
         multiline = [f for f in findings if f.startswith("Sources/A/Multiline.swift:")]
         if multiline and not multiline[0].startswith("Sources/A/Multiline.swift:1:"):
             print(f"self-test: the multiline call's line is wrong: {multiline[0]}", file=sys.stderr)
+            failures += 1
+    # A third call in the wrappers' own file is refused: the allowance is exact.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        rel = "Sources/SwiftStateTreeTransport/TransportAdapter+Membership.swift"
+        (root / rel).parent.mkdir(parents=True)
+        (root / rel).write_text("".join(f"func w{i}() async {{ await _registerSessionQueued(sessionID: s) }}\n" for i in range(3)), encoding="utf-8")
+        third = check(root)
+        if len(third) != 1 or "3 call(s)" not in third[0]:
+            print(f"self-test: a third call in the wrappers' file: {third}", file=sys.stderr)
             failures += 1
     if failures:
         return 1

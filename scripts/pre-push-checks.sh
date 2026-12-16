@@ -38,7 +38,8 @@
 #               (CI: build › Unordered iteration)
 #   register-session  scripts/check-register-session-callers.py --self-test, then the repository:
 #               no call of the adapter's test-only `registerSession(sessionID:...)` outside
-#               Tests/ and Notes/ (#1312 q2g, baseline zero) (CI: build › Register-session callers)
+#               Tests/ and Notes/, nor of its implementation `_registerSessionQueued` but for its
+#               two wrappers (#1312 q2g, baseline zero) (CI: build › Register-session callers)
 #   submodels   scripts/lint-submodels.py --self-test, then the repository: no whole replacement of
 #               a keeper sub-model, and no side, behavior, logger, probe or fileprivate in a
 #               sub-model's file (#1382) (CI: build › Keeper sub-models)
