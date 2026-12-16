@@ -83,6 +83,16 @@ final class RoutedLandHarness<State: StateNodeProtocol>: Sendable {
         await router.onConnect(sessionID: SessionID(session), clientID: ClientID(client ?? session))
     }
 
+    /// Connects a recording client so a test can inspect the actual handshake frames.
+    func connect(_ session: String, connection: any WebSocketConnection) async {
+        await transport.handleConnection(sessionID: SessionID(session), connection: connection, authInfo: nil)
+    }
+
+    /// Holds router steps without exposing the router or bypassing the join budget override.
+    func installRouterHolds(_ hook: @escaping @Sendable (LandRouterHoldPoint) async -> Void) async {
+        await router.installHolds(hook)
+    }
+
     /// Sends `player`'s join from `session` (connected first unless `connect` is false), to
     /// `instance`, or to a new land when nil, without waiting. The task ends when the router's
     /// handler returns; the frame goes under the budget override unless the row set a budget.

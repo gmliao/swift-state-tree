@@ -214,7 +214,7 @@ A: 主要錯誤碼包括：
 - `JOIN_SESSION_NOT_CONNECTED`：連線未建立
 - `JOIN_ALREADY_JOINED`：已經加入，join 的回應送出之後也是。未驗證的 session 指名一位已在 land 裡、或正在加入途中的玩家時，也會得到這個錯誤碼（見 Land DSL 頁的 AccessControl）。一個仍以另一位玩家身分加入中的 session 再次加入時，也會得到這個錯誤碼：在會重用 session ID 的 transport 上，前一條連線的斷線可能還沒處理完。等前一個 session 結束後再重試加入。
 - `JOIN_IN_PROGRESS`：此連線已有進行中的加入，請等待其回應
-- `JOIN_DENIED`：加入被拒絕
+- `JOIN_DENIED`：加入被拒絕。若建立房間的加入請求收到「Land is shutting down, retry the join」，即可送出新的加入請求。其他拒絕原因需另行判斷。
 - `JOIN_ROOM_FULL`：房間已滿
 - `JOIN_ROOM_NOT_FOUND`：房間不存在
 - `JOIN_LAND_TYPE_NOT_FOUND`：join 指定的 land type 不是這台伺服器提供的。伺服器在 join 時建立 land（`allowAutoCreateOnJoin`）的情況下送出，送出前不會建立任何 land。關閉自動建立時，這樣的 join 指定了 instance 就收到 `JOIN_ROOM_NOT_FOUND`，沒指定就收到 `JOIN_DENIED`。
@@ -322,7 +322,9 @@ Lifetime {
 }
 ```
 
-初始化完成時，計時器開始倒數。每次玩家離開或加入遭拒後，若房間仍是空的，計時器就會從頭倒數。這段時間也是等待第一位玩家加入的寬限期。若要讓房間常駐，請省略 `DestroyWhenEmpty`。若倒數結束時加入請求尚未抵達房間，即使是建立該房間的加入請求，房間也會被銷毀，該請求會收到可重試的 `JOIN_DENIED`（「Land is shutting down, retry the join」）。
+初始化完成時，計時器開始倒數。每次玩家離開或加入遭拒後，若房間仍是空的，計時器就會從頭倒數。這段時間也是等待第一位玩家加入的寬限期。若要讓房間常駐，請省略 `DestroyWhenEmpty`。建立房間的加入請求若在抵達房間前停滯，房間仍會在倒數結束時因無人加入而被銷毀。
+
+等該次請求收到 `JOIN_DENIED` 且訊息為「Land is shutting down, retry the join」後，就可以在仍開啟的連線上送出新的加入請求。若連線已關閉，請先重新連線。單憑 `JOIN_DENIED` 無法判斷是否可以重試。
 
 ## 認證與安全性
 
