@@ -77,14 +77,17 @@ package struct AdapterTestPort: Sendable {
         await adapter.waitForJoinAnswerWorkAtRest()
     }
 
-    /// Runs a test hold's `body` parked: while it runs, the work stopped at the hold is at rest
-    /// for a settle. A row that holds the join answer's work (`.keeperJoinOutcome`,
-    /// `.registrationBound`) wraps its hold in this; a hook that only passes through doesn't, so
-    /// it never counts as at rest (Review S2 on #1640).
-    package func parked(_ body: @Sendable () async -> Void) async {
-        await adapter.parkTestHold()
+    /// Runs a test hold's `body` parked: while `isHeld` is true, the work stopped at the hold is
+    /// at rest for a settle. A row that holds the join answer's work (`.keeperJoinOutcome`,
+    /// `.registrationBound`) wraps its hold in this (`parked(on:)` for a `TestGate`); a hook that
+    /// only passes through doesn't, so it never counts as at rest (Review S2 on #1640).
+    /// `isHeld` is read at each settle's busy count, synchronously: it must turn false in the
+    /// segment that releases the hold (a gate's `open()`), so a settle after the release waits
+    /// for the work the hold let go, not only for the body's return (Review-2 on #1654).
+    package func parked(while isHeld: @escaping @Sendable () -> Bool, _ body: @Sendable () async -> Void) async {
+        let id = await adapter.parkTestHold(while: isHeld)
         await body()
-        await adapter.unparkTestHold()
+        await adapter.unparkTestHold(id)
     }
 
     /// Detached closes (`closeSessionDetached`) not yet returned from the transport.
