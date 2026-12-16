@@ -27,10 +27,6 @@ package struct HoldPoints<Point: Hashable & Sendable>: Sendable {
         self.hook = hook
     }
 
-    /// Whether a hook is installed: a caller that counts its holds (a harness's settle treats a
-    /// held call as at rest) counts only when one can hold.
-    package var isInstalled: Bool { hook != nil }
-
     /// Installs (or, with `nil`, removes) the resumed hook. Tests only.
     ///
     /// It runs synchronously on the caller's executor right after `at`'s hook returned, in the

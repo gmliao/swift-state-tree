@@ -77,6 +77,35 @@ struct FixtureSettleTests {
         #expect(await FixtureCores(keeper: harness.keeper, adapter: harness.adapter).inFlight.isIdle)
     }
 
+    /// A join's answer stopped at `.keeperJoinOutcome`, after its keeper outcome came back and
+    /// before its post: work outside both cores. A hook that holds it without parking keeps the
+    /// settle busy, so an installed hook alone never counts as at rest (Review S2 on #1640); the
+    /// same hold parked through the port is at rest.
+    @Test("a held answer is at rest only when its hold is parked", arguments: [false, true])
+    func aHeldAnswerIsAtRestOnlyWhenParked(parked: Bool) async throws {
+        let harness = try await AdapterTestHarness(makeSettleFixtureLand(), initialState: SettleFixtureState(), transport: UntypedPayloadTransport())
+        let gate = TestGate()
+        defer { gate.open() }
+        let port = AdapterTestPort(adapter: harness.adapter)
+        await harness.adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.keeperJoinOutcome, arrival: 1) {
+            if parked { await port.parked { await gate.arrive() } } else { await gate.arrive() }
+        }.hook)
+        let call = harness.begin(join: "p1", session: "s1")
+        #expect(await gate.waitForArrivals(1), "the answer never reached its hold")
+        let settle = FixtureSettle(FixtureCores(keeper: harness.keeper, adapter: harness.adapter))
+        if parked {
+            let outcome = await settle.settle()
+            #expect(outcome.isSettled, "a parked hold isn't at rest: \(outcome)")
+        } else {
+            // The bound only ends a wait for an event the gate keeps from coming; it orders nothing.
+            #expect(await settle.settle(within: .milliseconds(300)) == .hung(notIdle: ["join answer's work"]))
+        }
+        gate.open()
+        _ = try await harness.reply(of: call)
+        let after = await settle.settle()
+        #expect(after.isSettled, "\(after)")
+    }
+
     /// Fixture A's writer waits at a gate: its settle names the writer. Fixture B, built beside
     /// it in the same test, settles: nothing of A's is read by B's settle.
     @Test("a held writer is named, and another fixture beside it still settles")

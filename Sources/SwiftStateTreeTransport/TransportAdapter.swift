@@ -3745,6 +3745,8 @@ package actor TransportAdapter: TransportDelegate {
                 if failure == .thrown { thrown = error }
                 ended = .failed(failure)
             }
+            // The outcome is back: from here to the post, the answer is work outside both cores.
+            self.joinAnswerPostOwed += 1
             await self.holds.at(.keeperJoinOutcomeBeforeReturn)
             // On the adapter, in the segment that resumes with the keeper's answer: the outcome's
             // publication to the attempt (`outcomeReceived`), the linearization point the
@@ -3781,6 +3783,9 @@ package actor TransportAdapter: TransportDelegate {
         joinAnswerCallers[answer.identity] = JoinAnswerCaller(clientID: clientID, continuation: continuation)
         if let thrown { joinAnswerThrown[answer.identity] = thrown }
         credit.post(.joinAnswered(answer))
+        // Posted: the answer is the core's mail now, which the core's settle sees.
+        joinAnswerPostOwed -= 1
+        resumeAnswerWorkAtRestWaiters()
     }
 
     /// The keeper's outcome the plain answer carries, as the decision reads it.
@@ -4141,7 +4146,7 @@ package actor TransportAdapter: TransportDelegate {
                     if followUp.undoMapping {
                         await webSocketTransport.unregisterSession(plan.sessionID, for: plan.playerID, owner: owner)
                     } else {
-                        await self.atOwedHold(holds, .registrationBound)
+                        await holds.at(.registrationBound)
                         _ = await webSocketTransport.commitMapping(plan.sessionID, for: plan.playerID, owner: owner)
                     }
                 }
@@ -4153,7 +4158,7 @@ package actor TransportAdapter: TransportDelegate {
                     await self.sendJoinAnswerLeaveCompleted(plan)
                 }
                 if followUp.requestSync {
-                    await self.atOwedHold(holds, .joinSyncRequested)
+                    await holds.at(.joinSyncRequested)
                     await keeper.requestJoinSyncTurn()
                 }
             } else if let owner = plan.mappingOwner, let webSocketTransport = transport as? WebSocketTransport {
@@ -4211,40 +4216,49 @@ package actor TransportAdapter: TransportDelegate {
     private var joinAnswerOwedIdleWaiters: [CheckedContinuation<Void, Never>] = []
     private func joinAnswerOwedEnded() {
         joinAnswerOwedInFlight -= 1
-        resumeOwedAtRestWaiters()
+        resumeAnswerWorkAtRestWaiters()
         guard joinAnswerOwedInFlight == 0 else { return }
         let waiters = joinAnswerOwedIdleWaiters
         joinAnswerOwedIdleWaiters = []
         for waiter in waiters { waiter.resume() }
     }
 
-    /// Owed calls stopped at a hold point now (a test's hook holds them): at rest for a
-    /// harness's settle, as a worker parked on a test gate is in a core (`AdapterTestPort`).
-    private(set) var joinAnswerOwedHeld = 0
-    private var joinAnswerOwedAtRestWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Join answers whose keeper outcome came back and whose `.joinAnswered` isn't posted yet:
+    /// the owed command's window between `handle.outcome()` and its post, outside both cores
+    /// (Review S1 on #1640). Before the outcome the command waits on the keeper, which a
+    /// harness's settle of the keeper's core covers.
+    private(set) var joinAnswerPostOwed = 0
+    /// Test holds parked through `AdapterTestPort.parked`: work stopped there is at rest for a
+    /// harness's settle, as a worker parked on a test gate is in a core. Only a hold that a test
+    /// parks explicitly counts; an installed hook that passes through doesn't (Review S2).
+    private(set) var parkedTestHolds = 0
+    private var answerWorkAtRestWaiters: [CheckedContinuation<Void, Never>] = []
 
-    /// An owed call's hold: counted as held while a hook holds it. With no hook installed it
-    /// returns without suspending, as `HoldPoints.at` does.
-    private func atOwedHold(_ holds: HoldPoints<TransportAdapterHoldPoint>, _ point: TransportAdapterHoldPoint) async {
-        guard holds.isInstalled else { return }
-        joinAnswerOwedHeld += 1
-        resumeOwedAtRestWaiters()
-        await holds.at(point)
-        joinAnswerOwedHeld -= 1
+    /// The join answers' work outside both cores that isn't parked: owed calls and outcomes not
+    /// yet posted, minus the parked test holds.
+    var joinAnswerWorkBusy: Int { joinAnswerOwedInFlight + joinAnswerPostOwed - parkedTestHolds }
+
+    func parkTestHold() {
+        parkedTestHolds += 1
+        resumeAnswerWorkAtRestWaiters()
     }
 
-    private func resumeOwedAtRestWaiters() {
-        guard joinAnswerOwedInFlight - joinAnswerOwedHeld == 0, !joinAnswerOwedAtRestWaiters.isEmpty else { return }
-        let waiters = joinAnswerOwedAtRestWaiters
-        joinAnswerOwedAtRestWaiters = []
+    func unparkTestHold() {
+        parkedTestHolds -= 1
+    }
+
+    private func resumeAnswerWorkAtRestWaiters() {
+        guard joinAnswerWorkBusy <= 0, !answerWorkAtRestWaiters.isEmpty else { return }
+        let waiters = answerWorkAtRestWaiters
+        answerWorkAtRestWaiters = []
         for waiter in waiters { waiter.resume() }
     }
 
-    /// Returns once every owed call in flight is either done or held at a hold point
+    /// Returns once the join answers' work outside both cores is done or parked
     /// (`AdapterTestPort`'s settle).
-    func waitForJoinAnswerOwedAtRest() async {
-        if joinAnswerOwedInFlight - joinAnswerOwedHeld == 0 { return }
-        await withCheckedContinuation { joinAnswerOwedAtRestWaiters.append($0) }
+    func waitForJoinAnswerWorkAtRest() async {
+        if joinAnswerWorkBusy <= 0 { return }
+        await withCheckedContinuation { answerWorkAtRestWaiters.append($0) }
     }
 
     /// Tests: returns once no join answer's owed calls are in flight (r18: the hold settled).

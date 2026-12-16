@@ -65,15 +65,25 @@ package struct AdapterTestPort: Sendable {
         await adapter.waitForSettle(AdapterMachine.harnessSettle)
     }
 
-    /// The join answers' owed calls in flight (2e: they run after the answer) and not held at a
-    /// hold point: a held one is at rest, as a parked worker is in a core (the park rule).
-    package var joinAnswerOwedBusy: Int {
-        get async { await adapter.joinAnswerOwedInFlight - adapter.joinAnswerOwedHeld }
+    /// The join answers' work outside both cores, not parked: the owed calls (2e: they run after
+    /// the answer) and the outcomes not yet posted as `.joinAnswered`.
+    package var joinAnswerWorkBusy: Int {
+        get async { await adapter.joinAnswerWorkBusy }
     }
 
-    /// Returns once every owed call in flight is done or held at a hold point.
-    package func waitForJoinAnswerOwedAtRest() async {
-        await adapter.waitForJoinAnswerOwedAtRest()
+    /// Returns once that work is done or parked.
+    package func waitForJoinAnswerWorkAtRest() async {
+        await adapter.waitForJoinAnswerWorkAtRest()
+    }
+
+    /// Runs a test hold's `body` parked: while it runs, the work stopped at the hold is at rest
+    /// for a settle. A row that holds the join answer's work (`.keeperJoinOutcome`,
+    /// `.registrationBound`) wraps its hold in this; a hook that only passes through doesn't, so
+    /// it never counts as at rest (Review S2 on #1640).
+    package func parked(_ body: @Sendable () async -> Void) async {
+        await adapter.parkTestHold()
+        await body()
+        await adapter.unparkTestHold()
     }
 
     /// Elements the outbound writer holds and hasn't handed to the transport.

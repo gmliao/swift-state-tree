@@ -70,7 +70,8 @@ struct JoinFlipBeforeCommitTests {
         let requested = TestGate()
         requested.open()
         await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>()
-            .on(.registrationBound, arrival: 1) { await bound.arrive() }
+            // Parked: the owed commit stopped here is at rest for the fixture's settle.
+            .on(.registrationBound, arrival: 1) { await AdapterTestPort(adapter: adapter).parked { await bound.arrive() } }
             .on(.joinSyncRequested) { await requested.arrive() }
             .hook)
         let replied = HarnessGate()
@@ -159,7 +160,8 @@ extension JoinFlipBeforeCommitTests {
         let generation = try #require(await transport.connectionGeneration(for: session))
         let outcome = TestGate()
         defer { outcome.open() }
-        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.keeperJoinOutcome, arrival: 1) { await outcome.arrive() }.hook)
+        // Parked: the answer stopped here is at rest for the fixture's settle.
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.keeperJoinOutcome, arrival: 1) { await AdapterTestPort(adapter: adapter).parked { await outcome.arrive() } }.hook)
         let replied = HarnessGate()
         keeper.testPort.attach(KeeperHarnessSeams(joinReplied: { if $0 == session { replied.open() } }))
         let landID = await adapter.landIDForOutbound
@@ -318,7 +320,8 @@ extension JoinFlipBeforeCommitTests {
         let generation = try #require(await transport.connectionGeneration(for: session))
         let bound = TestGate()
         defer { bound.open() }
-        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBound, arrival: 1) { await bound.arrive() }.hook)
+        // Parked: the owed commit stopped here is at rest for the fixture's settle.
+        await adapter.installHolds(HoldRegistry<TransportAdapterHoldPoint>().on(.registrationBound, arrival: 1) { await AdapterTestPort(adapter: adapter).parked { await bound.arrive() } }.hook)
         let replied = HarnessGate()
         keeper.testPort.attach(KeeperHarnessSeams(joinReplied: { if $0 == session { replied.open() } }))
         let landID = await adapter.landIDForOutbound

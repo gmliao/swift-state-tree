@@ -30,9 +30,9 @@ package struct FixtureCores<State: StateNodeProtocol>: Sendable {
     /// What is in flight between the cores and outside them, read now.
     package var inFlight: FixtureInFlight {
         get async {
-            guard let port = adapterPort else { return FixtureInFlight(joinAnswerOwedCalls: 0, outboundElements: 0) }
+            guard let port = adapterPort else { return FixtureInFlight(joinAnswerWork: 0, outboundElements: 0) }
             return FixtureInFlight(
-                joinAnswerOwedCalls: await port.joinAnswerOwedBusy,
+                joinAnswerWork: await port.joinAnswerWorkBusy,
                 outboundElements: port.outboundQueuedElements)
         }
     }
@@ -41,10 +41,11 @@ package struct FixtureCores<State: StateNodeProtocol>: Sendable {
 /// The in-flight reads a fixture shares between its capabilities. More come with the work that
 /// adds them (#1623's deferred retires, #1622's relist credit, #1632's late completions).
 package struct FixtureInFlight: Equatable, Sendable {
-    /// Owed calls running (not done, not held at a hold point).
-    package let joinAnswerOwedCalls: Int
+    /// The join answers' work outside both cores, not parked: owed calls, and outcomes not yet
+    /// posted to the adapter's core.
+    package let joinAnswerWork: Int
     package let outboundElements: Int
-    package var isIdle: Bool { joinAnswerOwedCalls == 0 && outboundElements == 0 }
+    package var isIdle: Bool { joinAnswerWork <= 0 && outboundElements == 0 }
 }
 
 package enum FixtureSettleOutcome: Equatable, Sendable, CustomStringConvertible {
@@ -92,7 +93,7 @@ package struct FixtureSettle<State: StateNodeProtocol>: Sendable {
             if includeKeeper, let stop = await settleKeeper(bound) { return stop }
             if let stop = await settleAdapter(bound) { return stop }
             if let port = cores.adapterPort {
-                guard await within(bound, { await port.waitForJoinAnswerOwedAtRest() }) else { return .hung(notIdle: ["join answer's owed calls"]) }
+                guard await within(bound, { await port.waitForJoinAnswerWorkAtRest() }) else { return .hung(notIdle: ["join answer's work"]) }
                 guard await within(bound, { await port.waitForOutboundIdle() }) else { return .hung(notIdle: ["outbound writer"]) }
             }
             if let webSocket = cores.webSocket {
