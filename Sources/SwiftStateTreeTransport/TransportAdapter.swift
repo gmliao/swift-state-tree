@@ -7695,6 +7695,8 @@ package actor TransportAdapter: TransportDelegate {
         if let failure { coreSend("actionEncodingFailed", .actionEncodingFailed(failure)) }
     }
 
+    func actionResponsesFinishedForTesting() -> Int { actionResponsesFinished }
+
     func noteActionResponseFinished() {
         actionResponsesFinished += 1
         let ready = actionResponsesFinishedWaiters.filter { $0.value.count <= actionResponsesFinished } // unordered: concurrent-order-not-observable

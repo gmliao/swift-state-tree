@@ -516,15 +516,11 @@ extension TransportAdapterActionJobTests {
         try await bounded("A's answer is held") { await answerHold.waitUntilArrived() }
         #expect(await f.keeper.actionJobCountsForTesting().slots == 0, "the held worker already read the slot")
         await f.adapter.setErrorReplyEncodingFaultForTesting(true)
-        let registered = TestGate()
-        registered.open()
-        let waiter = Task {
-            await f.adapter.waitForActionResponsesFinishedForTesting(1) { await registered.arrive() }
-        }
-        #expect(await registered.waitForArrivals(1), "M2-9: retirement alone cannot finish the answer")
+        let before = await f.adapter.actionResponsesFinishedForTesting()
+        #expect(before == 0, "M2-9: retirement alone cannot finish the answer")
         answerHold.open()
-        try await bounded("late completion") { await waiter.value }
         try await bounded("A's answer finishes") { await f.adapter.waitForActionResponsesFinishedForTesting(1) }
+        #expect(await f.adapter.actionResponsesFinishedForTesting() == before + 1)
         #expect(!f.adapter.outputGate.isClosed, "a stale answer's encode failure failed the land")
         AdapterJobGates.gate(a).open()
         try await bounded("the keeper's jobs") { await f.keeper.waitForActionJobsForTesting() }
