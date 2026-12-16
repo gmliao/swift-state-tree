@@ -578,6 +578,8 @@ struct ClosedGatePendingFailureTests {
         // The earlier action and A applied; B, behind the failure, didn't.
         let round = await land.keeper.currentState().round
         #expect(round == 11, "the earlier action and A applied, B didn't: \(round)")
+        // A frame that escaped the gate would still be in the writer here: count after it is idle.
+        await land.adapter.waitForOutboundIdleForTesting()
         #expect(await land.transport.sends == sentBefore, "no frame of the failing pass goes out")
     }
 }
